@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use zeron_proto::{McpAuthFlowStatus, PollMcpAuthResponse, StartMcpAuthResponse};
+use nia_proto::{McpAuthFlowStatus, PollMcpAuthResponse, StartMcpAuthResponse};
 
 use crate::{new_id, now_ms};
 
@@ -385,7 +385,7 @@ pub async fn discover_oauth(
         "params": {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
-            "clientInfo": { "name": "zeron", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "nia", "version": env!("CARGO_PKG_VERSION") }
         }
     });
 
@@ -557,7 +557,7 @@ async fn register_dynamic_client(
     redirect_uri: &str,
 ) -> Result<(String, Option<String>), String> {
     let payload = DynamicClientRegistrationRequest {
-        client_name: "Zeron".into(),
+        client_name: "Nia".into(),
         redirect_uris: vec![redirect_uri.to_owned()],
         grant_types: vec!["authorization_code".into(), "refresh_token".into()],
         response_types: vec!["code".into()],
@@ -697,7 +697,7 @@ impl OAuthFlowManager {
         if preregistered.is_none() && discovered.registration_endpoint.is_none() {
             // No way to register a client: the caller asks the person for
             // their app's (Slack's OAuth is only ever a registered app's).
-            return Err(zeron_proto::MCP_CLIENT_REQUIRED.to_owned());
+            return Err(nia_proto::MCP_CLIENT_REQUIRED.to_owned());
         }
 
         // A server's previous flow ends first: a pre-registered client's
@@ -731,7 +731,7 @@ impl OAuthFlowManager {
                 let reg_endpoint = discovered
                     .registration_endpoint
                     .as_deref()
-                    .ok_or_else(|| zeron_proto::MCP_CLIENT_REQUIRED.to_owned())?;
+                    .ok_or_else(|| nia_proto::MCP_CLIENT_REQUIRED.to_owned())?;
                 register_dynamic_client(&http, reg_endpoint, &redirect_uri).await?
             }
         };
@@ -895,7 +895,7 @@ async fn run_callback_exchange(
                 &mut stream,
                 400,
                 "Invalid State",
-                "OAuth state mismatch. Please retry from Zeron.",
+                "OAuth state mismatch. Please retry from Nia.",
             )
             .await;
             continue;
@@ -983,7 +983,7 @@ async fn run_callback_exchange(
             &mut stream,
             200,
             "Connected",
-            &format!("Connected to {server_name}. You can close this tab and return to Zeron."),
+            &format!("Connected to {server_name}. You can close this tab and return to Nia."),
         )
         .await;
         return Ok(());
@@ -1411,7 +1411,7 @@ mod tests {
     async fn live_built_in_services_are_discovered() {
         let http = reqwest::Client::new();
         for p in super::super::presets::default_presets() {
-            if p.auth_kind != zeron_proto::McpAuthKind::OAuth { continue; }
+            if p.auth_kind != nia_proto::McpAuthKind::OAuth { continue; }
             match discover_oauth(&http, &p.url).await {
                 Ok(d) => eprintln!("ok {} resource={:?}", p.id, d.resource),
                 Err(e) => panic!("{}: {e}", p.id),

@@ -1,6 +1,6 @@
 //! What the person chose for an agent on Cloud (Settings → Providers, Cloud):
 //! whether it keeps its own subagents, runs in Code Mode, and gets only
-//! Zeron's MCP servers.
+//! Nia's MCP servers.
 //!
 //! A Cloud chat runs on a machine of its own, made for it and gone after, so
 //! a choice kept on one would be lost with it. A `cloudAgents` row per agent
@@ -20,8 +20,8 @@ pub enum CloudAgentChoice {
     /// Keeps its provider's own subagents (off: delegates through side chats).
     NativeSubagents,
     CodeMode,
-    /// Only Zeron's MCP servers, its own and its account's connectors hidden.
-    ZeronMcpOnly,
+    /// Only Nia's MCP servers, its own and its account's connectors hidden.
+    NiaMcpOnly,
 }
 
 impl CloudAgentChoice {
@@ -30,7 +30,7 @@ impl CloudAgentChoice {
         match self {
             Self::NativeSubagents => "nativeSubagents",
             Self::CodeMode => "codeMode",
-            Self::ZeronMcpOnly => "zeronMcpOnly",
+            Self::NiaMcpOnly => "niaMcpOnly",
         }
     }
 }
@@ -40,7 +40,7 @@ impl CloudAgentChoice {
 pub struct CloudAgentChoices {
     pub native_subagents: Option<bool>,
     pub code_mode: Option<bool>,
-    pub zeron_mcp_only: Option<bool>,
+    pub nia_mcp_only: Option<bool>,
 }
 
 impl CloudAgentChoices {
@@ -49,7 +49,7 @@ impl CloudAgentChoices {
         Self {
             native_subagents: read(CloudAgentChoice::NativeSubagents),
             code_mode: read(CloudAgentChoice::CodeMode),
-            zeron_mcp_only: read(CloudAgentChoice::ZeronMcpOnly),
+            nia_mcp_only: read(CloudAgentChoice::NiaMcpOnly),
         }
     }
 
@@ -57,7 +57,7 @@ impl CloudAgentChoices {
         match choice {
             CloudAgentChoice::NativeSubagents => self.native_subagents,
             CloudAgentChoice::CodeMode => self.code_mode,
-            CloudAgentChoice::ZeronMcpOnly => self.zeron_mcp_only,
+            CloudAgentChoice::NiaMcpOnly => self.nia_mcp_only,
         }
     }
 }

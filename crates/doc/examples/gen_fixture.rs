@@ -1,12 +1,12 @@
 //! Generates a session-doc snapshot fixture for the cross-language compat check
-//! (the retired edge's `compat-check.mjs`, now `relay/test/golden.test.ts`). Usage: `cargo run -p zeron-doc --example gen_fixture -- <out>`
+//! (the retired edge's `compat-check.mjs`, now `relay/test/golden.test.ts`). Usage: `cargo run -p nia-doc --example gen_fixture -- <out>`
 
-use zeron_doc::{
+use nia_doc::{
     MessagePart, MessageRole, MessageStatus, SegmentWriter, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry,
     fold_event_into_parts,
 };
-use zeron_proto::{AgentEvent, ToolCall};
+use nia_proto::{AgentEvent, ToolCall};
 
 fn main() {
     let out = std::env::args()

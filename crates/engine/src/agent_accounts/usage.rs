@@ -43,7 +43,7 @@ pub(super) const ANTIGRAVITY_API: &str = "https://daily-cloudcode-pa.googleapis.
 /// The user agent Antigravity's requests carry: Google answers its limits
 /// only to an Antigravity client ("You do not have a valid license of this
 /// product" to any other); its server sends `antigravity/acp/<version>`.
-const ANTIGRAVITY_USER_AGENT: &str = "antigravity/acp/zeron";
+const ANTIGRAVITY_USER_AGENT: &str = "antigravity/acp/nia";
 /// Who Antigravity's server says it is to `loadCodeAssist`.
 fn antigravity_client() -> serde_json::Value {
     serde_json::json!({ "ideType": "ANTIGRAVITY", "pluginType": "GEMINI" })
@@ -60,7 +60,7 @@ fn antigravity_project(assist: &serde_json::Value) -> Option<String> {
 }
 
 /// `quota` with `loadCodeAssist`'s tiers beside its groups: the reply
-/// [`zeron_proto::plan_usage::antigravity`] reads (the vault's is the same).
+/// [`nia_proto::plan_usage::antigravity`] reads (the vault's is the same).
 fn with_tiers(quota: &mut serde_json::Value, assist: &serde_json::Value) {
     if let Some(quota) = quota.as_object_mut() {
         for tier in ["paidTier", "currentTier"] {
@@ -218,7 +218,7 @@ impl AgentAccounts {
                         "extensionVersion": DEVIN_CLI_VERSION,
                         "locale": "en_US",
                         "os": std::env::consts::OS,
-                        "sessionId": "zeron-accounts",
+                        "sessionId": "nia-accounts",
                         "requestId": "1",
                     }
                 })),
@@ -296,7 +296,7 @@ impl AgentAccounts {
         // prefer it over the slot's snapshot.
         let mut source = token.clone();
         if let Some(home) = self.inner.config.antigravity_home.as_deref()
-            && let Some(disk) = read_json(&zeron_harness::acp::antigravity_oauth_token_file(home))
+            && let Some(disk) = read_json(&nia_harness::acp::antigravity_oauth_token_file(home))
             && antigravity_refresh_token(&disk) == antigravity_refresh_token(token)
         {
             let disk_exp = antigravity_token_expiry(&disk);
@@ -493,7 +493,7 @@ impl AgentAccounts {
                 ))
                 .header("Authorization", format!("token {token}"))
                 .header("Accept", "application/json")
-                .header("User-Agent", "zeron"),
+                .header("User-Agent", "nia"),
         )
         .await?;
         copilot_usage_snapshot(&body).ok_or_else(|| schema_error("copilot", &body))

@@ -1,18 +1,18 @@
-# Zeron
+# Nia
 
 コーディングエージェント（Claude Code、Codex、Cursor、OpenCode、Devin、Grok、Hermes、Pi、Antigravity、Muse Code、fx）をデフォルトではローカルで管理し、必要に応じて複数デバイス間で同期することもできます。
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | 日本語 | [Español](README.es.md)*
 
-![Zeron デスクトップアプリ](docs/media/readme/app-screenshot.jpg)
+![Nia デスクトップアプリ](docs/media/readme/app-screenshot.jpg)
 
 ## デスクトップアプリ
 
 [GitHub Releases](https://github.com/blankPen/Nia/releases/latest) から、お使いのプラットフォーム向けの最新版をダウンロードしてください。
 
-- **macOS**（Apple Silicon、macOS 13 以降）— `zeron-<version>-macos-arm64.dmg`
-- **Windows** — `zeron-<version>-windows-x86_64-setup.exe`
-- **Linux** — `zeron-<version>-linux-<arch>.tar.gz` を展開し、中の `install.sh` を実行
+- **macOS**（Apple Silicon、macOS 13 以降）— `nia-<version>-macos-arm64.dmg`
+- **Windows** — `nia-<version>-windows-x86_64-setup.exe`
+- **Linux** — `nia-<version>-linux-<arch>.tar.gz` を展開し、中の `install.sh` を実行
 
 アカウントもネットワーク接続も不要で、セッションはお使いのデバイスに保存されます。デスクトップアプリは [zgx](https://github.com/blankPen/zgx)（プラグイン・テンプレート・テーマに対応したネイティブ Rust ＋ ホットリロード対応 Luau UI）で構築されており、自動でアップデートされます。
 
@@ -22,15 +22,15 @@
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/blankPen/Nia/main/scripts/install.sh | sh
-zeron status
+nia status
 ```
 
 インストーラーはエンジンをバックグラウンドサービスとして起動し、再起動後も自動的に立ち上がります。
 
 ```bash
-zeron status      # ローカル/同期モードとエンジンの状態を確認
-zeron update      # 最新版にアップデート
-zeron daemon start|stop|restart|status
+nia status      # ローカル/同期モードとエンジンの状態を確認
+nia update      # 最新版にアップデート
+nia daemon start|stop|restart|status
 ```
 
 ## 複数デバイス間の同期（任意）
@@ -38,16 +38,16 @@ zeron daemon start|stop|restart|status
 サインインすると、あるデバイスで起動したエージェントを別のデバイスから確認したり操作したりできます。
 
 ```bash
-zeron daemon stop
-zeron login        # ローカル専用モードに戻すには zeron logout
-zeron daemon start
+nia daemon stop
+nia login        # ローカル専用モードに戻すには nia logout
+nia daemon start
 ```
 
 同じアカウントにサインインしたデバイスは、互いのワークスペースのファイルを読み書きできます。信頼できるデバイスでのみサインインしてください。既存のローカルセッションがアップロードされることはありません。
 
 ## スポンサー
 
-Zeron をスポンサーしてくださっている [The Context Company](https://www.thecontextcompany.com/) に感謝します。[GitHub でスポンサーになって](https://github.com/sponsors/zeronsh) Zeron の開発を支援することもできます。
+Nia をスポンサーしてくださっている [The Context Company](https://www.thecontextcompany.com/) に感謝します。[GitHub でスポンサーになって](https://github.com/sponsors/zeronsh) Nia の開発を支援することもできます。
 
 ---
 

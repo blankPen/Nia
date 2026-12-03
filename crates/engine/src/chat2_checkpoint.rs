@@ -42,7 +42,7 @@ pub(crate) async fn post_chat2_checkpoint(
     frontier: &[u8],
     commit_flags: &str,
     snapshot: Vec<u8>,
-    group_key: Option<&dyn zeron_sync::cipher::GroupKeySource>,
+    group_key: Option<&dyn nia_sync::cipher::GroupKeySource>,
 ) -> Result<(), CheckpointPost> {
     let base = format!("{}/chat2/{}", edge_url.trim_end_matches('/'), chat_id);
     let frontier = base64::engine::general_purpose::STANDARD.encode(frontier);
@@ -50,7 +50,7 @@ pub(crate) async fn post_chat2_checkpoint(
     // bytes: seal it before it leaves. The parts are cut from the SEALED
     // bytes, so the staged size the room counts is the sealed one — the
     // room never sees a plaintext snapshot, not even in pieces.
-    let snapshot = match zeron_sync::cipher::seal_with(group_key, &snapshot) {
+    let snapshot = match nia_sync::cipher::seal_with(group_key, &snapshot) {
         Ok(snapshot) => snapshot,
         Err(err) => {
             return Err(CheckpointPost::Failed(format!(
@@ -245,7 +245,7 @@ mod tests {
         let http = reqwest::Client::new();
         let snapshot = vec![0x5Au8; 1024];
         let key = [7u8; 32];
-        let source = zeron_sync::cipher::StaticGroupKey(Some(key));
+        let source = nia_sync::cipher::StaticGroupKey(Some(key));
 
         post_chat2_checkpoint(
             &http,
@@ -266,7 +266,7 @@ mod tests {
         let (_, body) = &heard[0];
         assert_ne!(body, &snapshot, "the checkpoint went out in the clear");
         assert_eq!(
-            zeron_sync::cipher::open(&key, body).expect("open the checkpoint"),
+            nia_sync::cipher::open(&key, body).expect("open the checkpoint"),
             snapshot,
             "what the room holds is the chat, sealed"
         );

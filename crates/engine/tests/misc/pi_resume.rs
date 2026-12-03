@@ -1,9 +1,9 @@
 //! Pi's native session id survives an idle process crash through dispatch.
 #![cfg(unix)]
 use std::{sync::Arc, time::Duration};
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::PiHarness;
-use zeron_proto::{HarnessId, RunRequest, SandboxLevel};
+use nia_engine::{EngineCore, HarnessRegistry};
+use nia_harness::PiHarness;
+use nia_proto::{HarnessId, RunRequest, SandboxLevel};
 
 #[tokio::test]
 async fn pi_idle_crash_next_dispatch_loads_stored_session() {
@@ -34,7 +34,7 @@ async fn pi_idle_crash_next_dispatch_loads_stored_session() {
             access: Default::default(),
             plan: false,
             code_mode: false,
-            zeron_mcp_only: false,
+            nia_mcp_only: false,
             attachments: Vec::new(),
             worktree: None,
             resume: None,
@@ -49,7 +49,7 @@ async fn pi_idle_crash_next_dispatch_loads_stored_session() {
             loop {
                 let entries = handle.doc().read_entries().unwrap();
                 if entries.iter().any(|entry| entry.parts.iter().any(|part|
-                    matches!(part, zeron_doc::MessagePart::Text { text, .. } if text == &format!("reply:{prompt}"))
+                    matches!(part, nia_doc::MessagePart::Text { text, .. } if text == &format!("reply:{prompt}"))
                 )) { break; }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -91,7 +91,7 @@ async fn timed_out_native_question_resolves_and_finishes_without_user_input() {
                 access: Default::default(),
                 plan: false,
                 code_mode: false,
-                zeron_mcp_only: false,
+                nia_mcp_only: false,
                 attachments: vec![],
                 worktree: None,
                 resume: None,
@@ -107,7 +107,7 @@ async fn timed_out_native_question_resolves_and_finishes_without_user_input() {
         while !core
             .sessions
             .session_status(chat)
-            .is_some_and(|s| s.status == zeron_proto::SessionStatus::AwaitingInput)
+            .is_some_and(|s| s.status == nia_proto::SessionStatus::AwaitingInput)
         {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -115,12 +115,12 @@ async fn timed_out_native_question_resolves_and_finishes_without_user_input() {
             let entries = handle.doc().read_entries().unwrap();
             if entries.iter().any(|entry| {
                 entry.parts.iter().any(|part| {
-                    matches!(part, zeron_doc::MessagePart::Input { resolved: true, .. })
+                    matches!(part, nia_doc::MessagePart::Input { resolved: true, .. })
                 })
             }) && core
                 .sessions
                 .session_status(chat)
-                .is_some_and(|s| s.status == zeron_proto::SessionStatus::Idle)
+                .is_some_and(|s| s.status == nia_proto::SessionStatus::Idle)
             {
                 break;
             }

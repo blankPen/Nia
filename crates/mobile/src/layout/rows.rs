@@ -11,12 +11,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use zeron_doc::parts::MessagePart;
-use zeron_doc::parts::MessageStatus;
-use zeron_client::workspace::WorkspaceSnapshot;
-use zeron_doc::schema::{MessageRole, SessionMessageEntry};
-use zeron_markdown::parser::{IncrementalParser, TopBlock};
-use zeron_text::WhiteSpace;
+use nia_doc::parts::MessagePart;
+use nia_doc::parts::MessageStatus;
+use nia_client::workspace::WorkspaceSnapshot;
+use nia_doc::schema::{MessageRole, SessionMessageEntry};
+use nia_markdown::parser::{IncrementalParser, TopBlock};
+use nia_text::WhiteSpace;
 
 use super::display::{ColorRole, DisplayBuilder, FadeEdge, TextRun, WidgetKind};
 use super::file_icons::file_icon_asset;
@@ -55,11 +55,11 @@ pub struct TranscriptInput {
     pub streaming: bool,
     /// The chats this workspace lists, for an agent message's sender: its
     /// live title and provider, and whether it opens.
-    pub workspace: Option<Arc<zeron_client::workspace::WorkspaceSnapshot>>,
+    pub workspace: Option<Arc<nia_client::workspace::WorkspaceSnapshot>>,
 }
 
 /// The link an agent message's sender caption opens: that chat.
-pub const OPEN_CHAT_SCHEME: &str = "zeron-chat";
+pub const OPEN_CHAT_SCHEME: &str = "nia-chat";
 
 pub(crate) fn row_key(id: &str) -> u64 {
     // FNV-1a: stable across launches so platform caches may persist keys.
@@ -78,7 +78,7 @@ pub(crate) fn next_version() -> u64 {
 
 pub(crate) struct UserBubble {
     /// `Message from [mark] Chat` over the bubble, for a message another
-    /// chat sent through Zeron's `send_message`.
+    /// chat sent through Nia's `send_message`.
     pub sender: Option<PText>,
     pub text: PText,
     pub images: Vec<String>,
@@ -342,7 +342,7 @@ impl RowBuilder {
             for part in &entry.parts {
                 let MessagePart::Tool { call, chats, .. } = part else { continue };
                 // And the chats it handed work to.
-                if zeron_proto::delegation::delegating(call).is_some() {
+                if nia_proto::delegation::delegating(call).is_some() {
                     let h = h.get_or_insert_with(|| {
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         gaps.hash(&mut h);
@@ -353,7 +353,7 @@ impl RowBuilder {
                         delegated_state(chat, workspace).hash(h);
                     }
                 }
-                for message in zeron_proto::agent_messages::outgoing_messages(call).into_iter().flatten() {
+                for message in nia_proto::agent_messages::outgoing_messages(call).into_iter().flatten() {
                     let h = h.get_or_insert_with(|| {
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         gaps.hash(&mut h);
@@ -367,7 +367,7 @@ impl RowBuilder {
         let Some(MessagePart::Text { text, .. }) = entry.parts.iter().find(|p| matches!(p, MessagePart::Text { .. })) else {
             return gaps;
         };
-        let Some((sender, _)) = zeron_proto::agent_messages::agent_message_sender(text) else {
+        let Some((sender, _)) = nia_proto::agent_messages::agent_message_sender(text) else {
             return gaps;
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -412,10 +412,10 @@ impl RowBuilder {
                 .collect::<Vec<_>>()
                 .join("\n");
             let gap = if first { Gap::First } else { Gap::Turn };
-            // Zeron waking it with what its subagents came to: nobody's words,
+            // Nia waking it with what its subagents came to: nobody's words,
             // and nothing to show (the agent goes on, as after a native
             // subagent's return).
-            if zeron_proto::delegation::wake_notice(&text).is_some() {
+            if nia_proto::delegation::wake_notice(&text).is_some() {
                 return rows;
             }
             rows.push(Placed { core: Arc::new(self.user_row(ctx, &entry.id, &text, false, workspace)), gap });
@@ -442,7 +442,7 @@ impl RowBuilder {
                 // Consecutive tools and thoughts share a group; subagent
                 // spawns never share one with ordinary tools (desktop genus).
                 MessagePart::Tool { id, call, is_error, resolved, .. }
-                    if let Some(sent) = zeron_proto::agent_messages::outgoing_messages(call) =>
+                    if let Some(sent) = nia_proto::agent_messages::outgoing_messages(call) =>
                 {
                     // A message to another chat reads as one line naming the
                     // recipient, not a tool: it leaves the group, one line
@@ -455,7 +455,7 @@ impl RowBuilder {
                     }
                 }
                 MessagePart::Tool { id, call, is_error, resolved, chats, .. }
-                    if let Some((kind, started)) = zeron_proto::delegation::delegating(call) =>
+                    if let Some((kind, started)) = nia_proto::delegation::delegating(call) =>
                 {
                     // Work handed to other chats, the same: a line each.
                     flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
@@ -540,8 +540,8 @@ impl RowBuilder {
                             rows.push(Placed { core, gap });
                         }
                         MessagePart::Input { id, questions, resolved, answers, .. } => {
-                            use zeron_proto::view::InputOutcome;
-                            let (text, white_space) = match zeron_proto::view::input_outcome(questions, *resolved, answers.as_deref()) {
+                            use nia_proto::view::InputOutcome;
+                            let (text, white_space) = match nia_proto::view::input_outcome(questions, *resolved, answers.as_deref()) {
                                 InputOutcome::Pending => (questions.first().map_or("Awaiting your answer…".to_owned(), |q| q.question.clone()), WhiteSpace::Normal),
                                 // Resolved before answers were recorded.
                                 InputOutcome::Unrecorded => ("Answered a question".to_owned(), WhiteSpace::Normal),
@@ -633,7 +633,7 @@ impl RowBuilder {
         ctx: &mut Ctx,
         entry_id: &str,
         part_id: &str,
-        message: &zeron_proto::agent_messages::OutgoingMessage,
+        message: &nia_proto::agent_messages::OutgoingMessage,
         pending: bool,
         failed: bool,
         workspace: Option<&WorkspaceSnapshot>,
@@ -655,24 +655,24 @@ impl RowBuilder {
         let key = row_key(&format!("{id}#u"));
         // An agent's message: its sender rides over the bubble, and only the
         // body under the routing header goes in it.
-        let (sender, content) = match zeron_proto::agent_messages::agent_message_sender(content) {
+        let (sender, content) = match nia_proto::agent_messages::agent_message_sender(content) {
             Some((sender, body)) => (Some(sender_caption(ctx, &sender, workspace)), body),
             None => (None, content),
         };
         // Shared parser: strips the image trailer *and* hidden Appshot context.
-        let parsed = zeron_client::attachments::parse_user_message(content);
+        let parsed = nia_client::attachments::parse_user_message(content);
         let (size, lh) = TYPE.body;
         let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
         let lh = ctx.typo.px(lh);
         // Chips stand in for their attachments (as on the desktop): those
         // leave the strip, and an image chip opens its upload on tap.
-        let mentions = zeron_proto::attachment_mentions::attachment_mentions(&parsed.text);
+        let mentions = nia_proto::attachment_mentions::attachment_mentions(&parsed.text);
         let chipped = |path: &str| mentions.iter().any(|mention| mention.names_attachment(path));
         let previews: Vec<(u32, String)> = mentions
             .iter()
             .filter(|mention| {
                 mention.is_image
-                    || zeron_proto::attachment_mentions::is_image_path(&mention.label)
+                    || nia_proto::attachment_mentions::is_image_path(&mention.label)
             })
             .filter_map(|mention| {
                 let image = parsed.images.iter().find(|image| mention.names_attachment(&image.path))?;
@@ -681,7 +681,7 @@ impl RowBuilder {
             .collect();
         let text = prepare_user_text(ctx, parsed.text.trim(), style, lh, &previews);
         // Copied text reads attachment chips as their plain label.
-        let body = zeron_proto::attachment_mentions::attachment_mention_prompt(&parsed.text);
+        let body = nia_proto::attachment_mentions::attachment_mention_prompt(&parsed.text);
         let (msize, mlh) = TYPE.small;
         let mstyle = ctx.typo.style(Family::Sans, Weight::Medium, false, msize);
         // Only images go to image widgets; other files (desktop-sent ZIPs)
@@ -690,12 +690,12 @@ impl RowBuilder {
             .images
             .into_iter()
             .filter(|i| !chipped(&i.path))
-            .partition(|i| zeron_proto::attachment_mentions::is_image_path(&i.path));
+            .partition(|i| nia_proto::attachment_mentions::is_image_path(&i.path));
         let images = images.into_iter().map(|i| i.path).collect();
         let files = others
             .iter()
             .map(|f| {
-                let name = zeron_proto::attachment_mentions::attachment_display_name(&f.name);
+                let name = nia_proto::attachment_mentions::attachment_display_name(&f.name);
                 (file_icon_asset(name), prepare_plain(ctx, name, mstyle, ctx.typo.px(mlh), ColorRole::Text, WhiteSpace::Pre))
             })
             .collect();
@@ -739,7 +739,7 @@ struct UserChip {
 
 /// The link an image chip opens: the host attachment ref, percent-encoded.
 fn image_preview_link(reference: &str) -> String {
-    let mut out = String::from("zeron-preview://image?ref=");
+    let mut out = String::from("nia-preview://image?ref=");
     for byte in reference.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(byte as char);
@@ -751,11 +751,11 @@ fn image_preview_link(reference: &str) -> String {
 }
 
 /// The chips a sent prompt's canonical links read as, like the desktop's:
-/// files and folders (`zeron-file:`), skills and commands (`zeron-invoke:`),
-/// and attachments (`zeron-image:` / `zeron-attachment:`), in text order.
+/// files and folders (`nia-file:`), skills and commands (`nia-invoke:`),
+/// and attachments (`nia-image:` / `nia-attachment:`), in text order.
 /// `previews` pairs image chip numbers with the uploads they open.
 fn user_chips(body: &str, previews: &[(u32, String)]) -> Vec<UserChip> {
-    let mut chips: Vec<UserChip> = zeron_proto::file_mentions::file_mention_links(body)
+    let mut chips: Vec<UserChip> = nia_proto::file_mentions::file_mention_links(body)
         .into_iter()
         .map(|link| UserChip {
             icon: if link.is_dir { "fileicon-folders-folder".to_owned() } else { file_icon_asset(&link.path) },
@@ -764,15 +764,15 @@ fn user_chips(body: &str, previews: &[(u32, String)]) -> Vec<UserChip> {
             open: None,
         })
         .collect();
-    chips.extend(zeron_proto::invocation::invocation_links(body).into_iter().map(|(range, invocation)| UserChip {
+    chips.extend(nia_proto::invocation::invocation_links(body).into_iter().map(|(range, invocation)| UserChip {
         range,
         label: invocation.name().to_owned(),
         icon: if invocation.prefix() == '/' { "command" } else { "wand.and.stars" }.to_owned(),
         open: None,
     }));
-    chips.extend(zeron_proto::attachment_mentions::attachment_mentions(body).into_iter().map(|mention| {
+    chips.extend(nia_proto::attachment_mentions::attachment_mentions(body).into_iter().map(|mention| {
         let is_image = mention.is_image
-            || zeron_proto::attachment_mentions::is_image_path(&mention.label);
+            || nia_proto::attachment_mentions::is_image_path(&mention.label);
         UserChip {
             range: mention.range,
             icon: if is_image { "photo".to_owned() } else { file_icon_asset(&mention.label) },
@@ -820,7 +820,7 @@ fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, l
         }
         let start = text.len();
         text.push_str(piece);
-        spans.push(zeron_text::Span {
+        spans.push(nia_text::Span {
             range: start..text.len(),
             style: style.id,
             pad_start: pad.0,
@@ -848,14 +848,14 @@ fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, l
         at = chip.range.end;
     }
     push(&mut text, &body[at..], (0.0, 0.0), false, None);
-    let p = zeron_text::prepare(
+    let p = nia_text::prepare(
         &ctx.typo.book,
         ctx.cache,
         &text,
         &spans,
-        &zeron_text::PrepareOptions {
+        &nia_text::PrepareOptions {
             white_space: WhiteSpace::PreWrap,
-            overflow_wrap: zeron_text::OverflowWrap::Anywhere,
+            overflow_wrap: nia_text::OverflowWrap::Anywhere,
             ..Default::default()
         },
     );
@@ -894,7 +894,7 @@ fn notice_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, message: &str) -> Ro
     let (size, lh) = TYPE.small;
     let style = ctx.typo.style(Family::Sans, Weight::Medium, false, size);
     let lh = ctx.typo.px(lh);
-    let action = zeron_proto::run_errors::provider_problem(message).map(|problem| ("sign-in", problem.action_label()));
+    let action = nia_proto::run_errors::provider_problem(message).map(|problem| ("sign-in", problem.action_label()));
     RowCore {
         key: row_key(&format!("{entry_id}#{part_id}")),
         version: next_version(),
@@ -908,8 +908,8 @@ fn notice_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, message: &str) -> Ro
     }
 }
 
-fn delegated_lead(kind: zeron_proto::delegation::DelegatingKind, failed: bool) -> &'static str {
-    use zeron_proto::delegation::DelegatingKind;
+fn delegated_lead(kind: nia_proto::delegation::DelegatingKind, failed: bool) -> &'static str {
+    use nia_proto::delegation::DelegatingKind;
     match (kind, failed) {
         (DelegatingKind::Subagents, false) => "Delegated to",
         (DelegatingKind::Subagents, true) => "Couldn't delegate to",
@@ -929,7 +929,7 @@ fn delegated_row_core(
     part: &str,
     lead: &str,
     chat: Option<&String>,
-    one: &zeron_proto::delegation::Delegating,
+    one: &nia_proto::delegation::Delegating,
     pending: bool,
     workspace: Option<&WorkspaceSnapshot>,
 ) -> RowCore {
@@ -966,17 +966,17 @@ fn delegated_row_core(
 fn delegated_state(chat: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<(&'static str, ColorRole)> {
     let row = workspace?.session(chat)?;
     match row.indicator {
-        zeron_proto::ChatIndicator::Working | zeron_proto::ChatIndicator::Waiting => Some(("Working", ColorRole::TextTertiary)),
-        zeron_proto::ChatIndicator::AwaitingInput => Some(("Needs you", ColorRole::Warning)),
-        zeron_proto::ChatIndicator::Errored => Some(("Failed", ColorRole::Danger)),
-        zeron_proto::ChatIndicator::Completed | zeron_proto::ChatIndicator::Idle => None,
+        nia_proto::ChatIndicator::Working | nia_proto::ChatIndicator::Waiting => Some(("Working", ColorRole::TextTertiary)),
+        nia_proto::ChatIndicator::AwaitingInput => Some(("Needs you", ColorRole::Warning)),
+        nia_proto::ChatIndicator::Errored => Some(("Failed", ColorRole::Danger)),
+        nia_proto::ChatIndicator::Completed | nia_proto::ChatIndicator::Idle => None,
     }
 }
 
 /// An agent message's sender as this workspace lists it: its live title
 /// (the header's for an untitled or unlisted chat), its provider, and
 /// whether it is listed (and so opens).
-fn sender_chat(sender: &zeron_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> (String, Option<String>, bool) {
+fn sender_chat(sender: &nia_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> (String, Option<String>, bool) {
     let row = workspace.and_then(|ws| ws.session(&sender.chat_id));
     let title = row
         .filter(|row| row.has_title)
@@ -996,7 +996,7 @@ fn recipient_chat(key: &str, workspace: Option<&WorkspaceSnapshot>) -> (String, 
             .values()
             .map(|row| (row.id.as_str(), row.has_title.then_some(row.title.as_str())))
             .collect();
-        ws.session(zeron_proto::agent_messages::resolve_chat_key(key, &chats)?)
+        ws.session(nia_proto::agent_messages::resolve_chat_key(key, &chats)?)
     });
     let Some(row) = row else {
         return (key.split_whitespace().collect::<Vec<_>>().join(" "), None, None);
@@ -1010,7 +1010,7 @@ fn recipient_chat(key: &str, workspace: Option<&WorkspaceSnapshot>) -> (String, 
 /// `Message from [mark] Chat`, the desktop's caption over an agent-sent
 /// bubble: the sending chat's provider mark (a chat glyph when unknown) and
 /// title, which opens that chat when the workspace lists it.
-fn sender_caption(ctx: &mut Ctx, sender: &zeron_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> PText {
+fn sender_caption(ctx: &mut Ctx, sender: &nia_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> PText {
     let (title, harness, known) = sender_chat(sender, workspace);
     chat_caption(ctx, "Message from", &title, harness.as_deref(), known.then_some(sender.chat_id.as_str()))
 }
@@ -1046,11 +1046,11 @@ fn chat_caption_with(
         text.push_str(word);
     }
     let mut spans = vec![
-        zeron_text::Span { range: 0..split, style: regular.id, pad_start: 0.0, pad_end: 0.0, atomic: false, inline_box: None },
-        zeron_text::Span { range: split..named, style: medium.id, pad_start: mark + 4.0, pad_end: 0.0, atomic: false, inline_box: None },
+        nia_text::Span { range: 0..split, style: regular.id, pad_start: 0.0, pad_end: 0.0, atomic: false, inline_box: None },
+        nia_text::Span { range: split..named, style: medium.id, pad_start: mark + 4.0, pad_end: 0.0, atomic: false, inline_box: None },
     ];
     if note.is_some() {
-        spans.push(zeron_text::Span { range: named..text.len(), style: regular.id, pad_start: 0.0, pad_end: 0.0, atomic: false, inline_box: None });
+        spans.push(nia_text::Span { range: named..text.len(), style: regular.id, pad_start: 0.0, pad_end: 0.0, atomic: false, inline_box: None });
     }
     let icon = harness.map_or_else(|| "bubble.left".to_owned(), |h| format!("brand:{h}"));
     // One link (one tap target, one accessibility element): the chat.
@@ -1060,12 +1060,12 @@ fn chat_caption_with(
     if let Some((_, ink)) = note {
         paints.push(paint_in(ink, None));
     }
-    let p = zeron_text::prepare(
+    let p = nia_text::prepare(
         &ctx.typo.book,
         ctx.cache,
         &text,
         &spans,
-        &zeron_text::PrepareOptions { white_space: WhiteSpace::Pre, ..Default::default() },
+        &nia_text::PrepareOptions { white_space: WhiteSpace::Pre, ..Default::default() },
     );
     PText {
         p,
@@ -1097,7 +1097,7 @@ fn switch_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, from: (&str, Option<
         // padding the logo is drawn in.
         text.push_str(if harness.is_some() { "\u{2060}" } else { piece });
         let pad = if harness.is_some() { mark + 4.0 } else { 0.0 };
-        spans.push(zeron_text::Span { range: start..text.len(), style: style.id, pad_start: pad, pad_end: 0.0, atomic: harness.is_some(), inline_box: None });
+        spans.push(nia_text::Span { range: start..text.len(), style: style.id, pad_start: pad, pad_end: 0.0, atomic: harness.is_some(), inline_box: None });
         if let Some(harness) = harness {
             marks.push((spans.len() - 1, format!("brand:{harness}")));
         }
@@ -1110,12 +1110,12 @@ fn switch_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, from: (&str, Option<
         .iter()
         .map(|_| super::markdown::SpanPaint { color: ColorRole::TextSecondary, decoration: super::display::Decoration::None, link: None, chip: false })
         .collect();
-    let p = zeron_text::prepare(
+    let p = nia_text::prepare(
         &ctx.typo.book,
         ctx.cache,
         &text,
         &spans,
-        &zeron_text::PrepareOptions { white_space: WhiteSpace::Normal, overflow_wrap: zeron_text::OverflowWrap::Anywhere, ..Default::default() },
+        &nia_text::PrepareOptions { white_space: WhiteSpace::Normal, overflow_wrap: nia_text::OverflowWrap::Anywhere, ..Default::default() },
     );
     let copy_text = format!("Switched from {} to {}", from.0, to.0);
     RowCore {

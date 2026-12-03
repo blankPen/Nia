@@ -22,28 +22,28 @@ group key (`README.md` has the API).
 From npm — this is the short path:
 
 ```sh
-npm i -g zeron-relay            # no dependencies; Node ≥ 22.18
-zeron-relay                     # [relay] listening on http://127.0.0.1:27641
-zeron-relay --help
+npm i -g nia-relay            # no dependencies; Node ≥ 22.18
+nia-relay                     # [relay] listening on http://127.0.0.1:27641
+nia-relay --help
 ```
 
-`zeron-relay` defaults to `~/.zeron/relay.sqlite`; `--host`, `--port`,
-`--data-dir`, and `--db` override that, and the old `ZERON_RELAY_*` variables
-still work. Without installing: `npx zeron-relay`.
+`nia-relay` defaults to `~/.nia/relay.sqlite`; `--host`, `--port`,
+`--data-dir`, and `--db` override that, and the old `NIA_RELAY_*` variables
+still work. Without installing: `npx nia-relay`.
 
 From a checkout (development, or if you prefer sources):
 
 ```sh
 cd relay
 npm test                 # no dependencies to install
-npm start                # db ./zeron-relay.sqlite
+npm start                # db ./nia-relay.sqlite
 ```
 
 Then point the app at it (the default already is that address):
 
 ```sh
-ZERON_RELAY_URL=http://127.0.0.1:27641 zeron        # CLI / headless
-ZERON_RELAY_URL=http://127.0.0.1:27641 zeron-zgx    # desktop app
+NIA_RELAY_URL=http://127.0.0.1:27641 nia        # CLI / headless
+NIA_RELAY_URL=http://127.0.0.1:27641 nia-zgx    # desktop app
 ```
 
 The pairing code is generated **on the device**, never by the relay: open
@@ -55,42 +55,42 @@ devices must use the same relay URL.
 ### 1. Install the package and the data directory
 
 ```sh
-sudo npm i -g zeron-relay
-sudo install -d -o zeron -g zeron /var/lib/zeron
+sudo npm i -g nia-relay
+sudo install -d -o nia -g nia /var/lib/nia
 ```
 
 That is the whole install: no source copy, no `npm install` per host. (Upgrade
-with `sudo npm i -g zeron-relay@latest`.)
+with `sudo npm i -g nia-relay@latest`.)
 
 ### 2. Run it as a service
 
 The CLI prints a unit already pinned to this machine's Node and package paths:
 
 ```sh
-zeron-relay systemd-unit --user zeron --data-dir /var/lib/zeron \
-  | sudo tee /etc/systemd/system/zeron-relay.service
+nia-relay systemd-unit --user nia --data-dir /var/lib/nia \
+  | sudo tee /etc/systemd/system/nia-relay.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now zeron-relay
-curl -s http://127.0.0.1:27641/health   # {"ok":true,"service":"zeron-relay"}
-journalctl -u zeron-relay -f            # logs
+sudo systemctl enable --now nia-relay
+curl -s http://127.0.0.1:27641/health   # {"ok":true,"service":"nia-relay"}
+journalctl -u nia-relay -f            # logs
 ```
 
 The generated unit is the one below (`User`, `ExecStart`, and
-`ReadWritePaths=/var/lib/zeron` filled in). Edit it if your layout differs —
+`ReadWritePaths=/var/lib/nia` filled in). Edit it if your layout differs —
 but keep the hardening it carries:
 
 ```ini
 [Unit]
-Description=Zeron relay
+Description=Nia relay
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=zeron
-Group=zeron
-WorkingDirectory=/var/lib/zeron
-ExecStart=/usr/bin/node /usr/local/lib/node_modules/zeron-relay/bin/zeron-relay.ts --host 127.0.0.1 --port 27641 --db /var/lib/zeron/relay.sqlite
+User=nia
+Group=nia
+WorkingDirectory=/var/lib/nia
+ExecStart=/usr/bin/node /usr/local/lib/node_modules/nia-relay/bin/nia-relay.ts --host 127.0.0.1 --port 27641 --db /var/lib/nia/relay.sqlite
 Restart=on-failure
 RestartSec=3
 # The relay keeps ciphertext only, but it is still the one place devices trust:
@@ -99,7 +99,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/lib/zeron
+ReadWritePaths=/var/lib/nia
 
 [Install]
 WantedBy=multi-user.target
@@ -146,24 +146,24 @@ server {
 Then every device uses:
 
 ```sh
-ZERON_RELAY_URL=https://relay.example.com
+NIA_RELAY_URL=https://relay.example.com
 ```
 
 A desktop app launched from Finder has no shell environment: write the URL to
-`<data dir>/relay-url` instead (one line, e.g. `~/.zeron/relay-url`). The
-environment, when set, still wins over the file. `ZERON_EDGE_URL` and, for the
-desktop app, `ZERON_ZGX_EDGE` are accepted as legacy names for the same thing.
+`<data dir>/relay-url` instead (one line, e.g. `~/.nia/relay-url`). The
+environment, when set, still wins over the file. `NIA_EDGE_URL` and, for the
+desktop app, `NIA_ZGX_EDGE` are accepted as legacy names for the same thing.
 
 Firewall: expose **443 only**; the relay stays bound to `127.0.0.1`.
 
 ## Data and backup
 
-Everything is in the SQLite file (`ZERON_RELAY_DB`), in WAL mode. Public keys,
+Everything is in the SQLite file (`NIA_RELAY_DB`), in WAL mode. Public keys,
 membership, ciphertext, and timing — no private key, group key, or plaintext
 chat. Back it up with SQLite's own tool so a running relay stays consistent:
 
 ```sh
-sudo -u zeron sqlite3 /var/lib/zeron/relay.sqlite ".backup '/var/lib/zeron/relay-$(date +%F).sqlite'"
+sudo -u nia sqlite3 /var/lib/nia/relay.sqlite ".backup '/var/lib/nia/relay-$(date +%F).sqlite'"
 ```
 
 Copying the `.sqlite`, `-wal` and `-shm` files together works too, but stop the
@@ -173,8 +173,8 @@ local data, so they can pair again.
 ## Upgrading
 
 ```sh
-sudo npm i -g zeron-relay@latest
-sudo systemctl restart zeron-relay     # launchd: launchctl kickstart -k gui/$(id -u)/sh.zeron.relay
+sudo npm i -g nia-relay@latest
+sudo systemctl restart nia-relay     # launchd: launchctl kickstart -k gui/$(id -u)/sh.nia.relay
 ```
 
 The package version is independent of the app; devices do not need to match it
@@ -183,11 +183,11 @@ The package version is independent of the app; devices do not need to match it
 safe. Back up first anyway — there is no down-migration if a future change
 rewrites a table.
 
-Rolling back is the same command with `zeron-relay@<previous>`.
+Rolling back is the same command with `nia-relay@<previous>`.
 
 ## Publishing the npm package (maintainers)
 
-The package is `zeron-relay` (zero runtime dependencies). Node refuses to strip
+The package is `nia-relay` (zero runtime dependencies). Node refuses to strip
 TypeScript under `node_modules`, so published artifacts are compiled:
 
 ```sh

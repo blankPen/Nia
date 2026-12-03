@@ -11,7 +11,7 @@
 ## Status
 
 **Phases 0–6 are implemented on the Rust/Node side** (2026-12-03). Pairing is
-the default identity of the engine, the `zeron` CLI, zgx onboarding and the
+the default identity of the engine, the `nia` CLI, zgx onboarding and the
 mobile FFI; the engine's RPC surface is pairing + sign-out and serves no
 account calls; legacy `orgs/` trees are migrated under a group tree whose
 group the first pairing code proposes; a device that paired keeps the chats it
@@ -25,15 +25,15 @@ checkpoints) are sealed; the **platform apps** (Swift/Kotlin) still sign in the
 old way, although the FFI now offers the whole pairing surface; and two
 surfaces the hosted edge used to carry have no relay route yet — `/plugin-keys`
 (plugin authorship reads as unknown until a directory exists) and error
-telemetry (now opt-in through `ZERON_TELEMETRY_URL`). The WorkOS account path
+telemetry (now opt-in through `NIA_TELEMETRY_URL`). The WorkOS account path
 still compiles in the engine/client for that mobile UI, but no server answers
 it.
 
 **The hosted Workers edge was deleted on 2026-12-03.** `edge/` is gone, and
 with it the cloud account routes, the Workers rooms and the Cloudflare deploy
-workflow; `relay/` is the only server. The engine, the `zeron` CLI and the
+workflow; `relay/` is the only server. The engine, the `nia` CLI and the
 desktop app default to the relay's own address (`http://127.0.0.1:27641`) and
-take `ZERON_RELAY_URL` as the override (see `relay/DEPLOY.md`).
+take `NIA_RELAY_URL` as the override (see `relay/DEPLOY.md`).
 
 | Phase | State | Where |
 |---|---|---|
@@ -104,7 +104,7 @@ No users, no emails, no passwords, no organizations, no invitations.
 | Concern | Today |
 |---|---|
 | Client identity | `crates/client/src/auth.rs`: WorkOS paste-code/loopback flow → access/refresh tokens, `org_id` claim |
-| Sign-in entry | `apps/zeron/src/engine_commands.rs:25` → `crates/engine/src/lib.rs:1433 terminal_sign_in` |
+| Sign-in entry | `apps/nia/src/engine_commands.rs:25` → `crates/engine/src/lib.rs:1433 terminal_sign_in` |
 | Edge auth | `edge/src/auth-routes.ts` (WorkOS exchange/refresh/orgs/me/invitations), `edge/src/workos.ts` |
 | Token verification | `edge/src/auth.ts` verifies WorkOS JWKS |
 | Room identity | Every room URL carries `org_id` (`crates/client/src/live/urls.rs`): `/registry/{org}/ws`, `/registry/{org}/rows`, `/registry/{org}/push`, `/chat2/{chat}/ws`, `/preview/{org}/ws` |
@@ -117,7 +117,7 @@ No users, no emails, no passwords, no organizations, no invitations.
 ## Target model
 
 - **device_id** — Ed25519 public-key fingerprint, generated on first run and
-  stored locally (`~/.zeron/device.json`, mode 0600). The device also holds an
+  stored locally (`~/.nia/device.json`, mode 0600). The device also holds an
   X25519 key for group-key wrapping.
 - **group_id** — created by a successful pairing; a device may belong to several
   groups.
@@ -239,7 +239,7 @@ Room URLs keep their shape but the path segment becomes `group_id`:
 - `apps/zgx/src/auth.rs`: sign-in → pairing (show own code, enter a code, peer
   list).
 - `apps/zgx/src/engine/manager.rs`: drop staging/production split and
-  `ZERON_ZGX_ENGINE_PRODUCTION`.
+  `NIA_ZGX_ENGINE_PRODUCTION`.
 - `apps/zgx/src/carried_settings.rs`: remove org carry-over.
 - `apps/zgx/ui/`: Settings → Devices (own code with countdown, paired devices,
   revoke, pending claims).
@@ -276,9 +276,9 @@ Room URLs keep their shape but the path segment becomes `group_id`:
 
 ## Migration
 
-- Local data: one-time move `~/.zeron/orgs/<org>/<user>/` →
-  `~/.zeron/groups/<group>/`, one fresh group per distinct old org. Back up
-  `~/.zeron` first; keep the old tree read-only for one release; gate behind a
+- Local data: one-time move `~/.nia/orgs/<org>/<user>/` →
+  `~/.nia/groups/<group>/`, one fresh group per distinct old org. Back up
+  `~/.nia` first; keep the old tree read-only for one release; gate behind a
   version marker.
 - Old synced data on the Cloudflare relay is abandoned (dev data only; the
   user's production data is local). Document this.

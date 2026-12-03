@@ -1,5 +1,5 @@
--- The accent Zeron is drawn in: the theme's own, or one of Zeron's presets
--- (crates/theme AccentPreset), each the theme's (`zeron.accents`, lighter
+-- The accent Nia is drawn in: the theme's own, or one of Nia's presets
+-- (crates/theme AccentPreset), each the theme's (`nia.accents`, lighter
 -- on dark, deeper on light, as AccentPreset::color has them). One setting
 -- for the whole app, kept across launches, as the material is
 -- (ds/material); a window takes it through `theme` (`look.theme()`).
@@ -13,22 +13,22 @@ export type Accent = { value: string, label: string, preset: boolean? }
 
 -- An accent, its name read as a string in the locale shown (`a.label`,
 -- through its message as it's asked for: read in a function, it follows).
--- Zeron's own is its name in every language.
+-- Nia's own is its name in every language.
 local function accent(value: string, preset: boolean?): Accent
 	return setmetatable({ value = value, preset = preset }, {
 		__index = function(_, field: string): string?
 			if field == "label" then
-				return if value == "zeron" then "Zeron" else locale.s(`ds.look.accent.{value}`)
+				return if value == "nia" then "Nia" else locale.s(`ds.look.accent.{value}`)
 			end
 			return nil
 		end,
 	}) :: any
 end
 
--- In Zeron's order: the theme's own, then the presets.
+-- In Nia's order: the theme's own, then the presets.
 M.ACCENTS = {
 	accent("default"),
-	accent("zeron", true),
+	accent("nia", true),
 	accent("orange", true),
 	accent("amber", true),
 	accent("green", true),
@@ -49,10 +49,10 @@ function M.find(value: string): Accent
 end
 
 -- An accent's ink, in whichever scheme draws it. The theme's own is its
--- own token (`zeron.accents.default`, the theme's `accent` as written), so
+-- own token (`nia.accents.default`, the theme's `accent` as written), so
 -- it keeps its colour inside a window that wears another.
 function M.ink(a: Accent): string
-	return `$zeron.accents.{a.value}`
+	return `$nia.accents.{a.value}`
 end
 
 -- The tokens a window overrides to wear `value` (the chosen accent by
@@ -63,12 +63,12 @@ function M.theme(value: string?): { [string]: any }?
 	if not a.preset then
 		return nil
 	end
-	return { accent = `$zeron.accents.{a.value}` }
+	return { accent = `$nia.accents.{a.value}` }
 end
 
 -- The interface's text size: its body size in points (the theme's
 -- `font.size.md`, 13, by default), every other text size and line height
--- scaled with it, the conversation's too (`zeron.prose.*`). Code has its
+-- scaled with it, the conversation's too (`nia.prose.*`). Code has its
 -- own (Settings → Appearance). Kept across launches, for the main window.
 M.TEXT_SIZES = { 12, 13, 14, 15, 16 }
 M.text_size = ui.persist("text_size", 13)
@@ -77,11 +77,11 @@ M.text_size = ui.persist("text_size", 13)
 local SIZED = {
 	"font.size.xs", "font.size.sm", "font.size.md", "font.size.lg", "font.size.xl", "font.size.xxl",
 	"font.line.xs", "font.line.sm", "font.line.md", "font.line.lg", "font.line.xl", "font.line.xxl",
-	"zeron.prose.size", "zeron.prose.line",
-	"zeron.prose.h1.size", "zeron.prose.h1.line",
-	"zeron.prose.h2.size", "zeron.prose.h2.line",
-	"zeron.prose.h3.size", "zeron.prose.h3.line",
-	"zeron.prose.small.size", "zeron.prose.small.line",
+	"nia.prose.size", "nia.prose.line",
+	"nia.prose.h1.size", "nia.prose.h1.line",
+	"nia.prose.h2.size", "nia.prose.h2.line",
+	"nia.prose.h3.size", "nia.prose.h3.line",
+	"nia.prose.small.size", "nia.prose.small.line",
 }
 
 -- The text tokens a window overrides for `size` (the chosen one by
@@ -151,7 +151,7 @@ end
 -- was. On by default; kept across launches.
 M.accented = ui.persist("accent_throughout", true)
 
--- What a window overrides while it's on (ds/tokens' `zeron.accented.*`,
+-- What a window overrides while it's on (ds/tokens' `nia.accented.*`,
 -- each following the accent worn); nothing while it's off. (Links and
 -- inline code: `accented_ink`.)
 function M.accented_theme(on: boolean?): { [string]: any }?
@@ -162,14 +162,14 @@ function M.accented_theme(on: boolean?): { [string]: any }?
 		return nil
 	end
 	return {
-		["zeron.status.working"] = "$zeron.accented.ink",
-		["zeron.status.dot.working"] = "$zeron.accented.ink",
-		["zeron.editor.match"] = "$zeron.accented.find",
-		["zeron.editor.match_current"] = "$zeron.accented.find_current",
-		["zeron.composer.token.file"] = "$zeron.accented.ink",
-		["zeron.prose.marker"] = "$zeron.accented.ink",
-		["zeron.prose.quote_rail"] = "$zeron.accented.rail",
-		["zeron.prose.code_wash"] = "$zeron.accented.code_wash",
+		["nia.status.working"] = "$nia.accented.ink",
+		["nia.status.dot.working"] = "$nia.accented.ink",
+		["nia.editor.match"] = "$nia.accented.find",
+		["nia.editor.match_current"] = "$nia.accented.find_current",
+		["nia.composer.token.file"] = "$nia.accented.ink",
+		["nia.prose.marker"] = "$nia.accented.ink",
+		["nia.prose.quote_rail"] = "$nia.accented.rail",
+		["nia.prose.code_wash"] = "$nia.accented.code_wash",
 	}
 end
 
@@ -180,7 +180,7 @@ end
 function M.accented_ink(own: any): () -> any
 	return function(): any
 		if M.accented:get() then
-			return "$zeron.accented.ink"
+			return "$nia.accented.ink"
 		end
 		return if type(own) == "function" then own() else own
 	end

@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
-use zeron_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
+use nia_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 
 /// Bound on a state query (`get_state`, `get_entries`) a turn's end waits on.
 /// Pi answers them at once even mid-run; silence past this is a wedged
@@ -63,11 +63,11 @@ impl Default for PiHarness {
     }
 }
 /// The first Pi with `--no-mcp`: its built-in MCP (the user's `mcp.json`
-/// servers) off for the run, while Zeron's servers, which ride its own
+/// servers) off for the run, while Nia's servers, which ride its own
 /// extension (`mcp.rs`), still load.
 const NO_MCP_SINCE: semver::Version = semver::Version::new(1, 0, 4);
 
-/// `--no-mcp` for a run with only Zeron's MCP servers, where a Pi of
+/// `--no-mcp` for a run with only Nia's MCP servers, where a Pi of
 /// `version` knows it; an older one (or one whose version can't be read)
 /// keeps its own servers rather than refusing to start.
 fn no_mcp_arg(version: Option<semver::Version>) -> Option<String> {
@@ -87,7 +87,7 @@ impl PiHarness {
         self
     }
     /// Pi's settings/credentials directory (`PI_CODING_AGENT_DIR`) for the
-    /// child and for Zeron's own reads of it; defaults to the inherited one.
+    /// child and for Nia's own reads of it; defaults to the inherited one.
     pub fn with_agent_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.agent_dir = Some(path.into());
         self
@@ -156,8 +156,8 @@ impl PiHarness {
         &self,
         cwd: &Path,
         args: &[String],
-        mcp: Option<&zeron_proto::McpServer>,
-        extra_mcp: &[zeron_proto::McpServer],
+        mcp: Option<&nia_proto::McpServer>,
+        extra_mcp: &[nia_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
     ) -> Result<Process, HarnessError> {
         let exe = self.resolve_executable()?;
@@ -360,13 +360,13 @@ impl Harness for PiHarness {
             )
             .await
     }
-    async fn commands(&self) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+    async fn commands(&self) -> Result<Vec<nia_proto::SlashCommand>, HarnessError> {
         self.commands_for(&std::env::current_dir()?).await
     }
     async fn commands_for(
         &self,
         cwd: &Path,
-    ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+    ) -> Result<Vec<nia_proto::SlashCommand>, HarnessError> {
         self.workspace_commands
             .get(cwd, async {
                 Ok(catalog::commands(&self.probe(cwd, false).await?))
@@ -376,7 +376,7 @@ impl Harness for PiHarness {
     async fn skills(
         &self,
         cwd: &Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<nia_proto::invocation::Skill>>, HarnessError> {
         let mut skills = crate::skills::discover(HarnessId::Pi, cwd).await?;
         let commands = self.commands_for(cwd).await?;
         crate::skills::attach_advertised_commands(HarnessId::Pi, &mut skills, &commands);
@@ -420,7 +420,7 @@ impl Harness for PiHarness {
             request.resume = None;
         }
         let mut args = args;
-        if request.zeron_mcp_only {
+        if request.nia_mcp_only {
             let version = self
                 .resolve_executable()
                 .ok()
@@ -582,7 +582,7 @@ impl Runner {
         self.process.dialogs.cancel(&self.process.transport.client);
         self.emit(AgentEvent::Done {
             status: if self.interrupted {
-                zeron_proto::DoneStatus::Interrupted
+                nia_proto::DoneStatus::Interrupted
             } else {
                 self.norm.status()
             },
@@ -627,7 +627,7 @@ impl Runner {
         self.submit(text, images, false)
     }
     async fn bootstrap(&mut self, backlog: &mut Vec<Value>) -> Result<Value, HarnessError> {
-        // Pi defaults to one-at-a-time. Zeron's pending steers belong together
+        // Pi defaults to one-at-a-time. Nia's pending steers belong together
         // at the next model step. Pi persists this in its global settings, so
         // select it only while no mode is configured: an explicit choice (the
         // user's, or `/steering` in a chat) is never overwritten.
@@ -1292,7 +1292,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod zeron_mcp_only_tests {
+mod nia_mcp_only_tests {
     use super::no_mcp_arg;
 
     /// `--no-mcp` only for a Pi that knows it.

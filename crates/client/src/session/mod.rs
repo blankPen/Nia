@@ -17,13 +17,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use tokio::sync::watch;
-use zeron_doc::{
+use nia_doc::{
     CommandBasedOn, MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage,
     SessionCommandEntry, SessionCommandPayload, SessionCommandStatus, SessionDoc,
     SessionMessageEntry,
 };
-use zeron_sync::attachment_store::{HeldBody, HeldPayload, HeldSend, HeldUpload};
-use zeron_proto::{
+use nia_sync::attachment_store::{HeldBody, HeldPayload, HeldSend, HeldUpload};
+use nia_proto::{
     ChatIndicator, ContextUsage, RunRequest, SandboxLevel, UserInputAnswer, WorktreeSpec,
 };
 
@@ -384,8 +384,8 @@ impl SessionCore {
                 // key; an account or dev client has none and keeps the
                 // pre-pairing behaviour.
                 group_key: client.credentials.group_key().map(|key| {
-                    Arc::new(zeron_sync::cipher::StaticGroupKey(Some(key)))
-                        as Arc<dyn zeron_sync::cipher::GroupKeySource>
+                    Arc::new(nia_sync::cipher::StaticGroupKey(Some(key)))
+                        as Arc<dyn nia_sync::cipher::GroupKeySource>
                 }),
             },
         );
@@ -404,9 +404,9 @@ impl SessionCore {
     fn relay_route(
         &self,
         client: &Arc<ClientInner>,
-        chat: &zeron_proto::Chat,
+        chat: &nia_proto::Chat,
     ) -> crate::live::room::RelayRoute {
-        use zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY;
+        use nia_proto::relay_gen::CHAT_RELAY_CAPABILITY;
         let workspace = client.workspace.snapshot();
         let device = workspace.device(&chat.device_id);
         let host_online = device.is_some_and(|d| d.online);
@@ -453,7 +453,7 @@ impl SessionCore {
     /// Serialized doc write, then an incremental refresh.
     pub(crate) fn write<R>(
         &self,
-        f: impl FnOnce(&SessionDoc) -> std::result::Result<R, zeron_doc::DocError>,
+        f: impl FnOnce(&SessionDoc) -> std::result::Result<R, nia_doc::DocError>,
     ) -> Result<R> {
         let result = {
             let _gate = lock(&self.write_gate);
@@ -731,7 +731,7 @@ impl SessionCore {
             .client()
             .ok()
             .and_then(|client| client.workspace.chat(&self.chat_id))
-            .is_some_and(|chat| zeron_proto::is_cloud_device(&chat.device_id, ""));
+            .is_some_and(|chat| nia_proto::is_cloud_device(&chat.device_id, ""));
         let entry = SessionCommandEntry {
             id,
             payload,
@@ -741,7 +741,7 @@ impl SessionCore {
                 turn_id: Some(turn_id),
                 frontier: None,
             }),
-            expires_at: Some(now + zeron_doc::command_ttl_ms(cloud)),
+            expires_at: Some(now + nia_doc::command_ttl_ms(cloud)),
             status: SessionCommandStatus::Pending,
             resolution: None,
         };
@@ -1267,14 +1267,14 @@ impl SessionHandle {
             && !client.is_demo()
         {
             return Err(ClientError::Unsupported(
-                "the host is too old for image attachments — update Zeron on it".into(),
+                "the host is too old for image attachments — update Nia on it".into(),
             ));
         }
         // A legacy Cloud machine may be asleep: the bytes go to the edge's
         // store, and the message waits until they're there.
         let via_store = !request.attachments.is_empty()
             && client.live().is_some()
-            && zeron_proto::is_cloud_device(&chat.device_id, "")
+            && nia_proto::is_cloud_device(&chat.device_id, "")
             && composer.host.capabilities.attachment_store;
         let refs = client.stage_attachments(
             &self.core.chat_id,
@@ -1343,7 +1343,7 @@ impl SessionHandle {
                     access: config.map(|c| c.access).unwrap_or_default(),
                     plan: config.is_some_and(|c| c.plan),
                     code_mode: false,
-                    zeron_mcp_only: false,
+                    nia_mcp_only: false,
                     resume: None,
                     attachments: refs.clone(),
                     worktree: request.worktree.clone(),
@@ -1616,7 +1616,7 @@ impl SessionHandle {
         };
         let reply = self
             .queue_rpc(
-                zeron_rpc::methods::BEGIN_QUEUED_MESSAGE_EDIT,
+                nia_rpc::methods::BEGIN_QUEUED_MESSAGE_EDIT,
                 serde_json::json!({
                     "chatId": self.core.chat_id,
                     "id": id,
@@ -1655,7 +1655,7 @@ impl SessionHandle {
 
     pub async fn renew_queued_edit(&self, lease: &QueueEditLease) -> bool {
         self.queue_rpc(
-            zeron_rpc::methods::RENEW_QUEUED_MESSAGE_EDIT,
+            nia_rpc::methods::RENEW_QUEUED_MESSAGE_EDIT,
             serde_json::json!({
                 "chatId": self.core.chat_id,
                 "id": lease.row_id,
@@ -1683,7 +1683,7 @@ impl SessionHandle {
             params["text"] = serde_json::Value::String(text);
         }
         match self
-            .queue_rpc(zeron_rpc::methods::FINISH_QUEUED_MESSAGE_EDIT, params)
+            .queue_rpc(nia_rpc::methods::FINISH_QUEUED_MESSAGE_EDIT, params)
             .await
         {
             Ok(value) => match value.get("outcome").and_then(|o| o.as_str()) {
@@ -1715,9 +1715,9 @@ impl SessionHandle {
             self.core.recompute_composer(&client);
         }
         let method = match action {
-            QueueAction::SendNow => zeron_rpc::methods::SEND_QUEUED_MESSAGE_NOW,
-            QueueAction::Steer => zeron_rpc::methods::STEER_QUEUED_MESSAGE_NOW,
-            QueueAction::Remove => zeron_rpc::methods::REMOVE_QUEUED_MESSAGE,
+            QueueAction::SendNow => nia_rpc::methods::SEND_QUEUED_MESSAGE_NOW,
+            QueueAction::Steer => nia_rpc::methods::STEER_QUEUED_MESSAGE_NOW,
+            QueueAction::Remove => nia_rpc::methods::REMOVE_QUEUED_MESSAGE,
         };
         let result = self
             .queue_rpc(

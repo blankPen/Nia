@@ -104,7 +104,7 @@ export const validateOp = (op: Op): string | null => {
 };
 
 /** The choices a `cloudAgents` row holds for its agent on Cloud. */
-const CLOUD_AGENT_FIELDS = new Set(["nativeSubagents", "codeMode", "zeronMcpOnly"]);
+const CLOUD_AGENT_FIELDS = new Set(["nativeSubagents", "codeMode", "niaMcpOnly"]);
 
 export interface ApplyResult {
   /** Undefined only for an `update` op on a missing row (nothing to store). */

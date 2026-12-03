@@ -6,7 +6,7 @@
 --   test_place_art       the wallpaper shows (the footer stands over it)
 --   test_place_effect    "none" | "dither" | "ascii" | "halftone" | "scanlines"
 --   test_place_dark      the theme
---   test_place_project   "zeron", "atlas", "none"
+--   test_place_project   "nia", "atlas", "none"
 --   test_place_branch    the branch chosen
 --   test_place_checkout  "worktree" | "local"
 --   test_place_usage     { tokens, window } or nil
@@ -26,7 +26,7 @@ ds.setup()
 -- and the trays' 24, read as the fixture loads: set it, then reload.)
 -- (A test sets the shared `test_place_hot_radii` before the fixture loads.)
 if ui.state("test_place_radii", "default"):peek() == "hot" or ui.shared("test_place_hot_radii", false):peek() == true then
-	ui.theme.tokens { zeron = { composer = { radius = 36, tray = { radius = 24 } } } }
+	ui.theme.tokens { nia = { composer = { radius = 36, tray = { radius = 24 } } } }
 end
 
 local art = ui.state("test_place_art", true)
@@ -45,7 +45,7 @@ local fixed = ui.state("test_place_fixed", nil :: Composer.Fixed?)
 -- theme's values follows it too.
 ui.effect(function()
 	ui.theme.follow_system(false)
-	ui.theme.current:set(if dark:get() then "zeron-dark" else "zeron-light")
+	ui.theme.current:set(if dark:get() then "nia-dark" else "nia-light")
 end)
 
 -- (For tests: what zgx's own menu tokens resolve to beside ours, as the
@@ -56,7 +56,7 @@ ui.effect(function()
 	menu_tokens:set {
 		menu_bg = tostring(ui.theme.get("menu.bg")),
 		menu_hover = tostring(ui.theme.get("menu.hover")),
-		tint = tostring(ui.theme.get("zeron.menu.tint")),
+		tint = tostring(ui.theme.get("nia.menu.tint")),
 		hover = tostring(ui.theme.get("hover")),
 	}
 end)
@@ -64,12 +64,12 @@ end)
 local HARNESSES: { ds.Harness } = { { id = "claude", label = "Claude", mark = "claude" } }
 local MODELS: { ds.Model } = { { value = "opus", label = "Opus 5.5", harness = "claude" } }
 local PROJECTS: { Composer.Project } = {
-	{ value = "zeron", label = "zeron", hue = "violet" },
+	{ value = "nia", label = "nia", hue = "violet" },
 	{ value = "atlas", label = "Atlas Platform Monorepo", hue = "teal" },
 }
 local BRANCHES = {
 	{ value = "main", label = "main" },
-	{ value = "zeron/create-readme-update-for-onboarding", label = "zeron/create-readme-update-for-onboarding" },
+	{ value = "nia/create-readme-update-for-onboarding", label = "nia/create-readme-update-for-onboarding" },
 }
 
 local box = ui.ref()
@@ -80,7 +80,7 @@ return ui.column {
 	relative = true,
 	overflow = "hidden",
 	theme = function(): string
-		return if dark:get() then "zeron-dark" else "zeron-light"
+		return if dark:get() then "nia-dark" else "nia-light"
 	end,
 	-- (Opaque: a capture of the window's glass comes out white.)
 	bg = function(): any
@@ -172,12 +172,12 @@ return ui.column {
 			effort = ui.state("test_place_effort", "high" :: string?),
 			harnesses = HARNESSES,
 			models = MODELS,
-			project = ui.state("test_place_project", "zeron" :: string?),
+			project = ui.state("test_place_project", "nia" :: string?),
 			projects = PROJECTS,
 			device = ui.state("test_place_device", nil :: string?),
 			devices = ui.state("test_place_devices", {} :: { Composer.Device }),
 			checkout = ui.state("test_place_checkout", "worktree" :: string?),
-			branch = ui.state("test_place_branch", "zeron/create-readme-update-for-onboarding" :: string?),
+			branch = ui.state("test_place_branch", "nia/create-readme-update-for-onboarding" :: string?),
 			branches = BRANCHES,
 			branch_fixed = function(): Composer.Fixed?
 				return fixed:get()

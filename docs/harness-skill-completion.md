@@ -2,7 +2,7 @@
 
 ## Workspace commands
 
-Every harness gets Zeron actions in the `/` picker. Selecting one runs the action
+Every harness gets Nia actions in the `/` picker. Selecting one runs the action
 immediately; it does not create a model turn. Actions that require a conversation
 are shown only in an existing chat.
 
@@ -11,7 +11,7 @@ are shown only in an existing chat.
 | `/model` | Choose agent, model, and reasoning |
 | `/new` | Start a new conversation |
 | `/resume` | Search and open conversations |
-| `/settings` | Open Zeron settings |
+| `/settings` | Open Nia settings |
 | `/diff` | Open a changes tab |
 | `/files` | Open project files |
 | `/terminal` | Open a terminal tab |
@@ -21,14 +21,14 @@ are shown only in an existing chat.
 | `/side` | The same as `/btw` |
 
 Provider commands remain available alongside these actions. When a provider owns
-the same name, its command keeps the name and the Zeron action gets a `zeron:`
-prefix, for example `/zeron:model`. A provider command and a workspace action are
+the same name, its command keeps the name and the Nia action gets a `nia:`
+prefix, for example `/nia:model`. A provider command and a workspace action are
 distinct entries, even when they have the same purpose. `/` completion works at
 any word boundary in the draft, including later lines, just like `@` and `$`.
 Code, URLs and paths remain literal.
 
-`/btw` and `/side` are the exceptions: they are Zeron's own names, and a
-provider command of the same name is replaced by Zeron's, so a side question is
+`/btw` and `/side` are the exceptions: they are Nia's own names, and a
+provider command of the same name is replaced by Nia's, so a side question is
 always a side chat. They are listed even without a conversation open, where the
 composer says a conversation comes first.
 
@@ -44,7 +44,7 @@ the command itself enters neither the parent's transcript nor its queue, and the
 parent keeps running as it was. The model reads the parent's context, including
 a bounded snapshot of the reply the parent was still writing when the side chat
 opened (kept on the fork seam, never rendered in either transcript); it can also
-read the parent's latest state with the Zeron `read_chat` tool. The side chat's
+read the parent's latest state with the Nia `read_chat` tool. The side chat's
 own transcript starts empty, below the fork seam. Picked from the `/` menu, their
 trigger stays in the draft, so the question can follow it; a bare `/btw` keeps
 the draft and says to type a question.
@@ -60,7 +60,7 @@ the draft and says to type a question.
 
 This does not imply that every command in a provider's terminal UI can execute
 through its SDK. Provider-only operations without a corresponding protocol or
-Zeron action are not advertised as executable commands.
+Nia action are not advertised as executable commands.
 
 ## Skill preferences
 

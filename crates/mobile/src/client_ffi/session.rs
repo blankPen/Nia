@@ -1,10 +1,10 @@
 //! The per-chat FFI object: composer-facing state and every command.
 //! Transcript rows never cross here — the layout engine reads
-//! [`zeron_client::SessionSnapshot`] in Rust.
+//! [`nia_client::SessionSnapshot`] in Rust.
 
 use std::sync::Arc;
 
-use zeron_client as zc;
+use nia_client as zc;
 
 use super::types::{CoreResult, SendState};
 
@@ -27,7 +27,7 @@ pub struct OutgoingAttachment {
 pub struct WorktreeSpec {
     /// The repo to branch (the project's folder on the host).
     pub repo_path: String,
-    /// Base ref for the fresh `zeron/<name>` branch.
+    /// Base ref for the fresh `nia/<name>` branch.
     pub base: String,
     pub space_id: Option<String>,
 }
@@ -365,7 +365,7 @@ impl From<&zc::ComposerState> for ComposerState {
             },
             transfer_progress: c.transfer_progress,
             open_input: c.open_input.as_ref().map(|i| InputRequest {
-                is_approval: zeron_proto::is_approval(&i.questions),
+                is_approval: nia_proto::is_approval(&i.questions),
                 entry_id: i.entry_id.clone(),
                 request_id: i.request_id.clone(),
                 questions: i

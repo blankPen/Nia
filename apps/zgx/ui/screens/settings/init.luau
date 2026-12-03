@@ -76,13 +76,13 @@ add(providers, "widget", "Devices")
 add(mcp_page, "remote-server", "Devices", true)
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
--- Last, under Zeron's own heading (the shipping app's About and its
+-- Last, under Nia's own heading (the shipping app's About and its
 -- updates, in its app menu): after everything, Archived too.
 settings.add {
 	id = about.ID,
 	title = about.TITLE,
 	icon = "info-square",
-	group = "Zeron",
+	group = "Nia",
 	view = about.view,
 }
 

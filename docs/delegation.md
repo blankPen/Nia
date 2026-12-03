@@ -1,6 +1,6 @@
 # Delegating in the background
 
-A chat hands work to child chats, on any provider and any of the person's devices, and ends its turn. Zeron's engine on
+A chat hands work to child chats, on any provider and any of the person's devices, and ends its turn. Nia's engine on
 the parent's device watches the children, the parent reads **Waiting**, and it is woken once with what settled. Nothing
 in it needs a live runtime or a blocking tool call, so it works the same for every harness.
 
@@ -17,7 +17,7 @@ Settings → General → **Delegate in the background**, per device (`async-dele
   on (devices advertise `async-delegation-v1`), since a new computer isn't a new user.
 - The person's choice always wins.
 
-A run is told at launch (`ZERON_ASYNC_DELEGATION`: `parent`, or `child` for a delegated chat); a parked session whose
+A run is told at launch (`NIA_ASYNC_DELEGATION`: `parent`, or `child` for a delegated chat); a parked session whose
 setting changed is replaced before its next turn. Off, the MCP tools and instructions are what they were.
 
 ## Tasks
@@ -67,7 +67,7 @@ call that times out goes on in the background.
 ## In the transcript
 
 The call that hands work over is a line on the transcript's activity tree and a row a chat (`ds/delegation`): how each
-stands now (it follows the chat), its title, agent and device; a click opens it. Which chat each request became is said by Zeron's MCP server as the call goes
+stands now (it follows the chat), its title, agent and device; a click opens it. Which chat each request became is said by Nia's MCP server as the call goes
 (`NoteHanded` → `AgentEvent::Handed`), since harnesses drop MCP results before the engine sees them. The transcript keeps
 titles, agents, recipients and chat ids of these calls, never the prompt or message (`delegation::badge`).
 

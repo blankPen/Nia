@@ -28,14 +28,14 @@ use crate::tools::Tools;
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_PROTOCOL: &str = "2025-06-18";
 
-/// What every agent Zeron launches reads on every request (Claude Code puts
+/// What every agent Nia launches reads on every request (Claude Code puts
 /// a server's instructions in its context whole, while its tools load only
 /// when searched for), so it says only what the agent needs to reach for a
 /// tool. How to use one is in that tool's own description: chat kinds,
 /// hosts, Cloud and the one-level rule in `create_chat`, the visual API and
 /// its style in `show_visual`.
 const INSTRUCTIONS: &str = "\
-Zeron runs coding agents in chats, each on a device and optionally in a project there. \
+Nia runs coding agents in chats, each on a device and optionally in a project there. \
 These tools find devices, projects, harnesses, models and chats; create chats to delegate \
 work to, on any connected provider (not only your own); and message, wait on, read and \
 answer them, on any of the person's devices. `run_command` runs shell commands on any online \
@@ -49,7 +49,7 @@ more than prose, show one with it before your final reply, and don't restate it 
 an image file with `show_image`.";
 
 /// Appended to [`INSTRUCTIONS`] where the agent is offered
-/// `wait_on_background` ([`zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV`]).
+/// `wait_on_background` ([`nia_proto::McpServer::WAITS_ON_BACKGROUND_ENV`]).
 /// (Claude Code also gets the longer note in its system prompt.)
 const WAITS_ON_BACKGROUND: &str = "\n\n\
 Before ending a turn while background work you'll come back to is still running (tests, a \
@@ -61,17 +61,17 @@ const PARALLEL: &str = "For parallel work, start every chat before waiting on an
 (or `wait: false`, then `wait_for_turn`).";
 const DELEGATES: &str = "Work you delegate runs in the background: put a whole task in `create_chat`'s (or, for several \
 at once, `create_chats`') `prompt`, carry on, and when there is nothing else to do, end your turn. Your chat reads as \
-waiting and Zeron wakes you with the results in one message; don't wait for them or poll. Work with your own child \
+waiting and Nia wakes you with the results in one message; don't wait for them or poll. Work with your own child \
 chats. Start a standalone chat, or act on a chat that isn't your child (`peer: true`), only when the person asks or \
 there is no other way.";
 const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by \
 itself, so make that reply complete, and don't message the other chat to report. Ask a question only if you can't go on.";
 
 /// Appended to [`INSTRUCTIONS`] when the host launched the agent without its
-/// own subagent tools ([`zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV`]).
+/// own subagent tools ([`nia_proto::McpServer::SIDE_CHATS_ONLY_ENV`]).
 const SIDE_CHATS_ONLY: &str = "\n\n\
-Your own subagent tools are turned off in Zeron's settings: where you would start a \
-subagent, delegate through Zeron chats instead, with `create_chats` (or `create_chat`).";
+Your own subagent tools are turned off in Nia's settings: where you would start a \
+subagent, delegate through Nia chats instead, with `create_chats` (or `create_chat`).";
 
 /// What `initialize` tells the agent: with when to say it waits where it's
 /// offered `wait_on_background`, and the side-chat rule when its host turned
@@ -96,7 +96,7 @@ pub(crate) fn instructions(
 }
 
 /// How often a call still running reports progress. Clients abort a call
-/// that sends nothing for long enough (Claude Code: 30 minutes); a Zeron
+/// that sends nothing for long enough (Claude Code: 30 minutes); a Nia
 /// wait may run an hour.
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 
@@ -293,7 +293,7 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": true } },
                     "serverInfo": {
-                        "name": "zeron",
+                        "name": "nia",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
                     "instructions": instructions(tools.waits_on_background(), tools.side_chats_only(), tools.delegation()),
@@ -422,11 +422,11 @@ pub(crate) fn error_response(id: Value, code: i64, message: &str) -> Value {
 mod tests {
     use super::*;
 
-    use crate::zeron::{Origin, Zeron};
+    use crate::nia::{Origin, Nia};
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::time::Duration;
-    use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
+    use nia_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
 
     /// An engine whose plugin tools go from one to two, then stay.
     struct Watching;
@@ -456,7 +456,7 @@ mod tests {
     }
 
     fn watching_tools() -> Arc<Tools> {
-        Arc::new(Tools::new(Arc::new(Zeron::with_client(
+        Arc::new(Tools::new(Arc::new(Nia::with_client(
             memory_client(Arc::new(Watching)),
             Origin::default(),
         ))))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert Zeron's line icons (desktop assets/icons, iOS tab and
+"""Convert Nia's line icons (desktop assets/icons, iOS tab and
 tool icons) into Android VectorDrawables, so every platform draws the same
 glyphs. Handles the subset those icons use: <g>/<path>/<circle>/<rect>,
 inherited fill/stroke attributes, caps, joins and even-odd fills.
@@ -15,13 +15,13 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SOURCES = [
     ("", os.path.join(ROOT, "assets/icons/*.svg")),
-    ("", os.path.join(ROOT, "apps/ios/Zeron/Assets.xcassets/TabIcons/*/*.svg")),
-    ("", os.path.join(ROOT, "apps/ios/Zeron/Assets.xcassets/ToolIcons/*/*.svg")),
+    ("", os.path.join(ROOT, "apps/ios/Nia/Assets.xcassets/TabIcons/*/*.svg")),
+    ("", os.path.join(ROOT, "apps/ios/Nia/Assets.xcassets/ToolIcons/*/*.svg")),
     # Android-only glyphs (share sheet, camera) in the same Solar Linear style.
     ("", os.path.join(ROOT, "apps/android/icons/*.svg")),
 ]
 # Brand marks are drawn from path data at runtime (their own colors).
-SKIP = re.compile(r"-mark$|^zeron-logo$")
+SKIP = re.compile(r"-mark$|^nia-logo$")
 INHERITED = ("fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
              "fill-rule", "fill-opacity", "stroke-opacity", "opacity")
 
@@ -144,7 +144,7 @@ def main():
             name = os.path.splitext(os.path.basename(svg))[0]
             if SKIP.search(name):
                 continue
-            res = "zi_" + re.sub(r"[^a-z0-9]+", "_", name.lower())
+            res = "ni_" + re.sub(r"[^a-z0-9]+", "_", name.lower())
             with open(os.path.join(out, res + ".xml"), "w") as fh:
                 fh.write(convert(svg))
             count += 1

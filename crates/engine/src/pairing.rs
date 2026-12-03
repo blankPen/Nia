@@ -7,7 +7,7 @@
 //!
 //! What lives here:
 //!
-//! - [`Pairing`] — the device identity (from `zeron-client`'s `pairing` module,
+//! - [`Pairing`] — the device identity (from `nia-client`'s `pairing` module,
 //!   the same code the mobile SDK uses), the persisted group, and the
 //!   `/pair/*` calls the RPC layer exposes.
 //! - The one rule the relay cannot enforce: **keys are generated here** and
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
-use zeron_client::pairing::{
+use nia_client::pairing::{
     Approval, DeviceIdentity, GroupKey, GroupMember, KeyDelivery, PairingCode, PairingError, PendingClaim,
     WrappedKey, RELAY_AUDIENCE, RELAY_JWT_TTL_SECS,
 };
@@ -165,7 +165,7 @@ impl PairingKeySource {
     }
 }
 
-impl zeron_sync::cipher::GroupKeySource for PairingKeySource {
+impl nia_sync::cipher::GroupKeySource for PairingKeySource {
     fn group_key(&self) -> Option<[u8; 32]> {
         self.pairing
             .as_ref()
@@ -309,7 +309,7 @@ impl Pairing {
             (Some(key), Some(_)) => Some(key.wrap_to(&code.kex_pub)?),
             _ => None,
         };
-        let receipt = zeron_client::pairing::claim(
+        let receipt = nia_client::pairing::claim(
             &self.relay_url,
             &code,
             &self.device,
@@ -327,7 +327,7 @@ impl Pairing {
     /// Claims waiting on this device's approval.
     pub async fn pending(&self) -> Result<Vec<PendingView>, PairingError> {
         let claims: Vec<PendingClaim> =
-            zeron_client::pairing::pending(&self.relay_url, &self.device).await?;
+            nia_client::pairing::pending(&self.relay_url, &self.device).await?;
         Ok(claims
             .into_iter()
             .map(|claim| PendingView {
@@ -360,7 +360,7 @@ impl Pairing {
                 .unwrap_or_else(random_group_id),
         };
         let approval =
-            zeron_client::pairing::approve(&self.relay_url, &self.device, claim_id, &requested)
+            nia_client::pairing::approve(&self.relay_url, &self.device, claim_id, &requested)
                 .await?;
         let key = GroupKey::random();
         self.adopt(&approval.group_id, &key)?;
@@ -382,12 +382,12 @@ impl Pairing {
 
     /// Reject a claim without granting membership.
     pub async fn reject(&self, claim_id: &str) -> Result<(), PairingError> {
-        zeron_client::pairing::reject(&self.relay_url, &self.device, claim_id).await
+        nia_client::pairing::reject(&self.relay_url, &self.device, claim_id).await
     }
 
     /// Every device sharing a group with this one.
     pub async fn peers(&self) -> Result<Vec<PeerView>, PairingError> {
-        let view = zeron_client::pairing::peers(&self.relay_url, &self.device).await?;
+        let view = nia_client::pairing::peers(&self.relay_url, &self.device).await?;
         Ok(view
             .peers
             .into_iter()
@@ -402,7 +402,7 @@ impl Pairing {
     /// Remove a device from every shared group, then mint and deliver a new
     /// group key to everyone who remains.
     pub async fn revoke(&self, target: &str) -> Result<RevocationView, PairingError> {
-        let revocation = zeron_client::pairing::revoke(&self.relay_url, &self.device, target).await?;
+        let revocation = nia_client::pairing::revoke(&self.relay_url, &self.device, target).await?;
         let mut delivered = 0;
         if let Some(group_id) = self.group_id().filter(|id| revocation.group_ids.contains(id)) {
             let key = GroupKey::random();
@@ -426,14 +426,14 @@ impl Pairing {
         if self.group_id().is_some() && self.group_key().is_some() {
             return Ok(self.status());
         }
-        for delivery in zeron_client::pairing::fetch_keys(&self.relay_url, &self.device).await? {
+        for delivery in nia_client::pairing::fetch_keys(&self.relay_url, &self.device).await? {
             if let Some(key) = self.unwrap_delivery(&delivery) {
                 self.adopt(&delivery.group_id, &key)?;
                 return Ok(self.status());
             }
         }
         if self.group_id().is_none() {
-            let view = zeron_client::pairing::peers(&self.relay_url, &self.device).await?;
+            let view = nia_client::pairing::peers(&self.relay_url, &self.device).await?;
             if let Some(group) = view.groups.first() {
                 let mut state = lock(&self.state);
                 state.group_id = Some(group.clone());
@@ -490,7 +490,7 @@ impl Pairing {
         if deliveries.is_empty() {
             return Ok(0);
         }
-        zeron_client::pairing::deliver_keys(&self.relay_url, &self.device, group_id, &deliveries)
+        nia_client::pairing::deliver_keys(&self.relay_url, &self.device, group_id, &deliveries)
             .await?;
         Ok(deliveries.len())
     }
@@ -608,7 +608,7 @@ fn device_name() -> String {
         .split('.')
         .next()
         .filter(|name| !name.is_empty())
-        .unwrap_or("Zeron")
+        .unwrap_or("Nia")
         .to_owned()
 }
 
@@ -717,14 +717,14 @@ mod tests {
         let pairing = Arc::new(pairing(dir.path(), "http://127.0.0.1:1", 1_700_000_000));
         let source = PairingKeySource::new(Some(pairing.clone()));
         assert_eq!(
-            zeron_sync::cipher::GroupKeySource::group_key(&source),
+            nia_sync::cipher::GroupKeySource::group_key(&source),
             None,
             "an unpaired device has no key to seal with"
         );
         let key = GroupKey::random();
         pairing.adopt(&"aa".repeat(16), &key).unwrap();
         assert_eq!(
-            zeron_sync::cipher::GroupKeySource::group_key(&source),
+            nia_sync::cipher::GroupKeySource::group_key(&source),
             Some(*key.as_bytes()),
             "the group's key is what the sync layer seals with"
         );

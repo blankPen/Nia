@@ -198,7 +198,7 @@ fn text(value: &Value) -> String {
 fn folder() -> PathBuf {
     crate::engine::data_dir()
         .map(|d| d.join("pasted"))
-        .unwrap_or_else(|| std::env::temp_dir().join("zeron-zgx-pasted"))
+        .unwrap_or_else(|| std::env::temp_dir().join("nia-zgx-pasted"))
 }
 
 /// Pictures and files in `dir` past `KEEP` (a draft can't name them any
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn a_pasted_picture_is_written_as_a_png_of_its_own() {
-        let dir = std::env::temp_dir().join(format!("zeron-zgx-pasted-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nia-zgx-pasted-test-{}", std::process::id()));
         let pixels = [255u8, 0, 0, 255, 0, 0, 255, 128];
         let a = write_png(&dir, 2, 1, &pixels).expect("written");
         let b = write_png(&dir, 2, 1, &pixels).expect("written again");
@@ -287,7 +287,7 @@ mod tests {
     /// A folder of its own for the test, emptied first.
     fn dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir()
-            .join(format!("zeron-zgx-pasted-{name}-{}", std::process::id()));
+            .join(format!("nia-zgx-pasted-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

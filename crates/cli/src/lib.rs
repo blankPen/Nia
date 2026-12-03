@@ -1,5 +1,5 @@
-//! `zeron`'s command line, for every binary that answers to it: the Zeron
-//! app (`apps/zeron`), its engine helper (`zeron-engine`) and the zgx
+//! `nia`'s command line, for every binary that answers to it: the Nia
+//! app (`apps/nia`), its engine helper (`nia-engine`) and the zgx
 //! interface (`apps/zgx`). One parser, one help text, one set of exit codes,
 //! with no engine and no interface linked in.
 //!
@@ -10,9 +10,9 @@
 //!   - a subcommand that runs the engine's code here ([`EngineCommand`]:
 //!     `headless`, `engine`, `login`, `logout`, `status`, `sync`, `quiesce`,
 //!     `mcp`, `plugin`, `template`). A binary that links the engine runs it
-//!     itself ([`Engines::InProcess`], `zeron_app::run_engine_command`); an
+//!     itself ([`Engines::InProcess`], `nia_app::run_engine_command`); an
 //!     interface that doesn't hands the whole command line to the engine
-//!     helper beside it ([`Engines::Helper`]: `Contents/MacOS/Zeron Engine`
+//!     helper beside it ([`Engines::Helper`]: `Contents/MacOS/Nia Engine`
 //!     in a macOS bundle), which replaces this process and runs it there.
 
 pub mod daemon;
@@ -34,18 +34,18 @@ pub use logging::{
 
 #[derive(Parser)]
 #[command(
-    name = "zeron",
+    name = "nia",
     version,
     about = "Multi-device controller for coding agents"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
-    /// Open a Zeron conversation URL.
+    /// Open a Nia conversation URL.
     #[arg(value_name = "URL")]
     open_url: Option<String>,
-    /// Open with Zeron's own interface, whatever template is in use (as
-    /// holding Alt, or ⌥ on a Mac, as Zeron opens does).
+    /// Open with Nia's own interface, whatever template is in use (as
+    /// holding Alt, or ⌥ on a Mac, as Nia opens does).
     #[arg(long)]
     safe_mode: bool,
     #[cfg(windows)]
@@ -57,7 +57,7 @@ struct Cli {
 enum Command {
     /// Run the engine without a UI (local-only unless a saved session enables sync).
     Headless,
-    /// The desktop app's background engine (`zeron-engine` where it ships
+    /// The desktop app's background engine (`nia-engine` where it ships
     /// separately): started by the app, it keeps sessions running with the
     /// app closed.
     #[command(hide = true)]
@@ -79,31 +79,31 @@ enum Command {
     #[cfg(target_os = "linux")]
     /// Trigger an Appshot in the running headed instance (desktop shortcut fallback).
     Appshot,
-    /// Serve the Zeron MCP (Model Context Protocol) server on stdin/stdout,
+    /// Serve the Nia MCP (Model Context Protocol) server on stdin/stdout,
     /// proxying to the running engine's IPC. Agents use it to create, read,
     /// and message chats. Logs go to stderr; stdout is the protocol.
     ///
-    /// With a subcommand, manage the other MCP servers Zeron gives agents
-    /// (Linear, Notion, your own…) through the running Zeron, as Settings →
+    /// With a subcommand, manage the other MCP servers Nia gives agents
+    /// (Linear, Notion, your own…) through the running Nia, as Settings →
     /// MCP does.
     Mcp {
-        // (None: serve the Zeron MCP server on stdio, as agents run it.)
+        // (None: serve the Nia MCP server on stdio, as agents run it.)
         #[command(subcommand)]
         command: Option<McpCommand>,
     },
-    /// Make, sign, check and list plugins (through the running Zeron).
+    /// Make, sign, check and list plugins (through the running Nia).
     Plugin {
         #[command(subcommand)]
         command: PluginCommand,
     },
-    /// List, make, use and delete templates: whole replacements of Zeron's
-    /// interface (through the running Zeron). `zeron template use zeron`
-    /// puts Zeron's own back.
+    /// List, make, use and delete templates: whole replacements of Nia's
+    /// interface (through the running Nia). `nia template use nia`
+    /// puts Nia's own back.
     Template {
         #[command(subcommand)]
         command: TemplateCommand,
     },
-    /// Manage `zeron headless` as a background service (launchd / systemd --user).
+    /// Manage `nia headless` as a background service (launchd / systemd --user).
     Daemon {
         #[command(subcommand)]
         command: DaemonCommand,
@@ -130,7 +130,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum DaemonCommand {
-    /// Install, enable, and start the service (captures ZERON_* env).
+    /// Install, enable, and start the service (captures NIA_* env).
     Install,
     /// Stop and remove the service.
     Uninstall,
@@ -146,7 +146,7 @@ enum DaemonCommand {
 
 #[derive(Subcommand)]
 pub enum PluginCommand {
-    /// Make a new plugin in Zeron's plugins folder, signed as you.
+    /// Make a new plugin in Nia's plugins folder, signed as you.
     New {
         /// Its id: lowercase letters, digits and dashes.
         id: String,
@@ -161,16 +161,16 @@ pub enum PluginCommand {
     Sign { target: String },
     /// Check a plugin folder's signature and who made it.
     Verify { path: String },
-    /// List the plugins Zeron knows.
+    /// List the plugins Nia knows.
     List,
-    /// Save a plugin as one signed .zeron-plugin file to share (attach it
+    /// Save a plugin as one signed .nia-plugin file to share (attach it
     /// to a GitHub release, or send it): anyone installs it from that file
     /// or its link. Your own plugin is signed again first.
     Export {
-        /// The plugin's id (`zeron plugin list` names them).
+        /// The plugin's id (`nia plugin list` names them).
         id: String,
-        /// Where to save it: a folder, or a file ending .zeron-plugin
-        /// (defaults to Zeron's plugin-exports folder).
+        /// Where to save it: a folder, or a file ending .nia-plugin
+        /// (defaults to Nia's plugin-exports folder).
         #[arg(long, value_name = "PATH", value_parser = absolute_path)]
         to: Option<std::path::PathBuf>,
     },
@@ -187,19 +187,19 @@ fn absolute_path(text: &str) -> Result<std::path::PathBuf, String> {
 
 #[derive(Subcommand)]
 pub enum TemplateCommand {
-    /// List the templates on this device, Zeron's own first.
+    /// List the templates on this device, Nia's own first.
     List,
-    /// Run Zeron's window with a template. `zeron template use zeron` puts
-    /// Zeron's own back, even with Zeron closed.
+    /// Run Nia's window with a template. `nia template use nia` puts
+    /// Nia's own back, even with Nia closed.
     Use { id: String },
-    /// Make a new template: a full copy of Zeron's interface to rewrite.
+    /// Make a new template: a full copy of Nia's interface to rewrite.
     Create {
         /// Its id: lowercase letters, digits and dashes.
         id: String,
         /// Its name (defaults to the id).
         #[arg(long)]
         name: Option<String>,
-        /// A template to start from (defaults to Zeron's own).
+        /// A template to start from (defaults to Nia's own).
         #[arg(long)]
         from: Option<String>,
     },
@@ -209,7 +209,7 @@ pub enum TemplateCommand {
     Delete { id: String },
 }
 
-/// `zeron mcp …`: the MCP servers Zeron gives agents. A server is named by
+/// `nia mcp …`: the MCP servers Nia gives agents. A server is named by
 /// its id, the name agents see it by (`linear_work`), or its service and
 /// account (`linear/Work`).
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -218,12 +218,12 @@ pub enum McpCommand {
     /// by, whether it's signed in and where it's kept. Then the ones there
     /// are to add.
     List {
-        /// Print the running Zeron's whole list (servers and the ones to
+        /// Print the running Nia's whole list (servers and the ones to
         /// add) as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Add a server: one of Zeron's by its id (`zeron mcp list` names them),
+    /// Add a server: one of Nia's by its id (`nia mcp list` names them),
     /// a remote one by its address (`--url`), or one this device runs
     /// (`--command`). One that signs in in the browser starts its sign-in.
     Add(McpAdd),
@@ -251,12 +251,12 @@ pub enum McpCommand {
     },
 }
 
-/// `zeron mcp add`'s arguments: exactly one of a preset's id, `--url` or
+/// `nia mcp add`'s arguments: exactly one of a preset's id, `--url` or
 /// `--command`.
 #[derive(clap::Args, Debug, PartialEq, Eq)]
 #[command(group(clap::ArgGroup::new("server").required(true).args(["preset", "url", "command"])))]
 pub struct McpAdd {
-    /// One of Zeron's servers, by id (`linear`, `notion`, …).
+    /// One of Nia's servers, by id (`linear`, `notion`, …).
     #[arg(value_name = "ID")]
     pub preset: Option<String>,
     /// A remote server's address: https://…, or http:// on this computer.
@@ -293,7 +293,7 @@ pub struct McpAdd {
     pub args: Vec<String>,
 }
 
-/// Your own OAuth app, for a server that can't register Zeron's itself
+/// Your own OAuth app, for a server that can't register Nia's itself
 /// (it answers `mcp_client_required`).
 #[derive(clap::Args, Debug, PartialEq, Eq, Default)]
 pub struct McpClientArgs {
@@ -362,9 +362,9 @@ pub enum EngineCommand {
     Status,
     Sync,
     Quiesce,
-    /// `zeron mcp`: the Zeron MCP server on stdio.
+    /// `nia mcp`: the Nia MCP server on stdio.
     Mcp,
-    /// `zeron mcp <subcommand>`: the MCP servers Zeron gives agents.
+    /// `nia mcp <subcommand>`: the MCP servers Nia gives agents.
     McpServers(McpCommand),
     Plugin(PluginCommand),
     Template(TemplateCommand),
@@ -374,7 +374,7 @@ pub enum EngineCommand {
 /// Where this binary runs [`EngineCommand`]s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engines {
-    /// Here: the binary links the engine (`zeron`, `zeron-engine`).
+    /// Here: the binary links the engine (`nia`, `nia-engine`).
     InProcess,
     /// In the engine helper beside this binary, which replaces this process
     /// with the same arguments (an interface that doesn't link the engine).
@@ -388,7 +388,7 @@ pub enum Launch {
     /// Run this in-process ([`Engines::InProcess`] only); logging is set up.
     Engine(EngineCommand),
     /// No subcommand: open the window, on a conversation URL if one was
-    /// given; `safe_mode` with Zeron's own interface (`--safe-mode`).
+    /// given; `safe_mode` with Nia's own interface (`--safe-mode`).
     Window { open_url: Option<String>, safe_mode: bool },
     /// Ask the running headed instance for an Appshot (the interface's own).
     #[cfg(target_os = "linux")]
@@ -417,30 +417,30 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
     if engines == Engines::Helper && cli.command.as_ref().is_some_and(Command::runs_engine) {
         // The helper parses the same arguments and does all of the below
         // itself (logging, the command). Windows' image cleanup is this
-        // executable's, though (the helper isn't the installed zeron.exe): an
+        // executable's, though (the helper isn't the installed nia.exe): an
         // install that's only ever run headless must lose the image an update
         // set aside too.
         #[cfg(windows)]
         if matches!(&cli.command, Some(Command::Headless) | Some(Command::Engine)) {
-            zeron_update::windows::cleanup_previous_image();
+            nia_update::windows::cleanup_previous_image();
         }
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(error) => return Launch::Done(Err(error.into())),
         };
-        let error = zeron_launch::exec_helper(&exe, std::env::args_os().skip(1));
+        let error = nia_launch::exec_helper(&exe, std::env::args_os().skip(1));
         return Launch::Done(Err(anyhow::anyhow!("couldn't start the engine: {error}")));
     }
     #[cfg(windows)]
     if let Some(pid) = cli.wait_for_exit {
-        if let Err(error) = zeron_update::windows::wait_for_exit(pid) {
+        if let Err(error) = nia_update::windows::wait_for_exit(pid) {
             return Launch::Done(Err(error));
         }
     } else if matches!(
         &cli.command,
         None | Some(Command::Headless) | Some(Command::Engine)
     ) {
-        zeron_update::windows::cleanup_previous_image();
+        nia_update::windows::cleanup_previous_image();
     }
     let long_running = matches!(&cli.command, None | Some(Command::Headless));
     let mode = if cli.command.is_some() {
@@ -448,9 +448,9 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
     } else {
         "headed"
     };
-    // `zeron mcp` owns stdout for the protocol: a single log line on it
+    // `nia mcp` owns stdout for the protocol: a single log line on it
     // would corrupt the JSON-RPC stream, so its diagnostics go to stderr.
-    // The background engine logs on its own (`zeron_app::background`).
+    // The background engine logs on its own (`nia_app::background`).
     if !matches!(&cli.command, Some(Command::Engine)) {
         init_logging(
             long_running,
@@ -490,7 +490,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
                 .map_err(anyhow::Error::from)
                 .and_then(|runtime| runtime.block_on(update_cli::update(&relay_url_from_env(), check))),
         ),
-        Some(Command::UpdateWatchdog) => Launch::Done(zeron_update::transaction::run_watchdog()),
+        Some(Command::UpdateWatchdog) => Launch::Done(nia_update::transaction::run_watchdog()),
         Some(Command::Daemon { command }) => Launch::Done(match command {
             DaemonCommand::Install => daemon::install(&paths::data_dir()),
             DaemonCommand::Uninstall => daemon::uninstall(),
@@ -555,7 +555,7 @@ fn attach_parent_console() {
 
 /// Every subcommand path of the command line (`[]`, `["plugin"]`,
 /// `["plugin", "new"]`, …), hidden ones included: what the parity checks of
-/// each binary that runs it walk (`apps/zeron/tests/cli.rs`,
+/// each binary that runs it walk (`apps/nia/tests/cli.rs`,
 /// `apps/zgx/tests/cli.rs`).
 pub fn subcommand_paths(version: &'static str) -> Vec<Vec<String>> {
     fn walk(command: &clap::Command, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
@@ -574,15 +574,15 @@ pub fn subcommand_paths(version: &'static str) -> Vec<Vec<String>> {
     out
 }
 
-/// `zeron <path…> --help` as a binary named `zeron` prints it: clap's own
+/// `nia <path…> --help` as a binary named `nia` prints it: clap's own
 /// answer to those arguments.
 pub fn help_for(version: &'static str, path: &[String]) -> String {
-    let argv = std::iter::once("zeron".to_owned())
+    let argv = std::iter::once("nia".to_owned())
         .chain(path.iter().cloned())
         .chain(std::iter::once("--help".to_owned()));
     match command(version).try_get_matches_from(argv) {
         Err(help) if help.kind() == clap::error::ErrorKind::DisplayHelp => help.render().to_string(),
-        other => panic!("zeron {} --help didn't print help: {other:?}", path.join(" ")),
+        other => panic!("nia {} --help didn't print help: {other:?}", path.join(" ")),
     }
 }
 
@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn engine_commands_are_the_ones_that_run_the_engine() {
         let parse = |args: &[&str]| {
-            let argv = std::iter::once("zeron").chain(args.iter().copied());
+            let argv = std::iter::once("nia").chain(args.iter().copied());
             Cli::from_arg_matches(&command("0.0.0").try_get_matches_from(argv).unwrap())
                 .unwrap()
                 .command
@@ -660,7 +660,7 @@ mod tests {
     #[test]
     fn plugin_export_takes_a_full_path() {
         let export = |args: &[&str]| {
-            let argv = ["zeron", "plugin", "export"].into_iter().chain(args.iter().copied());
+            let argv = ["nia", "plugin", "export"].into_iter().chain(args.iter().copied());
             match Cli::from_arg_matches(&command("0.0.0").try_get_matches_from(argv).unwrap())
                 .unwrap()
                 .command
@@ -672,29 +672,29 @@ mod tests {
         assert_eq!(export(&["focus"]), ("focus".to_owned(), None));
         let cwd = std::env::current_dir().unwrap();
         assert_eq!(
-            export(&["focus", "--to", "dist/focus.zeron-plugin"]).1,
-            Some(cwd.join("dist/focus.zeron-plugin"))
+            export(&["focus", "--to", "dist/focus.nia-plugin"]).1,
+            Some(cwd.join("dist/focus.nia-plugin"))
         );
         assert_eq!(export(&["focus", "--to", "."]).1.unwrap(), cwd);
         let full = if cfg!(windows) { r"C:\out" } else { "/tmp/out" };
         assert_eq!(export(&["focus", "--to", full]).1, Some(std::path::PathBuf::from(full)));
         assert!(
             command("0.0.0")
-                .try_get_matches_from(["zeron", "plugin", "export", "focus", "--to", ""])
+                .try_get_matches_from(["nia", "plugin", "export", "focus", "--to", ""])
                 .is_err()
         );
-        assert!(command("0.0.0").try_get_matches_from(["zeron", "plugin", "export"]).is_err());
+        assert!(command("0.0.0").try_get_matches_from(["nia", "plugin", "export"]).is_err());
     }
 
     fn mcp(args: &[&str]) -> Result<Option<McpCommand>, clap::Error> {
-        let argv = ["zeron", "mcp"].into_iter().chain(args.iter().copied());
+        let argv = ["nia", "mcp"].into_iter().chain(args.iter().copied());
         match Cli::from_arg_matches(&command("0.0.0").try_get_matches_from(argv)?)?.command {
             Some(Command::Mcp { command }) => Ok(command),
             _ => panic!("not mcp"),
         }
     }
 
-    /// Plain `zeron mcp` is still the stdio server agents' configs run; a
+    /// Plain `nia mcp` is still the stdio server agents' configs run; a
     /// subcommand manages the servers.
     #[test]
     fn plain_mcp_still_serves_stdio() {
@@ -722,7 +722,7 @@ mod tests {
         // The stdio server and the management commands both run the engine's
         // code (the helper's, for an interface without it).
         let parse = |args: &[&str]| {
-            let argv = ["zeron", "mcp"].into_iter().chain(args.iter().copied());
+            let argv = ["nia", "mcp"].into_iter().chain(args.iter().copied());
             Cli::from_arg_matches(&command("0.0.0").try_get_matches_from(argv).unwrap()).unwrap().command.unwrap()
         };
         assert!(parse(&[]).runs_engine());
@@ -778,7 +778,7 @@ mod tests {
             &["linear", "--", "-y"],
             &["--url", "https://x.dev", "--name", "X", "--client-secret-env", "S"],
         ] {
-            assert!(add(bad).is_err(), "zeron mcp add {bad:?} parsed");
+            assert!(add(bad).is_err(), "nia mcp add {bad:?} parsed");
         }
     }
 
@@ -800,6 +800,6 @@ mod tests {
     #[test]
     fn the_version_is_the_build_s() {
         let version = command("0.2.136-beta.1").render_version();
-        assert_eq!(version.trim(), "zeron 0.2.136-beta.1");
+        assert_eq!(version.trim(), "nia 0.2.136-beta.1");
     }
 }

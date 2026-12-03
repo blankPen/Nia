@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use tokio_util::sync::CancellationToken;
-use zeron_doc::RegistryDoc;
-use zeron_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange};
+use nia_doc::RegistryDoc;
+use nia_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange};
 
 use crate::attachments::{self, AttachmentCache};
 use crate::auth::TokenProvider;
@@ -87,7 +87,7 @@ pub(crate) struct ClientInner {
     pub(crate) harness_catalogs: Mutex<HashMap<String, Vec<HarnessInfo>>>,
     /// Terminals on other devices: direct link or relay, switching
     /// mid-session (the desktop engine runs the same hub).
-    pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
+    pub(crate) remote_terminals: nia_term_link::remote::RemoteTerminals,
     /// Wakes terminal streams waiting to reconnect (foreground, network back).
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
     /// When the app last went to the background.
@@ -291,7 +291,7 @@ impl ClientInner {
 
     pub(crate) fn registry_write<R>(
         self: &Arc<Self>,
-        f: impl FnOnce(&mut RegistryDoc) -> std::result::Result<R, zeron_doc::DocError>,
+        f: impl FnOnce(&mut RegistryDoc) -> std::result::Result<R, nia_doc::DocError>,
     ) -> Result<R> {
         let result = self.workspace.mutate(f)?;
         self.after_registry_write();
@@ -421,7 +421,7 @@ impl ClientInner {
             queued_attachments: device
                 .version
                 .as_deref()
-                .and_then(zeron_proto::version_triple)
+                .and_then(nia_proto::version_triple)
                 .is_some_and(|v| v >= QUEUED_ATTACHMENTS_MIN),
             mid_turn_steering,
             provider_switch: has(capability::PROVIDER_SWITCH_V1),
@@ -600,7 +600,7 @@ impl Client {
     pub async fn voice_transport(
         &self,
         device_id: &str,
-    ) -> Result<Arc<zeron_voice_session::RpcTransport>> {
+    ) -> Result<Arc<nia_voice_session::RpcTransport>> {
         let live = self.inner.live().ok_or_else(|| {
             ClientError::Unsupported("remote voice requires a connected account".into())
         })?;
@@ -710,7 +710,7 @@ impl Client {
         }
         // A previous account may have left the process at rest.
         if !inner.is_demo() {
-            zeron_sync::wake::set_resting(false);
+            nia_sync::wake::set_resting(false);
         }
         let ticker = Arc::downgrade(&inner);
         let cancel = inner.cancel.clone();
@@ -832,7 +832,7 @@ impl Client {
                     .iter()
                     .any(|c| c == crate::rpc::capability::PROJECTLESS_SCRATCH_V1)
                 {
-                    zeron_proto::projectless::scratch_cwd(&id, now)
+                    nia_proto::projectless::scratch_cwd(&id, now)
                 } else {
                     "~".to_owned()
                 };
@@ -911,7 +911,7 @@ impl Client {
             .inner
             .host_rpc(
                 &source.device_id,
-                zeron_rpc::methods::FORK_SIDE_CHAT,
+                nia_rpc::methods::FORK_SIDE_CHAT,
                 serde_json::json!({
                     "chatId": chat_id,
                     "sourceChatId": source.id,
@@ -936,7 +936,7 @@ impl Client {
     fn chat_write(
         &self,
         chat_id: &str,
-        f: impl FnOnce(&mut RegistryDoc) -> std::result::Result<bool, zeron_doc::DocError>,
+        f: impl FnOnce(&mut RegistryDoc) -> std::result::Result<bool, nia_doc::DocError>,
     ) -> Result<()> {
         if self.inner.registry_write(f)? {
             Ok(())
@@ -982,7 +982,7 @@ impl Client {
             .inner
             .host_rpc(
                 &chat.device_id,
-                zeron_rpc::methods::STOP_WAITING,
+                nia_rpc::methods::STOP_WAITING,
                 serde_json::json!({ "chatId": chat_id }),
             )
             .await?;
@@ -1011,7 +1011,7 @@ impl Client {
                 .provider_switch
         {
             return Err(ClientError::Unsupported(
-                "This chat's computer needs a newer Zeron to switch provider.".into(),
+                "This chat's computer needs a newer Nia to switch provider.".into(),
             ));
         }
         self.chat_write(chat_id, |doc| doc.set_chat_config(chat_id, config))
@@ -1198,7 +1198,7 @@ impl Client {
         {
             return Ok(existing.id.clone());
         }
-        let space = zeron_proto::Space {
+        let space = nia_proto::Space {
             id: crate::new_id(),
             device_id: device_id.to_owned(),
             path: path.to_owned(),
@@ -1220,7 +1220,7 @@ impl Client {
                 .relay
                 .call(
                     device_id,
-                    zeron_rpc::methods::MUTATE,
+                    nia_rpc::methods::MUTATE,
                     serde_json::json!({
                         "op": "createSpace",
                         "spaceId": id,
@@ -1372,7 +1372,7 @@ impl Client {
                     .relay
                     .call(
                         device_id,
-                        zeron_rpc::methods::LIST_HARNESSES,
+                        nia_rpc::methods::LIST_HARNESSES,
                         serde_json::json!({}),
                     )
                     .await
@@ -1415,7 +1415,7 @@ impl Client {
                     .relay
                     .call(
                         device_id,
-                        zeron_rpc::methods::LIST_MODELS,
+                        nia_rpc::methods::LIST_MODELS,
                         serde_json::json!({ "harness": harness }),
                     )
                     .await
@@ -1518,7 +1518,7 @@ impl Client {
                     .relay
                     .call(
                         device_id,
-                        zeron_rpc::methods::LIST_REFS,
+                        nia_rpc::methods::LIST_REFS,
                         serde_json::json!({ "repoPath": repo_path }),
                     )
                     .await?;
@@ -1535,7 +1535,7 @@ impl Client {
         chat_id: Option<String>,
         space_id: Option<String>,
         query: &str,
-    ) -> Result<Vec<zeron_proto::FileSearchMatch>> {
+    ) -> Result<Vec<nia_proto::FileSearchMatch>> {
         match self.inner.backend() {
             Backend::Demo(_) => {
                 const FILES: &[&str] = &[
@@ -1545,8 +1545,8 @@ impl Client {
                     "crates/text/src/layout.rs",
                     "crates/text/src/prepare.rs",
                     "crates/markdown/src/parser.rs",
-                    "apps/ios/Zeron/Transcript/TranscriptListView.swift",
-                    "apps/ios/Zeron/Composer/ComposerBar.swift",
+                    "apps/ios/Nia/Transcript/TranscriptListView.swift",
+                    "apps/ios/Nia/Composer/ComposerBar.swift",
                     "docs/mobile-rewrite.md",
                     "README.md",
                 ];
@@ -1554,7 +1554,7 @@ impl Client {
                 Ok(FILES
                     .iter()
                     .filter(|p| q.is_empty() || p.to_lowercase().contains(&q))
-                    .map(|p| zeron_proto::FileSearchMatch {
+                    .map(|p| nia_proto::FileSearchMatch {
                         path: (*p).to_owned(),
                         is_dir: false,
                     })
@@ -1565,7 +1565,7 @@ impl Client {
                     .relay
                     .call(
                         device_id,
-                        zeron_rpc::methods::SEARCH_FILES,
+                        nia_rpc::methods::SEARCH_FILES,
                         serde_json::json!({ "query": query, "chatId": chat_id, "spaceId": space_id }),
                     )
                     .await?;
@@ -1589,7 +1589,7 @@ impl Client {
                 };
                 let value = live
                     .relay
-                    .call(device_id, zeron_rpc::methods::LIST_FOLDERS, params)
+                    .call(device_id, nia_rpc::methods::LIST_FOLDERS, params)
                     .await?;
                 serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
             }
@@ -1604,7 +1604,7 @@ impl Client {
                 .relay
                 .call(
                     device_id,
-                    zeron_rpc::methods::SWITCH_REF,
+                    nia_rpc::methods::SWITCH_REF,
                     serde_json::json!({ "repoPath": repo_path, "refName": ref_name }),
                 )
                 .await
@@ -1629,7 +1629,7 @@ impl Client {
                 }
                 let value = live
                     .relay
-                    .call(device_id, zeron_rpc::methods::CREATE_WORKTREE, params)
+                    .call(device_id, nia_rpc::methods::CREATE_WORKTREE, params)
                     .await?;
                 value
                     .get("path")
@@ -1702,8 +1702,8 @@ impl Client {
             changed
         });
         if !self.inner.is_demo() {
-            // Parks/un-parks every sync backoff in the process (zeron-sync).
-            zeron_sync::wake::set_path_online(online);
+            // Parks/un-parks every sync backoff in the process (nia-sync).
+            nia_sync::wake::set_path_online(online);
         }
         if was != online {
             self.inner.recompute_connectivity();
@@ -1750,7 +1750,7 @@ impl Client {
     pub fn on_foreground(&self) {
         self.inner.foreground.store(true, Ordering::Release);
         if !self.inner.is_demo() {
-            zeron_sync::wake::set_resting(false);
+            nia_sync::wake::set_resting(false);
         }
         if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
             direct.rest(false);
@@ -1810,7 +1810,7 @@ impl Client {
         if self.inner.is_demo() || self.inner.foreground.load(Ordering::Acquire) {
             return;
         }
-        zeron_sync::wake::set_resting(true);
+        nia_sync::wake::set_resting(true);
         if let Some(live) = self.inner.live() {
             live.relay.release();
             if let Some(direct) = live.direct() {

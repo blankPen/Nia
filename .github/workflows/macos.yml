@@ -37,7 +37,7 @@ env:
 # rustc 1.98.0 and another 1.98.1) and rust-cache keys include the rustc version, so a job that lands
 # on an older image would otherwise miss the cache that `main` seeded.
 jobs:
-  # Updater, preview, CoreText and `zeron` command-line tests. Everything is compiled once (one cargo
+  # Updater, preview, CoreText and `nia` command-line tests. Everything is compiled once (one cargo
   # invocation, so dependencies are built once) and then run.
   macos-native:
     if: inputs.native
@@ -69,20 +69,20 @@ jobs:
           mkdir -p "$bin"
           tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$bin" cargo-nextest
           echo "$bin" >> "$GITHUB_PATH"
-      # The `zeron` binaries (`-p zeron --bins`) are compiled with the tests.
+      # The `nia` binaries (`-p nia --bins`) are compiled with the tests.
       - name: Build tests and the binaries
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --locked \
-            -p zeron-update -p zeron-preview -p zeron-text -p zeron \
+            -p nia-update -p nia-preview -p nia-text -p nia \
             --lib --bins --tests
       - name: Updater, preview, CoreText and command-line tests
         run: |
-          # zeron-text's coretext tests are macOS-only (#![cfg(target_os = "macos")]); its other
+          # nia-text's coretext tests are macOS-only (#![cfg(target_os = "macos")]); its other
           # tests run on Linux in ios-core.
           cargo nextest run --config-file scripts/ci/nextest.toml --no-fail-fast --locked \
-            -p zeron-update -p zeron-preview -p zeron-text -p zeron \
+            -p nia-update -p nia-preview -p nia-text -p nia \
             --lib --bins --tests \
-            -E 'package(zeron-update) | package(zeron-preview) | binary_id(zeron-text::coretext) | binary_id(zeron::cli)'
+            -E 'package(nia-update) | package(nia-preview) | binary_id(nia-text::coretext) | binary_id(nia::cli)'
       - name: Record the pass (CI skips this job while its inputs stay the same)
         if: inputs.pass-key != ''
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -107,7 +107,7 @@ jobs:
           cache-on-failure: true
       - name: Rust mobile core tests
         if: ${{ !inputs.build-only }}
-        run: cargo test --locked -p zeron-text -p zeron-markdown -p zeron-client -p zeron-mobile
+        run: cargo test --locked -p nia-text -p nia-markdown -p nia-client -p nia-mobile
       # Only for the simulator tests, which link these bindings (they run when the app,
       # the FFI crate or the client changes, see scripts/ci/plan.py).
       # The committed bindings: the Swift file the app compiles, and the C header and
@@ -117,13 +117,13 @@ jobs:
       - name: Generated bindings are current
         if: ${{ !contains(fromJSON(inputs.skip), 'ios-tests') }}
         run: |
-          cargo build --locked -p zeron-mobile --lib
-          cargo build --locked -p zeron-mobile --bin uniffi-bindgen --features bindgen
-          target/debug/uniffi-bindgen generate --library target/debug/libzeron_mobile.so \
+          cargo build --locked -p nia-mobile --lib
+          cargo build --locked -p nia-mobile --bin uniffi-bindgen --features bindgen
+          target/debug/uniffi-bindgen generate --library target/debug/libnia_mobile.so \
             --language swift --out-dir "$RUNNER_TEMP/gen" >/dev/null
-          diff -u apps/ios/Zeron/Core/Generated/zeron_core.swift "$RUNNER_TEMP/gen/zeron_core.swift"
-          diff -u apps/ios/CoreFFI/zeron_coreFFI.h "$RUNNER_TEMP/gen/zeron_coreFFI.h"
-          diff -u apps/ios/CoreFFI/module.modulemap "$RUNNER_TEMP/gen/zeron_coreFFI.modulemap"
+          diff -u apps/ios/Nia/Core/Generated/nia_core.swift "$RUNNER_TEMP/gen/nia_core.swift"
+          diff -u apps/ios/CoreFFI/nia_coreFFI.h "$RUNNER_TEMP/gen/nia_coreFFI.h"
+          diff -u apps/ios/CoreFFI/module.modulemap "$RUNNER_TEMP/gen/nia_coreFFI.modulemap"
       - name: Record the pass (CI skips this job while its inputs stay the same)
         if: inputs.pass-key != ''
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -172,22 +172,22 @@ jobs:
       # unit tests don't need the optimized core the app ships, and it builds in about half the time.
       - name: Build the Rust core for the simulator
         run: |
-          IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build --locked -p zeron-mobile --lib --target aarch64-apple-ios-sim
+          IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build --locked -p nia-mobile --lib --target aarch64-apple-ios-sim
           mkdir -p target/ios-core/iphonesimulator/include
-          cp target/aarch64-apple-ios-sim/debug/libzeron_mobile.a target/ios-core/iphonesimulator/
-          cp apps/ios/CoreFFI/zeron_coreFFI.h target/ios-core/iphonesimulator/include/zeron_coreFFI.h
+          cp target/aarch64-apple-ios-sim/debug/libnia_mobile.a target/ios-core/iphonesimulator/
+          cp apps/ios/CoreFFI/nia_coreFFI.h target/ios-core/iphonesimulator/include/nia_coreFFI.h
           cp apps/ios/CoreFFI/module.modulemap target/ios-core/iphonesimulator/include/module.modulemap
       - name: Run iOS unit tests
         if: ${{ !inputs.build-only }}
         working-directory: apps/ios
         env:
           # Reuse the core built above instead of rebuilding it in the Xcode build phase.
-          ZERON_SKIP_CORE: 1
+          NIA_SKIP_CORE: 1
         run: |
-          xcodebuild -project Zeron.xcodeproj -scheme Zeron \
+          xcodebuild -project Nia.xcodeproj -scheme Nia \
             -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
             -resultBundlePath "$RUNNER_TEMP/ios-tests.xcresult" \
-            -only-testing:ZeronTests CODE_SIGNING_ALLOWED=NO test
+            -only-testing:NiaTests CODE_SIGNING_ALLOWED=NO test
       - name: Upload iOS test results
         if: always() && !inputs.build-only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -199,9 +199,9 @@ jobs:
         if: inputs.build-only
         working-directory: apps/ios
         env:
-          ZERON_SKIP_CORE: 1
+          NIA_SKIP_CORE: 1
         run: >-
-          xcodebuild -project Zeron.xcodeproj -scheme Zeron
+          xcodebuild -project Nia.xcodeproj -scheme Nia
           -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID"
           CODE_SIGNING_ALLOWED=NO build
       - name: Record the pass (CI skips this job while its inputs stay the same)

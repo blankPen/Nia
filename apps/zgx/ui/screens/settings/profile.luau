@@ -255,7 +255,7 @@ local function cropper(): Node
 			relative = true,
 			rounded = "$radius.full",
 			overflow = "hidden",
-			bg = "$zeron.secondary.bg",
+			bg = "$nia.secondary.bg",
 			cursor = "grab",
 			role = "img",
 			label = ui.t("settings.profile.photo.preview"),

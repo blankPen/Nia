@@ -14,17 +14,17 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use zeron_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
-use zeron_engine::delegation::Timing;
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::delegation::wake_notice;
-use zeron_proto::{
+use nia_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
+use nia_engine::delegation::Timing;
+use nia_engine::{EngineCore, HarnessRegistry};
+use nia_harness::{Harness, HarnessError, RunControls};
+use nia_proto::delegation::wake_notice;
+use nia_proto::{
     AccessMode, AgentEvent, ChatConfig, ChildKind, DelegatedStatus, DelegatedTaskView, DeliveryState, DoneStatus,
     HarnessId, Model, NativeTurnOutcome, ReasoningLevel, RunRequest, SandboxLevel, Session, SessionStatus,
     SteeringMode, UserInputAnswer, UserInputQuestion, WaitingKind, WakeKind, WakeNotice,
 };
-use zeron_rpc::methods;
+use nia_rpc::methods;
 
 /// Gates the test opens by name, and what each agent was asked.
 #[derive(Default)]
@@ -240,7 +240,7 @@ fn run_request(harness: HarnessId, prompt: &str) -> RunRequest {
         access: AccessMode::FullAccess,
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        nia_mcp_only: false,
         resume: None,
         attachments: Vec::new(),
         worktree: None,
@@ -312,7 +312,7 @@ impl Rig {
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
-        zeron_rpc::memory_client(self.core.rpc_service())
+        nia_rpc::memory_client(self.core.rpc_service())
             .call(method, params)
             .await
             .map_err(|e| e.to_string())
@@ -584,7 +584,7 @@ async fn stopping_the_parent_stops_its_children_and_disposes_their_results() {
     for task in rig.tasks().await {
         assert_eq!(task.task.status, DelegatedStatus::Cancelled);
         assert_eq!(task.task.delivery_state, DeliveryState::Disposed);
-        assert_eq!(task.cohort, zeron_proto::CohortDisposition::Stopped);
+        assert_eq!(task.cohort, nia_proto::CohortDisposition::Stopped);
     }
     // The person's next message works as ever.
     rig.send("parent", HarnessId::Mock, "go on");

@@ -1,0 +1,12 @@
+[package]
+name = "nia-env"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "nia_env"
+path = "src/lib.rs"
+
+[dependencies]

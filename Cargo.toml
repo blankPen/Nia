@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/env",
     "crates/voice",
     "crates/voice-media",
     "crates/voice-session",
@@ -33,7 +34,7 @@ members = [
     "crates/visual-gpu",
     "crates/zatex",
     "crates/plugin-guard",
-    "apps/zeron",
+    "apps/nia",
 ]
 
 [workspace.package]
@@ -43,36 +44,37 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-zeron-voice-session = { path = "crates/voice-session" }
-zeron-orb = { path = "crates/orb" }
-zeron-veil = { path = "crates/veil" }
-zeron-term = { path = "crates/term" }
-zeron-term-link = { path = "crates/term-link" }
-zeron-voice-media = { path = "crates/voice-media" }
-zeron-audio = { path = "crates/audio" }
-zeron-proto = { path = "crates/proto" }
-zeron-preview = { path = "crates/preview" }
-zeron-preview-label = { path = "crates/preview-label" }
-zeron-doc = { path = "crates/doc" }
-zeron-sync = { path = "crates/sync" }
-zeron-harness = { path = "crates/harness" }
-zeron-engine = { path = "crates/engine" }
-zeron-rpc = { path = "crates/rpc" }
-zeron-update = { path = "crates/update" }
-zeron-cli = { path = "crates/cli" }
-zeron-launch = { path = "crates/launch" }
-zeron-notify = { path = "crates/notify" }
-zeron-syntax = { path = "crates/syntax" }
-zeron-markdown = { path = "crates/markdown" }
-zeron-mobile = { path = "crates/mobile" }
-zeron-client = { path = "crates/client" }
-zeron-theme = { path = "crates/theme" }
-zeron-mcp = { path = "crates/mcp" }
-zeron-text = { path = "crates/text" }
+nia-env = { path = "crates/env" }
+nia-voice-session = { path = "crates/voice-session" }
+nia-orb = { path = "crates/orb" }
+nia-veil = { path = "crates/veil" }
+nia-term = { path = "crates/term" }
+nia-term-link = { path = "crates/term-link" }
+nia-voice-media = { path = "crates/voice-media" }
+nia-audio = { path = "crates/audio" }
+nia-proto = { path = "crates/proto" }
+nia-preview = { path = "crates/preview" }
+nia-preview-label = { path = "crates/preview-label" }
+nia-doc = { path = "crates/doc" }
+nia-sync = { path = "crates/sync" }
+nia-harness = { path = "crates/harness" }
+nia-engine = { path = "crates/engine" }
+nia-rpc = { path = "crates/rpc" }
+nia-update = { path = "crates/update" }
+nia-cli = { path = "crates/cli" }
+nia-launch = { path = "crates/launch" }
+nia-notify = { path = "crates/notify" }
+nia-syntax = { path = "crates/syntax" }
+nia-markdown = { path = "crates/markdown" }
+nia-mobile = { path = "crates/mobile" }
+nia-client = { path = "crates/client" }
+nia-theme = { path = "crates/theme" }
+nia-mcp = { path = "crates/mcp" }
+nia-text = { path = "crates/text" }
 zatex = { path = "crates/zatex" }
-zeron-visual = { path = "crates/visual" }
-zeron-visual-gpu = { path = "crates/visual-gpu" }
-zeron-plugin-guard = { path = "crates/plugin-guard" }
+nia-visual = { path = "crates/visual" }
+nia-visual-gpu = { path = "crates/visual-gpu" }
+nia-plugin-guard = { path = "crates/plugin-guard" }
 
 # CRDT
 loro = "1.17"
@@ -179,10 +181,10 @@ debug = true
 debug = true
 
 # Scenes rasterize in software every frame the camera moves.
-[profile.dev.package.zeron-visual]
+[profile.dev.package.nia-visual]
 opt-level = 3
 
-[profile.dev.package.zeron-visual-gpu]
+[profile.dev.package.nia-visual-gpu]
 opt-level = 3
 
 # Mobile core (scripts/ios/build-core.sh). Always optimized — layout and sync

@@ -1,8 +1,8 @@
 //! The real models on real speech. Needs the downloads (740 MB and 1.8 GB):
-//! `ZERON_VOICE_MODELS` is a folder of them (`<id>/`, as Zeron keeps them),
+//! `NIA_VOICE_MODELS` is a folder of them (`<id>/`, as Nia keeps them),
 //! else they're fetched into the temp folder.
 //!
-//!     cargo test -p zeron-voice --release model_ -- --ignored --nocapture
+//!     cargo test -p nia-voice --release model_ -- --ignored --nocapture
 use super::*;
 
 fn clip(wav: &[u8]) -> (Vec<f32>, u32) {
@@ -18,9 +18,9 @@ fn clip(wav: &[u8]) -> (Vec<f32>, u32) {
 #[test]
 #[ignore = "downloads the models"]
 fn model_each_transcribes_english_and_french() {
-    let root = std::env::var_os("ZERON_VOICE_MODELS")
+    let root = std::env::var_os("NIA_VOICE_MODELS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("zeron-voice"));
+        .unwrap_or_else(|| std::env::temp_dir().join("nia-voice"));
     for m in models() {
         let dir = root.join(&m.id);
         if !m.installed(&dir) {

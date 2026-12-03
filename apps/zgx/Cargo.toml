@@ -1,29 +1,29 @@
-# Zeron's interface in zgx (https://zgx.zeron.sh), starting with onboarding.
+# Nia's interface in zgx (https://zgx.zeron.sh), starting with onboarding.
 #
 # A workspace of its own, not a member of the root one: zgx builds against
 # patched crates (its `[patch.crates-io]`, mirrored below), and a patch here
 # must not reach gpui's wgpu renderer in the shipping app. It tracks zgx's
-# `main` branch, pinned by commit when Zeron needs one ahead of main.
+# `main` branch, pinned by commit when Nia needs one ahead of main.
 # Natural editor metrics use the pinned framework API; see docs/composer.md.
 
 [workspace]
 
 [package]
-name = "zeron-zgx"
+name = "nia-zgx"
 version = "0.0.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [[bin]]
-name = "zeron-zgx"
+name = "nia-zgx"
 path = "src/main.rs"
 
 [features]
-# Zeron.app's beta (scripts/package-zgx-macos.sh): this interface as the
-# Zeron app itself, with the production edge and sign-in only (nothing of
-# staging's built in) and Zeron.app's own engine (the bundle's `Zeron Engine`,
-# ~/.zeron, port 27654), managed as Zeron.app manages it. Without it, the app
+# Nia.app's beta (scripts/package-zgx-macos.sh): this interface as the
+# Nia app itself, with the production edge and sign-in only (nothing of
+# staging's built in) and Nia.app's own engine (the bundle's `Nia Engine`,
+# ~/.nia, port 27654), managed as Nia.app manages it. Without it, the app
 # stays on staging (src/auth.rs, src/engine/manager.rs).
 beta = []
 # The layout benchmarks that read a probed zgx (docs/zgx-layout-probe.patch;
@@ -56,7 +56,7 @@ zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "95e8d09ea1d50ac2e2
 # the formats `ui.image` shows (no features of its own: the ones zgx-desktop
 # turns on).
 zgx-gpu = { git = "https://github.com/zeronsh/zgx", rev = "95e8d09ea1d50ac2e2a59e2384d5360168998659", default-features = false }
-# Each plugin's own database (`zeron.db`, src/plugins/db.rs): SQLite,
+# Each plugin's own database (`nia.db`, src/plugins/db.rs): SQLite,
 # built in; `limits` to keep one from attaching any other file.
 rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks"] }
 # `fetch`: zgx's own transport for `ui.fetch` and remote images (HTTP and
@@ -111,27 +111,29 @@ base64 = "0.22"
 zatex = { path = "../../crates/zatex", features = ["bundled"] }
 # Imported VS Code themes (src/themes.rs): the shipping app's theme crate,
 # its importer, library file and error words.
-zeron-theme = { path = "../../crates/theme" }
+nia-theme = { path = "../../crates/theme" }
 # (A preview's process label and redacted command line, one copy with the
 # engine that advertises them; no dependencies.)
-zeron-preview-label = { path = "../../crates/preview-label" }
-# Zeron's command line (`zeron headless`, `zeron login`, …: src/main.rs),
+nia-preview-label = { path = "../../crates/preview-label" }
+# Nia's command line (`nia headless`, `nia login`, …: src/main.rs),
 # the engine helper's start-up (src/engine/manager.rs) and the app's own
 # updates and release channel (src/about.rs): the shipping app's crates,
 # with no engine and no GPUI in them.
-zeron-voice = { path = "../../crates/voice" }
-zeron-cli = { path = "../../crates/cli" }
-zeron-launch = { path = "../../crates/launch" }
-# `zeron://` links: a chat's (src/sessions.rs, src/links.rs) and a clicked
+nia-voice = { path = "../../crates/voice" }
+nia-cli = { path = "../../crates/cli" }
+# The deployment variables a relay, a release feed or an account names.
+nia-env = { path = "../../crates/env" }
+nia-launch = { path = "../../crates/launch" }
+# `nia://` links: a chat's (src/sessions.rs, src/links.rs) and a clicked
 # banner's, the shipping app's formats.
-zeron-notify = { path = "../../crates/notify" }
+nia-notify = { path = "../../crates/notify" }
 # (A message between chats: its routing header, read as the engine writes it.)
-zeron-proto = { path = "../../crates/proto" }
-# (Already in the build through zeron-proto: its times are chrono's, and its
+nia-proto = { path = "../../crates/proto" }
+# (Already in the build through nia-proto: its times are chrono's, and its
 # rows are read straight from the engine's JSON, not cloned first.)
 chrono = "0.4"
 serde = "1"
-zeron-update = { path = "../../crates/update" }
+nia-update = { path = "../../crates/update" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 # Templates' theme files, JSON with comments, read for their previews
 # (src/plugins/looks.rs), as the theme crate reads them.
@@ -139,12 +141,12 @@ json5 = "0.4"
 # Agent visuals (src/visuals.rs): the shipping app's sandboxed runtime for
 # `show_visual` scripts, and its offscreen GPU renderer for their scenes and
 # shaders (the same wgpu zgx draws with).
-zeron-visual = { path = "../../crates/visual" }
+nia-visual = { path = "../../crates/visual" }
 # The rules plugins are held to (paths, programs, network), the engine's own.
-zeron-plugin-guard = { path = "../../crates/plugin-guard" }
-zeron-visual-gpu = { path = "../../crates/visual-gpu" }
+nia-plugin-guard = { path = "../../crates/plugin-guard" }
+nia-visual-gpu = { path = "../../crates/visual-gpu" }
 # Their frames' pixel loops, optimized in debug builds too (below).
-zeron-zgx-pixels = { path = "pixels" }
+nia-zgx-pixels = { path = "pixels" }
 
 # The app's macOS appearance (`appearance`): the same objc2 zgx builds on.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -176,10 +178,10 @@ zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "95e8d09ea1d50ac2e
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_WindowsAndMessaging"] }
 zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "95e8d09ea1d50ac2e2a59e2384d5360168998659", features = ["webview2"] }
 
-# zgx's D-Bus (menus, portals) linked in rather than loaded: `zeron` is also
-# what a headless Linux server and every Cloud machine runs (`zeron
-# headless`, which only hands over to `zeron-engine`), and those needn't have
-# libdbus-1.so.3, which the old Zeron never required.
+# zgx's D-Bus (menus, portals) linked in rather than loaded: `nia` is also
+# what a headless Linux server and every Cloud machine runs (`nia
+# headless`, which only hands over to `nia-engine`), and those needn't have
+# libdbus-1.so.3, which the older build never required.
 [target.'cfg(target_os = "linux")'.dependencies]
 libdbus-sys = { version = "0.2.7", features = ["vendored"] }
 
@@ -205,7 +207,7 @@ opt-level = 1
 
 # A path dependency in this folder is a member, which `"*"` leaves out: the
 # per-frame pixel loops, optimized (unoptimized, 46 ms a 2x frame).
-[profile.dev.package.zeron-zgx-pixels]
+[profile.dev.package.nia-zgx-pixels]
 opt-level = 3
 
 [profile.release]

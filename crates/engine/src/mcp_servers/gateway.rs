@@ -1,4 +1,4 @@
-//! Loopback MCP Gateway implementing [`zeron_mcp::http::ExternalMcpProxy`].
+//! Loopback MCP Gateway implementing [`nia_mcp::http::ExternalMcpProxy`].
 //!
 //! Forwards authenticated `/mcp/server/{server_id}` requests to the configured
 //! upstream remote MCP server with managed credentials injected by the engine,
@@ -18,7 +18,7 @@ use hyper::body::Frame;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode};
 
-use zeron_mcp::http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
+use nia_mcp::http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
 
 use super::{McpServers, ResolvedUpstream};
 
@@ -88,7 +88,7 @@ impl McpGateway {
                 if same && attempt.previous().len() <= 5 { attempt.follow() } else { attempt.stop() }
             }))
             .connect_timeout(Duration::from_secs(30))
-            .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self { servers, http }

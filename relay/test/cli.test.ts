@@ -18,14 +18,14 @@ test("with no arguments the relay binds loopback on its port and a data-dir DB",
   if (command.kind !== "serve") return;
   assert.equal(command.options.host, DEFAULT_HOST);
   assert.equal(command.options.port, DEFAULT_PORT);
-  assert.match(command.options.database, /\.zeron\/relay\.sqlite$/);
+  assert.match(command.options.database, /\.nia\/relay\.sqlite$/);
 });
 
 test("the environment names the same three things as the server always did", () => {
   const command = parseArgs([], {
-    ZERON_RELAY_HOST: "0.0.0.0",
-    ZERON_RELAY_PORT: "3000",
-    ZERON_RELAY_DB: "/srv/relay.sqlite",
+    NIA_RELAY_HOST: "0.0.0.0",
+    NIA_RELAY_PORT: "3000",
+    NIA_RELAY_DB: "/srv/relay.sqlite",
   });
   assert.deepEqual(command, {
     kind: "serve",
@@ -35,16 +35,16 @@ test("the environment names the same three things as the server always did", () 
 
 test("flags win over the environment; --data-dir names the DB", () => {
   const command = parseArgs(
-    ["--host", "127.0.0.2", "--port", "0", "--data-dir", "/var/lib/zeron"],
-    { ZERON_RELAY_HOST: "1.2.3.4", ZERON_RELAY_PORT: "9" },
+    ["--host", "127.0.0.2", "--port", "0", "--data-dir", "/var/lib/nia"],
+    { NIA_RELAY_HOST: "1.2.3.4", NIA_RELAY_PORT: "9" },
   );
   assert.equal(command.kind, "serve");
   if (command.kind !== "serve") return;
   assert.equal(command.options.host, "127.0.0.2");
   assert.equal(command.options.port, 0);
-  assert.equal(command.options.database, "/var/lib/zeron/relay.sqlite");
+  assert.equal(command.options.database, "/var/lib/nia/relay.sqlite");
 
-  const explicit = parseArgs(["--data-dir", "/var/lib/zeron", "--db", "/srv/exact.sqlite"], {});
+  const explicit = parseArgs(["--data-dir", "/var/lib/nia", "--db", "/srv/exact.sqlite"], {});
   assert.equal(
     explicit.kind === "serve" ? explicit.options.database : undefined,
     "/srv/exact.sqlite",
@@ -65,18 +65,18 @@ test("help and version short-circuit before any socket work", () => {
 });
 
 test("systemd-unit prints the service DEPLOY.md describes, with the data dir writable", () => {
-  const command = parseArgs(["systemd-unit", "--data-dir", "/var/lib/zeron", "--port", "27641"], {});
+  const command = parseArgs(["systemd-unit", "--data-dir", "/var/lib/nia", "--port", "27641"], {});
   assert.equal(command.kind, "systemd-unit");
   if (command.kind !== "systemd-unit") return;
-  const unit = systemdUnit({ ...command, node: "/usr/bin/node", entry: "/opt/zeron-relay/bin/zeron-relay.ts" });
+  const unit = systemdUnit({ ...command, node: "/usr/bin/node", entry: "/opt/nia-relay/bin/nia-relay.ts" });
   assert.match(unit, /^\[Unit\]/);
-  assert.match(unit, /User=zeron/);
+  assert.match(unit, /User=nia/);
   assert.match(
     unit,
     /ExecStart="?\/usr\/bin\/node"? /,
   );
-  assert.match(unit, /--db \/var\/lib\/zeron\/relay\.sqlite/);
-  assert.match(unit, /ReadWritePaths=\/var\/lib\/zeron/);
+  assert.match(unit, /--db \/var\/lib\/nia\/relay\.sqlite/);
+  assert.match(unit, /ReadWritePaths=\/var\/lib\/nia/);
   assert.match(unit, /WantedBy=multi-user\.target/);
 });
 
@@ -87,11 +87,11 @@ test("launchd-plist quotes paths and keeps the agent alive", () => {
   const plist = launchdPlist({
     ...command,
     node: "/Users/a/node",
-    entry: "/Users/a/Library/packages/zeron-relay/bin/zeron-relay.ts",
-    dataDir: "/Users/a/.zeron",
+    entry: "/Users/a/Library/packages/nia-relay/bin/nia-relay.ts",
+    dataDir: "/Users/a/.nia",
   });
-  assert.match(plist, /<string>sh\.zeron\.relay<\/string>/);
+  assert.match(plist, /<string>sh\.nia\.relay<\/string>/);
   assert.match(plist, /<key>KeepAlive<\/key>/);
   assert.match(plist, /<string>\/Users\/a\/node<\/string>/);
-  assert.match(plist, /<string>\/Users\/a\/\.zeron\/relay\.log<\/string>/);
+  assert.match(plist, /<string>\/Users\/a\/\.nia\/relay\.log<\/string>/);
 });

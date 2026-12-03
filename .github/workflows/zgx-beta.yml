@@ -1,6 +1,6 @@
 name: zgx beta
 
-# Zeron's beta channel: the next Zeron app, built as release.yml builds a
+# Nia's beta channel: the next Nia app, built as release.yml builds a
 # stable one (zgx-build.yml: apps/zgx with the engine from this same commit
 # inside, on macOS, Linux and Windows). The point of a beta is to test what's
 # next, the engine too. Testers keep their data and device; the app updates
@@ -94,7 +94,7 @@ jobs:
       # The release feed the Windows install follows.
       windows-feed: https://github.com/${{ github.repository }}/releases/latest/download
 
-  # The GitHub pre-release: never the latest release (Zeron's updater and
+  # The GitHub pre-release: never the latest release (Nia's updater and
   # download links follow releases/latest), with the beta's manifest.
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/beta-v')
@@ -119,7 +119,7 @@ jobs:
           for platform in linux-x86_64.tar.gz linux-aarch64.tar.gz \
               macos-arm64.dmg macos-arm64-app.tar.gz \
               windows-x86_64.zip windows-x86_64-setup.exe; do
-            test -f "dist/zeron-$VERSION-$platform" \
+            test -f "dist/nia-$VERSION-$platform" \
               || { echo "missing artifact for $VERSION: $platform"; exit 1; }
           done
           # crates/update's Manifest: the beta's version, the engine it
@@ -145,7 +145,7 @@ jobs:
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         id: draft
         with:
-          name: Zeron ${{ needs.version.outputs.version }} (beta)
+          name: Nia ${{ needs.version.outputs.version }} (beta)
           tag_name: beta
           prerelease: true
           draft: true
@@ -157,10 +157,10 @@ jobs:
             manifest.json
             beta-manifest.json
           body: |
-            Zeron ${{ needs.version.outputs.version }}, a beta of the next Zeron app.
+            Nia ${{ needs.version.outputs.version }}, a beta of the next Nia app.
 
-            - It replaces Zeron and keeps your Zeron: the same data, account and device.
-            - Once installed, it updates from the beta channel. To go back, turn off **Get beta updates** in Settings → About & updates; Zeron then installs the latest stable release.
+            - It replaces Nia and keeps your Nia: the same data, account and device.
+            - Once installed, it updates from the beta channel. To go back, turn off **Get beta updates** in Settings → About & updates; Nia then installs the latest stable release.
             - macOS 13 or later on Apple silicon; Linux x86_64 and aarch64 (run `install.sh` from the tarball); Windows x86_64 (the installer or the zip).
       - name: publish the draft (a prerelease, never the latest)
         env:

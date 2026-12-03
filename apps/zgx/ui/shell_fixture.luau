@@ -146,7 +146,7 @@ for _, scheme in { "light", "dark" } do
 		menu = "Fixture",
 		run = function()
 			ui.theme.follow_system(false)
-			ui.theme.current:set(`zeron-{scheme}`)
+			ui.theme.current:set(`nia-{scheme}`)
 		end,
 	}
 end
@@ -419,7 +419,7 @@ stub.link = function(id: string): any
 	note(`link:{id}`)
 	return {
 		after = function(_, ok: (any) -> ())
-			ok(`zeron://open/chat/{id}?workspace=0123456789abcdef`)
+			ok(`nia://open/chat/{id}?workspace=0123456789abcdef`)
 		end,
 	}
 end
@@ -674,7 +674,7 @@ projects_stub.forget_icon = function(url: string)
 	note(`forget_icon:{url}`)
 end
 projects_stub.icon_file = function(url: string): any
-	return answer(uploaded[url] or "assets/favicons/zeron.png")
+	return answer(uploaded[url] or "assets/favicons/nia.png")
 end
 projects_stub.delete = function(id: string): any
 	note(`delete_project:{id}`)
@@ -1634,7 +1634,7 @@ ui.effect(function()
 	end
 end)
 -- The theme, for captures (as ui/chat_fixture.luau's).
-ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }
-ui.command { id = "theme_dark", title = "Dark theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-dark") end }
+ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("nia-light") end }
+ui.command { id = "theme_dark", title = "Dark theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("nia-dark") end }
 local shell = require("@app/screens/shell")
 return shell()

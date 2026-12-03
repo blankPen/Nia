@@ -1,4 +1,4 @@
-//! zeron-engine — the headless backend: sessions engine, doc host + command executor,
+//! nia-engine — the headless backend: sessions engine, doc host + command executor,
 //! run journal + crash recovery, and the IPC RPC server.
 //!
 //! Spec: ARCHITECTURE.md §5 and docs/research/feature-inventory.md §3. M2 surface:
@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-pub use zeron_proto::{EngineInfo, HarnessId, WorkspaceScope};
-use zeron_rpc::{RpcError, RpcReply, RpcService, methods};
+pub use nia_proto::{EngineInfo, HarnessId, WorkspaceScope};
+use nia_rpc::{RpcError, RpcReply, RpcService, methods};
 
-use zeron_sync::DocsStore;
+use nia_sync::DocsStore;
 
 pub mod acp_registry;
 pub mod agent_accounts;
@@ -22,7 +22,7 @@ pub mod agent_accounts;
 /// built (the file's modification time, in seconds), as
 /// `"<commit>.<seconds>"`. Read once, as the engine starts: a binary replaced
 /// on disk while it runs leaves its id as it was, so a client can compare it
-/// with `zeron-engine --build-id` of the binary there now.
+/// with `nia-engine --build-id` of the binary there now.
 pub fn build_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
@@ -32,7 +32,7 @@ pub fn build_id() -> &'static str {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
-        format!("{}.{built}", env!("ZERON_GIT_COMMIT"))
+        format!("{}.{built}", env!("NIA_GIT_COMMIT"))
     })
 }
 pub mod auth;
@@ -123,22 +123,22 @@ pub use workspace_host::{
     DEFAULT_ORG_ID, DEFAULT_USER_ID, WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig,
 };
 pub use workspace_search::WorkspaceSearch;
-pub use zeron_preview::Scope as PreviewScope;
+pub use nia_preview::Scope as PreviewScope;
 
 pub(crate) const LEGACY_UNKNOWN_DEVICE_NAME: &str = "unknown-device";
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error(transparent)]
-    Token(#[from] zeron_rpc::TokenError),
+    Token(#[from] nia_rpc::TokenError),
     #[error("doc: {0}")]
-    Doc(#[from] zeron_doc::DocError),
+    Doc(#[from] nia_doc::DocError),
     #[error("journal: {0}")]
     Journal(#[from] run_journal::JournalError),
     #[error("store: {0}")]
-    Store(#[from] zeron_sync::StoreError),
+    Store(#[from] nia_sync::StoreError),
     #[error("harness: {0}")]
-    Harness(#[from] zeron_harness::HarnessError),
+    Harness(#[from] nia_harness::HarnessError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
@@ -156,7 +156,7 @@ pub(crate) fn new_id() -> String {
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
-    /// Data directory (default `~/.zeron`, dev `~/.zeron-dev`).
+    /// Data directory (default `~/.nia`, dev `~/.nia-dev`).
     pub data_dir: PathBuf,
     /// Edge base URL.
     pub edge_url: String,
@@ -167,7 +167,7 @@ pub struct EngineConfig {
     pub ipc_port: u16,
     /// Harness for doc-command runs on chats without a workspace `config` row.
     pub default_harness: HarnessId,
-    /// Workspace-doc org (`ws/{orgId}` room). `None` = `$ZERON_ORG_ID` or the dev default.
+    /// Workspace-doc org (`ws/{orgId}` room). `None` = `$NIA_ORG_ID` or the dev default.
     /// A paired device's group wins over it.
     pub org_id: Option<String>,
 }
@@ -187,7 +187,7 @@ pub struct EngineCore {
     /// I/O routing for terminals on other devices (direct link or relay).
     pub remote_terminals: remote_terminals::RemoteTerminals,
     pub project_actions: ProjectActionsStore,
-    pub previews: zeron_preview::PreviewService,
+    pub previews: nia_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
     pub spaces_sync: SpacesSync,
@@ -207,23 +207,23 @@ pub struct EngineCore {
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
     auth: std::sync::Mutex<Option<Auth>>,
     /// Peer link cache for `targetDeviceId` routing (attached when edge+auth are ready).
-    links: std::sync::Mutex<Option<Arc<zeron_rpc::LinkCache>>>,
+    links: std::sync::Mutex<Option<Arc<nia_rpc::LinkCache>>>,
     /// Release checker (attached by [`Engine::assemble_runtime`]) — the
     /// UpdateStatus stream + ApplyUpdate.
-    updater: std::sync::Mutex<Option<zeron_update::Updater>>,
+    updater: std::sync::Mutex<Option<nia_update::Updater>>,
     /// The updater's token-change wake forwarder — owned so shutdown can end it.
     updater_wake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Exclusive data-dir lock — held for the engine's lifetime (single-instance).
     /// This process's agents, recorded in the data dir so that whatever
     /// a killed engine leaves running is ended by the next one.
-    _agent_ledger: zeron_harness::process::registry::Attachment,
+    _agent_ledger: nia_harness::process::registry::Attachment,
     _instance_lock: InstanceLock,
 }
 
 impl EngineCore {
     /// Open stores under `data_dir`, wire sessions ⇄ doc host ⇄ workspace host, and
     /// recover stale journals from a previous crash. Identity comes from
-    /// `$ZERON_ORG_ID` / `$ZERON_USER_ID` (dev defaults `dev-org` / `dev-user`);
+    /// `$NIA_ORG_ID` / `$NIA_USER_ID` (dev defaults `dev-org` / `dev-user`);
     /// use [`Self::assemble_with_identity`] to pass one explicitly.
     pub fn assemble(
         data_dir: &Path,
@@ -231,8 +231,8 @@ impl EngineCore {
         default_harness: HarnessId,
         edge: Option<EdgeConfig>,
     ) -> Result<Self, EngineError> {
-        let org_id = env_or("ZERON_ORG_ID", DEFAULT_ORG_ID);
-        let user_id = env_or("ZERON_USER_ID", DEFAULT_USER_ID);
+        let org_id = env_or("NIA_ORG_ID", DEFAULT_ORG_ID);
+        let user_id = env_or("NIA_USER_ID", DEFAULT_USER_ID);
         let profile = EngineProfile::development(data_dir, &org_id, &user_id);
         Self::assemble_with_profile(profile, registry, default_harness, edge)
     }
@@ -281,8 +281,8 @@ impl EngineCore {
         // Agents an engine on this data dir left running when it died (a
         // SIGKILL, a crash) are ended; ours are recorded for the next one
         // to do the same. Only with the data dir's lock held.
-        let agent_ledger = zeron_harness::process::registry::attach(data_dir);
-        zeron_harness::process::registry::sweep_in_background(data_dir);
+        let agent_ledger = nia_harness::process::registry::attach(data_dir);
+        nia_harness::process::registry::sweep_in_background(data_dir);
         let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
         let device_id = load_or_create_device_id(data_dir)?;
         // This device's harness enablement (Settings → Providers) rides the
@@ -309,7 +309,7 @@ impl EngineCore {
         // until it's decided (`update_trial`). Said before
         // the host is given anything to run: a message waiting on disk drains
         // as soon as it has its sessions, while the rest is being assembled.
-        let holds_work = zeron_update::transaction::in_trial();
+        let holds_work = nia_update::transaction::in_trial();
         if holds_work {
             doc_host.hold_work();
         }
@@ -331,7 +331,7 @@ impl EngineCore {
         sessions.follow_chat_deletions(workspace.watch_chats());
         let plugins = plugins::Plugins::new(data_dir, &device_id);
         plugins.set_workspace(workspace.clone());
-        // A service's `zeron.folders()`: where this device's chats and
+        // A service's `nia.folders()`: where this device's chats and
         // projects are (the built-in Git service works in these alone).
         {
             let (workspace, device_id) = (workspace.clone(), device_id.clone());
@@ -350,7 +350,7 @@ impl EngineCore {
                 folders
             });
         }
-        // A plugin service's `zeron.notify`: as `PostNotification` posts.
+        // A plugin service's `nia.notify`: as `PostNotification` posts.
         let viewport_focus = desktop_notify::ViewportFocus::default();
         {
             let (data_dir, focus) = (data_dir.to_path_buf(), viewport_focus.clone());
@@ -397,7 +397,7 @@ impl EngineCore {
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
-        let previews = zeron_preview::PreviewService::new(
+        let previews = nia_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
             device_id.clone(),
             local_device_name(&device_id),
@@ -527,7 +527,7 @@ impl EngineCore {
 
     /// When an update may restart this engine: never under a live run, an open
     /// terminal or a running command.
-    pub fn update_quiescence(&self) -> zeron_update::QuiescentCheck {
+    pub fn update_quiescence(&self) -> nia_update::QuiescentCheck {
         let sessions = self.sessions.clone();
         let terminals = self.terminals.clone();
         let commands = self.commands.clone();
@@ -553,7 +553,7 @@ impl EngineCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         slot.get_or_insert_with(|| {
-            let dev_user = std::env::var("ZERON_EDGE_TOKEN")
+            let dev_user = std::env::var("NIA_EDGE_TOKEN")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "dev-user".into());
@@ -566,7 +566,7 @@ impl EngineCore {
 
     /// Attach the peer link cache — enables `targetDeviceId` routing,
     /// [`Self::dial_device`], and the doc host's queued-attachment transfers.
-    pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
+    pub fn set_links(&self, links: Arc<nia_rpc::LinkCache>) {
         self.doc_host.set_links(links.clone());
         self.plugins.set_links(links.clone());
         *self
@@ -575,7 +575,7 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(links);
     }
 
-    pub fn links(&self) -> Option<Arc<zeron_rpc::LinkCache>> {
+    pub fn links(&self) -> Option<Arc<nia_rpc::LinkCache>> {
         self.links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -590,14 +590,14 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
     }
 
-    pub fn set_updater(&self, updater: zeron_update::Updater) {
+    pub fn set_updater(&self, updater: nia_update::Updater) {
         *self
             .updater
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(updater);
     }
 
-    pub fn updater(&self) -> Option<zeron_update::Updater> {
+    pub fn updater(&self) -> Option<nia_update::Updater> {
         self.updater
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -609,7 +609,7 @@ impl EngineCore {
     pub async fn dial_device(
         &self,
         device_id: &str,
-    ) -> Result<Arc<zeron_rpc::RpcClient>, EngineError> {
+    ) -> Result<Arc<nia_rpc::RpcClient>, EngineError> {
         let links = self
             .links()
             .ok_or_else(|| EngineError::Other("peer links unavailable (offline)".into()))?;
@@ -622,12 +622,12 @@ impl EngineCore {
     /// Start hosting our device room: serve the full RPC surface to relay clients and
     /// warm-open chat docs on nudges (§7 cold-chat command delivery). The token source
     /// re-reads auth on every (re)dial, so token refreshes take effect at reconnect.
-    pub fn start_host_relay(&self, edge_url: &str) -> zeron_rpc::HostRelay {
+    pub fn start_host_relay(&self, edge_url: &str) -> nia_rpc::HostRelay {
         let auth = self.auth();
         let config =
-            zeron_rpc::HostRelayConfig::new(edge_url, self.device_id.clone(), Arc::new(auth));
+            nia_rpc::HostRelayConfig::new(edge_url, self.device_id.clone(), Arc::new(auth));
         let doc_host = self.doc_host.clone();
-        let on_nudge: zeron_rpc::NudgeHandler = Arc::new(move |chat_id: String| {
+        let on_nudge: nia_rpc::NudgeHandler = Arc::new(move |chat_id: String| {
             match doc_host.enqueue_wakeup(&chat_id) {
                 Ok(()) => true,
                 Err(err) => {
@@ -637,7 +637,7 @@ impl EngineCore {
             }
         });
         let service: Arc<dyn RpcService> = self.rpc_service();
-        zeron_rpc::HostRelay::spawn(config, service, on_nudge)
+        nia_rpc::HostRelay::spawn(config, service, on_nudge)
     }
 
     pub fn rpc_service(&self) -> Arc<EngineRpc> {
@@ -760,12 +760,12 @@ pub struct Engine {
 /// in-process engine so their production authentication paths cannot diverge.
 pub struct EngineRuntime {
     core: EngineCore,
-    host_relay: std::sync::Mutex<Option<zeron_rpc::HostRelay>>,
+    host_relay: std::sync::Mutex<Option<nia_rpc::HostRelay>>,
     /// Desktop banners for this engine's sessions (desktop engines only).
     notifier: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
-/// IPC-only lifecycle control owned by `zeron headless`. The regular
+/// IPC-only lifecycle control owned by `nia headless`. The regular
 /// [`EngineRpc`] deliberately does not expose this method, so a viewport
 /// attached to another headed process cannot shut down that process's engine.
 struct HeadlessRpc {
@@ -879,8 +879,8 @@ impl Engine {
         let mut auth_config = AuthConfig::new(config.edge_url.clone(), config.data_dir.clone());
         // Device pairing (`docs/plans/2026-12-02-device-pairing.md`) is the
         // identity: a launch pairs this device with another's code.
-        // `ZERON_PAIRING=0` still starts the dev identity, for tests.
-        auth_config.pairing = std::env::var("ZERON_PAIRING")
+        // `NIA_PAIRING=0` still starts the dev identity, for tests.
+        auth_config.pairing = std::env::var("NIA_PAIRING")
             .map(|value| !matches!(value.trim(), "0" | "false" | "no"))
             .unwrap_or(true);
         if let Some(token) = &config.edge_token {
@@ -925,10 +925,10 @@ impl Engine {
                     .filter(|org| !org.is_empty());
                 let org_id = dev_token_org
                     .or(config.org_id.clone())
-                    .unwrap_or_else(|| env_or("ZERON_ORG_ID", DEFAULT_ORG_ID));
+                    .unwrap_or_else(|| env_or("NIA_ORG_ID", DEFAULT_ORG_ID));
                 let user_id = auth
                     .user_id()
-                    .unwrap_or_else(|| env_or("ZERON_USER_ID", DEFAULT_USER_ID));
+                    .unwrap_or_else(|| env_or("NIA_USER_ID", DEFAULT_USER_ID));
                 Ok(Some(EngineProfile::development(
                     &config.data_dir,
                     &org_id,
@@ -996,12 +996,12 @@ impl Engine {
         Ok(EngineInfo {
             device_id: load_or_create_device_id(&config.data_dir)?,
             workspace_scope,
-            cursor_sdk_version: Some(zeron_harness::CursorHarness::sdk_version().into()),
+            cursor_sdk_version: Some(nia_harness::CursorHarness::sdk_version().into()),
             capabilities: {
-                let mut capabilities = zeron_proto::capabilities::current();
+                let mut capabilities = nia_proto::capabilities::current();
                 if desktop_notify::enabled() {
                     capabilities
-                        .push(zeron_proto::capabilities::DESKTOP_NOTIFICATIONS_V1.to_string());
+                        .push(nia_proto::capabilities::DESKTOP_NOTIFICATIONS_V1.to_string());
                 }
                 capabilities
             },
@@ -1055,7 +1055,7 @@ impl Engine {
             }
             // Dev Auth always exposes `dev_user_id` as its synthetic access
             // token, including when WorkOS was merely disabled with
-            // ZERON_WORKOS_CLIENT_ID="". Only an explicitly configured,
+            // NIA_WORKOS_CLIENT_ID="". Only an explicitly configured,
             // non-empty bearer opts this runtime into Edge rooms and relays.
             WorkspaceScope::Development => config
                 .edge_token
@@ -1067,7 +1067,7 @@ impl Engine {
             // path returns every parked reconnect backoff redials, and while
             // the OS says there is no path the dial loops park instead of
             // burning attempts. No-op on platforms without a monitor.
-            zeron_sync::net_path::spawn_path_monitor();
+            nia_sync::net_path::spawn_path_monitor();
         }
         let device_id = load_or_create_device_id(profile.device_root())?;
         let edge = edge_enabled.then(|| {
@@ -1098,7 +1098,7 @@ impl Engine {
             )?,
         };
         core.set_auth(auth.clone());
-        // Agents' commits credit Zeron (per the device's setting).
+        // Agents' commits credit Nia (per the device's setting).
         core.registry
             .set_commit_credit(Arc::new(commit_credit::CommitCredit::open(
                 &config.data_dir,
@@ -1109,7 +1109,7 @@ impl Engine {
         let preview_device = core.device_id.clone();
         let preview_terminals = core.terminals.clone();
         let preview_sessions = core.sessions.clone();
-        let projects = Arc::new(move || zeron_preview::Scope {
+        let projects = Arc::new(move || nia_preview::Scope {
             chats: preview_chats
                 .borrow()
                 .iter()
@@ -1117,10 +1117,10 @@ impl Engine {
                 .filter_map(|chat| Some((chat.id.clone(), std::path::PathBuf::from(chat.cwd.clone()?))))
                 .collect(),
             terminals: preview_terminals.chats(),
-            reserved_ports: zeron_harness::agent_ports::reserved(),
+            reserved_ports: nia_harness::agent_ports::reserved(),
             live: preview_sessions.active_count() > 0 || preview_terminals.any_open(),
         });
-        // Discovery parks while nothing Zeron started is alive. A run
+        // Discovery parks while nothing Nia started is alive. A run
         // changing state (a turn starting) or a terminal opening is what can
         // start a server: wake it then. It keeps its cadence from there for
         // as long as the run, the terminal, or anything they started lives.
@@ -1133,7 +1133,7 @@ impl Engine {
             let mut terminals = core.terminals.watch_opened();
             let mut chats = core.workspace.watch_chats();
             let device = core.device_id.clone();
-            let folders = move |chats: &[zeron_proto::Chat]| -> Vec<(String, Option<String>)> {
+            let folders = move |chats: &[nia_proto::Chat]| -> Vec<(String, Option<String>)> {
                 chats
                     .iter()
                     .filter(|chat| chat.device_id == device)
@@ -1157,14 +1157,14 @@ impl Engine {
                 }
             });
         }
-        let preview_signaling = edge_enabled.then(|| zeron_preview::signaling::Config {
+        let preview_signaling = edge_enabled.then(|| nia_preview::signaling::Config {
             edge_url: config.edge_url.clone(),
             org_id: preview_org,
             tokens: Arc::new(auth.clone()),
         });
         core.previews.start(projects, preview_signaling).await;
         // Release checker: polls {edge}/releases hourly (wall clock); headless
-        // installs with ZERON_AUTO_UPDATE=1 apply + restart themselves — gated
+        // installs with NIA_AUTO_UPDATE=1 apply + restart themselves — gated
         // on quiescence so a restart never lands under a live run or open PTY.
         // Spawned for every install: application updates must not depend on
         // workspace sync being enabled — the feed is the public release feed
@@ -1176,11 +1176,11 @@ impl Engine {
         ));
         // The release channel a macOS app install follows lives in the data
         // dir (update-channel.json), so this report follows the app's choice.
-        zeron_update::channel::set_data_dir(&config.data_dir);
-        let updater = zeron_update::Updater::spawn(config.edge_url.clone(), Some(quiescent));
+        nia_update::channel::set_data_dir(&config.data_dir);
+        let updater = nia_update::Updater::spawn(config.edge_url.clone(), Some(quiescent));
         // A check that came due while the machine slept runs as it wakes,
         // so the loop needn't look at the clock each minute.
-        updater.follow_wakes(zeron_sync::wake::subscribe());
+        updater.follow_wakes(nia_sync::wake::subscribe());
         // Whatever restarts this engine into another version (an update, a
         // newer install, a channel switch's update), the store it leaves is
         // one every version reads.
@@ -1188,7 +1188,7 @@ impl Engine {
         // a strong hold kept a shut-down engine's whole graph alive.)
         let version_change_docs = core.doc_host.downgrade();
         let version_change_registry = core.workspace.downgrade();
-        zeron_update::set_before_restart(move || {
+        nia_update::set_before_restart(move || {
             // Only this process's live engine restarts it: with its graph
             // gone there is nothing left to prepare.
             let (Some(version_change_docs), Some(version_change_registry)) =
@@ -1218,11 +1218,11 @@ impl Engine {
         // Managed ACP adapters install in the background at boot (agents
         // whose CLI is present but whose adapter isn't yet), so a first chat
         // never waits on — or dies inside — an npm run.
-        zeron_harness::acp::prewarm_managed_adapters();
+        nia_harness::acp::prewarm_managed_adapters();
 
         let host_relay = edge.as_ref().map(|edge| {
             let mut link_config =
-                zeron_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
+                nia_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
             // Registry-dark dial gate: devices with no recent presence fail
             // fast with zero dials; presence returning un-parks them (the
             // peer-alive hook below clears any cooldown at the same moment).
@@ -1237,9 +1237,9 @@ impl Engine {
             link_config.caller_proof = Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
                 let (key, signature) =
                     plugins::signing::device_link_proof(&proof_dir, target, conn_id, ts)?;
-                Some(zeron_rpc::CallerProof { device: proof_device.clone(), key, signature })
+                Some(nia_rpc::CallerProof { device: proof_device.clone(), key, signature })
             }));
-            let links = zeron_rpc::LinkCache::new(link_config);
+            let links = nia_rpc::LinkCache::new(link_config);
             let links_for_presence = links.clone();
             core.workspace
                 .set_peer_alive_hook(Arc::new(move |device_id: &str| {
@@ -1276,7 +1276,7 @@ impl Engine {
             .ok_or_else(|| EngineError::Other("synced workspace profile is not ready".into()))?;
 
         let runtime = Self::assemble_runtime(&config, auth, profile).await?;
-        // The desktop app or `zeron update` may install a newer binary under
+        // The desktop app or `nia update` may install a newer binary under
         // a running service; restart into it once no run or terminal is live.
         if let Some(updater) = runtime.core().updater() {
             updater.restart_when_superseded();
@@ -1298,8 +1298,8 @@ impl Engine {
         runtime
             .core()
             .sessions
-            .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&config.data_dir));
-        // Agents' Zeron tools come from this engine itself (before the port:
+            .set_ipc_token_file(nia_rpc::ipc_auth::agent_token_path(&config.data_dir));
+        // Agents' Nia tools come from this engine itself (before the port:
         // a run revived on boot waits on the port, then reads both).
         if let Err(err) = runtime
             .core()
@@ -1307,7 +1307,7 @@ impl Engine {
             .serve_mcp_endpoint(runtime.core().rpc_service())
             .await
         {
-            tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `zeron mcp`");
+            tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `nia mcp`");
         }
         runtime.core().sessions.set_ipc_port(config.ipc_port);
         update_trial::prove_and_commit(runtime.core(), &config);
@@ -1318,7 +1318,7 @@ impl Engine {
             result = shutdown_signal() => {
                 // Stopped from outside mid-trial (a sleep, a restart): not the
                 // release's fault, and the record should say so.
-                zeron_update::transaction::note_trial_interrupted();
+                nia_update::transaction::note_trial_interrupted();
                 result?
             }
             requested = stop_rx.recv() => {
@@ -1345,7 +1345,7 @@ impl Engine {
 
 /// A docs store that reports corruption while running can't be trusted with
 /// another write, and every chat it holds is stuck behind it. Its next open
-/// checks it in full and rebuilds it ([`zeron_sync::DocsStore::open`]). A
+/// checks it in full and rebuilds it ([`nia_sync::DocsStore::open`]). A
 /// headless machine restarts at once for that (its unit starts it again in a
 /// second): nobody is there to restart it, and a waiting message would wait for
 /// good. Elsewhere the next start does it.
@@ -1353,8 +1353,8 @@ fn watch_store_corruption(store: PathBuf, restart: bool) -> tokio::task::JoinHan
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            if zeron_sync::corruption_seen() {
-                zeron_sync::request_store_check(&store);
+            if nia_sync::corruption_seen() {
+                nia_sync::request_store_check(&store);
                 if restart {
                     tracing::error!("the docs store is damaged; restarting to rebuild it");
                     std::process::exit(STORE_DAMAGED_EXIT);
@@ -1421,31 +1421,31 @@ async fn shutdown_signal() -> std::io::Result<()> {
 /// port, not who can reach it.
 ///
 /// Every call mints a fresh bearer at `{data_dir}/ipc-token` (0600) that each
-/// handshake must present ([`zeron_rpc::ipc_auth`]); viewports and the CLI
-/// read it at dial time. Agents' `zeron mcp` servers get the agent-scoped
+/// handshake must present ([`nia_rpc::ipc_auth`]); viewports and the CLI
+/// read it at dial time. Agents' `nia mcp` servers get the agent-scoped
 /// one (`{data_dir}/ipc-token-agent`), which reaches only their tools'
-/// methods ([`zeron_rpc::agent_allowed`]). The caller owns `data_dir` (it holds the
+/// methods ([`nia_rpc::agent_allowed`]). The caller owns `data_dir` (it holds the
 /// [`InstanceLock`]), so rotating the file before binding cannot strand
 /// another engine's clients — and a client that sees the port open always
 /// finds the new token already published.
 pub async fn serve_ipc(
     port: u16,
     data_dir: &Path,
-    service: std::sync::Arc<dyn zeron_rpc::RpcService>,
+    service: std::sync::Arc<dyn nia_rpc::RpcService>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
-    let tokens = zeron_rpc::ipc_auth::issue_tokens(data_dir)?;
+    let tokens = nia_rpc::ipc_auth::issue_tokens(data_dir)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!(port, "IPC server listening");
-    Ok(tokio::spawn(zeron_rpc::serve_ws_listener_scoped(
+    Ok(tokio::spawn(nia_rpc::serve_ws_listener_scoped(
         listener, service, tokens,
     )))
 }
 
 /// Best-effort human name for this device's registry row.
 /// This device's platform name, as its registry row records it:
-/// `ZERON_DEVICE_PLATFORM` when set, else the OS.
+/// `NIA_DEVICE_PLATFORM` when set, else the OS.
 fn device_platform() -> String {
-    std::env::var("ZERON_DEVICE_PLATFORM")
+    std::env::var("NIA_DEVICE_PLATFORM")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -1455,7 +1455,7 @@ fn device_platform() -> String {
 fn local_device_name(device_id: &str) -> String {
     select_local_device_name(
         [
-            std::env::var("ZERON_DEVICE_NAME").ok(),
+            nia_env::var("DEVICE_NAME"),
             native_friendly_device_name(),
             std::env::var("HOSTNAME").ok(),
             gethostname::gethostname().into_string().ok(),

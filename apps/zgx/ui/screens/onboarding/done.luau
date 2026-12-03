@@ -1,6 +1,6 @@
 -- Setup's ending. Signed in: what was set up in a line (where the chats
 -- live), and the way in. Without an account: the chats stay on this Mac,
--- and the way into Zeron. Not a numbered step, so no dots. The gallery's
+-- and the way into Nia. Not a numbered step, so no dots. The gallery's
 -- All set is the design.
 --
 -- Not wired yet: the shell doesn't exist in this app, so the way in
@@ -22,8 +22,8 @@ local function tick(): Node
 		items = "center",
 		justify = "center",
 		rounded = "$radius.full",
-		bg = "$zeron.tone.success.wash",
-		color = "$zeron.tone.success.ink",
+		bg = "$nia.tone.success.wash",
+		color = "$nia.tone.success.ink",
 		ds.Icon { name = "check-circle", size = 16 },
 	}
 end
@@ -48,7 +48,7 @@ return function(props: Props): Node
 	return Onboarding.Step {
 		back = Onboarding.Back { on_click = props.on_back },
 		continue = {
-			label = ui.t("onboarding.done.open_zeron") :: any,
+			label = ui.t("onboarding.done.open_nia") :: any,
 			max_w = 260,
 			on_click = actions.finish,
 		},

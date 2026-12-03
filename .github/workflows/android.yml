@@ -56,11 +56,11 @@ permissions:
 env:
   NDK_VERSION: 29.0.14206865
   # Phones: arm64 only (an x86_64 core would double the download for emulators).
-  ZERON_ANDROID_ABIS: arm64-v8a
+  NIA_ANDROID_ABIS: arm64-v8a
   # Published builds (main): thin LTO, stripped — the profile iOS archives use,
   # about 10% smaller. Pull requests take the quicker `mobile` profile (AGP
   # still strips its debug info).
-  ZERON_ANDROID_PROFILE: ${{ github.event_name != 'pull_request' && 'mobile-dist' || 'mobile' }}
+  NIA_ANDROID_PROFILE: ${{ github.event_name != 'pull_request' && 'mobile-dist' || 'mobile' }}
 
 jobs:
   apk:
@@ -125,26 +125,26 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          keystore="$RUNNER_TEMP/zeron-release.jks"
+          keystore="$RUNNER_TEMP/nia-release.jks"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
           chmod 600 "$keystore"
           {
-            echo "ZERON_ANDROID_KEYSTORE=$keystore"
-            echo "ZERON_ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "ZERON_ANDROID_KEY_ALIAS=$KEY_ALIAS"
-            echo "ZERON_ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "NIA_ANDROID_KEYSTORE=$keystore"
+            echo "NIA_ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "NIA_ANDROID_KEY_ALIAS=$KEY_ALIAS"
+            echo "NIA_ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: assemble release APK and Play App Bundle
         working-directory: apps/android
-        run: ./gradlew :app:assembleRelease :app:bundleRelease -PzeronVersionCode="$BUILD_NUMBER" --console=plain --no-configuration-cache
+        run: ./gradlew :app:assembleRelease :app:bundleRelease -PniaVersionCode="$BUILD_NUMBER" --console=plain --no-configuration-cache
 
       - name: package
         run: |
           mkdir -p out/android
-          apk="out/android/zeron-$VERSION-$BUILD_NUMBER-android-arm64.apk"
-          aab="out/android/zeron-$VERSION-$BUILD_NUMBER-android-arm64.aab"
+          apk="out/android/nia-$VERSION-$BUILD_NUMBER-android-arm64.apk"
+          aab="out/android/nia-$VERSION-$BUILD_NUMBER-android-arm64.aab"
           cp apps/android/app/build/outputs/apk/release/app-release.apk "$apk"
           cp apps/android/app/build/outputs/bundle/release/app-release.aab "$aab"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk"
@@ -180,7 +180,7 @@ jobs:
 
       - name: remove signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/zeron-release.jks"
+        run: rm -f "$RUNNER_TEMP/nia-release.jks"
 
   play:
     name: Upload to Google Play testing
@@ -219,7 +219,7 @@ jobs:
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: sh.zeron.android
+          packageName: sh.nia.android
           releaseFiles: out/android/*.aab
           releaseName: ${{ needs.apk.outputs.version }} (${{ needs.apk.outputs.build }})
           tracks: ${{ env.PLAY_TRACK }}

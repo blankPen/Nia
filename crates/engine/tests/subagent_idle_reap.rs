@@ -15,10 +15,10 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::{Mutex, mpsc};
 
-use zeron_doc::{MessagePart, SessionMessageEntry, SubagentStatus};
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use nia_doc::{MessagePart, SessionMessageEntry, SubagentStatus};
+use nia_engine::{EngineCore, HarnessRegistry};
+use nia_harness::{Harness, HarnessError, RunControls};
+use nia_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SessionStatus, SteeringMode, ToolCall,
 };
@@ -34,7 +34,7 @@ fn init_env() {
     ONCE.call_once(|| {
         // SAFETY: called before any engine (and thus any reader of the var)
         // exists in this test process; all tests share the one value.
-        unsafe { std::env::set_var("ZERON_SESSION_IDLE_MS", IDLE_MS.to_string()) };
+        unsafe { std::env::set_var("NIA_SESSION_IDLE_MS", IDLE_MS.to_string()) };
     });
 }
 
@@ -52,7 +52,7 @@ fn run_request(prompt: &str) -> RunRequest {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        nia_mcp_only: false,
         attachments: Vec::new(),
         worktree: None,
         resume: None,
@@ -84,7 +84,7 @@ struct FeedHarness {
     main_prompt: String,
     feed: Mutex<Option<mpsc::UnboundedReceiver<AgentEvent>>>,
     /// The main run's turn control, for a test to report background work.
-    turn: Arc<std::sync::Mutex<Option<zeron_harness::TurnControl>>>,
+    turn: Arc<std::sync::Mutex<Option<nia_harness::TurnControl>>>,
 }
 
 #[async_trait]
@@ -189,7 +189,7 @@ where
 struct Parked {
     core: EngineCore,
     feed: mpsc::UnboundedSender<AgentEvent>,
-    turn: Arc<std::sync::Mutex<Option<zeron_harness::TurnControl>>>,
+    turn: Arc<std::sync::Mutex<Option<nia_harness::TurnControl>>>,
     _dir: tempfile::TempDir,
 }
 

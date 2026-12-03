@@ -5,7 +5,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use zeron_engine::{
+use nia_engine::{
     AuthState, Engine, EngineConfig, EngineCore, EngineProfile, HarnessId, WorkspaceScope,
     default_registry,
 };
@@ -345,7 +345,7 @@ async fn a_legacy_org_tree_moves_under_the_group_the_first_code_proposes() {
     assert_eq!(scope, WorkspaceScope::Local);
     assert_eq!(auth.state().org_id(), None);
 
-    let group = zeron_engine::profile::legacy_group_id("legacy-org");
+    let group = nia_engine::profile::legacy_group_id("legacy-org");
     let device = auth.user_id().expect("device identity");
     let moved = dir.path().join("groups").join(&group).join(&device);
     assert!(moved.is_dir(), "the old tree moved under the group");
@@ -452,7 +452,7 @@ async fn leaving_the_group_does_not_change_the_running_local_profile() {
         format!(r#"{{"groupId":"{}","groupKey":"{}"}}"#, "aa".repeat(16), "11".repeat(32)),
     )
     .expect("pairing state");
-    zeron_proto::set_keep_chats_local(dir.path(), true).expect("keep chats local");
+    nia_proto::set_keep_chats_local(dir.path(), true).expect("keep chats local");
     let config = config(dir.path(), edge.url.clone(), None);
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);

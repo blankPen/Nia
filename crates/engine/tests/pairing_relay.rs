@@ -13,7 +13,7 @@
 //!
 //! Skips (with a note) when `node` or `relay/` is unavailable, so a machine
 //! without the relay checkout still runs the suite. Point
-//! `ZERON_PAIRING_E2E_RELAY` at a running relay (e.g. a deployed one) to test
+//! `NIA_PAIRING_E2E_RELAY` at a running relay (e.g. a deployed one) to test
 //! it instead of spawning a throwaway server.
 
 use std::io::{BufRead, BufReader};
@@ -22,9 +22,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use zeron_engine::pairing::Pairing;
-use zeron_engine::{Engine, EngineConfig, HarnessId};
-use zeron_rpc::{connect_ipc, methods};
+use nia_engine::pairing::Pairing;
+use nia_engine::{Engine, EngineConfig, HarnessId};
+use nia_rpc::{connect_ipc, methods};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -54,9 +54,9 @@ fn start_relay(db: &Path) -> Relay {
     let mut child = Command::new("node")
         .arg("src/server.ts")
         .current_dir(&relay_dir)
-        .env("ZERON_RELAY_PORT", "0")
-        .env("ZERON_RELAY_HOST", "127.0.0.1")
-        .env("ZERON_RELAY_DB", db)
+        .env("NIA_RELAY_PORT", "0")
+        .env("NIA_RELAY_HOST", "127.0.0.1")
+        .env("NIA_RELAY_DB", db)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -105,7 +105,7 @@ fn relay_available() -> bool {
 #[tokio::test]
 async fn two_devices_pair_through_the_real_relay() {
     // An explicitly named relay (a deployment under test) wins over spawning.
-    let external = std::env::var("ZERON_PAIRING_E2E_RELAY").ok();
+    let external = std::env::var("NIA_PAIRING_E2E_RELAY").ok();
     if external.is_none() && !relay_available() {
         return;
     }
@@ -158,8 +158,8 @@ async fn two_devices_pair_through_the_real_relay() {
     );
 
     // The collected key really is the sync key: what A seals, B opens.
-    let sealed = zeron_sync::cipher::seal(a_key.as_bytes(), b"a synced row").expect("A seals");
-    let opened = zeron_sync::cipher::open(b_key.as_bytes(), &sealed).expect("B opens");
+    let sealed = nia_sync::cipher::seal(a_key.as_bytes(), b"a synced row").expect("A seals");
+    let opened = nia_sync::cipher::open(b_key.as_bytes(), &sealed).expect("B opens");
     assert_eq!(opened, b"a synced row");
 
     // Both see each other as peers.
@@ -187,13 +187,13 @@ async fn free_port() -> u16 {
     port
 }
 
-/// Boot a real `zeron headless` runtime on `dir`, pointed at `edge`.
+/// Boot a real `nia headless` runtime on `dir`, pointed at `edge`.
 async fn start_engine(
     dir: &Path,
     edge: &str,
 ) -> (
     tokio::task::JoinHandle<anyhow::Result<()>>,
-    zeron_rpc::RpcClient,
+    nia_rpc::RpcClient,
 ) {
     let port = free_port().await;
     let config = EngineConfig {
@@ -219,7 +219,7 @@ async fn start_engine(
 }
 
 async fn stop_engine(
-    client: &zeron_rpc::RpcClient,
+    client: &nia_rpc::RpcClient,
     daemon: tokio::task::JoinHandle<anyhow::Result<()>>,
 ) {
     let _ = client.call(methods::STOP_ENGINE, json!({})).await;
@@ -233,7 +233,7 @@ async fn watch_until(
     mut ok: impl FnMut(&serde_json::Value) -> bool,
 ) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let debug = std::env::var_os("ZERON_PAIRING_E2E_DEBUG").is_some();
+    let debug = std::env::var_os("NIA_PAIRING_E2E_DEBUG").is_some();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(left, rx.recv()).await {
@@ -255,7 +255,7 @@ async fn watch_until(
     }
 }
 
-/// Pair A and B through the relay, exactly as `zeron login` and Settings →
+/// Pair A and B through the relay, exactly as `nia login` and Settings →
 /// Devices do, leaving both data dirs with the group and its key.
 async fn pair_devices(relay_url: &str, a_dir: &Path, b_dir: &Path) -> (Pairing, Pairing) {
     let a = Pairing::load(a_dir, relay_url).expect("device A pairing");
@@ -280,7 +280,7 @@ async fn pair_devices(relay_url: &str, a_dir: &Path, b_dir: &Path) -> (Pairing, 
 /// its registry and the transcript through the sealed chat room.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paired_device_receives_anothers_session_through_the_relay() {
-    let external = std::env::var("ZERON_PAIRING_E2E_RELAY").ok();
+    let external = std::env::var("NIA_PAIRING_E2E_RELAY").ok();
     if external.is_none() && !relay_available() {
         return;
     }
@@ -340,9 +340,9 @@ async fn a_paired_device_receives_anothers_session_through_the_relay() {
         .expect("A watches its transcript");
 
     // A's host runs a turn; the doc rows travel sealed through the relay.
-    let command = zeron_doc::SessionCommandPayload::Run {
+    let command = nia_doc::SessionCommandPayload::Run {
         message_id: "hello-user".into(),
-        request: zeron_proto::RunRequest {
+        request: nia_proto::RunRequest {
             mcp: None,
             prompt: "say hello across devices".into(),
             harness: Some(HarnessId::Mock),
@@ -350,12 +350,12 @@ async fn a_paired_device_receives_anothers_session_through_the_relay() {
             reasoning: None,
             model_options: Default::default(),
             cwd: a_dir.path().display().to_string(),
-            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            sandbox: nia_proto::SandboxLevel::WorkspaceWrite,
             auto_approve: false,
             access: Default::default(),
             plan: false,
             code_mode: false,
-            zeron_mcp_only: false,
+            nia_mcp_only: false,
             attachments: Vec::new(),
             worktree: None,
             resume: None,

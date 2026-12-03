@@ -1,45 +1,45 @@
 //! Which engine this app works through, and keeping it running: the one
 //! place that starts, restarts and refuses engines.
 //!
-//! **Zeron.app's beta** (the `beta` feature: this interface as the Zeron app
-//! itself, scripts/package-zgx-macos.sh) manages Zeron.app's own engine, as
+//! **Nia.app's beta** (the `beta` feature: this interface as the Nia app
+//! itself, scripts/package-zgx-macos.sh) manages Nia.app's own engine, as
 //! the shipping app does (crates/engine/src/managed.rs, through the same
-//! crates/launch): the bundle's `Contents/MacOS/Zeron Engine`, started
-//! detached with `ZERON_MANAGED_ENGINE` and the bundle as `ZERON_APP`, its
-//! data in `ZERON_DATA_DIR` or ~/.zeron (crates/cli's paths), on
-//! `ZERON_IPC_PORT` or 27654. One already serving that port is used as it is
+//! crates/launch): the bundle's `Contents/MacOS/Nia Engine`, started
+//! detached with `NIA_MANAGED_ENGINE` and the bundle as `NIA_APP`, its
+//! data in `NIA_DATA_DIR` or ~/.nia (crates/cli's paths), on
+//! `NIA_IPC_PORT` or 27654. One already serving that port is used as it is
 //! (the shipping app's, before this one was installed). It talks to the
 //! configured relay (src/auth.rs), and a staging engine (port 27871,
-//! ~/.zeron-staging) is refused. No more devices, no other data: the same
+//! ~/.nia-staging) is refused. No more devices, no other data: the same
 //! engine as before the beta. When the bundle is replaced by a newer one, the
 //! engine restarts into it by itself once nothing runs (crates/update
-//! `SupersededRestart`, weighing the bundle's `ZeronEngineVersion`).
+//! `SupersededRestart`, weighing the bundle's `NiaEngineVersion`).
 //!
 //! **Development builds** work through a staging engine: the one at
-//! `ZERON_ZGX_ENGINE_PORT` (27871) with its data in `ZERON_ZGX_ENGINE_DATA`
-//! (~/.zeron-staging), scripts/staging-app.sh's. One already serving that port
-//! is used as it is; otherwise this app starts `zeron-engine`
-//! (`ZERON_ZGX_ENGINE_BIN`, or this checkout's `target/debug/zeron-engine`:
-//! `cargo build -p zeron --bin zeron-engine` at the repository's root)
+//! `NIA_ZGX_ENGINE_PORT` (27871) with its data in `NIA_ZGX_ENGINE_DATA`
+//! (~/.nia-staging), scripts/staging-app.sh's. One already serving that port
+//! is used as it is; otherwise this app starts `nia-engine`
+//! (`NIA_ZGX_ENGINE_BIN`, or this checkout's `target/debug/nia-engine`:
+//! `cargo build -p nia --bin nia-engine` at the repository's root)
 //! against the same relay as `src/auth.rs`'s, detached, so it outlives the
 //! app as the shipping app's engine does.
 //!
-//!   ZERON_ZGX_ENGINE_PORT=<n>     the engine's IPC port (27871)
-//!   ZERON_ZGX_ENGINE_DATA=<dir>   its data dir (~/.zeron-staging)
-//!   ZERON_ZGX_ENGINE_BIN=<path>   the engine to start when none answers
-//!   ZERON_ZGX_ENGINE_HOME=<dir>   a home of its own for the engine it starts
+//!   NIA_ZGX_ENGINE_PORT=<n>     the engine's IPC port (27871)
+//!   NIA_ZGX_ENGINE_DATA=<dir>   its data dir (~/.nia-staging)
+//!   NIA_ZGX_ENGINE_BIN=<path>   the engine to start when none answers
+//!   NIA_ZGX_ENGINE_HOME=<dir>   a home of its own for the engine it starts
 //!                                 (HOME, CLAUDE_CONFIG_DIR, CODEX_HOME), so
 //!                                 the agents' logins it reads and writes are
 //!                                 that dir's, not this Mac's: for trying
 //!                                 sign-ins with throwaway state
-//!   ZERON_ZGX_ENGINE_SPAWN=0      never start one; only use one that runs
+//!   NIA_ZGX_ENGINE_SPAWN=0      never start one; only use one that runs
 //!
 //! A development build never uses the production engine by accident: ports
-//! 27654 and 27655 (Zeron v3's on Windows), ~/.zeron (and the pre-0.2.0
-//! ~/.comet-native) and, on Windows, %LOCALAPPDATA%\Zeron are refused unless
+//! 27654 and 27655 (Nia v3's on Windows), ~/.nia (and the pre-0.2.0
+//! ~/.comet-native) and, on Windows, %LOCALAPPDATA%\Nia are refused unless
 //! it's asked for by name:
 //!
-//!   ZERON_ZGX_ENGINE_PRODUCTION=1 the production engine is allowed (the real
+//!   NIA_ZGX_ENGINE_PRODUCTION=1 the production engine is allowed (the real
 //!                                 chats: for comparing against the shipping
 //!                                 app; never sign out from it)
 //!
@@ -54,26 +54,26 @@ use std::time::{Duration, Instant};
 
 /// The production engine's data dirs, relative to home: today's and the one
 /// it was renamed from in 0.2.0.
-const PRODUCTION_DATA: &[&str] = &[".zeron", ".comet-native"];
+const PRODUCTION_DATA: &[&str] = &[".nia", ".comet-native"];
 
-/// The ports the production engine serves: Zeron's, and the one Zeron v3's
+/// The ports the production engine serves: Nia's, and the one Nia v3's
 /// Windows install serves beside it.
-const PRODUCTION_PORTS: &[u16] = &[zeron_cli::DEFAULT_IPC_PORT, 27655];
+const PRODUCTION_PORTS: &[u16] = &[nia_cli::DEFAULT_IPC_PORT, 27655];
 
 /// The production engine's data dirs: [`PRODUCTION_DATA`] under home, and on
-/// Windows where zeron_cli puts it there (%LOCALAPPDATA%\Zeron, which no
+/// Windows where nia_cli puts it there (%LOCALAPPDATA%\Nia, which no
 /// HOME moves).
 fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = PRODUCTION_DATA.iter().map(|dir| home.join(dir)).collect();
     if cfg!(windows) {
         let local = var("LOCALAPPDATA").map(PathBuf::from).or_else(|| var("USERPROFILE").map(|p| Path::new(&p).join("AppData").join("Local")));
-        dirs.extend(local.map(|local| local.join("Zeron")));
+        dirs.extend(local.map(|local| local.join("Nia")));
     }
     dirs
 }
 
 const STAGING_PORT: u16 = 27871;
-const STAGING_DATA: &str = ".zeron-staging";
+const STAGING_DATA: &str = ".nia-staging";
 
 const BETA: bool = cfg!(feature = "beta");
 
@@ -90,7 +90,7 @@ pub struct Config {
     /// What the engine syncs through: the self-hosted relay's address
     /// (`src/auth.rs`'s endpoint).
     edge: String,
-    /// Zeron.app's engine, managed as Zeron.app manages it (the beta): its
+    /// Nia.app's engine, managed as Nia.app manages it (the beta): its
     /// bundle's, started through crates/launch; it restarts into a newer
     /// bundle by itself.
     managed: bool,
@@ -100,7 +100,7 @@ pub struct Config {
 pub type Refusal = String;
 
 /// The file in an engine's data dir holding the build of the engine this
-/// app started there last (`zeron-engine --build-id`): an engine reporting
+/// app started there last (`nia-engine --build-id`): an engine reporting
 /// that build is one this app started.
 const STARTED: &str = "zgx-started-build";
 
@@ -110,14 +110,14 @@ impl Config {
         if self.spawn { self.bin.as_deref() } else { None }
     }
 
-    /// Whether this is Zeron.app's engine, which follows its bundle by
+    /// Whether this is Nia.app's engine, which follows its bundle by
     /// itself (no "older than the one on disk" of this app's to judge).
     pub fn follows_bundle(&self) -> bool {
         self.managed
     }
 }
 
-/// Which build `bin` is (`zeron-engine --build-id`), if it says; an engine
+/// Which build `bin` is (`nia-engine --build-id`), if it says; an engine
 /// from before build ids doesn't.
 pub fn build_of(bin: &Path) -> Option<String> {
     let out = std::process::Command::new(bin)
@@ -153,21 +153,21 @@ impl Config {
         edge: &str,
     ) -> Result<Self, Refusal> {
         if BETA {
-            Self::zeron_app(var, home, exe, edge)
+            Self::nia_app(var, home, exe, edge)
         } else {
             Self::staging(var, home, edge)
         }
     }
 
-    /// The beta's: Zeron.app's engine, resolved as Zeron.app resolves it.
-    fn zeron_app(
+    /// The beta's: Nia.app's engine, resolved as Nia.app resolves it.
+    fn nia_app(
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
         exe: Option<&Path>,
         edge: &str,
     ) -> Result<Self, Refusal> {
-        let port = zeron_cli::ipc_port_from(var("ZERON_IPC_PORT").as_deref());
-        let data_dir = zeron_cli::paths::resolve_data_dir(|key| match key {
+        let port = nia_cli::ipc_port_from(var("NIA_IPC_PORT").as_deref());
+        let data_dir = nia_cli::paths::resolve_data_dir(|key| match key {
             "HOME" => Some(home.as_os_str().to_owned()),
             key => var(key).map(Into::into),
         });
@@ -180,7 +180,7 @@ impl Config {
         Ok(Self {
             port,
             data_dir,
-            bin: exe.and_then(zeron_launch::engine_executable),
+            bin: exe.and_then(nia_launch::engine_executable),
             home: None,
             spawn: true,
             edge: edge.into(),
@@ -194,35 +194,35 @@ impl Config {
         home: &Path,
         edge: &str,
     ) -> Result<Self, Refusal> {
-        let port = match var("ZERON_ZGX_ENGINE_PORT") {
+        let port = match var("NIA_ZGX_ENGINE_PORT") {
             Some(raw) => raw
                 .trim()
                 .parse()
-                .map_err(|_| format!("ZERON_ZGX_ENGINE_PORT `{raw}` isn't a port"))?,
+                .map_err(|_| format!("NIA_ZGX_ENGINE_PORT `{raw}` isn't a port"))?,
             None => STAGING_PORT,
         };
-        let data_dir = var("ZERON_ZGX_ENGINE_DATA")
+        let data_dir = var("NIA_ZGX_ENGINE_DATA")
             .map(|dir| expand(&dir, home))
             .unwrap_or_else(|| home.join(STAGING_DATA));
-        if var("ZERON_ZGX_ENGINE_PRODUCTION").as_deref() != Some("1") {
+        if var("NIA_ZGX_ENGINE_PRODUCTION").as_deref() != Some("1") {
             if PRODUCTION_PORTS.contains(&port) {
-                return Err(format!("port {port} is the production engine's (ZERON_ZGX_ENGINE_PRODUCTION=1 to use it anyway)"));
+                return Err(format!("port {port} is the production engine's (NIA_ZGX_ENGINE_PRODUCTION=1 to use it anyway)"));
             }
             if let Some(dir) = production_dirs(&var, home).into_iter().find(|dir| same_dir(&data_dir, dir)) {
-                return Err(format!("{} is the production engine's (ZERON_ZGX_ENGINE_PRODUCTION=1 to use it anyway)", dir.display()));
+                return Err(format!("{} is the production engine's (NIA_ZGX_ENGINE_PRODUCTION=1 to use it anyway)", dir.display()));
             }
         }
-        let bin = var("ZERON_ZGX_ENGINE_BIN").map(|p| expand(&p, home)).or_else(|| {
+        let bin = var("NIA_ZGX_ENGINE_BIN").map(|p| expand(&p, home)).or_else(|| {
             // This checkout's: apps/zgx is two below the repository's root.
-            let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/zeron-engine");
+            let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/nia-engine");
             built.exists().then_some(built)
         });
         Ok(Self {
             port,
             data_dir,
             bin,
-            home: var("ZERON_ZGX_ENGINE_HOME").map(|dir| expand(&dir, home)),
-            spawn: var("ZERON_ZGX_ENGINE_SPAWN").as_deref() != Some("0"),
+            home: var("NIA_ZGX_ENGINE_HOME").map(|dir| expand(&dir, home)),
+            spawn: var("NIA_ZGX_ENGINE_SPAWN").as_deref() != Some("0"),
             edge: edge.into(),
             managed: false,
         })
@@ -281,22 +281,22 @@ impl Spawner {
             if !self.said_missing {
                 self.said_missing = true;
                 eprintln!(
-                    "zeron-zgx: engine: nothing answers on {} and there's no engine to start: {}",
+                    "nia-zgx: engine: nothing answers on {} and there's no engine to start: {}",
                     config.describe(),
                     if config.managed {
-                        "this app has no Zeron Engine beside it"
+                        "this app has no Nia Engine beside it"
                     } else {
-                        "build one (`cargo build -p zeron --bin zeron-engine` at the repository's root) \
-                         or set ZERON_ZGX_ENGINE_BIN"
+                        "build one (`cargo build -p nia --bin nia-engine` at the repository's root) \
+                         or set NIA_ZGX_ENGINE_BIN"
                     }
                 );
             }
             return false;
         };
-        if zeron_launch::data_dir_held(&config.data_dir) {
+        if nia_launch::data_dir_held(&config.data_dir) {
             if !self.said_held {
                 self.said_held = true;
-                eprintln!("zeron-zgx: engine: another holds {} and isn't serving; waiting for it", config.data_dir.display());
+                eprintln!("nia-zgx: engine: another holds {} and isn't serving; waiting for it", config.data_dir.display());
             }
             return false;
         }
@@ -310,12 +310,12 @@ impl Spawner {
         let started = std::thread::Builder::new().name("engine-start".into()).spawn(move || {
             let started = if config.managed { launch(&config) } else { spawn(&config, &bin) };
             match started {
-                Ok(()) => eprintln!("zeron-zgx: engine: started {} ({})", bin.display(), config.describe()),
-                Err(error) => eprintln!("zeron-zgx: engine: {} didn't start: {error}", bin.display()),
+                Ok(()) => eprintln!("nia-zgx: engine: started {} ({})", bin.display(), config.describe()),
+                Err(error) => eprintln!("nia-zgx: engine: {} didn't start: {error}", bin.display()),
             }
         });
         if let Err(error) = started {
-            eprintln!("zeron-zgx: engine: couldn't start a thread to start it: {error}");
+            eprintln!("nia-zgx: engine: couldn't start a thread to start it: {error}");
             self.last = None;
             return false;
         }
@@ -323,11 +323,11 @@ impl Spawner {
     }
 }
 
-/// Zeron.app's engine, started as Zeron.app starts it (crates/launch).
+/// Nia.app's engine, started as Nia.app starts it (crates/launch).
 fn launch(config: &Config) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
-    let child = zeron_launch::launch(
-        &zeron_launch::LaunchConfig {
+    let child = nia_launch::launch(
+        &nia_launch::LaunchConfig {
             data_dir: config.data_dir.clone(),
             ipc_port: config.port,
             edge_url: config.edge.clone(),
@@ -336,7 +336,7 @@ fn launch(config: &Config) -> std::io::Result<()> {
         },
         &exe,
     )?;
-    zeron_launch::reap(child);
+    nia_launch::reap(child);
     Ok(())
 }
 
@@ -351,28 +351,28 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     let _ = std::fs::remove_file(&started);
     let mut command = std::process::Command::new(bin);
     command
-        .env("ZERON_DATA_DIR", &config.data_dir)
-        .env("ZERON_IPC_PORT", config.port.to_string())
-        .env("ZERON_EDGE_URL", &config.edge)
+        .env("NIA_DATA_DIR", &config.data_dir)
+        .env("NIA_IPC_PORT", config.port.to_string())
+        .env("NIA_EDGE_URL", &config.edge)
         // Device pairing (docs/plans/2026-12-02-device-pairing.md) is the
         // identity this app starts the engine in: setup pairs this device
-        // with another's code. `ZERON_ZGX_PAIRING=0` still asks for the old
+        // with another's code. `NIA_ZGX_PAIRING=0` still asks for the old
         // browser sign-in, until the WorkOS layer is deleted.
         .env(
-            "ZERON_PAIRING",
-            std::env::var("ZERON_ZGX_PAIRING").unwrap_or_else(|_| "1".into()),
+            "NIA_PAIRING",
+            std::env::var("NIA_ZGX_PAIRING").unwrap_or_else(|_| "1".into()),
         )
         // Not the shipping app's: no app to open from a banner.
-        .env_remove("ZERON_APP")
-        // Nor a chat's (this app run from a Zeron terminal): an engine that
+        .env_remove("NIA_APP")
+        // Nor a chat's (this app run from a Nia terminal): an engine that
         // carries a chat's origin marker lends it to everything it runs, so
         // the shipping engine's preview scan would probe its agents'
         // sign-in callbacks (Gemini CLI's OAuth ends on the first stray
         // request).
-        .env_remove("ZERON_ORIGIN")
-        .env_remove("ZERON_EDGE_TOKEN")
-        .env_remove("ZERON_IPC_TOKEN")
-        .env_remove("ZERON_IPC_TOKEN_FILE")
+        .env_remove("NIA_ORIGIN")
+        .env_remove("NIA_EDGE_TOKEN")
+        .env_remove("NIA_IPC_TOKEN")
+        .env_remove("NIA_IPC_TOKEN_FILE")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -457,19 +457,19 @@ mod tests {
     #[test]
     fn a_development_build_refuses_the_production_engine() {
         let home = Path::new("/Users/someone");
-        let edge = "https://staging.zeron.sh";
-        assert!(config_of(&[("ZERON_ZGX_ENGINE_PORT", "27654")], home, None, edge).is_err());
-        assert!(config_of(&[("ZERON_ZGX_ENGINE_DATA", "~/.zeron")], home, None, edge).is_err());
-        assert!(config_of(&[("ZERON_ZGX_ENGINE_DATA", "~/.comet-native")], home, None, edge).is_err());
-        assert!(config_of(&[("ZERON_ZGX_ENGINE_PORT", "27655")], home, None, edge).is_err());
+        let edge = "https://staging.nia.sh";
+        assert!(config_of(&[("NIA_ZGX_ENGINE_PORT", "27654")], home, None, edge).is_err());
+        assert!(config_of(&[("NIA_ZGX_ENGINE_DATA", "~/.nia")], home, None, edge).is_err());
+        assert!(config_of(&[("NIA_ZGX_ENGINE_DATA", "~/.comet-native")], home, None, edge).is_err());
+        assert!(config_of(&[("NIA_ZGX_ENGINE_PORT", "27655")], home, None, edge).is_err());
         // Asked for by name, it's allowed.
-        let production = config_of(&[("ZERON_ZGX_ENGINE_PORT", "27655"), ("ZERON_ZGX_ENGINE_DATA", "~/.zeron"), ("ZERON_ZGX_ENGINE_PRODUCTION", "1")], home, None, edge).unwrap();
-        assert_eq!((production.port, production.data_dir.clone()), (27655, home.join(".zeron")));
+        let production = config_of(&[("NIA_ZGX_ENGINE_PORT", "27655"), ("NIA_ZGX_ENGINE_DATA", "~/.nia"), ("NIA_ZGX_ENGINE_PRODUCTION", "1")], home, None, edge).unwrap();
+        assert_eq!((production.port, production.data_dir.clone()), (27655, home.join(".nia")));
         // Windows' own place for it, which no HOME moves.
         if cfg!(windows) {
-            let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("ZERON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeron")];
+            let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("NIA_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Nia")];
             assert!(config_of(&local, home, None, edge).is_err());
-            let profile = [("USERPROFILE", r"C:\Users\someone"), ("ZERON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeron")];
+            let profile = [("USERPROFILE", r"C:\Users\someone"), ("NIA_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Nia")];
             assert!(config_of(&profile, home, None, edge).is_err());
         }
         let staging = config_of(&[], home, None, edge).unwrap();
@@ -477,31 +477,31 @@ mod tests {
         assert!(!staging.follows_bundle());
     }
 
-    /// The beta manages Zeron.app's own engine: its port and data, the
+    /// The beta manages Nia.app's own engine: its port and data, the
     /// bundle's engine, production's edge and sign-in; never staging's.
     #[cfg(feature = "beta")]
     #[test]
-    fn a_beta_build_manages_zeron_app_s_engine() {
+    fn a_beta_build_manages_nia_app_s_engine() {
         let dir = std::env::temp_dir().join(format!("zgx-beta-engine-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let macos = dir.join("Zeron.app/Contents/MacOS");
+        let macos = dir.join("Nia.app/Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
-        let exe = macos.join("zeron");
-        std::fs::write(macos.join("Zeron Engine"), "").unwrap();
+        let exe = macos.join("nia");
+        std::fs::write(macos.join("Nia Engine"), "").unwrap();
         let home = Path::new("/Users/someone");
         let prod = crate::auth::production();
         let beta = config_of(&[], home, Some(&exe), &prod.relay).unwrap();
-        assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".zeron")));
-        assert_eq!(beta.startable(), Some(macos.join("Zeron Engine").as_path()));
+        assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".nia")));
+        assert_eq!(beta.startable(), Some(macos.join("Nia Engine").as_path()));
         assert_eq!(beta.edge.as_str(), prod.relay.as_str());
         assert!(beta.follows_bundle());
-        // As Zeron.app: ZERON_DATA_DIR and ZERON_IPC_PORT move it; the
+        // As Nia.app: NIA_DATA_DIR and NIA_IPC_PORT move it; the
         // development variables don't.
-        let moved = config_of(&[("ZERON_DATA_DIR", "/tmp/z"), ("ZERON_IPC_PORT", "27700"), ("ZERON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.relay).unwrap();
+        let moved = config_of(&[("NIA_DATA_DIR", "/tmp/z"), ("NIA_IPC_PORT", "27700"), ("NIA_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.relay).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
         // Never staging's engine.
-        assert!(config_of(&[("ZERON_IPC_PORT", "27871")], home, Some(&exe), &prod.relay).is_err());
-        assert!(config_of(&[("ZERON_DATA_DIR", "/Users/someone/.zeron-staging")], home, Some(&exe), &prod.relay).is_err());
+        assert!(config_of(&[("NIA_IPC_PORT", "27871")], home, Some(&exe), &prod.relay).is_err());
+        assert!(config_of(&[("NIA_DATA_DIR", "/Users/someone/.nia-staging")], home, Some(&exe), &prod.relay).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn home_relative_paths_expand() {
         let home = Path::new("/Users/someone");
-        assert_eq!(expand("~/.zeron-staging", home), home.join(".zeron-staging"));
+        assert_eq!(expand("~/.nia-staging", home), home.join(".nia-staging"));
         assert_eq!(expand("/tmp/x", home), PathBuf::from("/tmp/x"));
     }
 }

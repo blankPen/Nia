@@ -1,10 +1,10 @@
 //! Whether this device's agents delegate in the background (Settings →
 //! General): a chat hands work to child chats, ends its turn into Waiting,
-//! and Zeron wakes it with the results ([`crate::delegation`]). Off, an agent
+//! and Nia wakes it with the results ([`crate::delegation`]). Off, an agent
 //! waits for a child inside its turn, as before this existed.
 //!
 //! It changes how every agent works with others, so it's chosen for nobody
-//! who already had Zeron set up: an installation that predates it stays as it
+//! who already had Nia set up: an installation that predates it stays as it
 //! was until the person turns it on. A new one has it on from the start,
 //! unless it joins an account whose other devices don't — a new computer of
 //! someone who hasn't opted in isn't a new user.
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
-use zeron_proto::capabilities::ASYNC_DELEGATION_V1;
+use nia_proto::capabilities::ASYNC_DELEGATION_V1;
 
 use crate::workspace_host::WorkspaceHost;
 
@@ -31,7 +31,7 @@ pub struct AsyncDelegationStatus {
 struct Stored {
     /// The person's own choice.
     chosen: Option<bool>,
-    /// Zeron was first set up here with this feature in it.
+    /// Nia was first set up here with this feature in it.
     new_install: bool,
 }
 
@@ -41,7 +41,7 @@ pub struct AsyncDelegation {
     workspace: OnceLock<WorkspaceHost>,
 }
 
-/// Whether nothing of Zeron's chats has been kept under `data_dir` yet. Asked
+/// Whether nothing of Nia's chats has been kept under `data_dir` yet. Asked
 /// before this run's store is opened.
 fn is_new_install(data_dir: &Path) -> bool {
     // (The device id alone is made before an engine first opens its store.)
@@ -110,7 +110,7 @@ impl AsyncDelegation {
         let mut others = devices
             .iter()
             .filter(|d| d.id != workspace.device_id())
-            .filter(|d| !zeron_proto::is_cloud_device(&d.id, &d.platform))
+            .filter(|d| !nia_proto::is_cloud_device(&d.id, &d.platform))
             // (Phones run no agents, and say nothing of this.)
             .filter(|d| !matches!(d.platform.as_str(), "ios" | "android" | "ipados"))
             .peekable();
@@ -203,7 +203,7 @@ mod tests {
             let core = crate::EngineCore::assemble(
                 dir.path(),
                 std::sync::Arc::new(crate::HarnessRegistry::new()),
-                zeron_proto::HarnessId::Mock,
+                nia_proto::HarnessId::Mock,
                 None,
             )
             .unwrap();

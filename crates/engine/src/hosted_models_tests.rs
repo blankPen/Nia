@@ -319,7 +319,7 @@ fn the_staging_list_on_the_edge_is_valid() {
     assert!(!claude.models.is_empty());
     // And applied to the real built-in catalog it keeps every built-in row
     // for a current CLI and marks one default.
-    let builtin = zeron_harness::claude::catalog::static_models();
+    let builtin = nia_harness::claude::catalog::static_models();
     let models = apply(builtin.clone(), claude, Some("2.1.322"), Source::BuiltIn);
     for model in &builtin {
         assert!(models.iter().any(|m| m.id == model.id), "{}", model.id);
@@ -490,7 +490,7 @@ async fn a_404_retires_the_list() {
 #[test]
 fn a_corrupt_disk_copy_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
-    let url = "https://edge.zeron.sh/models/v1.json".to_owned();
+    let url = "https://edge.nia.sh/models/v1.json".to_owned();
     let path = dir.path().join("model-catalogs").join("hosted-v1.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     for body in [

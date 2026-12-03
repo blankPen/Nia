@@ -3,14 +3,14 @@
 //! tiny turns of real usage and needs both CLIs logged in):
 //!
 //! ```text
-//! cargo test -p zeron-engine --test provider_switch_live -- --ignored --nocapture
+//! cargo test -p nia-engine --test provider_switch_live -- --ignored --nocapture
 //! ```
 
 use std::time::{Duration, Instant};
 
-use zeron_doc::{MessagePart, MessageRole};
-use zeron_engine::{EngineCore, default_registry};
-use zeron_proto::{HarnessId, RunRequest, SandboxLevel, SessionStatus};
+use nia_doc::{MessagePart, MessageRole};
+use nia_engine::{EngineCore, default_registry};
+use nia_proto::{HarnessId, RunRequest, SandboxLevel, SessionStatus};
 
 const CHAT: &str = "live-switch";
 const CODEWORD: &str = "TANGERINE-4417";
@@ -29,7 +29,7 @@ fn request(harness: HarnessId, prompt: &str, cwd: &str) -> RunRequest {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        nia_mcp_only: false,
         resume: None,
         attachments: vec![],
         worktree: None,

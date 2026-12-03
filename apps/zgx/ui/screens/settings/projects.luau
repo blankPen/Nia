@@ -3,7 +3,7 @@
 -- tile, its sessions and its folder, found by name or path. Each row's ⋯
 -- renames it in place (every device then shows the name), changes its icon
 -- and color in the window's one Edit project (its tile does too, at a
--- click), shows this device's folder in Finder, and removes it: Zeron
+-- click), shows this device's folder in Finder, and removes it: Nia
 -- forgets the project and deletes its sessions, as the sidebar's Remove and
 -- the shipping app's `delete_space` do (`deleteSpace`); the folder and its
 -- files stay where they are, which the confirmation says plainly. Sessions
@@ -339,7 +339,7 @@ local function project_row(_p: sessions.Project, _i: number, p: State<sessions.P
 			rounded = "$radius.md",
 			hover = { opacity = 0.85 },
 			active = { opacity = 0.7 },
-			focus = { outline = "$zeron.focus.width", outline_color = "$zeron.focus.ring", outline_offset = 2 },
+			focus = { outline = "$nia.focus.width", outline_color = "$nia.focus.ring", outline_offset = 2 },
 			on_click = edit,
 			face(),
 		}

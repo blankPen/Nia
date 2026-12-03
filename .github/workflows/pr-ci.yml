@@ -51,22 +51,22 @@ jobs:
             echo "$name=$changed" >> "$GITHUB_OUTPUT"
           }
           toolchain_paths=(Cargo.toml Cargo.lock rust-toolchain.toml .cargo)
-          rust_paths=("${toolchain_paths[@]}" crates apps/zeron)
+          rust_paths=("${toolchain_paths[@]}" crates apps/nia)
           desktop_crates=(crates ':!crates/mobile' ':!crates/mobile-bindgen')
           scope ci-scripts scripts/ci scripts/tests .github/workflows
           scope engine "${rust_paths[@]}" scripts/ci/apt-install.sh scripts/ci/test-core.sh scripts/ci/nextest.toml scripts/ci/install-nextest.sh .github/actions/linux-ci
           scope desktop "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zgx scripts/ci/apt-install.sh
           windows_package_paths=(dist/windows scripts/package-windows.ps1 scripts/test-windows-installer.ps1)
-          scope native "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zeron \
+          scope native "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/nia \
             apps/zgx/src apps/zgx/native apps/zgx/pixels apps/zgx/assets apps/zgx/.cargo \
             apps/zgx/build.rs apps/zgx/Cargo.toml apps/zgx/Cargo.lock \
             dist/macos scripts/package-zgx-macos.sh "${windows_package_paths[@]}"
           scope relay relay
-          scope installer scripts/install.sh scripts/package-linux.sh scripts/test-linux-desktop-entry.sh dist/zeron.desktop dist/zeron.png scripts/ci/apt-install.sh
+          scope installer scripts/install.sh scripts/package-linux.sh scripts/test-linux-desktop-entry.sh dist/nia.desktop dist/nia.png scripts/ci/apt-install.sh
           scope windows-package "${windows_package_paths[@]}"
           mobile_paths=("${toolchain_paths[@]}" crates/mobile crates/mobile-bindgen crates/client assets/fonts)
           scope ios "${mobile_paths[@]}" crates/text apps/ios scripts/ios .github/workflows/macos.yml
-          scope android "${mobile_paths[@]}" apps/android scripts/android apps/ios/Zeron/Fonts apps/ios/Zeron/Assets.xcassets .github/workflows/android.yml
+          scope android "${mobile_paths[@]}" apps/android scripts/android apps/ios/Nia/Fonts apps/ios/Nia/Assets.xcassets .github/workflows/android.yml
       - name: Run CI script tests
         if: steps.paths.outputs.ci-scripts == 'true'
         run: python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py'
@@ -79,7 +79,7 @@ jobs:
     timeout-minutes: 50
     env:
       NEXTEST_PROFILE: ci
-      ZERON_STRESS_ROUNDS: '14'
+      NIA_STRESS_ROUNDS: '14'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -99,7 +99,7 @@ jobs:
         run: |
           cargo check --locked --workspace
           cargo nextest run --config-file scripts/ci/nextest.toml --locked --no-fail-fast \
-            -p zeron -p zeron-engine -p zeron-sync -p zeron-update \
+            -p nia -p nia-engine -p nia-sync -p nia-update \
             --test background_engine --test cli --test e2e \
             --test transport_reliability --test update_transaction
       - name: Exercise the Linux installers
@@ -137,7 +137,7 @@ jobs:
         working-directory: apps/zgx
         run: |
           cargo test --locked --features beta --no-fail-fast --test cli --test chat_paste --test chat_drop
-          cargo test --locked --features beta --no-fail-fast --bin zeron-zgx plugins::
+          cargo test --locked --features beta --no-fail-fast --bin nia-zgx plugins::
       - name: Read the desktop app's zgx revision
         id: zgx
         run: |
@@ -225,11 +225,11 @@ jobs:
           save-if: 'false'
       - name: Check the native CLI and engine
         shell: bash
-        run: cargo check --locked -p zeron --bins
+        run: cargo check --locked -p nia --bins
       - name: Check the native desktop app
         working-directory: apps/zgx
         shell: bash
-        run: cargo check --locked --features beta --bin zeron-zgx
+        run: cargo check --locked --features beta --bin nia-zgx
       - name: Verify Windows packages and installer
         if: runner.os == 'Windows' && needs.scope.outputs.windows-package == 'true'
         shell: pwsh

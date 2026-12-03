@@ -87,7 +87,7 @@ describe("relay health", () => {
     try {
       const response = await fetch(`${base}/health`);
       assert.equal(response.status, 200);
-      assert.deepEqual(await response.json(), { ok: true, service: "zeron-relay" });
+      assert.deepEqual(await response.json(), { ok: true, service: "nia-relay" });
       assert.equal((await fetch(`${base}/nope`)).status, 404);
     } finally {
       await relay.close();

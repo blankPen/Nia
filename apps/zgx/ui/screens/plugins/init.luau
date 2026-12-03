@@ -1,6 +1,6 @@
 --!strict
 -- Plugins in the main window: the Plugins page in Settings, and what
--- plugins are shown of Zeron and may ask of it. Required once, as the
+-- plugins are shown of Nia and may ask of it. Required once, as the
 -- main window starts (app.luau). The host (src/plugins) loads the plugins
 -- and your templates and keeps them to what they were allowed; this side
 -- is the app's:
@@ -9,25 +9,25 @@
 --   route. Every plugin has the route, the appearance and the session
 --   page's session id; "sessions.read", "profile.read" and "devices" grant
 --   the rest:
---     zeron.route    { name = "home" | "session" | "settings", session?, page?, project? }
---     zeron.page_session  the session page's session id, or nil
---     zeron.profile_id    your id
---     zeron.session  { id, title, project?, device? } or nil
---     zeron.project  { id, name } or nil (never its path)
---     zeron.device   { id, name } where you're working
---     zeron.devices  { { id, name, here } } your devices
---     zeron.appearance  "light" | "dark"
---     zeron.draft    { session?, text, attachments = { { kind, name } } }
+--     nia.route    { name = "home" | "session" | "settings", session?, page?, project? }
+--     nia.page_session  the session page's session id, or nil
+--     nia.profile_id    your id
+--     nia.session  { id, title, project?, device? } or nil
+--     nia.project  { id, name } or nil (never its path)
+--     nia.device   { id, name } where you're working
+--     nia.devices  { { id, name, here } } your devices
+--     nia.appearance  "light" | "dark"
+--     nia.draft    { session?, text, attachments = { { kind, name } } }
 --                    the composer's draft ("draft")
 -- - **What records are made from**, for the host alone (no plugin reads
 --   these; each reads its own `plugin.<id>.records`, holding only what it
 --   was allowed, src/plugins/records.rs):
 --     plugins.profile      { id, name, username, avatar, email }
 --     plugins.hide_emails  Settings → General's "hide email addresses"
--- - **What plugins ask**, through the host's actions (zeron.open,
---   zeron.compose.insert, a plugin's toast), arriving here as requests in
+-- - **What plugins ask**, through the host's actions (nia.open,
+--   nia.compose.insert, a plugin's toast), arriving here as requests in
 --   `plugins.request`: done in order, each once.
--- - **When a template or plugin fails**, Zeron's own takes its place: never
+-- - **When a template or plugin fails**, Nia's own takes its place: never
 --   a placeholder. The host hears every script error and drops whichever
 --   template or plugin it's on (src/plugins/recovery.rs); a screen that
 --   fails to load or build inside the shell's boundary shows nothing for
@@ -48,7 +48,7 @@ local page = require("@app/screens/plugins/page")
 local ChatShared = require("@app/screens/chat/shared")
 local Cargo = require("@ds/composer_cargo")
 
--- Each plugin's review comments still on a draft (`zeron.compose_comment`),
+-- Each plugin's review comments still on a draft (`nia.compose_comment`),
 -- told back to it: its key → the session it's in and whether its chip is
 -- under the pointer (`plugin.<id>.composed`), so the diff it was left on
 -- keeps a mark on its lines and lights them as the chip is pointed at.
@@ -94,14 +94,14 @@ require("@app/screens/plugins/waiting")
 -- What plugins see, written as it changes (each a steady table, so a
 -- plugin reading one hears only real changes).
 local out = {
-	route = ui.shared("zeron.route", { name = "home" } :: any),
-	session = ui.shared("zeron.session", nil :: any),
-	project = ui.shared("zeron.project", nil :: any),
-	device = ui.shared("zeron.device", nil :: any),
-	devices = ui.shared("zeron.devices", {} :: { any }),
-	appearance = ui.shared("zeron.appearance", "dark"),
-	page_session = ui.shared("zeron.page_session", nil :: string?),
-	profile_id = ui.shared("zeron.profile_id", nil :: string?),
+	route = ui.shared("nia.route", { name = "home" } :: any),
+	session = ui.shared("nia.session", nil :: any),
+	project = ui.shared("nia.project", nil :: any),
+	device = ui.shared("nia.device", nil :: any),
+	devices = ui.shared("nia.devices", {} :: { any }),
+	appearance = ui.shared("nia.appearance", "dark"),
+	page_session = ui.shared("nia.page_session", nil :: string?),
+	profile_id = ui.shared("nia.profile_id", nil :: string?),
 	profile = ui.shared("plugins.profile", {} :: any),
 	hide_emails = ui.shared("plugins.hide_emails", true),
 }
@@ -118,7 +118,7 @@ ui.effect(function()
 		put(out.page_session, id)
 	end
 end)
--- You, as far as Zeron knows you yet: the account's, then Settings'
+-- You, as far as Nia knows you yet: the account's, then Settings'
 -- profile and username once they've loaded.
 ui.effect(function()
 	local user: any = auth.user:get()
@@ -177,11 +177,11 @@ local function attachments_of(cargo: { any }): { any }
 	return list
 end
 
--- The composer's draft, for plugins allowed "draft" (`zeron.draft()`): the
+-- The composer's draft, for plugins allowed "draft" (`nia.draft()`): the
 -- chat it's for (nil, a new chat), its words, and what it carries.
 -- Written only while a plugin that's on may read it: otherwise no key
 -- typed copies the draft (a long one, every key) for no one.
-local draft_out = ui.shared("zeron.draft", nil :: any)
+local draft_out = ui.shared("nia.draft", nil :: any)
 local draft_read = ui.computed(function(): boolean
 	for _, it in state.now:get().list or {} do
 		if it.status == "on" and table.find(it.permissions or {}, "draft") then
@@ -205,7 +205,7 @@ ui.effect(function()
 	})
 end)
 
--- The drafts plugins took (`zeron.take_draft`), each plugin's by its own
+-- The drafts plugins took (`nia.take_draft`), each plugin's by its own
 -- keys, kept whole here so a plugin never holds its files' paths. Kept for
 -- the run, as chats' drafts are; a reload of the scripts keeps them.
 -- Each plugin is told what it keeps (`plugin.<id>.drafts`): by key, the
@@ -309,7 +309,7 @@ local function run(r: any)
 			route.settings(to.settings)
 		end
 	elseif r.kind == "compose" and (type(r.value) == "string" or (type(r.value) == "table" and type(r.value.text) == "string")) then
-		-- `zeron.compose(text, { replace, session })` (the host checked
+		-- `nia.compose(text, { replace, session })` (the host checked
 		-- "compose"; its words alone come as a string): the words put in a
 		-- chat's draft, the one shown unless it names another ("" a new
 		-- chat's), in place of its words (its chips stay) or after them, on
@@ -363,7 +363,7 @@ local function run(r: any)
 		end
 	elseif r.kind == "link" and type(r.value) == "string" then
 		-- A plugin's link (the host checked "links.open" and that it's a web
-		-- link): where Zeron opens links, never back into a plugin's tab (the
+		-- link): where Nia opens links, never back into a plugin's tab (the
 		-- GitHub viewer's Open on GitHub is a pull request's link too).
 		local url = r.value
 		require("@app/screens/shell/plugin_links").unclaimed(function()
@@ -404,7 +404,7 @@ ui.effect(function()
 			last = r.seq
 			local ok, why = pcall(run, r)
 			if not ok then
-				print(`zeron-zgx: a plugin's request failed: {why}`)
+				print(`nia-zgx: a plugin's request failed: {why}`)
 			end
 		end
 	end
@@ -415,7 +415,7 @@ end)
 
 -- A screen that failed while a template or a plugin stands in for it:
 -- nothing in its place for this moment (never the "didn't load" one), and
--- the host told, which puts Zeron's own back.
+-- the host told, which puts Nia's own back.
 boundary.on_fail(function(module: string, why: string): Node?
 	-- Ours when a plugin's copy failed (only theirs live in `.loaded`), or
 	-- when the error names a file a plugin or the template stands in for,

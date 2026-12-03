@@ -1,11 +1,11 @@
 //! Built-in catalog of official remote MCP server presets.
 
-use zeron_proto::{McpAuthKind, McpPreset, McpTransport};
+use nia_proto::{McpAuthKind, McpPreset, McpTransport};
 
 /// Predefined catalog of popular official remote MCP servers.
 ///
 /// Every one signs in with no app of the person's own: its OAuth server
-/// registers Zeron's client itself (RFC 7591), each checked on 2026-11-23 by
+/// registers Nia's client itself (RFC 7591), each checked on 2026-11-23 by
 /// registering a client as `oauth::register_dynamic_client` does. Servers
 /// that need an app of your own (Slack, GitHub, Figma) are added as custom
 /// servers with one.
@@ -165,7 +165,7 @@ mod tests {
         let mut ids = HashSet::new();
         for p in &presets {
             assert!(ids.insert(p.id.clone()), "duplicate preset id: {}", p.id);
-            assert_ne!(p.id, "zeron");
+            assert_ne!(p.id, "nia");
             assert!(!p.name.trim().is_empty());
             assert!(!p.category.trim().is_empty());
             assert!(p.url.starts_with("https://"), "bad url for {}: {}", p.id, p.url);

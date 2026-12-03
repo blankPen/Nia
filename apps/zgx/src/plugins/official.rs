@@ -1,6 +1,6 @@
-//! The templates that ship with Zeron beside the default: Zeron v3, the
-//! interface from before Zeron v4, and Zeron v2, the single-page layout
-//! from before Zeron v3 (the default's id stays `zeron`, whatever its
+//! The templates that ship with Nia beside the default: Nia v3, the
+//! interface from before Nia v4, and Nia v2, the single-page layout
+//! from before Nia v3 (the default's id stays `nia`, whatever its
 //! name).
 //!
 //! An official template is like anyone's: a folder of files laid over the
@@ -8,22 +8,22 @@
 //! `templates/<id>/` (never part of the default's copy: `live::not_the_app`),
 //! with its `.base.json`, the hash of each default file it replaces as it was
 //! when the two were last brought in step (the staleness guard's record:
-//! `tests::zeron_v3_is_in_step_with_the_default`, and `template_status`'s,
+//! `tests::nia_v3_is_in_step_with_the_default`, and `template_status`'s,
 //! as for any template).
 //!
 //! Each sync of the default's copy writes each one into
 //! `<data>/templates/<id>/` (`install`), rewriting only what changed, so it
-//! comes and updates with Zeron:
+//! comes and updates with Nia:
 //!
-//! - A folder is Zeron's to write (`ours`) only if it's a real folder whose
+//! - A folder is Nia's to write (`ours`) only if it's a real folder whose
 //!   manifest is marked with the template's id (`MARK`), holding nothing but
-//!   what Zeron writes there now or wrote before (its `.base.json` names
+//!   what Nia writes there now or wrote before (its `.base.json` names
 //!   those): one with anything more (an agent's screen, an imported
 //!   package's record) or not marked is someone's, and never touched. The
 //!   official one then takes the next free id (`<id>-2`…).
-//! - One exactly as this build writes it (`verified`) is Zeron's: listed as
-//!   built in (no Delete, no Export, "By Zeron"), and run with the app's
-//!   powers without asking, as the default is, its files being Zeron's own.
+//! - One exactly as this build writes it (`verified`) is Nia's: listed as
+//!   built in (no Delete, no Export, "By Nia"), and run with the app's
+//!   powers without asking, as the default is, its files being Nia's own.
 //!   Anything else is an ordinary template: a preview until you keep it.
 
 use std::{
@@ -40,10 +40,10 @@ use super::live;
 pub const MARK: &str = "builtin_template";
 /// Where in `ui/` the official templates' files are.
 pub const SOURCE: &str = "templates";
-const MANIFEST: &str = "zeron-template.json";
+const MANIFEST: &str = "nia-template.json";
 const BASE: &str = ".base.json";
 
-/// An official template, as Zeron ships it.
+/// An official template, as Nia ships it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Official {
     pub id: &'static str,
@@ -55,15 +55,15 @@ pub struct Official {
 /// (after the default).
 pub const OFFICIAL: &[Official] = &[
     Official {
-        id: "zeron-v3",
-        name: "Zeron v3",
-        description: "The interface from before Zeron v4: every session a line, with a second line under it.",
+        id: "nia-v3",
+        name: "Nia v3",
+        description: "The interface from before Nia v4: every session a line, with a second line under it.",
     },
-    Official { id: "zeron-v2", name: "Zeron v2", description: "The single-page layout from before Zeron v3." },
+    Official { id: "nia-v2", name: "Nia v2", description: "The single-page layout from before Nia v3." },
 ];
 
 /// The default template's name and description (its id is `live::BUILTIN`).
-pub const DEFAULT_NAME: &str = "Zeron v4";
+pub const DEFAULT_NAME: &str = "Nia v4";
 pub const DEFAULT_DESCRIPTION: &str = "The default interface. Chats can sit side by side, and every session reads as a card.";
 
 pub fn find(id: &str) -> Option<Official> {
@@ -88,9 +88,9 @@ pub fn manifest(o: &Official, id: &str) -> serde_json::Value {
         "id": id,
         "name": o.name,
         "description": o.description,
-        "author": "Zeron",
-        "version": live::ZERON_VERSION,
-        "zeron_version": live::ZERON_VERSION,
+        "author": "Nia",
+        "version": live::NIA_VERSION,
+        "nia_version": live::NIA_VERSION,
         MARK: o.id,
     })
 }
@@ -140,7 +140,7 @@ fn contents(dir: &Path) -> Option<BTreeMap<String, PathBuf>> {
 }
 
 /// Whether `dir` is `o`'s to write: free, or a real folder marked as `o`'s
-/// holding only what Zeron writes there (`want`) or wrote there before (its
+/// holding only what Nia writes there (`want`) or wrote there before (its
 /// `.base.json`'s files).
 fn ours(dir: &Path, o: &Official, want: &BTreeMap<String, Vec<u8>>) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(dir) else { return true };
@@ -172,7 +172,7 @@ fn place(ui: &Path, templates: &Path, o: &Official) -> (String, PathBuf) {
 
 /// `o` written into `templates` from `ui` (or brought up to date there):
 /// its id. Its manifest goes last (a folder with a manifest is a
-/// template), and files an earlier Zeron wrote that this one doesn't, go.
+/// template), and files an earlier Nia wrote that this one doesn't, go.
 pub fn install_one(ui: &Path, templates: &Path, o: &Official) -> Result<String, String> {
     let (id, dir) = place(ui, templates, o);
     let want = wanted(ui, o, &id);
@@ -202,7 +202,7 @@ pub fn install(ui: &Path, templates: &Path) -> Vec<String> {
     for o in OFFICIAL {
         match install_one(ui, templates, o) {
             Ok(id) => ids.push(id),
-            Err(error) => eprintln!("zeron-zgx: the {} template wasn't installed: {error}", o.name),
+            Err(error) => eprintln!("nia-zgx: the {} template wasn't installed: {error}", o.name),
         }
     }
     ids
@@ -287,7 +287,7 @@ pub fn verified(dir: &Path) -> Option<Official> {
 }
 
 /// A template's place in the Templates page's list: the default first,
-/// then the official ones in Zeron's order, then the rest (by name).
+/// then the official ones in Nia's order, then the rest (by name).
 pub fn order(id: &str, official: Option<Official>) -> usize {
     match official {
         _ if id == live::BUILTIN => 0,
@@ -335,7 +335,7 @@ mod tests {
     /// fails until whoever changed it has looked at the template's copy:
     /// brought the fix over if it applies to that layout (a bug fixed, a
     /// renamed ds prop), or not (a change only the default makes), then
-    /// recorded it with `<BLESS>=1 cargo test --bin zeron-zgx is_in_step`.
+    /// recorded it with `<BLESS>=1 cargo test --bin nia-zgx is_in_step`.
     fn in_step_with_the_default(o: &Official, bless: &str) {
         let src = source(&ui(), o);
         let base_path = src.join(BASE);
@@ -362,32 +362,32 @@ mod tests {
             moved.is_empty() && gone.is_empty(),
             "The default's {moved:?} changed since {} was last brought in step with it (and {gone:?} left it). \
              It keeps its own copy of each (ui/templates/{}/). Bring your change over to that copy if it \
-             applies to that layout, then record it: {bless}=1 cargo test --bin zeron-zgx is_in_step",
+             applies to that layout, then record it: {bless}=1 cargo test --bin nia-zgx is_in_step",
             o.name,
             o.id
         );
     }
 
-    /// Zeron v3 is the default's interface as it stood before Zeron v4:
+    /// Nia v3 is the default's interface as it stood before Nia v4:
     /// every session a line, with a second line under it.
     #[test]
-    fn zeron_v3_is_in_step_with_the_default() {
-        in_step_with_the_default(&official("zeron-v3"), "ZERON_V3_BLESS");
+    fn nia_v3_is_in_step_with_the_default() {
+        in_step_with_the_default(&official("nia-v3"), "NIA_V3_BLESS");
     }
 
-    /// Zeron v2 is the default's single-page layout as it stood before
-    /// Zeron v3.
+    /// Nia v2 is the default's single-page layout as it stood before
+    /// Nia v3.
     #[test]
-    fn zeron_v2_is_in_step_with_the_default() {
-        in_step_with_the_default(&official("zeron-v2"), "ZERON_V2_BLESS");
+    fn nia_v2_is_in_step_with_the_default() {
+        in_step_with_the_default(&official("nia-v2"), "NIA_V2_BLESS");
     }
 
     /// v2 replaces only the files where the two layouts part, each with
     /// something of its own (never the default's bytes again), and none
     /// that are never a template's.
     #[test]
-    fn zeron_v2_differs_from_the_default_where_the_layouts_part() {
-        let v2 = official("zeron-v2");
+    fn nia_v2_differs_from_the_default_where_the_layouts_part() {
+        let v2 = official("nia-v2");
         let files = overlay_of(&v2);
         assert_eq!(
             files,
@@ -401,7 +401,7 @@ mod tests {
                 "screens/shell/page.luau",
                 "screens/shell/view.luau",
             ],
-            "Zeron v2's files"
+            "Nia v2's files"
         );
         for rel in &files {
             let old = std::fs::read_to_string(source(&ui(), &v2).join(rel)).unwrap();
@@ -410,7 +410,7 @@ mod tests {
             assert!(!live::never_templated(rel), "{rel}");
             // v2 is one page: none of the default's split chats or inset
             // cards.
-            assert!(!old.contains("screens/shell/split") && !old.contains("zeron.inset"), "{rel}: v2 has the default's split or inset");
+            assert!(!old.contains("screens/shell/split") && !old.contains("nia.inset"), "{rel}: v2 has the default's split or inset");
         }
         let page = std::fs::read_to_string(ui().join("screens/shell/page.luau")).unwrap();
         assert!(page.contains("@app/screens/shell/split"), "the default's page lays out split chats");
@@ -421,10 +421,10 @@ mod tests {
     /// rows the default has since turned into cards. It keeps its own copy
     /// of each file they part in, and only those.
     #[test]
-    fn zeron_v3_differs_from_the_default_where_the_layouts_part() {
-        let v3 = official("zeron-v3");
+    fn nia_v3_differs_from_the_default_where_the_layouts_part() {
+        let v3 = official("nia-v3");
         let files = overlay_of(&v3);
-        assert_eq!(files, ["ds/panel_home.luau", "ds/session_row.luau", "ds/sidebar.luau"], "Zeron v3's files");
+        assert_eq!(files, ["ds/panel_home.luau", "ds/session_row.luau", "ds/sidebar.luau"], "Nia v3's files");
         for rel in &files {
             let old = std::fs::read_to_string(source(&ui(), &v3).join(rel)).unwrap();
             let now = std::fs::read_to_string(ui().join(rel)).unwrap();
@@ -440,21 +440,21 @@ mod tests {
         let sidebar = std::fs::read_to_string(ui().join("ds/sidebar.luau")).unwrap();
         assert!(!sidebar.contains("SessionRow.second_line"), "the default's rows are no second line");
         // The second line itself stays, for the v2 template's rows.
-        assert!(now.contains("function M.second_line("), "the default keeps the second line Zeron v2's rows draw");
+        assert!(now.contains("function M.second_line("), "the default keeps the second line Nia v2's rows draw");
     }
 
     #[test]
-    fn zeron_v2_installs_as_zeron_s_and_never_over_yours() {
-        let v2 = official("zeron-v2");
+    fn nia_v2_installs_as_nia_s_and_never_over_yours() {
+        let v2 = official("nia-v2");
         let t = dir("install");
         // Yours, under v2's id.
-        write(&t, "zeron-v2/zeron-template.json", r#"{"name":"My v2","author":"you"}"#);
-        write(&t, "zeron-v2/screens/shell/page.luau", "-- mine");
+        write(&t, "nia-v2/nia-template.json", r#"{"name":"My v2","author":"you"}"#);
+        write(&t, "nia-v2/screens/shell/page.luau", "-- mine");
         let ids = install(&ui(), &t);
-        assert_eq!(ids, ["zeron-v3", "zeron-v2-2"]);
-        assert_eq!(std::fs::read_to_string(t.join("zeron-v2/screens/shell/page.luau")).unwrap(), "-- mine", "yours, untouched");
-        assert!(verified_at(&ui(), &t.join("zeron-v2")).is_none());
-        let at = t.join("zeron-v2-2");
+        assert_eq!(ids, ["nia-v3", "nia-v2-2"]);
+        assert_eq!(std::fs::read_to_string(t.join("nia-v2/screens/shell/page.luau")).unwrap(), "-- mine", "yours, untouched");
+        assert!(verified_at(&ui(), &t.join("nia-v2")).is_none());
+        let at = t.join("nia-v2-2");
         assert_eq!(verified_at(&ui(), &at), Some(v2));
         let held: Vec<String> = contents(&at).unwrap().into_keys().collect();
         let mut want: Vec<String> = overlay_of(&v2);
@@ -462,27 +462,27 @@ mod tests {
         want.sort();
         assert_eq!(held, want, "its interface, its .base.json and its manifest: nothing else");
         let m = read_json(&at.join(MANIFEST));
-        assert_eq!((m["name"].as_str(), m["author"].as_str(), m[MARK].as_str()), (Some("Zeron v2"), Some("Zeron"), Some("zeron-v2")));
-        assert_eq!(m["zeron_version"], live::ZERON_VERSION);
+        assert_eq!((m["name"].as_str(), m["author"].as_str(), m[MARK].as_str()), (Some("Nia v2"), Some("Nia"), Some("nia-v2")));
+        assert_eq!(m["nia_version"], live::NIA_VERSION);
         // Again: the same place, nothing rewritten.
         let stamp = live::template_stamp(&at);
         assert_eq!(install(&ui(), &t), ids);
         assert_eq!(live::template_stamp(&at), stamp);
-        // Edited in place: not Zeron's (a preview, deletable) until the next
-        // install puts Zeron's back.
-        write(&t, "zeron-v2-2/screens/shell/page.luau", "ui.call('terminal.start', {})");
+        // Edited in place: not Nia's (a preview, deletable) until the next
+        // install puts Nia's back.
+        write(&t, "nia-v2-2/screens/shell/page.luau", "ui.call('terminal.start', {})");
         assert!(verified_at(&ui(), &at).is_none());
         install(&ui(), &t);
         assert_eq!(verified_at(&ui(), &at), Some(v2));
-        // A file an earlier Zeron wrote and this one doesn't: gone. One
-        // added by someone: the folder isn't Zeron's any more.
-        write(&t, "zeron-v2-2/.base.json", r#"{"screens/old.luau":"x"}"#);
-        write(&t, "zeron-v2-2/screens/old.luau", "-- an earlier v2's");
+        // A file an earlier Nia wrote and this one doesn't: gone. One
+        // added by someone: the folder isn't Nia's any more.
+        write(&t, "nia-v2-2/.base.json", r#"{"screens/old.luau":"x"}"#);
+        write(&t, "nia-v2-2/screens/old.luau", "-- an earlier v2's");
         install(&ui(), &t);
         assert!(!at.join("screens/old.luau").exists());
         assert_eq!(verified_at(&ui(), &at), Some(v2));
-        write(&t, "zeron-v2-2/screens/extra.luau", "-- an agent's");
-        assert!(!ours(&at, &v2, &wanted(&ui(), &v2, "zeron-v2-2")));
+        write(&t, "nia-v2-2/screens/extra.luau", "-- an agent's");
+        assert!(!ours(&at, &v2, &wanted(&ui(), &v2, "nia-v2-2")));
         // Set aside (an agent's delete, by hand): a look puts it back.
         assert!(!missing(&ui(), &t));
         let gone = dir("missing");
@@ -490,24 +490,24 @@ mod tests {
         assert!(!missing(&gone.join("no-ui"), &gone), "only what this build ships");
         install(&ui(), &gone);
         assert!(!missing(&ui(), &gone));
-        std::fs::remove_dir_all(gone.join("zeron-v2")).unwrap();
+        std::fs::remove_dir_all(gone.join("nia-v2")).unwrap();
         assert!(missing(&ui(), &gone));
-        assert_eq!(install(&ui(), &t), ["zeron-v3", "zeron-v2-3"]);
+        assert_eq!(install(&ui(), &t), ["nia-v3", "nia-v2-3"]);
         assert_eq!(std::fs::read_to_string(at.join("screens/extra.luau")).unwrap(), "-- an agent's");
     }
 
     /// R18, as for the retired theme templates: a folder that says it's
-    /// Zeron's (an imported package's, one written by hand) is never
-    /// listed or trusted as Zeron's unless it's this build's, byte for byte.
+    /// Nia's (an imported package's, one written by hand) is never
+    /// listed or trusted as Nia's unless it's this build's, byte for byte.
     #[test]
-    fn a_folder_posing_as_zeron_v2_is_never_zeron_s() {
-        let v2 = official("zeron-v2");
+    fn a_folder_posing_as_nia_v2_is_never_nia_s() {
+        let v2 = official("nia-v2");
         let t = dir("posing");
         install(&ui(), &t);
-        let at = t.join("zeron-v2");
+        let at = t.join("nia-v2");
         assert!(verified_at(&ui(), &at).is_some());
         // An imported package's record beside it.
-        write(&t, "zeron-v2/.imported.json", r#"{"key":"k","author":{"kind":"unknown"}}"#);
+        write(&t, "nia-v2/.imported.json", r#"{"key":"k","author":{"kind":"unknown"}}"#);
         assert!(verified_at(&ui(), &at).is_none());
         // Marked, at another id.
         let elsewhere = t.join("my-v2");
@@ -523,23 +523,23 @@ mod tests {
         {
             let linked = dir("linked");
             install(&ui(), &linked);
-            let page = linked.join("zeron-v2/screens/shell/page.luau");
+            let page = linked.join("nia-v2/screens/shell/page.luau");
             std::fs::remove_file(&page).unwrap();
-            std::os::unix::fs::symlink(ui().join("templates/zeron-v2/screens/shell/page.luau"), &page).unwrap();
-            assert!(verified_at(&ui(), &linked.join("zeron-v2")).is_none());
+            std::os::unix::fs::symlink(ui().join("templates/nia-v2/screens/shell/page.luau"), &page).unwrap();
+            assert!(verified_at(&ui(), &linked.join("nia-v2")).is_none());
         }
         // The page and the trust follow `verified`.
         let listed = live::installed(&t);
-        assert!(listed.iter().find(|i| i.id == "zeron-v2").unwrap().official.is_none());
-        std::fs::remove_file(t.join("zeron-v2/.imported.json")).unwrap();
-        write(&t, ".zeron/zeron-template.json", r#"{"name":"Zeron v3","author":"Zeron"}"#);
+        assert!(listed.iter().find(|i| i.id == "nia-v2").unwrap().official.is_none());
+        std::fs::remove_file(t.join("nia-v2/.imported.json")).unwrap();
+        write(&t, ".nia/nia-template.json", r#"{"name":"Nia v3","author":"Nia"}"#);
         let listed = live::installed(&t);
         assert_eq!(
             listed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-            [live::BUILTIN, "zeron-v3", "zeron-v2", "my-v2"],
-            "the default, Zeron's, then the rest"
+            [live::BUILTIN, "nia-v3", "nia-v2", "my-v2"],
+            "the default, Nia's, then the rest"
         );
-        assert_eq!(listed[1].official, Some(official("zeron-v3")));
+        assert_eq!(listed[1].official, Some(official("nia-v3")));
         assert_eq!(listed[2].official, Some(v2));
     }
 }

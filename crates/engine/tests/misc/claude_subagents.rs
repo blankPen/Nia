@@ -6,10 +6,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SubagentStatus};
-use zeron_engine::{EngineCore, EngineProfile, HarnessRegistry, SteerOutcome};
-use zeron_harness::ClaudeHarness;
-use zeron_proto::{HarnessId, RunRequest, SandboxLevel, SessionStatus};
+use nia_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SubagentStatus};
+use nia_engine::{EngineCore, EngineProfile, HarnessRegistry, SteerOutcome};
+use nia_harness::ClaudeHarness;
+use nia_proto::{HarnessId, RunRequest, SandboxLevel, SessionStatus};
 
 const CHAT: &str = "claude-subagents";
 /// The typed fork's chip, named after the command and the fork's task.
@@ -31,7 +31,7 @@ fn request(dir: &Path, scenario: &str) -> RunRequest {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        nia_mcp_only: false,
         attachments: vec![],
         worktree: None,
         resume: None,

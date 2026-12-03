@@ -73,13 +73,13 @@ local engine: { [string]: any } = {
 	GetAsyncDelegation = { enabled = false, chosen = false },
 	GetWorktreeSettings = {
 		settings = { useCustomDirectory = false },
-		defaultDirectory = "~/.zeron/worktrees",
-		effectiveDirectory = "~/.zeron/worktrees",
+		defaultDirectory = "~/.nia/worktrees",
+		effectiveDirectory = "~/.nia/worktrees",
 	},
 	GetTitleSettings = {},
 	GetNativeSubagents = { switchable = { "claude-code" }, off = {} },
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
-	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
+	GetNiaMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
@@ -137,13 +137,13 @@ local answers: { [string]: (arg: any) -> any } = {
 			return settled(nil, word)
 		end
 		photo_n += 1
-		me.avatar = string.format("https://staging.zeron.sh/auth/avatars/%032x", photo_n)
+		me.avatar = string.format("https://staging.nia.sh/auth/avatars/%032x", photo_n)
 		last_crop:set({ x = arg.x, y = arg.y, side = arg.side })
 		return settled(table.clone(me))
 	end,
 	-- A photo's file: the app's own PNG, whatever the address.
 	["account.photo_file"] = function()
-		return settled("assets/favicons/zeron.png")
+		return settled("assets/favicons/nia.png")
 	end,
 	["account.remove_photo"] = function()
 		me.avatar = nil
@@ -176,7 +176,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			end
 			local get = "Get" .. string.sub(m, 4)
 			-- (An agent's settings, with the device they're for: "" for this one.)
-			if m == "SetZeronMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
+			if m == "SetNiaMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
 				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
 			end
 			if m == "SetAsyncDelegation" then
@@ -190,7 +190,7 @@ local answers: { [string]: (arg: any) -> any } = {
 				engine[get] = w
 			elseif m == "SetTitleSettings" or m == "SetBackgroundSettings" then
 				engine[get] = arg.params
-			elseif m == "SetZeronMcpOnly" then
+			elseif m == "SetNiaMcpOnly" then
 				local cur = engine[get]
 				local on = table.clone(cur.on)
 				local idx = table.find(on, arg.params.harness)
@@ -298,7 +298,7 @@ end
 -- A photo picked: the app's own PNG, so a headless host can draw it.
 stub.open_files = function(_opts: any): any
 	log("open_files")
-	return settled({ { path = "assets/favicons/zeron.png", name = "zeron.png", size = 1, type = "image/png" } })
+	return settled({ { path = "assets/favicons/nia.png", name = "nia.png", size = 1, type = "image/png" } })
 end
 
 -- The account's own calls (account/api), the same way.
@@ -451,28 +451,28 @@ ui.command {
 		local t = require("@ds/look").window_theme() or {}
 		window_theme:set({
 			accent = t.accent,
-			keyword = t["zeron.syntax.keyword"],
+			keyword = t["nia.syntax.keyword"],
 			body = t["font.size.md"],
-			window = t["zeron.window"],
+			window = t["nia.window"],
 			sans = t["font.sans"],
 			mono = t["font.mono"],
 			secondary = t["text.secondary"],
 			tertiary = t["text.tertiary"],
 			-- (The page's and sidebar's fill and edge, when the window's
 			-- theme says its own.)
-			page_bg = t["zeron.inset.bg"],
-			page_edge = t["zeron.inset.edge"],
+			page_bg = t["nia.inset.bg"],
+			page_edge = t["nia.inset.edge"],
 			-- "Accent colour throughout": a status dot, a find's highlight,
 			-- an @file token, a list marker, and a link's ink (nil: the
 			-- text's own).
-			working_dot = t["zeron.status.dot.working"],
-			working = t["zeron.status.working"],
-			find = t["zeron.editor.match"],
-			file_token = t["zeron.composer.token.file"],
-			marker = t["zeron.prose.marker"],
+			working_dot = t["nia.status.dot.working"],
+			working = t["nia.status.working"],
+			find = t["nia.editor.match"],
+			file_token = t["nia.composer.token.file"],
+			marker = t["nia.prose.marker"],
 			link = require("@ds/look").accented_ink(nil)(),
 			-- What the accent's own token is, and what the theme's says.
-			accented_ink = ui.theme.get("zeron.accented.ink"),
+			accented_ink = ui.theme.get("nia.accented.ink"),
 			accent_ink = ui.theme.get("accent"),
 		})
 	end,

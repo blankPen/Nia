@@ -1,6 +1,6 @@
 //! Dictation: hold to talk, release to transcribe, the words in the draft
 //! (ui/screens/chat/dictation.luau, Settings → Voice). Everything happens in
-//! this window with `zeron_voice`: no engine, audio files or transcript logs.
+//! this window with `nia_voice`: no engine, audio files or transcript logs.
 //! The weights stay in `<data>/models`, where the shipping app keeps them too.
 use serde_json::{Value as Json, json};
 use std::{
@@ -24,8 +24,8 @@ use meter::Meter;
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
-    fn zeron_microphone_permission() -> i32;
-    fn zeron_request_microphone_then(
+    fn nia_microphone_permission() -> i32;
+    fn nia_request_microphone_then(
         done: extern "C" fn(*mut std::ffi::c_void, i32),
         context: *mut std::ffi::c_void,
     );
@@ -41,12 +41,12 @@ enum Access {
     Refused(String),
 }
 const REFUSED: &str =
-    "Allow Zeron microphone access in System Settings → Privacy & Security → Microphone.";
+    "Allow Nia microphone access in System Settings → Privacy & Security → Microphone.";
 
 /// Asks the system on first use (macOS's own prompt), never twice at once.
 fn access() -> Access {
     #[cfg(target_os = "macos")]
-    match unsafe { zeron_microphone_permission() } {
+    match unsafe { nia_microphone_permission() } {
         1 => (),
         0 => {
             // The answer comes on a queue of AVFoundation's: it crosses to
@@ -57,10 +57,10 @@ fn access() -> Access {
             }
             let (tell, answer) = mpsc::channel();
             let context = Box::into_raw(Box::new(tell)).cast();
-            unsafe { zeron_request_microphone_then(answered, context) };
+            unsafe { nia_request_microphone_then(answered, context) };
             return Access::Asked(answer);
         }
-        -2 => return Access::Refused("Microphone access requires a packaged Zeron app.".into()),
+        -2 => return Access::Refused("Microphone access requires a packaged Nia app.".into()),
         _ => return Access::Refused(REFUSED.into()),
     }
     Access::Granted
@@ -68,13 +68,13 @@ fn access() -> Access {
 
 /// One recording. Dropping it stops capture and throws away its result.
 trait Recording {
-    fn poll(&mut self) -> Option<zeron_voice::Event>;
+    fn poll(&mut self) -> Option<nia_voice::Event>;
     fn finish(&mut self);
     /// Peak microphone RMS since the previous take.
     fn take_level(&self) -> f32;
 }
-impl Recording for zeron_voice::Session {
-    fn poll(&mut self) -> Option<zeron_voice::Event> {
+impl Recording for nia_voice::Session {
+    fn poll(&mut self) -> Option<nia_voice::Event> {
         self.poll()
     }
     fn finish(&mut self) {
@@ -135,9 +135,9 @@ impl Service {
             models,
             session: None,
             open: Box::new(
-                |dir, device| match zeron_voice::Session::start(dir, device) {
+                |dir, device| match nia_voice::Session::start(dir, device) {
                     Ok(session) => Ok(Box::new(session) as Box<dyn Recording>),
-                    Err(_) if zeron_voice::busy() => Err(None),
+                    Err(_) if nia_voice::busy() => Err(None),
                     Err(e) => Err(Some(e.to_string())),
                 },
             ),
@@ -224,21 +224,21 @@ impl Service {
         let models_dir = self
             .models
             .as_ref()
-            .ok_or("Zeron's data folder isn't known")?;
+            .ok_or("Nia's data folder isn't known")?;
         let id = match args["model"].as_str().filter(|id| !id.is_empty()) {
             Some(id) => {
-                zeron_voice::models()
+                nia_voice::models()
                     .into_iter()
                     .find(|m| m.id == id)
                     .ok_or("No such speech model")?
                     .id
             }
-            None => zeron_voice::manifest().id,
+            None => nia_voice::manifest().id,
         };
         Ok(models_dir.join(id))
     }
     fn idle(&self) -> Result<(), String> {
-        if self.needs_poll() || zeron_voice::busy() || DOWNLOADING.load(Ordering::Acquire) {
+        if self.needs_poll() || nia_voice::busy() || DOWNLOADING.load(Ordering::Acquire) {
             return Err("Dictation is busy; try again when it finishes".into());
         }
         Ok(())
@@ -248,8 +248,8 @@ impl Service {
         let models = self
             .models
             .as_ref()
-            .ok_or("Zeron's data folder isn't known")?;
-        let list: Vec<Json> = zeron_voice::models()
+            .ok_or("Nia's data folder isn't known")?;
+        let list: Vec<Json> = nia_voice::models()
             .into_iter()
             .map(|m| {
                 json!({"id":m.id, "name":m.name, "size":m.size(), "languages":m.languages,
@@ -260,25 +260,25 @@ impl Service {
                     "slow":m.cpu_slow && cfg!(not(target_os = "macos"))})
             })
             .collect();
-        Ok(json!({ "models": list, "supported": zeron_voice::cpu_supported() }))
+        Ok(json!({ "models": list, "supported": nia_voice::cpu_supported() }))
     }
     fn start(&mut self, args: &Json) -> Result<Json, String> {
         let dir = self.dir(args)?;
-        if !zeron_voice::cpu_supported() {
-            return Err(zeron_voice::CPU_UNSUPPORTED.into());
+        if !nia_voice::cpu_supported() {
+            return Err(nia_voice::CPU_UNSUPPORTED.into());
         }
         if self.needs_poll() || DOWNLOADING.load(Ordering::Acquire) {
             return Err("Dictation is busy; try again when it finishes".into());
         }
         // (The page says what to do about it: no words for the composer.)
-        if !zeron_voice::installed(&dir) {
+        if !nia_voice::installed(&dir) {
             return Err("no_model".into());
         }
         let device = args["device"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        self.slow = zeron_voice::model_for(&dir).is_some_and(|m| m.cpu_slow)
+        self.slow = nia_voice::model_for(&dir).is_some_and(|m| m.cpu_slow)
             && cfg!(not(target_os = "macos"));
         match (self.access)() {
             Access::Granted => self.open(dir, device)?,
@@ -312,10 +312,10 @@ impl Service {
     }
     fn download(&mut self, args: &Json) -> Result<Json, String> {
         let dir = self.dir(args)?;
-        if !zeron_voice::cpu_supported() {
-            return Err(zeron_voice::CPU_UNSUPPORTED.into());
+        if !nia_voice::cpu_supported() {
+            return Err(nia_voice::CPU_UNSUPPORTED.into());
         }
-        let total = zeron_voice::model_for(&dir).map_or(0, |m| m.size());
+        let total = nia_voice::model_for(&dir).map_or(0, |m| m.size());
         self.idle()?;
         if DOWNLOADING.swap(true, Ordering::AcqRel) {
             return Err("Another window is downloading the model".into());
@@ -324,7 +324,7 @@ impl Service {
         let worker_cancel = cancel.clone();
         let (tell, events) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = zeron_voice::download(&dir, &worker_cancel, |n| {
+            let result = nia_voice::download(&dir, &worker_cancel, |n| {
                 let _ = tell.send(Download::Progress(n));
             })
             .map_err(|e| e.to_string());
@@ -339,7 +339,7 @@ impl Service {
         let dir = self.dir(args)?;
         self.idle()?;
         // (Its weights, if they are the ones loaded; the model in use stays.)
-        zeron_voice::unload(&dir);
+        nia_voice::unload(&dir);
         if dir.exists() {
             std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
         }
@@ -403,7 +403,7 @@ impl Service {
         if let Some(session) = &mut self.session {
             while let Some(event) = session.poll() {
                 match event {
-                    zeron_voice::Event::Listening => {
+                    nia_voice::Event::Listening => {
                         if self.deadline.is_none() {
                             self.listening = Some(Instant::now());
                             self.state["phase"] = json!("listening");
@@ -411,18 +411,18 @@ impl Service {
                             session.take_level();
                         }
                     }
-                    zeron_voice::Event::Finalizing if self.state["phase"] != "late" => {
+                    nia_voice::Event::Finalizing if self.state["phase"] != "late" => {
                         self.state["phase"] = json!("finalizing");
                         self.meter.freeze(Instant::now());
                         due = true;
                     }
-                    zeron_voice::Event::Finalizing => {}
-                    zeron_voice::Event::Final(text) => {
+                    nia_voice::Event::Finalizing => {}
+                    nia_voice::Event::Final(text) => {
                         self.state["phase"] = json!("final");
                         self.state["text"] = json!(text);
                         ended = true;
                     }
-                    zeron_voice::Event::Failed(error) => {
+                    nia_voice::Event::Failed(error) => {
                         self.state["phase"] = json!("failed");
                         self.state["error"] = json!(error);
                         ended = true;
@@ -512,7 +512,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     static RETIRED: std::sync::Once = std::sync::Once::new();
     if let Some(models) = models.clone() {
         RETIRED.call_once(|| {
-            std::thread::spawn(move || zeron_voice::retire_old_models(&models));
+            std::thread::spawn(move || nia_voice::retire_old_models(&models));
         });
     }
 
@@ -531,7 +531,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             let args = value_json(&asked);
             let result = match args["op"].as_str() {
                 Some("inputs") => {
-                    let inputs = off_thread(zeron_voice::input_devices)
+                    let inputs = off_thread(nia_voice::input_devices)
                         .await
                         .ok_or("Could not list microphones")?;
                     let list: Vec<_> = inputs
@@ -550,14 +550,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 // Another model is now the one in use: the one loaded goes.
                 Some("use") => {
                     let dir = me.service.borrow().dir(&args)?;
-                    zeron_voice::use_model(&dir);
+                    nia_voice::use_model(&dir);
                     Json::Null
                 }
                 // How long the model stays ready (seconds; 0: released at
-                // once; -1: while Zeron is open).
+                // once; -1: while Nia is open).
                 Some("keep") => {
                     let seconds = args["seconds"].as_i64().unwrap_or(300);
-                    zeron_voice::keep_ready(u64::try_from(seconds).ok().map(Duration::from_secs));
+                    nia_voice::keep_ready(u64::try_from(seconds).ok().map(Duration::from_secs));
                     Json::Null
                 }
                 Some("stop") => {
@@ -622,7 +622,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
 mod tests {
     use super::*;
     use std::{cell::Cell, collections::VecDeque};
-    use zeron_voice::Event;
+    use nia_voice::Event;
     struct Fake {
         events: Rc<RefCell<VecDeque<Event>>>,
         cancelled: Rc<Cell<bool>>,
@@ -796,7 +796,7 @@ mod tests {
     /// The model in use, as downloaded (sizes and marker; no weights read).
     fn downloaded() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        let m = zeron_voice::manifest();
+        let m = nia_voice::manifest();
         let dir = root.path().join(&m.id);
         std::fs::create_dir_all(&dir).unwrap();
         for f in &m.files {
@@ -936,10 +936,10 @@ mod tests {
         let mut s = Service::new(Some(dir.path().to_owned()));
         assert_eq!(s.status().unwrap()["models"][0]["installed"], false);
         // (A processor without AVX2 is told that first.)
-        let refused = if zeron_voice::cpu_supported() {
+        let refused = if nia_voice::cpu_supported() {
             "no_model"
         } else {
-            zeron_voice::CPU_UNSUPPORTED
+            nia_voice::CPU_UNSUPPORTED
         };
         assert_eq!(s.start(&json!({})).unwrap_err(), refused);
         assert!(s.session.is_none());

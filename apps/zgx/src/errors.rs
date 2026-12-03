@@ -1,4 +1,4 @@
-//! Crash & error telemetry for Zeron desktop (`apps/zgx`):
+//! Crash & error telemetry for Nia desktop (`apps/zgx`):
 //! - Rust panics (fatal and contained `zgx` panics such as virtual-list asserts)
 //! - Native macOS hard crashes (`SIGSEGV`, `SIGABRT`, `EXC_BAD_ACCESS`, GPU/OOM
 //!   aborts) harvested on startup from `~/Library/Logs/DiagnosticReports/*.ips`
@@ -12,8 +12,8 @@
 //! pending crash files exist on startup, drains its queue, shrinks buffers back
 //! to zero capacity, and exits immediately.
 //!
-//! Opt out with `ZERON_DISABLE_ERROR_REPORTING=1`; reporting is **off unless**
-//! `ZERON_TELEMETRY_URL` names a collector (the hosted edge that used to take
+//! Opt out with `NIA_DISABLE_ERROR_REPORTING=1`; reporting is **off unless**
+//! `NIA_TELEMETRY_URL` names a collector (the hosted edge that used to take
 //! these is gone). Disabled in `#[cfg(test)]`.
 
 use std::{
@@ -95,14 +95,14 @@ thread_local! {
     static IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Where reports go: `ZERON_TELEMETRY_URL`. Unset means none are collected.
-const TELEMETRY_URL_ENV: &str = "ZERON_TELEMETRY_URL";
+/// Where reports go: `NIA_TELEMETRY_URL`. Unset means none are collected.
+const TELEMETRY_URL_ENV: &str = "NIA_TELEMETRY_URL";
 
 fn disabled() -> bool {
     cfg!(test)
         || telemetry_url().is_none()
         || matches!(
-            std::env::var("ZERON_DISABLE_ERROR_REPORTING").as_deref(),
+            std::env::var("NIA_DISABLE_ERROR_REPORTING").as_deref(),
             Ok("1" | "true" | "TRUE" | "yes")
         )
 }
@@ -368,7 +368,7 @@ impl Reporter {
         if should_spawn {
             let worker = Arc::clone(self);
             let spawned = std::thread::Builder::new()
-                .name("zeron-errors".into())
+                .name("nia-errors".into())
                 .stack_size(UPLOADER_STACK_BYTES)
                 .spawn(move || drain_queue_and_exit(worker, initial_delay));
             if spawned.is_err()
@@ -653,9 +653,9 @@ fn write_ips_watermark(spool_dir: &Path, watermark_ms: i64) {
 }
 
 #[allow(dead_code)]
-fn is_zeron_ips_filename(name: &str) -> bool {
+fn is_nia_ips_filename(name: &str) -> bool {
     name.ends_with(".ips")
-        && (name.starts_with("Zeron") || name.starts_with("zeron"))
+        && (name.starts_with("Nia") || name.starts_with("nia"))
 }
 
 #[allow(dead_code)]
@@ -668,7 +668,7 @@ fn has_unseen_ips_in(reports_dir: &Path, watermark_ms: i64) -> bool {
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        if !is_zeron_ips_filename(name) {
+        if !is_nia_ips_filename(name) {
             continue;
         }
         if let Ok(meta) = entry.metadata()
@@ -692,7 +692,7 @@ fn collect_unseen_ips_in(reports_dir: &Path, watermark_ms: i64) -> Vec<(i64, Pat
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        if !is_zeron_ips_filename(name) {
+        if !is_nia_ips_filename(name) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -772,7 +772,7 @@ pub(crate) fn parse_macos_ips(raw: &str, install_id: &str, fallback_ts_ms: i64) 
         .get("procName")
         .and_then(|v| v.as_str())
         .or_else(|| header.get("app_name").and_then(|v| v.as_str()))
-        .unwrap_or("Zeron");
+        .unwrap_or("Nia");
     let app_version = header
         .get("app_version")
         .and_then(|v| v.as_str())
@@ -885,14 +885,14 @@ pub(crate) fn parse_macos_ips(raw: &str, install_id: &str, fallback_ts_ms: i64) 
                 first_location = Some(loc_str.clone());
             }
             if app_location.is_none()
-                && (img_name.starts_with("Zeron") || img_name.starts_with("zeron"))
+                && (img_name.starts_with("Nia") || img_name.starts_with("nia"))
             {
                 app_location = Some(loc_str);
             }
         }
     }
 
-    let source = if proc_name == "zeron-engine" || proc_name == "zeron" {
+    let source = if proc_name == "nia-engine" || proc_name == "nia" {
         "engine"
     } else {
         "desktop"
@@ -1071,15 +1071,15 @@ mod tests {
 
     #[test]
     fn scrubs_user_paths_and_tokens() {
-        let raw = "panic at /Users/alice/dev/zeron/a.rs and /home/bob/.zeron and C:\\Users\\carol\\AppData with Bearer supersecrettoken12345 and ghp_abcdefghij12345";
+        let raw = "panic at /Users/alice/dev/nia/a.rs and /home/bob/.nia and C:\\Users\\carol\\AppData with Bearer supersecrettoken12345 and ghp_abcdefghij12345";
         let cleaned = scrub_text(raw);
         assert!(!cleaned.contains("alice"), "{cleaned}");
         assert!(!cleaned.contains("bob"), "{cleaned}");
         assert!(!cleaned.contains("carol"), "{cleaned}");
         assert!(!cleaned.contains("supersecrettoken12345"), "{cleaned}");
         assert!(!cleaned.contains("ghp_abcdefghij12345"), "{cleaned}");
-        assert!(cleaned.contains("/Users/<redacted>/dev/zeron/a.rs"), "{cleaned}");
-        assert!(cleaned.contains("/home/<redacted>/.zeron"), "{cleaned}");
+        assert!(cleaned.contains("/Users/<redacted>/dev/nia/a.rs"), "{cleaned}");
+        assert!(cleaned.contains("/home/<redacted>/.nia"), "{cleaned}");
         assert!(cleaned.contains("C:\\Users\\<redacted>\\AppData"), "{cleaned}");
         assert!(cleaned.contains("Bearer <redacted>"), "{cleaned}");
     }
@@ -1111,16 +1111,16 @@ mod tests {
     #[test]
     fn parses_macos_ips_crash_report() {
         let ips = concat!(
-            "{\"app_name\":\"Zeron\",\"app_version\":\"0.3.16\",\"bug_type\":\"309\",\"os_version\":\"macOS 15.3 (24D60)\"}\n",
+            "{\"app_name\":\"Nia\",\"app_version\":\"0.3.16\",\"bug_type\":\"309\",\"os_version\":\"macOS 15.3 (24D60)\"}\n",
             "{\n",
-            "  \"procName\": \"Zeron\",\n",
+            "  \"procName\": \"Nia\",\n",
             "  \"cpuType\": \"ARM-64\",\n",
             "  \"exception\": {\"type\": \"EXC_BAD_ACCESS\", \"signal\": \"SIGSEGV\", \"subtype\": \"KERN_INVALID_ADDRESS at 0x0000000000000018\"},\n",
             "  \"termination\": {\"indicator\": \"Segmentation fault: 11\", \"namespace\": \"SIGNAL\", \"code\": 11},\n",
             "  \"faultingThread\": 0,\n",
             "  \"usedImages\": [\n",
             "    {\"name\": \"libsystem_platform.dylib\"},\n",
-            "    {\"name\": \"Zeron\"}\n",
+            "    {\"name\": \"Nia\"}\n",
             "  ],\n",
             "  \"threads\": [\n",
             "    {\n",
@@ -1141,14 +1141,14 @@ mod tests {
         assert_eq!(ev["platform"], "macos");
         assert_eq!(ev["arch"], "aarch64");
         assert_eq!(ev["osVersion"], "macOS 15.3 (24D60)");
-        assert_eq!(ev["location"], "Zeron!zgx::gpu::submit_frame");
+        assert_eq!(ev["location"], "Nia!zgx::gpu::submit_frame");
         assert!(ev["message"].as_str().unwrap().contains("EXC_BAD_ACCESS (SIGSEGV)"));
         assert!(ev["stack"].as_str().unwrap().contains("zgx::gpu::submit_frame + 144"));
     }
 
     #[test]
     fn skips_non_crash_ips_reports() {
-        let ips = "{\"app_name\":\"Zeron\",\"bug_type\":\"210\"}\n{\"procName\":\"Zeron\"}\n";
+        let ips = "{\"app_name\":\"Nia\",\"bug_type\":\"210\"}\n{\"procName\":\"Nia\"}\n";
         assert!(parse_macos_ips(ips, "install_abc", 1_700_000_000_000).is_none());
     }
 }

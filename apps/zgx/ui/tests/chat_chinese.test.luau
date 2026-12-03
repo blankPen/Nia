@@ -1,7 +1,7 @@
 -- A message in Chinese, as the transcript shows it: whole, with no character
 -- cut in two (a cut shows as the replacement character).
 
-local TEXT = "现在点击 zeron 的自定义工作树配置会报错, 查一下日志分析下为什么"
+local TEXT = "现在点击 nia 的自定义工作树配置会报错, 查一下日志分析下为什么"
 local CUT = "\u{FFFD}"
 
 test("a message in Chinese shows whole", function()

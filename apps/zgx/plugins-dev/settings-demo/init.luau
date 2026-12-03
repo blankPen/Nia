@@ -1,36 +1,36 @@
 -- Greeter: a greeting in the title bar ("ui.add", at #titlebar-actions),
--- set up on its own page in Settings (zeron-plugin.json's "settings":
--- Zeron draws the page and keeps what you set, for this plugin alone).
--- It reads its settings as they change (`zeron.setting(id):get()`), and
--- hears each change (`zeron.on_setting`), here said in a toast.
+-- set up on its own page in Settings (nia-plugin.json's "settings":
+-- Nia draws the page and keeps what you set, for this plugin alone).
+-- It reads its settings as they change (`nia.setting(id):get()`), and
+-- hears each change (`nia.on_setting`), here said in a toast.
 
-local zeron = require("./zeron")("settings-demo")
+local nia = require("./nia")("settings-demo")
 
-local show = zeron.setting("show")
-local words = zeron.setting("words")
-local tone = zeron.setting("tone")
+local show = nia.setting("show")
+local words = nia.setting("words")
+local tone = nia.setting("tone")
 
-zeron.on_setting(function(id: string, value: any, _was: any)
-	zeron.toast(`Greeter: {id} is now {tostring(value)}`)
+nia.on_setting(function(id: string, value: any, _was: any)
+	nia.toast(`Greeter: {id} is now {tostring(value)}`)
 end)
 
--- What Zeron says beside the Greeting: a warning while it says nothing.
+-- What Nia says beside the Greeting: a warning while it says nothing.
 local function check_words()
 	local said = words:peek() or ""
 	if string.match(said, "^%s*$") then
-		zeron.set_status("words", { badge = "Empty", tone = "warning", text = "Say something, or it greets with nothing." })
+		nia.set_status("words", { badge = "Empty", tone = "warning", text = "Say something, or it greets with nothing." })
 	else
-		zeron.set_status("words", nil)
+		nia.set_status("words", nil)
 	end
 end
 check_words()
-zeron.on_setting(function(id: string)
+nia.on_setting(function(id: string)
 	if id == "words" then
 		check_words()
 	end
 end)
 
-zeron.place {
+nia.place {
 	at = "#titlebar-actions",
 	after = function(): Node
 		return ui.text {

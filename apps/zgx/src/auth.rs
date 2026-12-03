@@ -1,4 +1,4 @@
-//! Zeron's identity, for the scripts: the engine's session (src/engine) and
+//! Nia's identity, for the scripts: the engine's session (src/engine) and
 //! the calls setup makes as it (a username, and the onboarding pages
 //! finished).
 //!
@@ -19,9 +19,9 @@
 //!     hosted edge that used to answer them is gone (`/auth/me`, usernames and
 //!     onboarding already read as unavailable there).
 //!
-//! The relay is configurable: `ZERON_RELAY_URL` (`ZERON_ZGX_EDGE` and
-//! `ZERON_EDGE_URL` still work as aliases), else `http://127.0.0.1:27641`.
-//! Zeron.app's beta and a development build differ only in which engine they
+//! The relay is configurable: `NIA_RELAY_URL` (`NIA_ZGX_EDGE` and
+//! `NIA_EDGE_URL` still work as aliases), else `http://127.0.0.1:27641`.
+//! Nia.app's beta and a development build differ only in which engine they
 //! start, not in which server they talk to.
 //!
 //! What scripts see, `account`:
@@ -46,7 +46,7 @@
 //!
 //! (A browser that turns the sign-in down ends at the engine's page; the
 //! engine's session never arrives, so it ends `timed_out` or `cancelled`.
-//! Earlier builds kept their own session in the Keychain, `sh.zeron.zgx`;
+//! Earlier builds kept their own session in the Keychain, `sh.nia.zgx`;
 //! it is left as it is, unused.)
 
 use std::{
@@ -65,11 +65,11 @@ use crate::engine::{self, rpc::Watch};
 #[cfg(not(feature = "beta"))]
 const STAGING: Env = Env {
     name: "staging",
-    relay: zeron_cli::DEFAULT_RELAY_URL,
+    relay: nia_cli::DEFAULT_RELAY_URL,
 };
 const PRODUCTION: Env = Env {
     name: "production",
-    relay: zeron_cli::DEFAULT_RELAY_URL,
+    relay: nia_cli::DEFAULT_RELAY_URL,
 };
 
 /// How long the browser has to come back (the engine forgets a sign-in
@@ -93,8 +93,8 @@ struct Env {
 /// Where the relay lives. The hosted Workers edge is gone: the app talks to
 /// the self-hosted relay, whose address is configurable.
 ///
-///   ZERON_RELAY_URL   the relay's base URL (http://127.0.0.1:27641)
-///   ZERON_ZGX_EDGE    the variable this app used before the relay
+///   NIA_RELAY_URL   the relay's base URL (http://127.0.0.1:27641)
+///   NIA_ZGX_EDGE    the variable this app used before the relay
 pub struct Endpoint {
     pub name: &'static str,
     pub relay: String,
@@ -103,19 +103,19 @@ pub struct Endpoint {
 pub fn endpoint() -> Endpoint {
     endpoint_with(
         |key| std::env::var(key).ok().filter(|v: &String| !v.trim().is_empty()),
-        zeron_cli::relay_url_file(&zeron_cli::paths::data_dir()),
+        nia_cli::relay_url_file(&nia_cli::paths::data_dir()),
     )
 }
 
 /// The base address (staging's in a development build) and the relay's own:
-/// `ZERON_RELAY_URL`, the app's former `ZERON_ZGX_EDGE`, or the legacy
-/// `ZERON_EDGE_URL`, then `<data dir>/relay-url` (a launch from Finder has no
+/// `NIA_RELAY_URL`, the app's former `NIA_ZGX_EDGE`, or the legacy
+/// `NIA_EDGE_URL`, then `<data dir>/relay-url` (a launch from Finder has no
 /// environment), else the base's.
 fn endpoint_with(var: impl Fn(&str) -> Option<String>, file: Option<String>) -> Endpoint {
     let base = base_env(&var);
-    let relay = var("ZERON_RELAY_URL")
-        .or_else(|| var("ZERON_ZGX_EDGE"))
-        .or_else(|| var("ZERON_EDGE_URL"))
+    let relay = nia_env::var_from(&var, "RELAY_URL")
+        .or_else(|| nia_env::var_from(&var, "ZGX_EDGE"))
+        .or_else(|| nia_env::var_from(&var, "EDGE_URL"))
         .or(file);
     Endpoint {
         name: if relay.is_some() { "custom" } else { base.name },
@@ -124,10 +124,10 @@ fn endpoint_with(var: impl Fn(&str) -> Option<String>, file: Option<String>) -> 
 }
 
 /// The build's base: development builds default to staging's identity,
-/// beta builds to production's, and either may be named by `ZERON_ZGX_ENV`.
+/// beta builds to production's, and either may be named by `NIA_ZGX_ENV`.
 #[cfg(not(feature = "beta"))]
 fn base_env(var: &impl Fn(&str) -> Option<String>) -> &'static Env {
-    match var("ZERON_ZGX_ENV").as_deref() {
+    match var("NIA_ZGX_ENV").as_deref() {
         Some("production" | "prod") => &PRODUCTION,
         _ => &STAGING,
     }
@@ -153,8 +153,8 @@ mod endpoint_tests {
     /// A variable set to the relay's own name for it.
     fn relay_vars(key: &str) -> Option<String> {
         match key {
-            "ZERON_ZGX_ENV" => Some("staging".into()),
-            "ZERON_RELAY_URL" => Some("https://relay.example".into()),
+            "NIA_ZGX_ENV" => Some("staging".into()),
+            "NIA_RELAY_URL" => Some("https://relay.example".into()),
             _ => None,
         }
     }
@@ -162,15 +162,15 @@ mod endpoint_tests {
     #[test]
     fn without_an_override_the_relay_is_the_default() {
         let at = endpoint_with(|_| None, None);
-        assert_eq!(at.relay, zeron_cli::DEFAULT_RELAY_URL);
-        assert_eq!(zeron_cli::DEFAULT_RELAY_URL, "http://127.0.0.1:27641");
+        assert_eq!(at.relay, nia_cli::DEFAULT_RELAY_URL);
+        assert_eq!(nia_cli::DEFAULT_RELAY_URL, "http://127.0.0.1:27641");
     }
 
     #[test]
     fn a_configured_relay_is_custom_and_trimmed() {
         let at = endpoint_with(relay_vars, None);
         assert_eq!((at.name, at.relay.as_str()), ("custom", "https://relay.example"));
-        let slashed = endpoint_with(|key| (key == "ZERON_RELAY_URL").then(|| "https://relay.example/".into()), None);
+        let slashed = endpoint_with(|key| (key == "NIA_RELAY_URL").then(|| "https://relay.example/".into()), None);
         assert_eq!(slashed.relay, "https://relay.example");
     }
 
@@ -185,15 +185,15 @@ mod endpoint_tests {
 
     #[test]
     fn the_app_s_former_variable_and_the_legacy_one_still_work() {
-        let former = endpoint_with(|key| (key == "ZERON_ZGX_EDGE").then(|| "https://relay.example".into()), None);
+        let former = endpoint_with(|key| (key == "NIA_ZGX_EDGE").then(|| "https://relay.example".into()), None);
         assert_eq!(former.relay, "https://relay.example");
-        let legacy = endpoint_with(|key| (key == "ZERON_EDGE_URL").then(|| "https://relay.example".into()), None);
+        let legacy = endpoint_with(|key| (key == "NIA_EDGE_URL").then(|| "https://relay.example".into()), None);
         assert_eq!(legacy.relay, "https://relay.example");
         // The canonical one wins over both.
         let both = endpoint_with(
             |key| match key {
-                "ZERON_RELAY_URL" => Some("https://new.example".into()),
-                "ZERON_ZGX_EDGE" | "ZERON_EDGE_URL" => Some("https://old.example".into()),
+                "NIA_RELAY_URL" => Some("https://new.example".into()),
+                "NIA_ZGX_EDGE" | "NIA_EDGE_URL" => Some("https://old.example".into()),
                 _ => None,
             },
             None,
@@ -205,7 +205,7 @@ mod endpoint_tests {
     #[test]
     fn a_development_build_is_staging_unless_told() {
         assert_eq!(endpoint_with(|_| None, None).name, STAGING.name);
-        let at = endpoint_with(|key| (key == "ZERON_ZGX_ENV").then(|| "production".into()), None);
+        let at = endpoint_with(|key| (key == "NIA_ZGX_ENV").then(|| "production".into()), None);
         assert_eq!(at.name, PRODUCTION.name);
     }
 
@@ -467,7 +467,7 @@ impl Auth {
     fn new() -> Self {
         let endpoint = endpoint();
         eprintln!(
-            "zeron-zgx: account: {} (relay {}), kept by the engine",
+            "nia-zgx: account: {} (relay {}), kept by the engine",
             endpoint.name, endpoint.relay
         );
         Self {
@@ -583,7 +583,7 @@ impl Auth {
             self.failure.set(None);
         } else if was_signed_in && self.failure.get().is_none() && !self.signed_out_here.get() {
             // Signed out, not by asking here: the session was refused.
-            eprintln!("zeron-zgx: account: the session ended");
+            eprintln!("nia-zgx: account: the session ended");
             self.failure.set(Some("expired"));
         }
         engine::get().session(now_signed_in);
@@ -601,7 +601,7 @@ impl Auth {
         zgx::timer::sleep(RESTORE_WAIT).await;
         let kept = session_exists() && engine::get().can_start();
         if *self.session.borrow() == Session::Unknown && gives_up_on_session(kept) {
-            eprintln!("zeron-zgx: account: no answer from the engine yet; shown signed out");
+            eprintln!("nia-zgx: account: no answer from the engine yet; shown signed out");
             self.gave_up.set(true);
             self.publish();
         }
@@ -631,11 +631,11 @@ impl Auth {
             Ok(()) => {
                 self.signed_out_here.set(false);
                 self.publish();
-                eprintln!("zeron-zgx: account: signed in");
+                eprintln!("nia-zgx: account: signed in");
                 Ok(self.value())
             }
             Err(outcome) => {
-                eprintln!("zeron-zgx: account: sign-in didn't finish ({outcome})");
+                eprintln!("nia-zgx: account: sign-in didn't finish ({outcome})");
                 self.failure.set(Some(outcome));
                 self.publish();
                 Err(outcome)
@@ -657,7 +657,7 @@ impl Auth {
             .call_soon("SignIn", params)
             .await
             .map_err(|error| {
-                eprintln!("zeron-zgx: account: the engine didn't start a sign-in: {error}");
+                eprintln!("nia-zgx: account: the engine didn't start a sign-in: {error}");
                 engine::outcome(&error)
             })?;
         // Empty: the engine has no sign-in to do (development).
@@ -666,7 +666,7 @@ impl Auth {
                 return Err("failed");
             }
             if let Err(error) = open_sign_in(url) {
-                eprintln!("zeron-zgx: account: the browser didn't open: {error}");
+                eprintln!("nia-zgx: account: the browser didn't open: {error}");
                 return Err("failed");
             }
         }
@@ -701,7 +701,7 @@ impl Auth {
         match engine::get().call(method, params).await {
             Ok(reply) => Ok(Value::from_json(&reply.to_string()).unwrap_or(Value::Nil)),
             Err(error) => {
-                eprintln!("zeron-zgx: account: {method} didn't answer: {error}");
+                eprintln!("nia-zgx: account: {method} didn't answer: {error}");
                 Err(engine::outcome(&error))
             }
         }
@@ -716,13 +716,13 @@ impl Auth {
         self.access.borrow_mut().take();
         crate::errors::set_bearer(None);
         if let Err(error) = engine::get().call("SignOut", json!({})).await {
-            eprintln!("zeron-zgx: account: the engine didn't sign out: {error}");
+            eprintln!("nia-zgx: account: the engine didn't sign out: {error}");
         }
         *self.session.borrow_mut() = Session::SignedOut;
         self.failure.set(None);
         engine::get().session(false);
         self.publish();
-        eprintln!("zeron-zgx: account: signed out");
+        eprintln!("nia-zgx: account: signed out");
     }
 
     /// The engine's bearer, kept until it nears its end.
@@ -892,7 +892,7 @@ fn session_from(item: &Json) -> Session {
     }
 }
 
-/// Opens a page the engine handed us in the browser. `ZERON_ZGX_PRIVATE_SIGNIN=1`
+/// Opens a page the engine handed us in the browser. `NIA_ZGX_PRIVATE_SIGNIN=1`
 /// (development) opens it in a private Chrome window instead, so the
 /// browser's own sessions (a Google account it signs into by itself) can't
 /// pick the account: every sign-in asks.
@@ -900,7 +900,7 @@ pub fn open_sign_in(url: &str) -> std::io::Result<()> {
     if no_browser(url) {
         return Ok(());
     }
-    if cfg!(target_os = "macos") && std::env::var_os("ZERON_ZGX_PRIVATE_SIGNIN").is_some() {
+    if cfg!(target_os = "macos") && std::env::var_os("NIA_ZGX_PRIVATE_SIGNIN").is_some() {
         return std::process::Command::new("/usr/bin/open")
             .args(["-na", "Google Chrome", "--args", "--incognito", url])
             .spawn()
@@ -909,16 +909,16 @@ pub fn open_sign_in(url: &str) -> std::io::Result<()> {
     open::that_detached(url)
 }
 
-/// `ZERON_ZGX_NO_BROWSER=1` (development: trying a flow without a browser
+/// `NIA_ZGX_NO_BROWSER=1` (development: trying a flow without a browser
 /// window opening on this Mac): the page isn't opened, only its host said.
 /// Set to a file's path, the page goes in that file (owner-only), for a
 /// test rig's own browser to open.
 pub fn no_browser(url: &str) -> bool {
-    let Some(setting) = crate::dev::smoke_switch("ZERON_ZGX_NO_BROWSER") else {
+    let Some(setting) = crate::dev::smoke_switch("NIA_ZGX_NO_BROWSER") else {
         return false;
     };
     let host = url.split("://").nth(1).and_then(|rest| rest.split(['/', '?']).next()).unwrap_or("");
-    eprintln!("zeron-zgx: (not opened: a page on {host})");
+    eprintln!("nia-zgx: (not opened: a page on {host})");
     if setting != "1" {
         #[cfg(unix)]
         {
@@ -931,7 +931,7 @@ pub fn no_browser(url: &str) -> bool {
                 .open(&setting)
                 .and_then(|mut file| file.write_all(url.as_bytes()));
             if let Err(error) = written {
-                eprintln!("zeron-zgx: the page couldn't be written for the rig: {error}");
+                eprintln!("nia-zgx: the page couldn't be written for the rig: {error}");
             }
         }
     }
@@ -966,7 +966,7 @@ enum Http {
 fn request(method: &str, url: &str, bearer: Option<&str>, body: Option<Json>) -> Http {
     let agent = ureq::AgentBuilder::new()
         .timeout(HTTP_TIMEOUT)
-        .user_agent("zeron-zgx")
+        .user_agent("nia-zgx")
         .build();
     let mut req = agent.request(method, url).set("accept", "application/json");
     if let Some(token) = bearer {
@@ -987,7 +987,7 @@ fn request(method: &str, url: &str, bearer: Option<&str>, body: Option<Json>) ->
 fn request_bytes(method: &str, url: &str, bearer: &str, bytes: &[u8], content_type: &str) -> Http {
     let agent = ureq::AgentBuilder::new()
         .timeout(HTTP_TIMEOUT)
-        .user_agent("zeron-zgx")
+        .user_agent("nia-zgx")
         .build();
     let answer = agent
         .request(method, url)

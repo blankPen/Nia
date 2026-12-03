@@ -11,10 +11,10 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::{mpsc, oneshot};
 
-use zeron_harness::{
+use nia_harness::{
     AcpHarness, CancellationToken, Harness, HarnessError, RunControls, SteerMessage, TurnControl,
 };
-use zeron_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel};
+use nia_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel};
 
 fn fixture_path() -> PathBuf {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -44,7 +44,7 @@ fn request(mode: &str) -> RunRequest {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        nia_mcp_only: false,
         attachments: Vec::new(),
         worktree: None,
         resume: None,
@@ -61,7 +61,7 @@ struct Run {
     turn: TurnControl,
     _interrupt: CancellationToken,
     /// Held so a question dialog stays open until the test drops it.
-    _answers: mpsc::UnboundedReceiver<oneshot::Sender<Vec<zeron_proto::UserInputAnswer>>>,
+    _answers: mpsc::UnboundedReceiver<oneshot::Sender<Vec<nia_proto::UserInputAnswer>>>,
 }
 
 impl Run {

@@ -1,18 +1,18 @@
-# Zeron
+# Nia
 
 Controla tus agentes de programación (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Antigravity, Muse Code, fx) de forma local por defecto, con sincronización opcional entre varios dispositivos.
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | Español*
 
-![App de escritorio de Zeron](docs/media/readme/app-screenshot.jpg)
+![App de escritorio de Nia](docs/media/readme/app-screenshot.jpg)
 
 ## App de escritorio
 
 Descarga la última versión para tu plataforma desde [GitHub Releases](https://github.com/blankPen/Nia/releases/latest):
 
-- **macOS** (Apple silicon, macOS 13+) — `zeron-<version>-macos-arm64.dmg`
-- **Windows** — `zeron-<version>-windows-x86_64-setup.exe`
-- **Linux** — `zeron-<version>-linux-<arch>.tar.gz` y luego ejecuta el `install.sh` que incluye
+- **macOS** (Apple silicon, macOS 13+) — `nia-<version>-macos-arm64.dmg`
+- **Windows** — `nia-<version>-windows-x86_64-setup.exe`
+- **Linux** — `nia-<version>-linux-<arch>.tar.gz` y luego ejecuta el `install.sh` que incluye
 
 No necesitas cuenta ni conexión a internet; las sesiones se quedan en tu dispositivo. La app de escritorio está construida sobre [zgx](https://github.com/blankPen/zgx) (Rust nativo con interfaz Luau de recarga en caliente, plugins, plantillas y temas) y se actualiza sola.
 
@@ -22,15 +22,15 @@ Para servidores y otras máquinas sin pantalla, como un VPS que mantiene los age
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/blankPen/Nia/main/scripts/install.sh | sh
-zeron status
+nia status
 ```
 
 El instalador arranca el motor como un servicio en segundo plano que sobrevive a los reinicios.
 
 ```bash
-zeron status      # modo local/sincronizado y estado del motor
-zeron update      # actualizar a la última versión
-zeron daemon start|stop|restart|status
+nia status      # modo local/sincronizado y estado del motor
+nia update      # actualizar a la última versión
+nia daemon start|stop|restart|status
 ```
 
 ## Sincronización entre dispositivos (opcional)
@@ -38,16 +38,16 @@ zeron daemon start|stop|restart|status
 Inicia sesión para lanzar un agente en un dispositivo y seguirlo o controlarlo desde otro:
 
 ```bash
-zeron daemon stop
-zeron login        # o: zeron logout para volver al modo solo local
-zeron daemon start
+nia daemon stop
+nia login        # o: nia logout para volver al modo solo local
+nia daemon start
 ```
 
 Los dispositivos con sesión iniciada en la misma cuenta pueden leer y escribir los archivos del espacio de trabajo de los demás, así que inicia sesión solo en dispositivos de confianza. Las sesiones locales existentes nunca se suben.
 
 ## Patrocinadores
 
-Gracias a [The Context Company](https://www.thecontextcompany.com/) por patrocinar Zeron. Tú también puedes ayudar a financiar el desarrollo de Zeron [convirtiéndote en patrocinador en GitHub](https://github.com/sponsors/zeronsh).
+Gracias a [The Context Company](https://www.thecontextcompany.com/) por patrocinar Nia. Tú también puedes ayudar a financiar el desarrollo de Nia [convirtiéndote en patrocinador en GitHub](https://github.com/sponsors/zeronsh).
 
 ---
 
