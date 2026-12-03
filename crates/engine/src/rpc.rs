@@ -692,6 +692,11 @@ struct ReadToolOutputParams {
     /// The doc the tool part is in: a chat, or a subagent's doc in it.
     chat_id: String,
     tool_id: String,
+    /// Host-minted unique execution key disambiguating reused tool IDs across
+    /// runs or within one segment. Optional for legacy clients (which fail
+    /// closed with `tool_output.unavailable` if `tool_id` is ambiguous).
+    #[serde(default)]
+    execution_key: Option<String>,
     #[serde(default)]
     offset: u64,
 }
@@ -3094,6 +3099,19 @@ impl RpcService for AuthRpc {
                     .pairing_new_code()
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::to_value(code).unwrap_or_default())
+            }
+            methods::PAIRING_SET_NAME => {
+                #[derive(Deserialize)]
+                struct P {
+                    name: String,
+                }
+                let p: P = parse_params(params)?;
+                let name = self
+                    .auth
+                    .pairing_set_name(&p.name)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "name": name }))
             }
             methods::PAIRING_CLAIM => {
                 #[derive(Deserialize)]
@@ -5991,7 +6009,7 @@ impl RpcService for EngineRpc {
                 use crate::tool_output::ToolOutputError as E;
                 let chunk = self
                     .sessions
-                    .read_tool_output(&p.chat_id, &p.tool_id, p.offset)
+                    .read_tool_output(&p.chat_id, &p.tool_id, p.execution_key.as_deref(), p.offset)
                     .await
                     .map_err(|e| match e {
                         E::NotACommand | E::BadOffset => RpcError::BadParams(e.to_string()),
