@@ -1,0 +1,23 @@
+/target
+**/*.rs.bk
+# Local-only scratch space — holds signing/notary credentials, never commit.
+/ignore/
+*.pdb
+.DS_Store
+.env
+.env.local
+node_modules
+.wrangler
+# The self-hosted relay's local database.
+relay/*.sqlite
+relay/*.sqlite-*
+# Compiled JavaScript for the npm package (`npm run build`).
+relay/dist/
+build/
+apps/admin-web/dist/
+.agents
+.claude
+CLAUDE.md
+/scripts/**/__pycache__/
+.dev.vars
+.dev.vars.*

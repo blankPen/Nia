@@ -1,0 +1,114 @@
+name: release
+
+# Build release artifacts and publish them. The app is the zgx one
+# (apps/zgx), built by zgx-build.yml as betas are:
+#   - Linux tarballs (x86_64 + aarch64): the app, its engine, scripts
+#   - macOS dmg and the updater's app tarball (Apple silicon, macOS 13+)
+#   - Windows per-user installer, portable zip, and the standalone exe that
+#     the old app's updater installs (it completes itself from the zip)
+# then create a GitHub Release with everything in it, bumping latest.txt.
+#
+# Every shipped Zeron installs these (crates/update at v0.2.138 reads the same
+# names, checksums and `--version` answers).
+#
+# Trigger: push a tag `v<version>` matching the workspace version in
+# Cargo.toml (bump it in the same commit), or run manually via
+# workflow_dispatch (builds + uploads artifacts, no release publish).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which to build.
+        type: string
+        default: macos linux windows
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: version (the workspace's; a tag's must be it)
+        id: version
+        run: |
+          workspace="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "${GITHUB_REF_NAME#v}" != "$workspace" ]; then
+            echo "tag $GITHUB_REF_NAME isn't the workspace's v$workspace"; exit 1
+          fi
+          echo "version=$workspace" >>"$GITHUB_OUTPUT"
+
+  cursor-compatibility:
+    uses: ./.github/workflows/cursor-compatibility.yml
+
+  zgx:
+    needs: version
+    uses: ./.github/workflows/zgx-build.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.version.outputs.version }}
+      platforms: ${{ github.event_name == 'push' && 'macos linux windows' || inputs.platforms }}
+      # The release feed the Windows install follows: the latest release's
+      # asset downloads, which carry the manifest beside the artifacts.
+      windows-feed: https://github.com/${{ github.repository }}/releases/latest/download
+
+  publish:
+    # Every platform must build before publishing the release and updater manifest.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [version, cursor-compatibility, zgx]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: version guard (tag == artifact version)
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          ls dist/
+          for platform in linux-x86_64.tar.gz linux-aarch64.tar.gz \
+              macos-arm64.dmg macos-arm64-app.tar.gz \
+              windows-x86_64.zip windows-x86_64.exe windows-x86_64-setup.exe; do
+            test -f "dist/zeron-$ver-$platform" \
+              || { echo "missing artifact for tag v$ver: $platform — check builds and Cargo.toml version"; exit 1; }
+          done
+          echo "VERSION=$ver" >> "$GITHUB_ENV"
+      - name: updater manifest
+        run: |
+          # The app needs macOS 13 (Ghostty's floor). A Mac below it is held on
+          # the release it has, and told why (crates/update `offer`, in every
+          # Zeron since 0.2.136).
+          manifest=$(jq -n --arg version "$VERSION" '{version: $version, minimumMacOS: "13.0", files: {}}')
+          for f in dist/*; do
+            sha=$(sha256sum "$f" | cut -d' ' -f1)
+            manifest=$(jq --arg name "$(basename "$f")" --arg sha "$sha" \
+              '.files[$name] = {sha256: $sha}' <<<"$manifest")
+          done
+          printf '%s' "$manifest" > manifest.json
+      - name: release feed files
+        run: |
+          # latest.txt: the version alone, the fallback for clients whose
+          # release predates the manifest. Published beside the artifacts.
+          printf '%s' "$VERSION" > latest.txt
+          # This release's own manifest, beside its files: a Windows install
+          # finishing itself takes its own version's package by it, whatever
+          # the latest is by then (crates/update `windows::pinned_release`).
+          cp manifest.json "manifest-$VERSION.json"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            dist/*
+            manifest.json
+            manifest-$VERSION.json
+            latest.txt
+          generate_release_notes: true
+          # Releases are immutable once published, so their files can't be
+          # replaced. Keep the ones already there, so re-running this job
+          # after a failed upload gets past this step.
+          overwrite_files: false

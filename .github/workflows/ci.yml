@@ -1,0 +1,182 @@
+name: CI
+
+#   plan    which suites this change needs, and the runners they will use
+#           (scripts/ci/plan.py). A suite, or a single Windows or voice job,
+#           that already passed on the same inputs is skipped
+#           (scripts/ci/reuse.py; every job records its pass as its last step).
+#   admit   waits until every runner the run needs is free, so that once a
+#           run starts, none of its jobs queues behind another run's
+#           (scripts/ci/admit.py). Its name carries the reservation; other runs
+#           read it from there.
+#   suites  the reusable workflows, all started together once admitted.
+#
+# Repository variables (all optional):
+#   CI_BUDGET_TOTAL      hosted runners all CI runs may hold at once (20, the org limit)
+#   CI_BUDGET_MACOS      ... macOS runners (5, the org limit)
+#   CI_BUDGET_WINDOWS    ... Windows runners (10)
+#   CI_ADMISSION         off: start at once, as before
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # Nightly: every suite and job in full (slow tests included), nothing reused.
+  schedule:
+    - cron: '23 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read  # earlier passes (Actions cache entries)
+    outputs:
+      suites: ${{ steps.plan.outputs.suites }}
+      reservation: ${{ steps.plan.outputs.reservation }}
+      tier: ${{ steps.plan.outputs.tier }}
+      keys: ${{ steps.plan.outputs.keys }}
+      skip: ${{ steps.plan.outputs.skip }}
+      flags: ${{ steps.plan.outputs.flags }}
+      pr: ${{ steps.plan.outputs.pr }}
+    steps:
+      # The Rust sources too: the fingerprints scan them for files they read from
+      # outside their packages. (~30 MB; root files such as Cargo.lock come with cone mode.)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: |
+            scripts/ci
+            scripts/tests
+            .github
+            crates
+            apps/zeron
+      - name: Planner and admission tests
+        run: python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py'
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci/plan.py
+
+  admit:
+    name: "admit [${{ needs.plan.outputs.reservation }}]${{ needs.plan.outputs.pr != '' && format(' #{0}', needs.plan.outputs.pr) || '' }}"
+    needs: plan
+    runs-on: ubuntu-24.04
+    # GitHub stops a hosted job at 6 hours; admit.py lets the run start after MAX_WAIT_MINUTES.
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read  # ci:priority / ci:lock labels and pull request heads
+      issues: read  # when ci:lock was added
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: scripts/ci
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_RESERVATION: ${{ needs.plan.outputs.reservation }}
+          CI_BUDGET_TOTAL: ${{ vars.CI_BUDGET_TOTAL }}
+          CI_BUDGET_MACOS: ${{ vars.CI_BUDGET_MACOS }}
+          CI_BUDGET_WINDOWS: ${{ vars.CI_BUDGET_WINDOWS }}
+          CI_ADMISSION: ${{ vars.CI_ADMISSION }}
+          MAX_WAIT_MINUTES: 120
+        run: python3 -I scripts/ci/admit.py
+
+  linux-core:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.suites).core
+    uses: ./.github/workflows/ui-tests.yml
+    with:
+      core: true
+      pass-key: ${{ fromJSON(needs.plan.outputs.keys).core || '' }}
+
+  cursor:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.suites).cursor
+    uses: ./.github/workflows/cursor-compatibility.yml
+    with:
+      rust-tests: false
+      pass-key: ${{ fromJSON(needs.plan.outputs.keys).cursor || '' }}
+
+  installer:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.suites).installer
+    uses: ./.github/workflows/linux-installer.yml
+    with:
+      pass-key: ${{ fromJSON(needs.plan.outputs.keys).installer || '' }}
+
+  voice:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.suites).voice
+    uses: ./.github/workflows/voice-tests.yml
+    with:
+      pass-key: ${{ fromJSON(needs.plan.outputs.keys).voice || '' }}
+      skip: ${{ toJSON(fromJSON(needs.plan.outputs.skip).voice || fromJSON('[]')) }}
+
+  windows:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.suites).windows
+    uses: ./.github/workflows/windows.yml
+    with:
+      pass-key: ${{ fromJSON(needs.plan.outputs.keys).windows || '' }}
+      skip: ${{ toJSON(fromJSON(needs.plan.outputs.skip).windows || fromJSON('[]')) }}
+
+  macos:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.suites).macos
+    uses: ./.github/workflows/macos.yml
+    with:
+      native: true
+      ios: false
+      pass-key: ${{ fromJSON(needs.plan.outputs.keys).macos || '' }}
+
+  ios:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.suites).ios
+    uses: ./.github/workflows/macos.yml
+    with:
+      native: false
+      ios: true
+      skip: ${{ toJSON(fromJSON(needs.plan.outputs.skip).ios || fromJSON('[]')) }}
+      pass-key: ${{ fromJSON(needs.plan.outputs.keys).ios || '' }}
+
+  android:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.suites).android
+    uses: ./.github/workflows/android.yml
+    # Only what android.yml uses, and only on pushes to main, which publish.
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+      ANDROID_KEY_ALIAS: ${{ github.event_name == 'push' && secrets.ANDROID_KEY_ALIAS || '' }}
+      ANDROID_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.ANDROID_KEY_PASSWORD || '' }}
+    with:
+      pass-key: ${{ fromJSON(needs.plan.outputs.keys).android || '' }}
+
+  zgx:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.suites).zgx
+    uses: ./.github/workflows/zgx-tests.yml
+    with:
+      pass-key: ${{ fromJSON(needs.plan.outputs.keys).zgx || '' }}
+
+  result:
+    name: Full CI result
+    needs: [plan, admit, linux-core, cursor, installer, voice, windows, macos, ios, android, zgx]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | python3 -c 'import json,sys; [print(k.ljust(13), v["result"]) for k, v in json.load(sys.stdin).items()]'
+          test "$FAILED" = false

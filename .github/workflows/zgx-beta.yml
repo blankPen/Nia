@@ -1,0 +1,177 @@
+name: zgx beta
+
+# Zeron's beta channel: the next Zeron app, built as release.yml builds a
+# stable one (zgx-build.yml: apps/zgx with the engine from this same commit
+# inside, on macOS, Linux and Windows). The point of a beta is to test what's
+# next, the engine too. Testers keep their data and device; the app updates
+# itself from the beta channel and goes back to
+# Stable when they turn beta off (crates/update `channel`).
+#
+# Signed as release.yml signs: macOS only. Linux and Windows aren't signed.
+#
+# Published as a GitHub pre-release that's never the latest. It never writes
+# the stable release's channel.
+#
+# Trigger: push a tag `beta-v<workspace version>-beta.<n>`, the workspace
+# version being the next release's (newer than the latest stable):
+#   git tag beta-v0.2.136-beta.1 && git push origin beta-v0.2.136-beta.1
+# or run it by hand with a version (builds and uploads the artifacts, no
+# release), and optionally only some of the platforms.
+#
+# Armed by the repository variable ZGX_BETA_ENABLED=true: until it's set,
+# every job is skipped. The `apple-release` environment must also admit
+# `beta-v*` tags, or a tag's run gets no signing or notarization.
+
+on:
+  push:
+    tags: ["beta-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The beta's version, <workspace version>-beta.<n>.
+        type: string
+        required: true
+      platforms:
+        description: Which to build (a run by hand).
+        type: string
+        default: macos linux windows
+
+permissions:
+  contents: read
+
+# By version, so a by-hand run of another version doesn't queue behind this one.
+concurrency:
+  group: zgx-beta-${{ github.ref }}-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: vars.ZGX_BETA_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      engine: ${{ steps.version.outputs.engine }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: version (beta-v<workspace version>-beta.<n>, newer than stable)
+        id: version
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          workspace="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            version="${GITHUB_REF_NAME#beta-v}"
+          else
+            version="$VERSION_INPUT"
+          fi
+          case "$version" in
+            "$workspace"-beta.*) ;;
+            *) echo "$version is not $workspace-beta.<n> (Cargo.toml's version is $workspace)"; exit 1 ;;
+          esac
+          number="${version#"$workspace"-beta.}"
+          case "$number" in
+            ''|*[!0-9]*) echo "the beta number '$number' is not a number"; exit 1 ;;
+          esac
+          stable="$(curl -fsS --retry 3 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.txt")"
+          # A beta is of the next release: newer than the stable it carries.
+          if [ "$(printf '%s\n%s\n' "$stable" "$workspace" | sort -V | tail -1)" != "$workspace" ] || [ "$stable" = "$workspace" ]; then
+            echo "the workspace's $workspace isn't newer than stable $stable: bump it first"; exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "engine=$version"
+          } >>"$GITHUB_OUTPUT"
+
+  # Built as a stable release is (zgx-build.yml), with the beta's version.
+  build:
+    needs: version
+    uses: ./.github/workflows/zgx-build.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.version.outputs.version }}
+      platforms: ${{ github.event_name == 'push' && 'macos linux windows' || inputs.platforms }}
+      # The release feed the Windows install follows.
+      windows-feed: https://github.com/${{ github.repository }}/releases/latest/download
+
+  # The GitHub pre-release: never the latest release (Zeron's updater and
+  # download links follow releases/latest), with the beta's manifest.
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/beta-v')
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # The engine inside is this commit's, the beta's own version.
+      ENGINE: ${{ needs.version.outputs.engine }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: artifacts and the beta manifest
+        run: |
+          ls -l dist/
+          # Stable's artifacts, but for a standalone Windows .exe: the beta
+          # can't run without the folder beside it.
+          for platform in linux-x86_64.tar.gz linux-aarch64.tar.gz \
+              macos-arm64.dmg macos-arm64-app.tar.gz \
+              windows-x86_64.zip windows-x86_64-setup.exe; do
+            test -f "dist/zeron-$VERSION-$platform" \
+              || { echo "missing artifact for $VERSION: $platform"; exit 1; }
+          done
+          # crates/update's Manifest: the beta's version, the engine it
+          # carries and its macOS floor, which only macOS reads.
+          manifest=$(jq -n --arg version "$VERSION" --arg engine "$ENGINE" \
+            '{version: $version, engineVersion: $engine, minimumMacOS: "13.0", files: {}}')
+          for f in dist/*; do
+            sha=$(sha256sum "$f" | cut -d' ' -f1)
+            manifest=$(jq --arg name "$(basename "$f")" --arg sha "$sha" \
+              '.files[$name] = {sha256: $sha}' <<<"$manifest")
+          done
+          printf '%s' "$manifest" > manifest.json
+          cp manifest.json beta-manifest.json
+          cat manifest.json
+      # Published releases are immutable and take no more files, and this
+      # action publishes a prerelease before uploading unless it's a draft. So:
+      # a draft, its files, then published in the next step.
+      #
+      # The release carries the fixed tag `beta`, not the build's own: the
+      # beta channel is that one path, and each beta replaces its files
+      # (the tag is moved to the beta's commit, so
+      # `releases/download/beta/<asset>` is always the newest beta).
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        id: draft
+        with:
+          name: Zeron ${{ needs.version.outputs.version }} (beta)
+          tag_name: beta
+          prerelease: true
+          draft: true
+          make_latest: "false"
+          # The beta channel's files are replaced by each beta.
+          overwrite_files: true
+          files: |
+            dist/*
+            manifest.json
+            beta-manifest.json
+          body: |
+            Zeron ${{ needs.version.outputs.version }}, a beta of the next Zeron app.
+
+            - It replaces Zeron and keeps your Zeron: the same data, account and device.
+            - Once installed, it updates from the beta channel. To go back, turn off **Get beta updates** in Settings → About & updates; Zeron then installs the latest stable release.
+            - macOS 13 or later on Apple silicon; Linux x86_64 and aarch64 (run `install.sh` from the tarball); Windows x86_64 (the installer or the zip).
+      - name: publish the draft (a prerelease, never the latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          # (Published already when this job runs again.)
+          if [ "$(gh api "$endpoint" --jq .draft)" = true ]; then
+            gh api -X PATCH "$endpoint" -F draft=false -F prerelease=true -f make_latest=false --jq '{tag_name, draft, prerelease}'
+          fi
+          test "$(gh api "$endpoint" --jq '.draft')" = false
+          test "$(gh api "$endpoint" --jq '.prerelease')" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" != "beta"
