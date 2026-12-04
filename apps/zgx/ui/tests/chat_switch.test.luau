@@ -156,7 +156,7 @@ test("drafts, models and sends stay with their chat, back and forth", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("a chat left mid-glide: its prompt goes to it, the next chat's view stays its own", function()
+test("a chat left as it sends: its prompt goes to it, the next chat's view stays its own", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s7")
@@ -167,13 +167,13 @@ test("a chat left mid-glide: its prompt goes to it, the next chat's view stays i
 	open(app, "s1")
 	app:type('role:textbox "Message"', "Sent as I left")
 	app:key("Enter")
-	-- Away before its prompt has glided to the top.
+	-- Away before its prompt has landed.
 	app:frames(1)
 	app:command("go_s7")
 	settle(app)
 	app:wait("#never-shown", { timeout_ms = 700 })
 	expect(app:state("calls")).to_contain("send:s1:Sent as I left")
-	-- s7 opens where it was read, not moved by s1's glide.
+	-- s7 opens where it was read, not moved by s1's send.
 	expect(top(app)).to_be(s7)
 	expect(app:has('~"Sent as I left"')).to_be(false)
 	-- And back again: each its own still.

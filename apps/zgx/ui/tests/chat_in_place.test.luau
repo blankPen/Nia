@@ -215,7 +215,7 @@ test("scrolled up after a send, the way back to the latest shows", function()
 	app:type('role:textbox "Message"', "One more thing")
 	app:key("Enter")
 	settle(app)
-	-- (The prompt glides to the top: let it land.)
+	-- (The prompt joins the transcript at its end: let it land.)
 	app:wait("#never-shown", { timeout_ms = 700 })
 	expect(app:has('~"One more thing"')).to_be(true)
 	app:command("start_reply")
@@ -316,12 +316,12 @@ local function _y_of(app: any, words: string): number?
 	return nil
 end
 
--- A send's glide, sampled: the prompt's y on each frame from the one it
--- joins in, whether the way back to the latest showed, and the prompt's id.
+-- A send, sampled: the prompt's y on each frame from the one it joins in,
+-- whether the way back to the latest showed, and the prompt's id.
 -- (A frame at a time: `app:wait` delivers as many frames as fit in its
 -- wall-clock time, so a sample spanned three frames or five as the machine
 -- was busy, and five crossed the bound below.)
-local function glide(app: any, words: string): ({ number }, boolean, string?)
+local function sent(app: any, words: string): ({ number }, boolean, string?)
 	app:type('role:textbox "Message"', words)
 	app:key("Enter")
 	local id: string? = nil
@@ -350,54 +350,53 @@ local function glide(app: any, words: string): ({ number }, boolean, string?)
 	return ys, pill, id
 end
 
--- Why a glide sampled so isn't one, or nil: it starts at the foot and lands
--- near the top, only ever up, no frame covering more than a fifth of the
--- way (a glide's most is under a tenth), through several frames between.
-local function eased(ys: { number }): string?
-	local from, to = ys[1], ys[#ys]
-	if not from or from < 500 or to > 120 then
-		return `from {from} to {to}: not from the foot to the top`
-	end
-	local between = 0
-	for i = 2, #ys do
-		local step = ys[i - 1] - ys[i]
-		if step < -0.5 or step > 0.2 * (from - to) then
-			return `frame {i}: {ys[i - 1]} to {ys[i]}`
-		end
-		if ys[i] < from - 2 and ys[i] > to + 2 then
-			between += 1
-		end
-	end
-	return if between >= 6 then nil else `only {between} frames between`
+-- Where the transcript's view stands: how far down it is (its offset).
+local function offset(app: any): number
+	return app:state("chat.transcript.offset")
 end
 
-test("a sent prompt glides into its runway, and stays as its reply comes", function()
+-- The view's top, in the tree.
+local function view_top(app: any): number
+	local line = app:tree("#transcript"):match("[^\n]+") or ""
+	return tonumber(line:match(" %-?%d+,(%-?%d+) ")) :: number
+end
+
+test("a sent prompt stays at the end of the transcript, and the view follows the reply down", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s1")
-	-- From the foot (where the composer is) to near the top, gradually,
-	-- and the way back to the latest never shows for a send's own glide.
-	local ys, pill, id = glide(app, "Rise into place")
-	expect(eased(ys)).to_be_nil()
-	expect(pill).to_be(false)
+	-- The prompt is left where it was sent: at the end of the transcript, low
+	-- in the view. It doesn't rise to the top, and the way back to the latest
+	-- never shows (the view rests at the end).
+	local ys, pill, id = sent(app, "Rise into place")
+	expect(#ys > 0).to_be(true)
 	local to = ys[#ys]
-	-- The engine's copy landing, the reply arriving and growing: it stays.
+	expect(to > 300).to_be(true)
+	expect(pill).to_be(false)
+	-- The engine's copy landing, the reply arriving and growing: the view
+	-- follows the end down as the reply grows, and the prompt goes up and out
+	-- of the way by however far the reply grew.
 	local function at(): number?
 		return tonumber((app:tree("#" .. (id :: string)):match("[^\n]+") or ""):match(" %-?%d+,(%-?%d+) "))
 	end
+	local off0 = offset(app)
 	app:command("engine_copy")
 	settle(app)
 	expect(at()).to_be(to)
 	app:command("start_reply")
 	settle(app)
-	expect(at()).to_be(to)
+	-- The reply opens: the view follows the end down, the prompt up.
+	expect((at() :: number) <= to).to_be(true)
 	app:command("stream_words")
 	app:command("add_tool")
 	settle(app)
-	expect(at()).to_be(to)
+	local off1 = offset(app)
+	expect(off1 > off0).to_be(true)
+	expect((at() :: number) < to).to_be(true)
 	app:command("end_reply")
 	settle(app)
-	expect(at()).to_be(to)
+	-- Still at the end: the view rests there, the way back to the latest out.
+	expect(app:has('role:button "Jump to latest"')).to_be(false)
 end)
 
 -- A node's y in the tree, by its id (its first line), or nil.
@@ -440,49 +439,46 @@ local function steer(app: any, watch: string?): ({ number }, number?)
 	return ys, lowest
 end
 
-test("a steered prompt glides into its runway, as a sent one does", function()
+test("a steered prompt joins the transcript at the end, as a sent one does", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s1")
-	-- The turn runs (the conversation opened as it stands: no runway yet),
-	-- and a message waits in the queue.
+	-- The turn runs (the conversation opened as it stands: nothing held under
+	-- it), and a message waits in the queue.
 	app:command("start_reply")
 	app:command("stream_words")
 	app:command("queue_one")
 	settle(app)
 	local ys = steer(app)
-	expect(eased(ys)).to_be_nil()
-	-- It stands where a sent prompt does: at the view's top, its reply's room
-	-- under it, and stays there.
-	local top = tonumber((app:tree("#transcript"):match("[^\n]+") or ""):match(" %-?%d+,(%-?%d+) ")) :: number
+	-- It stands low in the view, where it was queued to (the view follows the
+	-- end down as it lands), not at the top.
+	expect(#ys > 0).to_be(true)
 	local to = ys[#ys]
-	expect(to - top < 60).to_be(true)
+	expect(to > 300).to_be(true)
 	settle(app)
-	expect(y_of_id(app, "q1")).to_be(to)
+	expect(math.abs((y_of_id(app, "q1") :: number) - to) <= 3).to_be(true)
 end)
 
-test("a steer keeps the runway a send made, and the steered prompt takes it on", function()
+test("a steer after a send leaves the view at the end, with both prompts in it", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s1")
-	local _, _, id = glide(app, "Rise into place")
+	local _, _, id = sent(app, "Rise into place")
+	-- The prompt sent stands low in the view, at the end of the transcript.
+	local sent = y_of_id(app, id :: string) :: number
+	expect(sent > 300).to_be(true)
 	app:command("engine_copy")
 	app:command("start_reply")
 	app:command("stream_words")
 	app:command("queue_one")
 	settle(app)
-	local sent = y_of_id(app, id :: string) :: number
-	-- The prompt sent stands at the top with its reply under it.
-	local ys, lowest = steer(app, id)
-	-- The view never falls back as the steer lands (the runway dropped, the
-	-- end coming down to the content's): the prompt sent only ever rises,
-	-- but for the glide's one-point step clear of the end, as a send's.
-	expect((lowest :: number) - sent <= 1).to_be(true)
-	expect(eased(ys)).to_be_nil()
-	-- The steered prompt lands where the sent one stood.
-	expect(math.abs(ys[#ys] - sent) <= 2).to_be(true)
+	-- The steer joins the transcript and the view stays at the end (the way
+	-- back to the latest out), with the prompt sent still in sight.
+	local ys = steer(app, id)
+	expect(#ys > 0).to_be(true)
 	settle(app)
-	expect(math.abs((y_of_id(app, "q1") :: number) - sent) <= 2).to_be(true)
+	expect(app:has('role:button "Jump to latest"')).to_be(false)
+	expect(y_of_id(app, "q1") ~= nil).to_be(true)
 end)
 
 -- Each "You" article's height, top to bottom.
@@ -542,20 +538,20 @@ test("long messages open folded, never at their whole height first; a click ease
 	expect(again[#again]).to_be(full)
 end)
 
-test("every send glides: the first after opening, and the next after a glide lands", function()
+test("every send leaves its prompt at the end: the first after opening, and the next after a reply", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s1")
-	local first, pill1 = glide(app, "The first one")
-	expect(eased(first)).to_be_nil()
+	local first, pill1 = sent(app, "The first one")
+	expect(first[#first] > 300).to_be(true)
 	expect(pill1).to_be(false)
 	app:command("engine_copy")
 	app:command("start_reply")
 	app:command("stream_words")
 	app:command("end_reply")
 	settle(app)
-	local second, pill2 = glide(app, "And the next one")
-	expect(eased(second)).to_be_nil()
+	local second, pill2 = sent(app, "And the next one")
+	expect(second[#second] > 300).to_be(true)
 	expect(pill2).to_be(false)
 end)
 
@@ -769,7 +765,7 @@ test("the lane goes with the pointer as the list scrolls under it", function()
 	expect(shown <= 1).to_be(true)
 end)
 
-test("a chat opened as it stands shows its end, with no runway under its last turn", function()
+test("a chat opened as it stands shows its end, with nothing held under its last turn", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(960, 640)
 	open(app, "s8")
@@ -781,13 +777,14 @@ test("a chat opened as it stands shows its end, with no runway under its last tu
 	local last = y_in(tree, '"Done. The release workflow is running."')
 	expect(first ~= nil and first > 0).to_be(true)
 	expect(last ~= nil and first ~= nil and last > (first :: number)).to_be(true)
-	-- A send from here does hold it: the prompt rises to the top.
+	-- A send from here leaves it at the end too: the prompt joins the
+	-- transcript at its foot, not at the top of the view.
 	app:type('role:textbox "Message"', "One more thing")
 	app:key("Enter")
 	app:wait("#never-shown", { timeout_ms = 700 })
 	settle(app)
 	local prompt = y_in(app:tree("#transcript"), '"One more thing"')
-	expect(prompt ~= nil and (prompt :: number) < 120).to_be(true)
+	expect(prompt ~= nil and (prompt :: number) > 300).to_be(true)
 end)
 
 -- Leaving sessions lets the chat go (the page's cleanup, a turn on, once
@@ -854,7 +851,7 @@ test("the conversation width setting widens the transcript and the composer", fu
 	expect(w > 660 + 24 and w <= 900 + 24).to_be(true)
 end)
 
-test("switching provider shows its seam immediately on send and frames it inside the runway", function()
+test("switching provider shows its seam immediately on send, with the prompt under it", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	app:command("catalog_grows")
@@ -900,77 +897,62 @@ test("switching provider shows its seam immediately on send and frames it inside
 	end
 	expect(saw_seam_on_first_frame).to_be(true)
 	expect(seam_id).never.to_be_nil()
-	expect(eased(ys)).to_be_nil()
+	expect(#ys > 0 and ys[#ys] > 300).to_be(true)
 	expect(pill).to_be(false)
 
-	-- After landing: the switch seam sits cleanly inside the top of #transcript,
-	-- NOT clipped off the top, with the user prompt right beneath it.
+	-- After landing: the switch seam stands in the view with the user prompt
+	-- right beneath it, both low in it (the transcript's end).
 	local _, list_y = box(app, "#transcript")
 	local seam_y = y_in(app:tree("#transcript"), '"Codex"')
 	local prompt_y = y_of_id(app, id :: string)
 	expect(seam_y ~= nil and prompt_y ~= nil).to_be(true)
 	expect((seam_y :: number) >= list_y).to_be(true)
-	expect((seam_y :: number) - list_y < 60).to_be(true)
 	expect((prompt_y :: number) > (seam_y :: number)).to_be(true)
+	expect((prompt_y :: number) > 300).to_be(true)
 
-	-- Holds steady as the engine copy, reply, and tools arrive.
+	-- The view follows the end down as the reply comes: the seam and the
+	-- prompt go up and out of the way by however far the reply grew.
 	app:command("engine_copy")
 	settle(app)
-	expect(math.abs((y_in(app:tree("#transcript"), '"Codex"') :: number) - (seam_y :: number)) <= 2).to_be(true)
-	expect(math.abs((y_of_id(app, id :: string) :: number) - (prompt_y :: number)) <= 2).to_be(true)
 	app:command("start_reply")
 	app:command("stream_words")
 	app:command("add_tool")
 	settle(app)
 	expect((y_in(app:tree("#transcript"), '"Codex"') :: number) >= list_y).to_be(true)
-	expect(math.abs((y_of_id(app, id :: string) :: number) - (prompt_y :: number)) <= 2).to_be(true)
+	expect((y_of_id(app, id :: string) :: number) <= (prompt_y :: number)).to_be(true)
 	app:command("end_reply")
 	settle(app)
-	expect(math.abs((y_in(app:tree("#transcript"), '"Codex"') :: number) - (seam_y :: number)) <= 2).to_be(true)
+	expect((y_in(app:tree("#transcript"), '"Codex"') :: number) >= list_y).to_be(true)
 end)
 
-test("a short chat's next message glides smoothly into its runway instead of cutting", function()
+test("a short chat's next message joins the end of the transcript", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s2")
-	local ys, pill, id = glide(app, "Follow up on short chat")
+	local ys, pill, id = sent(app, "Follow up on short chat")
 	expect(pill).to_be(false)
 	expect(id).never.to_be_nil()
-	local from, to = ys[1], ys[#ys]
-	expect(from ~= nil and to ~= nil).to_be(true)
-	-- Starts below the first turn and glides smoothly to the top (not a 1-frame cut).
-	expect((from :: number) > 150).to_be(true)
-	expect((to :: number) < 120).to_be(true)
-	local between = 0
-	for i = 2, #ys do
-		local step = ys[i - 1] - ys[i]
-		expect(step >= -0.5).to_be(true)
-		expect(step <= 0.25 * ((from :: number) - (to :: number))).to_be(true)
-		if ys[i] < (from :: number) - 2 and ys[i] > (to :: number) + 2 then
-			between += 1
-		end
-	end
-	expect(between >= 5).to_be(true)
-	-- Stays pinned after settling and as the reply streams (no upward drift).
+	local to = ys[#ys]
+	expect(to ~= nil).to_be(true)
+	-- It stands low in the view (the transcript's end), not at the top.
+	expect((to :: number) > 150).to_be(true)
+	-- The reply comes: the view follows the end down, the prompt going up.
 	settle(app)
-	expect(math.abs((y_of_id(app, id :: string) :: number) - (to :: number)) <= 2).to_be(true)
 	app:command("engine_copy")
 	app:command("start_reply")
 	app:command("stream_words")
 	settle(app)
-	expect(math.abs((y_of_id(app, id :: string) :: number) - (to :: number)) <= 2).to_be(true)
+	expect((y_of_id(app, id :: string) :: number) <= (to :: number)).to_be(true)
 end)
 
-test("consecutive sends settle flush at the top with no upward scroll drift", function()
+test("consecutive sends each leave their prompt at the end, with the view following", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s1")
-	local ys1, pill1, id1 = glide(app, "First turn here")
-	expect(eased(ys1)).to_be_nil()
+	local ys1, pill1, id1 = sent(app, "First turn here")
+	expect(ys1[#ys1] > 300).to_be(true)
 	expect(pill1).to_be(false)
-	local landed1 = ys1[#ys1]
 	settle(app)
-	expect(math.abs((y_of_id(app, id1 :: string) :: number) - landed1) <= 2).to_be(true)
 
 	app:command("engine_copy")
 	app:command("start_reply")
@@ -981,15 +963,12 @@ test("consecutive sends settle flush at the top with no upward scroll drift", fu
 	app:command("end_reply")
 	settle(app)
 
-	local ys2, pill2, id2 = glide(app, "Second turn right after")
-	expect(eased(ys2)).to_be_nil()
+	local ys2, pill2, id2 = sent(app, "Second turn right after")
+	expect(ys2[#ys2] > 300).to_be(true)
 	expect(pill2).to_be(false)
-	local landed2 = ys2[#ys2]
-	local _, list_y = box(app, "#transcript")
-	expect(landed2 >= list_y).to_be(true)
-	expect(landed2 - list_y < 60).to_be(true)
 	settle(app)
-	expect(math.abs((y_of_id(app, id2 :: string) :: number) - landed2) <= 2).to_be(true)
+	-- The view rests at the end, the way back to the latest out.
+	expect(app:has('role:button "Jump to latest"')).to_be(false)
 end)
 
 test("sending while composer shrinks and clamps scroll offset downward never hangs", function()
@@ -1000,7 +979,7 @@ test("sending while composer shrinks and clamps scroll offset downward never han
 	open(app, "s1")
 	-- Switch provider and type a multi-line draft so clearing the composer on
 	-- send shrinks the foot padding and clamps max_scroll downward while the
-	-- send's glide starts.
+	-- send lands.
 	app:set_state("chat_model", "gpt")
 	settle(app)
 	app:type('role:textbox "Message"', "Line 1")
@@ -1012,8 +991,8 @@ test("sending while composer shrinks and clamps scroll offset downward never han
 	app:type('role:textbox "Message"', "Testing")
 	settle(app)
 	app:key("Enter")
-	-- Grow viewport taller immediately after send starts gliding so max_scroll
-	-- drops below `freeze_at` during the pre-rise window.
+	-- Grow viewport taller immediately after the send, so max_scroll drops
+	-- below where the view stands while the prompt lands.
 	app:resize(900, 820)
 	settle(app)
 	expect(app:wait('~"Testing"', { timeout_ms = 1000 })).to_be(true)
