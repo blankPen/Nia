@@ -1016,14 +1016,14 @@ mod tests {
         let open = r#"{"chatId":"c 1","root":"C:\\work\\a \"b\""}"#;
         let claim = r"C:\Temp\nia-zgx-terminals\12-34";
         let line = format!(
-            "{} terminal-bridge --port 27654 --data {} --open {} --claim {}",
+            "{} terminal-bridge --port 28654 --data {} --open {} --claim {}",
             quote(exe),
             quote(data),
             quote(open),
             quote(claim)
         );
         let words = split(&line);
-        assert_eq!(words, [exe, "terminal-bridge", "--port", "27654", "--data", data, "--open", open, "--claim", claim]);
+        assert_eq!(words, [exe, "terminal-bridge", "--port", "28654", "--data", data, "--open", open, "--claim", claim]);
         let parsed = parse(&words[2..]).unwrap();
         assert_eq!(parsed.data, PathBuf::from(data));
         assert_eq!(parsed.open.unwrap()["root"], r#"C:\work\a "b""#);

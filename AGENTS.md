@@ -66,7 +66,7 @@ diff -u apps/ios/Nia/Core/Generated/nia_core.swift <dir>/nia_core.swift
 
 ## 架构要点
 
-- **进程模型**：桌面 app **不链接引擎**，通过 localhost IPC（发布版 27654 / 开发版 27871）连一个 detached 的后台引擎。关掉 app 不停引擎，引擎空闲后自己退出。`crates/launch`、`apps/zgx/src/engine/manager.rs`。
+- **进程模型**：桌面 app **不链接引擎**，通过 localhost IPC（发布版 28654 / 开发版 28871）连一个 detached 的后台引擎。关掉 app 不停引擎，引擎空闲后自己退出。`crates/launch`、`apps/zgx/src/engine/manager.rs`。
 - **认证与工作区是两个状态机**：`AuthState`（`SignedOut`/`NeedsOrganization`/`SignedIn`，会变）与 `WorkspaceScope`（`Local`/`Synced`/`Development`，引擎启动时定下，不再变）。引擎不会因为登录状态变化就换存储库或挂上在线传输。
 - **存储**：`~/.nia`（Windows `%LOCALAPPDATA%\Nia`）。`Local` scope 用 `profiles/local/`，`Synced` 用 `orgs/{org_id}/{user_id}/`。会话文档是 Loro CRDT（`crates/doc`）+ SQLite，跨设备同步在 `crates/sync`。
 - **协议与文档**：`crates/proto` 是线上类型（引擎与客户端共享）；`crates/doc` 是会话文档与命令载荷。设备间经 relay 传密文。

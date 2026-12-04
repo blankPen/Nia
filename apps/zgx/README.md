@@ -17,7 +17,7 @@ the engine zgx starts keeps its data in `~/.nia-staging`: your production
 account, chats and devices aren't there. `NIA_ZGX_ENV=production` points a
 build at production instead (`src/auth.rs` lists the other overrides). Release
 packages build with `--features beta`, which targets production only and uses
-the installed `~/.nia` data dir and port `27654` (see `dist/README.md`).
+the installed `~/.nia` data dir and port `28654` (see `dist/README.md`).
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).
@@ -73,13 +73,13 @@ too. Signed out, or new, it's the intro and setup again.
 Sign-in, Your agents and Connect GitHub are the engine's, over its local
 IPC: the engine keeps the session (zgx keeps none of its own), finds the
 agents and runs their sign-ins, and runs GitHub's device flow. Dev builds use
-the staging engine, port 27871 with its data in `~/.nia-staging`
+the staging engine, port 28871 with its data in `~/.nia-staging`
 (`scripts/staging-app.sh`'s): one already running is used as it is,
 otherwise zgx starts `target/debug/nia-engine` from this checkout's root
 (`cargo build -p nia --bin nia-engine` there first), detached, against
 zgx's edge and sign-in client. Signing in restarts it once, to sync. Dev builds
 never touch the production engine unless explicitly requested
-(`NIA_ZGX_ENGINE_PRODUCTION=1`): ports 27654/27655, `~/.nia`,
+(`NIA_ZGX_ENGINE_PRODUCTION=1`): ports 28654/28655, `~/.nia`,
 `~/.comet-native`, and `%LOCALAPPDATA%\Nia` are refused by default.
 
 ```sh

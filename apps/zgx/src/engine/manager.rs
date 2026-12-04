@@ -7,16 +7,16 @@
 //! crates/launch): the bundle's `Contents/MacOS/Nia Engine`, started
 //! detached with `NIA_MANAGED_ENGINE` and the bundle as `NIA_APP`, its
 //! data in `NIA_DATA_DIR` or ~/.nia (crates/cli's paths), on
-//! `NIA_IPC_PORT` or 27654. One already serving that port is used as it is
+//! `NIA_IPC_PORT` or 28654. One already serving that port is used as it is
 //! (the shipping app's, before this one was installed). It talks to the
-//! configured relay (src/auth.rs), and a staging engine (port 27871,
+//! configured relay (src/auth.rs), and a staging engine (port 28871,
 //! ~/.nia-staging) is refused. No more devices, no other data: the same
 //! engine as before the beta. When the bundle is replaced by a newer one, the
 //! engine restarts into it by itself once nothing runs (crates/update
 //! `SupersededRestart`, weighing the bundle's `NiaEngineVersion`).
 //!
 //! **Development builds** work through a staging engine: the one at
-//! `NIA_ZGX_ENGINE_PORT` (27871) with its data in `NIA_ZGX_ENGINE_DATA`
+//! `NIA_ZGX_ENGINE_PORT` (28871) with its data in `NIA_ZGX_ENGINE_DATA`
 //! (~/.nia-staging), scripts/staging-app.sh's. One already serving that port
 //! is used as it is; otherwise this app starts `nia-engine`
 //! (`NIA_ZGX_ENGINE_BIN`, or this checkout's `target/debug/nia-engine`:
@@ -24,7 +24,7 @@
 //! against the same relay as `src/auth.rs`'s, detached, so it outlives the
 //! app as the shipping app's engine does.
 //!
-//!   NIA_ZGX_ENGINE_PORT=<n>     the engine's IPC port (27871)
+//!   NIA_ZGX_ENGINE_PORT=<n>     the engine's IPC port (28871)
 //!   NIA_ZGX_ENGINE_DATA=<dir>   its data dir (~/.nia-staging)
 //!   NIA_ZGX_ENGINE_BIN=<path>   the engine to start when none answers
 //!   NIA_ZGX_ENGINE_HOME=<dir>   a home of its own for the engine it starts
@@ -34,8 +34,16 @@
 //!                                 sign-ins with throwaway state
 //!   NIA_ZGX_ENGINE_SPAWN=0      never start one; only use one that runs
 //!
+//! **A port taken by something else** (another Nia install, an unrelated
+//! program) must not leave the app mute. The port asked for is a wish, not
+//! a promise: the engine serves on the next free one after it and says
+//! which in its data dir ({data_dir}/ipc-port, crates/launch), and the app
+//! dials it there (src/engine/mod.rs). Nia's own ports are its own range
+//! (28654), not the upstream Zeron's (27654), so the two apps on one
+//! machine don't fight over one.
+//!
 //! A development build never uses the production engine by accident: ports
-//! 27654 and 27655 (Nia v3's on Windows), ~/.nia (and the pre-0.2.0
+//! 28654 and 28655 (Nia v3's on Windows), ~/.nia (and the pre-0.2.0
 //! ~/.comet-native) and, on Windows, %LOCALAPPDATA%\Nia are refused unless
 //! it's asked for by name:
 //!
@@ -50,6 +58,7 @@
 //! sign-out and is started again, signed out.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The production engine's data dirs, relative to home: today's and the one
@@ -58,7 +67,7 @@ const PRODUCTION_DATA: &[&str] = &[".nia", ".comet-native"];
 
 /// The ports the production engine serves: Nia's, and the one Nia v3's
 /// Windows install serves beside it.
-const PRODUCTION_PORTS: &[u16] = &[nia_cli::DEFAULT_IPC_PORT, 27655];
+const PRODUCTION_PORTS: &[u16] = &[nia_cli::DEFAULT_IPC_PORT, 28655];
 
 /// The production engine's data dirs: [`PRODUCTION_DATA`] under home, and on
 /// Windows where nia_cli puts it there (%LOCALAPPDATA%\Nia, which no
@@ -72,7 +81,7 @@ fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<Pa
     dirs
 }
 
-const STAGING_PORT: u16 = 27871;
+const STAGING_PORT: u16 = 28871;
 const STAGING_DATA: &str = ".nia-staging";
 
 const BETA: bool = cfg!(feature = "beta");
@@ -110,6 +119,13 @@ impl Config {
         if self.spawn { self.bin.as_deref() } else { None }
     }
 
+    /// This config's port, as the engine would serve on it: the one asked
+    /// for when it's free, else the next free one after it (something else
+    /// holds it: another Nia install, an unrelated program).
+    pub fn port_to_serve(&self) -> Option<u16> {
+        nia_launch::free_port(self.port)
+    }
+
     /// Whether this is Nia.app's engine, which follows its bundle by
     /// itself (no "older than the one on disk" of this app's to judge).
     pub fn follows_bundle(&self) -> bool {
@@ -124,6 +140,23 @@ impl Config {
     /// address, and the engine that starts after that follows it.
     pub fn relay(&self) -> String {
         nia_cli::relay_url_for(&self.data_dir, &self.edge)
+    }
+}
+
+#[cfg(test)]
+impl Config {
+    /// A config for a test: the port and data dir matter, the rest is
+    /// empty.
+    pub fn for_test(port: u16, data_dir: PathBuf) -> Self {
+        Self {
+            port,
+            data_dir,
+            bin: None,
+            home: None,
+            spawn: false,
+            edge: String::new(),
+            managed: false,
+        }
     }
 }
 
@@ -281,16 +314,82 @@ pub struct Spawner {
     last: Option<Instant>,
     said_missing: bool,
     said_held: bool,
+    /// Since when another engine has held the data dir without serving:
+    /// how long the app waits before saying so (see [`HELD_LIMIT`]).
+    held_since: Option<Instant>,
+    /// Why the engine this app needs isn't there, when it isn't and the
+    /// app can't fix it by waiting: what the user is told.
+    problem: Option<Problem>,
+    /// What the thread that starts the engine said when it couldn't make
+    /// the process (no permission, a binary of the wrong kind): the next
+    /// look turns it into a problem the window says, not just a line in a
+    /// terminal nobody reads.
+    start_failure: Arc<Mutex<Option<String>>>,
+}
+
+/// How long another engine may hold the data dir without serving before
+/// the app says so: long enough for an engine that is starting up or
+/// stopping (they hold it a moment), short enough that a user waiting
+/// isn't left looking at a mute window.
+const HELD_LIMIT: Duration = Duration::from_secs(20);
+
+/// Why this app has no engine, and cannot get one by waiting.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Problem {
+    /// There's no engine to start: none beside the app, and none built.
+    NoEngine,
+    /// Another engine holds the data dir and isn't serving on it: it is
+    /// this data dir's engine, but it isn't answering (an older one, or
+    /// one serving on another port).
+    HeldByOther,
+    /// No port is free for the engine to serve on.
+    NoPort,
+    /// The engine's process couldn't be made: it is there, but it won't
+    /// start (no permission, a binary of the wrong kind).
+    StartFailed,
+}
+
+impl Problem {
+    /// Which of the app's own words say this (the UI shows it, in the
+    /// user's language: `engine.problem.<kind>`).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Problem::NoEngine => "no_engine",
+            Problem::HeldByOther => "held_by_other",
+            Problem::NoPort => "no_port",
+            Problem::StartFailed => "start_failed",
+        }
+    }
 }
 
 impl Spawner {
     pub fn new() -> Self {
-        Self { last: None, said_missing: false, said_held: false }
+        Self {
+            last: None,
+            said_missing: false,
+            said_held: false,
+            held_since: None,
+            problem: None,
+            start_failure: Arc::default(),
+        }
     }
 
     /// Whether the last look found another engine holding the data dir.
     pub fn held(&self) -> bool {
         self.said_held
+    }
+
+    /// Why this app has no engine, when it hasn't got one and waiting
+    /// won't help: what the user is told. `None` while it may still come.
+    pub fn problem(&self) -> Option<Problem> {
+        self.problem.clone()
+    }
+
+    /// An engine answered: whatever the last start went through is over.
+    pub fn reached(&mut self) {
+        self.last = None;
+        self.problem = None;
+        self.start_failure.lock().unwrap().take();
     }
 
     /// Whether an engine this app started is likely still coming up: started
@@ -305,9 +404,42 @@ impl Spawner {
     /// engine that holds the data dir without serving yet is on its way in or
     /// out: none is started beside it, and one follows once it has let go.
     pub fn start_if_due(&mut self, config: &Config) -> bool {
-        if !config.spawn || self.last.is_some_and(|at| at.elapsed() < SPAWN_SPACING) {
+        if !config.spawn {
             return false;
         }
+        // A start thread that couldn't make the process: the reason is the
+        // user's to see, not just a line in a terminal.
+        let failed = self.start_failure.lock().unwrap().take();
+        if failed.is_some() {
+            self.problem = Some(Problem::StartFailed);
+        }
+        if self.last.is_some_and(|at| at.elapsed() < SPAWN_SPACING) {
+            return false;
+        }
+        // Another engine holds the data dir: it is this data dir's
+        // engine, on its way in or out. None is started beside it (it
+        // would only queue for the lock), and one follows once it has let
+        // go — so this is checked before anything else.
+        if nia_launch::data_dir_held(&config.data_dir) {
+            if !self.said_held {
+                self.said_held = true;
+                eprintln!("nia-zgx: engine: another holds {} and isn't serving; waiting for it", config.data_dir.display());
+            }
+            // The last start's failure is over: this data dir's engine is
+            // up (or on its way) and holds it.
+            if self.problem == Some(Problem::StartFailed) {
+                self.problem = None;
+            }
+            // It may still be on its way in or out: a problem only once it
+            // has held the data dir for a while without answering.
+            let held_since = self.held_since.get_or_insert(Instant::now());
+            if held_since.elapsed() >= HELD_LIMIT {
+                self.problem = Some(Problem::HeldByOther);
+            }
+            return false;
+        }
+        self.said_held = false;
+        self.held_since = None;
         let Some(bin) = &config.bin else {
             if !self.said_missing {
                 self.said_missing = true;
@@ -322,31 +454,57 @@ impl Spawner {
                     }
                 );
             }
+            self.problem = Some(Problem::NoEngine);
             return false;
         };
-        if nia_launch::data_dir_held(&config.data_dir) {
-            if !self.said_held {
-                self.said_held = true;
-                eprintln!("nia-zgx: engine: another holds {} and isn't serving; waiting for it", config.data_dir.display());
-            }
-            return false;
+        if self.problem != Some(Problem::StartFailed) {
+            self.problem = None;
         }
-        self.said_held = false;
         self.last = Some(Instant::now());
+        // The port the engine will serve on: the one asked for when it's
+        // free, else the next free one after it. Something else holding it
+        // (another Nia install, an unrelated program) must not leave the
+        // app mute: the engine serves on the next free one and says which
+        // in its data dir, and the app dials it there.
+        let wanted = config.port;
+        let port = match config.port_to_serve() {
+            Some(port) => port,
+            None => {
+                eprintln!(
+                    "nia-zgx: engine: no free port near {} to serve on",
+                    wanted
+                );
+                self.problem = Some(Problem::NoPort);
+                self.last = None;
+                return false;
+            }
+        };
         // Started on a thread of its own: creating the process waits for the
         // system to map (and Windows' antivirus to scan) the engine's
         // executable, a few hundred milliseconds the first time a new
         // version runs, which the window's first frame shouldn't wait for.
-        let (config, bin) = (config.clone(), bin.clone());
+        let (mut config, bin) = (config.clone(), bin.clone());
+        let failure = self.start_failure.clone();
+        config.port = port;
+        if port != wanted {
+            eprintln!(
+                "nia-zgx: engine: port {} is taken; starting the engine on {}",
+                wanted, port
+            );
+        }
         let started = std::thread::Builder::new().name("engine-start".into()).spawn(move || {
             let started = if config.managed { launch(&config) } else { spawn(&config, &bin) };
             match started {
                 Ok(()) => eprintln!("nia-zgx: engine: started {} ({})", bin.display(), config.describe()),
-                Err(error) => eprintln!("nia-zgx: engine: {} didn't start: {error}", bin.display()),
+                Err(error) => {
+                    eprintln!("nia-zgx: engine: {} didn't start: {error}", bin.display());
+                    *failure.lock().unwrap() = Some(error.to_string());
+                }
             }
         });
         if let Err(error) = started {
             eprintln!("nia-zgx: engine: couldn't start a thread to start it: {error}");
+            self.problem = Some(Problem::StartFailed);
             self.last = None;
             return false;
         }
@@ -454,6 +612,15 @@ pub fn needs_restart(scope: Option<&str>, paired: bool, keep_local: bool) -> boo
 mod tests {
     use super::*;
 
+    /// A port nothing holds: one the OS picks and hands back.
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
     fn config_of(vars: &[(&str, &str)], home: &Path, exe: Option<&Path>, edge: &str) -> Result<Config, Refusal> {
         let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         Config::from_vars(
@@ -502,13 +669,13 @@ mod tests {
     fn a_development_build_refuses_the_production_engine() {
         let home = Path::new("/Users/someone");
         let edge = "https://staging.nia.sh";
-        assert!(config_of(&[("NIA_ZGX_ENGINE_PORT", "27654")], home, None, edge).is_err());
+        assert!(config_of(&[("NIA_ZGX_ENGINE_PORT", "28654")], home, None, edge).is_err());
         assert!(config_of(&[("NIA_ZGX_ENGINE_DATA", "~/.nia")], home, None, edge).is_err());
         assert!(config_of(&[("NIA_ZGX_ENGINE_DATA", "~/.comet-native")], home, None, edge).is_err());
-        assert!(config_of(&[("NIA_ZGX_ENGINE_PORT", "27655")], home, None, edge).is_err());
+        assert!(config_of(&[("NIA_ZGX_ENGINE_PORT", "28655")], home, None, edge).is_err());
         // Asked for by name, it's allowed.
-        let production = config_of(&[("NIA_ZGX_ENGINE_PORT", "27655"), ("NIA_ZGX_ENGINE_DATA", "~/.nia"), ("NIA_ZGX_ENGINE_PRODUCTION", "1")], home, None, edge).unwrap();
-        assert_eq!((production.port, production.data_dir.clone()), (27655, home.join(".nia")));
+        let production = config_of(&[("NIA_ZGX_ENGINE_PORT", "28655"), ("NIA_ZGX_ENGINE_DATA", "~/.nia"), ("NIA_ZGX_ENGINE_PRODUCTION", "1")], home, None, edge).unwrap();
+        assert_eq!((production.port, production.data_dir.clone()), (28655, home.join(".nia")));
         // Windows' own place for it, which no HOME moves.
         if cfg!(windows) {
             let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("NIA_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Nia")];
@@ -535,7 +702,7 @@ mod tests {
         let home = Path::new("/Users/someone");
         let prod = crate::auth::production();
         let beta = config_of(&[], home, Some(&exe), &prod.relay).unwrap();
-        assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".nia")));
+        assert_eq!((beta.port, beta.data_dir.clone()), (28654, home.join(".nia")));
         assert_eq!(beta.startable(), Some(macos.join("Nia Engine").as_path()));
         assert_eq!(beta.edge.as_str(), prod.relay.as_str());
         assert!(beta.follows_bundle());
@@ -544,7 +711,7 @@ mod tests {
         let moved = config_of(&[("NIA_DATA_DIR", "/tmp/z"), ("NIA_IPC_PORT", "27700"), ("NIA_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.relay).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
         // Never staging's engine.
-        assert!(config_of(&[("NIA_IPC_PORT", "27871")], home, Some(&exe), &prod.relay).is_err());
+        assert!(config_of(&[("NIA_IPC_PORT", "28871")], home, Some(&exe), &prod.relay).is_err());
         assert!(config_of(&[("NIA_DATA_DIR", "/Users/someone/.nia-staging")], home, Some(&exe), &prod.relay).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -561,7 +728,7 @@ mod tests {
         std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let config = Config {
-            port: 1,
+            port: free_port(),
             data_dir: dir.path().join("data"),
             bin: Some(bin),
             home: None,
@@ -578,6 +745,92 @@ mod tests {
         assert!(spawner.start_if_due(&config), "let go: started at once");
     }
 
+    /// A port somebody else holds (another Nia install, an unrelated
+    /// program) must not stop the engine: the app asks for the next free
+    /// one, so the engine starts and the app is not mute.
+    #[test]
+    fn a_taken_port_is_asked_for_the_next_free_one() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = listener.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            port: taken,
+            data_dir: dir.path().join("data"),
+            bin: None,
+            home: None,
+            spawn: true,
+            edge: String::new(),
+            managed: false,
+        };
+        // The port asked for is held: another one is.
+        let chosen = config.port_to_serve().expect("a free port");
+        assert_ne!(chosen, taken);
+        assert!(nia_launch::port_free(chosen));
+        // Free: the port asked for is served on.
+        drop(listener);
+        let free = Config { port: chosen, ..config.clone() };
+        assert_eq!(free.port_to_serve(), Some(chosen));
+    }
+
+    /// The port the engine will serve on is said in its data dir, so
+    /// whoever talks to it finds it there — and the app dials it there.
+    #[test]
+    fn the_served_port_is_where_the_engine_says_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            port: 28654,
+            data_dir: dir.path().to_path_buf(),
+            bin: None,
+            home: None,
+            spawn: true,
+            edge: String::new(),
+            managed: false,
+        };
+        assert_eq!(nia_launch::served_port(&config.data_dir), None);
+        nia_launch::publish_port(&config.data_dir, 28655).unwrap();
+        assert_eq!(nia_launch::served_port(&config.data_dir), Some(28655));
+    }
+
+    /// An engine that can't be started (no binary beside the app) says so
+    /// rather than leaving the app mute: the reason is recorded, not only
+    /// printed to a terminal nobody reads.
+    #[test]
+    fn an_engine_that_cannot_be_started_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            port: 28654,
+            data_dir: dir.path().join("data"),
+            bin: None,
+            home: None,
+            spawn: true,
+            edge: String::new(),
+            managed: false,
+        };
+        let mut spawner = Spawner::new();
+        assert!(!spawner.start_if_due(&config), "nothing to start");
+        assert_eq!(spawner.problem(), Some(Problem::NoEngine));
+    }
+
+    /// A start thread that couldn't make the process (no permission, a
+    /// binary of the wrong kind) says so, rather than only in a terminal.
+    #[test]
+    fn a_start_that_could_not_make_the_process_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            port: free_port(),
+            data_dir: dir.path().join("data"),
+            bin: Some(dir.path().join("no-such-engine")),
+            home: None,
+            spawn: true,
+            edge: String::new(),
+            managed: false,
+        };
+        let mut spawner = Spawner::new();
+        *spawner.start_failure.lock().unwrap() = Some("permission denied".into());
+        assert!(spawner.start_if_due(&config), "a start was attempted");
+        assert_eq!(spawner.problem(), Some(Problem::StartFailed));
+    }
+
     /// A start returns at once (the process is made on a thread of its own),
     /// and the engine it started counts as coming up until a second could
     /// be started: one start, not two, however soon it's asked again.
@@ -585,7 +838,7 @@ mod tests {
     fn a_start_returns_at_once_and_is_coming_up_until_the_next_is_due() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config {
-            port: 1,
+            port: free_port(),
             data_dir: dir.path().join("data"),
             bin: Some(dir.path().join("no-such-engine")),
             home: None,

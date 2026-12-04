@@ -23,7 +23,7 @@ path = "src/main.rs"
 # Nia.app's beta (scripts/package-zgx-macos.sh): this interface as the
 # Nia app itself, with the production edge and sign-in only (nothing of
 # staging's built in) and Nia.app's own engine (the bundle's `Nia Engine`,
-# ~/.nia, port 27654), managed as Nia.app manages it. Without it, the app
+# ~/.nia, port 28654), managed as Nia.app manages it. Without it, the app
 # stays on staging (src/auth.rs, src/engine/manager.rs).
 beta = []
 # The layout benchmarks that read a probed zgx (docs/zgx-layout-probe.patch;

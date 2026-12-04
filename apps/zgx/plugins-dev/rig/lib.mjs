@@ -47,7 +47,7 @@ export const ENGINES = [
   return { ...e, port, root, data: join(root, "data"), home: join(root, "home"), pidFile: join(root, "engine.pid") };
 });
 
-const PRODUCTION_PORT = 27654;
+const PRODUCTION_PORT = 28654;
 const PRODUCTION_DATA = [join(homedir(), ".comet-native"), join(homedir(), ".nia")];
 
 /** Refuse anything that could be the production engine. */

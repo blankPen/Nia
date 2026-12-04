@@ -32,16 +32,16 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
         }
         EngineCommand::Status => {
             let runtime = tokio::runtime::Runtime::new()?;
-            runtime.block_on(auth_cli::status(engine_config_from_env()))
+            runtime.block_on(auth_cli::status(crate::client_config_from_env()))
         }
         EngineCommand::Sync => {
             let runtime = tokio::runtime::Runtime::new()?;
-            let config = engine_config_from_env();
+            let config = crate::client_config_from_env();
             runtime.block_on(ipc_cli::sync_cli(config.ipc_port, &config.data_dir))
         }
         EngineCommand::Quiesce => {
             let runtime = tokio::runtime::Runtime::new()?;
-            let config = engine_config_from_env();
+            let config = crate::client_config_from_env();
             runtime.block_on(ipc_cli::quiesce_cli(config.ipc_port, &config.data_dir))
         }
         EngineCommand::Mcp => crate::run_mcp(),
@@ -49,17 +49,17 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
         EngineCommand::Tool(args) => nia_mcp::cli::run_tool_command(&args),
         EngineCommand::McpServers(command) => {
             let runtime = tokio::runtime::Runtime::new()?;
-            let config = engine_config_from_env();
+            let config = crate::client_config_from_env();
             runtime.block_on(mcp_cli::run(command, config.ipc_port, &config.data_dir))
         }
         EngineCommand::Plugin(command) => {
             let runtime = tokio::runtime::Runtime::new()?;
-            let config = engine_config_from_env();
+            let config = crate::client_config_from_env();
             runtime.block_on(plugin_cli::run(command, config.ipc_port, &config.data_dir))
         }
         EngineCommand::Template(command) => {
             let runtime = tokio::runtime::Runtime::new()?;
-            let config = engine_config_from_env();
+            let config = crate::client_config_from_env();
             runtime.block_on(plugin_cli::run_template(
                 command,
                 config.ipc_port,

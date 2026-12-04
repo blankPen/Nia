@@ -49,7 +49,7 @@ cargo run --release -- gallery   # design-system workbench (light + dark)
 ```
 
 Edits under `apps/zgx/ui/` hot-reload in place without rebuilding Rust.
-Dev builds default to the staging engine (`~/.nia-staging`, port `27871`) and
+Dev builds default to the staging engine (`~/.nia-staging`, port `28871`) and
 refuse the production data dir and port so they never touch your installed
 Nia. Override with `NIA_ZGX_ENGINE_PORT`, `NIA_ZGX_ENGINE_DATA`, and
 `NIA_ZGX_ENGINE_HOME` for a throwaway engine (see

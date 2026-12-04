@@ -57,7 +57,7 @@ pub fn relay_url_file(data_dir: &std::path::Path) -> Option<String> {
     (!url.is_empty()).then(|| url.trim_end_matches('/').to_owned())
 }
 
-/// The engine's IPC port: `NIA_IPC_PORT`, else 27654.
+/// The engine's IPC port: `NIA_IPC_PORT`, else [`DEFAULT_IPC_PORT`].
 pub fn ipc_port_from_env() -> u16 {
     ipc_port_from(nia_env::var("IPC_PORT").as_deref())
 }
@@ -67,8 +67,23 @@ pub fn ipc_port_from(value: Option<&str>) -> u16 {
     value.and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_IPC_PORT)
 }
 
+/// The port the engine in `data_dir` serves on: the one it says
+/// (`{data_dir}/ipc-port`), else `wanted`.
+///
+/// The port an engine is *asked* for is a wish: when something else holds
+/// it, the engine serves on the next free one after it and says which
+/// (crates/launch). Whoever talks to the engine asks this, not the wish.
+pub fn served_ipc_port(data_dir: &std::path::Path, wanted: u16) -> u16 {
+    nia_launch::served_port(data_dir).unwrap_or(wanted)
+}
+
 /// The production engine's IPC port.
-pub const DEFAULT_IPC_PORT: u16 = 27654;
+///
+/// Nia's own port, not the upstream Zeron's (27654): both apps are on this
+/// machine at once on a developer Mac, and each engine's data dir has its
+/// own lock, so sharing one port means one app's engine answers for the
+/// other's and neither can start its own.
+pub const DEFAULT_IPC_PORT: u16 = 28654;
 
 #[cfg(test)]
 mod tests {

@@ -2,7 +2,7 @@
 
 `nia mcp` serves the Model Context Protocol on stdin/stdout and proxies every
 tool into the running engine's localhost IPC (`ws://127.0.0.1:$NIA_IPC_PORT`,
-default 27654) — the same `nia_rpc` surface the headed app and `nia sync`
+default 28654) — the same `nia_rpc` surface the headed app and `nia sync`
 dial. It is a subcommand of the one `nia` binary: no Node runtime, no extra
 install, a few MB resident.
 
@@ -18,7 +18,7 @@ originating chat in the environment:
 
 | Variable                | Meaning                                                  |
 | ----------------------- | -------------------------------------------------------- |
-| `NIA_IPC_PORT`        | Engine to proxy (default 27654).                         |
+| `NIA_IPC_PORT`        | Engine to proxy (default 28654).                         |
 | `NIA_IPC_TOKEN_FILE`  | The engine's IPC bearer file (see below).                |
 | `NIA_CHAT_ID`         | The chat whose agent spawned this server.                |
 | `NIA_DEVICE_ID`       | That chat's host device.                                 |
@@ -465,7 +465,7 @@ By default, Nia runs **CLI-first** (`RunRequest.mcp = None`) instead of injectin
 BIN=target/debug/nia
 { echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
   echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_chats","arguments":{"limit":5}}}'
-  sleep 5; } | NIA_IPC_PORT=27655 NIA_DATA_DIR=/path/to/that/engine/data $BIN mcp
+  sleep 5; } | NIA_IPC_PORT=28655 NIA_DATA_DIR=/path/to/that/engine/data $BIN mcp
 ```
 
 `create_chat` with `"prompt": "Reply with exactly the word pong", "wait": true`

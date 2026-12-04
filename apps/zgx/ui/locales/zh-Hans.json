@@ -3311,6 +3311,12 @@
       "old_tip": "引擎版本低于此版本的要求。打开“关于与更新”即可回到稳定版。",
       "short_old": "需要更新的引擎"
     },
+    "problem": {
+      "no_engine": "Nia 没有可启动的引擎。重新安装 Nia，或用 NIA_ZGX_ENGINE_BIN 指向一个 nia-engine 可执行文件。",
+      "held_by_other": "另一个 Nia 引擎占着这个数据文件夹，却不响应。退出另一个 Nia（或停掉它的引擎）后再试。",
+      "no_port": "没有空闲端口留给 Nia 的引擎了。腾出一个端口（还有旧的 Nia 引擎在跑？），然后重试。",
+      "start_failed": "Nia 的引擎没能启动。重新安装 Nia，或从终端启动以查看错误。"
+    },
     "quit": {
       "working": "{n, plural, other {还有 # 个对话正在进行。}}",
       "detail": "要在后台继续运行直到完成，还是现在停止？",

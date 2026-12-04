@@ -20,7 +20,7 @@ $rig = "$env:TEMP\nia-rig"
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $exe = if ($Label -eq "after") { "$repo\target\debug\nia-engine.exe" } else { if ($BeforeExe) { $BeforeExe } else { "$repo\..\nia-before\target-before\debug\nia-engine.exe" } }
 $c = "$repo\scripts\provider-update-rig\rigclient\target\debug\rigclient.exe"
-if ($Port -eq 27654) { throw "never the real engine's port" }
+if ($Port -eq 28654) { throw "never the real engine's port" }
 
 $run = "$rig\runs\$Label-$Row"
 if (Test-Path $run) { Remove-Item -Recurse -Force $run }

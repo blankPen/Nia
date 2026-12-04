@@ -19,6 +19,12 @@
 -- is, into the bundle's. One that still can't once restarted needs a newer
 -- Nia: the chip says so and opens About & updates, where turning beta off
 -- goes back to Stable.
+--
+-- `engine.problem` ({ problem = "…" }) is why this app has no engine at
+-- all and cannot get one by waiting (no engine to start, another one
+-- holding the data folder, no free port, a process that wouldn't start).
+-- It is shown instead of the chip: an app that cannot reach its engine
+-- says so, rather than being a mute window.
 
 local sessions = require("@account/sessions")
 local Icon = require("@ds/icon")
@@ -29,11 +35,37 @@ local M = {}
 
 local update = ui.shared("engine.update", { stale = false, ours = false })
 local interface = ui.shared("engine.interface", { supported = true })
+local problem = ui.shared("engine.problem", { problem = nil })
 
 -- An engine that doesn't serve this interface (the beta's check).
 local function unsupported(): boolean
 	local i = interface:get()
 	return i ~= nil and i.supported == false
+end
+
+-- Why this app has no engine, when it says: the reason, in the host's
+-- words (src/engine_update.rs).
+-- (The keys are named one by one: `ui.t` needs them written out.)
+local PROBLEMS = {
+	no_engine = "engine.problem.no_engine",
+	held_by_other = "engine.problem.held_by_other",
+	no_port = "engine.problem.no_port",
+	start_failed = "engine.problem.start_failed",
+}
+local function why(): Message?
+	local p = problem:get()
+	if p == nil then
+		return nil
+	end
+	local reason = p.problem
+	if reason == nil or reason == "" then
+		return nil
+	end
+	local key = PROBLEMS[reason]
+	if key == nil then
+		return nil
+	end
+	return ui.t(key)
 end
 -- A restart asked of this stale engine already (once each: the engine that
 -- comes back is a new one, and says again).
@@ -102,8 +134,15 @@ M.Watch = ui.component(function(): Node
 end)
 
 M.Notice = ui.component(function(): Node
+	-- No engine at all, and none coming: say why, in full — this is the
+	-- whole of what the app can do about it.
 	-- Which chip, if any: one this app may restart, or one it may not.
 	local function which(): string
+		-- No engine at all, and none coming: why is said instead of the
+		-- chip — this is the whole of what the app can do about it.
+		if why() ~= nil then
+			return "problem"
+		end
 		-- Restarted, and still not one for this interface.
 		if unsupported() and asked:get() then
 			return "old"
@@ -119,6 +158,30 @@ M.Notice = ui.component(function(): Node
 	return ui.presence(which, function(kind: string): Node
 		if kind == "" then
 			return ui.div { h = 0, w_full = true }
+		end
+		if kind == "problem" then
+			local reason = why() :: string
+			return ui.div {
+				id = "engine-problem",
+				role = "status",
+				label = reason,
+				w_full = true,
+				shrink = 0,
+				px = "$space.2",
+				gap = "$nia.space.tight",
+				items = "center",
+				rounded = "$radius.lg",
+				bg = "$nia.tone.danger.wash",
+				color = "$nia.tone.danger.ink",
+				ui.div { shrink = 0, y = 0.5, Icon { name = "danger-triangle", size = 12 } },
+				FadeText {
+					reason,
+					grow = 1,
+					min_w = 0,
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+				},
+			}
 		end
 		if kind == "old" then
 			return M.Old()

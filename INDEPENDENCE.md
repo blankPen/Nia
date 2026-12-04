@@ -89,7 +89,7 @@ from a host the deployment names in `NIA_HOSTED_MODELS_HOST`. Unset means off.
 | `NIA_WORKOS_CLIENT_ID` | The WorkOS client id, for a deployment with one. |
 | `NIA_HOSTED_MODELS_HOST` | Hosts allowed to serve the hosted model list. |
 | `NIA_DATA_DIR` | Where the engine keeps its data (default `~/.nia`, `%LOCALAPPDATA%\Nia`). |
-| `NIA_IPC_PORT` | The engine's local IPC port (default `27654`). |
+| `NIA_IPC_PORT` | The engine's local IPC port (default `28654`). |
 | `NIA_HARNESS` | The harness chats start on when nothing else says (default `claude-code`). |
 | `NIA_DEVICE_NAME` | The name this device is known by. |
 | `NIA_EDGE_TOKEN` | The token the engine's own services are given. |

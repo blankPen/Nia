@@ -174,6 +174,66 @@ pub fn data_dir_held(data_dir: &Path) -> bool {
     matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
+/// The file an engine writes the port it serves on into, in its data dir:
+/// `{data_dir}/ipc-port`. The port is a wish, not a promise (see
+/// [`free_port`]), so whoever serves on it says which one it is.
+pub const PORT_FILE: &str = "ipc-port";
+
+/// The IPC ports Nia served on before its own port range began: 0.1.0's
+/// production port, and the one Nia v3's Windows install serves beside it.
+///
+/// An install upgrading from 0.1.0 has its engine on the old port, holding
+/// the very same data dir (and the very same token) this app talks with —
+/// so that engine is this install's engine, and it is used as it is
+/// ("one already serving that port is used as it is"). The RPC protocol
+/// didn't change, so nothing has to be started for the upgrade to be
+/// seamless; the old engine then follows the new bundle by itself
+/// (crates/update `SupersededRestart`).
+///
+/// These are probed with the data dir's own token, so an engine that isn't
+/// this install's (the upstream Zeron's, on 27654, with its own data dir
+/// and token) refuses it, and is ignored.
+pub const LEGACY_IPC_PORTS: &[u16] = &[27654, 27655];
+
+/// Whether `port` is free on the loopback right now: nothing is listening
+/// on it.
+pub fn port_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// A port to serve on: `preferred` itself when it's free, else the first
+/// free one after it (up to [`PORT_SEARCH`] tries). `None` when none is.
+///
+/// The engine's port is the one thing two Nia installs on one machine can
+/// fight over: this app's engine and an unrelated program (or another
+/// app's) hold the same port, and neither can move. So the port is a
+/// starting wish, not a promise: the engine that serves on it writes it
+/// to its data dir ([`PORT_FILE`]) and the others read it from there.
+pub fn free_port(preferred: u16) -> Option<u16> {
+    if port_free(preferred) {
+        return Some(preferred);
+    }
+    (1..=PORT_SEARCH).find_map(|step| {
+        let port = preferred.checked_add(step)?;
+        port_free(port).then_some(port)
+    })
+}
+
+/// How many ports after the preferred one are tried for a free one.
+pub const PORT_SEARCH: u16 = 32;
+
+/// The port the engine in `data_dir` says it serves on, if it says.
+pub fn served_port(data_dir: &Path) -> Option<u16> {
+    let raw = std::fs::read_to_string(data_dir.join(PORT_FILE)).ok()?;
+    raw.trim().parse().ok()
+}
+
+/// Say in `data_dir` which port the engine serves on.
+pub fn publish_port(data_dir: &Path, port: u16) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_dir)?;
+    std::fs::write(data_dir.join(PORT_FILE), format!("{port}\n"))
+}
+
 /// Reap `child` whenever it exits, so a background engine that stops while
 /// the app runs never lingers as a zombie.
 pub fn reap(mut child: Child) {
@@ -328,5 +388,38 @@ mod tests {
         let app = dir.path().join("nia");
         let error = exec_helper(&app, [OsString::from("headless")]);
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// A port nobody holds is the one asked for; one somebody holds (an
+    /// unrelated program, another Nia install) moves the engine to the
+    /// next free one instead of leaving it unable to start.
+    #[test]
+    fn a_taken_port_moves_to_the_next_free_one() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = listener.local_addr().unwrap().port();
+        assert!(!port_free(taken), "the listener holds it");
+        let chosen = free_port(taken).expect("a free port after it");
+        assert_ne!(chosen, taken, "the held one is not served on");
+        assert!(port_free(chosen));
+        // A free port is served on as it is.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        drop(listener);
+        assert_eq!(free_port(free), Some(free));
+    }
+
+    /// The port the engine says it serves on, in its data dir: what
+    /// whoever talks to it asks there.
+    #[test]
+    fn the_served_port_is_read_from_the_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(served_port(dir.path()), None, "no engine has said yet");
+        publish_port(dir.path(), 28654).unwrap();
+        assert_eq!(served_port(dir.path()), Some(28654));
+        // Another engine's port replaces it.
+        publish_port(dir.path(), 28655).unwrap();
+        assert_eq!(served_port(dir.path()), Some(28655));
+        // Nothing readable is no port, not a wrong one.
+        std::fs::write(dir.path().join(PORT_FILE), "not a port\n").unwrap();
+        assert_eq!(served_port(dir.path()), None);
     }
 }

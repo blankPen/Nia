@@ -3311,6 +3311,12 @@
       "old_tip": "Its engine is older than this version needs. Open About & updates to go back to Stable.",
       "short_old": "Needs a newer engine"
     },
+    "problem": {
+      "no_engine": "Nia has no engine to start. Reinstall Nia, or set NIA_ZGX_ENGINE_BIN to an nia-engine binary.",
+      "held_by_other": "Another Nia engine holds this data folder but isn't answering. Quit the other Nia (or stop its engine) and try again.",
+      "no_port": "No free port is left for Nia's engine. Free one up (an old Nia engine still running?) and try again.",
+      "start_failed": "Nia's engine didn't start. Reinstall Nia, or run it from a terminal to see the error."
+    },
     "quit": {
       "working": "{n, plural, one {# chat is still working.} other {# chats are still working.}}",
       "detail": "Keep running in the background until they finish, or stop them now?",

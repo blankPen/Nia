@@ -9,8 +9,8 @@
 #   scripts/smoke.sh --explore  only launch (app + engine) and print how to reach them
 #   scripts/smoke.sh --step x   run the steps up to and including x
 #
-# Isolated: never the production engine (27654, ~/.comet-native) or the
-# staging one (27871, ~/.nia-staging). The app runs on a frozen copy of
+# Isolated: never the production engine (28654, ~/.comet-native) or the
+# staging one (28871, ~/.nia-staging). The app runs on a frozen copy of
 # ui/ (NIA_ZGX_UI), so other saves under ui/ can't reload it mid-run, in a
 # small corner window that keeps no frame (NIA_ZGX_FRAME), as a renamed
 # binary (macOS keys a window's saved frame by the process's name).

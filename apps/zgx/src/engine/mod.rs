@@ -185,7 +185,12 @@ impl Engine {
     /// token): for a helper process of this app's own that talks to it
     /// directly (src/terminal.rs's bridge).
     pub fn ipc_endpoint(&self) -> Option<(u16, std::path::PathBuf)> {
-        self.config.as_ref().ok().map(|c| (c.port, c.data_dir.clone()))
+        self.config.as_ref().ok().map(|c| {
+            // The port the engine serves on: it may have moved to the next
+            // free one when something else held the one it asked for.
+            let port = nia_launch::served_port(&c.data_dir).unwrap_or(c.port);
+            (port, c.data_dir.clone())
+        })
     }
 
     /// How this app reaches and starts its engine (none: refused).
@@ -245,6 +250,18 @@ impl Engine {
     /// a connection, it's not asked.)
     pub fn unreachable(&self) -> bool {
         says_unreachable(self.config.is_err(), self.answered.get(), self.can_start(), self.down_since.get().elapsed())
+    }
+
+    /// Why this app has no engine, when it hasn't got one and waiting
+    /// won't help: what the user is told (the UI shows it). `None` while
+    /// an engine may still come.
+    pub fn problem(&self) -> Option<manager::Problem> {
+        // With a connection there is no problem; after one drops, what
+        // keeps the next from coming is still the user's to see.
+        if self.rpc.borrow().is_some() {
+            return None;
+        }
+        self.spawner.borrow().problem()
     }
 
     /// Whether this app can start an engine, should none answer.
@@ -371,7 +388,7 @@ impl Engine {
             if !nia_launch::data_dir_held(&config.data_dir) {
                 self.spawner.borrow_mut().start_if_due(config);
             }
-            match rpc::connect(config.port, token.clone()).await {
+            match dial_engine(config, token.clone()).await {
                 Ok(rpc) => {
                     delay = Duration::from_millis(250);
                     said = None;
@@ -382,6 +399,7 @@ impl Engine {
                     *self.rpc.borrow_mut() = Some(rpc.clone());
                     self.scope.borrow_mut().take();
                     self.restarting.set(false);
+                    self.spawner.borrow_mut().reached();
                     // Which workspace it opened: whether a session change
                     // needs it started again.
                     let (me, info) = (self.clone(), rpc.clone());
@@ -465,6 +483,76 @@ const STALE_TOKEN_WAIT: Duration = Duration::from_secs(60);
 /// has; to a minute while the engine keeps refusing the same token.
 fn next_delay(delay: Duration, stale_token: bool) -> Duration {
     (delay * 2).min(if stale_token { STALE_TOKEN_WAIT } else { Duration::from_secs(3) })
+}
+
+/// Dial the engine: the port it says it serves on (its data dir's
+/// `ipc-port`), else the one this app asked for.
+///
+/// The said port is a leftover when the engine died (the file outlives
+/// it), so the port asked for is tried too: an engine that came back on
+/// it must be reachable. A refusal (a token the engine doesn't know) is
+/// the engine's own answer and is passed on as it is — the engine is
+/// there, and it says so.
+///
+/// The ports Nia served on before its own range (crates/launch's
+/// [`LEGACY_IPC_PORTS`]) are tried last: an install upgrading from 0.1.0
+/// has its engine on the old port, holding this same data dir and this
+/// same token — so that engine is this install's, and the upgrade must be
+/// seamless. A refusal there (the upstream Zeron's engine on 27654, with
+/// another data dir and another token) is ignored: it isn't ours.
+async fn dial_engine(config: &Config, token: Option<String>) -> Result<Rpc, DialError> {
+    dial_engine_on(config, token, nia_launch::LEGACY_IPC_PORTS).await
+}
+
+/// [`dial_engine`] with the older ports to try last named: the tests
+/// name ports of their own.
+async fn dial_engine_on(
+    config: &Config,
+    token: Option<String>,
+    legacy: &[u16],
+) -> Result<Rpc, DialError> {
+    let served = nia_launch::served_port(&config.data_dir);
+    // The said port first (where our engine says it is), then the one
+    // asked for (where it will be if it moved and hasn't said yet).
+    // A said port nobody serves on is a leftover from an engine that died:
+    // asking it would only wait out the dial's timeout.
+    if let Some(port) =
+        served.filter(|port| *port != config.port && !nia_launch::port_free(*port))
+    {
+        if let Ok(rpc) = rpc::connect(port, token.clone()).await {
+            return Ok(rpc);
+        }
+    }
+    // The port asked for is where our engine belongs: its answer is the
+    // one that counts. A refusal there means an engine is there and
+    // doesn't know us (a stale token, or one that isn't ours).
+    match rpc::connect(config.port, token.clone()).await {
+        Ok(rpc) => Ok(rpc),
+        Err(error) => {
+            // No engine answered on the port this app asked for. An engine
+            // of ours may be serving on an older port: it holds this data
+            // dir (the lock), so it is this install's engine — an install
+            // upgrading from 0.1.0 has its engine on the old port, with
+            // this same data dir and this same token, and the upgrade is
+            // seamless. Another app's engine there (the upstream Zeron's,
+            // with another data dir and another token) is refused, and
+            // ignored: it isn't ours.
+            if nia_launch::data_dir_held(&config.data_dir) {
+                for port in legacy {
+                    if *port == config.port {
+                        continue;
+                    }
+                    if let Ok(rpc) = rpc::connect(*port, token.clone()).await {
+                        eprintln!(
+                            "nia-zgx: engine: using the engine on {port} (the port Nia used before its own range)"
+                        );
+                        return Ok(rpc);
+                    }
+                }
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Whether a call keeps waiting for a connection past its time.
@@ -592,5 +680,122 @@ mod tests {
         assert!(!keeps_waiting(true, true));
         assert!(!says_unreachable(false, true, true, Duration::from_secs(1)));
         assert!(says_unreachable(false, true, true, CONNECT_WAIT));
+    }
+
+    /// The engine says which port it serves on (it may have moved to the
+    /// next free one when something else held the one it asked for), and
+    /// the app dials it there.
+    #[cfg(unix)]
+    #[test]
+    fn the_engine_is_dialled_where_it_says_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        // An engine on a port of its own, accepting this data dir's token.
+        let served = engine_on_legacy_port(dir.path(), "the-token");
+        // The port this app asked for has nothing on it.
+        let config = Config::for_test(free_port(), dir.path().to_path_buf());
+        nia_launch::publish_port(&config.data_dir, served).unwrap();
+        let rpc = run(dial_engine_on(&config, Some("the-token".into()), &[]));
+        assert!(
+            rpc.is_ok(),
+            "the engine on the port it published was not used"
+        );
+    }
+
+    /// An engine on an older port, holding this data dir and answering with
+    /// this data dir's token: it is this install's engine (an install
+    /// upgrading from 0.1.0 has exactly that), and it is used as it is.
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_on_an_older_port_holding_this_data_dir_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        // The data dir's token, and an engine that refuses any other.
+        std::fs::write(dir.path().join("ipc-token"), "the-token").unwrap();
+        let legacy = engine_on_legacy_port(dir.path(), "the-token");
+        // The data dir is held: an engine of this install's has it.
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(dir.path().join("engine.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert!(nia_launch::data_dir_held(dir.path()), "the lock is held");
+        // The port this app asked for has nothing on it.
+        let wanted = free_port();
+        let config = Config::for_test(wanted, dir.path().to_path_buf());
+        let rpc = run(dial_engine_on(&config, Some("the-token".into()), &[legacy]));
+        assert!(rpc.is_ok(), "the engine on the older port was not used");
+        drop(lock);
+    }
+
+    /// An engine on an older port that refuses this data dir's token: it is
+    /// another app's engine (the upstream Zeron's, with another data dir),
+    /// and it is not used.
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_on_an_older_port_refusing_the_token_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ipc-token"), "the-token").unwrap();
+        let legacy = engine_on_legacy_port(dir.path(), "another-token");
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(dir.path().join("engine.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert!(nia_launch::data_dir_held(dir.path()));
+        let wanted = free_port();
+        let config = Config::for_test(wanted, dir.path().to_path_buf());
+        let rpc = run(dial_engine_on(&config, Some("the-token".into()), &[legacy]));
+        assert!(rpc.is_err(), "another app's engine was used");
+        drop(lock);
+    }
+
+    /// A port nothing holds: one the OS picks and hands back.
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    /// An engine serving on a port of its own, accepting the handshake
+    /// only with `token`, and keeping the connection open.
+    #[cfg(unix)]
+    fn engine_on_legacy_port(data_dir: &std::path::Path, token: &str) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = match tungstenite::accept_hdr(stream, |request: &tungstenite::http::Request<()>, response: tungstenite::http::Response<()>| {
+                let bearer = request
+                    .headers()
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.strip_prefix("Bearer "))
+                    .unwrap_or_default();
+                if bearer == token {
+                    Ok(response)
+                } else {
+                    let mut response = response;
+                    *response.status_mut() = tungstenite::http::StatusCode::UNAUTHORIZED;
+                    Err(response.map(|_| Some(String::new())))
+                }
+            }) {
+                Ok(socket) => socket,
+                Err(_) => return,
+            };
+            // A connection that stays open: the app reads it as connected.
+            loop {
+                match socket.read() {
+                    Ok(_) => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        let _ = data_dir;
+        port
     }
 }
