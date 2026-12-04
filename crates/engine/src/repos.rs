@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::{StreamExt, stream};
+use pinyin::ToPinyin;
 use sha2::{Digest, Sha256};
 
 use nia_proto::{
@@ -1615,13 +1616,16 @@ impl Repos {
     /// - a title-slug collision gets a stable 6-hex suffix (hash of the worktree
     ///   path); a collision on THAT too fails.
     ///
+    /// `hint` is the titling model's branch slug when it gave one, else the
+    /// title (see [`worktree_branch_from_hint`]).
+    ///
     /// Returns the branch the worktree ends up on (re-read after the rename so a
     /// concurrent external checkout always wins the metadata race).
     pub async fn rename_worktree_branch(
         &self,
         worktree_path: &Path,
         expected_branch: &str,
-        title: &str,
+        hint: &str,
     ) -> Result<String, EngineError> {
         let current = self.current_branch(worktree_path).await?;
         let folder = worktree_path
@@ -1631,7 +1635,7 @@ impl Repos {
         if current != expected_branch || expected_branch != format!("nia/{folder}") {
             return Ok(current);
         }
-        let preferred = worktree_branch_from_title(title);
+        let preferred = worktree_branch_from_hint(hint);
         if preferred == current {
             return Ok(current);
         }
@@ -2452,24 +2456,60 @@ fn canonical_search_root(root: &Path) -> Result<PathBuf, EngineError> {
 }
 
 /// Turn a generated chat title into the semantic portion of a Nia branch
-/// (port of nia's `worktreeBranchFromTitle`). Nia NFKD-normalizes accented
-/// letters first; native keeps it ASCII-only (generated titles are Title Case
-/// English), so non-ASCII characters collapse into the `-` separator.
+/// (port of nia's `worktreeBranchFromTitle`). Kept for callers that only have
+/// a title; a chat's real branch comes from the titling model's own slug —
+/// see [`worktree_branch_from_hint`].
 pub fn worktree_branch_from_title(title: &str) -> String {
+    worktree_branch_from_hint(title)
+}
+
+/// The branch for a chat, under `nia/`.
+///
+/// `hint` is normally the titling model's own `branch` slug (an English
+/// kebab-case fragment, which passes through untouched), and the chat title
+/// only when the model gave no slug. Han characters are transliterated to
+/// plain pinyin instead of being dropped, so a Chinese title still names its
+/// branch instead of collapsing every chat to `nia/update`.
+pub fn worktree_branch_from_hint(hint: &str) -> String {
+    let slug = slug_fragment(hint);
+    format!("nia/{}", if slug.is_empty() { "update" } else { &slug })
+}
+
+/// Lower-case `[a-z0-9]` words joined by single `-`, at most 48 characters.
+/// Han characters become plain pinyin; everything else that is not an ASCII
+/// letter or digit separates words. An accidental `nia/` prefix a model may
+/// still emit is stripped before the caller adds its own.
+fn slug_fragment(text: &str) -> String {
     let mut slug = String::new();
-    for c in title.trim().chars() {
+    for c in text.trim().chars() {
         if matches!(c, '\'' | '"' | '`') {
             continue; // dropped entirely (cafe's → cafes), not a separator
         }
         if c.is_ascii_alphanumeric() {
             slug.push(c.to_ascii_lowercase());
-        } else if !slug.is_empty() && !slug.ends_with('-') {
+            continue;
+        }
+        if let Some(pinyin) = c.to_pinyin() {
+            if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+            slug.push_str(pinyin.plain());
+            continue;
+        }
+        if !slug.is_empty() && !slug.ends_with('-') {
             slug.push('-');
         }
     }
-    slug.truncate(48);
+    // A model may return `nia/…` despite the prompt; the caller adds the
+    // namespace itself, so fold the slash into the fragment.
     let slug = slug.trim_matches('-');
-    format!("nia/{}", if slug.is_empty() { "update" } else { slug })
+    let slug = slug.strip_prefix("nia-").unwrap_or(slug);
+    slug.chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        .take(48)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
 }
 
 fn bounded_field(value: &str, max_chars: usize) -> String {
