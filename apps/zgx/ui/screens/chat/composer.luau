@@ -1199,7 +1199,9 @@ local function Composer(): Node
 			value = shared.text,
 			atoms = shared.atoms,
 			placeholder = ui.t("chat.composer.placeholder"),
-			expanded = shown_new,
+			-- Every chat's composer opens out two lines tall, a new chat's
+			-- and a session's alike (the same height as it starts in).
+			expanded = true,
 			snap = snap,
 			menus_below = shown_new,
 			running = running,

@@ -357,6 +357,11 @@ test("a compact transcript folds each reply's work into one group, its reply sho
 	expect(app:has('~"First I\'ll look around the tests."')).to_be(false)
 	expect(app:has('~"It passes now"')).to_be(true)
 	-- Opened, its work shows: what it said, and its tools' group.
+	-- (At this size the summary stands at the clip's top edge, where focus
+	-- scrolls it under the pointer mid-click: a reader scrolls a little
+	-- first.)
+	app:scroll("#transcript", -120)
+	settle(app)
 	app:click('role:button "Worked for 12s"')
 	settle(app)
 	expect(app:wait('~"First I\'ll look around the tests."', { timeout_ms = 1000 })).to_be(true)
