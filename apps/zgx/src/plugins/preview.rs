@@ -93,6 +93,7 @@ pub const BLOCKED: &[&str] = &[
     "sessions.remove_device",
     "projects.clone",
     "projects.delete",
+    "projects.scan",
     "engine.restart",
     // Managed MCP servers and their OAuth/credential flows.
     "mcp.upsert",
