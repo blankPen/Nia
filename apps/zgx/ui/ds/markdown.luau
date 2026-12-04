@@ -596,12 +596,14 @@ local function chip_icon(icon: { [string]: any }): { [string]: any }
 end
 
 -- A mention in a prompt (Nia's `[name](nia-file:path)`, a chat's
--- `nia-chat:`): a chip in the line, as Nia's sent bubble draws it
--- (transcript.rs `user_bubble_text`, composer/chip.rs `paint_chip`): its
--- name in the body's ink on the composer chip's wash, corner 5, its file's
--- icon (or a chat's) before it. Its click is the document's `open`.
+-- `nia-chat:`, a terminal's `nia-terminal:`): a chip in the line, as Nia's
+-- sent bubble draws it (transcript.rs `user_bubble_text`, composer/chip.rs
+-- `paint_chip`): its name in the body's ink on the composer chip's wash,
+-- corner 5, its file's icon (or a chat's, or a terminal's) before it. Its
+-- click is the document's `open`.
 local function mention_chip(span: { [any]: any }, target: string, name: string)
 	local chat = string.match(target, "^nia%-chat:") ~= nil
+	local terminal = string.match(target, "^nia%-terminal:") ~= nil
 	local dir = string.sub(target, -1) == "/"
 	-- (Its icon by its file's own name: a reply's link may say it in other
 	-- words, `[the config](src/config.rs:12)`.)
@@ -624,6 +626,8 @@ local function mention_chip(span: { [any]: any }, target: string, name: string)
 	span.radius = CHIP_RADIUS
 	span.icon = if chat
 		then chip_icon { src = "assets/icons/ui/side-chat.svg", tint = "$nia.chip.glyph" }
+		elseif terminal
+		then chip_icon { src = "assets/icons/ui/terminal.svg", tint = "$nia.chip.glyph" }
 		else chip_icon { src = `assets/icons/files/{set}/{FileIcon.of(if string.find(file, ".", 1, true) or dir then file else name, dir)}.svg` }
 end
 
@@ -954,6 +958,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 				if
 					string.match(r.a, "^nia%-file:")
 					or string.match(r.a, "^nia%-chat:")
+					or string.match(r.a, "^nia%-terminal:")
 					or (chip and chip.file)
 				then
 					mention_chip(span, r.a, r.x)

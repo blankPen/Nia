@@ -43,6 +43,9 @@
 --                                 of the session's panel (the one already
 --                                 showing it, else a new one); nil: an
 --                                 empty browser tab (screens/panel/browser)
+--   Panel.open_terminal(session, id, device?)  a terminal a chat mentions,
+--                                 in the session's panel: its tab if open
+--                                 already, else one that attaches to it
 --   Panel.toggle_files()          ⌘E: the panel's Files tab in front, or closed
 --   Panel.toggle_terminal()       ⌘J: the same for a terminal
 --   Panel.step_tab(by)            ⌃Tab/⌃⇧Tab while the panel has the keyboard
@@ -524,6 +527,23 @@ function M.open_file(session: any, path: string, project: any?, at: any?)
 	if set_files then
 		set_files(true)
 	end
+end
+
+-- The terminal a chat mentions (`nia-terminal:<id>`), in `session`'s panel:
+-- its tab if one shows it already, else a new tab that attaches to it (its
+-- engine terminal was opened for that chat, so it lives on its device).
+function M.open_terminal(session: any, id: string, device: string?, project: any?)
+	local k = state.key(session, project)
+	if not k then
+		return
+	end
+	for _, tab in state.of(k).tabs do
+		if tab.kind == "terminal" and tab.terminal == id then
+			state.activate(k, tab.id)
+			return
+		end
+	end
+	state.open(k, "terminal", { terminal = id, device = device })
 end
 
 -- A web link (a chat's, with "Open links in Nia" on) in `session`'s

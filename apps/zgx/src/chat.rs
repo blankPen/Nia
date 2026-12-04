@@ -25,7 +25,8 @@
 //! failed):
 //!   chat.open(id?) (an action)    watch that chat, the last one let go
 //!   chat.catalog (an action)      the models, looked up again
-//!   chat.send(req)                run a message, or queue it while a turn runs
+//!   chat.send(req)                run a message; while a turn runs, steer it
+//!                                 into the turn (`busy` = "steer") or queue it
 //!   chat.interrupt(id)
 //!   chat.respond({ id, request, decision = "once" | "always" | "deny" |
 //!                  "answer", values?, text? })
@@ -3147,6 +3148,28 @@ impl View {
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
         if !fresh && chats.running(&id) {
+            // A message typed while the turn runs goes in as Settings has it:
+            // steered into the live turn, or queued for its end. Only an agent
+            // that takes a word mid-turn can be steered; a steer carries no
+            // files and no other agent or model either, so a message with
+            // those (or an agent that reads only between turns) still waits in
+            // the queue. Steering never interrupts a turn.
+            let steer = req.field("busy").map(text).as_deref() == Some("steer")
+                && paths.is_empty()
+                && !runs_otherwise(&chat["config"], &config)
+                && chats.steers(config["harness"].as_str().unwrap_or_default());
+            if steer {
+                // The prompt joins the transcript once it lands, and the
+                // pending copy goes with it: nothing is queued here.
+                let steer = json!({ "kind": "steer", "messageId": message_id, "prompt": words });
+                return match command(&id, steer).await {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        self.mark_failed(&id, &message_id, None);
+                        Err(e)
+                    }
+                };
+            }
             // Queued: it shows in the queue, not the transcript.
             self.forget_pending(&id, &message_id);
             self.publish_messages();

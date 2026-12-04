@@ -704,9 +704,13 @@ async fn a_credential_decided_while_preparing_keeps_the_parked_session() {
         side_chats_only: Default::default(),
         code_mode: Default::default(),
     }));
-    registry.set_account_environment(Arc::new(DecidedWhilePreparing(Arc::new(Mutex::new(None)))));
     let core = EngineCore::assemble(&dir, Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
+    // `assemble` installs the agent-accounts provider; this test's deciding
+    // one replaces it afterwards.
+    core.registry.set_account_environment(Arc::new(DecidedWhilePreparing(
+        Arc::new(Mutex::new(None)),
+    )));
     pre_title(&core);
 
     queue_run(&core, "first", "/tmp", "msg-user-1");

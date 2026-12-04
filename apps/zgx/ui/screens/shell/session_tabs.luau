@@ -5,6 +5,11 @@
 -- drag reorders them, its × closes the tab, and a split with it (the sessions go on,
 -- in the sidebar).
 --
+-- One tab and no other isn't shown as a tab but as the window's title: the
+-- chat's project (its tile and name, which leads to a new chat in it), a slash,
+-- then the chat's own name, taking the room a title may. The strip's own
+-- affordances come back with a second tab.
+--
 --   session_tabs.Strip { window_x = fn, width = fn, start = fn, right = fn }
 
 local ds = require("@ds")
@@ -21,6 +26,9 @@ local splits = require("@app/screens/shell/split")
 local M = {}
 
 local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 160, 20
+-- The one tab there is shows as the window's title: the chat's project, a slash,
+-- the chat's name -- and the name takes the room a title may, before it fades.
+local LABEL_WIDE, PROJECT_MAX = 720, 160
 local SLIDE = { duration = 150, ease = "out(3)" }
 local FADE, FADE_RATE = 36, 12
 -- A tab's stacked tiles, as a fanned hand of cards: at most this many, and for each
@@ -75,6 +83,21 @@ local shown = ui.computed(function(): { string }
 	end
 	return out
 end)
+
+-- One tab and no other: it's the window's title, not a tab. Tabs exist to
+-- tell apart what's open — a wash under the one chosen, and with the others
+-- a tile for each one's panes — and with one there is nothing to tell apart:
+-- its chrome would be a chip round a title that has nowhere else to be.
+local function only(): boolean
+	return #shown:get() == 1
+end
+
+-- The one chat, alone in the strip: the window's title — its project, then its
+-- name. (A tab of several chats keeps its tiles: they're its panes' faces, on
+-- the strip with it or not.)
+local function bare(key: string): boolean
+	return only() and #splits.panes(key) <= 1
+end
 
 -- A tab's panes, as many as show (`STACK`), the one focused last first: the ones
 -- focused in that order, then the rest as they stand in the split.
@@ -299,6 +322,88 @@ local function title(id: string): string
 	return if c then c.title else ""
 end
 
+-- The lone tab's leading part, as the window's title has it: the chat's
+-- project, its tile and name. A click on it is a way to a new chat in that
+-- project (a chat in none: "No project", and a new chat in none).
+local ProjectChip = ui.component(function(props: { chat: string }): Node
+	local hovered = ui.use_state(false)
+	local function project(): any
+		return project_of(chat_of(props.chat))
+	end
+	return ui.row {
+		id = "session-tab-project",
+		h_full = true,
+		shrink = 0,
+		gap = "$nia.space.tight",
+		items = "center",
+		rounded = "$radius.sm",
+		cursor = "pointer",
+		pl = ui.raw(2, "the chip's own inset, inside the tab's"),
+		pr = ui.raw(2, "the chip's own inset, inside the tab's"),
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		on_click = function()
+			local p = project()
+			route.new_chat(if p then p.id else "none")
+		end,
+		ui.presence(function(): string
+			local p = project()
+			return if p then p.id else "\0loose"
+		end, function(which: string): Node
+			if which == "\0loose" then
+				return ds.Tile { size = TILE, inside = ds.Icon { name = "side-chat", size = 14 } }
+			end
+			local function now(): any
+				return project()
+			end
+			return ds.Tile {
+				size = TILE,
+				label = function(): string?
+					local p = now()
+					return if p then p.name else nil
+				end,
+				hue = function(): string?
+					local p = now()
+					return if p then look.of(p).hue else nil
+				end,
+				src = function(): string?
+					local p = now()
+					return if p then look.of(p).src else nil
+				end,
+				emoji = function(): string?
+					local p = now()
+					return if p then look.of(p).emoji else nil
+				end,
+				project = function(): string?
+					local p = now()
+					return if p then p.id else nil
+				end,
+			}
+		end, { shrink = 0 }),
+		ds.FadeText {
+			function(): string
+				local p = project()
+				return if p then p.name else ui.t("shell.palette.no_project"):get()
+			end,
+			max_w = PROJECT_MAX,
+			min_w = 0,
+			text_size = "$font.size.sm",
+			weight = "$font.weight.medium",
+			-- (Under the pointer, the name lifts to the chat's ink: a way on,
+			-- not just a name.)
+			color = function(): string
+				return if hovered:get() then "$text.primary" else "$text.secondary"
+			end,
+		},
+	}
+end)
+
+-- The window's title's slash: its project, cut from the chat's name.
+local function slash(): Node
+	return ui.text { "/", shrink = 0, color = "$text.tertiary", text_size = "$font.size.sm", aria_hidden = true }
+end
+
 -- What a tab shows, still (the tab lifted by a drag, and the drag's
 -- preview): its tiles as they stand, its title, and room for its end.
 -- (Nothing here eases: a drag's preview has no clock for it.)
@@ -320,7 +425,10 @@ local function still_face(key: string): Node
 			pane_tile(key, at),
 		})
 	end
-	return ui.row {
+	-- (The one chat alone stands as the window's title: its project's tile and
+	-- name, a slash, then its own name.)
+	local single = bare(key)
+	local row: { any } = {
 		grow = 1,
 		min_w = 0,
 		h_full = true,
@@ -328,9 +436,42 @@ local function still_face(key: string): Node
 		pr = ui.raw(4, "the tab's inset"),
 		gap = "$nia.space.tight",
 		items = "center",
-		ui.div(places),
-		ds.FadeText { title(key), max_w = LABEL_MAX, min_w = 0, grow = 1, text_size = "$font.size.sm", weight = "$font.weight.medium" },
 	}
+	if single then
+		local p = project_of(chat_of(face(key)))
+		table.insert(row, ui.row {
+			h_full = true,
+			shrink = 0,
+			gap = "$nia.space.tight",
+			items = "center",
+			pl = ui.raw(2, "the chip's own inset, inside the tab's"),
+			pr = ui.raw(2, "the chip's own inset, inside the tab's"),
+			(if p
+				then ds.Tile { size = TILE, label = p.name, hue = look.of(p).hue, src = look.of(p).src, emoji = look.of(p).emoji, project = p.id }
+				else ds.Tile { size = TILE, inside = ds.Icon { name = "side-chat", size = 14 } }),
+			ds.FadeText {
+				if p then p.name else ui.t("shell.palette.no_project"),
+				max_w = PROJECT_MAX,
+				min_w = 0,
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+		})
+		table.insert(row, slash())
+	else
+		table.insert(row, ui.div(places))
+	end
+	table.insert(row, ds.FadeText {
+		title(key),
+		max_w = if only() then LABEL_WIDE else LABEL_MAX,
+		min_w = 0,
+		grow = 1,
+		text_size = "$font.size.sm",
+		weight = "$font.weight.medium",
+		color = if single then "$text.primary" else nil,
+	})
+	return ui.row(row)
 end
 
 local Tab = ui.component(function(props: { chat: string, strip: any }): Node
@@ -394,6 +535,11 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 			-- others take the hover wash, `TabStrip.Wash`. Pressed, any darkens.)
 			active = { bg = "$pressed" },
 			color = function(): string
+				-- (Alone, the window's title: its ink a little under full, so it
+				-- reads as the window's, not as the page's heading.)
+				if only() then
+					return "$nia.title"
+				end
 				return if active() or hovered:get() then "$text.primary" else "$text.secondary"
 			end,
 			on_hover = function(inside: boolean)
@@ -477,18 +623,45 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				route.open_session(face(id))
 				return true
 			end,
-			TabStrip.Wash(function(): boolean
+			-- (Under the pointer, a lone title doesn't take a wash: there's no
+			-- other tab for the wash to tell it from.)
+			ui.show(function(): boolean
+				return not only()
+			end, TabStrip.Wash(function(): boolean
 				return (hovered:get() or held:get()) and not active()
-			end),
-			tile(id),
+			end)),
+			-- (The one chat alone: the window's title, its project before its name;
+			-- else its panes' tiles, telling it from the strip's others.)
+			ui.presence(function(): string
+				if bare(id) then
+					return "project"
+				end
+				return id
+			end, function(which: string): Node
+				return if which == "project" then ProjectChip { chat = face(id) } else tile(id)
+			end, { shrink = 0 }),
+			ui.show(function(): boolean
+				return bare(id)
+			end, slash()),
 			ds.FadeText {
 				function(): string
 					return title(id)
 				end,
-				max_w = LABEL_MAX,
+				-- (Alone, the window's title, and takes the room a title may.)
+				max_w = function(): number
+					return if only() then LABEL_WIDE else LABEL_MAX
+				end,
 				min_w = 0,
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
+				color = function(): string
+					-- (Alone, the window's title: the chat's name in full ink, over
+					-- its project's quieter one.)
+					if only() then
+						return "$text.primary"
+					end
+					return if active() or hovered:get() then "$text.primary" else "$text.secondary"
+				end,
 			},
 			ui.row {
 				w = SLOT,
@@ -673,7 +846,11 @@ function M.Strip(props: { window_x: () -> number, width: () -> number, start: ()
 					relative = true,
 					gap = "$nia.space.hair",
 					items = "center",
-					strip.Highlight(),
+					-- (The chosen tab's wash: none while it's the only one,
+					-- where it would be a chip round the window's title.)
+					ui.show(function(): boolean
+						return not only()
+					end, strip.Highlight()),
 					ui.each(strip.order, function(id: string): Node
 						return Tab { chat = id, strip = strip }
 					end, {

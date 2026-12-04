@@ -34,6 +34,11 @@
 //!   terminal.write { id, device?, text }     typed into it, as if from the
 //!                                            keyboard (an agent's sign-in
 //!                                            command, run for you)
+//!   terminal.list { chat?, device? }         the terminals open there, for
+//!                                            the composer's `@` menu:
+//!                                            [{ id, chatId?, cwd, shell,
+//!                                            cols, rows, busy, exited,
+//!                                            idleSeconds }]
 //! (`target` as src/files.rs's: { chat?, space?, device?, root? }).
 
 use std::{
@@ -79,6 +84,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         call_for("WriteTerminal", &arg, params).await?;
         Ok(Value::Nil)
     } });
+    // Read-only: the composer's `@` menu names the terminals already open.
+    // (The app's own, as the rest are: a plugin opens no `@` menu.)
+    crate::plugins::app_async_action(&host, "terminal.list", |arg| async move {
+        let mut params = Map::new();
+        if let Some(chat) = opt_text(arg.field("chat")) {
+            params.insert("chatId".into(), Json::String(chat));
+        }
+        if let Some(device) = crate::files::route_to(opt_text(arg.field("device"))).await {
+            params.insert("targetDeviceId".into(), Json::String(device));
+        }
+        let reply = engine::get().call("ListTerminals", Json::Object(params)).await.map_err(said)?;
+        Ok(crate::plugins::json_value(&reply))
+    });
 }
 
 fn text(value: Option<&Value>) -> String {

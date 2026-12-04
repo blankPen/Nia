@@ -3727,7 +3727,7 @@ dependencies = [
 
 [[package]]
 name = "nia"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3757,7 +3757,7 @@ dependencies = [
 
 [[package]]
 name = "nia-audio"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cpal 0.18.2",
@@ -3769,7 +3769,7 @@ dependencies = [
 
 [[package]]
 name = "nia-cli"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3786,7 +3786,7 @@ dependencies = [
 
 [[package]]
 name = "nia-client"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3825,7 +3825,7 @@ dependencies = [
 
 [[package]]
 name = "nia-doc"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "loro",
@@ -3840,7 +3840,7 @@ dependencies = [
 
 [[package]]
 name = "nia-engine"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3873,11 +3873,13 @@ dependencies = [
  "nia-proto",
  "nia-rpc",
  "nia-sync",
+ "nia-term",
  "nia-term-link",
  "nia-theme",
  "nia-update",
  "nia-visual",
  "notify 7.0.0",
+ "pinyin",
  "portable-pty",
  "reqwest",
  "ring",
@@ -3904,11 +3906,11 @@ dependencies = [
 
 [[package]]
 name = "nia-env"
-version = "0.3.23"
+version = "0.1.0"
 
 [[package]]
 name = "nia-harness"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3943,7 +3945,7 @@ dependencies = [
 
 [[package]]
 name = "nia-launch"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -3952,14 +3954,14 @@ dependencies = [
 
 [[package]]
 name = "nia-markdown"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "nia-mcp"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3987,7 +3989,7 @@ dependencies = [
 
 [[package]]
 name = "nia-mobile"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "nia-client",
@@ -4017,14 +4019,14 @@ dependencies = [
 
 [[package]]
 name = "nia-mobile-bindgen"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "nia-notify"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "objc",
  "sha2",
@@ -4033,11 +4035,11 @@ dependencies = [
 
 [[package]]
 name = "nia-orb"
-version = "0.3.23"
+version = "0.1.0"
 
 [[package]]
 name = "nia-plugin-guard"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -4045,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "nia-preview"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4075,11 +4077,11 @@ dependencies = [
 
 [[package]]
 name = "nia-preview-label"
-version = "0.3.23"
+version = "0.1.0"
 
 [[package]]
 name = "nia-proto"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "pulldown-cmark",
@@ -4090,7 +4092,7 @@ dependencies = [
 
 [[package]]
 name = "nia-rpc"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4111,7 +4113,7 @@ dependencies = [
 
 [[package]]
 name = "nia-sync"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4139,7 +4141,7 @@ dependencies = [
 
 [[package]]
 name = "nia-syntax"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "thiserror 2.0.20",
  "tree-sitter",
@@ -4174,14 +4176,14 @@ dependencies = [
 
 [[package]]
 name = "nia-term"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
 ]
 
 [[package]]
 name = "nia-term-link"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4198,7 +4200,7 @@ dependencies = [
 
 [[package]]
 name = "nia-text"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "core-foundation 0.10.1",
  "core-graphics",
@@ -4215,7 +4217,7 @@ dependencies = [
 
 [[package]]
 name = "nia-theme"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4230,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "nia-update"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -4248,11 +4250,11 @@ dependencies = [
 
 [[package]]
 name = "nia-veil"
-version = "0.3.23"
+version = "0.1.0"
 
 [[package]]
 name = "nia-visual"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -4264,7 +4266,7 @@ dependencies = [
 
 [[package]]
 name = "nia-visual-gpu"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "image",
  "nia-visual",
@@ -4275,7 +4277,7 @@ dependencies = [
 
 [[package]]
 name = "nia-voice"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "cpal 0.17.3",
@@ -4293,7 +4295,7 @@ dependencies = [
 
 [[package]]
 name = "nia-voice-media"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "nia-proto",
@@ -4308,7 +4310,7 @@ dependencies = [
 
 [[package]]
 name = "nia-voice-session"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -4942,6 +4944,12 @@ name = "pin-utils"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b870d8c151b6f2fb93e84a13146138f05d02ed11c7e7c54f8826aaaf7c9f184"
+
+[[package]]
+name = "pinyin"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e225f595052d9c46045755be4b8d7950b6d9f3c33e0c0b74ba58f11bbfa8c64b"
 
 [[package]]
 name = "piper"
@@ -8928,7 +8936,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "0.3.23"
+version = "0.1.0"
 dependencies = [
  "tiny-skia",
  "ttf-parser",

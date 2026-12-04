@@ -12,11 +12,13 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
+use futures::future::BoxFuture;
 use sha2::{Digest as _, Sha256};
 
+use nia_engine::agent_accounts::SignInInstaller;
 use nia_engine::{
     AgentAccounts, AgentAccountsConfig, EngineCore, HarnessRegistry, Repos, Uploads,
-    worktree_branch_from_title,
+    worktree_branch_from_hint, worktree_branch_from_title,
 };
 use nia_harness::mock::MockHarness;
 use nia_proto::{
@@ -1053,6 +1055,111 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
     core.shutdown().await;
 }
 
+/// The titling reply carries `{title, branch}`: the title keeps the user's
+/// language, the branch is the model's ASCII slug — not a transliteration of
+/// the Chinese title.
+#[tokio::test]
+async fn titling_e2e_uses_the_model_branch_slug() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo_dir = tmp.path().join("repo");
+    init_repo(&repo_dir).await;
+    let repos = Repos::with_worktrees_root(
+        &tmp.path().join("data"),
+        "device-test",
+        tmp.path().join("worktrees"),
+    );
+    let worktree = repos
+        .create_worktree(&repo_dir, "main")
+        .await
+        .expect("worktree");
+
+    let core = assemble_with_mock(
+        &tmp.path().join("data"),
+        vec![
+            AgentEvent::TextDelta {
+                text: "```json\n{\"title\":\"添加深色模式\",\"branch\":\"add-dark-mode-toggle\"}\n```".into(),
+            },
+            AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: None,
+            },
+        ],
+    );
+    let chat_id = "chat-title-2";
+    core.workspace
+        .create_space(
+            "space-title",
+            &core.device_id,
+            &repo_dir.to_string_lossy(),
+            None,
+            true,
+        )
+        .expect("create space");
+    core.workspace
+        .create_chat(
+            chat_id,
+            Some("space-title"),
+            None,
+            None,
+            Some(worktree.path.clone()),
+        )
+        .expect("create chat");
+    core.workspace
+        .set_chat_branch(chat_id, &worktree.branch)
+        .expect("set branch");
+
+    let request = nia_proto::RunRequest {
+        mcp: None,
+        prompt: "添加深色模式".into(),
+        harness: None,
+        model: None,
+        reasoning: None,
+        model_options: serde_json::Map::new(),
+        cwd: worktree.path.clone(),
+        sandbox: SandboxLevel::WorkspaceWrite,
+        auto_approve: true,
+        access: Default::default(),
+        plan: false,
+        code_mode: false,
+        nia_mcp_only: false,
+        attachments: Vec::new(),
+        worktree: None,
+        resume: None,
+        env: Default::default(),
+        extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
+    };
+    core.sessions
+        .dispatch(chat_id, HarnessId::Mock, request, None)
+        .await
+        .expect("dispatch");
+
+    let chat = wait_for("chat title", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref().is_some_and(|t| !t.is_empty()))
+    })
+    .await;
+    assert_eq!(chat.title.as_deref(), Some("添加深色模式"));
+    assert_eq!(chat.branch.as_deref(), Some("nia/add-dark-mode-toggle"));
+    let head = tokio::process::Command::new("git")
+        .args(["branch", "--show-current"])
+        .current_dir(&worktree.path)
+        .output()
+        .await
+        .expect("git");
+    assert_eq!(
+        String::from_utf8_lossy(&head.stdout).trim(),
+        "nia/add-dark-mode-toggle"
+    );
+    core.shutdown().await;
+}
+
 #[tokio::test]
 async fn rename_worktree_branch_guards_and_collisions() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -1117,6 +1224,31 @@ async fn rename_worktree_branch_guards_and_collisions() {
         worktree_branch_from_title("Cafe's Dark Mode"),
         "nia/cafes-dark-mode"
     );
+
+    // The model's own slug is used as written, namespace folded in once.
+    assert_eq!(
+        worktree_branch_from_hint("add-dark-mode"),
+        "nia/add-dark-mode"
+    );
+    assert_eq!(
+        worktree_branch_from_hint("nia/add-dark-mode"),
+        "nia/add-dark-mode"
+    );
+    assert_eq!(
+        worktree_branch_from_hint("feat/add search"),
+        "nia/feat-add-search"
+    );
+
+    // A Chinese hint transliterates instead of collapsing to `nia/update`.
+    assert_eq!(
+        worktree_branch_from_hint("添加深色模式"),
+        "nia/tian-jia-shen-se-mo-shi"
+    );
+    assert_eq!(
+        worktree_branch_from_hint("重构 session 标题生成"),
+        "nia/zhong-gou-session-biao-ti-sheng-cheng"
+    );
+    assert!(worktree_branch_from_hint("添加深色模式").is_ascii());
 }
 
 // ---------------------------------------------------------------------------
@@ -1362,6 +1494,15 @@ async fn cursor_slot_swap_round_trip() {
 async fn cursor_login_flow_spawns_shim_and_auto_activates() {
     let dir = tempfile::tempdir().expect("tmp");
     let (accounts, config) = test_accounts(dir.path());
+    // The fake shim IS Cursor's binary for this flow: don't let the host's
+    // real install state (cursor-agent on PATH, ~/.cursor/sdk/auth.json)
+    // decide between signing in and installing the CLI first.
+    accounts.override_installer(SignInInstaller {
+        installed: Arc::new(|_| true),
+        install: Arc::new(|_| -> BoxFuture<'static, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }),
+    });
 
     // Fake shim: in login mode, emit the auth-url frame, write the minted
     // store file where the engine pointed us, exit 0. Mirrors the real shim's

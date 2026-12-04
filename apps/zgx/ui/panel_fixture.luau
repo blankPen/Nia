@@ -38,6 +38,9 @@ end
 tapi.status = function(_id: string, _device: string?): any
 	return settle({ busy = busy:peek(), exited = false })
 end
+tapi.list = function(_target: any): any
+	return settle({})
+end
 tapi.close = function(id: string, _device: string?): any
 	term_note(`close:{id}`)
 	return settle(nil)

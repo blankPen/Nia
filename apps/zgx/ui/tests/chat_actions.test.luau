@@ -305,6 +305,25 @@ test("⌘↩ sends under \"mod_enter\", where ↩ breaks the line", function()
 	expect(app:state("calls")).to_contain("send:s2:Two")
 end)
 
+test("a message sent mid-turn steers by default, or queues as Settings has it", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	open(app, "s2")
+	app:command("start_reply")
+	settle(app)
+	app:type('role:textbox "Message"', "Go left instead")
+	app:key("Enter")
+	settle(app)
+	expect(app:state("calls")).to_contain("busy:steer")
+	-- Settings → General can park them for the turn's end instead.
+	app:set_state("settings_busy_send", "queue")
+	settle(app)
+	app:type('role:textbox "Message"', "After this turn")
+	app:key("Enter")
+	settle(app)
+	expect(app:state("calls")).to_contain("busy:queue")
+end)
+
 test("Escape stops the running agent only with the setting on", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -339,6 +358,11 @@ test("a compact transcript folds each reply's work into one group, its reply sho
 	expect(app:has('~"First I\'ll look around the tests."')).to_be(false)
 	expect(app:has('~"It passes now"')).to_be(true)
 	-- Opened, its work shows: what it said, and its tools' group.
+	-- (At this size the summary stands at the clip's top edge, where focus
+	-- scrolls it under the pointer mid-click: a reader scrolls a little
+	-- first.)
+	app:scroll("#transcript", -120)
+	settle(app)
 	app:click('role:button "Worked for 12s"')
 	settle(app)
 	expect(app:wait('~"First I\'ll look around the tests."', { timeout_ms = 1000 })).to_be(true)

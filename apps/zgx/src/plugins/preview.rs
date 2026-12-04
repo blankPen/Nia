@@ -104,6 +104,7 @@ pub const BLOCKED: &[&str] = &[
     "sessions.rename_project",
     "sessions.rename_device",
     "sessions.set_project_icon",
+    "projects.scan",
     "projects.clone",
     "projects.delete",
     "engine.restart",

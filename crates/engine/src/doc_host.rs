@@ -161,7 +161,9 @@ const RELAY_BACKOFF_CAP: std::time::Duration = std::time::Duration::from_secs(30
 const RELAY_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const RELAY_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// Hosts below this stamped engine version don't serve `RelayCommand`.
-const RELAY_MIN_VERSION: (u64, u64, u64) = (0, 2, 12);
+/// Nia reset the version to 0.1.0 for its first release; every Nia build has
+/// the method, so the upstream-era floor (0.2.12) no longer applies.
+const RELAY_MIN_VERSION: (u64, u64, u64) = (0, 1, 0);
 
 /// Edge connection config. The bearer is a **provider**, never a snapshot:
 /// every room (re)connect and HTTP request mints a fresh self-signed relay

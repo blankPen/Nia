@@ -1104,15 +1104,17 @@
         "all": "Nothing to mention yet",
         "files": "No files",
         "chats": "No other chats",
+        "terminals": "No open terminals",
         "attachments": "Nothing attached to this message"
       },
       "none": {
         "all": "Nothing matches “{q}”",
         "files": "No files match “{q}”",
         "chats": "No chats match “{q}”",
+        "terminals": "No terminals match “{q}”",
         "attachments": "No attachments match “{q}”"
       },
-      "placeholder": "Search files, chats, attachments"
+      "placeholder": "Search files, chats, terminals, attachments"
     }
   },
   "settings": {
@@ -1130,6 +1132,12 @@
         "terms": "enter return submit modifier keyboard composer",
         "enter": "Shift Enter starts a new line.",
         "mod_enter": "Enter starts a new line."
+      },
+      "busy_send": {
+        "label": "Messages sent while the agent works",
+        "terms": "queue steer busy mid-turn send follow-up",
+        "steer": "Steered into the turn when the agent takes one; queued otherwise.",
+        "queue": "Queued for the turn's end."
       },
       "compact_mode": {
         "label": "Compact mode",
@@ -1219,6 +1227,10 @@
       "send_with": {
         "enter": "Enter",
         "mod_enter": "{key}"
+      },
+      "busy_send": {
+        "steer": "Steer",
+        "queue": "Queue"
       }
     },
     "search": {
@@ -1771,6 +1783,22 @@
       },
       "find": "Find a project",
       "add": "Add project",
+      "scan": "Scan local projects",
+      "scan_title": "Scan local projects",
+      "scan_body": "Folders this Mac's coding agents have worked in. Pick the ones to add.",
+      "scanning": "Looking through Claude Code, Codex and OpenCode session logs…",
+      "scan_failed": "Couldn't scan local projects",
+      "scan_again": "Scan again",
+      "scan_none": "No new projects found",
+      "scan_none_body": "Everything this Mac's agents have worked in is a project already, or isn't a git repository.",
+      "scan_truncated": "Older projects aren't shown.",
+      "scan_select_all": "Select all",
+      "scan_import": "{n, plural, one {Import # project} other {Import # projects}}",
+      "scan_import_none": "Import projects",
+      "scan_importing": "Importing…",
+      "scan_added": "{n, plural, one {Added # project} other {Added # projects}}",
+      "scan_added_some": "{n, plural, one {# couldn't be added.} other {# couldn't be added.}}",
+      "scan_couldnt_add": "Couldn't add the projects",
       "device_gone": "A removed device",
       "its_device": "its device",
       "sessions": "{n, plural, one {# session} other {# sessions}}",
@@ -2760,6 +2788,14 @@
       "title": "Make it yours",
       "body": "Pick a look. You can change it any time in Settings."
     },
+    "projects": {
+      "title": "Your projects",
+      "body": "Nia found projects this Mac's coding agents have worked in. Add the ones you want here.",
+      "skip": "Skip for now",
+      "import": "{n, plural, one {Import # project} other {Import # projects}}",
+      "importing": "Importing…",
+      "couldnt_add_some": "{n, plural, one {# project couldn't be added.} other {# projects couldn't be added.}}"
+    },
     "pairing": {
       "title": "Pair this device",
       "line": "Pair with a device you already use. Your chats and agents then stay in step across your devices.",
@@ -2901,6 +2937,9 @@
     "chat_links": {
       "untitled": "Untitled chat"
     },
+    "terminal_links": {
+      "untitled": "Terminal"
+    },
     "invocations": {
       "couldnt_list": "Commands couldn't be listed"
     },
@@ -2966,6 +3005,7 @@
       "mention_sections": {
         "files": "Files",
         "chats": "Chats",
+        "terminals": "Terminals",
         "attachments": "Attachments"
       },
       "attachment_kind": {

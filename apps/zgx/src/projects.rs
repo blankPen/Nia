@@ -13,6 +13,10 @@
 //!                                                relative, is_repo } }, indexing }`
 //!                                                (an empty query warms it)
 //!   projects.release_home { device, remote }     its home search let go
+//!   projects.scan                                this Mac's agent session logs:
+//!                                                `{ projects = { { path, name,
+//!                                                sources, lastActiveAt } },
+//!                                                truncated }`
 //!   projects.clone { device, remote, url, parent } the repository's `{ path,
 //!                                                name }`, cloned under `parent`
 //!   projects.create { device, path, git, repo? } the new project's id
@@ -64,6 +68,16 @@ pub fn install(host: &ScriptHost) {
     crate::plugins::app_async_action(&host, "projects.release_home", |arg| async move {
         let _ = call("ReleaseHomeFolderSearch", json!({}), &arg).await;
         Ok(Value::Nil)
+    });
+    // The project folders this Mac's agents have worked in (Claude Code,
+    // Codex, OpenCode), deduplicated to their repositories by the engine.
+    crate::plugins::app_async_action(&host, "projects.scan", |_arg| {
+        let allowed = crate::plugins::preview::refuse("projects.scan");
+        async move {
+            allowed?;
+            let found = engine::get().call("ScanLocalProjects", json!({})).await?;
+            Ok(value(&found))
+        }
     });
     crate::plugins::app_async_action(&host, "projects.clone", |arg| { let allowed = crate::plugins::preview::refuse("projects.clone"); async move { allowed?;
         let url = field(&arg, "url").ok_or("Type the repository's address")?;

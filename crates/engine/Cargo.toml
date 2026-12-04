@@ -32,6 +32,9 @@ loro.workspace = true
 tokio.workspace = true
 futures.workspace = true
 nia-term-link.workspace = true
+# ReadTerminal renders a terminal's replay window through the same emulator
+# the app draws with.
+nia-term.workspace = true
 async-trait.workspace = true
 # Agents' Nia MCP tools, served by the engine itself (`nia_mcp::http`).
 nia-mcp.workspace = true
@@ -53,6 +56,7 @@ libc.workspace = true
 gethostname.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 sha2.workspace = true
+pinyin.workspace = true
 reqwest.workspace = true
 # A large chat2 checkpoint sent in parts, sliced from one buffer.
 bytes = "1"

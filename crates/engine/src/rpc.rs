@@ -555,6 +555,15 @@ struct TerminalIdParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ReadTerminalParams {
+    terminal_id: String,
+    /// Newest lines of output to return.
+    #[serde(default)]
+    lines: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SubscribeTerminalParams {
     terminal_id: String,
     #[serde(default)]
@@ -2507,6 +2516,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_DRIVES
             | methods::SEARCH_HOME_FOLDERS
             | methods::RELEASE_HOME_FOLDER_SEARCH
+            | methods::SCAN_LOCAL_PROJECTS
             | methods::SEARCH_FILES
             | methods::LIST_WORKSPACE_DIRECTORY
             | methods::SEARCH_WORKSPACE_FILES
@@ -2553,6 +2563,8 @@ fn forwardable(method: &str) -> bool {
             | methods::RESIZE_TERMINAL
             | methods::CLOSE_TERMINAL
             | methods::TERMINAL_STATUS
+            | methods::LIST_TERMINALS
+            | methods::READ_TERMINAL
             // A command runs on the device it names.
             | methods::RUN_COMMAND
             | methods::READ_COMMAND_OUTPUT
@@ -5346,6 +5358,12 @@ impl RpcService for EngineRpc {
                 self.repos.release_home_folder_search();
                 RpcReply::value(&serde_json::json!({}))
             }
+            methods::SCAN_LOCAL_PROJECTS => {
+                let result = crate::project_scan::scan()
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&result)
+            }
             methods::LIST_DRIVES => {
                 let drives = self
                     .repos
@@ -5818,6 +5836,18 @@ impl RpcService for EngineRpc {
                     .status(&p.terminal_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
+            }
+            methods::LIST_TERMINALS => {
+                let chat = params.get("chatId").and_then(|c| c.as_str());
+                RpcReply::value(&self.terminals.list(chat))
+            }
+            methods::READ_TERMINAL => {
+                let p: ReadTerminalParams = parse_params(params)?;
+                let log = self
+                    .terminals
+                    .read(&p.terminal_id, p.lines)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&log)
             }
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;
@@ -6885,6 +6915,8 @@ mod tests {
         assert!(!is_stream_method(methods::SEARCH_WORKSPACE_CONTENT));
         assert!(forwardable(methods::SEARCH_HOME_FOLDERS));
         assert!(forwardable(methods::RELEASE_HOME_FOLDER_SEARCH));
+        assert!(forwardable(methods::SCAN_LOCAL_PROJECTS));
+        assert!(!is_stream_method(methods::SCAN_LOCAL_PROJECTS));
         assert!(!is_stream_method(methods::READ_WORKSPACE_FILE));
         assert!(!is_stream_method(methods::WRITE_WORKSPACE_FILE));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));

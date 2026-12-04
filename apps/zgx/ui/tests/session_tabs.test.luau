@@ -668,13 +668,18 @@ test("the chosen tab's wash glides to the tab chosen", function()
 end)
 
 -- The tab for a chat alone, replaced as you navigate by one just as wide (both
--- titles as long as a tab's may show), still stands on the chosen tab's wash.
+-- titles as long as a tab's may show), still stands on the chosen tab's wash
+-- beside another tab (one tab alone has no wash: it's the window's title).
 test("a chat alone's tab replaced by one as wide still has the chosen tab's wash", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1400, 1000)
 	app:frames(30)
 	app:command("long_titles")
 	app:frames(10)
+	app:set_state("inset_split_trees", {
+		{ kind = "row", key = "pair", children = { { kind = "leaf", id = "a3" }, { kind = "leaf", id = "b1" } } },
+	})
+	app:frames(30)
 	open(app, "Desktop app performance investigation, first pass")
 	expect(app:wait("#session-tab-chosen", { timeout_ms = 2000 })).to_be(true)
 	local first = box(app, "#session-tab-a1")
@@ -689,6 +694,45 @@ test("a chat alone's tab replaced by one as wide still has the chosen tab's wash
 	local pill = box(app, "#session-tab-chosen")
 	expect(math.abs(pill.x - tab.x) <= 0.5).to_be(true)
 	expect(math.abs(pill.w - tab.w) <= 0.5).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+-- The one tab there is stands as the window's title: the chat's project, a
+-- slash, then the chat's name. A second tab brings the tab's tiles and wash.
+test("one tab shows as the chat's project, a slash, then its name", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1400, 1000)
+	app:frames(30)
+	open(app, "Fix the build")
+	expect(app:has("#session-tab-a1")).to_be(true)
+	expect(app:has("#session-tab-project")).to_be(true)
+	expect(app:has("#session-tab-chosen")).to_be(false)
+	local strip = app:tree("#session-tabs")
+	expect(strip).to_contain("Atlas")
+	expect(strip).to_contain("/")
+	expect(strip).to_contain("Fix the build")
+	-- (A tab of two chats beside it: the strip is tabs again, a1's among them.)
+	app:set_state("inset_split_trees", {
+		{ kind = "row", key = "pair", children = { { kind = "leaf", id = "a3" }, { kind = "leaf", id = "b1" } } },
+		{ kind = "leaf", id = "a1" },
+	})
+	app:frames(30)
+	expect(app:has("#session-tab-project")).to_be(false)
+	expect(app:wait("#session-tab-a1-tile-1", { timeout_ms = 2000 })).to_be(true)
+	expect(app:wait("#session-tab-chosen", { timeout_ms = 2000 })).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+-- The project's name is a way to a new chat in it.
+test("a click on the lone tab's project opens a new chat in that project", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1400, 1000)
+	app:frames(30)
+	open(app, "Fix the build")
+	app:click("#session-tab-project")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/")
+	expect(app:state("shell_project")).to_be("atlas")
 	expect(app:error()).to_be_nil()
 end)
 

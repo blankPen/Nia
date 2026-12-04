@@ -1104,15 +1104,17 @@
         "all": "暂无可提及的内容",
         "files": "没有文件",
         "chats": "没有其他对话",
+        "terminals": "没有打开的终端",
         "attachments": "这条消息没有附件"
       },
       "none": {
         "all": "没有与“{q}”匹配的内容",
         "files": "没有与“{q}”匹配的文件",
         "chats": "没有与“{q}”匹配的对话",
+        "terminals": "没有与“{q}”匹配的终端",
         "attachments": "没有与“{q}”匹配的附件"
       },
-      "placeholder": "搜索文件、对话和附件"
+      "placeholder": "搜索文件、对话、终端和附件"
     }
   },
   "settings": {
@@ -1130,6 +1132,12 @@
         "terms": "回车 发送 提交 修饰键 键盘 输入框 enter return submit modifier keyboard composer",
         "enter": "按 Shift Enter 换行。",
         "mod_enter": "按 Enter 换行。"
+      },
+      "busy_send": {
+        "label": "智能体工作时发送的消息",
+        "terms": "队列 排队 引导 插话 忙碌 追问 发送 queue steer busy mid-turn send follow-up",
+        "steer": "智能体能接话时引导进当前轮次，否则排队等这一轮结束。",
+        "queue": "排队，等这一轮结束。"
       },
       "compact_mode": {
         "label": "紧凑模式",
@@ -1219,6 +1227,10 @@
       "send_with": {
         "enter": "Enter",
         "mod_enter": "{key}"
+      },
+      "busy_send": {
+        "steer": "引导",
+        "queue": "排队"
       }
     },
     "search": {
@@ -1771,6 +1783,22 @@
       },
       "find": "查找项目",
       "add": "添加项目",
+      "scan": "扫描本地项目",
+      "scan_title": "扫描本地项目",
+      "scan_body": "此电脑的编码智能体用过的文件夹。勾选要添加的项目。",
+      "scanning": "正在查看 Claude Code、Codex 和 OpenCode 的会话记录…",
+      "scan_failed": "无法扫描本地项目",
+      "scan_again": "重新扫描",
+      "scan_none": "没有发现新项目",
+      "scan_none_body": "此电脑的智能体用过的文件夹都已经是项目，或者不是 git 仓库。",
+      "scan_truncated": "更早的项目未显示。",
+      "scan_select_all": "全选",
+      "scan_import": "导入 {n} 个项目",
+      "scan_import_none": "导入项目",
+      "scan_importing": "正在导入…",
+      "scan_added": "已添加 {n} 个项目",
+      "scan_added_some": "{n} 个未能添加。",
+      "scan_couldnt_add": "无法添加这些项目",
       "device_gone": "已移除的设备",
       "its_device": "其设备",
       "sessions": "{n, plural, other {# 个会话}}",
@@ -2760,6 +2788,14 @@
       "title": "打造你的专属外观",
       "body": "选择一种外观。你可以随时在设置中更改。"
     },
+    "projects": {
+      "title": "你的项目",
+      "body": "Nia 找到了此电脑的编码智能体用过的项目。勾选你想在此使用的项目。",
+      "skip": "暂时跳过",
+      "import": "导入 {n} 个项目",
+      "importing": "正在导入…",
+      "couldnt_add_some": "{n} 个项目未能添加。"
+    },
     "pairing": {
       "title": "配对这台设备",
       "line": "与一台你在用的设备配对。之后你的对话和智能体会在你的各台设备间保持同步。",
@@ -2901,6 +2937,9 @@
     "chat_links": {
       "untitled": "未命名对话"
     },
+    "terminal_links": {
+      "untitled": "终端"
+    },
     "invocations": {
       "couldnt_list": "无法列出命令"
     },
@@ -2966,6 +3005,7 @@
       "mention_sections": {
         "files": "文件",
         "chats": "对话",
+        "terminals": "终端",
         "attachments": "附件"
       },
       "attachment_kind": {

@@ -946,6 +946,33 @@ pub struct HomeFolderSearchResult {
     pub indexing: bool,
 }
 
+/// `ScanLocalProjects`: a project directory seen in this host's agent session
+/// logs (Claude Code, Codex, OpenCode), resolved to the git repository that
+/// holds it. Worktrees report their main repository; temporary folders and
+/// non-repositories are left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedProject {
+    /// Absolute path of the repository root on the host.
+    pub path: String,
+    /// The folder's name, the default project name.
+    pub name: String,
+    /// Which agents' logs this folder was found in: "claude", "codex",
+    /// "opencode", most useful first.
+    pub sources: Vec<String>,
+    /// The newest session seen for it, as an RFC 3339 instant.
+    pub last_active_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScanResult {
+    pub projects: Vec<ScannedProject>,
+    /// True when the candidate cap dropped some older projects.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// A browse root beyond home: a mounted drive/volume (or the system root).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1938,6 +1965,49 @@ pub struct TerminalSession {
 pub struct TerminalStatus {
     pub busy: bool,
     pub exited: bool,
+}
+
+/// One live PTY session on the owning device (`ListTerminals` reply).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalInfo {
+    pub id: String,
+    /// The chat this terminal was opened for, when one (chat panels; a
+    /// project canvas has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    pub cwd: String,
+    /// Shell basename (`zsh`, `bash`, …).
+    pub shell: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// A program other than the shell is in its foreground.
+    pub busy: bool,
+    /// Its shell has exited (the replay window remains for a while).
+    pub exited: bool,
+    /// Seconds since it last produced output or took input.
+    pub idle_seconds: u64,
+}
+
+/// A terminal's output as plain text (`ReadTerminal` reply).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalLog {
+    pub terminal_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    pub cwd: String,
+    pub shell: String,
+    /// The newest lines of its output, terminal control sequences resolved.
+    pub text: String,
+    /// The terminal's output sequence at this snapshot.
+    pub seq: u64,
+    /// Older output was left out (more lines or bytes than asked for).
+    pub truncated: bool,
+    pub busy: bool,
+    pub exited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
 }
 
 /// One `SubscribeTerminal` stream item. `seq` is a per-terminal monotonic counter
