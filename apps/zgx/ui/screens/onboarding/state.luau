@@ -2,7 +2,7 @@
 -- save shows the step being worked on; `NIA_ZGX_STEP` (through the host's
 -- `onboarding.start`) picks where a launch starts.
 
-export type Step = "signin" | "appearance" | "username" | "providers" | "done"
+export type Step = "signin" | "appearance" | "username" | "projects" | "providers" | "done"
 export type Path = "signed_in" | "skipped"
 export type Appearance = "system" | "dark" | "light"
 -- What sign-in was started for: a new account, or one already had.
@@ -13,11 +13,12 @@ export type SignIn = "ready" | "waiting" | "failed"
 local M = {}
 
 -- The two ways through, in order. Signed in: the look, the account's
--- name, and the agents. Without an account: the look and the agents. Both
--- open on sign-in and end on done.
+-- name, the projects its agents have worked in, and the agents. Without an
+-- account: the look, the projects and the agents. Both open on sign-in and
+-- end on done.
 M.PATHS = {
-	signed_in = { "signin", "appearance", "username", "providers", "done" },
-	skipped = { "signin", "appearance", "providers", "done" },
+	signed_in = { "signin", "appearance", "username", "projects", "providers", "done" },
+	skipped = { "signin", "appearance", "projects", "providers", "done" },
 } :: { [Path]: { Step } }
 
 -- Someone who already had Nia, first in this interface: the intro, then only
@@ -35,6 +36,9 @@ export type Scope = "account" | "device"
 M.PAGES = {
 	appearance = "device",
 	username = "account",
+	-- What this Mac's agents have worked in is this Mac's to know; importing
+	-- them makes projects, not a synced preference.
+	projects = "device",
 	providers = "device",
 } :: { [string]: Scope }
 -- Pages that announce something (a release's what's new): finishing setup

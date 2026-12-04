@@ -1,10 +1,10 @@
 -- Onboarding: a step at a time in setup's window (ds.Onboarding.Frame),
 -- each step its own module with its footer, the numbered ones with their
 -- dots. Two ways through (state.PATHS): signed in, the look, the account's
--- name and the agents; without an account, the look and the agents. Sign-in
--- opens both, and You're all set ends them. A session that was kept starts
--- on the look, and an account that already has its username passes over
--- claiming one.
+-- name, the projects its agents have worked in and the agents; without an
+-- account, the look, the projects and the agents. Sign-in opens both, and
+-- You're all set ends them. A session that was kept starts on the look, and
+-- an account that already has its username passes over claiming one.
 
 local ds = require("@ds")
 local Onboarding = ds.Onboarding
@@ -14,6 +14,7 @@ local signin = require("@self/signin")
 local auth = require("@account/auth")
 local username = require("@self/username")
 local appearance = require("@self/appearance")
+local projects = require("@self/projects")
 local providers = require("@self/providers")
 local done = require("@self/done")
 
@@ -86,6 +87,9 @@ local STEPS: { [state.Step]: () -> Node } = {
 			on_has_one = actions.has_username,
 			on_signed_out = actions.signed_out,
 		}
+	end,
+	projects = function()
+		return projects(nav("projects") :: any)
 	end,
 	providers = function()
 		return providers(nav("providers") :: any)

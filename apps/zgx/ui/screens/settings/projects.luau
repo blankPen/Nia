@@ -14,6 +14,12 @@
 -- project arriving, renamed or removed changes its row alone. Before the
 -- engine answers, skeleton rows hold their place; with no engine, a callout
 -- says so; none at all, the way to add one.
+--
+-- "Scan local projects" reads this Mac's coding-agent session logs (Claude
+-- Code, Codex, OpenCode) and offers the repositories they've worked in, the
+-- five most recently used ticked, for one import. Folders this Mac already
+-- has a project for are left out (account/project_scan holds the scan;
+-- setup's Projects step uses the same list).
 
 local ds = require("@ds")
 local Menu = require("@ds/menu")
@@ -21,6 +27,8 @@ local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
 local projects = require("@account/projects")
+local scan = require("@account/project_scan")
+local scan_list = require("@app/screens/project_scan")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
 local look = require("@app/screens/shell/project_look")
@@ -51,6 +59,8 @@ local removing_name = ui.state("settings_project_removing_name", "")
 local said_last = ""
 local removing_open = ui.state("settings_project_removing_open", false)
 local removing_busy = ui.state("settings_project_removing_busy", false)
+-- Scanning this Mac's agent session logs, in a dialog of its own.
+local scan_open = ui.state("settings_project_scan_open", false)
 
 -- A session's live states that hold a run open on its device.
 local RUNNING: { [string]: boolean } = { working = true, waiting = true, input = true }
@@ -473,6 +483,47 @@ local function add_project()
 	require("@app/screens/shell/add_project").open()
 end
 
+-- The scan dialog, opened fresh: last time's candidates and ticks are let
+-- go, and the logs read again.
+local function open_scan()
+	scan.reset()
+	scan.scan()
+	scan_open:set(true)
+end
+
+-- Importing what's ticked, then saying how it went and closing.
+local function import_scanned()
+	scan.import(function(result: { imported: number, failed: number })
+		scan_open:set(false)
+		if result.imported > 0 then
+			toast.show {
+				title = ui.t("settings.projects.scan_added", { n = result.imported }):get(),
+				body = if result.failed > 0
+					then ui.t("settings.projects.scan_added_some", { n = result.failed }):get()
+					else nil,
+				tone = if result.failed > 0 then "danger" else "success",
+			}
+		elseif result.failed > 0 then
+			toast.show {
+				title = ui.t("settings.projects.scan_couldnt_add"):get(),
+				body = ui.t("settings.projects.scan_added_some", { n = result.failed }):get(),
+				tone = "danger",
+			}
+		end
+	end)
+end
+
+-- The scan dialog's way on: how many it would add.
+local function scan_confirm_label(): string
+	local n = scan.selected_count:get()
+	if scan.importing:get() then
+		return ui.t("settings.projects.scan_importing"):get()
+	elseif n == 0 then
+		return ui.t("settings.projects.scan_import_none"):get()
+	end
+	return ui.t("settings.projects.scan_import", { n = n }):get()
+end
+
 local function list_kind(): string
 	if #groups:get() > 0 then
 		return "projects"
@@ -546,6 +597,12 @@ function M.view(): Node
 					w = 180,
 					name = ui.t("settings.projects.find") :: any,
 				},
+				ds.Button {
+					ui.t("settings.projects.scan"),
+					size = "sm",
+					tone = "secondary",
+					on_click = open_scan,
+				},
 				ds.Button { ui.t("settings.projects.add"), size = "sm", on_click = add_project },
 			},
 			search.anchor(
@@ -557,6 +614,29 @@ function M.view(): Node
 					mode = "wait",
 				})
 			),
+		},
+		ds.Dialog {
+			open = scan_open,
+			title = ui.t("settings.projects.scan_title") :: any,
+			body = ui.t("settings.projects.scan_body") :: any,
+			size = "md",
+			dismissable = true,
+			-- (An import on its way holds the dialog until it's done.)
+			hold = function(): boolean
+				return scan.importing:get()
+			end,
+			confirm = {
+				label = scan_confirm_label,
+				keep_open = true,
+				busy = function(): boolean
+					return scan.importing:get()
+				end,
+				disabled = function(): boolean
+					return scan.importing:get() or scan.selected_count:get() == 0 or not scan.ready:get()
+				end,
+				on_click = import_scanned,
+			},
+			scan_list.list(),
 		},
 		ds.Dialog {
 			open = removing_open,
