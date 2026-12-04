@@ -20,7 +20,7 @@ Download the latest release for your platform from [GitHub Releases](https://git
 - **Windows** — `nia-<version>-windows-x86_64-setup.exe`
 - **Linux** — `nia-<version>-linux-<arch>.tar.gz`, then run its `install.sh`
 
-No account or network connection is needed; sessions stay on your device. The desktop app is built on [zgx](https://github.com/blankPen/zgx) (native Rust with a hot-reloading Luau UI supporting plugins, templates, and themes) and updates itself.
+No account or network connection is needed; sessions stay on your device. The desktop app is built on [zgx](https://github.com/zeronsh/zgx) (native Rust with a hot-reloading Luau UI supporting plugins, templates, and themes) and updates itself.
 
 ## Headless (CLI)
 

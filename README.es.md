@@ -14,7 +14,7 @@ Descarga la última versión para tu plataforma desde [GitHub Releases](https://
 - **Windows** — `nia-<version>-windows-x86_64-setup.exe`
 - **Linux** — `nia-<version>-linux-<arch>.tar.gz` y luego ejecuta el `install.sh` que incluye
 
-No necesitas cuenta ni conexión a internet; las sesiones se quedan en tu dispositivo. La app de escritorio está construida sobre [zgx](https://github.com/blankPen/zgx) (Rust nativo con interfaz Luau de recarga en caliente, plugins, plantillas y temas) y se actualiza sola.
+No necesitas cuenta ni conexión a internet; las sesiones se quedan en tu dispositivo. La app de escritorio está construida sobre [zgx](https://github.com/zeronsh/zgx) (Rust nativo con interfaz Luau de recarga en caliente, plugins, plantillas y temas) y se actualiza sola.
 
 ## Modo headless (CLI)
 

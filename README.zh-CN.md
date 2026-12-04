@@ -14,7 +14,7 @@
 - **Windows** — `nia-<version>-windows-x86_64-setup.exe`
 - **Linux** — `nia-<version>-linux-<arch>.tar.gz`，解压后运行里面的 `install.sh`
 
-不用账号，也不用联网，会话就存在这台设备上。桌面应用基于 [zgx](https://github.com/blankPen/zgx) 构建（原生 Rust 与支持热重载的 Luau 界面，支持插件、模板和主题），并会自动更新。
+不用账号，也不用联网，会话就存在这台设备上。桌面应用基于 [zgx](https://github.com/zeronsh/zgx) 构建（原生 Rust 与支持热重载的 Luau 界面，支持插件、模板和主题），并会自动更新。
 
 ## 无界面运行（CLI）
 

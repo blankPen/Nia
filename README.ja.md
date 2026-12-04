@@ -14,7 +14,7 @@
 - **Windows** — `nia-<version>-windows-x86_64-setup.exe`
 - **Linux** — `nia-<version>-linux-<arch>.tar.gz` を展開し、中の `install.sh` を実行
 
-アカウントもネットワーク接続も不要で、セッションはお使いのデバイスに保存されます。デスクトップアプリは [zgx](https://github.com/blankPen/zgx)（プラグイン・テンプレート・テーマに対応したネイティブ Rust ＋ ホットリロード対応 Luau UI）で構築されており、自動でアップデートされます。
+アカウントもネットワーク接続も不要で、セッションはお使いのデバイスに保存されます。デスクトップアプリは [zgx](https://github.com/zeronsh/zgx)（プラグイン・テンプレート・テーマに対応したネイティブ Rust ＋ ホットリロード対応 Luau UI）で構築されており、自動でアップデートされます。
 
 ## ヘッドレス実行（CLI）
 
