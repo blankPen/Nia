@@ -1019,6 +1019,12 @@ const BADGE_PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72,
 /// `viewer`, and what the plugin asked: each run of gh, each link opened
 /// (`open_url`), each picture fetched (`fetch`).
 fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
+    viewer_with_storage(github, None)
+}
+
+/// `viewer_with`, its `ui.persist` saved under `storage` when there is one
+/// (two windows on one directory start from what the first saved).
+fn viewer_with_storage(github: serde_json::Value, storage: Option<PathBuf>) -> (TestApp, Heard) {
     let entry = crate::ui_dir().join("github_viewer_fixture.luau");
     let item = builtin("github");
     let github = world(github);
@@ -1027,6 +1033,10 @@ fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
     let app = TestApp::new(move |runtime| {
         // (Nia's design system lent as the app lends it, from ui/.)
         let host = super::lend_design_system(ScriptHost::new(runtime, &entry), &entry);
+        let host = match storage {
+            Some(dir) => host.storage(dir),
+            None => host,
+        };
         host.shared("zgx.window.size", zgx_script::window_size_value(600., 1200.));
         {
             // (Offline, as `offline`, and what was asked of the network heard.)
@@ -1391,6 +1401,48 @@ fn github_s_viewer_merges_closes_and_reviews_a_pull_request() {
     app.frames(10);
     assert!(runs(&asked).iter().any(|r| ran(r, &["closePullRequest", "PR_1"])), "{:?}", runs(&asked));
     assert_eq!(app.error(), None);
+}
+
+/// How you last had a pull request go in, and whether its branch went after,
+/// are kept: a window opened later starts as the last one ended, not as any
+/// new pull request would.
+#[test]
+fn github_s_viewer_remembers_how_a_pull_request_goes_in_and_its_branch() {
+    let head = "f".repeat(40);
+    let detail = json!({
+        "title": "Add the primitives", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+        "headRefName": "nia/primitives", "baseRefName": "main", "headRefOid": head,
+        "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "viewerDidAuthor": false, "isCrossRepository": false,
+        "allCommits": { "totalCount": 3 },
+        "ci": { "state": "passed" }, "statusCheckRollup": [ { "name": "Build", "status": "COMPLETED", "conclusion": "SUCCESS" } ],
+        "reviews": [ { "author": { "login": "theo" }, "body": "", "state": "APPROVED", "submittedAt": "2026-11-01T10:00:00Z" } ],
+    });
+    let repo = json!({ "viewerPermission": "WRITE", "squashMergeAllowed": true, "mergeCommitAllowed": true, "rebaseMergeAllowed": true });
+    let github = json!({ "viewer": "ada", "pr": detail, "repo": repo });
+    let storage = tempfile::tempdir().unwrap();
+    let state = storage.path().join("state");
+    {
+        // A pull request going in by a merge commit, its branch kept after.
+        let (mut app, _) = viewer_with_storage(github.clone(), Some(state.clone()));
+        app.frames(10);
+        assert!(app.tree().contains("\"Squash and merge\""), "a new pull request starts with the first way: {}", app.tree());
+        app.click("#github-pr-merge >> role:radio \"Merge commit\"");
+        app.click("#github-pr-merge >> role:switch \"Delete the branch after\"");
+        app.frames(10);
+        assert!(app.tree().contains("\"Merge pull request\""), "{}", app.tree());
+        assert_eq!(app.error(), None);
+        app.host.save();
+    }
+    // Opened again, from what that window saved.
+    let (mut app, _) = viewer_with_storage(github, Some(state));
+    app.frames(10);
+    assert_eq!(app.error(), None);
+    let tree = app.tree();
+    assert!(tree.contains("\"Merge pull request\""), "the way last chosen: {tree}");
+    assert!(
+        tree.lines().any(|line| line.contains("switch \"Delete the branch after\"") && line.contains("unchecked")),
+        "the branch kept after, as last chosen: {tree}"
+    );
 }
 
 #[test]
