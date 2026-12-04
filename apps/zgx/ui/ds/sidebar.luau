@@ -764,20 +764,22 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		return cur.status ~= nil
 	end
 	-- Whether the session is archived (it shows only on the Archived shelf):
-	-- the only rows that keep the small card. Every other wears the full
-	-- card, as T3Code's cards do, whether in a state or only a time ago it
-	-- moved.
+	-- the only rows that wear one line. Every other wears the full card, as
+	-- T3Code's cards do, whether in a state or only a time ago it moved.
 	local function archived(s: Session): boolean
 		return index:get().archived[s.id] ~= nil
 	end
 	-- A session's height: the full card (its three lines) while it is
-	-- regular, the small card (its two) while it is regular and archived,
-	-- one line while it is compact.
+	-- regular, one line while it is archived (the shelf's rows, as T3Code's
+	-- archived ones) or the sidebar is compact.
 	local function session_h(s: Session, by: Organize): number
+		if archived(s) then
+			return SessionRow.SLOT
+		end
 		local _, branch, device = card_lines(s, by)
 		return SessionRow.row_h(
 			compact:get(),
-			not archived(s),
+			true,
 			SessionRow.card_under(branch, device),
 			details.harness:get()
 		)
@@ -1313,6 +1315,12 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		end)
 		local on_pick = if place then place.on_pick else nil
 		local hovered = ui.use_state(false)
+		-- (An archived session's row wears one line, as T3Code's archived
+		-- ones do; every other wears the full card — or one line too, when
+		-- the sidebar is compact.)
+		local function one_line(): boolean
+			return compact:get() or archived(s)
+		end
 		-- Its jump (1–9) while ⌘ is held alone and it's among the first nine
 		-- shown; nil otherwise (a flyout's and the shelf's rows have none).
 		local function jump(): number?
@@ -1385,12 +1393,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				props.on_rename(s.id, v)
 			end
 		end
-		-- Its title: a line's own in the compact rows, the card's headline
-		-- in the regular ones (the shared row's, so every list of sessions
-		-- reads alike).
-		local headline = SessionRow.title(cur, strong, function(): boolean
-			return compact:get()
-		end)
+		-- Its title: a line's own in the one-line rows (the compact ones and
+		-- the archived ones), the card's headline in the regular ones (the
+		-- shared row's, so every list of sessions reads alike).
+		local headline = SessionRow.title(cur, strong, one_line)
 		local title: Node = ui.show(
 			editing,
 			ui.input(EditorMenu.on({
@@ -1486,10 +1492,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				hovered = hovered,
 				jump = jump,
 				-- (The card's corner names the state beside its glyph, as
-				-- T3Code's cards do — "✓ Done". The compact rows' corner keeps
-				-- the glyph alone.)
+				-- T3Code's cards do — "✓ Done". The one-line rows' corner
+				-- keeps the glyph alone.)
 				word = function(): boolean
-					return not compact:get()
+					return not one_line()
 				end,
 				action = ui.show(
 					function(): boolean
@@ -1545,10 +1551,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					return gutter(place.tree :: Tree)
 				end
 				else nil,
-			-- (Its slot holds its harness in the compact rows; the cards
+			-- (Its slot holds its harness in the one-line rows; the cards
 			-- keep the mark at their own corner instead.)
 			leads = function(): boolean
-				return compact:get() and details.harness:get()
+				return one_line() and details.harness:get()
 			end,
 			wide = in_flyout,
 			hovered = hovered,
@@ -1584,13 +1590,11 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					end),
 				},
 				-- (The full card for every session but the archived ones,
-				-- which keep the small card.)
+				-- which wear one line, as T3Code's archived ones do.)
 				card = function(): boolean
 					return not archived(s)
 				end,
-				compact = function(): boolean
-					return compact:get()
-				end,
+				compact = one_line,
 			},
 			-- (Some picked out: they're what's selected, the one open quieter.)
 			selected = function(): boolean

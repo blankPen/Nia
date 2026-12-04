@@ -20,6 +20,22 @@ const OP_PONG = 0xa;
 /** A room frame is a JSON batch; 1 MiB is far above any real push. */
 export const MAX_FRAME_BYTES = 1024 * 1024;
 
+/**
+ * The client's transport-level keepalive: a text `"ping"` every few seconds
+ * (crates/sync/src/socket.rs `PING_INTERVAL`, crates/rpc/src/device_room.rs
+ * `PING_INTERVAL`). It is NOT a protocol frame — every room would read it as
+ * garbage (the registry room closes the socket on unparseable JSON, the chat
+ * room on any text at all) — so the transport answers it itself and never
+ * lets it reach a room.
+ *
+ * The answer is a text `"pong"`: the client half drops exactly that word
+ * (crates/sync/src/registry.rs: `text != "pong"`), so the keepalive costs the
+ * protocol nothing, while the inbound bytes keep the client's silence lease
+ * (45s for the registry socket, 25s for the device room) satisfied.
+ */
+export const KEEPALIVE_PING = "ping";
+export const KEEPALIVE_PONG = "pong";
+
 export interface WebSocket {
   readonly device: string;
   send(text: string): void;
@@ -188,7 +204,14 @@ export function acceptWebSocket(
             return;
           }
           connection.onActivity();
-          connection.onMessage(frame.payload.toString("utf8"));
+          const text = frame.payload.toString("utf8");
+          // (The keepalive is the transport's, not a room's: answered here so
+          // no room reads it as garbage and kills the socket.)
+          if (text.trim() === KEEPALIVE_PING) {
+            connection.send(KEEPALIVE_PONG);
+            break;
+          }
+          connection.onMessage(text);
           break;
         }
         case OP_BINARY: {

@@ -44,7 +44,7 @@ local function count(app: any, word: string): number
 end
 
 local function pick(app: any, row: string, option: string)
-	app:click('role:button "Branch"')
+	app:click('role:button "Work in"')
 	settle(app)
 	app:click(`role:menuitem "{row}"`)
 	settle(app)
@@ -224,7 +224,7 @@ test("a new chat in no project warms its agent here, in its own folder", functio
 	local app = fresh()
 	app:command("go_home")
 	settle(app)
-	app:click('role:button "Branch"')
+	app:click('role:button "Work in"')
 	settle(app)
 	app:click('role:menuitem "Project"')
 	settle(app)
