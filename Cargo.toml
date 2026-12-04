@@ -143,6 +143,9 @@ alacritty_terminal = "0.26"
 pulldown-cmark = "0.12"
 unicode-segmentation = "1"
 unicode-width = "0.2"
+# Branch-name fallback: a Chinese (or otherwise non-ASCII) session title
+# becomes a readable ASCII slug instead of `nia/update`.
+pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 fontdb = "0.23"
 ttf-parser = "0.25.1"
 # Packaged GUI apps do not inherit shell proxy variables; honor the macOS and
