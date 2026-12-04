@@ -1131,6 +1131,12 @@
         "enter": "Shift Enter starts a new line.",
         "mod_enter": "Enter starts a new line."
       },
+      "busy_send": {
+        "label": "Messages sent while the agent works",
+        "terms": "queue steer busy mid-turn send follow-up",
+        "steer": "Steered into the turn when the agent takes one; queued otherwise.",
+        "queue": "Queued for the turn's end."
+      },
       "compact_mode": {
         "label": "Compact mode",
         "description": "Collapse thinking and tools.",
@@ -1219,6 +1225,10 @@
       "send_with": {
         "enter": "Enter",
         "mod_enter": "{key}"
+      },
+      "busy_send": {
+        "steer": "Steer",
+        "queue": "Queue"
       }
     },
     "search": {

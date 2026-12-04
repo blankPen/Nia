@@ -1131,6 +1131,12 @@
         "enter": "按 Shift Enter 换行。",
         "mod_enter": "按 Enter 换行。"
       },
+      "busy_send": {
+        "label": "智能体工作时发送的消息",
+        "terms": "队列 排队 引导 插话 忙碌 追问 发送 queue steer busy mid-turn send follow-up",
+        "steer": "智能体能接话时引导进当前轮次，否则排队等这一轮结束。",
+        "queue": "排队，等这一轮结束。"
+      },
       "compact_mode": {
         "label": "紧凑模式",
         "description": "折叠思考过程和工具。",
@@ -1219,6 +1225,10 @@
       "send_with": {
         "enter": "Enter",
         "mod_enter": "{key}"
+      },
+      "busy_send": {
+        "steer": "引导",
+        "queue": "排队"
       }
     },
     "search": {

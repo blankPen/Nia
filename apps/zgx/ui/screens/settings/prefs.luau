@@ -5,6 +5,9 @@
 --
 --   local prefs = require("@app/screens/settings/prefs")
 --   prefs.send_with:get()           "enter" | "mod_enter" (⌘↩ sends, ↩ breaks a line)
+--   prefs.busy_send:get()           "queue" | "steer": a message sent while the
+--                                   agent works waits for the turn's end, or is
+--                                   steered into the live turn (the default)
 --   prefs.escape_stops:get()        Escape stops the running agent (no dialog or menu open)
 --   prefs.close_panel_with_last_tab:get()  closing the panel's last tab closes it too
 --   prefs.compact_transcript:get()  thinking and tool calls folded in a transcript
@@ -31,6 +34,10 @@ local PrivateText = require("@ds/private_text")
 local M = {}
 
 M.send_with = ui.persist("settings_send_with", "enter")
+-- A message typed while the agent works: steered into the live turn where its
+-- agent takes one, or queued until the turn ends. Attachments or a switch of
+-- agent/model always wait for the turn's end.
+M.busy_send = ui.persist("settings_busy_send", "steer")
 -- Settings → Voice: dictation on (the shipping app's `dictation_enabled`, off
 -- by default), and the microphone it hears ("system" for the system's).
 M.dictation = ui.persist("settings_dictation", false)
@@ -155,6 +162,12 @@ function M.SEND_WITH(): { { value: string, label: string } }
 	return {
 		{ value = "enter", label = ui.t("settings.prefs.send_with.enter"):get() },
 		{ value = "mod_enter", label = ui.t("settings.prefs.send_with.mod_enter", { key = ui.shortcut_text("cmd+enter") }):get() },
+	}
+end
+function M.BUSY_SEND(): { { value: string, label: string } }
+	return {
+		{ value = "steer", label = ui.t("settings.prefs.busy_send.steer"):get() },
+		{ value = "queue", label = ui.t("settings.prefs.busy_send.queue"):get() },
 	}
 end
 function M.OPEN_LINKS(): { { value: string, label: string } }
