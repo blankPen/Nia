@@ -22,7 +22,7 @@ cargo test -p nia-engine --lib pairing::tests::x   # 单个测试
 scripts/ci/test-core.sh                       # CI 的核心套件（nextest + ci profile，滤掉慢测）
 ```
 
-`scripts/ci/test-core.sh` 用 `cargo nextest`（本机默认没装：`cargo install cargo-nextest`）。它的 `ci` profile 滤掉了慢测与 soak 测（`scripts/ci/nextest.toml`），也会把时序敏感的用例标成 FLAKY 而不是直接失败。
+`scripts/ci/test-core.sh` 用 `cargo nextest`（需要 `cargo install cargo-nextest`）。它的 `ci` profile 滤掉了慢测与 soak 测（`scripts/ci/nextest.toml`），也会把时序敏感的用例标成 FLAKY 而不是直接失败。
 
 桌面端（`apps/zgx`，独立 workspace）：
 
@@ -42,17 +42,15 @@ cargo install --locked --git https://github.com/zeronsh/zgx --rev "$REV" \
 scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx   # 全部 Luau 用例
 scripts/ci/test-zgx.sh rust                   # 桌面端单测，已知失败自动跳过
 scripts/ci/test-zgx.sh tests                  # 集成测试，已知失败自动跳过
-cd apps/zgx && zgx test ui "<名字过滤>"         # 只跑子集（按用例名过滤）
+cd apps/zgx && ~/zgx-cli/bin/zgx test ui "<名字过滤>"   # 只跑子集（按用例名过滤）
 ```
 
 relay 与脚本：
 
 ```bash
 cd relay && npm test                         # node --test
-python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py'   # 需 Python ≥ 3.11（tomllib）
+python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py'   # 需 Python ≥ 3.11（用 tomllib）
 ```
-
-本机默认 `python3` 是 3.9（没有 `tomllib`），要用 `python3.12 -m unittest discover …`。
 
 移动端绑定（提交进仓库，CI 校验不漂移）：
 
