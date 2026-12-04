@@ -866,7 +866,9 @@ test("switching provider shows its seam immediately on send, with the prompt und
 	app:click('role:option ~"GPT-5.5"')
 	settle(app)
 
-	app:type('role:textbox "Message"', "Tear it to pieces")
+	-- (Typed at the composer's own box, not the draft's middle: with the
+	-- chat at its end a reply's row lies under the pill's foot there.)
+	app:type("#chat-composer", "Tear it to pieces")
 	app:key("Enter")
 	local id: string? = nil
 	local seam_id: string? = nil
