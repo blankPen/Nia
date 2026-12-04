@@ -28595,7 +28595,6 @@ local DeleteQuestion = ui.component(function(props: { w: Workspace }): Node
 	end)
 	return ui.div {
 		-- (Deletes for good: no plugin reaches it.)
-		hook = false,
 		ds.Dialog {
 			open = asking,
 			title = ui.t("files.delete.title") :: any,
@@ -30194,7 +30193,6 @@ local function pages(): { shell.Page }
 			icon = "widget",
 			tile = { label = e.name, hue = words.hue(plugin), svg = icon_of(plugin) },
 			group = "Plugins",
-			private = true,
 			view = function(): Node
 				return view(plugin)
 			end,

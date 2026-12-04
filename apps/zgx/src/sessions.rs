@@ -773,7 +773,7 @@ pub(crate) fn delete_action_for_tests(host: &ScriptHost) {
 /// `sessions.delete`: a chat gone for good, so never an unkept preview's.
 fn delete_action(host: &ScriptHost, a: Rc<Sessions>) {
     let s = a.clone();
-    host.async_action("sessions.delete", move |id| {
+    crate::plugins::app_async_action(&host, "sessions.delete", move |id| {
         let a = a.clone();
         let params = json!({ "op": "deleteChat", "chatId": text(&id) });
         { let allowed = crate::plugins::preview::refuse("sessions.delete"); async move {
@@ -783,7 +783,7 @@ fn delete_action(host: &ScriptHost, a: Rc<Sessions>) {
     });
     // What a delete takes with it, for "Delete session?" to say: read from
     // every chat known, archived ones too (the lists show none of those).
-    host.async_action("sessions.deleted_with", move |id| {
+    crate::plugins::app_async_action(&host, "sessions.deleted_with", move |id| {
         let (subagents, sides) = {
             let chats = s.chats.borrow();
             deleted_with(chats.as_array().map(Vec::as_slice).unwrap_or_default(), &text(&id))
@@ -847,25 +847,25 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     }
 
     let a = s.clone();
-    host.async_action("sessions.create", move |args| {
+    crate::plugins::app_async_action(&host, "sessions.create", move |args| {
         let a = a.clone();
         async move { a.create(args).await.map_err(String::from) }
     });
     let a = s.clone();
-    host.async_action("sessions.fork", move |args| {
+    crate::plugins::app_async_action(&host, "sessions.fork", move |args| {
         let a = a.clone();
         async move { a.fork(args).await }
     });
     for (name, archived) in [("sessions.archive", true), ("sessions.unarchive", false)] {
         let a = s.clone();
-        host.async_action(name, move |id| {
+        crate::plugins::app_async_action(&host, name, move |id| {
             let a = a.clone();
             let params = json!({ "op": "setChatArchived", "chatId": text(&id), "archived": archived });
             async move { a.mutate(params).await.map_err(String::from) }
         });
     }
     let a = s.clone();
-    host.async_action("sessions.rename", move |args| {
+    crate::plugins::app_async_action(&host, "sessions.rename", move |args| {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let title = args.field("title").map(text).unwrap_or_default();
@@ -873,7 +873,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         async move { a.mutate(params).await.map_err(String::from) }
     });
     let a = s.clone();
-    host.async_action("sessions.rename_project", move |args| {
+    crate::plugins::app_async_action(&host, "sessions.rename_project", move |args| {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let name = args.field("name").map(text).filter(|n| !n.trim().is_empty());
@@ -882,7 +882,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     // A project's picture, whole (`SetSpaceIcon`): an emoji or an image's
     // URL, and a hue; none of them, its default tile again.
-    host.async_action("sessions.set_project_icon", move |args| {
+    crate::plugins::app_async_action(&host, "sessions.set_project_icon", move |args| {
         let id = args.field("id").map(text).unwrap_or_default();
         let part = |key: &str| args.field(key).map(text).filter(|v| !v.trim().is_empty());
         let icon = json!({ "emoji": part("emoji"), "image": part("image"), "hue": part("hue") });
@@ -895,7 +895,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     let a = s.clone();
-    host.async_action("sessions.rename_device", move |args| {
+    crate::plugins::app_async_action(&host, "sessions.rename_device", move |args| {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let name = args.field("name").map(text).unwrap_or_default();
@@ -911,7 +911,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // chats and projects stay. Refused, in a word the page says plainly: this
     // device ("here"), one online now ("online"), an engine from before it
     // ("outdated").
-    host.async_action("sessions.remove_device", move |id| {
+    crate::plugins::app_async_action(&host, "sessions.remove_device", move |id| {
         let id = text(&id);
         let params = json!({ "op": "removeDevice", "deviceId": id });
         { let allowed = crate::plugins::preview::refuse("sessions.remove_device"); async move {
@@ -927,7 +927,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     // A session's Nia conversation link (production's links.rs): its id
     // and its workspace's locator, the same hash, so either app opens it.
-    host.async_action("sessions.link", move |id| {
+    crate::plugins::app_async_action(&host, "sessions.link", move |id| {
         let id = text(&id);
         async move {
             current_locator()
@@ -938,7 +938,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     // A chat put to sleep until `until` (Unix seconds), or woken (none):
     // synced, and its host wakes it early when it asks for you.
-    host.async_action("sessions.sleep", move |args| {
+    crate::plugins::app_async_action(&host, "sessions.sleep", move |args| {
         let id = args.field("id").map(text).unwrap_or_default();
         let until = args.field("until").and_then(|v| v.as_f64()).map(|secs| (secs * 1000.0) as i64);
         let params = json!({ "op": "setChatSleep", "chatId": id, "until": until });
@@ -956,7 +956,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     let a = s.clone();
-    host.action("sessions.seen", move |id| {
+    crate::plugins::app_action(&host, "sessions.seen", move |id| {
         let a = a.clone();
         let params = json!({ "op": "markChatSeen", "chatId": text(&id) });
         engine::get().spawn(async move {
@@ -966,13 +966,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let a = s.clone();
     delete_action(host, a);
     let a = s.clone();
-    host.action("sessions.collapse", move |args| {
+    crate::plugins::app_action(&host, "sessions.collapse", move |args| {
         let id = args.field("id").map(text).unwrap_or_default();
         let collapsed = args.field("collapsed").is_some_and(Value::truthy);
         a.collapse(id, collapsed);
     });
     let a = s;
-    host.action("sessions.places", move |wanted| a.want(places_of_value(&wanted)));
+    crate::plugins::app_action(&host, "sessions.places", move |wanted| a.want(places_of_value(&wanted)));
 }
 
 /// The other devices online now, as the sidebar judges it.
@@ -1456,7 +1456,7 @@ impl Sessions {
             let Some(c) = entry(id, &mut index) else { continue };
             let (side_chats, working) = layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
             let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working);
-            if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if Rc::ptr_eq(a, b)) {
+            if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if zgx_script::Slice::ptr_eq(a, b)) {
                 list[pos] = value;
                 *changed = true;
             }
@@ -2176,6 +2176,7 @@ mod tests {
             { "id": "own", "deviceId": "mac", "parentChatId": "p", "childKind": "side" },
             { "id": "sub", "deviceId": "mac", "parentChatId": "p", "childKind": "subagent", "archived": true },
             { "id": "subsub", "deviceId": "mac", "parentChatId": "sub", "childKind": "subagent" },
+            { "id": "delegate", "deviceId": "mac", "parentChatId": "p", "childKind": "subagent" },
             { "id": "other", "deviceId": "mac" },
             { "id": "others", "deviceId": "mac", "parentChatId": "other" },
         ]);
@@ -2446,7 +2447,7 @@ mod tests {
     fn a_chat_s_row_is_built_again_only_as_it_changes() {
         let s = with_children("2099-01-01T00:00:00Z");
         let same = |a: &zgx_script::Value, b: &zgx_script::Value| match (a, b) {
-            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) => std::rc::Rc::ptr_eq(a, b),
+            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) => zgx_script::Slice::ptr_eq(a, b),
             _ => false,
         };
         let first = s.value();

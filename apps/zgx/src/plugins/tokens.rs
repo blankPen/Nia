@@ -23,7 +23,7 @@ use std::{
     hash::{BuildHasher, RandomState},
 };
 
-use zgx_script::{ScriptHost, Shared, Value};
+use zgx_script::{ScriptHost, Value};
 
 /// How much is remembered, by weight (a file one each, a block its
 /// bytes: a block streaming in is a new one with each part), the oldest
@@ -104,36 +104,53 @@ pub fn block_of(token: &str) -> Option<Value> {
     TOKENS.with(|t| t.blocks.borrow().get(token).cloned())
 }
 
-/// The app's: making tokens (`nia.file_token`, `nia.block_token`).
-/// Never exposed, so no plugin calls them.
+/// The app's: making tokens (`nia.file_token`, `nia.block_token`). Closed to
+/// a plugin (`app_function`: zgx 0.2 hands every script every function), so
+/// no plugin makes one.
 pub fn install(host: &ScriptHost) {
-    host.function("nia.file_token", |path: Value| match path {
+    super::app_function(host, "nia.file_token", |path: Value| match path {
         Value::Str(path) => Value::from(file(&path).as_str()),
         _ => Value::Nil,
     });
-    host.function("nia.block_token", |value: Value| match value {
+    super::app_function(host, "nia.block_token", |value: Value| match value {
         Value::Nil => Value::Nil,
         value => Value::from(block(&value).as_str()),
     });
 }
 
 /// Plugin `id`'s: finding what's behind a token, as far as `records` (its
-/// `plugin.<id>.records`) says it may read.
-pub fn serve(host: &ScriptHost, id: &str, records: &Shared) {
-    let may = |records: &Shared, key: &str| records.signal().with_untracked(|r| r.field(key).is_some_and(Value::truthy));
-    let r = records.clone();
-    host.function(format!("plugin.{id}.file"), move |token: Value| {
-        let Some(path) = path_of(&crate::auth::text(&token)).filter(|_| may(&r, "files_read")) else {
-            return Value::Nil;
-        };
-        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-        Value::record([("path", Value::from(path.as_str())), ("name", Value::from(name.as_str()))])
+/// `plugin.<id>.records`, in its own state) says it may read.
+pub fn serve(host: &ScriptHost, id: &str) {
+    /// Whether the plugin `id` may read `key` of its records.
+    fn may(host: &ScriptHost, id: &str, key: &str) -> bool {
+        super::plugin_state(host, id, "records").is_some_and(|records| records.field(key).is_some_and(Value::truthy))
+    }
+    let id = id.to_string();
+    host.function(format!("plugin.{id}.file"), {
+        let (host, id) = (host.clone(), id.clone());
+        move |token: Value| {
+            // Only that plugin may ask what's behind a token (zgx 0.2: every
+            // script is equal, so Nia holds them apart).
+            if super::calling_plugin(&host).as_deref() != Some(id.as_str()) {
+                return Value::Nil;
+            }
+            let Some(path) = path_of(&crate::auth::text(&token)).filter(|_| may(&host, &id, "files_read")) else {
+                return Value::Nil;
+            };
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            Value::record([("path", Value::from(path.as_str())), ("name", Value::from(name.as_str()))])
+        }
     });
-    let r = records.clone();
-    host.function(format!("plugin.{id}.block"), move |token: Value| {
-        match block_of(&crate::auth::text(&token)) {
-            Some(block) if may(&r, "blocks_read") => block,
-            _ => Value::Nil,
+    host.function(format!("plugin.{id}.block"), {
+        let (host, id) = (host.clone(), id.clone());
+        move |token: Value| {
+            if super::calling_plugin(&host).as_deref() != Some(id.as_str()) {
+                return Value::Nil;
+            }
+            match block_of(&crate::auth::text(&token)) {
+                Some(block) if may(&host, &id, "blocks_read") => block,
+                _ => Value::Nil,
+            }
         }
     });
 }

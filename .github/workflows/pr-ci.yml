@@ -156,7 +156,7 @@ jobs:
           ZGX_REV: ${{ steps.zgx.outputs.rev }}
         run: >-
           CARGO_TARGET_DIR="$RUNNER_TEMP/zgx-cli-target"
-          cargo install --locked --git https://github.com/zeronsh/zgx --rev "$ZGX_REV"
+          cargo install --locked --git https://github.com/blankPen/zgx --rev "$ZGX_REV"
           zgx-script --bin zgx --features inspect --root ~/zgx-cli
       - name: Exercise chat actions and attachments
         working-directory: apps/zgx

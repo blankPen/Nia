@@ -64,7 +64,7 @@ const KEEP_FAILURES: usize = 256;
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn install(host: &ScriptHost) {
-    host.async_action("mermaid.render", |arg| async move {
+    crate::plugins::app_async_action(&host, "mermaid.render", |arg| async move {
         let request = Request::from_value(&arg)?;
         let dir = crate::engine::data_dir().map(|d| d.join("mermaid")).unwrap_or_else(cache_dir);
         let drawn = off_thread(move || draw_cached(&request, &dir)).await.ok_or("Diagram could not be rendered")??;

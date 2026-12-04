@@ -460,7 +460,7 @@ return function(nia: any, pulls: any)
 		round()
 	end)
 	-- Asked again now (Nia's menu bar: GitHub › Refresh pull requests).
-	ui.command {
+	nia.command {
 		id = "refresh",
 		title = nia.s("command.refresh"),
 		run = function()

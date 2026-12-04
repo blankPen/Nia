@@ -18,7 +18,7 @@ use zgx_script::{ScriptHost, Value};
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn install(host: &ScriptHost, platform: Rc<RefCell<Option<PlatformService>>>) {
-    host.async_action("image.copy", move |arg| {
+    crate::plugins::app_async_action(&host, "image.copy", move |arg| {
         let platform = platform.clone();
         async move {
             let path = path_of(&arg)?;
@@ -31,7 +31,7 @@ pub fn install(host: &ScriptHost, platform: Rc<RefCell<Option<PlatformService>>>
             }
         }
     });
-    host.async_action("image.reveal", |arg| async move {
+    crate::plugins::app_async_action(&host, "image.reveal", |arg| async move {
         let path = path_of(&arg)?;
         reveal(Path::new(&path)).map_err(|e| e.to_string())?;
         Ok(Value::Nil)

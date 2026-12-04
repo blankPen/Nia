@@ -545,51 +545,51 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     }
 
     let a = auth.clone();
-    host.async_action("account.sign_in", move |kind| {
+    crate::plugins::app_async_action(&host, "account.sign_in", move |kind| {
         let a = a.clone();
         let create = text(&kind) == "create";
         { let allowed = crate::plugins::preview::refuse("account.sign_in"); async move { allowed?; a.sign_in(create).await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.action("account.cancel", move |_| a.cancel());
+    crate::plugins::app_action(&host, "account.cancel", move |_| a.cancel());
     let a = auth.clone();
-    host.async_action("account.sign_out", move |_| {
+    crate::plugins::app_async_action(&host, "account.sign_out", move |_| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.sign_out"); async move { allowed?;
             a.sign_out().await;
             Ok(Value::Nil)
         } }
     });
-    host.async_action("account.keeps_chats_local", move |_| async move {
+    crate::plugins::app_async_action(&host, "account.keeps_chats_local", move |_| async move {
         Ok(Value::Bool(engine::get().keeps_chats_local()))
     });
-    host.async_action("account.keep_chats_local", move |on| { let allowed = crate::plugins::preview::refuse("account.keep_chats_local"); async move {
+    crate::plugins::app_async_action(&host, "account.keep_chats_local", move |on| { let allowed = crate::plugins::preview::refuse("account.keep_chats_local"); async move {
         allowed?;
         engine::get().keep_chats_local(matches!(on, Value::Bool(true)))?;
         Ok(Value::Nil)
     } });
     let a = auth.clone();
-    host.async_action("account.username", move |_| {
+    crate::plugins::app_async_action(&host, "account.username", move |_| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.username"); async move { allowed?; a.username().await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.check_username", move |name| {
+    crate::plugins::app_async_action(&host, "account.check_username", move |name| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.check_username"); async move { allowed?; a.check_username(text(&name)).await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.claim_username", move |name| {
+    crate::plugins::app_async_action(&host, "account.claim_username", move |name| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.claim_username"); async move { allowed?; a.claim_username(text(&name)).await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.onboarding", move |_| {
+    crate::plugins::app_async_action(&host, "account.onboarding", move |_| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.onboarding"); async move { allowed?; a.onboarding().await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.onboarded", move |ids| {
+    crate::plugins::app_async_action(&host, "account.onboarded", move |ids| {
         let a = a.clone();
         let ids: Vec<String> = match &ids {
             Value::List(list) => list.iter().map(text).collect(),
@@ -601,34 +601,34 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // and the way back, in place of the browser. The engine owns every step;
     // the scripts show what it answers.
     let a = auth.clone();
-    host.async_action("account.pairing_status", move |_| {
+    crate::plugins::app_async_action(&host, "account.pairing_status", move |_| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.pairing_status"); async move { allowed?; a.pairing("PairingStatus", json!({})).await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.pairing_code", move |_| {
+    crate::plugins::app_async_action(&host, "account.pairing_code", move |_| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.pairing_code"); async move { allowed?; a.pairing("PairingCode", json!({})).await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.pairing_claim", move |code| {
+    crate::plugins::app_async_action(&host, "account.pairing_claim", move |code| {
         let a = a.clone();
         let code = text(&code);
         { let allowed = crate::plugins::preview::refuse("account.pairing_claim"); async move { allowed?; a.pairing("PairingClaim", json!({ "code": code })).await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.pairing_pending", move |_| {
+    crate::plugins::app_async_action(&host, "account.pairing_pending", move |_| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.pairing_pending"); async move { allowed?; a.pairing("PairingPending", json!({})).await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.pairing_approve", move |claim_id| {
+    crate::plugins::app_async_action(&host, "account.pairing_approve", move |claim_id| {
         let a = a.clone();
         let claim_id = text(&claim_id);
         { let allowed = crate::plugins::preview::refuse("account.pairing_approve"); async move { allowed?; a.pairing("PairingApprove", json!({ "claimId": claim_id })).await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.pairing_reject", move |claim_id| {
+    crate::plugins::app_async_action(&host, "account.pairing_reject", move |claim_id| {
         let a = a.clone();
         let claim_id = text(&claim_id);
         { let allowed = crate::plugins::preview::refuse("account.pairing_reject"); async move { allowed?; a.pairing("PairingReject", json!({ "claimId": claim_id })).await.map_err(String::from) } }

@@ -14,23 +14,23 @@
 
 use std::collections::HashMap;
 
-use zgx_script::Plugin;
+use zgx_script::{Script, Source};
 
 /// The plugin `error` is on, of those loaded, if any: the VM it names
 /// first (a plugin's own), else the file it's at, exactly (a module a
 /// plugin replaced, run as the app's), never words anywhere in it (one
 /// plugin's message naming another's snapshot once had that one withdrawn).
-pub fn blame(error: &str, plugins: &[Plugin]) -> Option<String> {
+pub fn blame(error: &str, plugins: &[Script]) -> Option<String> {
     // Its own VM's error: named for it, first thing.
     if let Some(plugin) = plugins.iter().find(|p| error.starts_with(&format!("{}: ", p.name))) {
         return Some(plugin.name.clone());
     }
     // A file of its snapshot, run as the app's: where the error is.
     let at = std::path::Path::new(located(error)?);
-    plugins
-        .iter()
-        .find(|p| p.entry.parent().is_some_and(|dir| within(at, dir)))
-        .map(|p| p.name.clone())
+    plugins.iter().find_map(|p| match &p.source {
+        Source::File(path) if path.parent().is_some_and(|dir| within(at, dir)) => Some(p.name.clone()),
+        _ => None,
+    })
 }
 
 /// The file an app's error is at: after its VM's preamble (`app.luau:
@@ -99,49 +99,27 @@ impl Failures {
     }
 }
 
-/// Why a plugin failed, as its row in Settings → Plugins says it: zgx's rules
-/// for plugins in words its author can act on, any other error as it is.
+/// Why a plugin failed, as its row in Settings → Plugins says it: the
+/// error's first line, as its author would read it (Nia's own words for a
+/// refusal are already plain).
 pub fn reason(error: &str) -> String {
-    let line = first_line(error);
-    rule_broken(&line).unwrap_or(line)
+    first_line(error)
 }
 
-/// What's between the first pair of backticks after `start`.
-fn quoted<'a>(line: &'a str, start: &str) -> Option<&'a str> {
-    let rest = &line[line.find(start)? + start.len()..];
-    rest.split('`').next()
-}
-
-/// `line` (zgx's words) in plain ones, if it's a rule a plugin broke.
-fn rule_broken(line: &str) -> Option<String> {
-    if line.contains("ui.slot `") {
-        let slot = quoted(line, "ui.slot `")?;
-        if let Some(owner) = quoted(line, "the plugin `").filter(|_| line.contains("offers only slots")) {
-            return Some(format!("It offers a slot named “{slot}”, but a plugin's slots start with its id. Call it “{owner}.{slot}”, or use nia.slot(\"{slot}\")."));
-        }
-        return Some(format!("It offers a slot named “{slot}”, but names starting with “nia” are Nia's own."));
-    }
-    if line.contains("ui.command `") && line.contains("`key = \"") {
-        let command = quoted(line, "ui.command `")?;
-        let key = line[line.find("`key = \"")? + "`key = \"".len()..].split('"').next()?;
-        return Some(format!("Its command “{command}” has the shortcut “{key}” with no ⌘, ⌃ or ⌥, which would take that key from everything you type in. Add a modifier, like “cmd+shift+{key}”."));
-    }
-    if line.contains("ui.command `") && line.contains("names are the app's alone") {
-        let command = quoted(line, "ui.command `")?;
-        return Some(format!("Its command “{command}” starts with “nia”, and those names are Nia's own. Rename it."));
-    }
-    if line.contains("ui.override { module = \"") && line.contains("a trust grant") {
-        let module = line[line.find("module = \"")? + "module = \"".len()..].split('"').next()?;
-        return Some(format!("It replaces {module}, which its manifest doesn't list. Add it to \"ui\": {{ \"replace\": [] }} and ask for \"ui.replace\"."));
-    }
-    None
-}
-
-/// An error's first line, without the VM's preamble and the copy's path: what
-/// a person reads ("sidebar.luau:12: attempt to index nil").
+/// An error's line that says what happened, without the VM's preamble and
+/// the copy's path: what a person reads ("sidebar.luau:12: attempt to index
+/// nil"). zgx 0.2 names the throwing UI function on one line (`app.luau: in
+/// the text function … (defined at …):`) and the error itself on the next
+/// (`runtime error: screens/card.luau:3: …`): the line with the kind is the
+/// one to read. (An error without one, a refusal's own words for instance,
+/// is its first line.)
 pub fn first_line(error: &str) -> String {
-    let line = error.lines().next().unwrap_or(error);
-    let line = line.split(": runtime error: ").last().unwrap_or(line);
+    const KINDS: [&str; 3] = ["runtime error: ", "memory error: ", "callback error: "];
+    let line = error
+        .lines()
+        .find(|line| KINDS.iter().any(|kind| line.contains(kind)))
+        .unwrap_or_else(|| error.lines().next().unwrap_or(error));
+    let line = kind_off(line);
     // A path: its file name onward.
     let line = match line.find(".luau:") {
         Some(at) => {
@@ -153,13 +131,28 @@ pub fn first_line(error: &str) -> String {
     line.chars().take(240).collect()
 }
 
+/// `line` without its error's kind (`runtime error: app.luau:12: …` and
+/// `app.luau: runtime error: …` alike): the message after it.
+fn kind_off(line: &str) -> &str {
+    const KINDS: [&str; 3] = ["runtime error: ", "memory error: ", "callback error: "];
+    for kind in KINDS {
+        if let Some(rest) = line.strip_prefix(kind) {
+            return rest;
+        }
+        if let Some((_, rest)) = line.rsplit_once(&format!(": {kind}")) {
+            return rest;
+        }
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn plugin(name: &str, entry: &str) -> Plugin {
-        Plugin { name: name.into(), entry: PathBuf::from(entry), grants: vec![] }
+    fn plugin(name: &str, entry: &str) -> Script {
+        Script::file(name, PathBuf::from(entry))
     }
 
     #[test]
@@ -213,21 +206,22 @@ mod tests {
             "sidebar.luau:12: attempt to index nil"
         );
         assert_eq!(first_line("focus: runtime error: focus:3: filter broke"), "focus:3: filter broke");
+        // zgx 0.2: the throwing UI function on one line, the error on the
+        // next.
+        let zgx02 = "app.luau: in the text function of `card` (defined at screens/card.luau:3):\nruntime error: screens/card.luau:3: broke later\nstack traceback:\n…";
+        assert_eq!(first_line(zgx02), "card.luau:3: broke later");
+        assert_eq!(reason(zgx02), "card.luau:3: broke later");
     }
 
-    /// zgx's words for its rules, as a plugin's row says them; anything else
-    /// as it is. (`loading_tests` holds these to what zgx really says.)
+    /// A failure's row in Settings → Plugins says its first line, as it
+    /// is: zgx 0.2's own rules are Nia's now, and their refusals are
+    /// already in words a person can act on.
     #[test]
-    fn what_a_person_reads_of_a_rule_broken() {
-        let slot = reason("plug: runtime error: init.luau:1: ui.slot `bar`: the plugin `plug` offers only slots of its own, named `plug.…`");
-        assert_eq!(slot, "It offers a slot named “bar”, but a plugin's slots start with its id. Call it “plug.bar”, or use nia.slot(\"bar\").");
-        let reserved = reason("plug: runtime error: ui.slot `nia.x`: `nia.` names are the app's alone, not the plugin `plug`'s");
-        assert_eq!(reserved, "It offers a slot named “nia.x”, but names starting with “nia” are Nia's own.");
-        let key = reason("plug: runtime error: ui.command `go`: `key = \"k\"`: a plugin's shortcut has a modifier, unless the host grants `Capability::Named(\"zgx.command.bare_keys\")`: a key alone would be taken from every field");
-        assert!(key.starts_with("Its command “go” has the shortcut “k” with no ⌘, ⌃ or ⌥"), "{key}");
-        assert!(!key.contains("Capability"), "{key}");
-        let module = reason("plug: runtime error: ui.override { module = \"@app/screens/chat\" }: plug needs OverrideModule(\"@app/screens/chat\"), a trust grant: the replacement runs as the app");
-        assert!(module.contains("@app/screens/chat") && module.contains("ui.replace") && !module.contains("OverrideModule"), "{module}");
+    fn what_a_person_reads_of_a_failure() {
         assert_eq!(reason("plug: runtime error: init.luau:3: boom"), "init.luau:3: boom");
+        assert_eq!(
+            reason("plug: runtime error: /d/plugins/.loaded/plug/ab/init.luau:9: bad"),
+            "init.luau:9: bad"
+        );
     }
 }

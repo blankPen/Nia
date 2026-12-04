@@ -33,7 +33,7 @@ local function in_view(app: any, name: string): boolean
 end
 
 -- (The fixture's refs: the 2,000th is "origin/wing/dropdown-2000", the
--- 300th "origin/release/dropdown-300".)
+-- 300th "origin/release/sidebar-300".)
 test("long dropdown: a long list builds only the rows in view", function()
 	local app = mount("dropdown_long_fixture.luau")
 	app:resize(960, 900)
@@ -44,13 +44,13 @@ test("long dropdown: a long list builds only the rows in view", function()
 	local built = app:count("role:option")
 	expect(built > 0).to_be(true)
 	expect(built < 40).to_be(true)
-	expect(in_view(app, "gael/perf-1")).to_be(true)
+	expect(in_view(app, "gael/scroll-1")).to_be(true)
 	-- Typing narrows it, as few built.
 	app:type('role:textbox "Search branches…"', "origin/")
 	settle(app)
 	built = app:count("role:option")
 	expect(built > 0 and built < 40).to_be(true)
-	expect(app:has('role:option "gael/perf-1 current"')).to_be(false)
+	expect(app:has('role:option "gael/scroll-1 current"')).to_be(false)
 	-- And cleared, the same window again.
 	app:key("cmd+a")
 	app:key("Backspace")
@@ -71,7 +71,7 @@ test("long dropdown: the keys round to the last of thousands, in view, and pick 
 	app:key("ArrowUp")
 	settle(app)
 	expect(in_view(app, "origin/wing/dropdown-2000")).to_be(true)
-	expect(app:has('role:option "gael/perf-1 current"')).to_be(false)
+	expect(app:has('role:option "gael/scroll-1 current"')).to_be(false)
 	app:key("Enter")
 	settle(app)
 	expect(app:state("test_long_branch")).to_be("origin/wing/dropdown-2000")
@@ -105,9 +105,9 @@ test("long dropdown: ↓ walks the whole list, each row brought into view", func
 		end
 	end
 	settle(app)
-	expect(in_view(app, "origin/release/dropdown-300")).to_be(true)
+	expect(in_view(app, "origin/release/sidebar-300")).to_be(true)
 	app:key("Enter")
 	settle(app)
-	expect(app:state("test_long_branch")).to_be("origin/release/dropdown-300")
+	expect(app:state("test_long_branch")).to_be("origin/release/sidebar-300")
 	expect(app:error()).to_be(nil)
 end)

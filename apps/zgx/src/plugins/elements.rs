@@ -139,7 +139,8 @@ pub fn place(selector: &str) -> &'static str {
 /// The ids and classes zgx's report of the window names (mounted now, or
 /// declared in its source and not showing), and the report as agents read
 /// it: each part of the window that gives something (`provide`), what it
-/// gives and what's named in it. (Private parts list nothing inside.)
+/// gives and what's named in it. (zgx 0.2 has no private parts: what is
+/// built in a part is named as any other's.)
 pub fn from_report(report: &zgx_script::ElementsReport) -> (BTreeSet<String>, BTreeSet<String>, serde_json::Value) {
     let (mut ids, mut classes) = (BTreeSet::new(), BTreeSet::new());
     fn group(g: &zgx_script::ElementGroup, ids: &mut BTreeSet<String>, classes: &mut BTreeSet<String>) -> serde_json::Value {
@@ -152,9 +153,6 @@ pub fn from_report(report: &zgx_script::ElementsReport) -> (BTreeSet<String>, BT
                 let mut out = serde_json::json!({ "classes": e.classes, "showing": e.mounted });
                 if let Some(id) = &e.id {
                     out["id"] = serde_json::json!(format!("#{id}"));
-                }
-                if e.private {
-                    out["private"] = serde_json::json!(true);
                 }
                 if e.count > 1 {
                     out["count"] = serde_json::json!(e.count);

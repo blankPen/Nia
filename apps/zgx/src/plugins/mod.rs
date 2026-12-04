@@ -2,25 +2,36 @@
 //! plugins folder, checks each plugin's signature, keeps what you allowed,
 //! and copies each plugin it may run into a snapshot that never changes
 //! (`WatchPlugins`). This side only shows it: the plugins it says are on
-//! load from their snapshots into zgx (`set_plugins`, each with the grants
-//! its permissions map to, `grants`), so nothing edited runs before the
-//! engine has checked it again. A change reloads the window's scripts,
-//! keeping their state.
+//! load from their snapshots into zgx (`set_scripts`), so nothing edited
+//! runs before the engine has checked it again. A change reloads the
+//! window's scripts, keeping their state.
+//!
+//! zgx 0.2 keeps no rules between scripts: every script is equal, and each
+//! reaches everything the app's own script does. What a plugin may do is
+//! Nia's own rule (`grants`), held where a request is made: the app's own
+//! actions are closed to a plugin (`app_action`), the few it may call answer
+//! the script calling them (`host.calling_script()`), the app's transport
+//! answers the script that asked (`Body::script()`), and what each plugin is
+//! told is its own (`plugin.<id>.*`, in its own state, under a name no other
+//! script knows: `slot`).
 //!
 //! The window itself runs your active template (`live`): Nia's own
 //! interface with the template's files on top, in `<data>/templates/.live/`,
 //! rewritten as you switch or save and reloaded in place.
 //!
 //! What plugins reach of Nia, besides the hooks and screens zgx gives
-//! them (`grants::HOOKS`): read-only shared state the app keeps
-//! (`grants::SHARED_READ`, screens/plugins), the app's actions
-//! (`grants::ACTIONS`), and their own calls and actions, `plugin.<id>.*`:
+//! them: read-only shared state the app keeps (`grants::SHARED_READ`,
+//! screens/plugins), the app's own state that only an allowed plugin may
+//! read (`grants::SHARED_GATED`, kept by the host, asked by `nia.gated`),
+//! the two app actions it may call (`grants::ACTIONS`; every other action of
+//! the app's is closed to it), and their own calls and actions,
+//! `plugin.<id>.*`:
 //!
-//! - `plugin.<id>.calls` (shared, read only): what's waiting for the
-//!   plugin, an agent's tool calls (from the engine's `ServePluginTools`)
+//! - `plugin.<id>.calls` (its own state, read only): what's waiting for
+//!   the plugin, an agent's tool calls (from the engine's `ServePluginTools`)
 //!   and menu items chosen; the plugin answers each with
 //!   `plugin.<id>.result { id, ok, value?, error? }`.
-//! - `plugin.<id>.inbox` (shared, read only): what its copies on your
+//! - `plugin.<id>.inbox` (its own state, read only): what its copies on your
 //!   other devices sent (`WatchPluginChannel`), `{ seq, from, data, at }`,
 //!   until it says it heard them (`plugin.<id>.ack(seq)`);
 //!   `plugin.<id>.send { to, data }` sends (`PluginSend`).
@@ -68,7 +79,7 @@ use std::{
 
 use serde_json::{Value as Json, json};
 use zgx_desktop::{TaskSpawner, WindowContext, WindowFactory};
-use zgx_script::{Capability, Plugin, ScriptHost, Shared, Value};
+use zgx_script::{Script, ScriptHost, Shared, Value};
 
 use crate::auth::text;
 use crate::engine::{
@@ -152,8 +163,11 @@ impl Item {
     pub fn may(&self, permission: &str) -> bool {
         self.status() == "on" && self.permissions().iter().any(|p| p == permission)
     }
-    /// What it loads as, if it runs: its snapshot's entry and its grants.
-    pub fn plugin(&self) -> Option<Plugin> {
+    /// What it loads as, if it runs: its snapshot's entry, as a script of
+    /// its own (zgx 0.2: every script is equal, and each reaches
+    /// everything the app's own script does — what a plugin may do is
+    /// Nia's own rule, held here and at the app's actions).
+    pub fn script(&self) -> Option<Script> {
         if self.status() != "on" || RESERVED.contains(&self.id()) {
             return None;
         }
@@ -162,42 +176,29 @@ impl Item {
         if entry.contains("..") || entry.starts_with('/') {
             return None;
         }
-        let ui = &self.json["ui"];
-        Some(Plugin {
-            name: self.id().into(),
-            entry: snapshot.join(entry),
-            grants: grants::capabilities(
-                self.id(),
-                &self.permissions(),
-                &self.list(&ui["change"]),
-                &self.list(&ui["replace"]),
-            ),
-        })
+        Some(Script::file(self.id(), snapshot.join(entry)))
     }
 }
 
 #[derive(Default)]
 struct Calls {
-    shared: Option<Shared>,
     /// Waiting for the plugin, by id: each call's kind, and what to say back.
     list: Vec<(String, Value)>,
 }
 
 #[derive(Default)]
 struct Inbox {
-    shared: Option<Shared>,
     list: Vec<Value>,
     seq: u64,
 }
 
-/// A plugin's storage: its `plugin.<id>.store`, and what it holds.
-type Store = (Shared, serde_json::Map<String, Json>);
+/// A plugin's storage: what it holds (`plugin.<id>.store`).
+type Store = serde_json::Map<String, Json>;
 
 /// A plugin's GitHub: its `plugin.<id>.github` and the watches behind it,
 /// by session.
 #[derive(Default)]
 struct Gh {
-    shared: Option<Shared>,
     prs: serde_json::Map<String, Json>,
     watches: github::Watches<Watch>,
 }
@@ -225,9 +226,15 @@ pub struct Bridge {
     items: RefCell<Vec<Item>>,
     dirs: RefCell<Option<(PathBuf, PathBuf)>>,
     /// What zgx loads now (plugins, then the templates' own).
-    loaded: RefCell<Vec<Plugin>>,
+    loaded: RefCell<Vec<Script>>,
     /// The ids whose `plugin.<id>.*` are registered.
     exposed: RefCell<HashSet<String>>,
+    /// The app's own state that only an allowed plugin may read
+    /// (`grants::SHARED_GATED`): kept here and not in the shared state
+    /// (zgx 0.2: the shared state is one store, every script's).
+    gated: RefCell<HashMap<String, Value>>,
+    /// What changed of it, so those reading it hear.
+    gated_tick: Shared,
     calls: RefCell<HashMap<String, Calls>>,
     inbox: RefCell<HashMap<String, Inbox>>,
     item_menus: RefCell<BTreeMap<String, Vec<Value>>>,
@@ -268,7 +275,6 @@ pub struct Bridge {
     /// Templates' theme files, read once a change (their previews).
     looks: looks::Cache,
     /// Each plugin's records (`records`), and what keeps them up to date.
-    records: RefCell<HashMap<String, Shared>>,
     records_effect: RefCell<Option<zgx::reactive::Effect>>,
     /// What each plugin's nodes couldn't do, by plugin: as of which version,
     /// and in words ("Focus timer needs a session, but it's in the title bar").
@@ -291,7 +297,6 @@ pub struct Bridge {
     /// (`plugin.<id>.settings`, its own, read only).
     settings: RefCell<settings::Book>,
     settings_list: Shared,
-    settings_own: RefCell<HashMap<String, Shared>>,
     /// The main window's dialogs (a folder setting's).
     dialogs: zgx_desktop::FileDialogs,
     /// What building each plugin's nodes costs, as its SDK last said.
@@ -311,46 +316,182 @@ pub struct Bridge {
     first_load: Cell<bool>,
 }
 
-/// What plugins may read and ask of the app, each behind its permission,
-/// and every declared hook behind "ui.add".
+/// What plugins may read and ask of the app: Nia's own rules (`grants`),
+/// held where a request is made — at the app's actions (each answers the
+/// script calling it, `host.calling_script()`), at the app's transport
+/// (`network`), and at what each plugin is told (its own state). What a
+/// file or a reply's block is, as an element gives it: a token (`tokens`),
+/// never the path or the text.
 pub fn expose_surface(host: &ScriptHost) {
-    // Names under `nia` are the app's alone, whatever a plugin is called
-    // (its slots and commands are its own names anyway).
-    host.reserve_prefix("nia");
-    // Adding before or after any element, by any selector, is "ui.add"'s
-    // (replacing is "ui.change"'s, an OverrideElement of the selector as
-    // written).
-    host.require_contribution_capability(Capability::Named(grants::UI_ADD.into()));
-    // What a file or a reply's block is, as an element gives it: a token
-    // (`tokens`), never the path or the text.
     tokens::install(host);
-    // Slots whose place gives what only "files.read" reads (Git's: a
-    // checkout's folder, its remote, commits' authors).
-    for slot in grants::FILES_SLOTS {
-        host.expose_hook(format!("slot:{slot}"), Some(Capability::Named(grants::UI_ADD_FILES.into())));
-    }
-    for (key, capability) in grants::SHARED_READ {
-        host.expose_shared_read(*key, capability.map(|c| Capability::Named(c.into())));
-    }
-    for (key, capability) in grants::SHARED_WRITE {
-        host.expose_shared(*key, Some(Capability::Named((*capability).into())));
-    }
-    for (name, capability) in grants::ACTIONS {
-        host.expose_action(*name, Some(Capability::Named((*capability).into())));
-    }
+    // The app's own state that only an allowed plugin may read
+    // (`grants::SHARED_GATED`): kept by the host, not in the shared state
+    // (zgx 0.2: the shared state is one store, every script's, and a
+    // script may read what it holds). The plugin asking is the one the
+    // permission is for; the app's own script may read all of it.
+    let inner = host.clone();
+    host.function("nia.gated", move |asked: Value| {
+        let name = text(&asked);
+        let Some(permission) = grants::shared_permission(&name) else { return Value::Nil };
+        if !calling_may(&inner, permission) {
+            return Value::Nil;
+        }
+        BRIDGE.with(|b| b.borrow().upgrade()).and_then(|b| b.gated(&name)).unwrap_or(Value::Nil)
+    });
 }
 
 /// Plugin `id`'s own calls, messages and actions, open to it alone.
 pub fn expose_own(host: &ScriptHost, id: &str) {
-    let own = grants::own(id);
-    for name in grants::OWN_SHARED {
-        host.expose_shared_read(format!("plugin.{id}.{name}"), Some(own.clone()));
-    }
-    for name in grants::OWN_ACTIONS {
-        host.expose_action(format!("plugin.{id}.{name}"), Some(own.clone()));
-    }
     // What's behind a token an element gave it, as its records allow.
-    tokens::serve(host, id, &host.shared(&format!("plugin.{id}.records"), Value::Nil));
+    tokens::serve(host, id);
+    // The name its told state lives under (`slot`) and what it was told of
+    // it (`told_value`), asked by its SDK: answered to that plugin alone (a
+    // script that asked would learn a name it could take).
+    let (me, id) = (host.clone(), id.to_string());
+    host.function(format!("plugin.{id}.own"), move |asked: Value| {
+        if calling_plugin(&me).as_deref() != Some(id.as_str()) {
+            return Value::Nil;
+        }
+        let name = text(&asked);
+        if name.is_empty() || name.len() > 80 {
+            return Value::Nil;
+        }
+        Value::record([
+            ("slot", Value::from(slot(&id, &name).as_str())),
+            ("value", told_value(&id, &name).unwrap_or(Value::Nil)),
+        ])
+    });
+}
+
+/// The plugin calling the host now, if it is one: its id, as zgx names the
+/// script (the file's name for the app's own script, which is held to
+/// nothing). `None` outside a call, or for the app's own script.
+pub fn calling_plugin(host: &ScriptHost) -> Option<String> {
+    let name = host.calling_script()?;
+    let root = host.script_path()?.file_name()?.to_string_lossy().into_owned();
+    (name.as_ref() != root).then(|| name.to_string())
+}
+
+/// Whether the plugin calling now may do `permission`: what it was allowed
+/// by the engine, and it is on. The app's own script may do everything.
+pub fn calling_may(host: &ScriptHost, permission: &str) -> bool {
+    match calling_plugin(host) {
+        None => true,
+        Some(id) => BRIDGE.with(|b| b.borrow().upgrade()).is_some_and(|b| b.item(&id).is_some_and(|i| i.may(permission))),
+    }
+}
+
+/// An action of the app's own, which its scripts alone may call.
+///
+/// zgx 0.2 keeps no grant between scripts: every script reaches every action
+/// the host registers, by name. (zgx 0.1's `expose_action` is gone.) So the
+/// app's own actions are closed here, Nia's control where zgx's was, and the
+/// few a plugin may call are the `nia.*` ones, each checking the caller
+/// itself (`calling_may`, `nia.plugin_tell`, `own_may`).
+pub fn app_action(host: &ScriptHost, name: impl Into<String>, action: impl Fn(Value) + 'static) {
+    let watched = host.clone();
+    host.action(name, move |arg| {
+        if calling_plugin(&watched).is_some() {
+            return;
+        }
+        action(arg)
+    });
+}
+
+/// `app_action`, for an action that answers a promise (`ui.call`). The
+/// caller is read as the call is taken: an awaited action's body runs after
+/// `calling_script()` is cleared. A plugin's call answers nothing (nil), as
+/// an action that did nothing: never an error, which a plugin's unhandled
+/// promise would show in the window.
+pub fn app_async_action<F, Fut>(host: &ScriptHost, name: impl Into<String>, action: F)
+where
+    F: Fn(Value) -> Fut + 'static,
+    Fut: std::future::Future<Output = Result<Value, String>> + 'static,
+{
+    let watched = host.clone();
+    host.async_action(name, move |arg| {
+        let allowed = calling_plugin(&watched).is_none();
+        let future = action(arg);
+        async move {
+            if !allowed {
+                return Ok(Value::Nil);
+            }
+            future.await
+        }
+    });
+}
+
+/// `app_action`, for a function a script calls for its value now
+/// (`ui.call_sync`).
+pub fn app_function(host: &ScriptHost, name: impl Into<String>, function: impl Fn(Value) -> Value + 'static) {
+    let watched = host.clone();
+    host.function(name, move |arg| {
+        if calling_plugin(&watched).is_some() {
+            return Value::Nil;
+        }
+        function(arg)
+    });
+}
+
+
+thread_local! {
+    /// The state names a plugin's told `name` lives under (`slot`).
+    static SLOTS: std::cell::RefCell<std::collections::HashMap<(String, String), String>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// What each plugin is told, by name (`plugin.<id>.<name>`), as of the
+    /// last tell: what its SDK starts from when it loads, and what's told
+    /// it again (`tell_all`). (Where the Bridge lives this is one window's;
+    /// a dev host has none, and tells here alone.)
+    static TOLD: std::cell::RefCell<std::collections::HashMap<(String, String), zgx_script::Value>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// This run's seed for the names above.
+    static SLOT_SALT: std::collections::hash_map::RandomState = std::collections::hash_map::RandomState::new();
+}
+
+/// The state the plugin `id`'s `name` lives under: `plugin.<id>.<name>`, and
+/// this run's own seed. zgx 0.2 reaches every script's state by name
+/// (`set_state` exact first, then a unique `::` suffix), so a plain name is
+/// one any script could make its own and be the one told. This name is
+/// asked for by the plugin's SDK (`plugin.<id>.own`, answered to that
+/// plugin alone) and taken once: from then on it is the one told, and the
+/// one read.
+fn slot(id: &str, name: &str) -> String {
+    let key = (id.to_string(), name.to_string());
+    if let Some(slot) = SLOTS.with(|slots| slots.borrow().get(&key).cloned()) {
+        return slot;
+    }
+    use std::hash::BuildHasher;
+    let made = SLOT_SALT.with(|salt| format!("plugin.{id}.{name}.{:016x}", salt.hash_one(&key)));
+    SLOTS.with(|slots| slots.borrow_mut().insert(key, made.clone()));
+    made
+}
+
+/// What plugin `id` was told at `name`, as of the last tell.
+fn told_value(id: &str, name: &str) -> Option<Value> {
+    TOLD.with(|told| told.borrow().get(&(id.to_string(), name.to_string())).cloned())
+}
+
+/// What plugin `id` was told at `name`, remembered: where a dev host puts
+/// what it has no Bridge to publish (the plugin starts from it as it
+/// loads).
+pub(crate) fn remember_told(id: &str, name: &str, value: Value) {
+    TOLD.with(|told| told.borrow_mut().insert((id.to_string(), name.to_string()), value));
+}
+
+/// Tells plugin `id` its `name` in its own state (`plugin.<id>.<name>`,
+/// under `slot`), remembered too: one that hasn't loaded yet starts from it
+/// when it does (`plugin.<id>.own`), and is told again on a reload
+/// (`tell_all`).
+pub(crate) fn tell_state(host: &ScriptHost, id: &str, name: &str, value: Value) {
+    remember_told(id, name, value.clone());
+    let _ = host.set_state(&slot(id, name), value);
+}
+
+/// What the plugin `id` was told at `name` (`records`, its `store`), which
+/// only it and the host know (`slot`): the host's own record of it, never
+/// what any script wrote.
+pub fn plugin_state(_host: &ScriptHost, id: &str, name: &str) -> Option<Value> {
+    told_value(id, name)
 }
 
 /// The plugin watches on connection `rpc`. The engine answers them (and
@@ -584,12 +725,10 @@ pub(crate) fn draft_of(session: &str, here: &Value, shown: &Value, cargo: &Value
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     expose_surface(host);
     let plugin_network = network::Network::default();
-    host.fetch_policy(plugin_network.clone());
-    // What the app's VM (a template in preview, while it is one) may reach.
-    host.guard(preview::guard);
+    network::install(host, plugin_network.clone());
     // Whether a template switch's first load runs (preview.rs `Switch`):
     // Nia's own app loads nothing then.
-    host.function(preview::SWITCHING, |_| Value::Bool(preview::switching()));
+    app_function(&host, preview::SWITCHING, |_| Value::Bool(preview::switching()));
     let bridge = Rc::new(Bridge {
         host: host.clone(),
         network: plugin_network,
@@ -606,6 +745,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         dirs: RefCell::default(),
         loaded: RefCell::default(),
         exposed: RefCell::default(),
+        gated: RefCell::default(),
+        gated_tick: host.shared("nia.gated_tick", 0.0),
         calls: RefCell::default(),
         inbox: RefCell::default(),
         item_menus: RefCell::default(),
@@ -625,7 +766,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         failed_plugins: RefCell::default(),
         ui: cx.ui.downgrade(),
         looks: looks::Cache::default(),
-        records: RefCell::default(),
         records_effect: RefCell::default(),
         problems: RefCell::default(),
         pages: RefCell::default(),
@@ -635,7 +775,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         stores: RefCell::default(),
         settings: RefCell::new(settings::Book::new(settings::storage_dir())),
         settings_list: host.shared("plugins.settings", vlist(Vec::new())),
-        settings_own: RefCell::default(),
         dialogs: cx.dialogs.clone(),
         costs: RefCell::default(),
         rewatch: RefCell::default(),
@@ -1089,7 +1228,7 @@ pub(crate) fn shortcut_words(key: &str) -> String {
 pub fn lend_design_system(host: ScriptHost, entry: &Path) -> ScriptHost {
     let ui = entry.parent().map(Path::to_path_buf).unwrap_or_else(crate::ui_dir);
     let ds = ui.join("ds");
-    let host = host.package("ds", ds).grant_all_plugins(Capability::Package("ds".into()));
+    let host = host.package("ds", ds);
     with_catalog(host, &ui)
 }
 
@@ -1125,7 +1264,7 @@ pub fn dev_plugins(host: &ScriptHost) {
     let Some(dirs) = crate::dev::switch("NIA_ZGX_DEV_PLUGINS") else { return };
     expose_surface(host);
     let plugin_network = network::Network::default();
-    host.fetch_policy(plugin_network.clone());
+    network::install(host, plugin_network.clone());
     let mut hosts = Vec::new();
     let mut plugins = Vec::new();
     for dir in std::env::split_paths(&dirs) {
@@ -1145,10 +1284,11 @@ pub fn dev_plugins(host: &ScriptHost) {
         };
         hosts.push((id.clone(), item.network_hosts()));
         expose_own(host, &id);
-        locales::publish(host, &id, &dir);
+        let words = locales::read(&dir);
+        remember_told(&id, "locales", json_value(&words));
         // Its settings, at their defaults (a fixture sets them as it likes).
         let values = settings::values(&settings::declared(&id, &manifest, false), &Default::default());
-        host.shared(&format!("plugin.{id}.settings"), json_value(&Json::Object(values)));
+        remember_told(&id, "settings", json_value(&Json::Object(values)));
         for name in grants::OWN_ACTIONS {
             let key = format!("plugin.{id}.{name}");
             host.action(key.clone(), move |v: Value| eprintln!("nia-zgx: dev plugin: {key} {}", v.to_json()));
@@ -1171,10 +1311,10 @@ pub fn dev_plugins(host: &ScriptHost) {
         dev_github(host, &id);
         dev_service(host, &id);
         eprintln!("nia-zgx: dev plugin {id} from {}", dir.display());
-        plugins.extend(item.plugin());
+        plugins.extend(item.script());
     }
     plugin_network.set(hosts);
-    host.set_plugins(plugins);
+    host.set_scripts(plugins);
 }
 
 /// Development only: GitHub played from the JSON file
@@ -1193,7 +1333,7 @@ fn dev_github(host: &ScriptHost, id: &str) {
     };
     for (key, name) in [("records", "records"), ("store", "store")] {
         if let Some(value) = answers.get(key) {
-            host.shared(&format!("plugin.{id}.{name}"), json_value(value));
+            remember_told(id, name, json_value(value));
         }
     }
     // `run`: programs answered in place of running them, each by the words
@@ -1240,7 +1380,7 @@ fn dev_service(host: &ScriptHost, id: &str) {
         }
     };
     if let Some(records) = answers.get("records") {
-        host.shared(&format!("plugin.{id}.records"), Value::Nil).set(json_value(records));
+        remember_told(id, "records", json_value(records));
     }
     let answers = std::rc::Rc::new(answers);
     host.async_action(format!("plugin.{id}.service_call"), move |asked: Value| {
@@ -1290,11 +1430,10 @@ pub fn use_nia_template() {
 /// loading (`want`) that may set `sidebar.filter`; none (the shell's "A
 /// plugin") for none or several. Never the `by` a plugin writes in the
 /// filter, which could say it's Nia or another plugin.
-fn filter_by(want: &[Plugin], items: &[Item]) -> Value {
-    let filter = Capability::Named("nia.sidebar.filter".into());
-    let mut allowed = want.iter().filter(|p| p.grants.contains(&filter));
+fn filter_by(items: &[Item]) -> Value {
+    let mut allowed = items.iter().filter(|i| grants::sidebar_filter(&i.permissions(), &i.change()));
     match (allowed.next(), allowed.next()) {
-        (Some(one), None) => items.iter().find(|i| i.id() == one.name).map_or(Value::Nil, |i| Value::from(i.name())),
+        (Some(one), None) => Value::from(one.name()),
         _ => Value::Nil,
     }
 }
@@ -1305,10 +1444,11 @@ fn filter_by(want: &[Plugin], items: &[Item]) -> Value {
 /// alone left zgx's values, so one put back this run had them again, and a
 /// write still waiting wrote the folder back.)
 pub(crate) fn forget_state(host: &ScriptHost, id: &str) {
-    host.forget_state(&format!("plugin:{id}"));
+    // (zgx 0.2: a script's state is its own, kept under its name.)
+    host.forget_state(id);
     // (Where the host had no storage set, its folder as zgx names it.)
     if let Some(dir) = zgx_script::app_data_dir(crate::APP_ID) {
-        let _ = std::fs::remove_dir_all(dir.join("script-state").join(format!("plugin%3A{id}")));
+        let _ = std::fs::remove_dir_all(dir.join("script-state").join(format!("script%3A{id}")));
     }
 }
 
@@ -1512,27 +1652,12 @@ impl Bridge {
         if let Some(inbox) = self.inbox.borrow_mut().get_mut(id) {
             inbox.list.clear();
         }
-        let shared: Vec<Shared> = [
-            self.calls.borrow().get(id).and_then(|c| c.shared.clone()),
-            self.inbox.borrow().get(id).and_then(|c| c.shared.clone()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let records = self.records.borrow().get(id).cloned();
+        // What it was told goes with it: nothing of it is told again.
+        TOLD.with(|told| told.borrow_mut().retain(|(to, _), _| to != id));
         self.problems.borrow_mut().remove(id);
         self.costs.borrow_mut().remove(id);
         self.failed_plugins.borrow_mut().forget(id);
-        // (Set with no borrow held: a plugin's effects run at once.)
-        for s in shared {
-            s.set(vlist(Vec::new()));
-        }
-        if let Some(records) = records {
-            records.set(Value::record([("profile", Value::record(Vec::<(&str, Value)>::new()))]));
-        }
-        let changed_sidebar = grants::capabilities(id, &old.permissions(), &old.change(), &[])
-            .contains(&Capability::Named("nia.sidebar.filter".into()));
-        if changed_sidebar {
+        if grants::sidebar_filter(&old.permissions(), &old.change()) {
             self.host.shared("sidebar.filter", Value::Nil).set(Value::Nil);
         }
         forget_state(&self.host, id);
@@ -1542,10 +1667,10 @@ impl Bridge {
     /// reloaded when it changes.
     fn apply(&self) {
         let items = self.items.borrow().clone();
-        let want: Vec<Plugin> = items
+        let want: Vec<Script> = items
             .iter()
             .filter(|i| !self.failed_plugins.borrow_mut().holds(i.id(), i.hash()))
-            .filter_map(Item::plugin)
+            .filter_map(Item::script)
             .collect();
         for plugin in &want {
             self.expose(&plugin.name);
@@ -1556,12 +1681,13 @@ impl Bridge {
         // its own), for the SDK's `nia.t`.
         for item in items.iter().filter(|i| want.iter().any(|p| p.name == i.id())) {
             if let Some(dir) = item.json["snapshot"].as_str() {
-                locales::publish(&self.host, item.id(), Path::new(dir));
+                let words = locales::read(Path::new(dir));
+                self.tell(item.id(), "locales", json_value(&words));
             }
         }
         // Menus of plugins no longer loaded go with them.
         let loading: HashSet<String> = want.iter().map(|p| p.name.clone()).collect();
-        self.host.shared("sidebar.filter_by", Value::Nil).set(filter_by(&want, &items));
+        self.host.shared("sidebar.filter_by", Value::Nil).set(filter_by(&items));
         let before = self.item_menus.borrow().len();
         self.item_menus.borrow_mut().retain(|id, _| loading.contains(id));
         if self.item_menus.borrow().len() != before {
@@ -1572,12 +1698,13 @@ impl Bridge {
         // What it stored, as it is on disk now: removing a plugin takes its
         // storage (the engine's), so one installed again starts empty
         // rather than from what this run still held.
-        for (id, (shared, held)) in self.stores.borrow_mut().iter_mut() {
+        for (id, held) in self.stores.borrow_mut().iter_mut() {
             if !loading.contains(id) {
                 let now = store::load(id);
                 if *held != now {
                     *held = now;
-                    shared.set(json_value(&Json::Object(held.clone())));
+                    let value = json_value(&Json::Object(held.clone()));
+                    self.tell(id, "store", value);
                 }
             }
         }
@@ -1596,10 +1723,13 @@ impl Bridge {
             return;
         }
         *self.loaded.borrow_mut() = want.clone();
-        self.host.set_plugins(want);
+        self.host.set_scripts(want);
         // (Before the window's first load: that load takes them.)
         if !self.first_load.get() {
             self.reload();
+            // (What each was told, told again: one that has just loaded
+            // knows nothing of what came before it.)
+            self.tell_all();
         }
     }
 
@@ -1827,14 +1957,6 @@ impl Bridge {
         // only because it was one is tried again (`Bridge::blame_as`).
         // (Kept or let go as what comes next loads: `Switch::finish`.)
         let kept = trusted && was_previewing.as_ref().is_some_and(|p| p.id == id);
-        let dropped = !kept && was_previewing.as_ref().is_some_and(|p| trusted || p.id != id);
-        let held_state = move |host: &ScriptHost| {
-            if kept {
-                host.keep_held_state();
-            } else if dropped {
-                host.drop_held_state();
-            }
-        };
         let switch = preview::Switch::begin((!trusted).then(|| preview::Preview { id: id.clone(), name: name.clone() }), id != live::BUILTIN);
         let retry = kept && {
             let files = self.failed_files.borrow_mut().forget_under(&format!("{id}:"));
@@ -1883,7 +2005,7 @@ impl Bridge {
         };
         let owed = preview::reload_owed();
         let own_app = self.overlay.borrow().from_template.iter().any(|rel| nia_plugin_guard::path::fold(rel) == "app.luau");
-        let finished = switch.finish(was_laid, kept || (changed > 0 && template), own_app, &self.host, held_state, lay).await;
+        let finished = switch.finish(was_laid, kept || (changed > 0 && template), own_app, &self.host, lay).await;
         if let preview::Finished::Failed { error, lifted } = finished {
             eprintln!("nia-zgx: the window didn't reload: {}", recovery::first_line(&error));
             self.blame_as(&error, true);
@@ -2076,7 +2198,7 @@ impl Bridge {
                     i.json["problem"] = Json::String(words.clone());
                 }
                 if i.status() == "on" {
-                    let mine: Vec<&zgx_script::ContributionReport> = contributions.iter().filter(|c| c.plugin == i.id()).collect();
+                    let mine: Vec<&zgx_script::ContributionReport> = contributions.iter().filter(|c| c.script == i.id()).collect();
                     // Matching nothing now, and named nowhere in the window
                     // (a page not open now still names its parts).
                     let nowhere: std::collections::BTreeSet<String> = mine
@@ -2111,8 +2233,8 @@ impl Bridge {
             .collect();
         let mut page = page_value(self.state.get(), self.dirs.borrow().as_ref(), &items, &[]);
         if let Value::Map(fields) = &page {
-            let mut fields: Vec<(std::rc::Rc<str>, Value)> = fields.to_vec();
-            fields.push(("replaced".into(), vlist(self.replaced())));
+            let mut fields: Vec<zgx_script::Field> = fields.to_vec();
+            fields.push(zgx_script::Field::from(("replaced", vlist(self.replaced()))));
             page = Value::record(fields);
         }
         self.page.set(page);
@@ -2156,18 +2278,49 @@ impl Bridge {
     /// Each plugin's records, from `sources`, holding what it may read.
     fn publish_records(&self, sources: &records::Sources, list: &Value) {
         let items = self.items.borrow().clone();
-        let shared: Vec<(Shared, Value)> = items
-            .iter()
-            .filter(|i| i.status() == "on")
-            .filter_map(|i| {
-                let shared = self.records.borrow().get(i.id()).cloned()?;
-                Some((shared, records::published(&i.permissions(), &i.change(), sources, list)))
-            })
-            .collect();
-        // (Set with no borrow held: a plugin's effects run at once.)
-        for (shared, value) in shared {
-            shared.set(value);
+        for item in items.iter().filter(|i| i.status() == "on") {
+            let value = records::published(&item.permissions(), &item.change(), sources, list);
+            self.tell(item.id(), "records", value);
         }
+    }
+
+    /// What the plugin `id` is told, in its own state (`plugin.<id>.<name>`):
+    /// only that plugin reads it (zgx 0.2: a script's `ui.state` is its
+    /// own, and the shared state is the app's and every script's). A plugin
+    /// that hasn't loaded yet starts from it when it does (`tell_state`).
+    fn tell(&self, id: &str, name: &str, value: Value) {
+        tell_state(&self.host, id, name, value);
+    }
+
+    /// What each plugin was told, told again: one that has just loaded
+    /// knows nothing of what came before it.
+    fn tell_all(&self) {
+        let all: Vec<(String, String, Value)> = TOLD.with(|told| {
+            told.borrow()
+                .iter()
+                .map(|((id, name), value)| (id.clone(), name.clone(), value.clone()))
+                .collect()
+        });
+        // (Set with no borrow held: a plugin's effects run at once.)
+        for (id, name, value) in all {
+            let _ = self.host.set_state(&slot(&id, &name), value);
+        }
+    }
+
+    /// The app's own state that only an allowed plugin may read
+    /// (`grants::SHARED_GATED`), as it is.
+    fn gated(&self, name: &str) -> Option<Value> {
+        self.gated.borrow().get(name).cloned()
+    }
+
+    /// The app's own state that only an allowed plugin may read, said by
+    /// the app's own script (a plugin may not say it): what changed, those
+    /// reading it hear.
+    fn gated_set(&self, name: &str, value: Value) {
+        self.gated.borrow_mut().insert(name.to_string(), value);
+        let now = self.gated_tick.signal().with_untracked(Value::clone);
+        let next = now.to_json().parse::<f64>().unwrap_or(0.0) + 1.0;
+        self.gated_tick.set(Value::from(next));
     }
 
     /// A plugin's node couldn't be built where it was placed: said once, in
@@ -2214,7 +2367,7 @@ impl Bridge {
         let all: Vec<Value> = self.item_menus.borrow().values().flat_map(|items| items.iter().cloned()).collect();
         // Each plugin's own menus' items, to it alone (plugin_menus).
         for plugin in self.exposed.borrow().iter() {
-            self.host.shared(&format!("plugin.{plugin}.menu_items"), vlist(Vec::new())).set(vlist(plugin_menus::offered_to(plugin, &all)));
+            self.tell(plugin, "menu_items", vlist(plugin_menus::offered_to(plugin, &all)));
         }
         self.menus.set(vlist(all));
     }
@@ -2225,31 +2378,26 @@ impl Bridge {
     // plugin answers from them: no borrow is held across a `set`.)
 
     fn push_call(&self, plugin: &str, id: String, kind: &str, fields: Vec<(&str, Value)>) {
-        let publish = {
+        let value = {
             let mut calls = self.calls.borrow_mut();
             let entry = calls.entry(plugin.into()).or_default();
             let mut record = vec![("id", Value::from(id.as_str())), ("kind", Value::from(kind))];
             record.extend(fields);
             entry.list.push((id, Value::record(record)));
-            entry.shared.clone().map(|s| (s, vlist(entry.list.iter().map(|(_, v)| v.clone()).collect())))
+            vlist(entry.list.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>())
         };
-        if let Some((shared, value)) = publish {
-            shared.set(value);
-        }
+        self.tell(plugin, "calls", value);
     }
 
     fn take_call(&self, plugin: &str, id: &str) -> Option<Value> {
-        let (call, publish) = {
+        let (call, value) = {
             let mut calls = self.calls.borrow_mut();
             let entry = calls.get_mut(plugin)?;
             let at = entry.list.iter().position(|(c, _)| c == id)?;
             let (_, call) = entry.list.remove(at);
-            let publish = entry.shared.clone().map(|s| (s, vlist(entry.list.iter().map(|(_, v)| v.clone()).collect())));
-            (call, publish)
+            (call, vlist(entry.list.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()))
         };
-        if let Some((shared, value)) = publish {
-            shared.set(value);
-        }
+        self.tell(plugin, "calls", value);
         Some(call)
     }
 
@@ -2312,78 +2460,109 @@ impl Bridge {
     /// A message from the same plugin on another of your devices.
     fn message(&self, message: &Json) {
         let plugin = message["plugin"].as_str().unwrap_or("").to_string();
-        let mut inbox = self.inbox.borrow_mut();
-        let entry = inbox.entry(plugin).or_default();
-        entry.seq += 1;
-        let mut fields = vec![
-            ("seq", Value::from(entry.seq as f64)),
-            ("from", json_value(&message["from"])),
-            ("data", json_value(&message["data"])),
-            ("at", Value::from(message["at"].as_f64().unwrap_or(0.))),
-        ];
-        // A service's event (`nia.emit`), for `nia.service(device):on`;
-        // `here`: this device's own service.
-        if let Some(event) = message["event"].as_str() {
-            fields.push(("event", Value::from(event)));
-            fields.push(("here", Value::from(message["here"].as_bool().unwrap_or(false))));
-        }
-        entry.list.push(Value::record(fields));
-        let len = entry.list.len();
-        if len > INBOX {
-            entry.list.drain(..len - INBOX);
-        }
-        let publish = entry.shared.clone().map(|s| (s, vlist(entry.list.clone())));
-        drop(inbox);
-        if let Some((shared, value)) = publish {
-            shared.set(value);
-        }
+        let value = {
+            let mut inbox = self.inbox.borrow_mut();
+            let entry = inbox.entry(plugin.clone()).or_default();
+            entry.seq += 1;
+            let mut fields = vec![
+                ("seq", Value::from(entry.seq as f64)),
+                ("from", json_value(&message["from"])),
+                ("data", json_value(&message["data"])),
+                ("at", Value::from(message["at"].as_f64().unwrap_or(0.))),
+            ];
+            // A service's event (`nia.emit`), for `nia.service(device):on`;
+            // `here`: this device's own service.
+            if let Some(event) = message["event"].as_str() {
+                fields.push(("event", Value::from(event)));
+                fields.push(("here", Value::from(message["here"].as_bool().unwrap_or(false))));
+            }
+            entry.list.push(Value::record(fields));
+            let len = entry.list.len();
+            if len > INBOX {
+                entry.list.drain(..len - INBOX);
+            }
+            vlist(entry.list.clone())
+        };
+        self.tell(&plugin, "inbox", value);
     }
 
     fn ack(&self, plugin: &str, seq: f64) {
-        let publish = {
+        let value = {
             let mut inbox = self.inbox.borrow_mut();
             let Some(entry) = inbox.get_mut(plugin) else { return };
             entry.list.retain(|m| m.field("seq").and_then(as_f64).is_some_and(|s| s > seq));
-            entry.shared.clone().map(|s| (s, vlist(entry.list.clone())))
+            vlist(entry.list.clone())
         };
-        if let Some((shared, value)) = publish {
-            shared.set(value);
-        }
+        self.tell(plugin, "inbox", value);
     }
 
     // -- the actions --------------------------------------------------------
 
     /// Plugin `id`'s own shared state and actions, once.
+    /// Whether the plugin `id` may call its own now: a plugin only its own
+    /// (zgx 0.2: every script is equal, so Nia holds them apart); the
+    /// app's own script any of them (it is Nia: it runs a menu item a
+    /// plugin added), unless a template runs as a preview — it reaches no
+    /// plugin's powers.
+    fn own_may(&self, id: &str) -> bool {
+        match calling_plugin(&self.host) {
+            Some(caller) => caller == id,
+            None => preview::current().is_none(),
+        }
+    }
+
+    /// The plugin `id`'s own action, for that plugin alone: no other
+    /// script may call it (`own_may`).
+    fn own_action(&self, id: &str, name: &str, action: impl Fn(Value) + 'static) {
+        let me = Rc::downgrade(&self.me());
+        let id = id.to_string();
+        self.host.action(format!("plugin.{id}.{name}"), move |arg| {
+            let Some(b) = me.upgrade() else { return };
+            if !b.own_may(&id) {
+                return;
+            }
+            action(arg);
+        });
+    }
+
+    /// The plugin `id`'s own async action, for that plugin alone: no
+    /// other script may call it (`own_may`).
+    fn own_async_action<F, Fut>(&self, id: &str, name: &str, action: F)
+    where
+        F: Fn(Value) -> Fut + 'static,
+        Fut: std::future::Future<Output = Result<Value, String>> + 'static,
+    {
+        let me = Rc::downgrade(&self.me());
+        let id = id.to_string();
+        self.host.async_action(format!("plugin.{id}.{name}"), move |arg| {
+            let allowed = me.upgrade().is_some_and(|b| b.own_may(&id));
+            let future = action(arg);
+            async move {
+                if !allowed {
+                    return Err("This plugin wasn't allowed to do that".to_string());
+                }
+                future.await
+            }
+        });
+    }
+
     fn expose(&self, id: &str) {
         if !self.exposed.borrow_mut().insert(id.to_string()) {
             return;
         }
         let host = &self.host;
-        let calls_key = format!("plugin.{id}.calls");
-        let inbox_key = format!("plugin.{id}.inbox");
         expose_own(host, id);
         {
-            let shared = host.shared(&format!("plugin.{id}.records"), Value::Nil);
-            shared.set(Value::record([("profile", Value::record(Vec::<(&str, Value)>::new()))]));
-            self.records.borrow_mut().insert(id.to_string(), shared);
-        }
-        {
             let mut calls = self.calls.borrow_mut();
-            let entry = calls.entry(id.into()).or_default();
-            let shared = host.shared(&calls_key, vlist(Vec::new()));
-            shared.set(vlist(entry.list.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()));
-            entry.shared = Some(shared);
+            calls.entry(id.into()).or_default();
         }
         {
             let mut inbox = self.inbox.borrow_mut();
-            let entry = inbox.entry(id.into()).or_default();
-            let shared = host.shared(&inbox_key, vlist(Vec::new()));
-            shared.set(vlist(entry.list.clone()));
-            entry.shared = Some(shared);
+            inbox.entry(id.into()).or_default();
         }
         let plugin = id.to_string();
         let me = Rc::downgrade(&self.me());
-        host.action(format!("plugin.{id}.result"), {
+        self.own_action(id, "result", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |answer| {
                 if let Some(b) = me.upgrade() {
@@ -2391,7 +2570,7 @@ impl Bridge {
                 }
             }
         });
-        host.action(format!("plugin.{id}.ack"), {
+        self.own_action(id, "ack", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |seq| {
                 if let Some(b) = me.upgrade() {
@@ -2399,7 +2578,7 @@ impl Bridge {
                 }
             }
         });
-        host.async_action(format!("plugin.{id}.send"), {
+        self.own_async_action(id, "send", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |arg| {
                 let (me, plugin) = (me.clone(), plugin.clone());
@@ -2420,7 +2599,7 @@ impl Bridge {
         });
         // Its service (`nia.service(device?):call`): on this device, or on
         // another of yours. A refusal fails the promise as "<reason>: <words>".
-        host.async_action(format!("plugin.{id}.service_call"), {
+        self.own_async_action(id, "service_call", {
             let plugin = plugin.clone();
             move |asked| {
                 let plugin = plugin.clone();
@@ -2458,7 +2637,7 @@ impl Bridge {
         // (plugins/agents there). A refusal fails the promise as "<reason>:
         // <words>". A default for new chats the engine allowed is this
         // window's to keep: the composer takes it (`plugins.new_chat_model`).
-        host.async_action(format!("plugin.{id}.agents"), {
+        self.own_async_action(id, "agents", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 let (me, plugin) = (me.clone(), plugin.clone());
@@ -2508,7 +2687,7 @@ impl Bridge {
                 }
             }
         });
-        host.action(format!("plugin.{id}.menus"), {
+        self.own_action(id, "menus", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |list| {
                 if let Some(b) = me.upgrade() {
@@ -2518,7 +2697,7 @@ impl Bridge {
         });
         // An item another plugin added to one of this plugin's menus, chosen
         // there: run in the plugin that added it (plugin_menus).
-        host.action(format!("plugin.{id}.menu_run"), {
+        self.own_action(id, "menu_run", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked: Value| {
                 let Some(b) = me.upgrade() else { return };
@@ -2531,7 +2710,7 @@ impl Bridge {
                 b.push_call(&target, format!("menu-{}", next_id()), "menu", vec![("item", Value::from(item.as_str())), ("args", context)]);
             }
         });
-        host.action(format!("plugin.{id}.problem"), {
+        self.own_action(id, "problem", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |problem| {
                 if let Some(b) = me.upgrade() {
@@ -2545,7 +2724,7 @@ impl Bridge {
                 }
             }
         });
-        host.action(format!("plugin.{id}.toast"), {
+        self.own_action(id, "toast", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |message| {
                 if let Some(b) = me.upgrade() {
@@ -2554,23 +2733,20 @@ impl Bridge {
             }
         });
         {
-            let shared = host.shared(&format!("plugin.{id}.github"), Value::record(Vec::<(&str, Value)>::new()));
-            self.gh.borrow_mut().entry(id.to_string()).or_default().shared = Some(shared);
+            self.gh.borrow_mut().entry(id.to_string()).or_default();
+            self.tell(id, "github", Value::record(Vec::<(&str, Value)>::new()));
         }
         {
             let held = store::load(id);
-            let shared = host.shared(&format!("plugin.{id}.store"), json_value(&Json::Object(held.clone())));
-            shared.set(json_value(&Json::Object(held.clone())));
-            self.stores.borrow_mut().insert(id.to_string(), (shared, held));
+            self.stores.borrow_mut().insert(id.to_string(), held.clone());
+            self.tell(id, "store", json_value(&Json::Object(held)));
         }
         {
             let manifest = self.item(id).and_then(|i| i.json["snapshot"].as_str().map(PathBuf::from)).and_then(|s| settings::manifest_in(&s));
             let values = self.settings.borrow().values_from(id, manifest.as_ref());
-            let shared = host.shared(&format!("plugin.{id}.settings"), json_value(&Json::Object(values.clone())));
-            shared.set(json_value(&Json::Object(values)));
-            self.settings_own.borrow_mut().insert(id.to_string(), shared);
+            self.tell(id, "settings", json_value(&Json::Object(values)));
         }
-        host.action(format!("plugin.{id}.setting_status"), {
+        self.own_action(id, "setting_status", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 if let Some(b) = me.upgrade() {
@@ -2586,7 +2762,7 @@ impl Bridge {
                 }
             }
         });
-        host.action(format!("plugin.{id}.store_set"), {
+        self.own_action(id, "store_set", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 if let Some(b) = me.upgrade() {
@@ -2595,7 +2771,7 @@ impl Bridge {
             }
         });
         // Its programs ("commands"): those its manifest names, run as you.
-        host.async_action(format!("plugin.{id}.run"), {
+        self.own_async_action(id, "run", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 let (me, plugin) = (me.clone(), plugin.clone());
@@ -2612,7 +2788,7 @@ impl Bridge {
             }
         });
         // Its database (`nia.db`): its own, no grant.
-        host.async_action(format!("plugin.{id}.db"), {
+        self.own_async_action(id, "db", {
             let plugin = plugin.clone();
             move |asked| {
                 let plugin = plugin.clone();
@@ -2624,7 +2800,7 @@ impl Bridge {
                 }
             }
         });
-        host.async_action(format!("plugin.{id}.github_call"), {
+        self.own_async_action(id, "github_call", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 let (me, plugin) = (me.clone(), plugin.clone());
@@ -2670,7 +2846,7 @@ impl Bridge {
                 }
             }
         });
-        host.action(format!("plugin.{id}.github_watch"), {
+        self.own_action(id, "github_watch", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |list| {
                 if let Some(b) = me.upgrade() {
@@ -2678,7 +2854,7 @@ impl Bridge {
                 }
             }
         });
-        host.action(format!("plugin.{id}.cost"), {
+        self.own_action(id, "cost", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |cost| {
                 if let Some(b) = me.upgrade() {
@@ -2699,7 +2875,7 @@ impl Bridge {
                 }
             }
         });
-        host.async_action(format!("plugin.{id}.notify"), {
+        self.own_async_action(id, "notify", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 let (me, plugin) = (me.clone(), plugin.clone());
@@ -2728,7 +2904,7 @@ impl Bridge {
         // a plugin allowed "compose". What it left that's still carried
         // comes back to it as `plugin.<id>.composed`.
         // Only on the chat shown, its code held to what's sent (`comment`).
-        host.action(format!("plugin.{id}.compose_comment"), {
+        self.own_action(id, "compose_comment", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 if let Some(b) = me.upgrade()
@@ -2747,7 +2923,7 @@ impl Bridge {
         // for a plugin allowed "draft": screens/plugins keeps what's taken
         // (the plugin never holds its files' paths) and tells it what it
         // keeps as `plugin.<id>.drafts`.
-        host.action(format!("plugin.{id}.draft"), {
+        self.own_action(id, "draft", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 if let Some(b) = me.upgrade()
@@ -2762,7 +2938,7 @@ impl Bridge {
         });
         // Another chat's draft, as it is (`nia.draft_of`, "draft"): read
         // where the app keeps it, once, never followed.
-        host.async_action(format!("plugin.{id}.draft_of"), {
+        self.own_async_action(id, "draft_of", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 let (me, plugin) = (me.clone(), plugin.clone());
@@ -2785,7 +2961,7 @@ impl Bridge {
                 }
             }
         });
-        host.action(format!("plugin.{id}.open_url"), {
+        self.own_action(id, "open_url", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |url| {
                 if let Some(b) = me.upgrade() {
@@ -2793,7 +2969,7 @@ impl Bridge {
                 }
             }
         });
-        host.action(format!("plugin.{id}.open_tab"), {
+        self.own_action(id, "open_tab", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 if let Some(b) = me.upgrade() {
@@ -2801,7 +2977,7 @@ impl Bridge {
                 }
             }
         });
-        host.action(format!("plugin.{id}.add_page"), {
+        self.own_action(id, "add_page", {
             let (me, plugin) = (me.clone(), plugin.clone());
             move |asked| {
                 if let Some(b) = me.upgrade() {
@@ -2855,9 +3031,9 @@ impl Bridge {
     /// `store::MAX_BYTES` in all; `null` lets it go.
     fn store_set(&self, plugin: &str, asked: &Json) {
         let Some(key) = asked["key"].as_str().filter(|k| !k.is_empty() && k.len() <= 200).map(str::to_string) else { return };
-        let publish = {
+        let next = {
             let mut stores = self.stores.borrow_mut();
-            let Some((shared, held)) = stores.get_mut(plugin) else { return };
+            let Some(held) = stores.get_mut(plugin) else { return };
             let mut next = held.clone();
             match &asked["value"] {
                 Json::Null => {
@@ -2873,11 +3049,11 @@ impl Bridge {
                 self.toast(plugin, &format!("{name} couldn't keep that: {why}"));
                 return;
             }
-            *held = next;
-            (shared.clone(), json_value(&Json::Object(held.clone())))
+            *held = next.clone();
+            next
         };
         // (Set with no borrow held: the plugin's effects run at once.)
-        publish.0.set(publish.1);
+        self.tell(plugin, "store", json_value(&Json::Object(next)));
     }
 
     /// The plugins on (`loading`, of `items`): their settings followed, and
@@ -2905,22 +3081,21 @@ impl Bridge {
     }
 
     fn publish_settings(&self, list: bool, values: &[String]) {
-        let (list_value, own): (Option<Value>, Vec<(Shared, Value)>) = {
+        let (list_value, own): (Option<Value>, Vec<(String, Value)>) = {
             let book = self.settings.borrow();
-            let own = self.settings_own.borrow();
             (
                 (list || !values.is_empty()).then(|| json_value(&book.list())),
                 values
                     .iter()
-                    .filter_map(|id| Some((own.get(id)?.clone(), json_value(&Json::Object(book.values(id))))))
+                    .filter_map(|id| Some((id.clone(), json_value(&Json::Object(book.values(id))))))
                     .collect(),
             )
         };
         if let Some(v) = list_value {
             self.settings_list.set(v);
         }
-        for (shared, value) in own {
-            shared.set(value);
+        for (id, value) in own {
+            self.tell(&id, "settings", value);
         }
     }
 
@@ -2958,7 +3133,7 @@ impl Bridge {
         self.tasks.spawn(async move {
             let Some(rpc) = engine::get().connection(Duration::from_secs(5)).await else { return };
             let Some(b) = me.upgrade() else { return };
-            let publish = {
+            let value = {
                 let mut all = b.gh.borrow_mut();
                 let Some(gh) = all.get_mut(&plugin) else { return };
                 let keep: HashSet<&str> = wanted.iter().map(|(id, _)| id.as_str()).collect();
@@ -2980,11 +3155,9 @@ impl Bridge {
                 if gh.prs.len() == kept {
                     return;
                 }
-                gh.shared.clone().map(|s| (s, json_value(&Json::Object(gh.prs.clone()))))
+                json_value(&Json::Object(gh.prs.clone()))
             };
-            if let Some((shared, value)) = publish {
-                shared.set(value);
-            }
+            b.tell(&plugin, "github", value);
         });
     }
 
@@ -3101,19 +3274,17 @@ impl Bridge {
 
     /// A session's pull request, as its watch heard it.
     fn github_heard(&self, plugin: &str, session: &str, status: &Json) {
-        let publish = {
+        let value = {
             let mut all = self.gh.borrow_mut();
             let Some(gh) = all.get_mut(plugin) else { return };
             if !gh.watches.heard(session) {
                 return;
             }
             gh.prs.insert(session.to_string(), github::summary(status));
-            gh.shared.clone().map(|s| (s, json_value(&Json::Object(gh.prs.clone()))))
+            json_value(&Json::Object(gh.prs.clone()))
         };
         // (Set with no borrow held: the plugin's effects run at once.)
-        if let Some((shared, value)) = publish {
-            shared.set(value);
-        }
+        self.tell(plugin, "github", value);
     }
 
     /// A page of the plugin's own, listed in the sidebar ("pages.add").
@@ -3181,7 +3352,7 @@ impl Bridge {
             .host
             .contributions()
             .into_iter()
-            .filter(|c| c.plugin == plugin)
+            .filter(|c| c.script == plugin)
             .map(|c| json!({ "at": c.target, "how": c.place, "matches": c.matches, "error": c.error }))
             .collect();
         out["contributions"] = json!(contributions);
@@ -3312,7 +3483,7 @@ impl Bridge {
         let me = Rc::downgrade(&self.me());
         // Which device's plugins Settings → Plugins shows: another's (its
         // id), or this one's (nil). The same one again looks again.
-        host.action("plugins.target", {
+        app_action(&host, "plugins.target", {
             let me = me.clone();
             move |id| {
                 if let Some(b) = me.upgrade() {
@@ -3323,7 +3494,7 @@ impl Bridge {
         });
         // `id`, or `{ id, device?, device_name? }`: its sheet, for the device
         // it's on (named on the sheet when it isn't this one).
-        host.action("plugins.review", {
+        app_action(&host, "plugins.review", {
             let me = me.clone();
             move |arg| {
                 if let Some(b) = me.upgrade() {
@@ -3335,7 +3506,7 @@ impl Bridge {
         });
         // (Each of these acts on the device it names, `device`, or this one.)
         set_off_action(host, me.clone());
-        host.async_action("plugins.remove", {
+        app_async_action(&host, "plugins.remove", {
             let me = me.clone();
             move |arg| {
                 let me = me.clone();
@@ -3357,7 +3528,7 @@ impl Bridge {
         });
         // A plugin's setting, set from its page in Settings (never by a
         // plugin: this action is the app's alone).
-        host.action("plugins.setting_set", {
+        app_action(&host, "plugins.setting_set", {
             let me = me.clone();
             move |asked| {
                 if crate::plugins::preview::refuse("plugins.setting_set").is_err() {
@@ -3372,7 +3543,7 @@ impl Bridge {
         });
         // A folder setting's folder: the window's dialog, the folder chosen
         // set as its value (its path); a promise of it, or nil.
-        host.async_action("plugins.setting_folder", {
+        app_async_action(&host, "plugins.setting_folder", {
             let me = me.clone();
             move |asked| {
                 let me = me.clone();
@@ -3393,7 +3564,7 @@ impl Bridge {
         // package, a GitHub release, a git repository). The engine verifies
         // it first; anyone else's waits for the consent window. A file here
         // installed on another device is sent there (remote::send_file).
-        host.async_action("plugins.install", {
+        app_async_action(&host, "plugins.install", {
             let me = me.clone();
             move |arg| {
                 let me = me.clone();
@@ -3417,7 +3588,7 @@ impl Bridge {
         });
         // The update found for it (what it changes in its grants is on its
         // item); one asking for more waits for the consent window again.
-        host.async_action("plugins.update", {
+        app_async_action(&host, "plugins.update", {
             let me = me.clone();
             move |arg| {
                 let me = me.clone();
@@ -3430,7 +3601,7 @@ impl Bridge {
         });
         // Every installed plugin's source checked for a new version (nil, or
         // `{ device }`).
-        host.async_action("plugins.check_updates", {
+        app_async_action(&host, "plugins.check_updates", {
             let me = me.clone();
             move |arg| {
                 let me = me.clone();
@@ -3440,7 +3611,7 @@ impl Bridge {
                 }
             }
         });
-        host.async_action("plugins.new", |name| { let allowed = crate::plugins::preview::refuse("plugins.new"); async move { allowed?;
+        app_async_action(&host, "plugins.new", |name| { let allowed = crate::plugins::preview::refuse("plugins.new"); async move { allowed?;
             let name = text(&name).trim().to_string();
             let id = slug(&name);
             if id.len() < 2 {
@@ -3450,7 +3621,7 @@ impl Bridge {
             let item = call("NewPlugin", json!({ "id": id, "name": name, "permissions": [] })).await?;
             Ok(Value::from(item["id"].as_str().unwrap_or(&id)))
         } });
-        host.action("plugins.open_folder", {
+        app_action(&host, "plugins.open_folder", {
             let me = me.clone();
             move |id| {
                 let Some(b) = me.upgrade() else { return };
@@ -3464,7 +3635,7 @@ impl Bridge {
                 }
             }
         });
-        host.action("plugins.menu", {
+        app_action(&host, "plugins.menu", {
             let me = me.clone();
             move |arg| {
                 let Some(b) = me.upgrade() else { return };
@@ -3480,7 +3651,7 @@ impl Bridge {
         });
         // Templates (screens/templates): switching, duplicating and deleting
         // are the engine's, as an agent's use_template and the rest are.
-        host.async_action("templates.use", {
+        app_async_action(&host, "templates.use", {
             let me = me.clone();
             move |id| {
                 let me = me.clone();
@@ -3502,7 +3673,7 @@ impl Bridge {
             }
         });
         // A new template by the name it's given: a copy of Nia's own.
-        host.async_action("templates.create", {
+        app_async_action(&host, "templates.create", {
             let me = me.clone();
             move |name| {
                 let me = me.clone();
@@ -3519,7 +3690,7 @@ impl Bridge {
                 } }
             }
         });
-        host.async_action("templates.duplicate", {
+        app_async_action(&host, "templates.duplicate", {
             let me = me.clone();
             move |id| {
                 let me = me.clone();
@@ -3536,7 +3707,7 @@ impl Bridge {
                 } }
             }
         });
-        host.async_action("templates.delete", {
+        app_async_action(&host, "templates.delete", {
             let me = me.clone();
             move |id| {
                 let me = me.clone();
@@ -3559,7 +3730,7 @@ impl Bridge {
         // file; and one brought in. Yours installs; someone else's waits for
         // you in its own consent window (template_consent), which alone can
         // allow it.
-        host.async_action("templates.export", |arg| { let allowed = preview::refuse("templates.export"); async move {
+        app_async_action(&host, "templates.export", |arg| { let allowed = preview::refuse("templates.export"); async move {
             allowed?;
             let id = arg.field("id").map(text).unwrap_or_default();
             let mut path = arg.field("path").map(text).unwrap_or_default();
@@ -3569,7 +3740,7 @@ impl Bridge {
             }
             template_call("ExportTemplate", json!({ "id": id, "path": path })).await.map(|v| json_value(&v))
         } });
-        host.async_action("templates.import", {
+        app_async_action(&host, "templates.import", {
             let me = me.clone();
             // A file (`path`, or `{ path }`) or a link (`{ url }`).
             move |arg| {
@@ -3598,7 +3769,7 @@ impl Bridge {
         // Each template from a link (or a file) checked where it came from
         // for a newer version; and the one found for a template, installed
         // in its place.
-        host.async_action("templates.check_updates", {
+        app_async_action(&host, "templates.check_updates", {
             let me = me.clone();
             move |_| {
                 let me = me.clone();
@@ -3611,7 +3782,7 @@ impl Bridge {
                 }
             }
         });
-        host.async_action("templates.update", {
+        app_async_action(&host, "templates.update", {
             let me = me.clone();
             move |id| {
                 let me = me.clone();
@@ -3631,7 +3802,7 @@ impl Bridge {
                 } }
             }
         });
-        host.action("templates.review", {
+        app_action(&host, "templates.review", {
             let me = me.clone();
             move |name| {
                 if let Some(b) = me.upgrade() {
@@ -3639,7 +3810,7 @@ impl Bridge {
                 }
             }
         });
-        host.action("templates.open_folder", {
+        app_action(&host, "templates.open_folder", {
             let me = me.clone();
             move |id| {
                 let Some(b) = me.upgrade() else { return };
@@ -3660,7 +3831,7 @@ impl Bridge {
         });
         // A screen that failed as it built (the shell's boundary): blamed on
         // the file its error names, after the build.
-        host.action("templates.failed", {
+        app_action(&host, "templates.failed", {
             let me = me.clone();
             move |arg| {
                 if let Some(b) = me.upgrade() {
@@ -3674,21 +3845,68 @@ impl Bridge {
                 }
             }
         });
-        // What plugins may ask of the app, through screens/plugins.
+        // What plugins may ask of the app, through screens/plugins: the
+        // navigation and the composer, each with the permission it needs
+        // (zgx 0.2 keeps no rules between scripts, so Nia holds them here:
+        // the script asking is the one the permission is for).
+        let host = self.host.clone();
         host.action("nia.open", {
-            let me = me.clone();
+            let (me, host) = (me.clone(), host.clone());
             move |to| {
+                if !calling_may(&host, grants::permission_for(grants::ACTION_OPEN).unwrap_or("navigate")) {
+                    return;
+                }
                 if let Some(b) = me.upgrade() {
                     b.request("open", "", to);
                 }
             }
         });
         host.action("nia.compose.insert", {
-            let me = me.clone();
+            let (me, host) = (me.clone(), host.clone());
             move |asked| {
+                if !calling_may(&host, grants::permission_for(grants::ACTION_COMPOSE).unwrap_or("compose")) {
+                    return;
+                }
                 if let Some(b) = me.upgrade() {
                     b.request("compose", "", compose(&asked));
                 }
+            }
+        });
+        // What the app keeps of its own, that only an allowed plugin may
+        // read (`nia.gated`): the app's own script says it, a plugin may
+        // not.
+        host.action("nia.gated_set", {
+            let me = me.clone();
+            move |asked| {
+                let Some(b) = me.upgrade() else { return };
+                if calling_plugin(&b.host).is_some() {
+                    return;
+                }
+                let name = asked.field("name").map(text).unwrap_or_default();
+                b.gated_set(&name, asked.field("value").cloned().unwrap_or(Value::Nil));
+            }
+        });
+        // What the app tells a plugin, in its own state
+        // (`plugin.<id>.<name>`): the app's own script says it, and a
+        // plugin only its own. Of the names a plugin is told, only those
+        // that say nothing of what it may do (`composed`, `drafts`: the
+        // draft it took): `records` and `store` are the host's to say, and
+        // what's behind a file's token is held to them (`tokens`).
+        host.action("nia.plugin_tell", {
+            let me = me.clone();
+            move |asked| {
+                let Some(b) = me.upgrade() else { return };
+                let id = asked.field("id").map(text).unwrap_or_default();
+                let name = asked.field("name").map(text).unwrap_or_default();
+                if !matches!(name.as_str(), "composed" | "drafts") {
+                    return;
+                }
+                if let Some(caller) = calling_plugin(&b.host)
+                    && caller != id
+                {
+                    return;
+                }
+                b.tell(&id, &name, asked.field("value").cloned().unwrap_or(Value::Nil));
             }
         });
     }
@@ -3749,7 +3967,7 @@ pub(crate) fn set_off_action_for_tests(host: &ScriptHost) {
 
 /// `plugins.set_off`: a plugin off, or back on. Never an unkept preview's.
 fn set_off_action(host: &ScriptHost, me: Weak<Bridge>) {
-    host.async_action("plugins.set_off", move |arg| {
+    app_async_action(&host, "plugins.set_off", move |arg| {
         let me = me.clone();
         { let allowed = preview::refuse("plugins.set_off"); async move {
             allowed?;
@@ -3913,20 +4131,19 @@ mod tests {
     }
 
     #[test]
-    fn only_a_plugin_on_loads_from_its_snapshot_with_its_grants() {
+    fn only_a_plugin_on_loads_from_its_snapshot() {
         let on = item(json!({
             "id": "focus", "name": "Focus", "status": "on", "entry": "init.luau",
             "snapshot": "/d/plugins/.loaded/focus/0123", "permissions": ["ui.add", "ui.change"],
             "ui": { "change": ["#sidebar-actions"] }
         }));
-        let p = on.plugin().unwrap();
+        let p = on.script().unwrap();
         assert_eq!(p.name, "focus");
-        assert_eq!(p.entry, PathBuf::from("/d/plugins/.loaded/focus/0123/init.luau"));
-        assert!(p.grants.contains(&Capability::OverrideElement("#sidebar-actions".into())));
+        assert_eq!(p.source, zgx_script::Source::File(PathBuf::from("/d/plugins/.loaded/focus/0123/init.luau")));
         for status in ["off", "pending", "tampered", "broken"] {
             let mut json = on.json.clone();
             json["status"] = json!(status);
-            assert!(item(json).plugin().is_none(), "{status} must not load");
+            assert!(item(json).script().is_none(), "{status} must not load");
         }
     }
 
@@ -3940,21 +4157,19 @@ mod tests {
         let focus = at("focus", "Focus", &["#sidebar"]);
         let badge = at("badge", "Badge", &["#bar"]);
         let quiet = at("quiet", "Quiet", &[".session-row"]);
-        let want = |items: &[&Item]| items.iter().filter_map(|i| i.plugin()).collect::<Vec<_>>();
-        let items = vec![focus.clone(), badge.clone(), quiet.clone()];
-        assert_eq!(filter_by(&want(&[&focus, &badge]), &items), Value::from("Focus"));
-        assert_eq!(filter_by(&want(&[&badge]), &items), Value::Nil, "none allowed");
-        assert_eq!(filter_by(&want(&[&focus, &quiet]), &items), Value::Nil, "two allowed: which one isn't known");
+        assert_eq!(filter_by(&[focus.clone(), badge.clone()]), Value::from("Focus"));
+        assert_eq!(filter_by(&[badge.clone()]), Value::Nil, "none allowed");
+        assert_eq!(filter_by(&[focus, quiet]), Value::Nil, "two allowed: which one isn't known");
     }
 
     #[test]
     fn an_entry_outside_its_snapshot_or_a_reserved_id_never_loads() {
         let base = json!({ "id": "x", "status": "on", "snapshot": "/s", "entry": "../../evil.luau" });
-        assert!(item(base.clone()).plugin().is_none());
+        assert!(item(base.clone()).script().is_none());
         let mut reserved = base;
         reserved["entry"] = json!("init.luau");
         reserved["id"] = json!("templates");
-        assert!(item(reserved).plugin().is_none());
+        assert!(item(reserved).script().is_none());
     }
 
     #[test]
@@ -3975,6 +4190,8 @@ mod hotkeys_tests;
 mod markdown_tests;
 #[cfg(test)]
 mod network_tests;
+#[cfg(test)]
+mod gate_tests;
 
 #[cfg(test)]
 mod menu_tests {

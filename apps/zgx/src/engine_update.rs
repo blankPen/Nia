@@ -204,7 +204,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
 }
 
 fn install_restart(host: &ScriptHost) {
-    host.async_action("engine.restart", |_| { let allowed = crate::plugins::preview::refuse("engine.restart"); async move { allowed?;
+    crate::plugins::app_async_action(&host, "engine.restart", |_| { let allowed = crate::plugins::preview::refuse("engine.restart"); async move { allowed?;
         let engine = engine::get();
         let Some(config) = engine.config() else {
             return Err("Nia isn't available here".into());

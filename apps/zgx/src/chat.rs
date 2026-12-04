@@ -49,7 +49,7 @@ use std::{
 
 use serde_json::{Value as Json, json};
 use zgx_desktop::WindowContext;
-use zgx_script::{ScriptHost, Shared, Value};
+use zgx_script::{ScriptHost, Shared, Slice, Str, Value};
 
 use crate::auth::text;
 use crate::engine::{
@@ -350,8 +350,8 @@ struct Built {
 /// (`chat.reply_run`), the end's alone as it opens.
 struct Aside {
     /// Each run: its key (its first block's id) and its blocks.
-    runs: Vec<(Rc<str>, Rc<[Value]>)>,
-    blocks: Rc<[Value]>,
+    runs: Vec<(Str, Slice<Value>)>,
+    blocks: Slice<Value>,
 }
 
 /// More blocks than this, a settled reply's are set aside (ds/transcript's
@@ -365,7 +365,7 @@ const RUN_MOST: usize = 64;
 thread_local! {
     /// The long replies set aside, by their entry's id: the latest built of
     /// each, while a view's rows (or a chat kept) hold it.
-    static ASIDE: RefCell<rustc_hash::FxHashMap<Rc<str>, std::rc::Weak<Aside>>> = RefCell::default();
+    static ASIDE: RefCell<rustc_hash::FxHashMap<Str, std::rc::Weak<Aside>>> = RefCell::default();
 }
 
 /// Whether block `id` starts a run (ds/transcript's `starts_run`: the same
@@ -390,7 +390,7 @@ fn guess_block(block: &Value) -> f64 {
                     *chars = 0;
                 }
             };
-            let text = s("text").unwrap_or_else(|| Rc::from(""));
+            let text = s("text").unwrap_or_default();
             for line in text.split('\n') {
                 if line.trim_start().starts_with("```") {
                     if fenced {
@@ -449,8 +449,8 @@ fn block_sum(block: &Value) -> u64 {
 /// it's a settled reply of more than LONG_REPLY blocks; else as it is.
 fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     let Value::Map(fields) = &row else { return (row, None) };
-    let field = |key: &str| fields.iter().find(|(k, _)| &**k == key).map(|(_, v)| v);
-    let settled = matches!(field("role"), Some(Value::Str(r)) if &**r == "assistant")
+    let field = |key: &str| fields.iter().find(|f| &*f.0 == key).map(|f| &f.1);
+    let settled = matches!(field("role"), Some(Value::Str(r)) if &*r == "assistant")
         && matches!(field("streaming"), Some(Value::Bool(false)));
     let (Some(Value::Str(id)), Some(Value::List(blocks))) = (field("id"), field("blocks")) else {
         return (row, None);
@@ -460,7 +460,7 @@ fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     }
     let id_of = |b: &Value| match b.field("id") {
         Some(Value::Str(s)) => s.clone(),
-        _ => Rc::from(""),
+        _ => Str::default(),
     };
     // Cut as ds/transcript cuts them: a run ends before a block that starts
     // one, or once it holds RUN_MOST.
@@ -476,7 +476,7 @@ fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     let mut runs = Vec::with_capacity(cuts.len());
     let mut listed = Vec::with_capacity(cuts.len());
     for (from, to) in cuts {
-        let slice: Rc<[Value]> = blocks[from..to].iter().cloned().collect();
+        let slice: Slice<Value> = blocks[from..to].iter().cloned().collect();
         let key = id_of(&slice[0]);
         let guess = slice.iter().map(|b| guess_block(b) + 12.).sum::<f64>() - 12.;
         let sum = slice.iter().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(block_sum(b)));
@@ -490,7 +490,7 @@ fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     }
     let aside = Rc::new(Aside { runs, blocks: blocks.clone() });
     let mut kept: Vec<(&str, Value)> =
-        fields.iter().filter(|(k, _)| !matches!(&**k, "blocks" | "tools")).map(|(k, v)| (&**k, v.clone())).collect();
+        fields.iter().filter(|f| !matches!(&*f.0, "blocks" | "tools")).map(|f| (&*f.0, f.1.clone())).collect();
     kept.push(("runs", Value::List(listed.into())));
     ASIDE.with_borrow_mut(|held| {
         if held.len() >= 64 {
@@ -506,10 +506,10 @@ fn aside_of(id: &str) -> Option<Rc<Aside>> {
     ASIDE.with_borrow(|held| held.get(id).and_then(std::rc::Weak::upgrade))
 }
 
-fn text_field(arg: &Value, key: &str) -> Rc<str> {
+fn text_field(arg: &Value, key: &str) -> Str {
     match arg.field(key) {
         Some(Value::Str(s)) => s.clone(),
-        _ => Rc::from(""),
+        _ => Str::default(),
     }
 }
 
@@ -545,9 +545,9 @@ pub(crate) fn reply_run_of(arg: &Value) -> Value {
 /// scripts: a run as the transcript builds it, all of them for a find, and
 /// which run holds a block.
 pub(crate) fn reply_functions(host: &ScriptHost) {
-    host.function("chat.reply_run", |arg| reply_run(&arg));
-    host.function("chat.reply_blocks", |id| reply_blocks(&id));
-    host.function("chat.reply_run_of", |arg| reply_run_of(&arg));
+    crate::plugins::app_function(&host, "chat.reply_run", |arg| reply_run(&arg));
+    crate::plugins::app_function(&host, "chat.reply_blocks", |id| reply_blocks(&id));
+    crate::plugins::app_function(&host, "chat.reply_run_of", |arg| reply_run_of(&arg));
 }
 
 /// `entry`'s row as a view builds it whole (a long settled reply's blocks
@@ -578,7 +578,7 @@ fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
     let row = match row {
         Some(_) if fold && entry["status"].as_str() != Some("streaming") => match (entry["id"].as_str(), serde_json::to_vec(entry)) {
             (Some(id), Ok(bytes)) => Some(Value::folded(
-                id.into(),
+                id,
                 FoldedEntry {
                     bytes: {
                         let bytes = compressed(&bytes);
@@ -1104,7 +1104,7 @@ impl Chats {
 /// again). A prompt pending here comes after the transcript's own rows, so
 /// the engine's copy of it is the one kept.
 fn one_row_per_id(list: &mut Vec<Value>) {
-    let mut ids: std::collections::HashSet<Rc<str>> = std::collections::HashSet::with_capacity(list.len());
+    let mut ids: std::collections::HashSet<Str> = std::collections::HashSet::with_capacity(list.len());
     list.retain(|row| match row.field("id") {
         Some(Value::Str(id)) => ids.insert(id.clone()),
         _ => true,
@@ -1194,8 +1194,8 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     chats.ask_parts_shared.borrow_mut().push(host.shared("chat.ask_details", chats.ask_details_value()));
     let view = Rc::new(View {
         session: host.shared("chat.session", Value::Nil),
-        messages: host.shared("chat.messages", Value::List(Rc::from([]))),
-        subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
+        messages: host.shared("chat.messages", Value::List(Default::default())),
+        subagents: host.shared("chat.subagents", Value::List(Default::default())),
         draft: host.shared("chat.draft", draft_value("", "")),
         rpc: RefCell::default(),
         open: RefCell::default(),
@@ -1229,7 +1229,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
 
     reply_functions(host);
     let v = view.clone();
-    host.action("chat.open", move |id| {
+    crate::plugins::app_action(&host, "chat.open", move |id| {
         let id = text(&id);
         v.open_chat((!id.is_empty()).then_some(id));
     });
@@ -1276,19 +1276,19 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         c.compact_shown(on);
     }));
     let c = chats.clone();
-    host.action("chat.catalog", move |_| {
+    crate::plugins::app_action(&host, "chat.catalog", move |_| {
         let c = c.clone();
         engine::get().spawn(async move { c.load_catalog(true).await });
     });
     // The composer's device: its catalog is `chat.catalog` from now on (nil
     // or this device: this one's).
     let c = chats.clone();
-    host.action("chat.catalog_on", move |arg| {
+    crate::plugins::app_action(&host, "chat.catalog_on", move |arg| {
         let device = arg.field("device").map(crate::auth::text).unwrap_or_default();
         c.catalog_on(&device);
     });
     let pick = which.clone();
-    host.async_action("chat.send", move |req| {
+    crate::plugins::app_async_action(&host, "chat.send", move |req| {
         let v = pick(&req);
         { let allowed = crate::plugins::preview::refuse("chat.send"); async move {
             allowed?;
@@ -1296,26 +1296,26 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             sent.map(|_| Value::Nil).map_err(String::from)
         } }
     });
-    host.async_action("chat.interrupt", move |id| async move {
+    crate::plugins::app_async_action(&host, "chat.interrupt", move |id| async move {
         command(&text(&id), json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
     // A background process of the chat's stopped, on its host (the shipping
     // app's `stop_background_task`): whether it's stopping.
-    host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
-    host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
+    crate::plugins::app_async_action(&host, "chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
+    crate::plugins::app_async_action(&host, "chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
     // A new chat's agent, started before its first message (screens/chat/warm).
-    host.async_action("chat.warm", move |args| async move { warm(args).await.map_err(String::from) });
-    host.async_action("chat.unwarm", move |args| async move { unwarm(args).await.map_err(String::from) });
-    host.async_action("chat.warm_cleared", move |args| async move { warm_cleared(args).await.map_err(String::from) });
-    host.action("chat.warm_taken", move |id| warm_taken(&text(&id)));
+    crate::plugins::app_async_action(&host, "chat.warm", move |args| async move { warm(args).await.map_err(String::from) });
+    crate::plugins::app_async_action(&host, "chat.unwarm", move |args| async move { unwarm(args).await.map_err(String::from) });
+    crate::plugins::app_async_action(&host, "chat.warm_cleared", move |args| async move { warm_cleared(args).await.map_err(String::from) });
+    crate::plugins::app_action(&host, "chat.warm_taken", move |id| warm_taken(&text(&id)));
     let pick = which.clone();
-    host.async_action("chat.respond", move |args| {
+    crate::plugins::app_async_action(&host, "chat.respond", move |args| {
         let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.respond"); async move { allowed?; v.respond(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
     // A child's approval, answered on the chat that delegated to it.
-    host.async_action("chat.respond_child", |args| {
+    crate::plugins::app_async_action(&host, "chat.respond_child", |args| {
         let allowed = crate::plugins::preview::refuse("chat.respond_child");
         async move {
             allowed?;
@@ -1325,12 +1325,12 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
     // A question's Back: its page before again, with what was picked there.
     let back = which.clone();
-    host.async_action("chat.question_back", move |args| {
+    crate::plugins::app_async_action(&host, "chat.question_back", move |args| {
         let v = back(&args);
         async move { Ok::<Value, String>(v.question_back(&args)) }
     });
     let v = view.clone();
-    host.async_action("chat.configure", move |args| {
+    crate::plugins::app_async_action(&host, "chat.configure", move |args| {
         let v = v.clone();
         // (Its model and effort are a preview's to change; what an agent may
         // do unasked isn't.)
@@ -1339,29 +1339,29 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         async move { allowed?; v.configure(args).await.map(|_| Value::Nil).map_err(String::from) }
     });
     let v = view.clone();
-    host.async_action("chat.queue", move |args| {
+    crate::plugins::app_async_action(&host, "chat.queue", move |args| {
         let v = v.clone();
         { let allowed = crate::plugins::preview::refuse("chat.queue"); async move { allowed?; v.queue_op(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
     let pick = which.clone();
-    host.async_action("chat.retry", move |args| {
+    crate::plugins::app_async_action(&host, "chat.retry", move |args| {
         let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.retry"); async move { allowed?; v.retry(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
     let pick = which.clone();
-    host.async_action("chat.queue_edit", move |args| {
+    crate::plugins::app_async_action(&host, "chat.queue_edit", move |args| {
         let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.queue_edit"); async move { allowed?; v.begin_edit(args).await.map_err(String::from) } }
     });
     let pick = which.clone();
-    host.async_action("chat.queue_finish", move |args| {
+    crate::plugins::app_async_action(&host, "chat.queue_finish", move |args| {
         let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.queue_finish"); async move { allowed?; v.finish_edit(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
     // A project's branches, from git where it is (the shipping app's
     // `ensure_refs`): `{ path, device? }`, the device only when it isn't this
     // one (the engine forwards it there).
-    host.async_action("chat.refs", move |args| async move { refs(args).await.map_err(String::from) });
+    crate::plugins::app_async_action(&host, "chat.refs", move |args| async move { refs(args).await.map_err(String::from) });
 }
 
 /// Where a subagent's uploaded transcript is: `{chat}/{doc}`, the chat it
@@ -1385,8 +1385,8 @@ fn lane_view(host: &ScriptHost, slot: &str) -> Rc<View> {
     let chats = CHATS.with(Rc::clone);
     let view = Rc::new(View {
         session: host.shared(&format!("chat.lane.{slot}.session"), Value::Nil),
-        messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(Rc::from([]))),
-        subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(Rc::from([]))),
+        messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(Default::default())),
+        subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(Default::default())),
         draft: host.shared(&format!("chat.lane.{slot}.draft"), draft_value("", "")),
         rpc: RefCell::default(),
         open: RefCell::default(),
@@ -2448,8 +2448,8 @@ impl View {
         if has_rows {
             self.publish_messages();
         } else {
-            self.messages.set(Value::List(Rc::from([])));
-            self.subagents.set(Value::List(Rc::from([])));
+            self.messages.set(Value::List(Default::default()));
+            self.subagents.set(Value::List(Default::default()));
         }
         self.draft.set(draft_value("", ""));
         self.subscribe();
@@ -2475,8 +2475,8 @@ impl View {
         self.generation.set(self.generation.get() + 1);
         self.snapshot.set(true);
         *self.open.borrow_mut() = Some(Open { id: id.clone(), ..Open::default() });
-        self.messages.set(Value::List(Rc::from([])));
-        self.subagents.set(Value::List(Rc::from([])));
+        self.messages.set(Value::List(Default::default()));
+        self.subagents.set(Value::List(Default::default()));
         self.draft.set(draft_value("", ""));
         self.publish_session();
         let generation = self.generation.get();
@@ -4039,7 +4039,7 @@ fn merged_config(config: &Json, args: &Value) -> Json {
         {
             next.insert(key.clone(), v.clone());
         }
-        for (key, choice) in picked.iter() {
+        for zgx_script::Field(key, choice) in picked.iter() {
             if let Value::Str(choice) = choice
                 && !choice.is_empty()
             {
@@ -4859,15 +4859,15 @@ fn settle(entry: &mut Entry, at: usize, older_todo: &mut Option<(usize, Json)>) 
 /// every record its keys. Only one of each stays, shared.
 #[derive(Default)]
 struct Seen {
-    words: std::collections::HashSet<Rc<str>>,
-    records: HashMap<Rc<str>, Value>,
+    words: std::collections::HashSet<Str>,
+    records: HashMap<Str, Value>,
 }
 
 /// A short word is kept for every row, while there are few of them.
 const COMMON_LEN: usize = 16;
 const COMMON_MOST: usize = 4096;
 thread_local! {
-    static COMMON: RefCell<std::collections::HashSet<Rc<str>>> = RefCell::default();
+    static COMMON: RefCell<std::collections::HashSet<Str>> = RefCell::default();
     /// The settled row being built (`built_entry`): its tools so far, by the
     /// part each is of, each built once however many of its layouts show it.
     static ROW_BUILD: RefCell<Option<RowBuild>> = const { RefCell::new(None) };
@@ -4909,7 +4909,7 @@ struct RowBuild {
     tools: HashMap<*const Json, Option<Value>>,
 }
 
-fn share_word(text: &mut Rc<str>, own: &mut std::collections::HashSet<Rc<str>>) {
+fn share_word(text: &mut Str, own: &mut std::collections::HashSet<Str>) {
     if text.len() <= COMMON_LEN {
         let shared = COMMON.with_borrow_mut(|common| {
             if let Some(known) = common.get(&**text) {
@@ -4937,13 +4937,13 @@ fn share_parts(value: &mut Value, seen: &mut Seen) {
     match value {
         Value::Str(text) => share_word(text, &mut seen.words),
         Value::List(items) => {
-            if let Some(items) = Rc::get_mut(items) {
+            if let Some(items) = Slice::get_mut(items) {
                 items.iter_mut().for_each(|item| share_parts(item, seen));
             }
         }
         Value::Map(fields) => {
-            if let Some(fields) = Rc::get_mut(fields) {
-                for (key, field) in fields.iter_mut() {
+            if let Some(fields) = Slice::get_mut(fields) {
+                for zgx_script::Field(key, field) in fields.iter_mut() {
                     share_word(key, &mut seen.words);
                     share_parts(field, seen);
                 }
@@ -5277,7 +5277,7 @@ fn subagents_in(message: &Value) -> Option<Rc<[Value]>> {
 
 /// A transcript's subagents as its rows are added, each once, in order.
 #[derive(Default)]
-struct Subagents(Vec<Value>, std::collections::HashSet<Rc<str>>);
+struct Subagents(Vec<Value>, std::collections::HashSet<Str>);
 
 impl Subagents {
     fn add(&mut self, found: Option<&[Value]>) {
@@ -6672,7 +6672,7 @@ fn todos(open: &Open) -> Value {
     let latest = latest_todo(open.entries.iter().rev().filter_map(|e| e.json.as_ref()))
         .or(open.older_todo.as_ref().map(|(_, part)| part));
     let Some(part) = latest else {
-        return Value::List(Rc::from([]));
+        return Value::List(Default::default());
     };
     let items: Vec<Value> = part["call"]["items"]
         .as_array()
@@ -6703,7 +6703,7 @@ const SEND_GRACE_SECONDS: f64 = 60.;
 /// A record with more fields (or some replaced).
 fn with_fields<const N: usize>(record: Value, extra: [(&str, Value); N]) -> Value {
     let Value::Map(fields) = &record else { return record };
-    let mut all: Vec<(std::rc::Rc<str>, Value)> = fields.iter().cloned().collect();
+    let mut all: Vec<(Str, Value)> = fields.iter().map(|f| (f.0.clone(), f.1.clone())).collect();
     for (key, value) in extra {
         all.retain(|(k, _)| &**k != key);
         all.push((key.into(), value));
@@ -7317,8 +7317,8 @@ mod tests {
         let mut row = Value::record([
             ("text", Value::from(words)),
             ("copy", Value::from(words)),
-            ("tools", Value::List(Rc::from([tool()]))),
-            ("blocks", Value::List(Rc::from([Value::record([("kind", Value::from("group")), ("tools", Value::List(Rc::from([tool()])))])]))),
+            ("tools", Value::List(Slice::from([tool()]))),
+            ("blocks", Value::List(Slice::from([Value::record([("kind", Value::from("group")), ("tools", Value::List(Slice::from([tool()])))])]))),
         ]);
         let before = row.clone();
         // (Built just now: nothing else holds its parts.)
@@ -7330,9 +7330,9 @@ mod tests {
         let tools = row.field("tools").unwrap().list();
         let grouped = row.field("blocks").unwrap().list()[0].field("tools").unwrap().list();
         let (Value::Map(one), Value::Map(two)) = (&tools[0], &grouped[0]) else { panic!("records") };
-        assert!(Rc::ptr_eq(one, two), "one copy of a tool");
+        assert!(Slice::ptr_eq(one, two), "one copy of a tool");
         let (Some(Value::Str(text)), Some(Value::Str(copy))) = (row.field("text"), row.field("copy")) else { panic!("words") };
-        assert!(Rc::ptr_eq(text, copy), "one copy of its words");
+        assert!(Str::ptr_eq(text, copy), "one copy of its words");
     }
 
     /// A settled reply's tools are built once, for all its layouts, and read
@@ -7352,7 +7352,7 @@ mod tests {
         let tools = row.field("tools").unwrap().list();
         let grouped = row.field("blocks").unwrap().list()[0].field("tools").unwrap().list();
         let (Value::Map(one), Value::Map(two)) = (&tools[1], &grouped[1]) else { panic!("records") };
-        assert!(Rc::ptr_eq(one, two), "one tool, in both layouts");
+        assert!(Slice::ptr_eq(one, two), "one tool, in both layouts");
         // (Built for this row alone: nothing's kept for the next.)
         assert!(super::ROW_BUILD.with_borrow(Option::is_none));
     }
@@ -8328,7 +8328,7 @@ mod tests {
         let picked = merged_config(&chat, &Value::record([("options", Value::record([("lead", Value::from("b"))]))]));
         assert!(runs_otherwise(&chat, &picked));
         assert_eq!(picked["modelOptions"], json!({ "lead": "b" }));
-        let none = merged_config(&chat, &Value::record([("options", Value::record::<&str>([]))]));
+        let none = merged_config(&chat, &Value::record([("options", Value::record::<(&str, Value)>([]))]));
         assert_eq!(none["modelOptions"], json!({}));
     }
 
@@ -8807,8 +8807,8 @@ mod tests {
         let view = |open: Open| {
             Rc::new(View {
                 session: app.host.shared("t.session", Value::Nil),
-                messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-                subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+                messages: app.host.shared("t.messages", Value::List(Default::default())),
+                subagents: app.host.shared("t.subagents", Value::List(Default::default())),
                 draft: app.host.shared("t.draft", draft_value("", "")),
                 rpc: RefCell::default(),
                 open: RefCell::new(Some(open)),
@@ -8863,8 +8863,8 @@ mod tests {
         let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(Default::default())),
+            subagents: app.host.shared("t.subagents", Value::List(Default::default())),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), ..Open::default() })),
@@ -8904,8 +8904,8 @@ mod tests {
         let held: Vec<Entry> = (0..50).map(|i| Entry::new(reply(&format!("a{i}"), "done"))).collect();
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(Default::default())),
+            subagents: app.host.shared("t.subagents", Value::List(Default::default())),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -8992,8 +8992,8 @@ mod tests {
         let held: Vec<Entry> = [prompt("u0"), reply("a0"), prompt("u1"), writing(thought)].into_iter().map(Entry::new).collect();
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(Default::default())),
+            subagents: app.host.shared("t.subagents", Value::List(Default::default())),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -9042,8 +9042,8 @@ mod tests {
         let held: Vec<Entry> = (0..10).map(|i| Entry::new(reply(&format!("a{i}"), "done"))).collect();
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(Default::default())),
+            subagents: app.host.shared("t.subagents", Value::List(Default::default())),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -9098,8 +9098,8 @@ mod tests {
         let held: Vec<Entry> = [prompt("u0"), reply("a0")].into_iter().map(Entry::new).collect();
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(Default::default())),
+            subagents: app.host.shared("t.subagents", Value::List(Default::default())),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),

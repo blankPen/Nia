@@ -101,7 +101,7 @@ test("hover lane: a pointer crossing into a message mid-scroll shows its lane at
 	one_lane(app)
 end)
 
-test("hover lane: under a reply written into its runway, hovered and scrolled as it lands", function()
+test("hover lane: under a reply written at the end, hovered and scrolled as it lands", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	app:command("go_s1")
@@ -111,7 +111,8 @@ test("hover lane: under a reply written into its runway, hovered and scrolled as
 	wait(app, 700)
 	settle(app)
 	-- Its reply, in blocks as the host sends one, written a few words at a
-	-- time under the pointer while the list is nudged both ways.
+	-- time at the end of the transcript (where the send left its prompt)
+	-- while the list is nudged both ways.
 	local ms = table.clone(app:state("chat.messages"))
 	ms[#ms] = table.clone(ms[#ms])
 	ms[#ms].waiting = nil
@@ -132,19 +133,26 @@ test("hover lane: under a reply written into its runway, hovered and scrolled as
 	done[#done] = { id = "rr", role = "assistant", text = TEXT, model = "Opus", at = "Nov 2, 3:36 AM", copy = TEXT, blocks = { { id = "t0", kind = "text", text = TEXT } } }
 	app:set_state("chat.messages", done)
 	app:set_state("chat.draft", { id = "", text = "" })
+	-- (At the end, where the reply lands: hovered there, then nudged up and
+	-- back, its lane coming with it.)
 	for k = 1, 8 do
-		app:scroll("#transcript", if k % 2 == 0 then -200 else 220)
+		app:scroll("#transcript", 2000)
 		app:frames(2)
 		app:hover('~"Yes. I called"')
 		app:frames(2)
+		app:scroll("#transcript", if k % 2 == 0 then -200 else 200)
+		app:frames(2)
 	end
+	app:scroll("#transcript", 2000)
+	app:frames(2)
 	wait(app, 150)
 	settle(app)
 	app:hover('~"Yes. I called"')
 	wait(app, 150)
 	settle(app)
 	-- Its lane right under its last line (the 12 the lane's top pad and
-	-- the block gap less its pull up give), not down its runway.
+	-- the block gap less its pull up give), not left behind down the
+	-- transcript.
 	local gap = lane_gap(app, "Nov 2, 3:36 AM")
 	expect(gap ~= nil and (gap :: number) <= 16).to_be(true)
 end)

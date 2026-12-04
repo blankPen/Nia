@@ -9,7 +9,7 @@ Nia —— 本地优先的多设备编码代理控制器。你在这台机器上
 ## 两个 Cargo workspace
 
 - **根 workspace**（`Cargo.toml`）：33 个 crate + `apps/nia`。`apps/nia` 产出两个二进制：`nia`（CLI/引擎内联，headless 用）与 `nia-engine`（后台引擎助手）。
-- **`apps/zgx`**：桌面应用，**独立的 workspace，有自己的 `Cargo.lock`**。它依赖 zgx 框架的固定 rev（`apps/zgx/Cargo.toml` 里 `zgx = { git = "https://github.com/zeronsh/zgx", rev = "95e8d09…" }`），zgx 带 `[patch.crates-io]`，所以两个 workspace 不能合。编译出的二进制叫 `nia-zgx`，打包成 `Nia.app` 后里面的可执行文件才叫 `nia`。
+- **`apps/zgx`**：桌面应用，**独立的 workspace，有自己的 `Cargo.lock`**。它依赖 zgx 框架的固定 rev（`apps/zgx/Cargo.toml` 里 `zgx = { git = "https://github.com/blankPen/zgx", rev = "8f1ef9a…" }`，是我们自己维护的 fork，从上游同步后手动 bump rev），zgx 带 `[patch.crates-io]`，所以两个 workspace 不能合。编译出的二进制叫 `nia-zgx`，打包成 `Nia.app` 后里面的可执行文件才叫 `nia`。
 
 ## 常用命令
 
@@ -37,7 +37,7 @@ Luau 界面测试需要 zgx 的 CLI（`zgx test ui`）：
 
 ```bash
 REV=$(sed -n 's/^zgx = .*rev = "\([0-9a-f]*\)".*/\1/p' apps/zgx/Cargo.toml)
-cargo install --locked --git https://github.com/zeronsh/zgx --rev "$REV" \
+cargo install --locked --git https://github.com/blankPen/zgx --rev "$REV" \
   zgx-script --bin zgx --features inspect --root ~/zgx-cli
 scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx   # 全部 Luau 用例
 scripts/ci/test-zgx.sh rust                   # 桌面端单测，已知失败自动跳过

@@ -260,7 +260,7 @@ audit; each line names the mistake it keeps out):
   the gallery, then keep it or delete it.
 - **Agents:** `--inspect`, then `zgx inspect tree`, `zgx inspect snapshot`,
   `zgx inspect click '"Continue"'`, or `claude mcp add zgx -- zgx inspect mcp`.
-  Install the CLI with `cargo install --git https://github.com/zeronsh/zgx
+  Install the CLI with `cargo install --git https://github.com/blankPen/zgx
   zgx-script --bin zgx --features inspect`.
 - **Checks:** `zgx lint ui` (performance rules) and `zgx check ui` (types, needs
   luau-lsp).

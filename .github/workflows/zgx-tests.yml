@@ -84,7 +84,7 @@ jobs:
         run: |
           test -n "$REV"
           CARGO_TARGET_DIR="$RUNNER_TEMP/zgx-cli-target" cargo install --locked \
-            --git https://github.com/zeronsh/zgx --rev "$REV" zgx-script --bin zgx --features inspect --root ~/zgx-cli
+            --git https://github.com/blankPen/zgx --rev "$REV" zgx-script --bin zgx --features inspect --root ~/zgx-cli
       - name: apps/zgx unit tests
         run: scripts/ci/test-zgx.sh rust
       - name: apps/zgx integration tests
@@ -144,7 +144,7 @@ jobs:
         run: |
           test -n "$REV"
           CARGO_TARGET_DIR="$RUNNER_TEMP/zgx-cli-target" cargo install --locked \
-            --git https://github.com/zeronsh/zgx --rev "$REV" zgx-script --bin zgx --features inspect --root ~/zgx-cli
+            --git https://github.com/blankPen/zgx --rev "$REV" zgx-script --bin zgx --features inspect --root ~/zgx-cli
       - name: apps/zgx unit tests
         run: scripts/ci/test-zgx.sh rust
       - name: apps/zgx integration tests

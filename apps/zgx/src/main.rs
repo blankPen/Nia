@@ -480,7 +480,7 @@ fn intro(cx: &mut WindowContext, inspect: bool) {
     cx.on_closed(move || closing.intro_closed());
 
     let (window, interactive) = (cx.window.clone(), handoff.clone());
-    host.action("interactive", move |_| {
+    crate::plugins::app_action(&host, "interactive", move |_| {
         window.set_pointer_passthrough(false);
         interactive.interactive();
     });
@@ -492,7 +492,7 @@ fn intro(cx: &mut WindowContext, inspect: bool) {
     let (prepared, windows, opened) = (handoff.clone(), cx.windows.clone(), setup.clone());
     let (bounds, viewport) = (cx.window_info.bounds.clone(), cx.viewport.clone());
     let (arriving, epoch_slot) = (arrival.clone(), epoch.clone());
-    host.action("prepare", move |rect| {
+    crate::plugins::app_action(&host, "prepare", move |rect| {
         if opened.borrow().is_some() {
             return;
         }
@@ -530,14 +530,14 @@ fn intro(cx: &mut WindowContext, inspect: bool) {
     // The way in taken (at `ui.now()`'s time, the argument): setup's window
     // shows, under the scene's picture, its drift reckoned from then.
     let shown = handoff.clone();
-    host.action("reveal", move |at| {
+    crate::plugins::app_action(&host, "reveal", move |at| {
         if let (Some(epoch), Some(at)) = (&*epoch.borrow(), at.as_f64()) {
             epoch.set(Value::Num(at));
         }
         shown.reveal();
     });
     // The intro has faded over setup's window: it takes over.
-    host.action("done", move |_| {
+    crate::plugins::app_action(&host, "done", move |_| {
         if let Some(arrived) = &*arrival.borrow() {
             arrived.set(Value::Bool(true));
         }
@@ -674,7 +674,7 @@ fn finished_in_nia_app() -> bool {
 const LOAD_BUDGET: Duration = Duration::from_secs(5);
 
 fn script_limits() -> zgx_script::Limits {
-    zgx_script::Limits { load: LOAD_BUDGET, ..Default::default() }
+    zgx_script::Limits { load: Some(LOAD_BUDGET), ..Default::default() }
 }
 
 /// A host for the script `entry` under `ui/`, with what every window gives
@@ -742,21 +742,21 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // glass's tint (ds/material).
     desktop_blur::install(cx, &host);
     let window = cx.window.clone();
-    host.action("close", move |_| window.close());
+    crate::plugins::app_action(&host, "close", move |_| window.close());
     // Full screen, entered or left (`ui.invoke("window.full_screen", on)`),
     // as the green button does: macOS animates it, and `ui.window`'s
     // full_screen and its transition say so (a fixture drives the title
     // bar's slide with it).
     let window = cx.window.clone();
-    host.action("window.full_screen", move |on| window.set_fullscreen(matches!(on, Value::Bool(true))));
+    crate::plugins::app_action(&host, "window.full_screen", move |on| window.set_fullscreen(matches!(on, Value::Bool(true))));
     // Reload Nia: the app quits and starts again, the same launch
     // (src/relaunch.rs).
     let windows = cx.windows.clone();
-    host.action("app.relaunch", move |_| relaunch::ask(|| windows.quit()));
+    crate::plugins::app_action(&host, "app.relaunch", move |_| relaunch::ask(|| windows.quit()));
     // Setup finished: remembered, and the main window opens in its place.
     let (window, windows) = (cx.window.clone(), cx.windows.clone());
     let left = std::cell::Cell::new(false);
-    host.action("app.open_main", move |_| {
+    crate::plugins::app_action(&host, "app.open_main", move |_| {
         // (Once a window, as `app.onboard`: no second main window.)
         if left.replace(true) {
             return;
@@ -781,7 +781,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // Signed out in the main window: setup again, in its window.
     let (window, windows) = (cx.window.clone(), cx.windows.clone());
     let left = std::cell::Cell::new(false);
-    host.action("app.onboard", move |_| {
+    crate::plugins::app_action(&host, "app.onboard", move |_| {
         // (Once a window: asked again before it has closed, no second setup.)
         if left.replace(true) {
             return;
@@ -794,7 +794,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // A web page in the browser (a post's draft on X, a link's Open), or a
     // `mailto:` in the mail app: what a link's `href` opens. Anything else
     // is ignored.
-    host.action("open_url", |url| {
+    crate::plugins::app_action(&host, "open_url", |url| {
         // A link carries out what a preview put in it.
         if plugins::preview::current().is_some() {
             plugins::host_bar::links_need_keeping();
@@ -813,13 +813,13 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // `clear_selection` ends it.
     let selection = host.shared("selection", Value::Nil);
     let ui = cx.ui.downgrade();
-    host.action("read_selection", move |_| {
+    crate::plugins::app_action(&host, "read_selection", move |_| {
         if let Some(ui) = ui.upgrade() {
             selection.set(selected(&ui));
         }
     });
     let ui = cx.ui.downgrade();
-    host.action("clear_selection", move |_| {
+    crate::plugins::app_action(&host, "clear_selection", move |_| {
         if let Some(ui) = ui.upgrade() {
             ui.clear_text_selection();
         }
@@ -829,7 +829,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // theme's appearance, `true` dark, `false` light, nil the system's. zgx
     // themes the content only.
     let window = cx.window.clone();
-    host.action("appearance", move |value| {
+    crate::plugins::app_action(&host, "appearance", move |value| {
         set_appearance(
             &window,
             match value {
@@ -982,19 +982,19 @@ fn set_appearance(window: &zgx_desktop::WindowHandle, dark: Option<bool>) {
 fn selection_platform(cx: &mut WindowContext, host: &ScriptHost) -> Rc<RefCell<Option<PlatformService>>> {
     let platform: Rc<RefCell<Option<PlatformService>>> = Rc::default();
     let (ui, service) = (cx.ui.downgrade(), platform.clone());
-    host.action("copy_selection", move |_| {
+    crate::plugins::app_action(&host, "copy_selection", move |_| {
         if let (Some(ui), Some(service)) = (ui.upgrade(), &*service.borrow()) {
             service.0.set_clipboard_rich_text(ui.selected_text(), ui.selected_html());
         }
     });
     let (ui, service) = (cx.ui.downgrade(), platform.clone());
-    host.action("look_up_selection", move |_| {
+    crate::plugins::app_action(&host, "look_up_selection", move |_| {
         if let (Some(ui), Some(service)) = (ui.upgrade(), &*service.borrow()) {
             ui.look_up_selection(service);
         }
     });
     let ui = cx.ui.downgrade();
-    host.action("select_all", move |_| {
+    crate::plugins::app_action(&host, "select_all", move |_| {
         if let Some(ui) = ui.upgrade()
             && let Some((anchor, _)) = ui.text_selection()
         {
@@ -1092,7 +1092,7 @@ fn serve_with(
     // only while the window is open.)
     let reloading: Rc<RefCell<Option<ScriptHost>>> = Rc::new(RefCell::new(Some(host.clone())));
     let (slot, tasks) = (reloading.clone(), cx.tasks.clone());
-    host.action("app.reload_interface", move |_| {
+    crate::plugins::app_action(&host, "app.reload_interface", move |_| {
         let slot = slot.clone();
         tasks.spawn(async move {
             let host = slot.borrow().clone();
@@ -1106,7 +1106,7 @@ fn serve_with(
     // A menu item from the command palette (`run_menu_command`), on the next
     // turn rather than inside the script that asks.
     let (slot, tasks) = (reloading.clone(), cx.tasks.clone());
-    host.action("app.run_menu_command", move |id| {
+    crate::plugins::app_action(&host, "app.run_menu_command", move |id| {
         let Value::Str(id) = id else { return };
         let slot = slot.clone();
         tasks.spawn(async move {
@@ -1192,7 +1192,7 @@ fn serve_commands(cx: &mut WindowContext, host: &ScriptHost, role: menu_bar::Rol
     // their shortcuts are zgx's key bindings still. (A sheet's bar is the
     // window's under it: nothing of its own to list.)
     let listing = (role == menu_bar::Role::Bar).then(|| {
-        let listed = host.shared("app.menu_commands", Value::List(Rc::from([])));
+        let listed = host.shared("app.menu_commands", Value::List(Default::default()));
         let (commands, reserved, from, preview) = (host.commands(), host.reserved_keys(), host.clone(), preview.clone());
         cx.ui.runtime.effect(move || {
             let commands = commands.get();

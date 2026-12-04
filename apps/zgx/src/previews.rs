@@ -60,7 +60,7 @@ pub fn install(host: &ScriptHost) {
         });
     }
     let me = p.clone();
-    host.action("previews.watch", move |arg| {
+    crate::plugins::app_action(&host, "previews.watch", move |arg| {
         let chat = arg.field("chatId").map(crate::auth::text).unwrap_or_default();
         if chat.is_empty() {
             return;
@@ -75,7 +75,7 @@ pub fn install(host: &ScriptHost) {
         }
     });
     let me = p.clone();
-    host.action("previews.unwatch", move |_| {
+    crate::plugins::app_action(&host, "previews.unwatch", move |_| {
         *me.chat.borrow_mut() = None;
         *me.watch.borrow_mut() = None;
         me.publish(Value::Nil);

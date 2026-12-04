@@ -379,17 +379,17 @@ pub fn register(host: &ScriptHost) {
     visuals.shared.borrow_mut().push(host.shared("visuals", visuals.revs()));
 
     let v = visuals.clone();
-    host.async_action("visuals.open", move |arg| {
+    crate::plugins::app_async_action(&host, "visuals.open", move |arg| {
         let v = v.clone();
         async move { open(v, arg).await }
     });
     let v = visuals.clone();
-    host.function("visuals.get", move |arg| {
+    crate::plugins::app_function(&host, "visuals.get", move |arg| {
         let id = crate::auth::text(&arg);
         v.with(&id, |e| e.snapshot()).unwrap_or(Value::Nil)
     });
     let v = visuals.clone();
-    host.action("visuals.event", move |arg| {
+    crate::plugins::app_action(&host, "visuals.event", move |arg| {
         let id = text(arg.field("id"));
         let handler = arg.field("h").and_then(Value::as_f64).unwrap_or(-1.);
         if handler < 0. {
@@ -407,7 +407,7 @@ pub fn register(host: &ScriptHost) {
         }
     });
     let v = visuals.clone();
-    host.function("visuals.draw", move |arg| {
+    crate::plugins::app_function(&host, "visuals.draw", move |arg| {
         let id = text(arg.field("id"));
         let start = std::time::Instant::now();
         let drawn = v.with(&id, |e| e.draw(&arg)).unwrap_or(Value::Nil);
@@ -416,12 +416,12 @@ pub fn register(host: &ScriptHost) {
     });
     let v = visuals.clone();
     let frames_host = host.clone();
-    host.async_action("visuals.frame", move |arg| {
+    crate::plugins::app_async_action(&host, "visuals.frame", move |arg| {
         let (v, host) = (v.clone(), frames_host.clone());
         async move { frame(v, host, arg).await }
     });
     let v = visuals.clone();
-    host.action("visuals.release", move |arg| {
+    crate::plugins::app_action(&host, "visuals.release", move |arg| {
         let (id, path) = (text(arg.field("id")), text(arg.field("p")));
         v.with(&id, |e| {
             e.scenes.remove(&path);
@@ -1298,8 +1298,8 @@ async fn frame(v: Rc<Visuals>, host: ScriptHost, arg: Value) -> Result<Value, St
     let time = n("t").unwrap_or(0.);
     let key = surface_key(&id, &path);
     let (reply, mut answer) = zgx::task::latest();
-    let mut labels = Value::List(Rc::from([]));
-    let mut hints = Value::List(Rc::from([]));
+    let mut labels = Value::List(Default::default());
+    let mut hints = Value::List(Default::default());
     let job = v
         .with(&id, |e| -> Result<Job, String> {
             let node = e.node_at(&path).cloned().ok_or("that part of the visual is gone")?;

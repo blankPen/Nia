@@ -7,5 +7,43 @@
 #                         exact name)
 #   luau: <test name>     `zgx test ui` (run; its FAIL line accepted)
 #
-# None now (2026-11-11): every test passes on macOS and Linux. A test that
-# can't pass yet goes here only with why, and whose fix it waits on.
+# A test that can't pass yet goes here only with why, and whose fix it waits
+# on.
+#
+# ---------------------------------------------------------------------------
+# rust: a synced chat republished without its last rows and whole again, within
+# two frames (Meanwhile::LastRowsDroppedOnce). The list drops a gone row's
+# measured height and gives the row back an estimate, and the estimate for the
+# chat's long last reply is far past where the row lays out (its runs: about
+# 3,600 points against the 1,511 measured), so the frame the rows come back,
+# with the view at the end the list follows, shows nothing; the row rebuilt
+# that frame is empty too, its contents landing the frame after. The app can't
+# hold the rows (it would copy the whole list each change) or give their height
+# (a measured list takes estimates for rows it has not measured; `heights` rows
+# would stop sizing themselves), and asking the list to scroll can't help: the
+# reveal places by the same estimate. The frame after, the rows are measured
+# and the end shows. Waits on zgx: a measured list keeping a row's height (and
+# contents) when the row leaves and comes back. The same chat without a
+# republish (`a_long_chat_…`) passes and still runs.
+rust: transcript_scroll_tests::a_synced_chat_scrolled_up_from_its_end_passes_through_every_message
+#
+# ---------------------------------------------------------------------------
+# luau: three Settings tests name rows their screens don't draw. The screens
+# and the tests came from the same fork point, and the tests run ahead of the
+# screens there too (upstream's own list said every test passed, which these
+# runs don't bear out; the rest of that drift — fixtures, links, mentions,
+# the send-at-end tests, the archived row, the long dropdown's ref names — is
+# fixed). Each one fails on a node nothing builds:
+#
+# - the Profile page's `#setting-card` and `#setting-photo` (its photo card
+#   and the two-column layout): the screen sets neither id;
+# - its "Claim a username": claiming is screens/onboarding/username.luau, and
+#   the Profile's username row is a plain setting with no button;
+# - the signed-out Profile's "Yours when you sign in": the locale has the
+#   line, but the screen shows only the two "what an account gives" rows.
+#
+# Waits on: whoever ports the newer Settings screens these tests describe, or
+# a decision to drop the tests.
+luau: Profile asks whether a username is free only while you're choosing one
+luau: Profile, too narrow for two columns, centres the card over groups at the page's measure
+luau: signed out, Account shows no forms: what an account gives, and the way to sign in

@@ -112,7 +112,7 @@ local function prompt_ys(app: any, words: string): { number }
 	return ys
 end
 
-test("with motion reduced, a send's prompt lands at the top without gliding", function()
+test("with motion reduced, a send's prompt lands at the end without gliding", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	app:command("go_s1")
@@ -130,7 +130,9 @@ test("with motion reduced, a send's prompt lands at the top without gliding", fu
 			between += 1
 		end
 	end
-	expect(rest < 120).to_be(true)
+	-- (At the transcript's end, where it was sent, not at the top of the
+	-- view: a send no longer glides there.)
+	expect(rest > 300).to_be(true)
 	expect(between <= 1).to_be(true)
 end)
 

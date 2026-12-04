@@ -1,18 +1,26 @@
-//! What a plugin may do in zgx, from what it was allowed: a manifest's
-//! permissions mapped onto zgx's capabilities, and what Nia shows plugins
-//! of itself, named once.
+//! What a plugin may do, from what it was allowed: the permissions the
+//! engine granted it, and the rules Nia holds it to.
+//!
+//! zgx keeps no rules between scripts (0.2: every script is equal, and
+//! each reaches everything the app's own script does). The rules are the
+//! app's, and Nia's are here: what a plugin may read of the app's shared
+//! state, what it may change, and which of the app's actions it may call.
+//! Each is checked where the request is made: the app's own actions are
+//! closed to a plugin (`app_action`), the few it may call read
+//! `host.calling_script()` and answer the plugin asking (or refuse it), and
+//! the app's transport reads `Body::script()` and holds each plugin to the
+//! hosts its manifest named.
 //!
 //! Plugins place their nodes by selector, anywhere (`elements` names what's
 //! there); what they read of Nia comes as records the host keeps for each
-//! plugin, holding only what it was allowed (`records`). Every plugin is also
-//! granted `plugin:<id>`, which opens its own calls, messages, records and
-//! actions (`plugin.<id>.*`) to it alone: zgx's host actions don't know which
-//! plugin called, so each plugin's are named for it.
+//! plugin, holding only what it was allowed (`records`). Each plugin's own
+//! calls, messages, records and actions (`plugin.<id>.*`) are its own: the
+//! host answers them to that plugin alone, and what it is told lives in the
+//! plugin's own state (zgx 0.2: a script's `ui.state` is its own, and the
+//! shared state is one store, every script's).
 
-use zgx_script::Capability;
-
-/// The capability adding anywhere takes ("ui.add"): every contribution
-/// before or after an element asks it.
+/// Adding anywhere takes ("ui.add"): every contribution before or after
+/// an element asks it.
 pub const UI_ADD: &str = "nia.ui.add";
 
 /// Adding into a slot whose place gives what only "files.read" reads:
@@ -23,61 +31,78 @@ pub const UI_ADD_FILES: &str = "nia.ui.add.files";
 /// and its commits' authors (`git_branch`, `git_commit`).
 pub const FILES_SLOTS: &[&str] = &["git.branch", "git.commit", "git.commit.face", "git.commit.head"];
 
-/// What the app shows plugins to read and follow, and the capability each
-/// needs (none: every plugin). The app writes them (screens/plugins);
-/// plugins can't.
-pub const SHARED_READ: &[(&str, Option<&str>)] = &[
-    ("nia.route", None),
-    ("nia.appearance", None),
+/// What the app shows every plugin to read and follow. The app writes them
+/// (screens/plugins); plugins may read them, and write none.
+pub const SHARED_READ: &[&str] = &[
+    "nia.route",
+    "nia.appearance",
     // The locale the app shows (Settings → General → Language): a plugin's
     // own words follow it (the SDK's `nia.t`).
-    ("nia.locale", None),
+    "nia.locale",
     // The session page's session, as an id (what a record is found by).
-    ("nia.page_session", None),
-    ("nia.profile_id", Some("nia.profile")),
-    ("nia.session", Some("nia.sessions")),
-    ("nia.project", Some("nia.sessions")),
-    ("nia.device", Some("nia.devices")),
-    ("nia.devices", Some("nia.devices")),
-    // The draft in the window's composer, for a plugin allowed "draft":
-    // `{ session, text, attachments = { { kind, name } } }`, never a path.
-    ("nia.draft", Some("nia.draft")),
+    "nia.page_session",
     // Whether the window shows and is in front (the SDK's `nia.window`):
     // work no one would see waits for it.
-    ("zgx.window.shown", None),
-    ("zgx.window.active", None),
+    "zgx.window.shown",
+    "zgx.window.active",
     // Whether the system asks for no transparency (src/transparency.rs):
     // the design system's glass, lent to plugins, turns solid with it.
-    ("system.reduced_transparency", None),
-    ("system.popups_blur", None),
+    "system.reduced_transparency",
+    "system.popups_blur",
     // The window's corner radius where it follows the window's state
     // (Windows): the design system's inset cards stay concentric with it.
-    ("window.corner_radius", None),
+    "window.corner_radius",
     // How much the desktop blurs behind the window's glass (src/desktop_blur.rs):
     // the design system lent to plugins reads it (ds/material), so a plugin's
     // components tint as the app's do.
-    ("window.blur", None),
+    "window.blur",
     // Which OS this window runs on ("macos", "linux", "windows", src/main.rs):
     // the design system lent to plugins reads it (ds/locale, ds/title_bar), so
     // labels like "Reveal in File Manager" match the platform.
-    ("platform", None),
+    "platform",
 ];
 
-/// What plugins may change of the app's own shared state, and the grant
-/// each needs: the sidebar's filter (`{ statuses, by }`, the shell's), for
-/// a plugin allowed "ui.change" on the sidebar or its rows (it's one virtual
+/// What a plugin may read of Nia's own, and the permission each needs.
+/// The app tells the host of them (`nia.gated_set`), and the host keeps
+/// them out of the shared state: a plugin reads one only with its
+/// permission, and the host answers the plugin asking (`nia.gated`).
+pub const SHARED_GATED: &[(&str, &str)] = &[
+    ("nia.profile_id", "profile.read"),
+    ("nia.session", "sessions.read"),
+    ("nia.project", "sessions.read"),
+    ("nia.device", "devices"),
+    ("nia.devices", "devices"),
+    // The draft in the window's composer, for a plugin allowed "draft":
+    // `{ session, text, attachments = { { kind, name } } }`, never a path.
+    ("nia.draft", "draft"),
+];
+
+/// The app's action every plugin may call: `nia.open`, the navigation.
+pub const ACTION_OPEN: &str = "nia.open";
+/// The app's action a plugin may call to put words in the composer.
+pub const ACTION_COMPOSE: &str = "nia.compose.insert";
+
+/// The permission each of the app's actions needs.
+pub const ACTIONS: &[(&str, &str)] = &[
+    (ACTION_OPEN, "navigate"),
+    (ACTION_COMPOSE, "compose"),
+];
+
+/// The permission the app's action `action` needs, if it is one of the
+/// app's.
+pub fn permission_for(action: &str) -> Option<&'static str> {
+    ACTIONS.iter().find(|(name, _)| *name == action).map(|(_, permission)| *permission)
+}
+
+/// What a plugin allowed "ui.change" may change of the app's own shared
+/// state: the sidebar's filter (`{ statuses, by }`, the shell's), for a
+/// plugin allowed "ui.change" on the sidebar or its rows (it's one virtual
 /// list, so the shell filters its sessions by this instead).
-pub const SHARED_WRITE: &[(&str, &str)] = &[("sidebar.filter", "nia.sidebar.filter")];
+pub const SHARED_WRITE: &str = "sidebar.filter";
 
 /// The selectors a "ui.change" plugin names to be allowed the sidebar's
 /// filter.
 const SIDEBAR: &[&str] = &["#sidebar", "#shell-sidebar", ".session-row", "hook:sidebar.sessions"];
-
-/// The app's actions plugins may call, by the capability each needs.
-pub const ACTIONS: &[(&str, &str)] = &[
-    ("nia.open", "nia.navigate"),
-    ("nia.compose.insert", "nia.compose"),
-];
 
 /// Screens no plugin may replace, whatever it was allowed: allowing
 /// happens there (or Settings around it).
@@ -87,11 +112,6 @@ pub const NEVER_REPLACED: &[&str] = &["@app/screens/plugins", "@app/screens/shel
 pub const OWN_ACTIONS: &[&str] = &["result", "ack", "send", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "github_call", "store_set", "setting_status", "open_url", "notify", "cost", "run", "db", "service_call", "agents", "menu_run", "compose_comment", "draft", "draft_of", "file", "block"];
 /// Each plugin's own shared state, to read (`plugin.<id>.<name>`).
 pub const OWN_SHARED: &[&str] = &["calls", "inbox", "records", "github", "store", "settings", "locales", "menu_items", "composed", "drafts"];
-
-/// The capability naming plugin `id`'s own calls and actions.
-pub fn own(id: &str) -> Capability {
-    Capability::Named(format!("plugin:{id}"))
-}
 
 /// Where plugin `id`'s tabs are drawn, as the SDK places them.
 pub fn tab_selector(id: &str) -> String {
@@ -103,8 +123,9 @@ pub fn page_selector(id: &str) -> String {
     format!(".plugin-page.plugin-{id}")
 }
 
-/// May `module` be replaced by a plugin allowed "ui.replace"? Granted as
-/// that module alone (`OverrideModule`), never `*`.
+/// May `module` be replaced by a plugin allowed "ui.replace"? A module of
+/// the app's own (`@app/screens/…`), never the screens where allowing
+/// happens.
 pub fn replaceable(module: &str) -> bool {
     module.starts_with("@app/screens/")
         && !NEVER_REPLACED
@@ -135,16 +156,12 @@ pub fn change_target(target: &str) -> bool {
         && last_id(target).is_none_or(|id| !UNTIL_ZGX_KEEPS_PRIVATE.contains(&id))
 }
 
-/// Temporary, emptied the day zgx keeps private controls over an
-/// ancestor's replacement (its R8 (c), asked for 0.1.10): the composer and
-/// the chat are meant to be changeable. The elements holding a control
-/// you decide with (an agent's tool approval, Settings, sign-in in it):
-/// replacing or filtering one would take the control with it. zgx keeps a `private` control out of every
-/// target's reach, but not yet out of an ancestor's replacement (asked of
-/// zgx: private controls kept over it and drawn above plugin layers), so
-/// until then these aren't given to "ui.change". Everything else stays
-/// open, these elements' insides included (adding, and changing their
-/// other parts).
+/// The elements holding a control you decide with (an agent's tool
+/// approval, Settings, sign-in in it): replacing or filtering one would
+/// take the control with it. zgx 0.2 has no `private` a control could be
+/// given — every script reaches every element — so Nia keeps these out of
+/// "ui.change" itself. Everything else stays open, these elements' insides
+/// included (adding, and changing their other parts).
 pub const UNTIL_ZGX_KEEPS_PRIVATE: &[&str] = &[
     "shell",
     "shell-chats",
@@ -202,80 +219,38 @@ fn classes(target: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// What a plugin asking `permissions` (all allowed), with these `change`
-/// targets and `replace` modules, may do.
-pub fn capabilities(id: &str, permissions: &[String], change: &[String], replace: &[String]) -> Vec<Capability> {
-    let mut out = vec![own(id)];
-    let named = |name: &str| Capability::Named(name.into());
-    for permission in permissions {
-        match permission.as_str() {
-            "ui.add" => {
-                out.push(named(UI_ADD));
-                if permissions.iter().any(|p| p == "files.read") {
-                    out.push(named(UI_ADD_FILES));
-                }
-            }
-            "ui.change" => {
-                out.extend(
-                    change
-                        .iter()
-                        // A raw target may not reach what's private: zgx
-                        // keeps `hook = false` out of every target's reach.
-                        .filter(|t| change_target(t))
-                        .map(|t| Capability::OverrideElement(t.clone())),
-                );
-                if change.iter().any(|t| SIDEBAR.contains(&t.as_str())) {
-                    out.push(named("nia.sidebar.filter"));
-                }
-            }
-            "ui.replace" => out.extend(
-                replace
-                    .iter()
-                    .filter(|m| replaceable(m))
-                    .map(|m| Capability::OverrideModule(m.clone())),
-            ),
-            // Read through records (`records`), but these two follow what
-            // Nia keeps window-wide too.
-            "profile.read" => out.push(named("nia.profile")),
-            "sessions.read" => out.push(named("nia.sessions")),
-            // Records only: what's read is the host's to give.
-            "messages.read" | "account.email" | "files.read" => {}
-            // Nia's GitHub, lent by proxy: the host checks it on each ask
-            // (`github`), and no token reaches the plugin.
-            "github" | "github.write" => {}
-            // Links go where Nia opens links; the host checks each.
-            "links.open" => {}
-            // The programs its manifest names: the host checks each run
-            // (`commands`).
-            "commands" => {}
-            // Banners go through Nia's own, under its Settings.
-            "notifications" => {}
-            // The agents' usage, accounts and models: the engine checks each
-            // ask against what this device allowed (`plugin.<id>.agents`).
-            "usage.read" | "accounts.read" | "accounts.switch" | "accounts.pin" | "models.read" | "models.set" | "messages.send" => {}
-            // Its own tabs and pages: Nia draws a placeholder of each,
-            // which only this plugin may fill (replace).
-            "panel.tabs" => out.push(Capability::OverrideElement(tab_selector(id))),
-            "pages.add" => out.push(Capability::OverrideElement(page_selector(id))),
-            "navigate" => out.push(named("nia.navigate")),
-            "compose" => out.push(named("nia.compose")),
-            // Reading the composer's draft (`nia.draft`); taking it and
-            // putting it back are its own action's, checked by the host.
-            "draft" => out.push(named("nia.draft")),
-            "devices" => out.push(named("nia.devices")),
-            "network" => out.push(Capability::Fetch),
-            "clipboard" => out.push(Capability::Clipboard),
-            "files" => out.push(Capability::Files),
-            "web" => out.push(Capability::Web),
-            "windows" => out.push(Capability::Windows),
-            "scene3d" => out.push(Capability::Scene3d),
-            // The engine's: tools reach agents through Nia's MCP server,
-            // a native server runs beside agents.
-            "tools" | "native" => {}
-            _ => {}
-        }
-    }
-    out
+/// May a plugin with these `permissions` and these `change` targets set the
+/// sidebar's filter? Only one allowed "ui.change" that named the sidebar
+/// (or its rows) may.
+pub fn sidebar_filter(permissions: &[String], change: &[String]) -> bool {
+    permissions.iter().any(|p| p == "ui.change")
+        // (Every target it names is one Nia gives: a `*` or a module beside
+        // the sidebar's has it hold nothing.)
+        && change.iter().all(|t| change_target(t))
+        && change.iter().any(|t| SIDEBAR.contains(&t.as_str()))
+}
+
+/// May a plugin with these `permissions` change `target`? Only with
+/// "ui.change", and only a target it named (and one Nia's rules allow:
+/// `change_target`).
+pub fn may_change(permissions: &[String], change: &[String], target: &str) -> bool {
+    permissions.iter().any(|p| p == "ui.change")
+        && change.iter().any(|t| t == target)
+        && change_target(target)
+}
+
+/// May a plugin with these `permissions` replace `module`? Only with
+/// "ui.replace", and only a module Nia's rules allow (`replaceable`).
+pub fn may_replace(permissions: &[String], replace: &[String], module: &str) -> bool {
+    permissions.iter().any(|p| p == "ui.replace")
+        && replace.iter().any(|m| m == module)
+        && replaceable(module)
+}
+
+/// The permission a plugin needs to read `key` of the app's shared state,
+/// if any (none: every plugin may read it).
+pub fn shared_permission(key: &str) -> Option<&'static str> {
+    SHARED_GATED.iter().find(|(k, _)| *k == key).map(|(_, p)| *p)
 }
 
 #[cfg(test)]
@@ -287,144 +262,74 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_with_nothing_allowed_reaches_only_its_own() {
-        assert_eq!(capabilities("focus", &[], &[], &[]), vec![own("focus")]);
+    fn a_plugin_with_nothing_allowed_reaches_nothing() {
+        assert!(!may_change(&[], &[], "#titlebar-actions"));
+        assert!(!may_replace(&[], &[], "@app/screens/chat"));
+        assert!(!sidebar_filter(&[], &[]));
+        assert!(!sidebar_filter(&s(&["ui.add"]), &s(&["#sidebar"])));
     }
 
     #[test]
-    fn permissions_map_onto_zgx_grants() {
-        let got = capabilities(
-            "focus",
-            &s(&["ui.add", "ui.change", "sessions.read", "messages.read", "network", "tools"]),
-            &s(&[".session-row", "*"]),
-            &[],
-        );
-        assert_eq!(
-            got,
-            vec![
-                own("focus"),
-                Capability::Named("nia.ui.add".into()),
-                Capability::OverrideElement(".session-row".into()),
-                Capability::Named("nia.sidebar.filter".into()),
-                Capability::Named("nia.sessions".into()),
-                Capability::Fetch,
-            ]
-        );
+    fn only_ui_change_changes_and_only_what_it_names() {
+        let permissions = s(&["ui.change"]);
+        assert!(may_change(&permissions, &s(&[".session-row"]), ".session-row"));
+        assert!(!may_change(&permissions, &s(&[".session-row"]), "#titlebar-actions"));
+        assert!(!may_change(&s(&["ui.add"]), &s(&[".session-row"]), ".session-row"));
     }
 
+    /// R1 and R8: "ui.change" holds selectors of elements alone, never a
+    /// module (`@app/…`), everything, or another plugin's placeholders.
     #[test]
-    fn a_plugin_draws_3d_only_with_its_permission() {
-        // zgx asks for the `scene3d` grant before `ui.scene3d` draws.
-        assert!(capabilities("x", &s(&["scene3d"]), &[], &[]).contains(&Capability::Scene3d));
-        assert!(!capabilities("x", &s(&["windows"]), &[], &[]).contains(&Capability::Scene3d));
+    fn change_holds_elements_never_modules_or_placeholders() {
+        for target in [
+            "@app/screens/plugins/state",
+            " @app/screens/chat",
+            "*",
+            "",
+            "@3",
+            ".row[2]",
+            ".plugin-tab.plugin-github",
+            ".plugin-page",
+            "#panel >> .plugin-unverified",
+        ] {
+            assert!(!change_target(target), "{target}");
+        }
+        assert!(change_target("#composer-toolbar"));
+        assert!(change_target("hook:sidebar.sessions"));
+        assert!(change_target("\"Send @ once\""));
     }
 
     #[test]
     fn replacing_never_reaches_plugins_or_settings_and_never_everything() {
-        let got = capabilities(
-            "x",
-            &s(&["ui.replace"]),
-            &[],
-            &s(&[
-                "@app/screens/shell/sidebar",
-                "@app/screens/plugins",
-                "@app/screens/plugins/page",
-                "@app/screens/shell/settings",
-                "*",
-                "@ds/button",
-            ]),
-        );
-        assert_eq!(got, vec![own("x"), Capability::OverrideModule("@app/screens/shell/sidebar".into())]);
+        let permissions = s(&["ui.replace"]);
+        assert!(may_replace(&permissions, &s(&["@app/screens/shell/sidebar"]), "@app/screens/shell/sidebar"));
+        for module in [
+            "@app/screens/plugins",
+            "@app/screens/plugins/page",
+            "@app/screens/shell/settings",
+            "*",
+            "@ds/button",
+        ] {
+            assert!(!may_replace(&permissions, &s(&[module]), module), "{module}");
+        }
     }
 
     #[test]
-    fn tabs_and_pages_fill_only_the_plugin_s_own_placeholders() {
-        let got = capabilities("prs", &s(&["panel.tabs", "pages.add"]), &[], &[]);
-        assert_eq!(
-            got,
-            vec![
-                own("prs"),
-                Capability::OverrideElement(".plugin-tab.plugin-prs".into()),
-                Capability::OverrideElement(".plugin-page.plugin-prs".into()),
-            ]
-        );
-    }
-
-    /// R1 and R8: "ui.change" grants selectors of elements alone, never a
-    /// module (`@app/…`, a zgx module override), everything, or another
-    /// plugin's placeholders.
-    #[test]
-    fn change_grants_elements_never_modules_or_placeholders() {
-        let got = capabilities(
-            "x",
-            &s(&["ui.change"]),
-            &s(&[
-                "@app/screens/plugins/state",
-                " @app/screens/chat",
-                "@app/ds/button",
-                "*",
-                "",
-                "@3",
-                ".row[2]",
-                ".plugin-tab.plugin-github",
-                ".plugin-page",
-                "#panel >> .plugin-unverified",
-                // (Holding what you decide with: refused only until zgx keeps
-                // private controls over a replaced ancestor, R8 (c).)
-                "#chat-composer",
-                "#shell >> #settings-page",
-                "shell",
-                "#chat-session[0]",
-                "#composer-toolbar",
-                "hook:sidebar.sessions",
-                "\"Send @ once\"",
-            ]),
-            &[],
-        );
-        assert_eq!(
-            got,
-            vec![
-                own("x"),
-                Capability::OverrideElement("#composer-toolbar".into()),
-                Capability::OverrideElement("hook:sidebar.sessions".into()),
-                Capability::OverrideElement("\"Send @ once\"".into()),
-                Capability::Named("nia.sidebar.filter".into()),
-            ]
-        );
-    }
-
-    /// R1: "ui.change" names what it changes and reaches no module, and
-    /// "ui.replace" reaches the screens it names and no element: neither
-    /// holds the other's power, nor zgx's older `Override`, which reads by
-    /// what it names.
-    #[test]
-    fn change_and_replace_grant_apart() {
-        let got = capabilities(
-            "x",
-            &s(&["ui.change", "ui.replace", "panel.tabs", "pages.add"]),
-            &s(&["#composer-toolbar", "@app/screens/chat"]),
-            &s(&["@app/screens/chat", "#composer-toolbar"]),
-        );
-        assert!(got.contains(&Capability::OverrideElement("#composer-toolbar".into())));
-        assert!(got.contains(&Capability::OverrideModule("@app/screens/chat".into())));
-        assert!(!got.contains(&Capability::OverrideElement("@app/screens/chat".into())));
-        assert!(!got.contains(&Capability::OverrideModule("#composer-toolbar".into())));
-        assert!(!got.iter().any(|c| matches!(c, Capability::Override(_))));
+    fn the_sidebars_filter_is_the_change_of_the_sidebar_alone() {
+        assert!(sidebar_filter(&s(&["ui.change"]), &s(&["#sidebar"])));
+        assert!(sidebar_filter(&s(&["ui.change"]), &s(&["hook:sidebar.sessions"])));
+        assert!(!sidebar_filter(&s(&["ui.change"]), &s(&["#composer-toolbar"])));
+        assert!(!sidebar_filter(&s(&["ui.change", "ui.add"]), &s(&["#sidebar", "*"])));
     }
 
     /// "draft" reads the composer's draft; "compose" alone never does.
     #[test]
     fn only_draft_reads_the_draft() {
-        let draft = Capability::Named("nia.draft".into());
-        assert_eq!(capabilities("stash", &s(&["draft"]), &[], &[]), vec![own("stash"), draft.clone()]);
-        assert!(!capabilities("x", &s(&["compose"]), &[], &[]).contains(&draft));
-        assert!(SHARED_READ.contains(&("nia.draft", Some("nia.draft"))));
-    }
-
-    #[test]
-    fn listed_targets_without_the_permission_give_nothing() {
-        let got = capabilities("x", &[], &s(&["#titlebar-actions"]), &s(&["@app/screens/chat"]));
-        assert_eq!(got, vec![own("x")]);
+        assert_eq!(shared_permission("nia.draft"), Some("draft"));
+        assert_eq!(shared_permission("nia.devices"), Some("devices"));
+        assert_eq!(shared_permission("nia.session"), Some("sessions.read"));
+        assert_eq!(shared_permission("nia.route"), None);
+        assert!(!SHARED_READ.contains(&"nia.draft"));
     }
 
     /// Allowing and claiming a plugin, and installing someone else's

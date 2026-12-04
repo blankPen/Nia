@@ -333,7 +333,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     about.shared.borrow_mut().push(host.shared("about", about.value()));
 
     let a = about.clone();
-    host.async_action("about.check", move |_| {
+    crate::plugins::app_async_action(&host, "about.check", move |_| {
         let a = a.clone();
         async move {
             let desktop = a.desktop.borrow().clone();
@@ -360,7 +360,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     let a = about.clone();
-    host.async_action("about.apply", move |_| {
+    crate::plugins::app_async_action(&host, "about.apply", move |_| {
         let a = a.clone();
         async move {
             let desktop = a.desktop.borrow().clone();
@@ -426,7 +426,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     let a = about.clone();
-    host.action("about.channel", move |beta| {
+    crate::plugins::app_action(&host, "about.channel", move |beta| {
         let Some(desktop) = a.desktop.borrow().clone() else { return };
         *desktop.note.borrow_mut() = None;
         match nia_update::desktop::choose_channel(&desktop.data_dir, beta.truthy()) {
