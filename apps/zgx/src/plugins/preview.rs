@@ -79,6 +79,7 @@ pub const BLOCKED: &[&str] = &[
     "chat.configure",
     "agents.install",
     "agents.set_key",
+    "agents.add_key",
     "agents.rename",
     "agents.sign_in",
     "agents.sign_out",
