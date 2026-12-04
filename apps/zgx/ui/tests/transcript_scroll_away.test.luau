@@ -1,8 +1,8 @@
 -- Scrolled away from the end, the view stays where the person took it: it
 -- isn't pulled back to the end. (Nov 14: "scrolling gets stuck to the
 -- bottom; scroll away and it scrolls you back down".) Two ways it was:
--- - a scroll during a send's glide (the prompt rising to the view's top, or
---   a steer's waiting to land): the glide went on to the end over it;
+-- - a scroll during a send (the prompt rising to the view's top, or a
+--   steer's waiting to land): the send went on to the end over it;
 -- - a scroll begun within moments of the view's size changing: the end
 --   stayed held, and the next resize, however much later (the sidebar, a
 --   panel, the window), went back to it.
@@ -49,10 +49,11 @@ local function scroll_up(app: any)
 	end
 end
 
-test("scrolled up while a send glides, the view stays where it was taken", function()
+test("scrolled up after a send, the view stays where it was taken", function()
 	local app = open()
 	send(app)
-	app:frames(3)
+	app:frames(40)
+	settle(app)
 	scroll_up(app)
 	settle(app)
 	settle(app)

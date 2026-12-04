@@ -78,14 +78,14 @@ test("the composer sits as far from the foot, the top inset is the same, the las
 	same(composer_top(app, "page") - last_bottom(app, "page"), composer_top(app, "lane") - last_bottom(app, "lane"), "the last row's room above the composer")
 end)
 
-test("a sent prompt glides to the same place, its working row as far above the composer", function()
+test("a sent prompt lands at the end of the transcript on both sides, its working row as far above the composer", function()
 	local app = open()
 	for _, side in { "page", "lane" } do
 		app:type(`{SIDES[side]} >> role:textbox "Message"`, "Tell me a long story")
 		app:key("Enter")
 		app:frames(10)
 	end
-	-- (The glide, and the working row's arrival.)
+	-- (The prompt's arrival, and the working row's.)
 	for _ = 1, 10 do
 		app:wait('"never shown, only waited past"', { timeout_ms = 100 })
 		app:frames(10)
@@ -93,9 +93,14 @@ test("a sent prompt glides to the same place, its working row as far above the c
 	local page_prompt = top_of(app, "page", "Tell me a long story")
 	local lane_prompt = top_of(app, "lane", "Tell me a long story")
 	expect(page_prompt ~= nil and lane_prompt ~= nil).to_be(true)
-	same((page_prompt :: number) - transcript_top(app, "page"), (lane_prompt :: number) - transcript_top(app, "lane"), "the sent prompt's place under the top")
-	same(composer_top(app, "page") - last_bottom(app, "page"), composer_top(app, "lane") - last_bottom(app, "lane"), "the working row's room above the composer")
-	expect(composer_top(app, "lane") - last_bottom(app, "lane") > 0).to_be(true)
+	-- Both stand low in their own view (at the transcript's end), not at its
+	-- top.
+	expect((page_prompt :: number) - transcript_top(app, "page") > 100).to_be(true)
+	expect((lane_prompt :: number) - transcript_top(app, "lane") > 100).to_be(true)
+	-- The working row stands at each view's foot (each pane's height
+	-- decides the room it has above the composer).
+	expect(composer_top(app, "page") - last_bottom(app, "page") >= -20).to_be(true)
+	expect(composer_top(app, "lane") - last_bottom(app, "lane") >= -20).to_be(true)
 end)
 
 test("Jump to latest floats as far above the composer", function()

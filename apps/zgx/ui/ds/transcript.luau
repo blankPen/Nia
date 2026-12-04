@@ -21,6 +21,10 @@
 -- - Resting at the end, it stays there as a reply grows and rows arrive;
 --   scrolled up, it stays where it was (a reply streaming below doesn't
 --   pull the reader down).
+-- - A send leaves its prompt at the end of the transcript: the view stays
+--   there and follows the end down as the reply grows, the history above it
+--   going up and out of sight, a line at a time. `SEND_GLIDE` (below) turns
+--   on the old way, the prompt rising to the top of the view in one glide.
 -- - Away from the end, "Jump to latest" floats over its foot ("New reply"
 --   while one is being written); taking it goes to the end and follows again.
 -- - Rows measured above the view (scrolling up into rows not yet seen, a
@@ -1408,6 +1412,19 @@ local PAST_END = 1e9
 -- steps first, so it doesn't follow the new rows to the end at once.
 local GLIDE_MS = 380
 local GLIDE_CLEAR = 1
+-- Whether a send takes the old way or the new one.
+--
+-- The old way: the prompt rises from the foot to the top of the view in one
+-- glide, its reply's room (the runway) opening under it, the view held
+-- still while the reply is written there.
+--
+-- The new way: the prompt is left at the end of the transcript, its reply
+-- growing under it, and the list's own `follow` keeps the view at the end as
+-- the rows are measured (the view moves down as the content grows, so the
+-- history above it goes up and out of sight, a line at a time).
+--
+-- Off: the new one.
+local SEND_GLIDE = false
 -- How long a steer's glide waits for the host's copy of its prompt.
 local LANDING_MS = 2000
 local function to_end(list: Ref, offset: State<number>, rows: number)
@@ -1673,6 +1690,32 @@ local function Transcript(props: Props): Node
 	local glide_from: (push: () -> (), from: number, last: Message, r: any, landing: string?) -> ()
 	local function send_here(push: () -> (), landing: string?)
 		waiting = nil
+		-- (The new way: the prompt is left where it was sent, at the end of
+		-- the transcript, and the list's own `follow` keeps the view at the
+		-- end as the reply grows under it. No glide, no runway: the view
+		-- moves down as the content grows, so the history above it goes up
+		-- and out of sight, a line at a time.)
+		if not SEND_GLIDE then
+			push()
+			to_end(list, offset, count:peek())
+			if landing then
+				-- A steer's prompt: the host adds it (its copy, under the
+				-- queued message's id) a moment after it's handed over; the
+				-- view follows it there when it comes.
+				local waited = 0
+				local function look()
+					local at = messages:index_of("id", landing)
+					if at then
+						to_end(list, offset, count:peek())
+					elseif waited < LANDING_MS then
+						waited += 16
+						ui.after(16, look)
+					end
+				end
+				ui.after(16, look)
+			end
+			return
+		end
 		local n = count:peek()
 		local from = offset:peek()
 		local last = if n > 0 then messages:at(n) else nil
@@ -2551,6 +2594,12 @@ local function Transcript(props: Props): Node
 		-- reply holds the view less the prompt's height and the switch seam's
 		-- height, so nothing moves as the reply arrives.
 		local function need(): number
+			-- (The new way: no runway. The prompt keeps its own height, the
+			-- reply grows under it, and the view follows the end down as it
+			-- does.)
+			if not SEND_GLIDE then
+				return 0
+			end
 			local h = held:get()
 			if h.id == m.id then
 				return h.h
