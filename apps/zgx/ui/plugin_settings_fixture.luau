@@ -181,8 +181,8 @@ local function publish()
 			values = scene_values,
 			status = {},
 		})
-		-- (What the plugin itself reads, when it's loaded.)
-		ui.shared("plugin.parallax-scenes.settings", {} :: any):set(scene_values)
+		-- (What the plugin itself reads by `own("settings")` is told by the
+		-- host; this fixture plays Nia's page alone, no plugin script running.)
 	end
 	if model.backdrops then
 		table.insert(list, {

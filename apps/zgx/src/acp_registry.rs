@@ -71,23 +71,23 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     registry.shared.borrow_mut().push(host.shared("acp_registry", registry.value()));
 
     let r = registry.clone();
-    host.action("acp_registry.load", move |refresh| {
+    crate::plugins::app_action(&host, "acp_registry.load", move |refresh| {
         let r = r.clone();
         let refresh = matches!(refresh, Value::Bool(true));
         engine::get().spawn(async move { r.load(refresh).await });
     });
     let r = registry.clone();
-    host.async_action("acp_registry.add", move |id| {
+    crate::plugins::app_async_action(&host, "acp_registry.add", move |id| {
         let r = r.clone();
         { let allowed = crate::plugins::preview::refuse("acp_registry.add"); async move { allowed?; r.add(text(&id)).await } }
     });
     let r = registry.clone();
-    host.async_action("acp_registry.remove", move |id| {
+    crate::plugins::app_async_action(&host, "acp_registry.remove", move |id| {
         let r = r.clone();
         async move { r.remove(text(&id)).await }
     });
     let r = registry.clone();
-    host.async_action("acp_registry.env_get", move |id| {
+    crate::plugins::app_async_action(&host, "acp_registry.env_get", move |id| {
         let params = r.addressed(json!({ "id": text(&id) }));
         async move {
             match engine::get().call("GetAcpAgentEnv", params).await {
@@ -97,7 +97,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     let r = registry.clone();
-    host.async_action("acp_registry.env_set", move |args| {
+    crate::plugins::app_async_action(&host, "acp_registry.env_set", move |args| {
         let id = args.field("id").map(text).unwrap_or_default();
         let env = args.field("env").map(text).unwrap_or_default();
         let params = r.addressed(json!({ "id": id, "env": env }));
@@ -109,7 +109,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         } }
     });
     let r = registry;
-    host.async_action("acp_registry.add_own", move |args| {
+    crate::plugins::app_async_action(&host, "acp_registry.add_own", move |args| {
         let r = r.clone();
         let field = |k: &str| args.field(k).map(text).unwrap_or_default();
         let params = json!({ "name": field("name"), "command": field("command"), "env": field("env") });

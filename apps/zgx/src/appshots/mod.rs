@@ -395,7 +395,7 @@ pub fn tag_attachments(list: Value, shots: &[Shown]) -> Value {
             if let Some(bundle) = &shot.bundle {
                 meta.push(("bundle", Value::from(bundle.as_str())));
             }
-            let mut out: Vec<(&str, Value)> = fields.iter().map(|(k, v)| (k.as_ref(), v.clone())).collect();
+            let mut out: Vec<(&str, Value)> = fields.iter().map(|f| (f.0.as_ref(), f.1.clone())).collect();
             out.push(("appshot", Value::record(meta)));
             Value::record(out)
         })
@@ -603,7 +603,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         std::future::pending::<()>().await
     });
     let me = shots.clone();
-    host.action("appshots.configure", move |arg| {
+    crate::plugins::app_action(&host, "appshots.configure", move |arg| {
         {
             let mut p = me.prefs.borrow_mut();
             if let Some(Value::Bool(on)) = arg.field("enabled") {
@@ -624,9 +624,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         me.publish();
     });
     let me = shots.clone();
-    host.action("appshots.refresh", move |_| me.publish());
+    crate::plugins::app_action(&host, "appshots.refresh", move |_| me.publish());
     let me = shots.clone();
-    host.action("appshots.request", move |arg| {
+    crate::plugins::app_action(&host, "appshots.request", move |arg| {
         let which = arg.field("which").map(crate::auth::text).unwrap_or_default();
         let text = which == "text";
         let first = {
@@ -651,7 +651,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         me.publish();
     });
     let me = shots.clone();
-    host.action("appshots.capture", move |_| me.capture(platform_capturer()));
+    crate::plugins::app_action(&host, "appshots.capture", move |_| me.capture(platform_capturer()));
 }
 
 #[cfg(test)]

@@ -45,7 +45,7 @@ const LINE_MAX_CHARS: usize = 8 * 1024;
 const OUTPUT_MAX_CHUNKS: usize = 64;
 
 pub fn install(host: &ScriptHost) {
-    host.async_action("chat.tool_output", |arg| async move {
+    crate::plugins::app_async_action(&host, "chat.tool_output", |arg| async move {
         let doc = arg.field("chat").map(crate::auth::text).unwrap_or_default();
         let id = arg.field("id").map(crate::auth::text).unwrap_or_default();
         let execution_key = arg
@@ -78,7 +78,7 @@ pub fn install(host: &ScriptHost) {
         Err("failed".into())
     });
 
-    host.async_action("chat.tool_blob", |arg| async move {
+    crate::plugins::app_async_action(&host, "chat.tool_blob", |arg| async move {
         let blob = arg.field("ref").map(crate::auth::text).unwrap_or_default();
         if blob.is_empty() {
             return Err("no ref".into());
@@ -467,7 +467,7 @@ mod tests {
     fn output_drops_trailing_blanks_and_counts_what_it_leaves_out() {
         let text = (1..=30).map(|i| format!("{i}\n")).collect::<String>() + "\n\n";
         let Some(Value::Map(fields)) = output_value(&text, 24) else { panic!() };
-        let get = |k: &str| fields.iter().find(|(n, _)| &**n == k).map(|(_, v)| v.clone()).unwrap();
+        let get = |k: &str| fields.iter().find(|f| &*f.0 == k).map(|f| f.1.clone()).unwrap();
         let Value::List(lines) = get("lines") else { panic!() };
         assert_eq!(lines.len(), 24);
         assert!(matches!(get("more"), Value::Num(n) if n == 6.0));

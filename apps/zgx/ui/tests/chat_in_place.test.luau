@@ -633,6 +633,7 @@ test("a send says it's sending at once, then working, then the reply takes over"
 	end)).to_be(true)
 	app:wait('"never shown, only waited past"', { timeout_ms = 500 })
 	local at = y_in(app:tree("#transcript"), '"Say something"')
+	expect(at ~= nil).to_be(true)
 	app:command("turn_starts")
 	expect(eventually(app, function(): boolean
 		return not app:has('~"Sending…"')
@@ -641,12 +642,15 @@ test("a send says it's sending at once, then working, then the reply takes over"
 		return app:has('role:generic "Working"') or app:has('"Working"')
 	end)).to_be(true)
 	-- The reply begins: the prompt's line gives way to the reply's, the
-	-- prompt where it was.
+	-- prompt still at the end (the view follows the end down as the reply's
+	-- own line opens under it, so the prompt never rises).
 	app:command("start_reply")
 	expect(eventually(app, function(): boolean
 		return app:count('"Working"') == 1
 	end)).to_be(true)
-	expect(y_in(app:tree("#transcript"), '"Say something"')).to_be(at)
+	local now = y_in(app:tree("#transcript"), '"Say something"')
+	expect(now ~= nil).to_be(true)
+	expect((now :: number) <= (at :: number)).to_be(true)
 end)
 
 test("a send that wasn't delivered says so, and sends again", function()

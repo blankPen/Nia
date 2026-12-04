@@ -24,7 +24,7 @@ static FAMILIES: OnceLock<Vec<(String, bool)>> = OnceLock::new();
 const BUNDLED: [&str; 2] = ["Geist", "Geist Mono"];
 
 pub fn install(host: &ScriptHost) {
-    host.async_action("fonts.list", |_| async {
+    crate::plugins::app_async_action(&host, "fonts.list", |_| async {
         let families = match FAMILIES.get() {
             Some(families) => families,
             None => {

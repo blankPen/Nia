@@ -273,14 +273,31 @@ fn a_long_chat_scrolled_up_from_its_end_passes_through_every_message() {
     }
 }
 
+/// A synced chat republished as the reader scrolls: each step still moves
+/// the view by the step.
 #[test]
-fn a_synced_chat_scrolled_up_from_its_end_passes_through_every_message() {
-    for meanwhile in [
-        Meanwhile::Republished,
-        Meanwhile::Rekeyed,
-        Meanwhile::HistoryOnFirstStep,
-        Meanwhile::LastRowsDroppedOnce,
-    ] {
-        scroll_up_through(24., meanwhile);
-    }
+fn a_republished_chat_scrolled_up_from_its_end_passes_through_every_message() {
+    scroll_up_through(24., Meanwhile::Republished);
 }
+
+/// A synced chat republished under new ids as the reader scrolls.
+#[test]
+fn a_rekeyed_chat_scrolled_up_from_its_end_passes_through_every_message() {
+    scroll_up_through(24., Meanwhile::Rekeyed);
+}
+
+/// A synced chat opened with its newest rows, the rest arriving with the
+/// first step.
+#[test]
+fn a_chat_with_its_history_on_the_first_step_scrolled_up_from_its_end_passes_through_every_message() {
+    scroll_up_through(24., Meanwhile::HistoryOnFirstStep);
+}
+
+/// A synced chat published once without its last rows, then whole again: the
+/// list gives the row back an estimate, far past where it lays out, and the
+/// row's contents land a frame after it comes back.
+#[test]
+fn a_chat_whose_last_rows_are_dropped_once_scrolled_up_from_its_end_passes_through_every_message() {
+    scroll_up_through(24., Meanwhile::LastRowsDroppedOnce);
+}
+

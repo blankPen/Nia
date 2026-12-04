@@ -25,24 +25,32 @@ fn md_hello(status: &str) -> Item {
 /// The reply, with `items` loaded (those that are on).
 fn reply(items: Vec<Item>) -> TestApp {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/md_blocks_fixture.luau");
+    let loaded = items.clone();
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::new(runtime, path);
         expose_surface(&host);
         let mut plugins = Vec::new();
         for item in &items {
             expose_own(&host, item.id());
-            // Its records, as the bridge publishes them: allowed to change
-            // how its blocks show, it reads what they hold.
-            let records = records::records_with(&item.permissions(), &item.change(), &Default::default());
-            host.shared(&format!("plugin.{}.records", item.id()), zgx_script::Value::Nil).set(json_value(&records));
             for name in ["problem", "result", "ack", "cost"] {
-                host.action(format!("plugin.{}.{name}", item.id()), |_| {});
+                host.action(format!("plugin.{}.{name}", item.id()), |_: zgx_script::Value| {});
             }
-            plugins.extend(item.plugin());
+            plugins.extend(item.script());
         }
-        host.set_plugins(plugins);
+        host.set_scripts(plugins);
         host
     });
+    // Its records, as the bridge publishes them into the plugin's own state
+    // (under the unguessable name the host makes for it, told once the
+    // script has loaded): allowed to change how its blocks show, it reads
+    // what they hold.
+    for item in &loaded {
+        let records = records::records_with(&item.permissions(), &item.change(), &Default::default());
+        super::tell_state(&app.host, item.id(), "records", json_value(&records));
+    }
+    // (Reloaded after: a place builds once, and the bridge tells records
+    // before a plugin runs; here they're told once its states exist.)
+    let _ = app.host.reload();
     app.ui.scene.borrow_mut().resize(900., 1200.);
     app.frames(30);
     app

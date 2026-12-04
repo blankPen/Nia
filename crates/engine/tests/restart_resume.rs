@@ -622,17 +622,17 @@ async fn a_switched_credential_replaces_the_parked_session() {
 
     let runs_started = Arc::new(Mutex::new(0usize));
     let credential = Arc::new(Mutex::new("claude:1".to_string()));
-    let registry = HarnessRegistry::new();
+    let registry = Arc::new(HarnessRegistry::new());
     registry.register(Arc::new(PersistentHarness {
         runs_started: runs_started.clone(),
         id: HarnessId::Mock,
         side_chats_only: Default::default(),
         code_mode: Default::default(),
     }));
-    let core = EngineCore::assemble(&dir, Arc::new(registry), HarnessId::Mock, None)
+    let core = EngineCore::assemble(&dir, registry.clone(), HarnessId::Mock, None)
         .expect("engine core assembles");
-    // `assemble` installs the agent-accounts provider; this test's switchable
-    // one replaces it afterwards.
+    // (After the assembly: it installs the agent accounts' own environment,
+    // and this test's one stands in for it.)
     core.registry
         .set_account_environment(Arc::new(SwitchableCredential(credential.clone())));
     pre_title(&core);

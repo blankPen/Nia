@@ -167,7 +167,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     files.events.borrow_mut().push(host.shared("files.events", files.events_value()));
     files.git.borrow_mut().push(host.shared("files.git", files.git_value()));
     let f = files.clone();
-    host.function("files.frames", move |arg| f.frames_since(&arg));
+    crate::plugins::app_function(&host, "files.frames", move |arg| f.frames_since(&arg));
     if !files.started.get() {
         files.started.set(true);
         let f = files.clone();
@@ -183,77 +183,77 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     }
 
     let f = files.clone();
-    host.async_action("files.list", move |arg| {
+    crate::plugins::app_async_action(&host, "files.list", move |arg| {
         let f = f.clone();
         async move { f.list(arg).await }
     });
     let f = files.clone();
-    host.async_action("files.read", move |arg| {
+    crate::plugins::app_async_action(&host, "files.read", move |arg| {
         let f = f.clone();
         async move { f.read(arg).await }
     });
     let f = files.clone();
-    host.async_action("files.chat_image", move |arg| {
+    crate::plugins::app_async_action(&host, "files.chat_image", move |arg| {
         let f = f.clone();
         async move { f.chat_image(arg).await }
     });
     let f = files.clone();
-    host.async_action("files.attachment", move |arg| {
+    crate::plugins::app_async_action(&host, "files.attachment", move |arg| {
         let f = f.clone();
         async move { f.attachment(arg).await }
     });
     let f = files.clone();
-    host.async_action("files.image", move |arg| {
+    crate::plugins::app_async_action(&host, "files.image", move |arg| {
         let f = f.clone();
         async move { f.image(arg).await }
     });
     let f = files.clone();
-    host.async_action("files.artwork", move |arg| {
+    crate::plugins::app_async_action(&host, "files.artwork", move |arg| {
         let f = f.clone();
         async move { f.artwork(arg).await }
     });
     let f = files.clone();
-    host.async_action("files.write", move |arg| {
+    crate::plugins::app_async_action(&host, "files.write", move |arg| {
         let f = f.clone();
         { let allowed = crate::plugins::preview::refuse("files.write"); async move { allowed?; f.write(arg).await } }
     });
     let f = files.clone();
-    host.async_action("files.move", move |arg| {
+    crate::plugins::app_async_action(&host, "files.move", move |arg| {
         let f = f.clone();
         { let allowed = crate::plugins::preview::refuse("files.move"); async move { allowed?; f.move_entry(arg).await } }
     });
     let f = files.clone();
-    host.async_action("files.delete", move |arg| {
+    crate::plugins::app_async_action(&host, "files.delete", move |arg| {
         let f = f.clone();
         { let allowed = crate::plugins::preview::refuse("files.delete"); async move { allowed?; f.delete(arg).await } }
     });
     let f = files.clone();
-    host.async_action("files.search", move |arg| {
+    crate::plugins::app_async_action(&host, "files.search", move |arg| {
         let f = f.clone();
         async move { f.search(arg).await }
     });
     let f = files.clone();
-    host.async_action("files.search_content", move |arg| {
+    crate::plugins::app_async_action(&host, "files.search_content", move |arg| {
         let f = f.clone();
         async move { f.search_content(arg).await }
     });
     let f = files.clone();
-    host.async_action("files.create", move |arg| {
+    crate::plugins::app_async_action(&host, "files.create", move |arg| {
         let f = f.clone();
         { let allowed = crate::plugins::preview::refuse("files.create"); async move { allowed?; f.create(arg).await } }
     });
     let f = files.clone();
-    host.async_action("files.reveal", move |arg| {
+    crate::plugins::app_async_action(&host, "files.reveal", move |arg| {
         let f = f.clone();
         async move { f.show(arg, true).await }
     });
     let f = files.clone();
-    host.async_action("files.open_external", move |arg| {
+    crate::plugins::app_async_action(&host, "files.open_external", move |arg| {
         let f = f.clone();
         { let allowed = crate::plugins::preview::refuse("files.open_external"); async move { allowed?; f.show(arg, false).await } }
     });
     let f = files.clone();
-    host.async_action("files.watch", move |arg| {
+    crate::plugins::app_async_action(&host, "files.watch", move |arg| {
         let f = f.clone();
         async move {
             let key = text(arg.field("key"));
@@ -279,7 +279,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     let f = files;
-    host.action("files.unwatch", move |key| {
+    crate::plugins::app_action(&host, "files.unwatch", move |key| {
         let key = text(Some(&key));
         let token = {
             let mut watches = f.watches.borrow_mut();

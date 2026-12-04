@@ -50,7 +50,7 @@ pub fn install(host: &ScriptHost, ui: WeakUi, platform: Platform) {
     let said = host.shared("editor_menu", Value::Nil);
     {
         let (ui, platform, current) = (ui.clone(), platform.clone(), current.clone());
-        host.action("editor_menu.at", move |at| {
+        crate::plugins::app_action(&host, "editor_menu.at", move |at| {
             let Some(ui) = ui.upgrade() else { return };
             let point = |key: &str| at.field(key).and_then(Value::as_f64).unwrap_or(0.) as f32;
             let (x, y) = (point("x"), point("y"));
@@ -91,7 +91,7 @@ pub fn install(host: &ScriptHost, ui: WeakUi, platform: Platform) {
     let ready = Rc::new(ready);
     {
         let (platform, ready) = (platform.clone(), ready.clone());
-        host.action("editor_menu.cut", move |_| {
+        crate::plugins::app_action(&host, "editor_menu.cut", move |_| {
             if let (Some(editor), Some(service)) = (ready(), &*platform.borrow())
                 && !editor.is_read_only()
                 && service.0.set_clipboard_text(editor.copy())
@@ -102,7 +102,7 @@ pub fn install(host: &ScriptHost, ui: WeakUi, platform: Platform) {
     }
     {
         let (platform, ready) = (platform.clone(), ready.clone());
-        host.action("editor_menu.copy", move |_| {
+        crate::plugins::app_action(&host, "editor_menu.copy", move |_| {
             if let (Some(editor), Some(service)) = (ready(), &*platform.borrow()) {
                 service.0.set_clipboard_text(editor.copy());
             }
@@ -110,7 +110,7 @@ pub fn install(host: &ScriptHost, ui: WeakUi, platform: Platform) {
     }
     {
         let (ui, platform, ready) = (ui.clone(), platform.clone(), ready.clone());
-        host.action("editor_menu.paste", move |_| {
+        crate::plugins::app_action(&host, "editor_menu.paste", move |_| {
             let (Some(ui), Some(editor)) = (ui.upgrade(), ready()) else { return };
             let text = platform
                 .borrow()
@@ -122,7 +122,7 @@ pub fn install(host: &ScriptHost, ui: WeakUi, platform: Platform) {
     }
     {
         let ready = ready.clone();
-        host.action("editor_menu.select_all", move |_| {
+        crate::plugins::app_action(&host, "editor_menu.select_all", move |_| {
             if let Some(editor) = ready() {
                 editor.select_all();
             }
@@ -132,7 +132,7 @@ pub fn install(host: &ScriptHost, ui: WeakUi, platform: Platform) {
     // start, so it needs the selection back first.)
     // (zgx looks up in an editor shown a line at a time too, the composer's,
     // since 6f8ad524.)
-    host.action("editor_menu.look_up", move |_| {
+    crate::plugins::app_action(&host, "editor_menu.look_up", move |_| {
         if let (Some(editor), Some(service)) = (ready(), &*platform.borrow()) {
             editor.look_up(service);
         }

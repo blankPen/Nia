@@ -83,7 +83,10 @@ pub const DEFAULT_INTERFACE_KEY: &str = "cmd+alt+shift+home";
 /// The host's own item that switches to the default interface.
 const USE_NIA_TITLE: &str = "Use Nia v4";
 
-/// A plugin's command (zgx names each `<plugin>/<id>`; Nia's have no `/`).
+/// A plugin's command: its id names its plugin (`<plugin>/<id>`; Nia's own
+/// have no `/`). zgx 0.2 knows no plugin and names no script's commands:
+/// a plugin is a script beside the root, and its commands are told by the
+/// prefix in their id.
 pub fn is_plugins(command: &Command) -> bool {
     command.id.contains('/')
 }
@@ -91,7 +94,9 @@ pub fn is_plugins(command: &Command) -> bool {
 /// A plugin command shown without the shortcut it asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dropped {
-    /// The plugin's id.
+    /// The script that owns the command: in Nia a plugin's id (a plugin
+    /// is a script beside the root, named by its id; the app's own root
+    /// script owns no plugin's command).
     pub plugin: String,
     /// The shortcut as it wrote it (`cmd+j`).
     pub key: String,
@@ -110,8 +115,8 @@ pub enum Why {
     Plugins(String),
     /// It isn't a key a menu can show (`cmd+é`, `cmd+?`, a misspelling).
     NoKey,
-    /// A key alone, from a state or function (zgx refuses one written
-    /// plainly): it would be taken from everything you type in.
+    /// A key alone, from a state or function: it would be taken from
+    /// everything you type in.
     NoModifier,
 }
 
@@ -143,18 +148,23 @@ impl Bar {
             menus.add(at, command);
         }
         // What zgx took off before the list reached here: a key Nia's (or
-        // an earlier plugin's) commands have, spelled the same.
+        // an earlier plugin's) commands have, spelled the same. Only a
+        // plugin's is told here: the root script's own is Nia's own.
         let find = |id: &str| commands.iter().position(|c| c.id == id);
-        for d in dropped.iter().filter(|d| !d.plugin.is_empty()) {
-            let why = match d.holder.split_once('/') {
-                // (Nothing holds it: zgx refused it for what it is.)
-                _ if d.holder.is_empty() => Why::NoModifier,
-                Some((plugin, _)) => Why::Plugins(plugin.to_string()),
+        for d in dropped.iter().filter(|d| !d.script.is_empty()) {
+            // Who holds the key: another script (a plugin, in Nia) or the
+            // app's own root script (Nia's own). zgx says which script in
+            // its reason; a command id that names its plugin says it too.
+            let holder = holder_script(&d.reason).or_else(|| d.holder.split_once('/').map(|(plugin, _)| plugin));
+            let why = match holder {
+                Some(plugin) => Why::Plugins(plugin.to_string()),
+                // (Nothing holds it: zgx took the key off for what it is.)
+                None if d.holder.is_empty() => Why::NoModifier,
                 None => Why::Nias(find(&d.holder).map_or_else(|| d.holder.clone(), |at| commands[at].title.clone())),
             };
             let at = find(&d.command).unwrap_or(usize::MAX);
             let title = commands.get(at).map(|c| c.title.clone()).unwrap_or_default();
-            menus.dropped.push((at, Dropped { plugin: d.plugin.clone(), key: d.key.clone(), title, why }));
+            menus.dropped.push((at, Dropped { plugin: d.script.clone(), key: d.key.clone(), title, why }));
         }
         let mut reserved: Vec<MenuAccelerator> = reserved
             .iter()
@@ -255,6 +265,12 @@ impl Menus {
     /// `key` for `command`, if it's one a menu can show and no command
     /// before it has it.
     fn claim(&mut self, command: &Command, key: &str) -> Result<MenuAccelerator, Why> {
+        // A key with no ⌘, ⌃ or ⌥ would take it from everything typed in:
+        // zgx 0.1 dropped one as it read it, and 0.2 keeps no such rule
+        // between scripts, so Nia holds it here.
+        if !modified(key) {
+            return Err(Why::NoModifier);
+        }
         let accelerator = accelerator(key).ok_or(Why::NoKey)?;
         // The platform's name for it (`Super+Shift+K`), empty for a key it
         // can't name: what it compares, and refuses a bar for.
@@ -318,9 +334,27 @@ impl Menus {
     }
 }
 
+/// The script that holds a shortcut zgx dropped, as its reason says it:
+/// "taken by the script `github`". The root script's own reason ("taken by
+/// the root script") names no script: that one is Nia's own.
+fn holder_script(reason: &str) -> Option<&str> {
+    reason.strip_prefix("taken by the script `")?.strip_suffix('`')
+}
+
 /// `text` without the NULs a menu refuses, trimmed.
 fn clean(text: &str) -> String {
     text.replace('\0', "").trim().to_string()
+}
+
+/// Whether `text` names a modifier a menu's shortcut needs (`cmd+…`,
+/// `ctrl+…`, `alt+…`): a key alone would be taken from everything typed in.
+fn modified(text: &str) -> bool {
+    text.split('+').map(str::trim).any(|part| {
+        matches!(
+            part.to_ascii_lowercase().as_str(),
+            "cmd" | "command" | "super" | "meta" | "ctrl" | "control" | "alt" | "opt" | "option"
+        )
+    })
 }
 
 /// `cmd+shift+d`, `cmd+alt+arrowleft`, `cmd+[`, `cmd+,` as a menu's

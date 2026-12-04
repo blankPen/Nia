@@ -23,7 +23,7 @@ use crate::engine;
 
 pub fn install(host: &ScriptHost) {
     let local: Rc<RefCell<Option<String>>> = Rc::default();
-    host.async_action("chat.invocations", move |arg| {
+    crate::plugins::app_async_action(&host, "chat.invocations", move |arg| {
         let local = local.clone();
         async move { invocations(arg, local).await }
     });

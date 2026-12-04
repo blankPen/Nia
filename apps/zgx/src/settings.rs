@@ -97,23 +97,23 @@ const ENGINE_METHODS: &[&str] = &[
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
-    host.async_action("account.me", |_| { let allowed = crate::plugins::preview::refuse("account.me"); async move { allowed?; me("GET", None).await } });
-    host.async_action("account.rename", |name| {
+    crate::plugins::app_async_action(&host, "account.me", |_| { let allowed = crate::plugins::preview::refuse("account.me"); async move { allowed?; me("GET", None).await } });
+    crate::plugins::app_async_action(&host, "account.rename", |name| {
         let body = json!({ "name": text(&name) });
         { let allowed = crate::plugins::preview::refuse("account.rename"); async move { allowed?; me("PATCH", Some(body)).await } }
     });
-    host.async_action("account.set_title", |title| {
+    crate::plugins::app_async_action(&host, "account.set_title", |title| {
         let body = json!({ "title": text(&title) });
         { let allowed = crate::plugins::preview::refuse("account.set_title"); async move { allowed?; me("PATCH", Some(body)).await } }
     });
-    host.async_action("account.photo_size", |args| {
+    crate::plugins::app_async_action(&host, "account.photo_size", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         { let allowed = crate::plugins::preview::refuse("account.photo_size"); async move { allowed?;
             let (w, h) = off_thread(move || picture(&path).map(|(w, h, _)| (w, h))).await.ok_or("failed")??;
             Ok(Value::record([("w", Value::from(w as f64)), ("h", Value::from(h as f64))]))
         } }
     });
-    host.async_action("account.set_photo", |args| {
+    crate::plugins::app_async_action(&host, "account.set_photo", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         let num = |key: &str| args.field(key).and_then(Value::as_f64).unwrap_or(0.0);
         let (x, y, side) = (num("x"), num("y"), num("side"));
@@ -126,7 +126,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             }
         } }
     });
-    host.async_action("account.photo_file", |args| {
+    crate::plugins::app_async_action(&host, "account.photo_file", |args| {
         let url = args.field("url").map(text).unwrap_or_default();
         { let allowed = crate::plugins::preview::refuse("account.photo_file"); async move { allowed?;
             let Some(dir) = engine::data_dir().map(|d| d.join("photos")) else {
@@ -142,7 +142,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     // An image for something of yours (a project's icon): the square cut
     // as a photo's is, smaller (a tile is never past 128 points), kept by
     // the edge beside the photos; its public URL.
-    host.async_action("account.upload_image", |args| {
+    crate::plugins::app_async_action(&host, "account.upload_image", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         let num = |key: &str| args.field(key).and_then(Value::as_f64).unwrap_or(0.0);
         let (x, y, side) = (num("x"), num("y"), num("side"));
@@ -160,7 +160,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
     // One of those let go of (replaced): only an image of the edge's own,
     // by its key; anything else is left alone.
-    host.async_action("account.delete_image", |args| {
+    crate::plugins::app_async_action(&host, "account.delete_image", |args| {
         let url = args.field("url").map(text).unwrap_or_default();
         { let allowed = crate::plugins::preview::refuse("account.delete_image"); async move { allowed?;
             let Some(key) = image_key(&url) else {
@@ -172,13 +172,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             }
         } }
     });
-    host.async_action("account.remove_photo", |_| { let allowed = crate::plugins::preview::refuse("account.remove_photo"); async move { allowed?;
+    crate::plugins::app_async_action(&host, "account.remove_photo", |_| { let allowed = crate::plugins::preview::refuse("account.remove_photo"); async move { allowed?;
         match edge("DELETE", "/auth/me/photo".into(), None).await? {
             (200, body) => Ok(me_value(&body)),
             (status, body) => Err(outcome(status, &body).into()),
         }
     } });
-    host.async_action("account.signing_keys", |_| { let allowed = crate::plugins::preview::refuse("account.signing_keys"); async move {
+    crate::plugins::app_async_action(&host, "account.signing_keys", |_| { let allowed = crate::plugins::preview::refuse("account.signing_keys"); async move {
         allowed?;
         let answer = engine::get()
             .call("PluginSigningKey", json!({ "keys": true }))
@@ -186,7 +186,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             .map_err(|error| engine::outcome(&error))?;
         Ok(json_value(&signing_keys(&answer)))
     } });
-    host.async_action("account.revoke_key", |key| {
+    crate::plugins::app_async_action(&host, "account.revoke_key", |key| {
         let key = text(&key);
         { let allowed = crate::plugins::preview::refuse("account.revoke_key"); async move {
             allowed?;
@@ -203,7 +203,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     // Banners are the engine's (crates/engine desktop_notify): it reads
     // these three from `ui-settings.json` in its data folder whenever one
     // is due, so a change here applies to the next.
-    host.async_action("notifications.get", |_| async {
+    crate::plugins::app_async_action(&host, "notifications.get", |_| async {
         // None yet: the engine's defaults (all on). There but unreadable:
         // said, not answered with defaults that aren't what it holds.
         let prefs = match ui_settings_path().map(|path| read_settings_at(&path)) {
@@ -218,7 +218,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             ("agent_updates", flag(AGENT_UPDATES)),
         ]))
     });
-    host.async_action("notifications.set", |args| {
+    crate::plugins::app_async_action(&host, "notifications.set", |args| {
         let mut changes = serde_json::Map::new();
         for (field, key) in [("desktop", BANNERS), ("background_only", BACKGROUND_ONLY), ("agent_updates", AGENT_UPDATES)] {
             if let Some(Value::Bool(on)) = args.field(field) {
@@ -229,7 +229,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
     // A session's chime, the shipping app's own: "done", "request" (an
     // agent waiting on you) or "attention" (failed, or the connection gone).
-    host.action("sound.play", |kind| {
+    crate::plugins::app_action(&host, "sound.play", |kind| {
         let data: &'static [u8] = match text(&kind).as_str() {
             "done" => SOUND_DONE,
             "request" => SOUND_REQUEST,
@@ -241,7 +241,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     // A new chat's background image, as the shipping app keeps it
     // (settings.rs `install_new_thread_composer_background`): a copy of its
     // own, so moving or deleting the original leaves the wallpaper as it is.
-    host.async_action("wallpaper.keep", |args| {
+    crate::plugins::app_async_action(&host, "wallpaper.keep", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         async move {
             if !std::path::Path::new(&path).is_absolute() {
@@ -257,7 +257,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             ]))
         }
     });
-    host.action("wallpaper.forget", |args| {
+    crate::plugins::app_action(&host, "wallpaper.forget", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         if let Some(dir) = engine::data_dir() {
             forget_wallpaper(&path, &dir.join(WALLPAPER_DIR));
@@ -268,7 +268,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     // syncs through. Kept in the engine's data dir, so a launch from Finder
     // finds it and a development build keeps its own — and asked whether a
     // relay answers there, so the page can say so.
-    host.async_action("settings.relay.get", |_args| async move {
+    crate::plugins::app_async_action(&host, "settings.relay.get", |_args| async move {
         let endpoint = auth::endpoint();
         let reach = auth::probe(&endpoint.relay).await;
         Ok(Value::record([
@@ -277,7 +277,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             ("reach", Value::from(reach.as_str())),
         ]))
     });
-    host.async_action("settings.relay.set", |args| {
+    crate::plugins::app_async_action(&host, "settings.relay.set", |args| {
         let url = args.field("url").map(text).unwrap_or_default();
         async move {
             let url = auth::checked_relay(&url)?;
@@ -301,7 +301,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             ]))
         }
     });
-    host.async_action("settings.engine", |args| {
+    crate::plugins::app_async_action(&host, "settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
         async move {

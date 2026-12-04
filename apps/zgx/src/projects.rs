@@ -30,7 +30,7 @@ use zgx_script::{ScriptHost, Value};
 use crate::{auth::text, engine};
 
 pub fn install(host: &ScriptHost) {
-    host.async_action("projects.folders", |arg| async move {
+    crate::plugins::app_async_action(&host, "projects.folders", |arg| async move {
         let mut params = json!({});
         if let Some(path) = field(&arg, "path") {
             params["path"] = Json::from(path);
@@ -50,11 +50,11 @@ pub fn install(host: &ScriptHost) {
             .collect();
         Ok(value(&json!({ "path": found["path"], "entries": entries, "truncated": found["truncated"].as_bool().unwrap_or(false) })))
     });
-    host.async_action("projects.drives", |arg| async move {
+    crate::plugins::app_async_action(&host, "projects.drives", |arg| async move {
         let found = call("ListDrives", json!({}), &arg).await?;
         Ok(value(&found["drives"]))
     });
-    host.async_action("projects.search_home", |arg| async move {
+    crate::plugins::app_async_action(&host, "projects.search_home", |arg| async move {
         let query = field(&arg, "query").unwrap_or_default();
         let found = call("SearchHomeFolders", json!({ "query": query, "limit": 20 }), &arg).await?;
         let matches: Vec<Json> = found["matches"]
@@ -65,13 +65,13 @@ pub fn install(host: &ScriptHost) {
             .collect();
         Ok(value(&json!({ "matches": matches, "indexing": found["indexing"].as_bool().unwrap_or(false) })))
     });
-    host.async_action("projects.release_home", |arg| async move {
+    crate::plugins::app_async_action(&host, "projects.release_home", |arg| async move {
         let _ = call("ReleaseHomeFolderSearch", json!({}), &arg).await;
         Ok(Value::Nil)
     });
     // The project folders this Mac's agents have worked in (Claude Code,
     // Codex, OpenCode), deduplicated to their repositories by the engine.
-    host.async_action("projects.scan", |_arg| {
+    crate::plugins::app_async_action(&host, "projects.scan", |_arg| {
         let allowed = crate::plugins::preview::refuse("projects.scan");
         async move {
             allowed?;
@@ -79,13 +79,13 @@ pub fn install(host: &ScriptHost) {
             Ok(value(&found))
         }
     });
-    host.async_action("projects.clone", |arg| { let allowed = crate::plugins::preview::refuse("projects.clone"); async move { allowed?;
+    crate::plugins::app_async_action(&host, "projects.clone", |arg| { let allowed = crate::plugins::preview::refuse("projects.clone"); async move { allowed?;
         let url = field(&arg, "url").ok_or("Type the repository's address")?;
         let parent = field(&arg, "parent").ok_or("Choose where to clone it")?;
         let repo = call("CloneRepo", json!({ "url": url, "parent": parent }), &arg).await?;
         Ok(value(&json!({ "path": repo["path"], "name": repo["name"] })))
     } });
-    host.async_action("projects.create", |arg| async move {
+    crate::plugins::app_async_action(&host, "projects.create", |arg| async move {
         let device = field(&arg, "device").ok_or("Choose a device")?;
         let path = field(&arg, "path").ok_or("Choose a folder")?;
         let id = crate::sessions::new_id();
@@ -102,7 +102,7 @@ pub fn install(host: &ScriptHost) {
         engine::get().call("Mutate", params).await?;
         Ok(Value::from(id.as_str()))
     });
-    host.async_action("projects.delete", |id| { let allowed = crate::plugins::preview::refuse("projects.delete"); async move {
+    crate::plugins::app_async_action(&host, "projects.delete", |id| { let allowed = crate::plugins::preview::refuse("projects.delete"); async move {
         allowed?;
         let id = text(&id);
         if id.is_empty() {

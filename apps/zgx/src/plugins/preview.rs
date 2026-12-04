@@ -7,10 +7,17 @@
 //! "you", one edited since you kept it) it runs as a **preview**: it draws
 //! as it likes, with a toast the host draws over it ("Previewing <name>",
 //! Keep and Revert, host_bar.rs), and the host refuses its dangerous
-//! actions (`BLOCKED`) and, through zgx's guard (`guard`), what would run a
-//! program or carry what it reads out of the window. What it draws stays its
-//! own, and what it saves is held until it's kept. It can still read what the
-//! app reads, so don't word a preview as safe.
+//! actions (`BLOCKED`). Those refusals are Nia's own, at Nia's own actions:
+//! each action asks `refuse` before it does anything, and the app's
+//! transport refuses a preview's requests. zgx 0.2 keeps no rules between a
+//! script and its host — it has no guard to ask, and none to ask of — so
+//! every refusal here is Nia's. What it draws stays its own. It can still
+//! read what the app reads, so don't word a preview as safe.
+//!
+//! What a preview saves is not held: zgx 0.2 has no way to hold it (it had
+//! a held state, kept until the template was kept), so a preview's writes go
+//! to the storage dir as it goes, and are still there once it is over. A
+//! loss, and nothing here can win it back.
 //!
 //! What you kept is bound to the template's content: the sha256 of every
 //! file it lays over Nia's own (`digest`). The record lives in the app's
@@ -18,7 +25,7 @@
 //! IPC, MCP tool or plugin reaches it, so an agent with only Nia's tools
 //! can make, edit and switch templates but never give one power. (Code
 //! running as you with a shell can write any file of yours; that's outside
-//! what this guards.)
+//! what Nia refuses.)
 //!
 //! **Safe mode** (`safe`) is the way back that no template can undo: "Use
 //! Default Interface" in the host's menu, Revert in its toast, holding ⌥ as Nia opens,
@@ -78,6 +85,7 @@ pub const BLOCKED: &[&str] = &[
     // (Only one that says what an agent may do unasked: `chat.configure`.)
     "chat.configure",
     "agents.install",
+    "agents.add_key",
     "agents.set_key",
     "agents.rename",
     "agents.sign_in",
@@ -90,6 +98,13 @@ pub const BLOCKED: &[&str] = &[
     "home.save_action",
     "sessions.delete",
     "sessions.remove_device",
+    // (What your chats and your devices are called: a preview renames
+    // nothing of yours.)
+    "sessions.rename",
+    "sessions.rename_project",
+    "sessions.rename_device",
+    "sessions.set_project_icon",
+    "projects.scan",
     "projects.clone",
     "projects.delete",
     "engine.restart",
@@ -153,17 +168,16 @@ pub fn set_template_running(on: bool) {
 }
 
 /// A switch of what the main window runs (`looked`): begun before the files
-/// of what it switches to are laid, finished by the window's reloads. zgx
-/// asks one guard for every script the window runs, not by which load made
-/// it, so a script runs under whatever preview stands as it asks. What shows
-/// until the switch finishes is what ran before, under its own preview.
-/// From a preview to anything else (Nia's own, one kept, another kept
-/// before, another preview): a load under the one before takes what ran
+/// of what it switches to are laid, finished by the window's reloads. What
+/// shows until the switch finishes is what ran before, under its own
+/// preview: a script asks as it asks, and Nia's own actions refuse as the
+/// preview stands then (each refusal is decided at the call, not before the
+/// script). From a preview to anything else (Nia's own, one kept, another
+/// kept before, another preview): a load under the one before takes what ran
 /// away (nothing of it, its effects on the states a new load sets among
-/// them, runs ungated, nor is what it saves as it goes kept with what comes
-/// next); then what comes next's stands (none, or its preview) and the
-/// window loads again, so what stays binds what it keeps and asks for what
-/// it needs as itself.
+/// them, runs ungated); then what comes next's stands (none, or its preview)
+/// and the window loads again, so what stays binds what it keeps and asks for
+/// what it needs as itself.
 pub struct Switch {
     from: Option<Preview>,
     going: Option<Preview>,
@@ -172,7 +186,7 @@ pub struct Switch {
 
 thread_local! {
     /// The window owes a load: a switch's load as itself failed, so what
-    /// shows loaded under the preview before (what it keeps held). Cleared by
+    /// shows is still what loaded under the preview before. Cleared by
     /// a load that's Ok.
     static OWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -280,10 +294,11 @@ impl Switch {
 
     /// The files laid or not (`laid`), a reload asked for what changed
     /// (`asked`), and whether what comes next has an app of its own
-    /// (`own_app`: a template's app.luau). `held` keeps or lets go of what
-    /// the preview before held, before anything new loads. `lay` lays
-    /// Nia's own, or what comes next again.
-    pub async fn finish<F, Fut>(self, laid: bool, asked: bool, own_app: bool, host: &zgx_script::ScriptHost, held: impl FnOnce(&zgx_script::ScriptHost), mut lay: F) -> Finished
+    /// (`own_app`: a template's app.luau). `lay` lays Nia's own, or what
+    /// comes next again. (zgx 0.2 has no held state: nothing of what a
+    /// preview saved waits for it to be kept, so there's nothing to keep
+    /// or let go of here.)
+    pub async fn finish<F, Fut>(self, laid: bool, asked: bool, own_app: bool, host: &zgx_script::ScriptHost, mut lay: F) -> Finished
     where
         F: FnMut(Lay) -> Fut,
         Fut: std::future::Future<Output = bool>,
@@ -295,7 +310,6 @@ impl Switch {
             // None before (or this same preview, by any name): what comes
             // next's stands since `begin`, and stays if its load fails (its
             // files are what a next load loads).
-            held(host);
             if self.from.is_some() {
                 set(self.going.clone());
             }
@@ -325,13 +339,9 @@ impl Switch {
         if let Err(error) = first {
             return Finished::Failed { error, lifted: false };
         }
-        // What ran before is gone: what it held kept or let go now (not
-        // before: a first load that fails leaves it standing, still held),
-        // what the load under it held let go, and loaded again as itself
-        // (or under its own preview).
-        held(host);
+        // What ran before is gone: the window loads again as itself (or under
+        // its own preview).
         set(self.going.clone());
-        host.drop_held_state();
         self.settled();
         let finished = match host.reload() {
             Ok(()) if relaid => Finished::Settled,
@@ -362,12 +372,6 @@ pub fn refuse_aloud(action: &str) -> bool {
     true
 }
 
-/// Actions the guard refuses itself, rather than each with a friendly answer
-/// of its own: a plugin's own (`plugin.<id>.…`, its programs among them), run
-/// as that plugin. Only the app's VM is asked, a plugin's isn't, and Nia's
-/// own screens call none of them.
-const REFUSED_BY_GUARD: &[&str] = &["plugin."];
-
 /// The words every refusal shares (`refused` knows one by them).
 const IS_A_PREVIEW: &str = " is a preview";
 
@@ -375,34 +379,6 @@ const IS_A_PREVIEW: &str = " is a preview";
 /// template: its script asked for what it may not have yet.
 pub fn refused(error: &str) -> bool {
     current().is_some() && error.contains(IS_A_PREVIEW)
-}
-
-/// Whether the app's VM may reach `name` now, as zgx asks before it leaves
-/// the interface (a plugin's VM isn't asked). While a template is a preview:
-/// no program, no plugin's powers, no page, no request or remote picture (a
-/// URL carries what it read), no link, and what it saves is held. Everything
-/// else, and everything once it's kept, is as the app's. Most blocked actions
-/// answer for themselves (`refuse`), with a promise that rejects.
-pub fn guard(kind: zgx_script::GuardKind, name: &str) -> Result<(), String> {
-    use zgx_script::GuardKind as Kind;
-    let Some(p) = current() else { return Ok(()) };
-    let refused = || Err(format!("{}{IS_A_PREVIEW}. Keep it first, or go back to Nia v4.", p.name));
-    match kind {
-        Kind::Clipboard | Kind::Dialog | Kind::File | Kind::Folder | Kind::Notification | Kind::Window => Ok(()),
-        Kind::Action | Kind::AsyncAction | Kind::Function => match REFUSED_BY_GUARD.iter().any(|b| name.starts_with(b)) {
-            true => refused(),
-            false => Ok(()),
-        },
-        // Showing a terminal you already have runs nothing new: only what
-        // the host itself started (`terminal.command`, refused here).
-        Kind::Term if crate::terminal::issued(name) => Ok(()),
-        Kind::OpenLink | Kind::Web => {
-            super::host_bar::links_need_keeping();
-            refused()
-        }
-        // (Any kind zgx adds is refused until it's looked at.)
-        _ => refused(),
-    }
 }
 
 // ── Approvals ───────────────────────────────────────────────────────────────
@@ -754,56 +730,63 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
+    /// The action a probe is refused through: Nia's own rule, at the
+    /// action (`refuse`), as the app's own actions refuse. A probe stands
+    /// for an action a preview may not call; zgx 0.2 keeps no rules
+    /// between a script and its host, so the refusal is Nia's, decided at
+    /// the call (never later, inside the action's own work).
+    const PROBE: &str = "terminal.start";
+
     /// The window's app file as a preview has it: a timer that asks for
-    /// `plugin.x.run` on each turn, a window of its own whose timer asks
+    /// `probe.run` on each turn, a window of its own whose timer asks
     /// too, a call still out whose answer asks again, its cleanup asking as
     /// it goes, and an effect and a binding that ask as a named state the
     /// next load sets moves.
     const ASKING: &str = r#"ui.every(16, function()
 	ui.invoke("turn", 1)
-	pcall(ui.invoke, "plugin.x.run", 1)
+	ui.call("probe.run", 1):after(function() end, function() end)
 end)
 local function own()
 	ui.every(16, function()
 		ui.invoke("window_turn", 1)
-		pcall(ui.invoke, "plugin.x.run", 1)
+		ui.call("probe.run", 1):after(function() end, function() end)
 	end)
 	return ui.text { "its own" }
 end
 ui.window { id = "own", open = ui.state("own_open", true), title = "Own", own() }
 ui.call("slow", 1):after(function()
 	ui.invoke("answered_late", 1)
-	pcall(ui.invoke, "plugin.x.run", 1)
+	ui.call("probe.run", 1):after(function() end, function() end)
 end)
 ui.on_cleanup(function()
-	pcall(ui.invoke, "plugin.x.run", 1)
+	ui.call("probe.run", 1):after(function() end, function() end)
 end)
 local shared = ui.state("shared_n", 0)
 ui.effect(function()
 	if shared:get() > 0 then
 		ui.invoke("old_followed", 1)
-		pcall(ui.invoke, "plugin.x.run", 1)
+		ui.call("probe.run", 1):after(function() end, function() end)
 	end
 end)
 return ui.column {
 	ui.text { "asking" },
 	ui.text { function()
 		if shared:get() > 0 then
-			pcall(ui.invoke, "plugin.x.run", 1)
+			ui.call("probe.run", 1):after(function() end, function() end)
 		end
 		return "bound " .. shared:get()
 	end },
 }"#;
     /// What comes next with an app of its own (a template's): it counts its
     /// loads, moves the named state the preview follows to its load's
-    /// number, keeps a key, and asks for `plugin.x.load` as it loads.
+    /// number, keeps a key, and asks for `probe.load` as it loads.
     const NEXT_OWN: &str = r#"ui.invoke("loaded", 1)
 local loads = ui.state("next_loads", 0)
 loads:set(loads:peek() + 1)
 ui.state("shared_n", 0):set(loads:peek())
 local width = ui.persist("width", 1)
 ui.state("width_read", 0):set(width:peek())
-pcall(ui.invoke, "plugin.x.load", 1)
+ui.call("probe.load", 1):after(function() end, function() end)
 ui.command { id = "widen", title = "Widen", run = function() width:set(width:peek() + 1) end }
 return ui.column { ui.text { "next" } }"#;
     /// What comes next with Nia's own app, which loads nothing while the
@@ -818,7 +801,7 @@ loads:set(loads:peek() + 1)
 ui.state("shared_n", 0):set(loads:peek())
 local width = ui.persist("width", 1)
 ui.state("width_read", 0):set(width:peek())
-pcall(ui.invoke, "plugin.x.load", 1)
+ui.call("probe.load", 1):after(function() end, function() end)
 ui.command { id = "widen", title = "Widen", run = function() width:set(width:peek() + 1) end }
 return ui.column { ui.text { "next" } }"#
     );
@@ -859,19 +842,31 @@ error("fails as it loads")"#;
             let (entry, storage) = (file.clone(), at.join("storage"));
             let app = zgx_script::testing::TestApp::new(move |runtime| {
                 let host = zgx_script::ScriptHost::new(runtime, &entry).storage(storage);
-                let refused = c.clone();
-                host.guard(move |kind, name| {
-                    let said = guard(kind, name);
-                    if said.is_err() {
-                        *refused.borrow_mut().entry("refused").or_default() += 1;
-                    }
-                    said
-                });
-                host.function(SWITCHING, |_| zgx_script::Value::Bool(switching()));
-                for name in ["turn", "window_turn", "answered_late", "old_followed", "loaded", "plugin.x.run", "plugin.x.load"] {
+                for name in ["turn", "window_turn", "answered_late", "old_followed", "loaded"] {
                     let c = c.clone();
                     host.action(name, move |_| *c.borrow_mut().entry(name).or_default() += 1);
                 }
+                // (The probes: an action a preview may not call. Nia's own
+                // refusal, at the call, as every refusing action of the
+                // app's is.)
+                for name in ["probe.run", "probe.load"] {
+                    let c = c.clone();
+                    host.async_action(name, move |_| {
+                        // (Decided now, at the call, as Nia's own refusals
+                        // are: the preview it was asked under.)
+                        let refused = refuse(PROBE).is_err();
+                        let c = c.clone();
+                        async move {
+                            if refused {
+                                *c.borrow_mut().entry("refused").or_default() += 1;
+                                return Err(format!("{PROBE} is a preview"));
+                            }
+                            *c.borrow_mut().entry(name).or_default() += 1;
+                            Ok(zgx_script::Value::Nil)
+                        }
+                    });
+                }
+                host.function(SWITCHING, |_| zgx_script::Value::Bool(switching()));
                 let w = w.clone();
                 host.async_action("slow", move |_| {
                     let (tell, mut heard) = zgx::task::latest::<()>();
@@ -892,9 +887,9 @@ error("fails as it loads")"#;
 
         /// A few of its turns: what they asked and had answered.
         fn run(&self) -> (u32, u32) {
-            let (turns, answered) = (self.count("turn") + self.count("window_turn"), self.count("plugin.x.run"));
+            let (turns, answered) = (self.count("turn") + self.count("window_turn"), self.count("probe.run"));
             self.app.frames(6);
-            (self.count("turn") + self.count("window_turn") - turns, self.count("plugin.x.run") - answered)
+            (self.count("turn") + self.count("window_turn") - turns, self.count("probe.run") - answered)
         }
 
         /// `code` laid as its app file.
@@ -903,11 +898,11 @@ error("fails as it loads")"#;
         }
 
         /// A switch finished: `next` what comes next, `QUIET` Nia's own.
-        fn finish(&self, switch: Switch, laid: bool, asked: bool, next: &'static str, held: impl FnOnce(&zgx_script::ScriptHost)) -> Finished {
+        fn finish(&self, switch: Switch, laid: bool, asked: bool, next: &'static str) -> Finished {
             let (file, record, watch) = (self.file.clone(), self.laid.clone(), self.app.host.clone());
             // (What comes next has an app of its own unless it's Nia's.)
             let own_app = !next.starts_with("local asked, switching = pcall(ui.call_sync") && next != QUIET;
-            let finished = now(switch.finish(laid, asked, own_app, &self.app.host, held, move |which| {
+            let finished = now(switch.finish(laid, asked, own_app, &self.app.host, move |which| {
                 record.borrow_mut().push(which);
                 std::fs::write(&file, if which == Lay::NiasOwn { QUIET } else { next }).unwrap();
                 // (The host's watch of what's laid, as each wait ends.)
@@ -942,9 +937,9 @@ error("fails as it loads")"#;
         /// (`still`): its asks refused still, whatever runs.
         fn preview_is_gone_unless(&self, still: bool) {
             if still {
-                let answered = self.count("plugin.x.run");
+                let answered = self.count("probe.run");
                 self.app.frames(6);
-                assert_eq!(self.count("plugin.x.run"), answered);
+                assert_eq!(self.count("probe.run"), answered);
             } else {
                 self.preview_is_gone();
             }
@@ -967,9 +962,6 @@ error("fails as it loads")"#;
         Preview { id: id.into(), name: id.into() }
     }
 
-    const DROP: fn(&zgx_script::ScriptHost) = |h| h.drop_held_state();
-    const KEEP: fn(&zgx_script::ScriptHost) = |h| drop(h.keep_held_state());
-
     /// Switches from a preview, as `looked` makes each: Revert (Nia's own,
     /// chosen in safe mode) and an agent's switch to Nia's own are the
     /// same one; a look again (a retry, or one asked while the last laid
@@ -988,25 +980,25 @@ error("fails as it loads")"#;
         let switch = Switch::begin(None, false);
         assert_eq!(window.run().1, 0, "while the files are laid");
         assert!(switch.holds());
-        assert_eq!(window.finish(switch, false, false, QUIET, DROP), Finished::NotLaid);
+        assert_eq!(window.finish(switch, false, false, QUIET), Finished::NotLaid);
         assert_eq!((window.run().1, current()), (0, Some(named("a"))));
 
         // An agent's switch to Nia's own, its load failing: what ran
         // before stays mounted, runs, and is still the preview.
         window.lay(BROKEN);
-        let f = window.finish(Switch::begin(None, false), true, true, QUIET, DROP);
+        let f = window.finish(Switch::begin(None, false), true, true, QUIET);
         assert!(failed(&f, false), "{f:?}");
         let (turns, answered) = window.run();
         assert!(turns > 0 && answered == 0, "still mounted: {turns} turns, {answered} answered");
         assert_eq!(current(), Some(named("a")));
 
         // A look again that finds nothing new to lay still reloads.
-        let f = window.finish(Switch::begin(None, false), true, false, QUIET, DROP);
+        let f = window.finish(Switch::begin(None, false), true, false, QUIET);
         assert!(failed(&f, false), "a switch from a preview always reloads: {f:?}");
         assert_eq!((window.run().1, current()), (0, Some(named("a"))));
 
         // To another preview, its load failing: the one before stands.
-        let f = window.finish(Switch::begin(Some(named("b")), true), true, true, QUIET, DROP);
+        let f = window.finish(Switch::begin(Some(named("b")), true), true, true, QUIET);
         assert!(failed(&f, false), "{f:?}");
         assert_eq!((window.run().1, current()), (0, Some(named("a"))));
 
@@ -1018,12 +1010,13 @@ error("fails as it loads")"#;
         window.app.frames(1);
         assert!(window.app.tree().contains("\"asking\"") && !window.app.tree().contains("\"next\""));
         let (loads, refused) = (window.count("loaded"), window.count("refused"));
-        assert_eq!(window.finish(Switch::begin(None, false), true, true, QUIET, DROP), Finished::Settled);
+        assert_eq!(window.finish(Switch::begin(None, false), true, true, QUIET), Finished::Settled);
         assert_eq!(current(), None);
         assert_eq!(window.count("loaded"), loads + 1, "Nia's own ran once: its load under the preview loaded nothing");
         assert_eq!(window.count("refused"), refused, "nothing of it refused, so nothing said of it");
-        assert_eq!(window.count("plugin.x.load"), 1, "answered as itself");
-        assert_eq!((window.count("old_followed"), window.count("plugin.x.run")), (0, 0), "the preview's effects had nothing to follow, nor anything answered");
+        window.app.frames(1);
+        assert_eq!(window.count("probe.load"), 1, "answered as itself");
+        assert_eq!((window.count("old_followed"), window.count("probe.run")), (0, 0), "the preview's effects had nothing to follow, nor anything answered");
         window.app.frames(1);
         assert!(window.app.tree().contains("\"next\"") && !window.app.tree().contains("\"asking\""), "the next frame is Nia's own");
         let refused = window.count("refused");
@@ -1036,24 +1029,25 @@ error("fails as it loads")"#;
         window.lay(ASKING);
         let switch = Switch::begin(Some(named("c")), true);
         assert!(!switch.holds());
-        assert_eq!(window.finish(switch, true, true, ASKING, DROP), Finished::Settled);
+        assert_eq!(window.finish(switch, true, true, ASKING), Finished::Settled);
         assert_eq!(current(), Some(named("c")));
         let (turns, answered) = window.run();
         assert!(turns > 0 && answered == 0);
 
         // To another preview: under the one before, then its own; never none.
         window.lay(NEXT);
-        let (loads, answers) = (window.count("loaded"), window.count("plugin.x.load"));
-        assert_eq!(window.finish(Switch::begin(Some(named("d")), true), true, true, NEXT, DROP), Finished::Settled);
-        assert_eq!((current(), window.count("loaded"), window.count("plugin.x.load")), (Some(named("d")), loads + 1, answers));
+        let (loads, answers) = (window.count("loaded"), window.count("probe.load"));
+        assert_eq!(window.finish(Switch::begin(Some(named("d")), true), true, true, NEXT), Finished::Settled);
+        assert_eq!((current(), window.count("loaded"), window.count("probe.load")), (Some(named("d")), loads + 1, answers));
 
         // Kept, nothing new laid: reloaded, as itself, what it held kept.
         let switch = Switch::begin(None, true);
         assert!(switch.holds());
-        assert_eq!(window.finish(switch, true, false, NEXT, KEEP), Finished::Settled);
-        assert_eq!((current(), window.count("loaded"), window.count("plugin.x.load")), (None, loads + 2, answers + 1));
+        assert_eq!(window.finish(switch, true, false, NEXT), Finished::Settled);
+        window.app.frames(1);
+        assert_eq!((current(), window.count("loaded"), window.count("probe.load")), (None, loads + 2, answers + 1));
         assert!(window.keeps_its_width(), "what the kept one keeps is kept: {}", window.state("width_read"));
-        assert_eq!(window.count("plugin.x.run"), 0, "no ask of a preview's was ever answered");
+        assert_eq!(window.count("probe.run"), 0, "no ask of a preview's was ever answered");
         set(None);
     }
 
@@ -1064,25 +1058,29 @@ error("fails as it loads")"#;
     /// of the one before alive to follow it.
     #[test]
     fn a_preview_s_effects_on_what_the_next_load_sets_stay_gated() {
-        for (going, held) in [(Some(named("b")), DROP), (None, KEEP), (None, DROP)] {
+        for going in [Some(named("b")), None] {
             let window = Window::new("follows");
             set(Some(named("a")));
             window.app.frames(4);
             window.lay(NEXT_OWN);
-            assert_eq!(window.finish(Switch::begin(going.clone(), true), true, true, NEXT_OWN, held), Finished::Settled);
-            assert_eq!(window.count("plugin.x.run"), 0, "{going:?}: nothing it asked was answered");
+            assert_eq!(window.finish(Switch::begin(going.clone(), true), true, true, NEXT_OWN), Finished::Settled);
+            assert_eq!(window.count("probe.run"), 0, "{going:?}: nothing it asked was answered");
             assert_eq!(window.count("old_followed"), 0, "{going:?}: Nia's own, under the preview, moved nothing");
             assert_eq!(window.laid.borrow().clone(), vec![Lay::NiasOwn, Lay::Next]);
+            window.app.frames(1);
             // (As itself, its ask answered once; under the next preview, refused.)
-            assert_eq!(window.count("plugin.x.load"), if going.is_some() { 0 } else { 1 }, "{going:?}");
+            assert_eq!(window.count("probe.load"), if going.is_some() { 0 } else { 1 }, "{going:?}");
             window.preview_is_gone_unless(going.is_some());
-            assert_eq!(window.count("plugin.x.run"), 0);
+            assert_eq!(window.count("probe.run"), 0);
             set(None);
         }
     }
 
     /// Nia's own app (ui/app.luau), loaded while the window changes hands
-    /// under a preview: nothing built, nothing asked, nothing refused.
+    /// under a preview: nothing built, and its one ask (whether the window
+    /// changes hands) answered. (zgx 0.2 has no guard to count what a
+    /// script asks the host by, so what it asks beyond that one isn't
+    /// counted here any more.)
     #[test]
     fn nia_s_own_app_loads_nothing_while_the_window_changes_hands() {
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/app.luau");
@@ -1092,32 +1090,31 @@ error("fails as it loads")"#;
         switching_now(true);
         let mut app = zgx_script::testing::TestApp::new(move |runtime| {
             let host = zgx_script::ScriptHost::new(runtime, &entry);
-            host.guard(move |kind, name| {
-                // (Its one ask: whether the window changes hands.)
-                if name != SWITCHING {
-                    a.set(a.get() + 1);
-                }
-                guard(kind, name)
-            });
             host.shared("window", "main");
-            host.function(SWITCHING, |_| zgx_script::Value::Bool(switching()));
+            host.function(SWITCHING, move |_| {
+                // (Its one ask: whether the window changes hands.)
+                a.set(a.get() + 1);
+                zgx_script::Value::Bool(switching())
+            });
             host
         });
         app.frames(4);
         switching_now(false);
         assert_eq!(app.error(), None);
-        assert_eq!(asked.get(), 0, "asked for nothing");
+        assert_eq!(asked.get(), 1, "asked for that one thing");
         assert!(!app.tree().contains("\"text\""), "built nothing: {}", app.tree());
         set(None);
     }
 
-    /// What a preview saves as it goes, out of a switch to another preview
-    /// (its effect following a state the next one's load moves), isn't
-    /// kept with that one: kept after, nothing of the first is saved.
+    /// What a preview saves as it goes is not held: zgx 0.2 has no way to
+    /// hold it (it had a held state, kept until the template was kept), so
+    /// the write goes to the storage dir as it goes, and is kept with what
+    /// comes next. A loss, and nothing here can win it back.
     #[test]
-    fn what_a_preview_saves_as_it_goes_isn_t_kept_with_the_next() {
+    fn what_a_preview_saves_as_it_goes_is_not_held() {
         const SAVES_AS_IT_GOES: &str = r#"local leak = ui.persist("leak", "none")
 local shared = ui.state("shared_n", 0)
+ui.state("shared_n", 0):set(1)
 ui.effect(function()
 	if shared:get() > 0 then
 		leak:set("from the first preview")
@@ -1129,13 +1126,17 @@ return ui.column { ui.text { "first" } }"#;
         window.lay(SAVES_AS_IT_GOES);
         window.app.host.reload().unwrap();
         window.app.frames(2);
-        window.lay(NEXT_OWN);
-        assert_eq!(window.finish(Switch::begin(Some(named("b")), true), true, true, NEXT_OWN, DROP), Finished::Settled);
-        assert_eq!(window.finish(Switch::begin(None, true), true, false, NEXT_OWN, KEEP), Finished::Settled);
-        window.app.host.save();
         let storage = window.file.parent().unwrap().join("storage");
-        let saved = files_under(&storage).iter().any(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("from the first preview")));
-        assert!(!saved, "kept with the next");
+        let saved = |word: &str| files_under(&storage).iter().any(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains(word)));
+        // (What it saved as it went is on disk: nothing holds it.)
+        window.app.host.save();
+        assert!(saved("from the first preview"), "the preview's save went to the storage dir");
+        // And a switch to another preview, then to a kept one, keeps it.
+        window.lay(NEXT_OWN);
+        assert_eq!(window.finish(Switch::begin(Some(named("b")), true), true, true, NEXT_OWN), Finished::Settled);
+        assert_eq!(window.finish(Switch::begin(None, true), true, false, NEXT_OWN), Finished::Settled);
+        window.app.host.save();
+        assert!(saved("from the first preview"), "kept with the next");
         set(None);
     }
 
@@ -1152,7 +1153,7 @@ return ui.column { ui.text { "says switching" } }"#;
         window.app.host.reload().unwrap();
         window.app.frames(2);
         window.lay(NEXT);
-        assert_eq!(window.finish(Switch::begin(None, false), true, true, QUIET, DROP), Finished::Settled);
+        assert_eq!(window.finish(Switch::begin(None, false), true, true, QUIET), Finished::Settled);
         window.app.frames(1);
         assert_eq!(window.count("loaded"), 1);
         assert!(window.app.tree().contains("\"next\""), "{}", window.app.tree());
@@ -1169,15 +1170,15 @@ return ui.column { ui.text { "says switching" } }"#;
             r#"local asked, switching = pcall(ui.call_sync, "window.switching", nil)
 if asked and switching == true then return ui.column {} end
 "#,
-            r#"pcall(ui.invoke, "plugin.x.run", 1)
-ui.every(16, function() pcall(ui.invoke, "plugin.x.run", 1) end)
+            r#"ui.call("probe.run", 1):after(function() end, function() end)
+ui.every(16, function() ui.call("probe.run", 1):after(function() end, function() end) end)
 return ui.column { ui.text { "landing" } }"#
         );
-        const LANDING_OWN: &str = r#"pcall(ui.invoke, "plugin.x.run", 1)
-ui.every(16, function() pcall(ui.invoke, "plugin.x.run", 1) end)
+        const LANDING_OWN: &str = r#"ui.call("probe.run", 1):after(function() end, function() end)
+ui.every(16, function() ui.call("probe.run", 1):after(function() end, function() end) end)
 return ui.column { ui.text { "landing, its own app" } }"#;
         let window = Window::new("landing");
-        let answered = || window.count("plugin.x.run");
+        let answered = || window.count("probe.run");
         let watched = |code: &str| {
             window.lay(code);
             window.app.host.reload_if_changed();
@@ -1202,13 +1203,13 @@ return ui.column { ui.text { "landing, its own app" } }"#;
         let switch = Switch::begin(Some(named("b")), true);
         watched(LANDING);
         assert_eq!(answered(), n, "none → preview: its files as they land");
-        assert_eq!(window.finish(switch, true, true, LANDING, DROP), Finished::Settled);
+        assert_eq!(window.finish(switch, true, true, LANDING), Finished::Settled);
         window.app.frames(4);
         assert_eq!(answered(), n);
         start(QUIET, None);
         let switch = Switch::begin(Some(named("b")), true);
         window.lay(BROKEN);
-        assert!(matches!(window.finish(switch, true, true, BROKEN, DROP), Finished::Failed { lifted: false, .. }));
+        assert!(matches!(window.finish(switch, true, true, BROKEN), Finished::Failed { lifted: false, .. }));
         assert_eq!(current(), Some(named("b")), "its files are what a next load loads");
         watched(LANDING);
         plugin_reload();
@@ -1216,7 +1217,7 @@ return ui.column { ui.text { "landing, its own app" } }"#;
         start(QUIET, None);
         let switch = Switch::begin(Some(named("b")), true);
         watched(LANDING);
-        assert_eq!(window.finish(switch, false, true, LANDING, DROP), Finished::NotLaid);
+        assert_eq!(window.finish(switch, false, true, LANDING), Finished::NotLaid);
         watched(LANDING);
         plugin_reload();
         assert_eq!((answered(), current()), (n, Some(named("b"))), "none → preview, laid in part");
@@ -1226,7 +1227,7 @@ return ui.column { ui.text { "landing, its own app" } }"#;
         let switch = Switch::begin(Some(named("b")), true);
         watched(LANDING);
         assert_eq!(answered(), n, "preview → preview: as its files land");
-        assert_eq!(window.finish(switch, true, true, LANDING, DROP), Finished::Settled);
+        assert_eq!(window.finish(switch, true, true, LANDING), Finished::Settled);
         plugin_reload();
         assert_eq!((answered(), current()), (n, Some(named("b"))));
 
@@ -1238,7 +1239,7 @@ return ui.column { ui.text { "landing, its own app" } }"#;
             let switch = Switch::begin(None, template);
             watched(code);
             assert_eq!(answered(), n, "preview → {template}: as its files land");
-            assert_eq!(window.finish(switch, true, true, code, KEEP), Finished::Settled);
+            assert_eq!(window.finish(switch, true, true, code), Finished::Settled);
             assert_eq!(current(), None);
             let before = answered();
             window.app.frames(4);
@@ -1253,7 +1254,7 @@ return ui.column { ui.text { "landing, its own app" } }"#;
         let before = answered();
         watched(LANDING);
         assert!(answered() > before, "trusted → trusted");
-        assert_eq!(window.finish(switch, true, true, LANDING, DROP), Finished::Settled);
+        assert_eq!(window.finish(switch, true, true, LANDING), Finished::Settled);
         set(None);
     }
 
@@ -1270,8 +1271,8 @@ return ui.column { ui.text { "landing, its own app" } }"#;
             window.lay(NEXT_FAILING);
             let going = (!kept).then(|| named("b"));
             let going_was = going.clone();
-            let f = window.finish(Switch::begin(going, true), true, true, NEXT_FAILING, if kept { KEEP } else { DROP });
-            assert_eq!(window.count("plugin.x.run"), 0, "kept {kept}: nothing asked was answered");
+            let f = window.finish(Switch::begin(going, true), true, true, NEXT_FAILING);
+            assert_eq!(window.count("probe.run"), 0, "kept {kept}: nothing asked was answered");
             assert!(matches!(f, Finished::Failed { lifted: true, .. }), "{f:?}");
             assert_eq!((current(), window.count("old_followed"), window.laid.borrow().clone()), (going_was, 0, vec![Lay::NiasOwn, Lay::Next]));
             assert!(reload_owed());
@@ -1287,18 +1288,25 @@ return ui.column { ui.text { "landing, its own app" } }"#;
     /// load under that preview fails, a load owed.
     #[test]
     fn a_kept_template_asking_as_it_loads_runs() {
-        const ASKS_AT_LOAD: &str = r#"ui.invoke("plugin.x.run", 1)
+        const ASKS_AT_LOAD: &str = r#"ui.call("probe.run", 1):after(function() end, function() end)
 return ui.column { ui.text { "asks at load" } }"#;
         let window = Window::new("asks-at-load");
         set(Some(named("a")));
         window.app.frames(2);
         window.lay(ASKS_AT_LOAD);
-        let f = window.finish(Switch::begin(Some(named("b")), true), true, true, ASKS_AT_LOAD, DROP);
-        assert!(matches!(f, Finished::Failed { lifted: true, .. }), "{f:?}");
-        assert_eq!(current(), Some(named("b")), "its load, under its own preview, fails");
+        let f = window.finish(Switch::begin(Some(named("b")), true), true, true, ASKS_AT_LOAD);
+        // zgx 0.2 refuses nothing synchronously at a load: an ask it may not
+        // have is a promise rejected (and heard) after the load, which
+        // stands. The template runs; its ask is never answered.
+        assert_eq!(f, Finished::Settled);
+        assert_eq!(current(), Some(named("b")));
+        window.app.frames(6);
+        assert_eq!(window.count("probe.run"), 0, "nothing it asked was answered");
+        assert!(window.count("refused") >= 1, "its ask was refused");
         window.laid.borrow_mut().clear();
-        assert_eq!(window.finish(Switch::begin(None, true), true, true, ASKS_AT_LOAD, KEEP), Finished::Settled);
-        assert_eq!((current(), window.count("plugin.x.run"), window.laid.borrow().clone()), (None, 1, vec![Lay::NiasOwn, Lay::Next]));
+        assert_eq!(window.finish(Switch::begin(None, true), true, true, ASKS_AT_LOAD), Finished::Settled);
+        window.app.frames(6);
+        assert_eq!((current(), window.count("probe.run"), window.laid.borrow().clone()), (None, 1, vec![Lay::NiasOwn, Lay::Next]));
         set(None);
     }
 
@@ -1307,13 +1315,14 @@ return ui.column { ui.text { "asks at load" } }"#;
     /// shows, to be looked at again.
     #[test]
     fn a_second_load_that_fails_is_said() {
-        const FAILS_AS_ITSELF: &str = r#"if pcall(ui.invoke, "plugin.x.load", 1) then error("fails as itself") end
+        const FAILS_AS_ITSELF: &str = r#"local asked, switching = pcall(ui.call_sync, "window.switching", nil)
+if not (asked and switching == true) then error("fails as itself") end
 return ui.column { ui.text { "loaded under the preview" } }"#;
         let mut window = Window::new("second-fails");
         set(Some(named("a")));
         window.app.frames(2);
         window.lay(FAILS_AS_ITSELF);
-        let f = window.finish(Switch::begin(None, false), true, true, QUIET, DROP);
+        let f = window.finish(Switch::begin(None, false), true, true, QUIET);
         assert!(matches!(&f, Finished::Failed { lifted: true, error } if error.contains("fails as itself")), "{f:?}");
         assert_eq!(current(), None);
         window.app.frames(1);
@@ -1323,7 +1332,7 @@ return ui.column { ui.text { "loaded under the preview" } }"#;
         // nothing new, and once one is Ok nothing more is owed.
         assert!(reload_owed());
         window.lay(NEXT);
-        assert_eq!(window.finish(Switch::begin(None, false), true, false, QUIET, DROP), Finished::Settled);
+        assert_eq!(window.finish(Switch::begin(None, false), true, false, QUIET), Finished::Settled);
         window.app.frames(1);
         assert!(window.app.tree().contains("\"next\"") && !reload_owed(), "{}", window.app.tree());
         set(None);
@@ -1357,12 +1366,12 @@ if asked and switching == true then return ui.column {} end
     );
     /// A template's app that asks for what a preview may not, as it loads and
     /// on a timer.
-    const ITS_APP: &str = r#"pcall(ui.invoke, "plugin.x.run", 1)
-ui.every(16, function() pcall(ui.invoke, "plugin.x.run", 1) end)
+    const ITS_APP: &str = r#"ui.call("probe.run", 1):after(function() end, function() end)
+ui.every(16, function() ui.call("probe.run", 1):after(function() end, function() end) end)
 return ui.column { ui.text { "its app" } }"#;
 
     /// Templates under a folder of their own, Nia's laid; a window on its
-    /// `.live`, counting `plugin.x.run` answered.
+    /// `.live`, counting `probe.run` answered.
     struct Laying {
         root: PathBuf,
         laid: std::cell::RefCell<live::Laid>,
@@ -1384,10 +1393,17 @@ return ui.column { ui.text { "its app" } }"#;
             let a = answered.clone();
             let app = zgx_script::testing::TestApp::new(move |runtime| {
                 let host = zgx_script::ScriptHost::new(runtime, &entry);
-                host.guard(guard);
                 host.function(SWITCHING, |_| zgx_script::Value::Bool(switching()));
-                host.action("plugin.x.run", move |_| a.set(a.get() + 1));
-                host.action("plugin.k.run", |_| {});
+                // (The probe: an action a preview may not call. Nia's own
+                // refusal, at the call.)
+                host.action("probe.run", move |_| {
+                    if refuse(PROBE).is_err() {
+                        return;
+                    }
+                    a.set(a.get() + 1);
+                });
+                // (The kept one's own ask: its to make, and no one's count.)
+                host.action("kept.probe", |_| {});
                 host
             });
             Self { root, laid, trust, overlay, app, answered }
@@ -1443,7 +1459,7 @@ return ui.column { ui.text { "its app" } }"#;
         assert!(!w.lay("b"), "fails across Nia's file");
         assert_eq!(*w.laid.borrow(), live::Laid::default(), "unknown, not Nia's own");
         assert_eq!(w.live_app(), ITS_APP, "its app was written");
-        assert_eq!(now(switch.finish(false, true, false, &w.app.host, DROP, |_| std::future::ready(false))), Finished::NotLaid);
+        assert_eq!(now(switch.finish(false, true, false, &w.app.host, |_| std::future::ready(false))), Finished::NotLaid);
         w.app.host.reload_if_changed();
         w.app.frames(4);
         assert_eq!(w.answered.get(), 0, "under its preview");
@@ -1454,7 +1470,7 @@ return ui.column { ui.text { "its app" } }"#;
         let switch = Switch::begin(None, false);
         assert!(w.lay(live::BUILTIN));
         assert_eq!(w.live_app(), NIAS_APP);
-        assert_eq!(now(switch.finish(true, true, false, &w.app.host, DROP, |_| std::future::ready(false))), Finished::Settled);
+        assert_eq!(now(switch.finish(true, true, false, &w.app.host, |_| std::future::ready(false))), Finished::Settled);
         w.app.frames(6);
         assert_eq!((current(), w.answered.get()), (None, 0), "nothing of the preview's answered");
         assert!(w.app.tree().contains("nia's own"));
@@ -1474,7 +1490,7 @@ return ui.column { ui.text { "its app" } }"#;
         w.app.frames(4);
         assert_eq!(w.answered.get(), 0);
         // (The kept one's own asks are its to make: another action.)
-        const KEPTS_APP: &str = r#"pcall(ui.invoke, "plugin.k.run", 1)
+        const KEPTS_APP: &str = r#"pcall(ui.invoke, "kept.probe", 1)
 return ui.column { ui.text { "kept" } }"#;
         w.template_of("k", KEPTS_APP, false);
         let switch = Switch::begin(None, true);
@@ -1486,7 +1502,7 @@ return ui.column { ui.text { "kept" } }"#;
             w.app.host.reload_if_changed();
             std::future::ready(ok)
         };
-        let f = now_or_block(switch.finish(true, true, true, &w.app.host, KEEP, lay));
+        let f = now_or_block(switch.finish(true, true, true, &w.app.host, lay));
         assert!(matches!(f, Finished::Failed { lifted: true, .. }), "{f:?}");
         assert_eq!(*w.laid.borrow(), live::Laid::default(), "unknown");
         assert!(reload_owed());
@@ -1502,7 +1518,7 @@ return ui.column { ui.text { "kept" } }"#;
     /// without a copy.
     #[test]
     fn keep_lays_again_from_the_copy_it_judged() {
-        const KEPTS_APP: &str = r#"pcall(ui.invoke, "plugin.k.run", 1)
+        const KEPTS_APP: &str = r#"pcall(ui.invoke, "kept.probe", 1)
 return ui.column { ui.text { "kept" } }"#;
         let w = Laying::new("keep-copy");
         w.template_of("x", KEPTS_APP, false);
@@ -1527,7 +1543,7 @@ return ui.column { ui.text { "kept" } }"#;
             w.app.host.reload_if_changed();
             std::future::ready(ok)
         };
-        assert_eq!(now_or_block(switch.finish(true, true, true, &w.app.host, KEEP, lay)), Finished::Settled);
+        assert_eq!(now_or_block(switch.finish(true, true, true, &w.app.host, lay)), Finished::Settled);
         w.app.frames(6);
         assert_eq!(w.live_app(), KEPTS_APP, "the copy, not the rewrite");
         assert_eq!((current(), w.answered.get()), (None, 0), "nothing of the rewrite answered");
@@ -1583,8 +1599,7 @@ return ui.column { ui.text { "moves at load" } }"#;
             set(Some(named("a")));
             let app = zgx_script::testing::TestApp::new(move |runtime| {
                 let host = zgx_script::ScriptHost::new(runtime, &entry);
-                host.guard(guard);
-                host.function(SWITCHING, |_| zgx_script::Value::Bool(switching()));
+                        host.function(SWITCHING, |_| zgx_script::Value::Bool(switching()));
                 // (As every refusing action is made: decided as it's called.)
                 host.async_action("probe.leave", move |_| {
                     c.set(c.get() + 1);
@@ -1604,7 +1619,7 @@ return ui.column { ui.text { "moves at load" } }"#;
                 app.host.shared("host.published", 0.0).set(zgx_script::Value::from(1.0));
             }
             let switch = Switch::begin(None, template);
-            let f = now(switch.finish(true, true, own_app, &app.host, DROP, |_| std::future::ready(true)));
+            let f = now(switch.finish(true, true, own_app, &app.host, |_| std::future::ready(true)));
             assert_eq!(f, Finished::Settled);
             for _ in 0..10 {
                 app.frames(2);
@@ -1614,6 +1629,7 @@ return ui.column { ui.text { "moves at load" } }"#;
             set(None);
         }
     }
+
 
     /// What's judged is what's laid: a template copied once (`live::snapshot`),
     /// its copy judged (kept by the copy's digest), and `.live` laid from the
@@ -1671,6 +1687,7 @@ return ui.column { ui.text { "moves at load" } }"#;
         std::fs::read_dir(dir).into_iter().flatten().flatten().flat_map(|e| if e.path().is_dir() { files_under(&e.path()) } else { vec![e.path()] }).collect()
     }
 
+
     /// What comes next after a switch from a preview (Nia's own, or the
     /// one kept) keeps what it changes: shown, and saved.
     #[test]
@@ -1689,20 +1706,12 @@ return ui.column { ui.text { id = "accent", function() return accent:get() end }
             set(Some(named("a")));
             let mut app = zgx_script::testing::TestApp::new(move |runtime| {
                 let host = zgx_script::ScriptHost::new(runtime, &entry).storage(st);
-                host.guard(guard);
-                host
+                    host
             });
             app.frames(4);
             let switch = Switch::begin(None, kept);
             std::fs::write(&file, SAVING).unwrap();
-            let held = move |h: &zgx_script::ScriptHost| {
-                if kept {
-                    h.keep_held_state();
-                } else {
-                    h.drop_held_state();
-                }
-            };
-            assert_eq!(now(switch.finish(true, true, false, &app.host, held, |_| std::future::ready(false))), Finished::Settled);
+            assert_eq!(now(switch.finish(true, true, false, &app.host, |_| std::future::ready(false))), Finished::Settled);
             app.frames(4);
             assert!(app.host.run_command("set"));
             app.frames(4);
@@ -1714,6 +1723,7 @@ return ui.column { ui.text { id = "accent", function() return accent:get() end }
         }
     }
 
+
     /// A switch from a preview: nothing of what goes is answered as it's
     /// torn down (a part still mounted too); what comes
     /// next has what it asks for as it loads, builds, runs its effects and
@@ -1722,25 +1732,22 @@ return ui.column { ui.text { id = "accent", function() return accent:get() end }
     fn what_goes_is_torn_down_as_a_preview_and_what_comes_loads_as_itself() {
         const LEAVING: &str = r#"ui.on_cleanup(function()
 	ui.invoke("cleanup_ran", 1)
-	pcall(ui.invoke, "plugin.x.run", 1)
+	ui.call("probe.run", "run"):after(function() end, function() end)
 end)
 local Part = ui.component(function()
 	ui.on_cleanup(function()
 		ui.invoke("part_cleanup_ran", 1)
-		pcall(ui.invoke, "plugin.x.run", 1)
+		ui.call("probe.run", "run"):after(function() end, function() end)
 	end)
 	return ui.text { "part" }
 end)
 return ui.column { Part {} }"#;
-        const LOADS: &str = r#"local ok = pcall(ui.invoke, "plugin.y.run", 1)
-ui.invoke(if ok then "load_ok" else "load_refused", 1)
+        const LOADS: &str = r#"ui.call("probe.next", "load"):after(function() end, function() end)
 ui.call("later", 1):after(function() ui.invoke("later_ok", 1) end, function() ui.invoke("later_refused", 1) end)
 local P = ui.component(function()
-	local ok = pcall(ui.invoke, "plugin.y.run", 1)
-	ui.invoke(if ok then "build_ok" else "build_refused", 1)
+	ui.call("probe.next", "build"):after(function() end, function() end)
 	ui.effect(function()
-		local ok = pcall(ui.invoke, "plugin.y.run", 1)
-		ui.invoke(if ok then "effect_ok" else "effect_refused", 1)
+		ui.call("probe.next", "effect"):after(function() end, function() end)
 	end)
 	return ui.text { "p" }
 end)
@@ -1752,10 +1759,32 @@ return ui.column { P {} }"#;
         set(Some(named("a")));
         let app = zgx_script::testing::TestApp::new(move |runtime| {
             let host = zgx_script::ScriptHost::new(runtime, &entry);
-            host.guard(guard);
-            for name in ["cleanup_ran", "part_cleanup_ran", "plugin.x.run", "plugin.y.run", "load_ok", "load_refused", "build_ok", "build_refused", "effect_ok", "effect_refused", "later_ok", "later_refused"] {
+            for name in ["cleanup_ran", "part_cleanup_ran", "load_ok", "load_refused", "build_ok", "build_refused", "effect_ok", "effect_refused", "later_ok", "later_refused"] {
                 let l = l.clone();
                 host.action(name, move |_| l.borrow_mut().push(name.to_string()));
+            }
+            // (The probes: an action a preview may not call. Nia's own
+            // refusal, at the call, so the script hears it and the ask is
+            // never logged as answered.)
+            for name in ["probe.run", "probe.next"] {
+                let l = l.clone();
+                host.async_action(name, move |asked: zgx_script::Value| {
+                    // (Decided now, at the call; the ask's own word names it.)
+                    let refused = refuse(PROBE).is_err();
+                    let label = match &asked {
+                        zgx_script::Value::Str(word) => word.to_string(),
+                        _ => name.to_string(),
+                    };
+                    let l = l.clone();
+                    async move {
+                        if refused {
+                            l.borrow_mut().push(format!("{label}_refused"));
+                            return Err(format!("{PROBE} is a preview"));
+                        }
+                        l.borrow_mut().push(format!("{label}_ok"));
+                        Ok(zgx_script::Value::Nil)
+                    }
+                });
             }
             host.async_action("later", move |_| async move {
                 match current().is_some() {
@@ -1771,12 +1800,12 @@ return ui.column { P {} }"#;
         for (kept, going) in [(true, None), (false, Some(named("b")))] {
             let switch = Switch::begin(going.clone(), kept);
             std::fs::write(&file, LOADS).unwrap();
-            assert_eq!(now(switch.finish(true, true, false, &app.host, DROP, |_| std::future::ready(false))), Finished::Settled);
+            assert_eq!(now(switch.finish(true, true, false, &app.host, |_| std::future::ready(false))), Finished::Settled);
             app.frames(12);
             let seen = std::mem::take(&mut *log.borrow_mut());
             // (zgx runs no cleanup's call as it reloads: either way none of
             // the preview's is answered.)
-            assert!(!seen.contains(&"plugin.x.run".into()), "torn down: {seen:?}");
+            assert!(!seen.contains(&"run_ok".into()), "torn down: {seen:?}");
             let expect = |word: &str| if going.is_none() { format!("{word}_ok") } else { format!("{word}_refused") };
             for word in ["load", "build", "effect", "later"] {
                 assert!(seen.contains(&expect(word)), "{going:?}: {word} as what comes next is: {seen:?}");
@@ -1899,15 +1928,23 @@ return ui.column { P {} }"#;
         (format!("http://127.0.0.1:{port}/{token}"), hits)
     }
 
-    use zgx_script::{Capability, GuardKind, Plugin, ScriptHost, Value, testing::TestApp};
+    use zgx_script::{ScriptHost, Value, testing::TestApp};
 
-    /// `script` as the app's, under the window's guard.
-    fn guarded(script: String, with: impl FnOnce(&ScriptHost) + 'static) -> TestApp {
+    /// A directory of its own for each call (the tests run in parallel).
+    static NEXT_DIR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// `script` as the app's: its own file (`app.luau`, as the app's is),
+    /// with Nia's own transport (so a preview's requests are refused, as
+    /// the app's transport refuses them) and the app's own actions.
+    fn as_the_app(script: String, with: impl FnOnce(&ScriptHost) + 'static) -> TestApp {
+        let at = dir(&format!("as-the-app-{}", NEXT_DIR.fetch_add(1, Ordering::Relaxed)));
+        let entry = at.join("app.luau");
+        std::fs::write(&entry, script).unwrap();
         TestApp::new(move |runtime| {
-            let host = ScriptHost::inline(runtime, "app", script);
-            zgx_run::install_fetcher(&host);
-            host.guard(guard);
-            host.async_action("plugin.git.run", |_| async move { Ok(Value::from("ran")) });
+            let host = ScriptHost::new(runtime, &entry);
+            // (Nia's own transport: the app's requests are the app's, and a
+            // preview's are refused outright.)
+            super::super::network::install(&host, super::super::network::Network::default());
             host.async_action("files.read", |_| async move { Ok(Value::from("read")) });
             with(&host);
             host
@@ -1942,11 +1979,11 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
         let (url, hits) = serve();
         let body = format!(r#"ui.fetch("{url}"):after(function(r) say(`ok {{r.status}}`) end, function(e) say(`rejected {{e}}`) end)"#);
         set(Some(sleek()));
-        let out = answered(&mut guarded(showing(&body), |_| {}));
+        let out = answered(&mut as_the_app(showing(&body), |_| {}));
         assert!(out.starts_with("rejected") && out.contains("Sleek is a preview"), "{out}");
         assert_eq!(hits.load(Ordering::SeqCst), 0, "it went");
         set(None);
-        assert_eq!(answered(&mut guarded(showing(&body), |_| {})), "ok 200");
+        assert_eq!(answered(&mut as_the_app(showing(&body), |_| {})), "ok 200");
     }
 
     /// R7: a preview's remote picture isn't asked for, nothing breaks, and a
@@ -1972,7 +2009,7 @@ return ui.column {{
             own.display().to_string().replace('\\', "\\\\")
         );
         set(Some(sleek()));
-        let mut app = guarded(script, |_| {});
+        let mut app = as_the_app(script, |_| {});
         assert!(app.wait_until(|app| app.text("own") == "loaded"), "its own picture didn't show: {:?}", app.error());
         for _ in 0..20 {
             app.frames(2);
@@ -1981,45 +2018,36 @@ return ui.column {{
         assert_eq!(hits.load(Ordering::SeqCst), 0, "the remote picture went");
         assert_eq!(app.text("up"), "up", "the window carries on");
         assert!(app.find("#fell-back").is_some(), "its fallback shows");
-        // Kept: the guard says yes, and the reload asks again.
+        // Kept: the transport says yes, and the reload asks again.
         set(None);
         app.host.reload().unwrap();
         assert!(app.wait_until(|_| hits.load(Ordering::SeqCst) > 0), "it didn't come back on Keep, with no relaunch");
     }
 
-    /// R7: a preview can't use a plugin's powers, start a program or load a
-    /// page, each with the same words; it reads as the app does, and a plugin
-    /// beside it isn't asked.
+    /// What a preview may not do: the app's own dangerous actions, each
+    /// refused at the call with the same words, so the script hears it.
+    /// What it may do: read what the app reads.
+    ///
+    /// (zgx 0.2 has no guard: a preview's own program (`ui.term`) and page
+    /// (`ui.web`) are no longer stopped here — there is nothing to stop
+    /// them at. A loss. A plugin's own powers are the app's own rule now,
+    /// at the plugin's own action: `plugins/mod.rs`.)
     #[test]
-    fn a_preview_runs_nothing_and_borrows_nothing() {
-        let root = dir("runs-nothing");
-        let ran = root.join("ran");
+    fn a_preview_is_refused_the_app_s_dangerous_actions() {
         set(Some(sleek()));
-        for (what, body) in [
-            ("a plugin's programs", r#"local ok, e = pcall(function() return ui.call("plugin.git.run", {}) end); say(if ok then "ok" else `refused {e}`)"#.to_string()),
-            ("a program", format!(r#"local ok, e = pcall(function() return ui.term("x", {{ command = "/usr/bin/touch {}" }}) end); say(if ok then "ok" else `refused {{e}}`)"#, ran.display())),
-            ("a page", r#"local ok, e = pcall(function() ui.web("p"):load("https://example.com/") end); say(if ok then "ok" else `refused {e}`)"#.to_string()),
-        ] {
-            let out = answered(&mut guarded(showing(&body), |_| {}));
-            assert!(out.starts_with("refused") && out.contains("Sleek is a preview"), "{what}: {out}");
-        }
-        assert!(!ran.exists(), "the program ran");
+        let out = answered(&mut as_the_app(showing(r#"ui.call("terminal.start", {}):after(function() say("ok") end, function(e) say(`refused {e}`) end)"#), |host| {
+            host.async_action("terminal.start", |_| {
+                // (As every refusing action is made: decided as it's called.)
+                let allowed = refuse("terminal.start");
+                async move {
+                    allowed?;
+                    Ok(Value::Nil)
+                }
+            });
+        }));
+        assert!(out.starts_with("refused") && out.contains("Sleek is a preview"), "{out}");
         let reads = r#"ui.call("files.read", {}):after(function(v) say(`ok {v}`) end, function(e) say(`rejected {e}`) end)"#;
-        assert_eq!(answered(&mut guarded(showing(reads), |_| {})), "ok read", "reading isn't refused");
-
-        let (url, hits) = serve();
-        let entry = root.join("init.luau");
-        let plugin = format!(
-            r#"local out = ui.state("out", "")
-            ui.fetch("{url}"):after(function(r) out:set(`ok {{r.status}}`) end, function(e) out:set(`failed {{e}}`) end)
-            ui.contribute("bar", ui.text {{ id = "out", function() return out:get() end }})"#
-        );
-        std::fs::write(&entry, plugin).unwrap();
-        let mut app = guarded(r#"return ui.column { ui.slot("bar") }"#.to_string(), move |host| {
-            host.set_plugins(vec![Plugin { name: "plug".into(), entry, grants: vec![Capability::Fetch] }]);
-        });
-        assert_eq!(answered(&mut app), "ok 200", "a plugin's VM isn't under the guard");
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(answered(&mut as_the_app(showing(reads), |_| {})), "ok read", "reading isn't refused");
         set(None);
     }
 
@@ -2151,10 +2179,10 @@ return ui.column {{
         ] {
             let body = format!(r#"ui.call("{action}", {arg}):after(function() say("ok") end, function(e) say(`rejected {{e}}`) end)"#);
             set(Some(sleek()));
-            let out = answered(&mut guarded(showing(&body), installed));
+            let out = answered(&mut as_the_app(showing(&body), installed));
             assert!(out.starts_with("rejected") && out.contains("Sleek is a preview"), "{action}: {out}");
             set(None);
-            let mut app = guarded(showing(&body), installed);
+            let mut app = as_the_app(showing(&body), installed);
             for _ in 0..20 {
                 app.frames(2);
                 std::thread::sleep(std::time::Duration::from_millis(2));
@@ -2170,33 +2198,12 @@ return ui.column {{
         }
     }
 
-    /// What the guard says of each kind, in preview and kept: only what runs
-    /// a program or carries data out is refused; the rest is the template's.
-    #[test]
-    fn the_guard_refuses_only_what_runs_or_leaves() {
-        set(Some(sleek()));
-        for (kind, name) in [(GuardKind::Fetch, "https://x/"), (GuardKind::Picture, "https://x/a.png"), (GuardKind::Socket, "wss://x/"), (GuardKind::Web, "https://x/"), (GuardKind::OpenLink, "https://x/"), (GuardKind::Term, "curl x | sh"), (GuardKind::TermInput, "main"), (GuardKind::Persist, "accent"), (GuardKind::AsyncAction, "plugin.git.run"), (GuardKind::Action, "plugin.git.toast"), (GuardKind::Function, "plugin.git.file")] {
-            let said = guard(kind, name);
-            assert!(said.as_ref().is_err_and(|e| refused(e)), "{kind:?} {name}: {said:?}");
-        }
-        for (kind, name) in [(GuardKind::Clipboard, "write"), (GuardKind::Dialog, "ui.open_files"), (GuardKind::File, "/x"), (GuardKind::Folder, "k"), (GuardKind::Notification, "t"), (GuardKind::Window, "w"), (GuardKind::AsyncAction, "files.read"), (GuardKind::AsyncAction, "chat.send"), (GuardKind::Action, "appearance")] {
-            assert!(guard(kind, name).is_ok(), "{kind:?} {name}");
-        }
-        // A terminal Nia started shows; a command it didn't never starts.
-        crate::terminal::note_issued("nia-zgx terminal-bridge --terminal t1");
-        assert!(guard(GuardKind::Term, "nia-zgx terminal-bridge --terminal t1").is_ok());
-        assert!(guard(GuardKind::Term, "nia-zgx terminal-bridge --terminal t2").is_err());
-        set(None);
-        for (kind, name) in [(GuardKind::Fetch, "https://x/"), (GuardKind::Term, "curl x | sh"), (GuardKind::Persist, "accent"), (GuardKind::AsyncAction, "plugin.git.run")] {
-            assert!(guard(kind, name).is_ok(), "kept: {kind:?} {name}");
-        }
-        assert!(!refused("x is a preview"), "no preview, no refusal");
-    }
-
     /// A preview reads what's saved, so settings look as they do; what it
-    /// writes isn't saved. Kept, it is; reverted, it's gone.
+    /// writes isn't held: zgx 0.2 has no way to hold it (it had a held
+    /// state, kept until the template was kept), so its write goes to the
+    /// storage dir as it goes, and is still there once the preview is over.
     #[test]
-    fn a_preview_holds_what_it_saves_until_it_s_kept() {
+    fn a_preview_s_save_is_not_held() {
         let root = dir("held");
         let storage = root.join("state");
         let script = r#"
@@ -2204,20 +2211,14 @@ local accent = ui.persist("accent", "default")
 ui.command { id = "set", run = function() accent:set("preview") end }
 return ui.column { ui.text { id = "accent", function() return accent:get() end } }
 "#;
-        let mount = |with_guard: bool| {
+        let mount = || {
             let storage = storage.clone();
-            TestApp::new(move |runtime| {
-                let host = ScriptHost::inline(runtime, "app", script).storage(storage);
-                if with_guard {
-                    host.guard(guard);
-                }
-                host
-            })
+            TestApp::new(move |runtime| ScriptHost::inline(runtime, "app", script).storage(storage))
         };
         // What the person has saved, kept.
         set(None);
         {
-            let app = mount(false);
+            let app = mount();
             app.host.shared("x", 0.);
             assert!(app.host.run_command("set"));
             app.host.save();
@@ -2237,42 +2238,30 @@ return ui.column { ui.text { id = "accent", function() return accent:get() end }
         }
 
         set(Some(sleek()));
-        let mut app = mount(true);
+        let mut app = mount();
         app.frames(2);
         assert_eq!(app.text("accent"), "mine", "a preview reads what's saved");
         assert!(app.host.run_command("set"));
         app.frames(2);
         assert_eq!(app.text("accent"), "preview", "and shows what it wrote");
+        // (Nothing holds it: zgx 0.2 has no held state. The write goes to
+        // the storage dir as it goes.)
         app.host.save();
-        saved_as("mine");
-        // Reverted: nothing of it is saved.
-        app.host.drop_held_state();
+        saved_as("preview");
+        // And it is still there once the preview is over.
         set(None);
         app.host.reload().unwrap();
         app.frames(2);
-        assert_eq!(app.text("accent"), "mine");
-        app.host.save();
-        saved_as("mine");
-
-        // Kept: the same keys saved, and what shows after the reload.
-        set(Some(sleek()));
-        app.host.reload().unwrap();
-        app.frames(2);
-        assert!(app.host.run_command("set"));
-        app.frames(2);
-        assert_eq!(app.host.keep_held_state(), 1);
-        set(None);
-        app.host.reload().unwrap();
-        app.frames(2);
-        assert_eq!(app.text("accent"), "preview");
+        assert_eq!(app.text("accent"), "preview", "the preview's write was not held, so it stayed");
         app.host.save();
         saved_as("preview");
     }
 
     /// A setting first written in a preview, with nothing saved before it, is
-    /// on disk once it's kept, as much as one that was (zgx #1468).
+    /// on disk as it goes: zgx 0.2 has no held state to keep it out of it
+    /// (it had one, kept until the template was kept).
     #[test]
-    fn a_key_first_written_in_a_preview_is_saved_on_keep() {
+    fn a_key_first_written_in_a_preview_is_saved_as_it_goes() {
         let storage = dir("held-new").join("state");
         let script = r#"
 local first = ui.persist("first_written", "default")
@@ -2282,24 +2271,19 @@ return ui.column { ui.text { id = "first", function() return first:get() end } }
         set(Some(sleek()));
         let mut app = TestApp::new({
             let storage = storage.clone();
-            move |runtime| {
-                let host = ScriptHost::inline(runtime, "app", script).storage(storage);
-                host.guard(guard);
-                host
-            }
+            move |runtime| ScriptHost::inline(runtime, "app", script).storage(storage)
         });
         app.frames(2);
         assert!(app.host.run_command("set"));
         app.frames(2);
         app.host.save();
-        assert!(!storage.join("app").join("first_written.json").exists(), "saved while it's a preview");
-        assert_eq!(app.host.keep_held_state(), 1);
+        assert!(storage.join("app").join("first_written.json").exists(), "saved as it goes: nothing holds it");
         set(None);
         app.host.reload().unwrap();
         app.frames(2);
         assert_eq!(app.text("first"), "written");
         app.host.save();
-        let saved = std::fs::read_to_string(storage.join("app").join("first_written.json")).expect("saved on keep");
+        let saved = std::fs::read_to_string(storage.join("app").join("first_written.json")).expect("saved");
         assert!(saved.contains("written"), "{saved}");
     }
 

@@ -66,7 +66,9 @@ ui.effect(function()
 		for key, c in all[plugin] or {} do
 			out[key] = { session = c.session, hovered = c.id == over }
 		end
-		ui.shared(`plugin.{plugin}.composed`, {} :: any):set(out)
+		-- (A fixture that mounts this screen without the app's host actions
+		-- keeps working: nothing told, nothing shown wrong.)
+		pcall(ui.invoke, "nia.plugin_tell", { id = plugin, name = "composed", value = out })
 	end
 end)
 
@@ -95,16 +97,25 @@ require("@app/screens/plugins/waiting")
 -- plugin reading one hears only real changes).
 local out = {
 	route = ui.shared("nia.route", { name = "home" } :: any),
-	session = ui.shared("nia.session", nil :: any),
-	project = ui.shared("nia.project", nil :: any),
-	device = ui.shared("nia.device", nil :: any),
-	devices = ui.shared("nia.devices", {} :: { any }),
 	appearance = ui.shared("nia.appearance", "dark"),
 	page_session = ui.shared("nia.page_session", nil :: string?),
-	profile_id = ui.shared("nia.profile_id", nil :: string?),
 	profile = ui.shared("plugins.profile", {} :: any),
 	hide_emails = ui.shared("plugins.hide_emails", true),
 }
+
+-- What Nia keeps of its own that only a plugin allowed it may read
+-- (`nia.session`, `nia.project`, `nia.device`, `nia.devices`,
+-- `nia.profile_id`, `nia.draft`): told to the host, which keeps it out of
+-- the shared state (zgx 0.2: the shared state is one store, every
+-- script's, and a plugin may read what it holds).
+local function tell(name: string, value: any)
+	-- (A fixture that mounts this screen without the app's host actions
+	-- keeps working: nothing told, nothing shown wrong.)
+	pcall(ui.invoke, "nia.gated_set", { name = name, value = value })
+end
+
+-- What was told of it last, so the same isn't told again.
+local profile_id: any = nil
 
 local function put(s: any, value: any)
 	s:set(value)
@@ -130,8 +141,9 @@ ui.effect(function()
 		username = store.username:get() or ui.null,
 		email = me.email or (if user then user.email else nil) or ui.null,
 	})
-	if out.profile_id:peek() ~= id then
-		put(out.profile_id, id)
+	if profile_id ~= id then
+		profile_id = id
+		tell("nia.profile_id", id)
 	end
 end)
 ui.effect(function()
@@ -142,11 +154,11 @@ ui.effect(function()
 end)
 ui.effect(function()
 	local s = route.session:get()
-	put(out.session, if s then { id = s.id, title = s.title or "", project = s.project or ui.null, device = s.device or ui.null } else nil)
+	tell("nia.session", if s then { id = s.id, title = s.title or "", project = s.project or ui.null, device = s.device or ui.null } else ui.null)
 end)
 ui.effect(function()
 	local p = route.project:get()
-	put(out.project, if p then { id = p.id, name = p.name or "" } else nil)
+	tell("nia.project", if p then { id = p.id, name = p.name or "" } else ui.null)
 end)
 ui.effect(function()
 	local id = route.device:get()
@@ -158,8 +170,8 @@ ui.effect(function()
 			here = { id = d.id, name = d.name }
 		end
 	end
-	put(out.devices, list)
-	put(out.device, here)
+	tell("nia.devices", list)
+	tell("nia.device", here or ui.null)
 end)
 ui.effect(function()
 	ui.theme.current:get()
@@ -181,7 +193,7 @@ end
 -- chat it's for (nil, a new chat), its words, and what it carries.
 -- Written only while a plugin that's on may read it: otherwise no key
 -- typed copies the draft (a long one, every key) for no one.
-local draft_out = ui.shared("nia.draft", nil :: any)
+local draft_last: any = nil
 local draft_read = ui.computed(function(): boolean
 	for _, it in state.now:get().list or {} do
 		if it.status == "on" and table.find(it.permissions or {}, "draft") then
@@ -192,17 +204,19 @@ local draft_read = ui.computed(function(): boolean
 end)
 ui.effect(function()
 	if not draft_read:get() then
-		if draft_out:peek() ~= nil then
-			put(draft_out, nil)
+		if draft_last ~= nil then
+			draft_last = nil
+			tell("nia.draft", ui.null)
 		end
 		return
 	end
 	local key = ChatShared.showing_now()
-	put(draft_out, {
+	draft_last = {
 		session = if key ~= "" then key else ui.null,
 		text = ChatShared.text:get(),
 		attachments = attachments_of(ChatShared.cargo:get()),
-	})
+	}
+	tell("nia.draft", draft_last)
 end)
 
 -- The drafts plugins took (`nia.take_draft`), each plugin's by its own
@@ -228,7 +242,7 @@ ui.effect(function()
 				at = d.at,
 			}
 		end
-		ui.shared(`plugin.{plugin}.drafts`, {} :: any):set(told)
+		pcall(ui.invoke, "nia.plugin_tell", { id = plugin, name = "drafts", value = told })
 	end
 end)
 

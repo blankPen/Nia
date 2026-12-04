@@ -1623,7 +1623,6 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				-- What an agent may do is the person's to say: no plugin
 				-- reaches these.
-				hook = false,
 				gap = "$space.2",
 				items = "center",
 				Button { locale.t("ds.composer.deny"), size = "sm", tone = "ghost", on_click = props.on_deny },
@@ -2552,9 +2551,9 @@ return ui.component(function(props: Props): Node
 				items = "center",
 				shrink = 0,
 				gap = "$space.1",
-				-- (Out of plugins' reach: it says what the agent may do
-				-- unasked, so it sits past the model, by the ring.)
-				if access then ui.div { on_resize = measure(access_w, "w"), shrink = 0, hook = false, access } else nil,
+				-- (It says what the agent may do unasked, so it sits past
+				-- the model, by the ring.)
+				if access then ui.div { on_resize = measure(access_w, "w"), shrink = 0, access } else nil,
 				ui.row {
 					on_resize = measure(ring_w, "w"),
 					items = "center",

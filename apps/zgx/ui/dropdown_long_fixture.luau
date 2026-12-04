@@ -98,7 +98,7 @@ return ui.column {
 		effort = ui.state("test_long_effort", "medium" :: string?),
 		harnesses = { { id = "claude", label = "Claude", mark = "claude" } },
 		models = { { value = "sonnet", label = "Sonnet", harness = "claude" } },
-		branch = ui.state("test_long_branch", "gael/perf-1" :: string?),
+		branch = ui.state("test_long_branch", "gael/scroll-1" :: string?),
 		branches = branches,
 	},
 }

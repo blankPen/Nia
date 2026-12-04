@@ -49,7 +49,7 @@ pub fn install(host: &ScriptHost, platform: Rc<RefCell<Option<PlatformService>>>
     // path is read here, where the app's config is.)
     let swept = folder();
     std::thread::spawn(move || sweep(&swept));
-    host.async_action("chat.paste_image", move |_| {
+    crate::plugins::app_async_action(&host, "chat.paste_image", move |_| {
         let platform = platform.clone();
         async move {
             let service = platform.borrow().clone().ok_or("No clipboard here")?;
@@ -66,7 +66,7 @@ pub fn install(host: &ScriptHost, platform: Rc<RefCell<Option<PlatformService>>>
             Ok(Value::from(path.to_string_lossy().as_ref()))
         }
     });
-    host.async_action("chat.paste_files", move |files| {
+    crate::plugins::app_async_action(&host, "chat.paste_files", move |files| {
         let dir = folder();
         // (Read here, where the value is: a copy of it can't cross a
         // thread's border.)
