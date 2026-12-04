@@ -473,6 +473,10 @@ stub.warm_taken = function(id: string)
 end
 stub.send = function(req: any)
 	note(`send:{req.session or "new"}:{req.text}`)
+	-- While a turn runs: how it goes in (Settings → General's busy send).
+	if req.busy then
+		note(`busy:{req.busy}`)
+	end
 	-- A send carries no time of its own: the host starts its clock when it
 	-- gets it (a message held back goes with its week starting then).
 	if req.at or req.issued_at or req.sent_at or req.expires_at then

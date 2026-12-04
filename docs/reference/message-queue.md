@@ -56,8 +56,13 @@ the edited row retains its place in the queue.
 
 ## Composer and compatibility
 
-Desktop defaults to automatic steering when supported; iOS defaults to holding
-messages until turn end. Both expose a persisted Queue/Steer preference.
+Desktop sends a message typed while a turn runs into the live turn when its
+agent takes mid-turn steering (Settings → General, "Messages sent while the
+agent works": Steer, the default, or Queue). A steer never carries attachments
+or a new agent/model, and only an agent that takes a word mid-turn is steered:
+those messages wait on the queue for the turn's end, as before. Neither path
+interrupts the turn. iOS defaults to holding messages until turn end and offers
+Steer / Send now from the composer.
 Cmd/Ctrl+Enter on desktop submits content, saves an active edit, or activates
 the most recently added queue row when the composer is empty. Command+Return on
 iOS activates the queue head. A blocked shortcut target is never skipped and an

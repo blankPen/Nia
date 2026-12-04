@@ -25,6 +25,7 @@ M.TITLE = "General"
 search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), {
 	{ key = "language", title = ui.t("settings.general.language.label"), terms = ui.t("settings.general.language.terms") },
 	{ key = "send_with", title = ui.t("settings.general.send_with.label"), terms = ui.t("settings.general.send_with.terms") },
+	{ key = "busy_send", title = ui.t("settings.general.busy_send.label"), terms = ui.t("settings.general.busy_send.terms") },
 	{ key = "compact_mode", title = ui.t("settings.general.compact_mode.label"), terms = ui.t("settings.general.compact_mode.terms") },
 	{ key = "escape_stops", title = ui.t("settings.general.escape_stops.label"), terms = ui.t("settings.general.escape_stops.terms") },
 	{ key = "close_panel", title = ui.t("settings.general.close_panel.label"), terms = ui.t("settings.general.close_panel.terms") },
@@ -297,6 +298,15 @@ function M.view(): Node
 							else ui.t("settings.general.send_with.mod_enter"):get()
 					end,
 					control = ds.Select { value = prefs.send_with, name = ui.t("settings.general.send_with.label"), w = 128, options = prefs.SEND_WITH },
+				}),
+				row("busy_send", {
+					label = ui.t("settings.general.busy_send.label"),
+					description = function()
+						return if prefs.busy_send:get() == "steer"
+							then ui.t("settings.general.busy_send.steer"):get()
+							else ui.t("settings.general.busy_send.queue"):get()
+					end,
+					control = ds.Select { value = prefs.busy_send, name = ui.t("settings.general.busy_send.label"), w = 128, options = prefs.BUSY_SEND },
 				}),
 				row("compact_mode", {
 					label = ui.t("settings.general.compact_mode.label"),

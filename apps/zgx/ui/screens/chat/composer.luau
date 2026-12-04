@@ -907,13 +907,18 @@ local function Composer(): Node
 			-- The prompt shows at once, rising to the view's top with its
 			-- reply's room under it (ds/transcript's send); the engine's copy
 			-- arrives as the same row.
-			-- (While a turn runs it's queued instead: it shows in the queue.)
+			-- (While a turn runs it's queued instead, or steered into the turn
+			-- where Settings has it so and the agent can take it: see `busy`.)
 			-- The chat's unsent pick goes with it (the run takes that agent,
 			-- model and effort, and the session with them); while a turn runs
 			-- the queued message carries the pick so it runs on the chosen
 			-- agent/model when promoted or drained.
 			local pick = shared.picks:peek()[id]
-			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried) }
+			-- (While a turn runs: "steer" delivers it into the live turn when
+			-- its agent takes one; "queue" parks it for the turn's end. A
+			-- message with attachments or another agent/model waits either
+			-- way.)
+			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried), busy = prefs.busy_send:get() }
 			if pick then
 				for k, v in pick do
 					req[k] = v
