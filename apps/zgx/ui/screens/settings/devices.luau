@@ -1,11 +1,11 @@
 -- Settings → Devices: the computers your sessions sync across, the
 -- shipping app's Devices (crates/ui settings/devices.rs): this one first,
--- each with its system, the Zeron it runs, and whether it's there now or
+-- each with its system, the Nia it runs, and whether it's there now or
 -- when it last was. Each row's ⋯ renames it in place (every device then
 -- shows the name) and removes another one from your account: gone from the
 -- list everywhere and never dialed again, its sessions and projects kept
--- (the engine's `removeDevice`). Not this device (its own Zeron writes it
--- back as it starts), and not one online now (its Zeron is running, maybe
+-- (the engine's `removeDevice`). Not this device (its own Nia writes it
+-- back as it starts), and not one online now (its Nia is running, maybe
 -- with sessions working, and they'd drop out from under it): Remove says
 -- why instead.
 --
@@ -43,7 +43,7 @@ local PLATFORMS: { [string]: string } = {
 	android = "Android",
 }
 
--- What the line under a device's name says: its system, its Zeron, and
+-- What the line under a device's name says: its system, its Nia, and
 -- whether it's there (in the locale shown: read where it's drawn).
 function M.describe(d: sessions.Device, now: number): string
 	local parts = { PLATFORMS[d.platform] or d.platform }
@@ -291,7 +291,7 @@ local function device_row(_d: sessions.Device, _i: number, d: State<sessions.Dev
 				end,
 			},
 		},
-		-- (Never this device: its own Zeron writes it back as it starts.)
+		-- (Never this device: its own Nia writes it back as it starts.)
 		if d:peek().here
 			then nil
 			else ui.column {
@@ -356,7 +356,7 @@ end
 -- (local IPC only) mint the code, carry the claim, and hold the group key;
 -- a script only shows the code and asks to approve, reject or revoke.
 --
--- The section appears only on engines that run pairing (`ZERON_PAIRING=1`);
+-- The section appears only on engines that run pairing (`NIA_PAIRING=1`);
 -- everywhere else `PairingStatus` fails and the section stays hidden, so
 -- Settings looks exactly as it did.
 local pairing = ui.state("settings_pairing", nil :: any)
@@ -554,7 +554,7 @@ local function pairing_code_line(code: () -> string): Node
 		pr = "$space.1",
 		py = "$space.1",
 		rounded = "$radius.lg",
-		bg = "$zeron.secondary.bg",
+		bg = "$nia.secondary.bg",
 		ui.text {
 			function(): string
 				return code()
@@ -965,11 +965,11 @@ local function relay_status_mark(): Node
 		if relay_checking:get() then
 			return "info-circle", "$text.secondary"
 		elseif reach == "relay" then
-			return "check-circle", "$zeron.tone.success.ink"
+			return "check-circle", "$nia.tone.success.ink"
 		elseif reach == "no_relay" then
-			return "danger-triangle", "$zeron.tone.danger.ink"
+			return "danger-triangle", "$nia.tone.danger.ink"
 		elseif reach == "offline" then
-			return "close-circle", "$zeron.tone.danger.ink"
+			return "close-circle", "$nia.tone.danger.ink"
 		end
 		return "info-circle", "$text.tertiary"
 	end
@@ -980,7 +980,7 @@ local function relay_status_mark(): Node
 		items = "center",
 		justify = "center",
 		rounded = "$radius.lg",
-		bg = "$zeron.secondary.bg",
+		bg = "$nia.secondary.bg",
 		color = function(): string
 			local _, ink = mark()
 			return ink

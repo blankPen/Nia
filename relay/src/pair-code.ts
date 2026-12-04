@@ -7,15 +7,16 @@
 //
 // Wire (185 bytes): version(1) | group_id(16) | device_id(16) | sign_pub(32) |
 // kex_pub(32) | expires(8, BE) | nonce(16) | signature(64).
-// The signature covers "zeron/pair-code/v1" plus every byte before it.
+// The signature covers "nia/pair-code/v1" plus every byte before it.
 
 import { createHash, createPublicKey, verify } from "node:crypto";
 
-export const CODE_VERSION = 1;
+// 2: the signing domain became "nia/pair-code/v1" (it was "zeron/…").
+export const CODE_VERSION = 2;
 export const CODE_TTL_SECS = 600;
 export const ID_LEN = 16;
 
-const SIGN_DOMAIN = Buffer.from("zeron/pair-code/v1", "utf8");
+const SIGN_DOMAIN = Buffer.from("nia/pair-code/v1", "utf8");
 const WIRE_LEN = 1 + ID_LEN + ID_LEN + 32 + 32 + 8 + 16 + 64;
 const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 

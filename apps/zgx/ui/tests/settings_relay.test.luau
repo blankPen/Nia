@@ -92,7 +92,7 @@ test("a relay address that is not a relay is not kept", function()
 	app:frames(10)
 	app:click(`{PAGE} >> role:button "Use this address"`)
 	app:frames(20)
-	expect(shows(app, "That address isn't a Zeron relay — not saved.")).to_be(true)
+	expect(shows(app, "That address isn't a Nia relay — not saved.")).to_be(true)
 	expect(shows(app, "Saved")).to_be(false)
 end)
 

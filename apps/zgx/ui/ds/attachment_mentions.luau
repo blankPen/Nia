@@ -1,8 +1,8 @@
--- What a prompt's words say of what it carries: Zeron's canonical
+-- What a prompt's words say of what it carries: Nia's canonical
 -- attachment mentions (crates/proto attachment_mentions.rs), as the shipping
 -- app, mobile and the engine read them. A draft's attachment is referred to
 -- by its number in that draft, never a path: a picture as
--- `[Image N](zeron-image:N)`, any other file as `[<its name>](zeron-attachment:N)`
+-- `[Image N](nia-image:N)`, any other file as `[<its name>](nia-attachment:N)`
 -- (the name escaped as file_mentions.rs `escape_mention_label` escapes it).
 -- The engine gives each agent the plain label ("Image 2", "notes.md"); the
 -- message keeps the link, so it's a chip wherever it's shown, after a
@@ -10,8 +10,8 @@
 
 local M = {}
 
-M.IMAGE = "zeron-image:"
-M.FILE = "zeron-attachment:"
+M.IMAGE = "nia-image:"
+M.FILE = "nia-attachment:"
 
 export type Mention = {
 	-- Where its link runs in the words, bytes from 1, both ends in it.
@@ -110,7 +110,7 @@ function M.escape(label: string): string
 end
 
 -- The link for attachment `index`: a legacy numbered picture with no `name`,
--- or `[<escaped name>](zeron-attachment:index)` for named files and images.
+-- or `[<escaped name>](nia-attachment:index)` for named files and images.
 function M.link(index: number, name: string?): string
 	if name == nil then
 		return `[{M.image_label(index)}]({M.IMAGE}{index})`

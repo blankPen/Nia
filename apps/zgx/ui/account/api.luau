@@ -1,4 +1,4 @@
--- What setup asks of Zeron once you're signed in: your username, whether
+-- What setup asks of Nia once you're signed in: your username, whether
 -- one is free, and claiming it. Each is a host call (src/auth.rs) that
 -- carries the account's token, so it returns a promise:
 -- `:after(on_value, on_error)`, or its `done`, `value` and `error` read by

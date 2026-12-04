@@ -1,13 +1,13 @@
 //! Real Pi RPC + model regression for #296. Requires an authenticated Pi and
 //! fixtures/pi-slow-model.ts loaded as a Pi extension (35s delay by default).
 //! PI_EXECUTABLE can select an isolated Pi installation.
-//! cargo test -p zeron-harness --test real_acp_lifecycle -- --ignored --nocapture
+//! cargo test -p nia-harness --test real_acp_lifecycle -- --ignored --nocapture
 
 use futures::StreamExt;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
-use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage};
-use zeron_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel};
+use nia_harness::{CancellationToken, Harness, RunControls, SteerMessage};
+use nia_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel};
 
 async fn live_run(cancel: bool) {
     let cwd = tempfile::tempdir().unwrap();
@@ -33,14 +33,14 @@ async fn live_run(cancel: bool) {
         sandbox: SandboxLevel::WorkspaceWrite, auto_approve: true,
         access: Default::default(), plan: false,
  code_mode: false,
- zeron_mcp_only: false,
+ nia_mcp_only: false,
         attachments: Vec::new(), worktree: None, resume: None,
         env: Default::default(),
         extra_mcp: Vec::new(),
         system_instructions: None,
         disable_native_subagents: false,
     };
-    let mut stream = zeron_harness::PiHarness::new()
+    let mut stream = nia_harness::PiHarness::new()
         .run(request, controls)
         .await
         .expect("real Pi must start");

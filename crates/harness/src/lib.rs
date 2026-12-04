@@ -1,4 +1,4 @@
-//! zeron-harness — one interface over coding agents (plus a mock for tests).
+//! nia-harness — one interface over coding agents (plus a mock for tests).
 //!
 //! NATIVE DRIVERS speak each agent's own wire directly: Claude Code over
 //! stream-json ([`ClaudeHarness`]), Codex over the app-server JSON-RPC
@@ -19,7 +19,7 @@ use futures::stream::BoxStream;
 use tokio::sync::{mpsc, oneshot};
 pub use tokio_util::sync::CancellationToken;
 
-use zeron_proto::{
+use nia_proto::{
     AccessMode, AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SlashCommand,
     SteeringMode, UserInputAnswer, UserInputQuestion,
 };
@@ -148,7 +148,7 @@ impl TurnControl {
     /// Driver: the background processes the runtime runs now, oldest first —
     /// its whole set, not a delta. (Background agents are subagents, shown as
     /// such; they count in [`Self::set_background`] only.)
-    pub fn set_background_processes(&self, processes: Vec<zeron_proto::BackgroundTask>) {
+    pub fn set_background_processes(&self, processes: Vec<nia_proto::BackgroundTask>) {
         self.processes.set(processes);
     }
 
@@ -175,7 +175,7 @@ impl TurnControl {
     /// Host: the runtime's background processes as they change.
     pub fn watch_background_processes(
         &self,
-    ) -> tokio::sync::watch::Receiver<Vec<zeron_proto::BackgroundTask>> {
+    ) -> tokio::sync::watch::Receiver<Vec<nia_proto::BackgroundTask>> {
         self.processes.watch()
     }
 
@@ -187,7 +187,7 @@ impl TurnControl {
 
     /// Host: the tail of a listed process's output; `None` when it is not
     /// listed. May read a file: call it off the async runtime.
-    pub fn background_output(&self, id: &str) -> Option<zeron_proto::BackgroundTaskOutput> {
+    pub fn background_output(&self, id: &str) -> Option<nia_proto::BackgroundTaskOutput> {
         self.processes.output(id)
     }
 
@@ -200,7 +200,7 @@ impl TurnControl {
 
     /// Driver: the runtime's background agents now, its whole set: each
     /// reports back, so each is waited on.
-    pub fn set_background_agents(&self, agents: Vec<zeron_proto::WaitingOn>) {
+    pub fn set_background_agents(&self, agents: Vec<nia_proto::WaitingOn>) {
         self.processes.set_agents(agents);
     }
 
@@ -232,7 +232,7 @@ impl TurnControl {
     }
 
     /// Host: what the agent waits on now, as it changes.
-    pub fn watch_waiting(&self) -> tokio::sync::watch::Receiver<Vec<zeron_proto::WaitingOn>> {
+    pub fn watch_waiting(&self) -> tokio::sync::watch::Receiver<Vec<nia_proto::WaitingOn>> {
         self.processes.watch_waiting()
     }
 }
@@ -265,7 +265,7 @@ pub struct RunControls {
     /// detached session task must retain this lease through its cleanup.
     /// Standalone callers without an update coordinator can leave it unset.
     pub execution_lease: Option<std::sync::Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
-    /// The run sends questions and awaits answers (blocks the agent, mirrors zeron).
+    /// The run sends questions and awaits answers (blocks the agent, mirrors nia).
     /// No answers at all — an empty list, or a dropped sender — is a decline:
     /// the person closed the questions, or the run stopped waiting. Drivers
     /// answer it with their protocol's own decline where it has one.
@@ -333,7 +333,7 @@ pub trait Harness: Send + Sync {
     /// work ends (a new turn, unprompted), so a turn that ends on that work
     /// isn't the agent's last: the driver declares it as the run goes
     /// ([`TurnControl::set_wakes_on_background`]), and the host offers the
-    /// agent Zeron's `wait_on_background` only where this is true.
+    /// agent Nia's `wait_on_background` only where this is true.
     fn wakes_on_background(&self) -> bool {
         false
     }
@@ -433,7 +433,7 @@ pub trait Harness: Send + Sync {
     async fn skills(
         &self,
         cwd: &std::path::Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<nia_proto::invocation::Skill>>, HarnessError> {
         if self.id() == HarnessId::Mock {
             return Ok(None);
         }
@@ -515,7 +515,7 @@ pub mod catalog_env;
 mod catalog_failure;
 pub(crate) mod code_signature;
 /// Secret redaction, shared with the doc fold (command output tails).
-pub use zeron_proto::redact;
+pub use nia_proto::redact;
 pub use catalog_failure::{CatalogFailure, CatalogFailureCode};
 pub mod claude;
 pub mod codex;
@@ -599,18 +599,18 @@ pub fn apply_run_env(cmd: &mut process::Command, env: &std::collections::BTreeMa
 }
 
 static PREFERRED_NODE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-static ZERON_CLI_BIN_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static NIA_CLI_BIN_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// Put `dir` (containing the `zeron` CLI shim pointing at the running engine
-/// binary) on every agent child's PATH so `zeron mcp …` and `zeron tool …`
+/// Put `dir` (containing the `nia` CLI shim pointing at the running engine
+/// binary) on every agent child's PATH so `nia mcp …` and `nia tool …`
 /// work reliably in every agent shell (macOS `.app`, Linux, Windows, Cloud).
-pub fn set_zeron_cli_bin_dir(dir: std::path::PathBuf) {
-    let _ = ZERON_CLI_BIN_DIR.set(dir);
+pub fn set_nia_cli_bin_dir(dir: std::path::PathBuf) {
+    let _ = NIA_CLI_BIN_DIR.set(dir);
 }
 
-/// The directory [`set_zeron_cli_bin_dir`] set, if any.
-pub fn zeron_cli_bin_dir() -> Option<&'static std::path::Path> {
-    ZERON_CLI_BIN_DIR.get().map(std::path::PathBuf::as_path)
+/// The directory [`set_nia_cli_bin_dir`] set, if any.
+pub fn nia_cli_bin_dir() -> Option<&'static std::path::Path> {
+    NIA_CLI_BIN_DIR.get().map(std::path::PathBuf::as_path)
 }
 
 /// Put `dir` (a Node install's `bin`) right after an agent's own directory
@@ -675,8 +675,8 @@ fn compose_path<'a>(
 ) {
     let mut executable_dir: Vec<std::path::PathBuf> =
         executable_dir.into_iter().map(Into::into).collect();
-    if let Some(zeron_bin) = zeron_cli_bin_dir() {
-        executable_dir.push(zeron_bin.to_path_buf());
+    if let Some(nia_bin) = nia_cli_bin_dir() {
+        executable_dir.push(nia_bin.to_path_buf());
     }
     if let Some(node) = preferred_node_dir() {
         executable_dir.push(node.to_path_buf());
@@ -764,7 +764,7 @@ fn apply_login_shell_env(cmd: &mut std::process::Command) {
 /// Rolling tail of a child's stderr, shared between the reader task and the
 /// crash-message composer: an unexpected exit surfaces "<name> exited
 /// unexpectedly (<status>): <last stderr lines>" instead of a bare shrug —
-/// the proper background-crash message old zeron showed (user requirement).
+/// the proper background-crash message old nia showed (user requirement).
 #[derive(Clone, Default)]
 pub(crate) struct StderrTail(
     std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
@@ -1054,7 +1054,7 @@ pub(crate) fn starts_with_slash_command(prompt: &str) -> bool {
 }
 
 /// Bounded in-memory cache of `(harness_id, provider_session_id) -> sha256(instructions)`
-/// recording which revision of `<zeron_cli>` instructions has already been
+/// recording which revision of `<nia_cli>` instructions has already been
 /// delivered to a prompt-injected provider session (ACP, Cursor, OpenCode, Muse).
 ///
 /// Tracks delivery across resumed sessions so:
@@ -1175,7 +1175,7 @@ impl PromptInstructions {
         }
     }
 
-    /// Build the outgoing prompt with `<zeron_cli>` instructions prepended when
+    /// Build the outgoing prompt with `<nia_cli>` instructions prepended when
     /// still pending and `is_native_command` is false, WITHOUT recording
     /// delivery yet.
     ///
@@ -1190,7 +1190,7 @@ impl PromptInstructions {
         let Some(instr) = self.instructions.as_deref() else {
             return (prompt.to_owned(), false);
         };
-        (format!("<zeron_cli>\n{instr}\n</zeron_cli>\n\n{prompt}"), true)
+        (format!("<nia_cli>\n{instr}\n</nia_cli>\n\n{prompt}"), true)
     }
 
     /// Record that a prompt prepared with `instructions_attached` was accepted
@@ -1207,7 +1207,7 @@ impl PromptInstructions {
     }
 }
 
-/// Prepend host-stamped `system_instructions` in a compact `<zeron_cli>` block
+/// Prepend host-stamped `system_instructions` in a compact `<nia_cli>` block
 /// on an ordinary prompt (helper for one-shot callers and tests).
 #[cfg(test)]
 pub(crate) fn with_system_instructions(
@@ -1224,7 +1224,7 @@ pub(crate) fn with_system_instructions(
     if starts_with_slash_command(prompt) {
         return prompt.to_owned();
     }
-    format!("<zeron_cli>\n{instr}\n</zeron_cli>\n\n{prompt}")
+    format!("<nia_cli>\n{instr}\n</nia_cli>\n\n{prompt}")
 }
 
 /// Drivers with a restricted title-generation path.
@@ -1236,7 +1236,7 @@ pub fn supports_titles(id: HarnessId) -> bool {
 }
 
 /// Drivers that launch without the provider's own subagent tools when the
-/// run's Zeron server is side-chats-only ([`zeron_proto::McpServer::side_chats_only`]),
+/// run's Nia server is side-chats-only ([`nia_proto::McpServer::side_chats_only`]),
 /// and get them back on the next launch without it. Not Codex: its driver
 /// starts such a thread, but a thread keeps the multi-agent mode it last ran
 /// with (openai/codex rust-v0.153.4, codex-rs/core/src/session/mod.rs
@@ -1259,13 +1259,13 @@ pub fn supports_code_mode(id: HarnessId) -> bool {
     matches!(id, HarnessId::Codex | HarnessId::Muse)
 }
 
-/// Whether a harness can run with only the MCP servers Zeron hands it
-/// (`RunRequest::zeron_mcp_only`), its own hidden for the run without
+/// Whether a harness can run with only the MCP servers Nia hands it
+/// (`RunRequest::nia_mcp_only`), its own hidden for the run without
 /// touching its user's files: Codex (`features.apps` off and each of its
 /// config's servers disabled, per thread), Claude Code
 /// (`--strict-mcp-config`), Pi (`--no-mcp`, 1.0.4 on). Others either have
 /// no per-run switch or only one that costs more than MCP servers.
-pub fn supports_zeron_mcp_only(id: HarnessId) -> bool {
+pub fn supports_nia_mcp_only(id: HarnessId) -> bool {
     matches!(id, HarnessId::Codex | HarnessId::ClaudeCode | HarnessId::Pi)
 }
 
@@ -1378,25 +1378,25 @@ mod stderr_tests {
     #[test]
     fn with_system_instructions_wraps_only_fresh_non_slash_prompts() {
         assert_eq!(
-            super::with_system_instructions(Some("use zeron tool"), true, "hello"),
-            "<zeron_cli>\nuse zeron tool\n</zeron_cli>\n\nhello"
+            super::with_system_instructions(Some("use nia tool"), true, "hello"),
+            "<nia_cli>\nuse nia tool\n</nia_cli>\n\nhello"
         );
         assert_eq!(
-            super::with_system_instructions(Some("use zeron tool"), false, "hello"),
+            super::with_system_instructions(Some("use nia tool"), false, "hello"),
             "hello"
         );
         assert_eq!(
-            super::with_system_instructions(Some("use zeron tool"), true, "/compact"),
+            super::with_system_instructions(Some("use nia tool"), true, "/compact"),
             "/compact"
         );
         // Absolute filesystem paths are NOT slash commands and must receive instructions.
         assert_eq!(
             super::with_system_instructions(
-                Some("use zeron tool"),
+                Some("use nia tool"),
                 true,
                 "/Users/me/repo/main.rs fix this"
             ),
-            "<zeron_cli>\nuse zeron tool\n</zeron_cli>\n\n/Users/me/repo/main.rs fix this"
+            "<nia_cli>\nuse nia tool\n</nia_cli>\n\n/Users/me/repo/main.rs fix this"
         );
         assert_eq!(super::with_system_instructions(None, true, "hello"), "hello");
     }
@@ -1406,7 +1406,7 @@ mod stderr_tests {
         let sid = format!("test-sess-{}", uuid::Uuid::new_v4());
         // 1. Fresh session opened with a slash command defers until the next ordinary turn.
         let mut tracker = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            nia_proto::HarnessId::Cursor,
             Some("v1 instructions"),
             None,
             false,
@@ -1420,27 +1420,27 @@ mod stderr_tests {
         // 1b. Preparing a prompt whose send fails (no acknowledge_sent) leaves
         // delivery pending for BOTH retry and future resume of the same session.
         let (failed_prompt, failed_attached) = tracker.prepare("/Users/me/file.rs review", false);
-        assert!(failed_prompt.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(failed_prompt.starts_with("<nia_cli>\nv1 instructions\n</nia_cli>\n\n"));
         assert!(failed_attached);
         let resumed_after_failure = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            nia_proto::HarnessId::Cursor,
             Some("v1 instructions"),
             Some(&sid),
             false,
         );
         let (retry_on_resume, retry_attached) = resumed_after_failure.prepare("retry", false);
         assert!(retry_attached);
-        assert!(retry_on_resume.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(retry_on_resume.starts_with("<nia_cli>\nv1 instructions\n</nia_cli>\n\n"));
 
         // Now acknowledge acceptance -> marks delivered for this session.
         let (turn2, turn2_attached) = tracker.prepare("/Users/me/file.rs review", false);
-        assert!(turn2.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(turn2.starts_with("<nia_cli>\nv1 instructions\n</nia_cli>\n\n"));
         assert!(turn2_attached);
         tracker.acknowledge_sent(turn2_attached);
 
         // 2. Resuming the same session with unchanged instructions does not re-inject.
         let resumed_same = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            nia_proto::HarnessId::Cursor,
             Some("v1 instructions"),
             Some(&sid),
             false,
@@ -1449,13 +1449,13 @@ mod stderr_tests {
 
         // 3. Resuming with updated instructions (e.g. new MCP server) delivers once after ack.
         let mut resumed_updated = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            nia_proto::HarnessId::Cursor,
             Some("v2 instructions"),
             Some(&sid),
             false,
         );
         let (updated, updated_attached) = resumed_updated.prepare("follow up", false);
-        assert!(updated.starts_with("<zeron_cli>\nv2 instructions\n</zeron_cli>\n\n"));
+        assert!(updated.starts_with("<nia_cli>\nv2 instructions\n</nia_cli>\n\n"));
         assert!(updated_attached);
         resumed_updated.acknowledge_sent(updated_attached);
         assert_eq!(
@@ -1466,24 +1466,24 @@ mod stderr_tests {
         // 4. Resuming a pre-PR session (unknown id) delivers on first ordinary turn.
         let pre_pr_sid = format!("pre-pr-{}", uuid::Uuid::new_v4());
         let pre_pr = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Opencode,
+            nia_proto::HarnessId::Opencode,
             Some("v1 instructions"),
             Some(&pre_pr_sid),
             false,
         );
         let (pre_pr_prompt, pre_pr_attached) = pre_pr.prepare("hello", false);
         assert!(pre_pr_attached);
-        assert!(pre_pr_prompt.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(pre_pr_prompt.starts_with("<nia_cli>\nv1 instructions\n</nia_cli>\n\n"));
 
         // 5. Failed resume (`force_deliver = true`, e.g. Muse lost_context) delivers again.
         let lost = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            nia_proto::HarnessId::Cursor,
             Some("v2 instructions"),
             Some(&sid),
             true,
         );
         let (lost_prompt, lost_attached) = lost.prepare("continue", false);
         assert!(lost_attached);
-        assert!(lost_prompt.starts_with("<zeron_cli>\nv2 instructions\n</zeron_cli>\n\n"));
+        assert!(lost_prompt.starts_with("<nia_cli>\nv2 instructions\n</nia_cli>\n\n"));
     }
 }

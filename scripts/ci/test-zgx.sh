@@ -2,7 +2,7 @@
 # The apps/zgx tests CI runs (.github/workflows/zgx-tests.yml), with the known
 # failures in scripts/ci/zgx-known-failures.txt let through:
 #
-#   scripts/ci/test-zgx.sh rust      cargo test --bin zeron-zgx (its unit tests,
+#   scripts/ci/test-zgx.sh rust      cargo test --bin nia-zgx (its unit tests,
 #                                    src/plugins/*_tests.rs among them), the
 #                                    known ones skipped by exact name
 #   scripts/ci/test-zgx.sh tests     cargo test --test '*' (apps/zgx/tests/*.rs,
@@ -25,7 +25,7 @@ case "${1:-}" in
     cd "$root/apps/zgx"
     # (`${a[@]+…}`: an empty list under `set -u`, which macOS's bash 3.2
     # calls unbound.)
-    exec cargo test --locked --bin zeron-zgx -- --exact ${skips[@]+"${skips[@]}"}
+    exec cargo test --locked --bin nia-zgx -- --exact ${skips[@]+"${skips[@]}"}
     ;;
   tests)
     skips=()

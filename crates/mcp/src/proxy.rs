@@ -1,11 +1,11 @@
-//! `mcp-proxy`: Zeron's MCP tools on stdio for an agent that only speaks
+//! `mcp-proxy`: Nia's MCP tools on stdio for an agent that only speaks
 //! stdio MCP, forwarded to the engine's own HTTP endpoint ([`crate::http`]).
 //!
-//! It is what an agent's run starts in place of a whole `zeron mcp` server:
+//! It is what an agent's run starts in place of a whole `nia mcp` server:
 //! no async runtime, no engine client, no state beyond the calls in flight —
 //! std only, a thread per call — so it stays a couple of MB resident. Each
 //! line from the agent is POSTed on its own connection with the run's token
-//! (`ZERON_MCP_TOKEN`) to `ZERON_MCP_URL`; whatever comes back (one JSON
+//! (`NIA_MCP_TOKEN`) to `NIA_MCP_URL`; whatever comes back (one JSON
 //! object, or an SSE stream of progress and then the response) is written
 //! back as lines. Once the agent has initialized, a `subscriptions/listen`
 //! stream brings tool-list changes, as the stdio server sent them.
@@ -73,13 +73,13 @@ struct Endpoint {
 }
 
 fn read_token_from_env() -> anyhow::Result<String> {
-    if let Ok(path) = std::env::var(zeron_proto::McpServer::TOKEN_FILE_ENV)
+    if let Ok(path) = std::env::var(nia_proto::McpServer::TOKEN_FILE_ENV)
         && !path.trim().is_empty()
     {
         let raw = std::fs::read_to_string(path.trim()).map_err(|err| {
             anyhow::anyhow!(
                 "could not read {} ({path}): {err}",
-                zeron_proto::McpServer::TOKEN_FILE_ENV
+                nia_proto::McpServer::TOKEN_FILE_ENV
             )
         })?;
         let token = raw.trim().to_owned();
@@ -87,14 +87,14 @@ fn read_token_from_env() -> anyhow::Result<String> {
             return Ok(token);
         }
     }
-    std::env::var(zeron_proto::McpServer::TOKEN_ENV)
-        .map_err(|_| anyhow::anyhow!("{} is not set", zeron_proto::McpServer::TOKEN_ENV))
+    std::env::var(nia_proto::McpServer::TOKEN_ENV)
+        .map_err(|_| anyhow::anyhow!("{} is not set", nia_proto::McpServer::TOKEN_ENV))
 }
 
 impl Endpoint {
     fn from_env() -> anyhow::Result<Self> {
-        let url = std::env::var(zeron_proto::McpServer::URL_ENV)
-            .map_err(|_| anyhow::anyhow!("{} is not set", zeron_proto::McpServer::URL_ENV))?;
+        let url = std::env::var(nia_proto::McpServer::URL_ENV)
+            .map_err(|_| anyhow::anyhow!("{} is not set", nia_proto::McpServer::URL_ENV))?;
         let token = read_token_from_env()?;
         Self::parse(&url, token)
     }
@@ -126,7 +126,7 @@ impl Endpoint {
         })
     }
 
-    /// Only Zeron's own `/mcp` endpoint serves 2026 `subscriptions/listen`.
+    /// Only Nia's own `/mcp` endpoint serves 2026 `subscriptions/listen`.
     fn should_listen_for_changes(&self) -> bool {
         self.path == "/mcp"
     }
@@ -1048,9 +1048,9 @@ fn forward_request_with_deadline(
 
     if !answered {
         let why = match result {
-            Ok(401) => "the Zeron engine no longer knows this agent's run (it restarted?)".to_owned(),
-            Ok(status) => format!("the Zeron engine answered HTTP {status}"),
-            Err(err) => format!("the Zeron engine can't be reached: {err}"),
+            Ok(401) => "the Nia engine no longer knows this agent's run (it restarted?)".to_owned(),
+            Ok(status) => format!("the Nia engine answered HTTP {status}"),
+            Err(err) => format!("the Nia engine can't be reached: {err}"),
         };
         write_line(out, &failure(id, why));
     }
@@ -1062,12 +1062,12 @@ fn forward_request_with_deadline(
 fn listen_for_changes(endpoint: Endpoint, out: Out) {
     let body = json!({
         "jsonrpc": "2.0",
-        "id": "zeron-proxy-listen",
+        "id": "nia-proxy-listen",
         "method": "subscriptions/listen",
         "params": {
             "_meta": {
                 "io.modelcontextprotocol/protocolVersion": LISTEN_VERSION,
-                "io.modelcontextprotocol/clientInfo": { "name": "zeron-mcp-proxy", "version": env!("CARGO_PKG_VERSION") },
+                "io.modelcontextprotocol/clientInfo": { "name": "nia-mcp-proxy", "version": env!("CARGO_PKG_VERSION") },
                 "io.modelcontextprotocol/clientCapabilities": {},
             },
             "notifications": { "toolsListChanged": true },

@@ -16,10 +16,10 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
-use zeron_doc::{MessageStatus, SessionCommandPayload};
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls, TurnControl};
-use zeron_proto::{
+use nia_doc::{MessageStatus, SessionCommandPayload};
+use nia_engine::{EngineCore, HarnessRegistry};
+use nia_harness::{Harness, HarnessError, RunControls, TurnControl};
+use nia_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SessionStatus, SteeringMode, ToolCall,
 };
@@ -247,7 +247,7 @@ fn request(prompt: &str) -> RunRequest {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        nia_mcp_only: false,
         attachments: Vec::new(),
         worktree: None,
         resume: None,
@@ -459,7 +459,7 @@ async fn a_message_from_another_chat_never_stops_the_command() {
     )
     .await;
     let message =
-        zeron_proto::agent_messages::agent_message("Coordinator (139d8682)", "139d8682", "status?");
+        nia_proto::agent_messages::agent_message("Coordinator (139d8682)", "139d8682", "status?");
     steer(&rig, &message, "m-agent");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(read(&rig).len(), 1, "it waits for the command");

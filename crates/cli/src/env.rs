@@ -1,11 +1,11 @@
-//! The relay endpoint `zeron` resolves from its environment.
+//! The relay endpoint `nia` resolves from its environment.
 //!
 //! The self-hosted relay (`relay/`) replaced the hosted Workers edge: the
 //! deployment behind it is gone, so the default is the relay's own local
 //! address and every deployment is configured explicitly.
 //!
-//!   ZERON_RELAY_URL   the relay's base URL (`http://127.0.0.1:27641`)
-//!   ZERON_EDGE_URL    the old name for the same thing, still honoured
+//!   NIA_RELAY_URL   the relay's base URL (`http://127.0.0.1:27641`)
+//!   NIA_EDGE_URL    the old name for the same thing, still honoured
 //!   <data>/relay-url  the same for a launch with no environment (a GUI)
 
 /// The relay's default address: a relay started with `npm start` in `relay/`.
@@ -16,7 +16,7 @@ pub const DEFAULT_RELAY_URL: &str = "http://127.0.0.1:27641";
 /// wins over it.
 pub const RELAY_FILE: &str = "relay-url";
 
-/// The relay's base URL: `ZERON_RELAY_URL`, else the legacy `ZERON_EDGE_URL`,
+/// The relay's base URL: `NIA_RELAY_URL`, else the legacy `NIA_EDGE_URL`,
 /// else `<data dir>/relay-url`, else [`DEFAULT_RELAY_URL`].
 pub fn relay_url_from_env() -> String {
     resolve(|key| std::env::var(key).ok(), relay_url_file(&crate::paths::data_dir()))
@@ -45,11 +45,9 @@ pub fn relay_url_from(var: impl Fn(&str) -> Option<String>) -> String {
 }
 
 fn configured(var: impl Fn(&str) -> Option<String>) -> Option<String> {
-    let set = |key: &str| var(key).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-    // `ZERON_ZGX_EDGE` is the desktop app's former name for the same thing.
-    set("ZERON_RELAY_URL")
-        .or_else(|| set("ZERON_ZGX_EDGE"))
-        .or_else(|| set("ZERON_EDGE_URL"))
+    nia_env::var_from(&var, "RELAY_URL")
+        .or_else(|| nia_env::var_from(&var, "ZGX_EDGE"))
+        .or_else(|| nia_env::var_from(&var, "EDGE_URL"))
 }
 
 /// `<data dir>/relay-url`, when it names one.
@@ -59,9 +57,9 @@ pub fn relay_url_file(data_dir: &std::path::Path) -> Option<String> {
     (!url.is_empty()).then(|| url.trim_end_matches('/').to_owned())
 }
 
-/// The engine's IPC port: `ZERON_IPC_PORT`, else 27654.
+/// The engine's IPC port: `NIA_IPC_PORT`, else 27654.
 pub fn ipc_port_from_env() -> u16 {
-    ipc_port_from(std::env::var("ZERON_IPC_PORT").ok().as_deref())
+    ipc_port_from(nia_env::var("IPC_PORT").as_deref())
 }
 
 /// [`ipc_port_from_env`] from the variable's value.
@@ -93,8 +91,8 @@ mod tests {
     fn the_relay_url_wins_over_the_legacy_name() {
         assert_eq!(
             relay_url_from(env(&[
-                ("ZERON_RELAY_URL", "https://relay.example"),
-                ("ZERON_EDGE_URL", "https://old.example"),
+                ("NIA_RELAY_URL", "https://relay.example"),
+                ("NIA_EDGE_URL", "https://old.example"),
             ])),
             "https://relay.example"
         );
@@ -103,7 +101,7 @@ mod tests {
     #[test]
     fn the_legacy_edge_url_is_still_honoured() {
         assert_eq!(
-            relay_url_from(env(&[("ZERON_EDGE_URL", "https://old.example")])),
+            relay_url_from(env(&[("NIA_EDGE_URL", "https://old.example")])),
             "https://old.example"
         );
     }
@@ -111,10 +109,10 @@ mod tests {
     #[test]
     fn a_blank_override_is_no_override() {
         assert_eq!(
-            relay_url_from(env(&[("ZERON_RELAY_URL", "  "), ("ZERON_EDGE_URL", "https://old.example")])),
+            relay_url_from(env(&[("NIA_RELAY_URL", "  "), ("NIA_EDGE_URL", "https://old.example")])),
             "https://old.example"
         );
-        assert_eq!(relay_url_from(env(&[("ZERON_RELAY_URL", " "), ("ZERON_EDGE_URL", "")])), DEFAULT_RELAY_URL);
+        assert_eq!(relay_url_from(env(&[("NIA_RELAY_URL", " "), ("NIA_EDGE_URL", "")])), DEFAULT_RELAY_URL);
     }
 
     #[test]
@@ -131,7 +129,7 @@ mod tests {
     fn the_environment_wins_over_the_file() {
         let file = Some("https://from-file.example".to_owned());
         assert_eq!(
-            resolve(env(&[("ZERON_RELAY_URL", "https://from-env.example")]), file.clone()),
+            resolve(env(&[("NIA_RELAY_URL", "https://from-env.example")]), file.clone()),
             "https://from-env.example"
         );
         assert_eq!(resolve(env(&[]), file), "https://from-file.example");

@@ -1,7 +1,7 @@
 //! The tool catalog and its dispatch.
 //!
 //! Every tool is a thin composition of engine reads/writes from
-//! [`Zeron`]; the only logic that lives here is argument resolution (chat
+//! [`Nia`]; the only logic that lives here is argument resolution (chat
 //! by prefix, project by path), sender attribution, and the "how do I
 //! deliver a message to a chat in this state" choice the composer makes
 //! for humans.
@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use zeron_doc::{SessionCommandPayload, TranscriptWindow};
-use zeron_proto::{
+use nia_doc::{SessionCommandPayload, TranscriptWindow};
+use nia_proto::{
     AccessMode, Chat, ChatConfig, HarnessId, ReasoningLevel, RunRequest, SandboxLevel, Session, SessionStatus,
     Space, UserInputAnswer,
 };
 
 use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
-use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Zeron, session_for, short};
+use crate::nia::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Nia, session_for, short};
 
 mod commands;
 mod delegation;
@@ -45,7 +45,7 @@ pub struct ToolDef {
     pub input_schema: Value,
 }
 
-/// Result returned by [`Tools::call_mcp`]: either a structured Zeron value
+/// Result returned by [`Tools::call_mcp`]: either a structured Nia value
 /// (formatted as text + `structuredContent`) or a native external MCP
 /// `CallToolResult` forwarded intact (preserving image/audio/resource blocks,
 /// `structuredContent`, and `isError`).
@@ -62,7 +62,7 @@ pub struct AuthenticatedToolDispatch {
     pub server: String,
     pub tool: String,
     pub badge: Option<Value>,
-    /// True when dispatched through the `zeron` CLI transport (`X-Zeron-Cli: 1`,
+    /// True when dispatched through the `nia` CLI transport (`X-Nia-Cli: 1`,
     /// a `CliOnly` grant, the private Unix domain socket, or `/mcp/pool/*`),
     /// false for native MCP tool calls.
     pub from_cli: bool,
@@ -105,9 +105,9 @@ impl Drop for BlockingWaitGuard {
     }
 }
 
-/// Enrich a serialized Zeron tool schema JSON object with any inline guide
+/// Enrich a serialized Nia tool schema JSON object with any inline guide
 /// (`show_visual` gets `"guide": SHOW_VISUAL_GUIDE`). Shared between
-/// `zeron_discover` and `zeron tool schema --json`.
+/// `nia_discover` and `nia tool schema --json`.
 pub(crate) fn enrich_tool_schema(mut tool_json: Value) -> Value {
     if tool_json.get("name").and_then(Value::as_str) == Some(SHOW_VISUAL)
         && let Some(obj) = tool_json.as_object_mut()
@@ -118,7 +118,7 @@ pub(crate) fn enrich_tool_schema(mut tool_json: Value) -> Value {
 }
 
 pub struct Tools {
-    zeron: Arc<Zeron>,
+    nia: Arc<Nia>,
     pool: Option<Arc<dyn crate::pool::ExternalMcpPool>>,
     revocation: std::sync::OnceLock<Arc<crate::pool::GrantRevocation>>,
     grant_id: std::sync::OnceLock<u64>,
@@ -174,7 +174,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: DEVICE_STATS,
-            description: "One device's machine stats, asked live of that device (local when omitted): OS (name, version, kernel, architecture), CPU (model, physical and logical cores), memory (total and available bytes), storage (the volumes holding Zeron's data and the home folder, plus every local volume: mount point, filesystem, total/available/used bytes), GPU names where the platform says them cheaply, uptime, load average (Unix), battery, and the Zeron engine version. Any field is null when that machine can't say. Another device answers within about 5 s, or the error says it's offline (with when it was last seen) or its Zeron is too old. Reports are cached for 5 s.",
+            description: "One device's machine stats, asked live of that device (local when omitted): OS (name, version, kernel, architecture), CPU (model, physical and logical cores), memory (total and available bytes), storage (the volumes holding Nia's data and the home folder, plus every local volume: mount point, filesystem, total/available/used bytes), GPU names where the platform says them cheaply, uptime, load average (Unix), battery, and the Nia engine version. Any field is null when that machine can't say. Another device answers within about 5 s, or the error says it's offline (with when it was last seen) or its Nia is too old. Reports are cached for 5 s.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
         },
         ToolDef {
@@ -408,18 +408,18 @@ fn catalog() -> Vec<ToolDef> {
 /// Compact 2-tool MCP bridge names (exposed by `tools/list` when
 /// `Origin::compact_bridge` is set, e.g. for sandboxed Codex runs whose shell
 /// cannot reach `127.0.0.1`).
-pub const ZERON_DISCOVER: &str = "zeron_discover";
-pub const ZERON_CALL: &str = "zeron_call";
+pub const NIA_DISCOVER: &str = "nia_discover";
+pub const NIA_CALL: &str = "nia_call";
 
 fn compact_bridge_catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
-            name: ZERON_DISCOVER,
-            description: "Discover Zeron tools (chats, devices, commands, visuals, themes, plugins) or connected external MCP server tools, or inspect one tool's full inputSchema. Pass `tool` (plus `server` for external MCP) for full schema; otherwise lists/searches compact summaries.",
+            name: NIA_DISCOVER,
+            description: "Discover Nia tools (chats, devices, commands, visuals, themes, plugins) or connected external MCP server tools, or inspect one tool's full inputSchema. Pass `tool` (plus `server` for external MCP) for full schema; otherwise lists/searches compact summaries.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["zeron", "mcp"], "description": "Target catalog: zeron (default) or mcp (auto-selected when server is set)." },
+                    "kind": { "type": "string", "enum": ["nia", "mcp"], "description": "Target catalog: nia (default) or mcp (auto-selected when server is set)." },
                     "server": { "type": "string", "description": "External MCP server agentName or id." },
                     "search": { "type": "string", "description": "Case-insensitive filter over tool names and descriptions." },
                     "tool": { "type": "string", "description": "Return this tool's full description and inputSchema." },
@@ -428,12 +428,12 @@ fn compact_bridge_catalog() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
-            name: ZERON_CALL,
-            description: "Call a Zeron tool or connected external MCP server tool. Use `zeron_discover` first if unsure of parameters.",
+            name: NIA_CALL,
+            description: "Call a Nia tool or connected external MCP server tool. Use `nia_discover` first if unsure of parameters.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["zeron", "mcp"], "description": "Target: zeron (default) or mcp (auto-selected when server is set)." },
+                    "kind": { "type": "string", "enum": ["nia", "mcp"], "description": "Target: nia (default) or mcp (auto-selected when server is set)." },
                     "server": { "type": "string", "description": "External MCP server agentName or id (required for mcp)." },
                     "tool": { "type": "string", "description": "Tool name." },
                     "arguments": { "type": "object", "description": "Tool arguments object." }
@@ -446,7 +446,7 @@ fn compact_bridge_catalog() -> Vec<ToolDef> {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ZeronDiscoverArgs {
+struct NiaDiscoverArgs {
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -461,7 +461,7 @@ struct ZeronDiscoverArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ZeronCallArgs {
+struct NiaCallArgs {
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -472,7 +472,7 @@ struct ZeronCallArgs {
 }
 
 /// Shows a page in the CALLING chat, so it is offered only to an agent that
-/// Zeron launched (`ZERON_CHAT_ID` set).
+/// Nia launched (`NIA_CHAT_ID` set).
 const SHOW_VISUAL: &str = "show_visual";
 
 /// Shows an image file in the CALLING chat; offered like `show_visual`.
@@ -495,7 +495,7 @@ inside your turn instead.";
 const SHOW_IMAGE_DESCRIPTION: &str = "\
 Show an image file (a screenshot, a rendered chart or diagram, a photo) inline in this chat, above \
 your final text reply; call it before writing that reply, once per image, in the order they should \
-appear. PNG, JPEG, WebP, or GIF, at most 10 MB and 4096 pixels on a side. Zeron copies the file \
+appear. PNG, JPEG, WebP, or GIF, at most 10 MB and 4096 pixels on a side. Nia copies the file \
 into the chat, so it stays visible after the file changes or is deleted. The reader \
 already sees the image, so the reply should not announce or describe it: add only what the image \
 doesn't show.";
@@ -503,7 +503,7 @@ doesn't show.";
 const SHOW_VISUAL_DESCRIPTION: &str = "\
 Show an interactive Luau visual (chart, table, dashboard, diagram, 2D canvas, 3D scene, or GPU shader) \
 inline in this chat above your final reply; call before writing that reply and don't restate it there. \
-For a plain image file use show_image. Call with `guide: true` (or run `zeron tool schema show_visual`) \
+For a plain image file use show_image. Call with `guide: true` (or run `nia tool schema show_visual`) \
 on first use to read the full Luau API, theme tokens, and style rules; otherwise pass `script` and `title`.";
 
 pub(crate) const SHOW_VISUAL_GUIDE: &str = "\
@@ -513,10 +513,10 @@ than prose. The reader already sees it, so the reply should not announce, locate
 only what the visual doesn't say. To show an image file as it is (a screenshot, a photo), use \
 show_image instead.\n\
 \n\
-A visual is a Luau script (Lua 5.1 plus `+=`, `continue`, and `if` expressions). Zeron runs it in a \
+A visual is a Luau script (Lua 5.1 plus `+=`, `continue`, and `if` expressions). Nia runs it in a \
 sandbox (no I/O or network; math.random is seeded, so data is the same on every render) and renders \
-what it returns with Zeron's own native interface. Build data and state at the top level, then return \
-a view function. Zeron calls the view again after every handler, so handlers just assign to state:\n\
+what it returns with Nia's own native interface. Build data and state at the top level, then return \
+a view function. Nia calls the view again after every handler, so handlers just assign to state:\n\
 \n\
 local s = ui.state { metric = \"p95\" }\n\
 local data = { { region = \"us-east\", p95 = 182, p99 = 240 }, { region = \"eu-west\", p95 = 140, p99 = 210 } }\n\
@@ -530,7 +530,7 @@ return function()\n\
   }\n\
 end\n\
 \n\
-Zeron runs the script before showing it (setup, render, every draw, and each tab, toggle, slider, and \
+Nia runs the script before showing it (setup, render, every draw, and each tab, toggle, slider, and \
 button once) and returns the first error with its line; fix it and call again.\n\
 \n\
 Nodes are props tables: children are the array part, strings are plain text, nil and false children \
@@ -568,7 +568,7 @@ radians clockwise from 3 o'clock), g:text(x, y, str, { size, color, weight, alig
 effects with it); t is seconds, and animate = true redraws every frame while visible.\n\
 - ui.scene { height = 320, draw = function(s, t) ... end, orbit = true, spin = 0.3 (turntable \
 radians per second), camera = { yaw = 0.6, pitch = 0.45, zoom = 1 }, animate = bool }: real 3D, y up, \
-rendered on the GPU with depth, soft shadows from a key light, and bloom. Zeron frames the camera on \
+rendered on the GPU with depth, soft shadows from a key light, and bloom. Nia frames the camera on \
 your geometry and the reader drags to orbit. Solids (box, sphere, cylinder, surface, mesh) take \
 material props: roughness (0 mirror to 1 matte), metal (0-1), glow (emits its color and blooms; \
 use for lamps, beams, highlights), glass = true (refracts what's behind it; ior = 1.5, dispersion \
@@ -637,7 +637,7 @@ Style, enforced: layout nodes have no fill, border, shadow, padding, or font pro
 of the reply, not a widget, so lay content directly on the chat with type, spacing, and alignment: no \
 cards, tiles, boxed panels, banners, or canvas backgrounds. Stats are a row of plain ui.stat figures; \
 a chart is a plain heading, then the chart; separate sections with gap or one ui.rule. Text renders \
-in Zeron's interface font at the reader's text size: body for most text, sm and xs for labels and \
+in Nia's interface font at the reader's text size: body for most text, sm and xs for labels and \
 notes, lg and xl for headings, 2xl for a headline figure. The width is the reply column (about 720px, \
 as narrow as 360px), so lay out fluidly with grow, wrap, and grid, and give charts, canvases, and \
 scenes heights of 160-420px.";
@@ -662,7 +662,7 @@ async fn read_visual_assets(
     cwd: Option<&str>,
 ) -> anyhow::Result<serde_json::Map<String, Value>> {
     use base64::Engine as _;
-    use zeron_proto::{
+    use nia_proto::{
         VISUAL_MAX_ASSET_BYTES as MAX_ASSET_BYTES, VISUAL_MAX_ASSETS as MAX_ASSETS,
         VISUAL_MAX_TOTAL_ASSET_BYTES as MAX_TOTAL_ASSET_BYTES,
         valid_visual_asset_name as valid_name,
@@ -729,7 +729,7 @@ async fn read_visual_assets(
 /// directory), bounded however the file changes (or lies about its size).
 async fn read_image(path: &str, cwd: Option<&str>) -> anyhow::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt as _;
-    use zeron_proto::IMAGE_MAX_BYTES;
+    use nia_proto::IMAGE_MAX_BYTES;
     let resolved = resolve_tool_path(path, cwd);
     let too_large = || anyhow::anyhow!("{path} is over {} MB", IMAGE_MAX_BYTES / (1024 * 1024));
     let metadata = tokio::fs::metadata(&resolved)
@@ -976,11 +976,11 @@ fn status_of(session: Option<&Session>) -> (String, Option<i64>) {
         return ("idle".into(), None);
     };
     let age = chrono::Utc::now() - session.updated_at;
-    let label = match zeron_proto::view::effective_indicator(Some(session), chrono::Utc::now()) {
-        zeron_proto::view::Indicator::Working => "working",
-        zeron_proto::view::Indicator::AwaitingInput => "awaitingInput",
-        zeron_proto::view::Indicator::Errored => "errored",
-        zeron_proto::view::Indicator::None => "idle",
+    let label = match nia_proto::view::effective_indicator(Some(session), chrono::Utc::now()) {
+        nia_proto::view::Indicator::Working => "working",
+        nia_proto::view::Indicator::AwaitingInput => "awaitingInput",
+        nia_proto::view::Indicator::Errored => "errored",
+        nia_proto::view::Indicator::None => "idle",
     };
     (label.into(), Some(age.num_seconds().max(0)))
 }
@@ -993,7 +993,7 @@ fn summarize_chat(chat: &Chat, spaces: &[Space], sessions: &[Session]) -> Value 
     let session = session_for(sessions, chat);
     let (_, status_age) = status_of(session.as_ref());
     let now = chrono::Utc::now();
-    let status = zeron_proto::view::display_status(chat, session.as_ref(), now);
+    let status = nia_proto::view::display_status(chat, session.as_ref(), now);
     json!({
         "id": chat.id,
         "title": chat.title,
@@ -1013,10 +1013,10 @@ fn summarize_chat(chat: &Chat, spaces: &[Space], sessions: &[Session]) -> Value 
         "childKind": chat.child_kind,
         "status": status,
         "sessionStatus": session.as_ref().map(|s| s.status),
-        "statusStale": session.as_ref().is_some_and(|s| zeron_proto::view::session_stale(s, now)),
+        "statusStale": session.as_ref().is_some_and(|s| nia_proto::view::session_stale(s, now)),
         "lastTurnOutcome": session.as_ref().and_then(|s| s.last_turn_outcome),
         "terminalActivity": session.as_ref().and_then(|s| s.terminal_activity.as_ref()),
-        "waitingOn": zeron_proto::view::waiting(session.as_ref(), now).map(|w| &w.on),
+        "waitingOn": nia_proto::view::waiting(session.as_ref(), now).map(|w| &w.on),
         "statusAgeSecs": status_age,
         "lastMessageAt": chat.last_message_at,
         "lastMessagePreview": chat.last_message_preview,
@@ -1027,16 +1027,16 @@ fn summarize_chat(chat: &Chat, spaces: &[Space], sessions: &[Session]) -> Value 
 // ---- dispatch ----------------------------------------------------------------
 
 impl Tools {
-    pub fn new(zeron: Arc<Zeron>) -> Self {
-        Self::with_pool(zeron, None)
+    pub fn new(nia: Arc<Nia>) -> Self {
+        Self::with_pool(nia, None)
     }
 
     pub fn with_pool(
-        zeron: Arc<Zeron>,
+        nia: Arc<Nia>,
         pool: Option<Arc<dyn crate::pool::ExternalMcpPool>>,
     ) -> Self {
         Self {
-            zeron,
+            nia,
             pool,
             revocation: std::sync::OnceLock::new(),
             grant_id: std::sync::OnceLock::new(),
@@ -1073,9 +1073,9 @@ impl Tools {
     pub(crate) fn session_scope(&self) -> crate::pool::SessionScope {
         match self.revocation.get() {
             Some(rev) => {
-                crate::pool::SessionScope::from_origin_with_revocation(self.zeron.origin(), rev.clone())
+                crate::pool::SessionScope::from_origin_with_revocation(self.nia.origin(), rev.clone())
             }
-            None => crate::pool::SessionScope::from_origin(self.zeron.origin()),
+            None => crate::pool::SessionScope::from_origin(self.nia.origin()),
         }
     }
 
@@ -1103,7 +1103,7 @@ impl Tools {
         peer_pid: Option<u32>,
     ) -> bool {
         let emit = || {
-            if let Some(chat_id) = self.zeron.origin().chat_id.as_deref()
+            if let Some(chat_id) = self.nia.origin().chat_id.as_deref()
                 && let Some(obs) = &self.dispatch_observer
             {
                 let (exec_doc_id, execution_key) = match self.exec_target.get() {
@@ -1146,7 +1146,7 @@ impl Tools {
     }
 
     fn enter_blocking_wait(&self) -> Option<BlockingWaitGuard> {
-        let chat_id = self.zeron.origin().chat_id.as_deref()?;
+        let chat_id = self.nia.origin().chat_id.as_deref()?;
         let obs = self.wait_observer.as_ref()?.clone();
         let wait_id = NEXT_WAIT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         obs(chat_id, wait_id, true);
@@ -1158,9 +1158,9 @@ impl Tools {
     }
 
     /// Whether this origin is allowed to invoke external MCP servers through
-    /// Zeron's pooled dispatch.
+    /// Nia's pooled dispatch.
     pub fn allows_external_pool_calls(&self) -> bool {
-        self.zeron.origin().allows_external_pool_calls()
+        self.nia.origin().allows_external_pool_calls()
     }
 
     /// Agent names of currently ready external MCP servers in the engine pool.
@@ -1174,13 +1174,13 @@ impl Tools {
     /// Whether the host launched this server's agent without its own
     /// subagent tools, so `initialize` says to delegate through chats.
     pub fn side_chats_only(&self) -> bool {
-        self.zeron.origin().side_chats_only
+        self.nia.origin().side_chats_only
     }
 
     /// How this server's agent works with others: only a chat's has anyone
     /// to be woken as.
     pub fn delegation(&self) -> Delegation {
-        let origin = self.zeron.origin();
+        let origin = self.nia.origin();
         match origin.chat_id {
             Some(_) => origin.delegation,
             None => Delegation::Off,
@@ -1190,12 +1190,12 @@ impl Tools {
     /// Whether this server's agent is offered `wait_on_background`: a
     /// chat's, on a runtime that wakes it as background work ends.
     pub fn waits_on_background(&self) -> bool {
-        let origin = self.zeron.origin();
+        let origin = self.nia.origin();
         origin.chat_id.is_some() && origin.waits_on_background
     }
 
     pub fn list(&self) -> Vec<ToolDef> {
-        let in_chat = self.zeron.origin().chat_id.is_some();
+        let in_chat = self.nia.origin().chat_id.is_some();
         let waits = self.waits_on_background();
         let has_pool = self.pool.is_some() && self.allows_external_pool_calls();
         let mut tools = catalog();
@@ -1212,15 +1212,15 @@ impl Tools {
     }
 
     /// Whether this server exposes only the 2-tool compact discovery/call
-    /// bridge (`zeron_discover` + `zeron_call`) on MCP `tools/list`.
+    /// bridge (`nia_discover` + `nia_call`) on MCP `tools/list`.
     pub fn is_compact_bridge(&self) -> bool {
-        self.zeron.origin().compact_bridge
+        self.nia.origin().compact_bridge
     }
 
     /// Tool definitions returned for MCP `tools/list`. When `compact_bridge`
     /// is enabled and `full_override` is false, returns only the 2 compact
     /// bridge tools (~850 bytes total) instead of the full 58-tool catalog.
-    /// CLI callers pass `full_override = true` (`X-Zeron-Cli: 1`).
+    /// CLI callers pass `full_override = true` (`X-Nia-Cli: 1`).
     pub async fn list_for_mcp(&self, full_override: bool) -> Vec<ListedTool> {
         self.list_for_mcp_with_source(full_override, None)
             .await
@@ -1233,7 +1233,7 @@ impl Tools {
         peer_pid: Option<u32>,
     ) -> Result<Vec<ListedTool>, String> {
         if full_override
-            && !self.notify_authenticated_dispatch("zeron", "tool.list", None, true, peer_pid)
+            && !self.notify_authenticated_dispatch("nia", "tool.list", None, true, peer_pid)
         {
             return Err("grant revoked".into());
         }
@@ -1247,7 +1247,7 @@ impl Tools {
     }
 
     pub fn has(&self, name: &str) -> bool {
-        matches!(name, ZERON_DISCOVER | ZERON_CALL) || self.list().iter().any(|t| t.name == name)
+        matches!(name, NIA_DISCOVER | NIA_CALL) || self.list().iter().any(|t| t.name == name)
     }
 
     /// Execute a tool for MCP `tools/call`, preserving native external
@@ -1280,14 +1280,14 @@ impl Tools {
                 }
                 self.mcp_call_raw(parsed).await.map(ToolOutcome::Raw)
             }
-            ZERON_CALL => Box::pin(self.zeron_call_outcome(args, from_cli, peer_pid)).await,
+            NIA_CALL => Box::pin(self.nia_call_outcome(args, from_cli, peer_pid)).await,
             _ => {
-                let badge = zeron_proto::delegation::badge(&zeron_proto::ToolCall::Mcp {
-                    server: "zeron".into(),
+                let badge = nia_proto::delegation::badge(&nia_proto::ToolCall::Mcp {
+                    server: "nia".into(),
                     tool: name.to_owned(),
                     input: Some(args.clone()),
                 });
-                if !self.notify_authenticated_dispatch("zeron", name, badge, from_cli, peer_pid) {
+                if !self.notify_authenticated_dispatch("nia", name, badge, from_cli, peer_pid) {
                     return Err("grant revoked".into());
                 }
                 self.call(name, args).await.map(ToolOutcome::Value)
@@ -1301,8 +1301,8 @@ impl Tools {
         // (Boxed: one frame held every tool's future, and the largest of them
         // set how deep a debug build's 2 MB test thread went.)
         let result = match name {
-            ZERON_DISCOVER => return Box::pin(self.zeron_discover(args)).await,
-            ZERON_CALL => return Box::pin(self.zeron_call(args)).await,
+            NIA_DISCOVER => return Box::pin(self.nia_discover(args)).await,
+            NIA_CALL => return Box::pin(self.nia_call(args)).await,
             "whoami" => self.whoami().await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
@@ -1360,8 +1360,8 @@ impl Tools {
         result.map_err(|e| format!("{e:#}"))
     }
 
-    async fn zeron_discover(&self, raw: Value) -> Result<Value, String> {
-        let args: ZeronDiscoverArgs =
+    async fn nia_discover(&self, raw: Value) -> Result<Value, String> {
+        let args: NiaDiscoverArgs =
             serde_json::from_value(if raw.is_null() { json!({}) } else { raw })
                 .map_err(|e| format!("invalid arguments: {e}"))?;
         let has_server = args
@@ -1370,15 +1370,15 @@ impl Tools {
             .is_some_and(|s| !s.trim().is_empty());
         let kind = match args.kind.as_deref().map(str::trim) {
             Some("mcp") => "mcp",
-            Some("zeron") => "zeron",
+            Some("nia") => "nia",
             Some("") | None => {
                 if has_server {
                     "mcp"
                 } else {
-                    "zeron"
+                    "nia"
                 }
             }
-            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"zeron\" or \"mcp\")")),
+            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"nia\" or \"mcp\")")),
         };
         if kind == "mcp" {
             return self
@@ -1396,7 +1396,7 @@ impl Tools {
                 .iter()
                 .find(|t| t.name == target)
                 .or_else(|| all.iter().find(|t| t.name.eq_ignore_ascii_case(target)))
-                .ok_or_else(|| format!("Zeron tool '{target}' not found"))?;
+                .ok_or_else(|| format!("Nia tool '{target}' not found"))?;
             let out = serde_json::to_value(found).map_err(|e| e.to_string())?;
             return Ok(enrich_tool_schema(out));
         }
@@ -1409,7 +1409,7 @@ impl Tools {
         let tools: Vec<Value> = all
             .iter()
             .filter_map(|t| {
-                // `mcp_tools`/`mcp_call` are redundant with `zeron_discover`/`zeron_call`.
+                // `mcp_tools`/`mcp_call` are redundant with `nia_discover`/`nia_call`.
                 if matches!(t.name.as_str(), mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL) {
                     return None;
                 }
@@ -1436,13 +1436,13 @@ impl Tools {
         }))
     }
 
-    async fn zeron_call_outcome(
+    async fn nia_call_outcome(
         &self,
         raw: Value,
         from_cli: bool,
         peer_pid: Option<u32>,
     ) -> Result<ToolOutcome, String> {
-        let args: ZeronCallArgs =
+        let args: NiaCallArgs =
             serde_json::from_value(if raw.is_null() { json!({}) } else { raw })
                 .map_err(|e| format!("invalid arguments: {e}"))?;
         let tool = args.tool.trim().to_owned();
@@ -1457,15 +1457,15 @@ impl Tools {
             .map(str::to_owned);
         let kind = match args.kind.as_deref().map(str::trim) {
             Some("mcp") => "mcp",
-            Some("zeron") => "zeron",
+            Some("nia") => "nia",
             Some("") | None => {
                 if server.is_some() {
                     "mcp"
                 } else {
-                    "zeron"
+                    "nia"
                 }
             }
-            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"zeron\" or \"mcp\")")),
+            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"nia\" or \"mcp\")")),
         };
         let arguments = if args.arguments.is_null() {
             json!({})
@@ -1487,17 +1487,17 @@ impl Tools {
                 .await
                 .map(ToolOutcome::Raw);
         }
-        if matches!(tool.as_str(), ZERON_DISCOVER | ZERON_CALL) {
+        if matches!(tool.as_str(), NIA_DISCOVER | NIA_CALL) {
             return Err(format!("call `{tool}` directly rather than recursively"));
         }
         if !self.has(&tool) && !is_plugin_tool_name(&tool) {
-            return Err(format!("unknown Zeron tool: {tool}"));
+            return Err(format!("unknown Nia tool: {tool}"));
         }
         Box::pin(self.call_mcp_with_source(&tool, arguments, from_cli, peer_pid)).await
     }
 
-    async fn zeron_call(&self, raw: Value) -> Result<Value, String> {
-        match Box::pin(self.zeron_call_outcome(raw, false, None)).await? {
+    async fn nia_call(&self, raw: Value) -> Result<Value, String> {
+        match Box::pin(self.nia_call_outcome(raw, false, None)).await? {
             ToolOutcome::Value(v) => Ok(v),
             ToolOutcome::Raw(result) => {
                 if result.is_error {
@@ -1556,14 +1556,14 @@ impl Tools {
     }
 
     async fn whoami(&self) -> anyhow::Result<Value> {
-        let origin = self.zeron.origin().clone();
-        let local_device = self.zeron.local_device_id().await?;
-        let engine = self.zeron.engine_info().await.unwrap_or(Value::Null);
+        let origin = self.nia.origin().clone();
+        let local_device = self.nia.local_device_id().await?;
+        let engine = self.nia.engine_info().await.unwrap_or(Value::Null);
         let chat = match origin.chat_id.as_deref() {
-            Some(id) => match self.zeron.resolve_chat(id).await {
+            Some(id) => match self.nia.resolve_chat(id).await {
                 Ok(chat) => {
                     let (spaces, sessions) =
-                        tokio::try_join!(self.zeron.spaces(), self.zeron.sessions())?;
+                        tokio::try_join!(self.nia.spaces(), self.nia.sessions())?;
                     summarize_chat(&chat, &spaces, &sessions)
                 }
                 Err(_) => json!({ "id": id }),
@@ -1585,7 +1585,7 @@ impl Tools {
 
     async fn list_devices(&self) -> anyhow::Result<Value> {
         let (devices, local) =
-            tokio::try_join!(self.zeron.devices(), self.zeron.local_device_id())?;
+            tokio::try_join!(self.nia.devices(), self.nia.local_device_id())?;
         let now = chrono::Utc::now();
         Ok(json!({
             "devices": devices.iter().map(|d| json!({
@@ -1606,20 +1606,20 @@ impl Tools {
     /// old, no answer); only this engine lacking the method is said here.
     async fn device_stats(&self, args: DeviceArgs) -> anyhow::Result<Value> {
         let (devices, local) =
-            tokio::try_join!(self.zeron.devices(), self.zeron.local_device_id())?;
-        let device = self.zeron.resolve_device_id(args.device.as_deref()).await?;
+            tokio::try_join!(self.nia.devices(), self.nia.local_device_id())?;
+        let device = self.nia.resolve_device_id(args.device.as_deref()).await?;
         let mut params = json!({});
         if device != local {
             params["targetDeviceId"] = json!(device);
         }
         let stats = match self
-            .zeron
-            .call_rpc(zeron_rpc::methods::DEVICE_STATS, params)
+            .nia
+            .call_rpc(nia_rpc::methods::DEVICE_STATS, params)
             .await
         {
             Ok(stats) => stats,
-            Err(zeron_rpc::RpcError::UnknownMethod(_)) => anyhow::bail!(
-                "This device's running Zeron is too old to report stats: update Zeron and restart it"
+            Err(nia_rpc::RpcError::UnknownMethod(_)) => anyhow::bail!(
+                "This device's running Nia is too old to report stats: update Nia and restart it"
             ),
             Err(error) => anyhow::bail!("{error}"),
         };
@@ -1631,9 +1631,9 @@ impl Tools {
     }
 
     async fn list_projects(&self, args: DeviceArgs) -> anyhow::Result<Value> {
-        let (mut spaces, devices) = tokio::try_join!(self.zeron.spaces(), self.zeron.devices())?;
+        let (mut spaces, devices) = tokio::try_join!(self.nia.spaces(), self.nia.devices())?;
         if let Some(device) = args.device.as_deref() {
-            let device = self.zeron.resolve_device_id(Some(device)).await?;
+            let device = self.nia.resolve_device_id(Some(device)).await?;
             spaces.retain(|s| s.device_id == device);
         }
         let device_name = |id: &str| devices.iter().find(|d| d.id == id).map(|d| d.name.clone());
@@ -1651,10 +1651,10 @@ impl Tools {
 
     async fn list_harnesses(&self, args: DeviceArgs) -> anyhow::Result<Value> {
         let device = match args.device.as_deref() {
-            Some(key) => Some(self.zeron.resolve_device_id(Some(key)).await?),
+            Some(key) => Some(self.nia.resolve_device_id(Some(key)).await?),
             None => None,
         };
-        let harnesses = self.zeron.harnesses_on(device.as_deref()).await?;
+        let harnesses = self.nia.harnesses_on(device.as_deref()).await?;
         Ok(json!({
             "harnesses": harnesses.iter().map(|h| json!({
                 "id": h.id,
@@ -1675,10 +1675,10 @@ impl Tools {
         let harness: HarnessId =
             parse_enum("harness", &args.harness).map_err(anyhow::Error::msg)?;
         let device = match args.device.as_deref() {
-            Some(key) => Some(self.zeron.resolve_device_id(Some(key)).await?),
+            Some(key) => Some(self.nia.resolve_device_id(Some(key)).await?),
             None => None,
         };
-        let models = self.zeron.models_on(harness, device.as_deref()).await?;
+        let models = self.nia.models_on(harness, device.as_deref()).await?;
         Ok(json!({
             "harness": harness,
             "models": models.iter().map(|m| json!({
@@ -1692,27 +1692,27 @@ impl Tools {
 
     async fn list_chats(&self, args: ListChatsArgs) -> anyhow::Result<Value> {
         let (mut chats, spaces, sessions) = tokio::try_join!(
-            self.zeron.chats(),
-            self.zeron.spaces(),
-            self.zeron.sessions()
+            self.nia.chats(),
+            self.nia.spaces(),
+            self.nia.sessions()
         )?;
         if let Some(project) = args.project.as_deref() {
             let (space, _) = self
-                .zeron
+                .nia
                 .resolve_target(Some(project), args.device.as_deref())
                 .await?;
             let space = space.expect("project provided");
             chats.retain(|c| c.space_id.as_deref() == Some(space.id.as_str()));
         }
         if args.device.is_some() {
-            let device = self.zeron.resolve_device_id(args.device.as_deref()).await?;
+            let device = self.nia.resolve_device_id(args.device.as_deref()).await?;
             chats.retain(|c| c.device_id == device);
         }
         if !args.include_archived {
             chats.retain(|c| !c.archived);
         }
         if let Some(parent) = args.parent.as_deref() {
-            let parent = self.zeron.resolve_chat(parent).await?;
+            let parent = self.nia.resolve_chat(parent).await?;
             chats.retain(|c| c.parent_chat_id.as_deref() == Some(parent.id.as_str()));
         }
         chats.sort_by(|a, b| {
@@ -1731,12 +1731,12 @@ impl Tools {
     }
 
     async fn get_chat(&self, args: ChatArgs) -> anyhow::Result<Value> {
-        let chat = self.zeron.resolve_chat(&args.chat).await?;
-        let (spaces, sessions) = tokio::try_join!(self.zeron.spaces(), self.zeron.sessions())?;
+        let chat = self.nia.resolve_chat(&args.chat).await?;
+        let (spaces, sessions) = tokio::try_join!(self.nia.spaces(), self.nia.sessions())?;
         let mut summary = summarize_chat(&chat, &spaces, &sessions);
         // The chat's facts don't depend on reaching its host.
         match self
-            .zeron
+            .nia
             .window_of(&chat, TranscriptWindow::tail(1))
             .await
         {
@@ -1772,11 +1772,11 @@ impl Tools {
             None
         } else {
             match explicit_parent {
-                Some(key) => Some(self.zeron.resolve_chat(key).await?.id),
-                None => self.zeron.origin().chat_id.clone(),
+                Some(key) => Some(self.nia.resolve_chat(key).await?.id),
+                None => self.nia.origin().chat_id.clone(),
             }
             // A hidden voice orchestrator creates top-level sessions.
-            .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent))
+            .filter(|parent| !nia_proto::voice::is_orchestrator_chat(parent))
         };
         anyhow::ensure!(
             !matches!(args.kind, Some(ChatKind::Side | ChatKind::Subagent)) || parent_chat_id.is_some(),
@@ -1799,10 +1799,10 @@ impl Tools {
         let mut ceiling = AccessMode::FullAccess;
         let mut sandbox_ceiling = SandboxLevel::DangerFullAccess;
         let mut own: Option<Chat> = None;
-        if let Some(origin) = self.zeron.origin().chat_id.as_deref()
-            && !zeron_proto::voice::is_orchestrator_chat(origin)
+        if let Some(origin) = self.nia.origin().chat_id.as_deref()
+            && !nia_proto::voice::is_orchestrator_chat(origin)
         {
-            let origin = self.zeron.resolve_chat(origin).await?;
+            let origin = self.nia.resolve_chat(origin).await?;
             anyhow::ensure!(
                 origin.parent_chat_id.is_none(),
                 "A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."
@@ -1814,7 +1814,7 @@ impl Tools {
             own = Some(origin);
         }
         if let Some(parent) = parent_chat_id.as_deref() {
-            let parent = self.zeron.resolve_chat(parent).await?;
+            let parent = self.nia.resolve_chat(parent).await?;
             anyhow::ensure!(
                 parent.parent_chat_id.is_none(),
                 "{} is itself a delegated chat: only top-level chats have side chats.",
@@ -1822,7 +1822,7 @@ impl Tools {
             );
         }
         let (space, device_id) = self
-            .zeron
+            .nia
             .resolve_target(args.project.as_deref(), args.device.as_deref())
             .await?;
         // The calling chat's harness and model, for a new chat that names none.
@@ -1839,10 +1839,10 @@ impl Tools {
                 args.project.is_none() && own.device_id == device_id && parent_chat_id.as_deref() == Some(own.id.as_str())
             });
         let space = match inherited.as_ref().and_then(|own| own.space_id.as_deref()) {
-            Some(id) if space.is_none() => self.zeron.spaces().await?.into_iter().find(|s| s.id == id),
+            Some(id) if space.is_none() => self.nia.spaces().await?.into_iter().find(|s| s.id == id),
             _ => space,
         };
-        let harnesses = self.zeron.harnesses_on(Some(&device_id)).await?;
+        let harnesses = self.nia.harnesses_on(Some(&device_id)).await?;
         let harness = match args.harness.as_deref() {
             Some(raw) => {
                 let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
@@ -1855,7 +1855,7 @@ impl Tools {
             None => default_harness(&harnesses).with_context(|| format!("device {device_id}"))?,
         };
         if let Some(model) = args.model.as_deref() {
-            let models = self.zeron.models_on(harness, Some(&device_id)).await?;
+            let models = self.nia.models_on(harness, Some(&device_id)).await?;
             anyhow::ensure!(
                 models.iter().any(|m| m.id == model),
                 "model {model:?} is not offered by {harness:?} on device {device_id}; available: {}",
@@ -1877,7 +1877,7 @@ impl Tools {
                 .and_then(|(_, model)| model)
             {
                 Some(inherited) => self
-                    .zeron
+                    .nia
                     .models_on(harness, Some(&device_id))
                     .await
                     .ok()
@@ -1907,7 +1907,7 @@ impl Tools {
         };
         // Never more than this chat's own: lowered, and the reply says so.
         let (sandbox, access, capped) =
-            zeron_proto::cap_access((asked_sandbox, asked_access), (sandbox_ceiling, ceiling));
+            nia_proto::cap_access((asked_sandbox, asked_access), (sandbox_ceiling, ceiling));
         let capped = capped.then(|| {
             format!(
                 "This chat runs {} in a {} sandbox, so the new chat runs with no more: {}, {} sandbox (asked {}, {}).",
@@ -1956,8 +1956,8 @@ impl Tools {
         if let Some(parent) = &parent_chat_id {
             mutate["parentChatId"] = json!(parent);
             mutate["childKind"] = json!(match kind {
-                ChatKind::Side => zeron_proto::ChildKind::Side,
-                _ => zeron_proto::ChildKind::Subagent,
+                ChatKind::Side => nia_proto::ChildKind::Side,
+                _ => nia_proto::ChildKind::Subagent,
             });
         }
         if let Some(branch) = args
@@ -1980,14 +1980,14 @@ impl Tools {
         // in agreement.
         if space.is_none()
             && cwd.is_none()
-            && self.zeron.devices().await?.iter().any(|d| {
+            && self.nia.devices().await?.iter().any(|d| {
                 d.id == device_id
                     && d.capabilities
                         .iter()
-                        .any(|c| c == zeron_proto::capabilities::PROJECTLESS_SCRATCH_V1)
+                        .any(|c| c == nia_proto::capabilities::PROJECTLESS_SCRATCH_V1)
             })
         {
-            cwd = Some(zeron_proto::projectless::scratch_cwd(
+            cwd = Some(nia_proto::projectless::scratch_cwd(
                 &chat_id,
                 chrono::Utc::now(),
             ));
@@ -1995,14 +1995,14 @@ impl Tools {
         if let Some(cwd) = &cwd {
             mutate["cwd"] = json!(cwd);
         }
-        self.zeron.mutate(mutate).await?;
+        self.nia.mutate(mutate).await?;
         if let Some(title) = args
             .title
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())
         {
-            self.zeron
+            self.nia
                 .mutate(json!({ "op": "renameChat", "chatId": chat_id, "title": title }))
                 .await?;
         }
@@ -2053,8 +2053,8 @@ impl Tools {
                 harness_session_harness: None,
                 parent_chat_id: parent_chat_id.clone(),
                 child_kind: match kind {
-                    ChatKind::Side => Some(zeron_proto::ChildKind::Side),
-                    ChatKind::Subagent => Some(zeron_proto::ChildKind::Subagent),
+                    ChatKind::Side => Some(nia_proto::ChildKind::Side),
+                    ChatKind::Subagent => Some(nia_proto::ChildKind::Subagent),
                     ChatKind::Chat => None,
                 },
                 space_id: space.as_ref().map(|s| s.id.clone()),
@@ -2098,10 +2098,10 @@ impl Tools {
     }
 
     async fn read_chat(&self, args: ReadChatArgs) -> anyhow::Result<Value> {
-        let chat = self.zeron.resolve_chat(&args.chat).await?;
+        let chat = self.nia.resolve_chat(&args.chat).await?;
         let limit = args.limit.unwrap_or(40).clamp(1, 500);
         let view = self
-            .zeron
+            .nia
             .window_of(
                 &chat,
                 TranscriptWindow {
@@ -2138,20 +2138,20 @@ impl Tools {
         if text.is_empty() {
             anyhow::bail!("text is empty");
         }
-        let chat = self.zeron.resolve_chat(&args.chat).await?;
-        if self.zeron.origin().chat_id.as_deref() == Some(chat.id.as_str()) {
+        let chat = self.nia.resolve_chat(&args.chat).await?;
+        if self.nia.origin().chat_id.as_deref() == Some(chat.id.as_str()) {
             anyhow::bail!(
                 "refusing to send a message to your own chat ({})",
                 short(&chat.id)
             );
         }
-        let (spaces, sessions) = tokio::try_join!(self.zeron.spaces(), self.zeron.sessions())?;
+        let (spaces, sessions) = tokio::try_join!(self.nia.spaces(), self.nia.sessions())?;
         // Only a chat with no harness of its own needs its host's catalog:
         // the others are delivered through the doc, host reachable or not.
         let harnesses = if chat.config.is_some() {
             Vec::new()
         } else {
-            self.zeron.harnesses_on(Some(&chat.device_id)).await?
+            self.nia.harnesses_on(Some(&chat.device_id)).await?
         };
         let space = chat
             .space_id
@@ -2224,7 +2224,7 @@ impl Tools {
     }
 
     async fn wait_for_turn(&self, args: WaitArgs) -> anyhow::Result<Value> {
-        let chat = self.zeron.resolve_chat(&args.chat).await?;
+        let chat = self.nia.resolve_chat(&args.chat).await?;
         let pending = self.pending_turns.lock().await.get(&chat.id).cloned();
         let turn = match pending {
             Some(pending) => {
@@ -2247,13 +2247,13 @@ impl Tools {
     }
 
     async fn archive_chat(&self, args: ArchiveArgs) -> anyhow::Result<Value> {
-        let chat = self.zeron.resolve_chat(&args.chat).await?;
+        let chat = self.nia.resolve_chat(&args.chat).await?;
         self.ensure_within_reach(&chat, args.peer).await?;
         let archived = args.archived.unwrap_or(true);
         if archived {
             self.acknowledge_turn(&chat, &json!({ "outcome": "interrupted" })).await;
         }
-        self.zeron
+        self.nia
             .mutate(json!({ "op": "setChatArchived", "chatId": chat.id, "archived": archived }))
             .await?;
         Ok(json!({ "chatId": chat.id, "title": chat.title, "archived": archived }))
@@ -2261,11 +2261,11 @@ impl Tools {
 
     async fn show_visual(&self, args: ShowVisualArgs) -> anyhow::Result<Value> {
         let chat_id = self
-            .zeron
+            .nia
             .origin()
             .chat_id
             .clone()
-            .context("show_visual only works from an agent Zeron launched in a chat")?;
+            .context("show_visual only works from an agent Nia launched in a chat")?;
         if args.guide {
             return Ok(json!({ "guide": SHOW_VISUAL_GUIDE }));
         }
@@ -2275,12 +2275,12 @@ impl Tools {
         if args.title.trim().is_empty() {
             anyhow::bail!("show_visual requires `title`");
         }
-        let cwd = self.zeron.origin().cwd.as_deref();
+        let cwd = self.nia.origin().cwd.as_deref();
         let assets = read_visual_assets(&args.assets, cwd).await?;
         let shown = self
-            .zeron
+            .nia
             .call(
-                zeron_rpc::methods::PUBLISH_VISUAL,
+                nia_rpc::methods::PUBLISH_VISUAL,
                 json!({
                     "chatId": chat_id,
                     "title": args.title,
@@ -2298,21 +2298,21 @@ impl Tools {
     async fn show_image(&self, args: ShowImageArgs) -> anyhow::Result<Value> {
         use base64::Engine as _;
         let chat_id = self
-            .zeron
+            .nia
             .origin()
             .chat_id
             .clone()
-            .context("show_image only works from an agent Zeron launched in a chat")?;
-        let cwd = self.zeron.origin().cwd.as_deref();
+            .context("show_image only works from an agent Nia launched in a chat")?;
+        let cwd = self.nia.origin().cwd.as_deref();
         let bytes = read_image(&args.path, cwd).await?;
         let name = std::path::Path::new(&args.path)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "image".into());
         let shown = self
-            .zeron
+            .nia
             .call(
-                zeron_rpc::methods::PUBLISH_IMAGE,
+                nia_rpc::methods::PUBLISH_IMAGE,
                 json!({
                     "chatId": chat_id,
                     "name": name,
@@ -2328,16 +2328,16 @@ impl Tools {
 
     async fn wait_on_background(&self, args: WaitOnBackgroundArgs) -> anyhow::Result<Value> {
         let chat_id = self
-            .zeron
+            .nia
             .origin()
             .chat_id
             .clone()
-            .context("wait_on_background only works from an agent Zeron launched in a chat")?;
+            .context("wait_on_background only works from an agent Nia launched in a chat")?;
         let waiting = args.waiting.unwrap_or(true);
         let marked = self
-            .zeron
+            .nia
             .call(
-                zeron_rpc::methods::AWAIT_BACKGROUND,
+                nia_rpc::methods::AWAIT_BACKGROUND,
                 json!({ "chatId": chat_id, "taskIds": args.task_ids, "waiting": waiting }),
             )
             .await?;
@@ -2357,10 +2357,10 @@ impl Tools {
     }
 
     async fn interrupt_chat(&self, args: ActArgs) -> anyhow::Result<Value> {
-        let chat = self.zeron.resolve_chat(&args.chat).await?;
+        let chat = self.nia.resolve_chat(&args.chat).await?;
         self.ensure_within_reach(&chat, args.peer).await?;
         let command_id = self
-            .zeron
+            .nia
             .queue_command(&chat.id, &SessionCommandPayload::Interrupt {})
             .await?;
         // (Its own doing: nothing to tell it of.)
@@ -2369,12 +2369,12 @@ impl Tools {
     }
 
     async fn respond_to_input(&self, args: RespondArgs) -> anyhow::Result<Value> {
-        let chat = self.zeron.resolve_chat(&args.chat).await?;
+        let chat = self.nia.resolve_chat(&args.chat).await?;
         self.ensure_within_reach(&chat, args.peer).await?;
         let request_id = match args.request_id {
             Some(id) => id,
             None => self
-                .zeron
+                .nia
                 .window_of(&chat, TranscriptWindow::tail(1))
                 .await?
                 .info
@@ -2396,7 +2396,7 @@ impl Tools {
             })
             .collect();
         let command_id = self
-            .zeron
+            .nia
             .queue_command(
                 &chat.id,
                 &SessionCommandPayload::RespondInput {
@@ -2415,13 +2415,13 @@ impl Tools {
     /// an agent-to-agent message from a typed one. Reply instructions always
     /// use the full id: display prefixes need not uniquely identify a chat.
     async fn attribute(&self, target: &Chat, text: &str) -> String {
-        let Some(origin_id) = self.zeron.origin().chat_id.as_deref() else {
+        let Some(origin_id) = self.nia.origin().chat_id.as_deref() else {
             return text.to_owned();
         };
         if origin_id == target.id {
             return text.to_owned();
         }
-        let title = match self.zeron.resolve_chat(origin_id).await {
+        let title = match self.nia.resolve_chat(origin_id).await {
             Ok(chat) => chat.title,
             Err(_) => None,
         };
@@ -2431,7 +2431,7 @@ impl Tools {
             }
             _ => short(origin_id).to_owned(),
         };
-        zeron_proto::agent_messages::agent_message(&label, origin_id, text)
+        nia_proto::agent_messages::agent_message(&label, origin_id, text)
     }
 
     /// Pick and perform the delivery the composer would. The message is
@@ -2495,7 +2495,7 @@ impl Tools {
                     access: config.as_ref().map(|c| c.access).unwrap_or_default(),
                     plan: config.as_ref().is_some_and(|c| c.plan),
                     code_mode: false,
-                    zeron_mcp_only: false,
+                    nia_mcp_only: false,
                     resume: None,
                     attachments: Vec::new(),
                     worktree: None,
@@ -2505,7 +2505,7 @@ impl Tools {
                     disable_native_subagents: false,
                 };
                 let id = self
-                    .zeron
+                    .nia
                     .queue_command(
                         &chat.id,
                         &SessionCommandPayload::Run {
@@ -2518,7 +2518,7 @@ impl Tools {
             }
             "steer" => {
                 let id = self
-                    .zeron
+                    .nia
                     .queue_command(
                         &chat.id,
                         &SessionCommandPayload::Steer {
@@ -2531,7 +2531,7 @@ impl Tools {
             }
             // A held message keeps its row's id when it's sent.
             _ => {
-                let id = self.zeron.queue_message(&chat.id, &text).await?;
+                let id = self.nia.queue_message(&chat.id, &text).await?;
                 (id.clone(), id)
             }
         };
@@ -2586,7 +2586,7 @@ impl Tools {
         let _wait_guard = self.enter_blocking_wait();
         let deadline = Instant::now() + timeout;
         let (mut outcome, session) = self
-            .zeron
+            .nia
             .wait_for_turn(chat, baseline, expect_turn, timeout)
             .await?;
         // Registry session updates can arrive before the separate transcript
@@ -2607,7 +2607,7 @@ impl Tools {
             let next = tokio::time::timeout(remaining, async {
                 if follow.is_none() {
                     follow = Some(
-                        self.zeron
+                        self.nia
                             .follow_transcript(&chat.id, Some(&chat.device_id), start.window())
                             .await?,
                     );
@@ -2650,22 +2650,22 @@ impl Tools {
             pending_input = view.info.pending_input.map(|p| json!(p));
             replies = render_entries(&view.entries, RenderOptions::default())
                 .into_iter()
-                .filter(|m| m.role == zeron_doc::MessageRole::Assistant)
+                .filter(|m| m.role == nia_doc::MessageRole::Assistant)
                 .collect();
             if !expect_turn
                 || outcome != TurnOutcome::Completed
                 || replies
                     .iter()
-                    .any(|m| m.status != Some(zeron_doc::MessageStatus::Streaming))
+                    .any(|m| m.status != Some(nia_doc::MessageStatus::Streaming))
             {
                 break;
             }
         }
         let now = chrono::Utc::now();
-        let status = zeron_proto::view::display_status(chat, session.as_ref(), now);
+        let status = nia_proto::view::display_status(chat, session.as_ref(), now);
         let stale = session
             .as_ref()
-            .is_some_and(|s| zeron_proto::view::session_stale(s, now));
+            .is_some_and(|s| nia_proto::view::session_stale(s, now));
         let mut turn = json!({
             "outcome": outcome,
             "status": status,
@@ -2711,11 +2711,11 @@ fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zeron::Origin;
+    use crate::nia::Origin;
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::sync::Mutex;
-    use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
+    use nia_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
 
     /// Two devices with distinct catalogs and repeated project paths, plus
     /// two chats with a two-message transcript. Writes are recorded for assertions.
@@ -2922,7 +2922,7 @@ mod tests {
 
     fn tools(world: Arc<World>, origin: Origin) -> Tools {
         let client = memory_client(world);
-        Tools::new(Arc::new(Zeron::with_client(client, origin)))
+        Tools::new(Arc::new(Nia::with_client(client, origin)))
     }
 
     #[tokio::test]
@@ -2947,7 +2947,7 @@ mod tests {
         let stats = json!({
             "os": { "name": "Darwin", "arch": "arm64" },
             "memory": { "totalBytes": 34359738368u64, "availableBytes": null },
-            "zeron": { "engineVersion": "0.2.139" }
+            "nia": { "engineVersion": "0.2.139" }
         });
         let world = Arc::new(World { stats: Some(stats.clone()), ..Default::default() });
         let tools = tools(world.clone(), Origin::default());
@@ -2993,9 +2993,9 @@ mod tests {
         let start = SHOW_VISUAL_GUIDE.find("local s = ui.state").unwrap();
         let end = start
             + SHOW_VISUAL_GUIDE[start..]
-                .find("\n\nZeron runs the script")
+                .find("\n\nNia runs the script")
                 .unwrap();
-        let report = zeron_visual::check(&SHOW_VISUAL_GUIDE[start..end], 1).unwrap();
+        let report = nia_visual::check(&SHOW_VISUAL_GUIDE[start..end], 1).unwrap();
         assert_eq!(report.interactions, 2, "both tabs");
     }
 
@@ -3024,7 +3024,7 @@ mod tests {
         );
         assert!(inside.has("show_visual"));
         // The guidance names every color the runtime accepts.
-        for name in zeron_visual::TOKEN_NAMES {
+        for name in nia_visual::TOKEN_NAMES {
             assert!(SHOW_VISUAL_GUIDE.contains(name), "{name}");
         }
         // First-use guide mode returns the complete Luau API reference on demand.
@@ -3033,12 +3033,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(guide["guide"], SHOW_VISUAL_GUIDE);
-        // Keeping show_visual's schema compact ensures the entire Zeron toolset
+        // Keeping show_visual's schema compact ensures the entire Nia toolset
         // fits comfortably under Antigravity's ~60 KiB eager budget.
         let total_bytes = serde_json::to_vec(&inside.list_all().await).unwrap().len();
         assert!(
             total_bytes < 48_000,
-            "zeron tools/list payload is {total_bytes} bytes — keep under 48 KB for eager-budget headroom"
+            "nia tools/list payload is {total_bytes} bytes — keep under 48 KB for eager-budget headroom"
         );
         let shown = inside
             .call(
@@ -3111,7 +3111,7 @@ mod tests {
         let huge = dir.path().join("huge.png");
         std::fs::File::create(&huge)
             .unwrap()
-            .set_len(zeron_proto::IMAGE_MAX_BYTES as u64 + 1)
+            .set_len(nia_proto::IMAGE_MAX_BYTES as u64 + 1)
             .unwrap();
         let error = inside
             .call("show_image", json!({ "path": huge.to_string_lossy() }))
@@ -3184,7 +3184,7 @@ mod tests {
         assert_eq!(params["command"]["kind"], "run");
         let prompt = params["command"]["request"]["prompt"].as_str().unwrap();
         assert!(
-            prompt.starts_with("[Message from Zeron chat Beta (chat-bet)"),
+            prompt.starts_with("[Message from Nia chat Beta (chat-bet)"),
             "{prompt}"
         );
         assert!(prompt.ends_with("please review"));
@@ -3219,7 +3219,7 @@ mod tests {
             },
         );
         let error = orchestrator
-            .zeron
+            .nia
             .resolve_chat("voice-or")
             .await
             .unwrap_err();
@@ -3273,7 +3273,7 @@ mod tests {
     async fn auto_steers_busy_chats_even_at_turn_boundaries_or_after_long_quiet_tools() {
         let world = Arc::new(World::default());
         let tools = tools(world.clone(), Origin::default());
-        let chats = tools.zeron.chats().await.unwrap();
+        let chats = tools.nia.chats().await.unwrap();
         let session = Session {
             chat_id: chats[0].id.clone(),
             device_id: "dev-local".into(),
@@ -4402,7 +4402,7 @@ mod tests {
                 no_transcript: false,
                 host_skew_millis: 0,
             });
-            let tools = Tools::new(Arc::new(Zeron::with_client(
+            let tools = Tools::new(Arc::new(Nia::with_client(
                 memory_client(service),
                 Origin::default(),
             )));
@@ -4443,7 +4443,7 @@ mod tests {
                 no_transcript: false,
                 host_skew_millis: 0,
             });
-            let tools = Tools::new(Arc::new(Zeron::with_client(
+            let tools = Tools::new(Arc::new(Nia::with_client(
                 memory_client(service),
                 Origin::default(),
             )));
@@ -4493,7 +4493,7 @@ mod tests {
             no_transcript: true,
             host_skew_millis: 0,
         });
-        let tools = Tools::new(Arc::new(Zeron::with_client(
+        let tools = Tools::new(Arc::new(Nia::with_client(
             memory_client(service.clone()),
             Origin::default(),
         )));
@@ -4562,7 +4562,7 @@ mod tests {
                 no_transcript: false,
                 host_skew_millis: -30_000,
             });
-            let tools = Tools::new(Arc::new(Zeron::with_client(
+            let tools = Tools::new(Arc::new(Nia::with_client(
                 memory_client(service),
                 Origin::default(),
             )));
@@ -4598,7 +4598,7 @@ mod tests {
             never_reply: true,
             host_skew_millis: 0,
         });
-        let tools = Tools::new(Arc::new(Zeron::with_client(
+        let tools = Tools::new(Arc::new(Nia::with_client(
             memory_client(service),
             Origin::default(),
         )));
@@ -4629,7 +4629,7 @@ mod tests {
                     no_transcript: false,
                     host_skew_millis,
                 });
-                let tools = Tools::new(Arc::new(Zeron::with_client(
+                let tools = Tools::new(Arc::new(Nia::with_client(
                     memory_client(service),
                     Origin::default(),
                 )));
@@ -4699,7 +4699,7 @@ mod tests {
         )
         .await;
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(init["result"]["serverInfo"]["name"], "zeron");
+        assert_eq!(init["result"]["serverInfo"]["name"], "nia");
         let list =
             crate::jsonrpc::handle_request(&tools, json!(2), "tools/list", Value::Null).await;
         assert!(list["result"]["tools"].as_array().unwrap().len() >= 10);
@@ -4875,7 +4875,7 @@ mod tests {
         // connected external servers plus CLI instructions.
         let client = memory_client(world);
         let pooled = Tools::with_pool(
-            Arc::new(Zeron::with_client(client, Origin::default())),
+            Arc::new(Nia::with_client(client, Origin::default())),
             Some(Arc::new(FakePool)),
         );
         let pooled_list =
@@ -4901,7 +4901,7 @@ mod tests {
             "connected external server must be named in instructions: {instructions}"
         );
         assert!(
-            instructions.contains("zeron mcp"),
+            instructions.contains("nia mcp"),
             "CLI instructions must be included: {instructions}"
         );
 

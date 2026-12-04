@@ -7,7 +7,7 @@
 //! the chat exists yet: no row, no doc, no title, no transcript. Only a new
 //! chat gets one: an id the workspace knows already, or one with a run, is
 //! refused. The harness launches the runtime the chat's first run would
-//! launch — its model, effort, folder, access and MCP servers, the Zeron
+//! launch — its model, effort, folder, access and MCP servers, the Nia
 //! server with a token for this chat id alone — and parks it before any
 //! prompt, so it asks no model anything ([`Harness::prewarm`]). The first run
 //! of that chat id takes it ([`Harness::run_warm`]) when it launches
@@ -34,7 +34,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use tokio::sync::watch;
-use zeron_proto::{HarnessId, RunRequest};
+use nia_proto::{HarnessId, RunRequest};
 
 use super::{Inner, SessionsEngine, lock};
 use crate::EngineError;
@@ -44,7 +44,7 @@ pub(crate) const OPEN_LEASE: Duration = Duration::from_secs(60);
 
 /// Its lease: [`OPEN_LEASE`] until something is typed, then the idle stop
 /// a parked session gets, from the last keystroke heard of.
-/// `ZERON_WARM_OPEN_MS` and `ZERON_WARM_TYPED_MS` override them (the
+/// `NIA_WARM_OPEN_MS` and `NIA_WARM_TYPED_MS` override them (the
 /// measurement rig), and [`SessionsEngine::set_warm_leases`] (tests).
 fn lease(inner: &Inner, typed: bool) -> Duration {
     if let Some((open, on_typed)) = *lock(&inner.warm_leases) {
@@ -57,9 +57,9 @@ fn lease(inner: &Inner, typed: bool) -> Duration {
             .map(Duration::from_millis)
     };
     if typed {
-        ms("ZERON_WARM_TYPED_MS").unwrap_or(super::AGENT_IDLE_STOP)
+        ms("NIA_WARM_TYPED_MS").unwrap_or(super::AGENT_IDLE_STOP)
     } else {
-        ms("ZERON_WARM_OPEN_MS").unwrap_or(OPEN_LEASE)
+        ms("NIA_WARM_OPEN_MS").unwrap_or(OPEN_LEASE)
     }
 }
 
@@ -99,16 +99,16 @@ pub(super) struct WarmStart {
 
 /// What a parked warm start hands its run.
 pub(super) struct Parked {
-    /// How Zeron's own tools were attached at launch (CLI-only, 2-tool compact
+    /// How Nia's own tools were attached at launch (CLI-only, 2-tool compact
     /// bridge for sandboxed Codex, or legacy 58-tool MCP).
-    pub(super) tools_mode: super::ZeronToolsMode,
+    pub(super) tools_mode: super::NiaToolsMode,
     /// The runtime's MCP server and its token's grant (dead once dropped).
-    pub(super) mcp: Option<zeron_proto::McpServer>,
-    pub(super) grant: Option<zeron_mcp::http::Grant>,
+    pub(super) mcp: Option<nia_proto::McpServer>,
+    pub(super) grant: Option<nia_mcp::http::Grant>,
     /// Stamped direct `extra_mcp` servers and their server-scoped gateway grants
     /// (transferred intact to `drive_run` so parked runtimes keep working tokens).
-    pub(super) extra_mcp: Vec<zeron_proto::McpServer>,
-    pub(super) extra_grants: Vec<zeron_mcp::http::Grant>,
+    pub(super) extra_mcp: Vec<nia_proto::McpServer>,
+    pub(super) extra_grants: Vec<nia_mcp::http::Grant>,
     /// Developer/system instructions stamped at launch.
     pub(super) system_instructions: Option<String>,
     /// Native subagent tools disabled at launch.
@@ -125,15 +125,15 @@ pub(super) struct Parked {
     /// Whether it launched with Code Mode enabled (the setting may change
     /// before its run: `code_mode_changed`).
     pub(super) code_mode: bool,
-    /// Whether it launched with only Zeron's MCP servers (the setting, or
+    /// Whether it launched with only Nia's MCP servers (the setting, or
     /// whether any is set up, may change before its run).
-    pub(super) zeron_mcp_only: bool,
+    pub(super) nia_mcp_only: bool,
     /// How it was told to delegate (a chat not made yet has no parent).
-    pub(super) delegation: zeron_mcp::Delegation,
+    pub(super) delegation: nia_mcp::Delegation,
     /// Direct `extra_mcp` servers stamped at launch (SHA-256 digest of the
     /// actual stamped snapshot including stdio env, excluding ephemeral tokens).
     pub(super) extra_mcp_key: [u8; 32],
-    /// Pre-verified run file path for `ZERON_RUN_FILE` (when `CliOnly` or
+    /// Pre-verified run file path for `NIA_RUN_FILE` (when `CliOnly` or
     /// `CompactBridge` materialized one at warm start).
     pub(super) run_file: Option<std::path::PathBuf>,
     /// The projectless folder its launch made, removed if it ends unused
@@ -172,7 +172,7 @@ fn same_ask(a: &RunRequest, b: &RunRequest) -> bool {
         && a.access == b.access
         && a.plan == b.plan
         && a.code_mode == b.code_mode
-        && a.zeron_mcp_only == b.zeron_mcp_only
+        && a.nia_mcp_only == b.nia_mcp_only
         && a.auto_approve == b.auto_approve
 }
 
@@ -198,8 +198,8 @@ impl SessionsEngine {
                 "a warm start needs the chat's id".into(),
             ));
         }
-        // Off on this device (`ZERON_WARM_START=0`), or shutting down.
-        if std::env::var("ZERON_WARM_START").is_ok_and(|v| v == "0")
+        // Off on this device (`NIA_WARM_START=0`), or shutting down.
+        if std::env::var("NIA_WARM_START").is_ok_and(|v| v == "0")
             || self
                 .inner
                 .shutting_down
@@ -220,7 +220,7 @@ impl SessionsEngine {
         }
         request.harness = Some(harness_id);
         request.code_mode = self.inner.registry.code_mode(harness_id);
-        request.zeron_mcp_only = self.inner.zeron_mcp_only(harness_id);
+        request.nia_mcp_only = self.inner.nia_mcp_only(harness_id);
         request.prompt.clear();
         request.attachments.clear();
         request.mcp = None;
@@ -229,8 +229,8 @@ impl SessionsEngine {
         request.resume = None;
         // The folder the run will have: a projectless chat's own scratch
         // folder, named for its id as `createChat` names it.
-        if zeron_proto::projectless::is_home_cwd(&request.cwd) {
-            request.cwd = zeron_proto::projectless::scratch_cwd(chat_id, chrono::Utc::now());
+        if nia_proto::projectless::is_home_cwd(&request.cwd) {
+            request.cwd = nia_proto::projectless::scratch_cwd(chat_id, chrono::Utc::now());
         }
         // The same ask again (launching or parked): renewed.
         {
@@ -340,7 +340,7 @@ impl SessionsEngine {
         .await
         .map_err(|_| "its CLI is being updated".to_owned())?;
         let scratch_root = self.scratch_root();
-        let made_folder = zeron_proto::projectless::is_scratch_cwd(&request.cwd)
+        let made_folder = nia_proto::projectless::is_scratch_cwd(&request.cwd)
             .then(|| {
                 let name = request.cwd.trim().rsplit('/').next().unwrap_or_default();
                 scratch_root.join(name)
@@ -349,12 +349,12 @@ impl SessionsEngine {
         let launched = async {
             request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)?;
             // What the chat's first run hands its harness (`drive_run`): the
-            // Zeron server with a token for this chat alone, the plugins'
+            // Nia server with a token for this chat alone, the plugins'
             // servers, the chat's origin and the host's credentials.
             let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
             let delegation = self.inner.delegation(chat_id);
             self.inner.refresh_mcp_servers_for_run().await;
-            let setup = self.inner.build_zeron_tools(
+            let setup = self.inner.build_nia_tools(
                 chat_id,
                 harness_id,
                 &request,
@@ -374,7 +374,7 @@ impl SessionsEngine {
             let extra_origin = grant
                 .as_ref()
                 .map(|g| g.origin().clone())
-                .unwrap_or_else(|| zeron_mcp::Origin {
+                .unwrap_or_else(|| nia_mcp::Origin {
                     chat_id: Some(chat_id.to_owned()),
                     device_id: Some(self.inner.device_id.clone()),
                     access: request.effective_access(),
@@ -387,12 +387,12 @@ impl SessionsEngine {
             request.extra_mcp = extra_mcp.clone();
             let extra_mcp_key = super::extra_mcp_digest(&request.extra_mcp);
             request.env.insert(
-                zeron_proto::ORIGIN_ENV.into(),
-                zeron_proto::chat_origin(chat_id),
+                nia_proto::ORIGIN_ENV.into(),
+                nia_proto::chat_origin(chat_id),
             );
             if let Some(path) = run_file.as_ref() {
                 request.env.insert(
-                    zeron_proto::McpServer::RUN_FILE_ENV.into(),
+                    nia_proto::McpServer::RUN_FILE_ENV.into(),
                     path.to_string_lossy().into_owned(),
                 );
             }
@@ -418,7 +418,7 @@ impl SessionsEngine {
                 return Ok(None);
             }
             let code_mode = request.code_mode;
-            let zeron_mcp_only = request.zeron_mcp_only;
+            let nia_mcp_only = request.nia_mcp_only;
             harness
                 .prewarm(key, request)
                 .await
@@ -436,7 +436,7 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
-                zeron_mcp_only,
+                nia_mcp_only,
                 delegation,
                 extra_mcp_key,
                 run_file,
@@ -514,7 +514,7 @@ impl SessionsEngine {
             .scratch_root
             .get()
             .cloned()
-            .unwrap_or_else(|| crate::repos::home_dir().join(".zeron").join("scratch"))
+            .unwrap_or_else(|| crate::repos::home_dir().join(".nia").join("scratch"))
     }
 
     /// Stops the warm start once its lease runs out unrenewed.
@@ -595,7 +595,7 @@ impl Inner {
     /// End a warm start its run took but won't use.
     pub(super) async fn discard_taken(
         &self,
-        harness: &dyn zeron_harness::Harness,
+        harness: &dyn nia_harness::Harness,
         chat_id: &str,
         taken: Taken,
         why: &str,

@@ -494,7 +494,7 @@ fn apply_remote_row(
     }
 }
 
-/// `zeron sync` surface (plan: cursor / headSeq / floorLag / pendingPushes).
+/// `nia sync` surface (plan: cursor / headSeq / floorLag / pendingPushes).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChatStatsSnapshot {
     pub connected: bool,

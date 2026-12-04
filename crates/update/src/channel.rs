@@ -1,4 +1,4 @@
-//! Release channels: `stable` (everyone) and `beta` (Zeron.app testers).
+//! Release channels: `stable` (everyone) and `beta` (Nia.app testers).
 //!
 //! The channel an install follows is kept in the data dir,
 //! `update-channel.json`, where every updater reads it on each check: the
@@ -74,20 +74,20 @@ impl Channel {
     }
 
     /// The release feed's base for this channel, under `stable` (the edge's
-    /// `/releases` or `ZERON_RELEASES_URL`).
+    /// `/releases` or `NIA_RELEASES_URL`).
     ///
     /// The beta channel is the stable feed's `beta/` subdirectory — the shape
     /// a directory-shaped feed has. A feed whose releases live in per-tag
     /// paths (GitHub Releases) has no such subdirectory: its beta is the
     /// release tagged `beta`, so the base becomes that release's downloads.
     /// A deployment may name the beta feed itself:
-    /// `ZERON_BETA_RELEASES_URL`.
+    /// `NIA_BETA_RELEASES_URL`.
     pub fn base(self, stable: &str) -> String {
         let stable = stable.trim_end_matches('/');
         match self {
             Self::Stable => stable.to_owned(),
             Self::Beta => {
-                if let Ok(url) = std::env::var("ZERON_BETA_RELEASES_URL") {
+                if let Some(url) = nia_env::var("BETA_RELEASES_URL") {
                     let url = url.trim().trim_end_matches('/');
                     if !url.is_empty() {
                         return url.to_owned();
@@ -299,7 +299,7 @@ pub fn macos_at_least(system: &str, minimum: &str) -> bool {
 pub fn beta_unavailable() -> Option<String> {
     let install = crate::detect_install();
     if !install.follows_channels() {
-        return Some("Beta updates are for the Zeron app on a Mac.".into());
+        return Some("Beta updates are for the Nia app on a Mac.".into());
     }
     if !matches!(install, crate::InstallKind::MacApp { .. }) {
         return None;
@@ -307,9 +307,9 @@ pub fn beta_unavailable() -> Option<String> {
     match macos_version() {
         Some(version) if macos_at_least(version, BETA_MINIMUM_MACOS) => None,
         Some(version) => Some(format!(
-            "Zeron beta needs macOS {BETA_MINIMUM_MACOS} or later. This Mac has macOS {version}."
+            "Nia beta needs macOS {BETA_MINIMUM_MACOS} or later. This Mac has macOS {version}."
         )),
-        None => Some(format!("Zeron beta needs macOS {BETA_MINIMUM_MACOS} or later.")),
+        None => Some(format!("Nia beta needs macOS {BETA_MINIMUM_MACOS} or later.")),
     }
 }
 

@@ -1,7 +1,7 @@
 //! The desktop app's background engine: started by the app when nothing
 //! serves its port, it outlives the app's window — close or quit the app and
-//! sessions keep running — and shows up as its own process ("Zeron Engine"
-//! in Activity Monitor, `zeron-engine` elsewhere).
+//! sessions keep running — and shows up as its own process ("Nia Engine"
+//! in Activity Monitor, `nia-engine` elsewhere).
 //!
 //! It is started as a detached child of the app rather than through a
 //! service manager. On macOS that keeps privacy permissions (Files &
@@ -23,13 +23,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use zeron_rpc::{RpcError, RpcReply, RpcService, methods};
+use nia_rpc::{RpcError, RpcReply, RpcService, methods};
 
 use crate::{Engine, EngineConfig, InstanceLock, WorkspaceScope, deferred, desktop_notify};
 
 // Starting the engine helper is shared with the command line and the zgx
 // app, which don't link the engine (crates/launch).
-pub use zeron_launch::{
+pub use nia_launch::{
     APP_ENV, ENGINE_EXECUTABLES, ENGINE_SUBCOMMAND, MANAGED_ENV, app_path, engine_command,
     reap, spawn_detached,
 };
@@ -39,10 +39,10 @@ pub use zeron_launch::{
 const HANDOFF: Duration = Duration::from_secs(60);
 
 /// Start the background engine for `config`, detached from the app
-/// ([`zeron_launch::launch`]).
+/// ([`nia_launch::launch`]).
 pub fn launch(config: &EngineConfig, app_exe: &Path) -> std::io::Result<Child> {
-    zeron_launch::launch(
-        &zeron_launch::LaunchConfig {
+    nia_launch::launch(
+        &nia_launch::LaunchConfig {
             data_dir: config.data_dir.clone(),
             ipc_port: config.ipc_port,
             edge_url: config.edge_url.clone(),
@@ -88,7 +88,7 @@ impl RpcService for ManagedRpc {
         use crate::keep_running as keep;
         // This device's app (or command line) is here again after asking
         // the engine to stop with it: it keeps running.
-        if zeron_rpc::caller().is_local()
+        if nia_rpc::caller().is_local()
             && !matches!(method, methods::APP_QUITTING | methods::QUIT_CHECK)
             && self.quit.disarm()
         {
@@ -135,7 +135,7 @@ impl RpcService for ManagedRpc {
                     for chat in sessions.chats_with_work() {
                         match doc_host.queue_command(
                             &chat,
-                            zeron_doc::SessionCommandPayload::Interrupt {},
+                            nia_doc::SessionCommandPayload::Interrupt {},
                         ) {
                             Ok(_) => stopped += 1,
                             Err(err) => tracing::warn!(chat, error = %err, "couldn't stop a chat as the app quit"),
@@ -157,7 +157,7 @@ impl RpcService for ManagedRpc {
     }
 }
 
-/// Once the app quit with "Keep Zeron running after you quit" off
+/// Once the app quit with "Keep Nia running after you quit" off
 /// ([`crate::keep_running`]): until nothing is pending (or there's no
 /// runtime to have any).
 async fn stop_after_quit(
@@ -198,25 +198,25 @@ async fn acquire_lock(data_dir: &Path) -> anyhow::Result<InstanceLock> {
 /// now keeps it — not this process's own image, which an update leaves
 /// behind (a Linux install's previous version directory; Windows renames the
 /// running image aside).
-fn installed_executable(exe: &Path, install: &zeron_update::InstallKind) -> PathBuf {
+fn installed_executable(exe: &Path, install: &nia_update::InstallKind) -> PathBuf {
     let name = exe.file_name().unwrap_or_default();
     match install {
-        zeron_update::InstallKind::Managed { app_root } => app_root.join("current").join(name),
-        zeron_update::InstallKind::MacApp { bundle } => {
+        nia_update::InstallKind::Managed { app_root } => app_root.join("current").join(name),
+        nia_update::InstallKind::MacApp { bundle } => {
             bundle.join("Contents").join("MacOS").join(name)
         }
         #[cfg(windows)]
-        zeron_update::InstallKind::WindowsPortable { directory } => directory.join("zeron.exe"),
+        nia_update::InstallKind::WindowsPortable { directory } => directory.join("nia.exe"),
         _ => exe.to_path_buf(),
     }
 }
 
-/// The binary agents launch as their Zeron MCP server: this process's own
+/// The binary agents launch as their Nia MCP server: this process's own
 /// image while it is still there, else the installation's current copy. An
 /// image an update replaced, or a sandbox moved aside, names a path the
 /// agent's next spawn of the server can't run (Linux even reports a deleted
 /// one as `"<path> (deleted)"`), and an agent whose server won't start has
-/// no Zeron tools for the rest of its session.
+/// no Nia tools for the rest of its session.
 pub(crate) fn mcp_executable() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let raw = exe.to_string_lossy();
@@ -228,32 +228,44 @@ pub(crate) fn mcp_executable() -> Option<PathBuf> {
     if !deleted && exe.exists() {
         return Some(exe);
     }
-    let installed = installed_executable(&exe, &zeron_update::detect_install());
-    tracing::info!(stale = %exe.display(), installed = %installed.display(), "this engine's image moved; agents launch the installed Zeron MCP");
+    let installed = installed_executable(&exe, &nia_update::detect_install());
+    tracing::info!(stale = %exe.display(), installed = %installed.display(), "this engine's image moved; agents launch the installed Nia MCP");
     installed.exists().then_some(installed)
 }
 
-/// Marker line identifying a Zeron-owned Unix CLI shim script.
+/// Marker line identifying a Nia-owned Unix CLI shim script.
 #[cfg(unix)]
-const UNIX_SHIM_HEADER: &str = "#!/bin/sh\n# zeron-managed-cli-shim\n";
-/// Marker line identifying a Zeron-owned Windows CLI shim script.
+const UNIX_SHIM_HEADER: &str = "#!/bin/sh\n# nia-managed-cli-shim\n";
+/// The same marker as it was before the rename (`Nia`). An install made
+/// then still carries it, and it is ours to replace.
+#[cfg(unix)]
+const UNIX_SHIM_HEADER_LEGACY: &str = "#!/bin/sh\n# zeron-managed-cli-shim\n";
+/// Marker line identifying a Nia-owned Windows CLI shim script.
 #[cfg(any(windows, test))]
-const WINDOWS_CMD_HEADER: &str = "@echo off\r\n@rem zeron-managed-cli-shim\r\n";
-/// Marker header identifying a Zeron-owned Windows `zeron.exe` hardlink with
+const WINDOWS_CMD_HEADER: &str = "@echo off\r\n@rem nia-managed-cli-shim\n";
+/// The same marker as it was before the rename (`Nia`).
+#[cfg(any(windows, test))]
+const WINDOWS_CMD_HEADER_LEGACY: &str = "@echo off\r\n@rem zeron-managed-cli-shim\r\n";
+/// Marker header identifying a Nia-owned Windows `nia.exe` hardlink with
 /// SHA-256 content verification (`sha256=<hex>\ntarget=<path>\n`).
 #[cfg(any(windows, test))]
-const WINDOWS_EXE_MARKER_HEADER: &str = "zeron-managed-exe-v2\n";
-/// Legacy v1 marker header (`zeron-managed-exe-v1\n<target>\n`); only accepted
-/// for upgrade when kernel file identity proves `zeron.exe` is still a hardlink
-/// to `<target>`.
+const WINDOWS_EXE_MARKER_HEADER: &str = "nia-managed-exe-v2\n";
+/// The same marker header as it was before the rename (`Nia`): an install
+/// made then wrote it, and it is ours to upgrade.
+#[cfg(any(windows, test))]
+const WINDOWS_EXE_MARKER_HEADER_LEGACY: &str = "zeron-managed-exe-v2\n";
+/// Legacy v1 marker header (`nia-managed-exe-v1\n<target>\n`); only accepted
+/// for upgrade when kernel file identity proves `nia.exe` is still a hardlink
+/// to `<target>`. It keeps the pre-rename name: that is the marker the
+/// installs that wrote it carry.
 #[cfg(any(windows, test))]
 const WINDOWS_EXE_MARKER_V1_HEADER: &str = "zeron-managed-exe-v1\n";
 
-/// Ensure `{data_dir}/cli-shim/zeron` (or a native `zeron.exe` / atomic
-/// `zeron.cmd` on Windows) launches the running engine executable
+/// Ensure `{data_dir}/cli-shim/nia` (or a native `nia.exe` / atomic
+/// `nia.cmd` on Windows) launches the running engine executable
 /// (`mcp_executable`) and return `{data_dir}/cli-shim` so every agent shell can
-/// invoke `zeron mcp …` / `zeron tool …` directly on `PATH`, including inside
-/// macOS `.app` bundles where the engine binary is named `Zeron Engine`.
+/// invoke `nia mcp …` / `nia tool …` directly on `PATH`, including inside
+/// macOS `.app` bundles where the engine binary is named `Nia Engine`.
 ///
 /// Uses an engine-owned `cli-shim` subdirectory, verifies destination ownership
 /// before replacing anything, writes atomically via a unique `create_new` temp
@@ -272,7 +284,7 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
                 tracing::warn!(
                     dir = %bin_dir.display(),
-                    "refusing to install Zeron CLI shim: destination dir is not a real directory"
+                    "refusing to install Nia CLI shim: destination dir is not a real directory"
                 );
                 return None;
             }
@@ -284,20 +296,20 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
                 let mut builder = std::fs::DirBuilder::new();
                 builder.recursive(true).mode(0o700);
                 if let Err(err) = builder.create(&bin_dir) {
-                    tracing::warn!(dir = %bin_dir.display(), error = %err, "could not create Zeron CLI shim dir");
+                    tracing::warn!(dir = %bin_dir.display(), error = %err, "could not create Nia CLI shim dir");
                     return None;
                 }
             }
             #[cfg(not(unix))]
             {
                 if let Err(err) = std::fs::create_dir_all(&bin_dir) {
-                    tracing::warn!(dir = %bin_dir.display(), error = %err, "could not create Zeron CLI shim dir");
+                    tracing::warn!(dir = %bin_dir.display(), error = %err, "could not create Nia CLI shim dir");
                     return None;
                 }
             }
         }
         Err(err) => {
-            tracing::warn!(dir = %bin_dir.display(), error = %err, "could not inspect Zeron CLI shim dir");
+            tracing::warn!(dir = %bin_dir.display(), error = %err, "could not inspect Nia CLI shim dir");
             return None;
         }
     }
@@ -311,33 +323,35 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
 
         let exe_str = exe.to_str()?;
         if exe_str.contains('\0') {
-            tracing::warn!("refusing to install Zeron CLI shim for path containing NUL");
+            tracing::warn!("refusing to install Nia CLI shim for path containing NUL");
             return None;
         }
         let escaped = exe_str.replace('\'', "'\\''");
         let content = format!("{UNIX_SHIM_HEADER}exec '{escaped}' \"$@\"\n");
-        let shim = bin_dir.join("zeron");
+        let shim = bin_dir.join("nia");
 
         match std::fs::symlink_metadata(&shim) {
             Ok(meta) => {
                 if !meta.file_type().is_file() {
                     tracing::warn!(
                         path = %shim.display(),
-                        "refusing to overwrite non-regular file at Zeron CLI shim path"
+                        "refusing to overwrite non-regular file at Nia CLI shim path"
                     );
                     return None;
                 }
                 let existing = match std::fs::read_to_string(&shim) {
                     Ok(s) => s,
                     Err(err) => {
-                        tracing::warn!(path = %shim.display(), error = %err, "refusing to overwrite unreadable Zeron CLI shim");
+                        tracing::warn!(path = %shim.display(), error = %err, "refusing to overwrite unreadable Nia CLI shim");
                         return None;
                     }
                 };
-                if !existing.starts_with(UNIX_SHIM_HEADER) {
+                if !existing.starts_with(UNIX_SHIM_HEADER)
+                    && !existing.starts_with(UNIX_SHIM_HEADER_LEGACY)
+                {
                     tracing::warn!(
                         path = %shim.display(),
-                        "refusing to overwrite unrecognized file at Zeron CLI shim path"
+                        "refusing to overwrite unrecognized file at Nia CLI shim path"
                     );
                     return None;
                 }
@@ -348,13 +362,13 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                tracing::warn!(path = %shim.display(), error = %err, "could not inspect Zeron CLI shim");
+                tracing::warn!(path = %shim.display(), error = %err, "could not inspect Nia CLI shim");
                 return None;
             }
         }
 
         let nonce = uuid::Uuid::new_v4().simple();
-        let tmp = bin_dir.join(format!(".zeron-shim-{}-{nonce}.tmp", std::process::id()));
+        let tmp = bin_dir.join(format!(".nia-shim-{}-{nonce}.tmp", std::process::id()));
         let mut file = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -363,36 +377,36 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
         {
             Ok(f) => f,
             Err(err) => {
-                tracing::warn!(error = %err, "could not create Zeron CLI shim temp file");
+                tracing::warn!(error = %err, "could not create Nia CLI shim temp file");
                 return None;
             }
         };
         if let Err(err) = file.write_all(content.as_bytes()).and_then(|()| file.sync_all()) {
             drop(file);
             let _ = std::fs::remove_file(&tmp);
-            tracing::warn!(error = %err, "could not write Zeron CLI shim");
+            tracing::warn!(error = %err, "could not write Nia CLI shim");
             return None;
         }
         drop(file);
         if let Err(err) = std::fs::rename(&tmp, &shim) {
             let _ = std::fs::remove_file(&tmp);
-            tracing::warn!(error = %err, "could not install Zeron CLI shim");
+            tracing::warn!(error = %err, "could not install Nia CLI shim");
             return None;
         }
     }
 
     #[cfg(windows)]
     {
-        let is_real_zeron_exe = exe
+        let is_real_nia_exe = exe
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| {
                 matches!(
                     n.to_ascii_lowercase().as_str(),
-                    "zeron.exe" | "zeron-engine.exe" | "zeron engine.exe"
+                    "nia.exe" | "nia-engine.exe" | "nia engine.exe"
                 )
             });
-        if !install_windows_cli_shim(&bin_dir, exe, is_real_zeron_exe) {
+        if !install_windows_cli_shim(&bin_dir, exe, is_real_nia_exe) {
             return None;
         }
     }
@@ -400,20 +414,20 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
     Some(bin_dir)
 }
 
-/// Acquire an exclusive OS lock file (`{bin_dir}/.zeron-shim.lock`) to
-/// serialize concurrent Zeron CLI shim installers across processes/threads.
+/// Acquire an exclusive OS lock file (`{bin_dir}/.nia-shim.lock`) to
+/// serialize concurrent Nia CLI shim installers across processes/threads.
 fn acquire_shim_install_lock(bin_dir: &Path) -> Option<std::fs::File> {
-    let lock_path = bin_dir.join(".zeron-shim.lock");
+    let lock_path = bin_dir.join(".nia-shim.lock");
     match std::fs::symlink_metadata(&lock_path) {
         Ok(meta) if !meta.file_type().is_file() => {
             tracing::warn!(
                 path = %lock_path.display(),
-                "refusing to lock non-regular Zeron CLI shim lock path"
+                "refusing to lock non-regular Nia CLI shim lock path"
             );
             return None;
         }
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            tracing::warn!(path = %lock_path.display(), error = %err, "could not inspect Zeron CLI shim lock");
+            tracing::warn!(path = %lock_path.display(), error = %err, "could not inspect Nia CLI shim lock");
             return None;
         }
         _ => {}
@@ -428,12 +442,12 @@ fn acquire_shim_install_lock(bin_dir: &Path) -> Option<std::fs::File> {
     let file = match opts.open(&lock_path) {
         Ok(f) => f,
         Err(err) => {
-            tracing::warn!(path = %lock_path.display(), error = %err, "could not open Zeron CLI shim lock");
+            tracing::warn!(path = %lock_path.display(), error = %err, "could not open Nia CLI shim lock");
             return None;
         }
     };
     if let Err(err) = file.lock() {
-        tracing::warn!(path = %lock_path.display(), error = %err, "could not acquire Zeron CLI shim lock");
+        tracing::warn!(path = %lock_path.display(), error = %err, "could not acquire Nia CLI shim lock");
         return None;
     }
     Some(file)
@@ -565,7 +579,9 @@ fn inspect_windows_cmd_shim(cmd_shim: &Path) -> ExistingWindowsCmd {
     };
     let mut content = String::new();
     match file.read_to_string(&mut content) {
-        Ok(_) if content.starts_with(WINDOWS_CMD_HEADER) => {
+        Ok(_) if content.starts_with(WINDOWS_CMD_HEADER)
+            || content.starts_with(WINDOWS_CMD_HEADER_LEGACY) =>
+        {
             ExistingWindowsCmd::Managed { file, content }
         }
         _ => ExistingWindowsCmd::Unrecognized,
@@ -852,7 +868,7 @@ fn remove_verified_handle(file: std::fs::File, expected_path: &Path) -> bool {
     }
 }
 
-/// Replace an already-verified managed `zeron.exe` handle with a hardlink to
+/// Replace an already-verified managed `nia.exe` handle with a hardlink to
 /// `new_exe` without ever deleting or overwriting a concurrently swapped file.
 #[cfg(any(windows, test))]
 fn replace_verified_windows_exe(
@@ -864,7 +880,7 @@ fn replace_verified_windows_exe(
     #[cfg(windows)]
     {
         let nonce = uuid::Uuid::new_v4().simple();
-        let aside = bin_dir.join(format!(".zeron-old-{}-{nonce}.tmp", std::process::id()));
+        let aside = bin_dir.join(format!(".nia-old-{}-{nonce}.tmp", std::process::id()));
         // 1. Move ONLY the verified open handle aside (no-replace).
         if !win_handle_ops::rename_open_handle_no_replace(&verified_old, &aside) {
             return false;
@@ -882,7 +898,7 @@ fn replace_verified_windows_exe(
     #[cfg(not(windows))]
     {
         let nonce = uuid::Uuid::new_v4().simple();
-        let tmp = bin_dir.join(format!(".zeron-exe-{}-{nonce}.tmp", std::process::id()));
+        let tmp = bin_dir.join(format!(".nia-exe-{}-{nonce}.tmp", std::process::id()));
         if std::fs::hard_link(new_exe, &tmp).is_err() {
             return false;
         }
@@ -932,7 +948,10 @@ fn inspect_windows_exe_marker(marker: &Path) -> Option<WindowsExeMarker> {
         return None;
     }
     let body = std::fs::read_to_string(marker).ok()?;
-    if let Some(rest) = body.strip_prefix(WINDOWS_EXE_MARKER_HEADER) {
+    let rest = body
+        .strip_prefix(WINDOWS_EXE_MARKER_HEADER)
+        .or_else(|| body.strip_prefix(WINDOWS_EXE_MARKER_HEADER_LEGACY));
+    if let Some(rest) = rest {
         let mut sha256: Option<String> = None;
         let mut previous_sha256: Option<String> = None;
         let mut target: Option<String> = None;
@@ -989,7 +1008,7 @@ fn inspect_windows_exe_shim(
     let Some(actual_sha256) = hash_open_file_sha256_hex(&mut file) else {
         return ExistingWindowsExe::Unrecognized;
     };
-    // Self-heal an interrupted install where `zeron.exe` is already a hardlink
+    // Self-heal an interrupted install where `nia.exe` is already a hardlink
     // to `current_exe`: compare both ALREADY-OPEN handles simultaneously.
     if let Ok(cur_file) = open_regular_for_verify(current_exe, false)
         && same_open_file_identity(&file, &cur_file)
@@ -1044,52 +1063,52 @@ fn write_atomic_regular_file(bin_dir: &Path, prefix: &str, dest: &Path, content:
     {
         Ok(f) => f,
         Err(err) => {
-            tracing::warn!(error = %err, "could not create Zeron CLI shim temp file");
+            tracing::warn!(error = %err, "could not create Nia CLI shim temp file");
             return false;
         }
     };
     if let Err(err) = file.write_all(content).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(&tmp);
-        tracing::warn!(error = %err, "could not write Zeron CLI shim");
+        tracing::warn!(error = %err, "could not write Nia CLI shim");
         return false;
     }
     drop(file);
     if let Err(err) = std::fs::rename(&tmp, dest) {
         let _ = std::fs::remove_file(&tmp);
-        tracing::warn!(error = %err, "could not install Zeron CLI shim");
+        tracing::warn!(error = %err, "could not install Nia CLI shim");
         return false;
     }
     true
 }
 
-/// Install a Zeron-owned Windows CLI shim (`zeron.exe` hardlink preferred,
-/// else atomic `zeron.cmd`) serialized under `.zeron-shim.lock`, verifying
+/// Install a Nia-owned Windows CLI shim (`nia.exe` hardlink preferred,
+/// else atomic `nia.cmd`) serialized under `.nia-shim.lock`, verifying
 /// ownership through open non-write-shared handles, using handle-based
 /// mutation / no-replace publication, and declining CLI-only if an unrecognized
-/// `zeron.exe` would shadow `zeron.cmd`.
+/// `nia.exe` would shadow `nia.cmd`.
 #[cfg(any(windows, test))]
-fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool) -> bool {
+fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_nia_exe: bool) -> bool {
     let Some(_install_lock) = acquire_shim_install_lock(bin_dir) else {
         return false;
     };
-    let exe_shim = bin_dir.join("zeron.exe");
-    let cmd_shim = bin_dir.join("zeron.cmd");
-    let marker = bin_dir.join(".zeron-managed-exe");
+    let exe_shim = bin_dir.join("nia.exe");
+    let cmd_shim = bin_dir.join("nia.cmd");
+    let marker = bin_dir.join(".nia-managed-exe");
 
     let exe_state = inspect_windows_exe_shim(&exe_shim, &marker, exe);
     // On Windows PATHEXT resolves `.exe` ahead of `.cmd`. An unrecognized
-    // `zeron.exe` (or symlink/dir or missing/untrusted marker) cannot be
-    // replaced and would shadow any fallback `zeron.cmd` -> decline CLI-only.
+    // `nia.exe` (or symlink/dir or missing/untrusted marker) cannot be
+    // replaced and would shadow any fallback `nia.cmd` -> decline CLI-only.
     if matches!(exe_state, ExistingWindowsExe::Unrecognized) {
         tracing::warn!(
             path = %exe_shim.display(),
-            "refusing to install Zeron CLI shim: unrecognized zeron.exe would shadow CLI lookup"
+            "refusing to install Nia CLI shim: unrecognized nia.exe would shadow CLI lookup"
         );
         return false;
     }
 
-    if is_real_zeron_exe {
+    if is_real_nia_exe {
         // Also ensure marker itself isn't an unrecognized symlink/directory before writing it.
         let marker_safe = match std::fs::symlink_metadata(&marker) {
             Ok(meta) => meta.file_type().is_file(),
@@ -1110,11 +1129,11 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool)
                     ..
                 } => {
                     // Already hardlinked to `exe` (verified via simultaneous open handles);
-                    // just ensure the clean v2 marker is published without mutating `zeron.exe`.
+                    // just ensure the clean v2 marker is published without mutating `nia.exe`.
                     drop(file);
                     if !write_atomic_regular_file(
                         bin_dir,
-                        ".zeron-marker",
+                        ".nia-marker",
                         &marker,
                         final_marker_body.as_bytes(),
                     ) {
@@ -1128,18 +1147,18 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool)
                     return true;
                 }
                 ExistingWindowsExe::Missing => {
-                    // Publish v2 marker first, then create `zeron.exe` with
+                    // Publish v2 marker first, then create `nia.exe` with
                     // no-replace `hard_link` so a concurrent foreign file can
                     // never be overwritten.
                     if !write_atomic_regular_file(
                         bin_dir,
-                        ".zeron-marker",
+                        ".nia-marker",
                         &marker,
                         final_marker_body.as_bytes(),
                     ) {
                         tracing::warn!(
                             path = %marker.display(),
-                            "could not write Zeron CLI exe identity marker before installing hardlink"
+                            "could not write Nia CLI exe identity marker before installing hardlink"
                         );
                         return false;
                     }
@@ -1152,7 +1171,7 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool)
                         return true;
                     }
                     let _ = std::fs::remove_file(&marker);
-                    // Fall through to `.cmd` ONLY if `zeron.exe` still doesn't exist
+                    // Fall through to `.cmd` ONLY if `nia.exe` still doesn't exist
                     // (e.g. cross-volume hardlink unsupported); if a foreign file
                     // appeared (`AlreadyExists`), refuse immediately.
                     if std::fs::symlink_metadata(&exe_shim).is_ok() {
@@ -1177,13 +1196,13 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool)
                     };
                     if !write_atomic_regular_file(
                         bin_dir,
-                        ".zeron-marker",
+                        ".nia-marker",
                         &marker,
                         staging_marker_body.as_bytes(),
                     ) {
                         tracing::warn!(
                             path = %marker.display(),
-                            "could not write Zeron CLI exe identity marker before replacing hardlink"
+                            "could not write Nia CLI exe identity marker before replacing hardlink"
                         );
                         return false;
                     }
@@ -1191,7 +1210,7 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool)
                         if staging_marker_body != final_marker_body {
                             let _ = write_atomic_regular_file(
                                 bin_dir,
-                                ".zeron-marker",
+                                ".nia-marker",
                                 &marker,
                                 final_marker_body.as_bytes(),
                             );
@@ -1233,16 +1252,16 @@ fn install_windows_cmd_fallback(
     marker: &Path,
     exe_state: ExistingWindowsExe,
 ) -> bool {
-    // Fallback to managed `zeron.cmd`. If a previously managed `zeron.exe`
+    // Fallback to managed `nia.cmd`. If a previously managed `nia.exe`
     // exists, remove THAT EXACT verified handle first so it cannot shadow
-    // `zeron.cmd` and cannot unlink an unrelated file.
+    // `nia.cmd` and cannot unlink an unrelated file.
     match exe_state {
         ExistingWindowsExe::Unrecognized => return false,
         ExistingWindowsExe::Managed { file, .. } => {
             if !remove_verified_handle(file, exe_shim) {
                 tracing::warn!(
                     path = %exe_shim.display(),
-                    "could not remove verified managed zeron.exe before .cmd fallback; declining CLI-only"
+                    "could not remove verified managed nia.exe before .cmd fallback; declining CLI-only"
                 );
                 return false;
             }
@@ -1255,7 +1274,7 @@ fn install_windows_cmd_fallback(
         return false;
     };
     if exe_str.contains('\r') || exe_str.contains('\n') || exe_str.contains('"') {
-        tracing::warn!("refusing to install Zeron CLI .cmd shim for unsafe executable path");
+        tracing::warn!("refusing to install Nia CLI .cmd shim for unsafe executable path");
         return false;
     }
     let content = format!("{WINDOWS_CMD_HEADER}\"{exe_str}\" %*\r\n");
@@ -1263,19 +1282,19 @@ fn install_windows_cmd_fallback(
         ExistingWindowsCmd::Unrecognized => {
             tracing::warn!(
                 path = %cmd_shim.display(),
-                "refusing to overwrite unrecognized file at Zeron CLI shim path"
+                "refusing to overwrite unrecognized file at Nia CLI shim path"
             );
             false
         }
         ExistingWindowsCmd::Managed { content: existing, .. } if existing == content => true,
         ExistingWindowsCmd::Missing => {
-            write_atomic_no_replace(bin_dir, ".zeron-shim", cmd_shim, content.as_bytes())
+            write_atomic_no_replace(bin_dir, ".nia-shim", cmd_shim, content.as_bytes())
         }
         ExistingWindowsCmd::Managed { file: old_cmd, .. } => {
             if !remove_verified_handle(old_cmd, cmd_shim) {
                 return false;
             }
-            write_atomic_no_replace(bin_dir, ".zeron-shim", cmd_shim, content.as_bytes())
+            write_atomic_no_replace(bin_dir, ".nia-shim", cmd_shim, content.as_bytes())
         }
     }
 }
@@ -1298,7 +1317,7 @@ fn stop_when_uninstalled(
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let install = zeron_update::detect_install();
+    let install = nia_update::detect_install();
     let installed = installed_executable(&exe, &install);
     let sessions = runtime.core().sessions.clone();
     let terminals = runtime.core().terminals.clone();
@@ -1338,11 +1357,11 @@ fn stop_when_uninstalled(
                 }
                 let gone = !installed.exists();
                 // Gone but busy, or unwatched: look again in a while (on the
-                // beat grid, with the sockets' pings: `zeron_sync::wake`).
+                // beat grid, with the sockets' pings: `nia_sync::wake`).
                 // Watched and there: until the installation changes.
                 if gone || !live() {
                     tokio::select! {
-                        () = tokio::time::sleep_until(zeron_sync::wake::next_beat(CHECK)) => {}
+                        () = tokio::time::sleep_until(nia_sync::wake::next_beat(CHECK)) => {}
                         event = changed.recv() => if event.is_none() { return },
                     }
                 } else if changed.recv().await.is_none() {
@@ -1368,10 +1387,10 @@ fn stop_when_uninstalled(
 /// The folder an installation lives in (a macOS app's bundle, a managed
 /// install's root), whose changes (and its own going) say it was updated or
 /// removed.
-fn install_root(install: &zeron_update::InstallKind, installed: &Path) -> Option<PathBuf> {
+fn install_root(install: &nia_update::InstallKind, installed: &Path) -> Option<PathBuf> {
     match install {
-        zeron_update::InstallKind::Managed { app_root } => Some(app_root.clone()),
-        zeron_update::InstallKind::MacApp { bundle } => Some(bundle.clone()),
+        nia_update::InstallKind::Managed { app_root } => Some(app_root.clone()),
+        nia_update::InstallKind::MacApp { bundle } => Some(bundle.clone()),
         _ => installed.parent().map(Path::to_path_buf),
     }
 }
@@ -1428,7 +1447,7 @@ fn app_running(dir: &Path) -> bool {
 /// Relaunch this engine with its own arguments and environment; the new one
 /// waits for this one to release the data directory.
 fn relaunch_self() -> anyhow::Result<()> {
-    let exe = installed_executable(&std::env::current_exe()?, &zeron_update::detect_install());
+    let exe = installed_executable(&std::env::current_exe()?, &nia_update::detect_install());
     let mut command = Command::new(exe);
     command.args(std::env::args_os().skip(1));
     let child = spawn_detached(&mut command)?;
@@ -1482,8 +1501,8 @@ impl Engine {
         // `app_starts_engine`), so the restart waits for the app to run and
         // this engine keeps serving the old version until then.
         #[cfg(target_os = "macos")]
-        zeron_update::set_managed_restart_ready(app_starts_engine);
-        zeron_update::set_managed_restart(managed_restart(
+        nia_update::set_managed_restart_ready(app_starts_engine);
+        nia_update::set_managed_restart(managed_restart(
             config.data_dir.clone(),
             || std::env::current_exe().ok(),
             restart_stop,
@@ -1603,7 +1622,7 @@ fn managed_restart(
     stop: tokio::sync::mpsc::UnboundedSender<()>,
     stopped_for_update: Arc<std::sync::atomic::AtomicBool>,
 ) -> impl Fn() -> anyhow::Result<()> + Send + Sync + 'static {
-    use zeron_update::transaction;
+    use nia_update::transaction;
     move || {
         if cfg!(target_os = "macos") {
             if transaction::read(&data_dir).is_some_and(|update| update.in_progress()) {
@@ -1675,7 +1694,7 @@ enum AfterFailedUpdate {
 ///   very update): that engine is up and the record is its business.
 #[cfg(target_os = "macos")]
 fn after_a_failed_update(data_dir: &Path) -> AfterFailedUpdate {
-    use zeron_update::transaction::{self, Phase};
+    use nia_update::transaction::{self, Phase};
     let lock = match InstanceLock::acquire(data_dir) {
         Ok(lock) => lock,
         Err(_) if stamped_by_this_process(data_dir) => {
@@ -1691,7 +1710,7 @@ fn after_a_failed_update(data_dir: &Path) -> AfterFailedUpdate {
             transaction::fail_request(
                 data_dir,
                 &update.id,
-                "Zeron couldn't start the new version, so it stayed on this one.".into(),
+                "Nia couldn't start the new version, so it stayed on this one.".into(),
             );
             let failed = transaction::read(data_dir)
                 .is_some_and(|now| now.id == update.id && now.phase == Phase::Failed);
@@ -1720,7 +1739,7 @@ fn stamped_by_this_process(data_dir: &Path) -> bool {
 fn exec_installed() -> std::io::Error {
     use std::os::unix::process::CommandExt as _;
     let exe = match std::env::current_exe() {
-        Ok(exe) => installed_executable(&exe, &zeron_update::detect_install()),
+        Ok(exe) => installed_executable(&exe, &nia_update::detect_install()),
         Err(err) => return err,
     };
     Command::new(exe).args(std::env::args_os().skip(1)).exec()
@@ -1732,32 +1751,32 @@ mod tests {
 
     #[test]
     fn relaunches_run_the_installed_version() {
-        let exe = Path::new("/home/me/.zeron/app/0.2.114/zeron-engine");
+        let exe = Path::new("/home/me/.nia/app/0.2.114/nia-engine");
         assert_eq!(
             installed_executable(
                 exe,
-                &zeron_update::InstallKind::Managed {
-                    app_root: PathBuf::from("/home/me/.zeron/app"),
+                &nia_update::InstallKind::Managed {
+                    app_root: PathBuf::from("/home/me/.nia/app"),
                 }
             ),
-            PathBuf::from("/home/me/.zeron/app/current/zeron-engine")
+            PathBuf::from("/home/me/.nia/app/current/nia-engine")
         );
         assert_eq!(
             installed_executable(
-                Path::new("/Applications/Zeron.app/Contents/MacOS/Zeron Engine"),
-                &zeron_update::InstallKind::MacApp {
-                    bundle: PathBuf::from("/Applications/Zeron.app"),
+                Path::new("/Applications/Nia.app/Contents/MacOS/Nia Engine"),
+                &nia_update::InstallKind::MacApp {
+                    bundle: PathBuf::from("/Applications/Nia.app"),
                 }
             ),
-            PathBuf::from("/Applications/Zeron.app/Contents/MacOS/Zeron Engine")
+            PathBuf::from("/Applications/Nia.app/Contents/MacOS/Nia Engine")
         );
         assert_eq!(
-            installed_executable(exe, &zeron_update::InstallKind::Unmanaged),
+            installed_executable(exe, &nia_update::InstallKind::Unmanaged),
             exe.to_path_buf()
         );
     }
 
-    /// `/Applications`-like folder with the installed `Zeron.app` at 1.0.0
+    /// `/Applications`-like folder with the installed `Nia.app` at 1.0.0
     /// (its engine executable included) and a data directory.
     #[cfg(target_os = "macos")]
     struct MacInstall {
@@ -1772,33 +1791,33 @@ mod tests {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
             let base = std::fs::canonicalize(root.path()).unwrap();
-            let bundle = base.join("Applications/Zeron.app");
-            let engine = bundle.join("Contents/MacOS/Zeron Engine");
+            let bundle = base.join("Applications/Nia.app");
+            let engine = bundle.join("Contents/MacOS/Nia Engine");
             std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
             std::fs::write(&engine, "").unwrap();
             std::fs::write(
                 bundle.join("Contents/Info.plist"),
-                "<plist><key>ZeronVersion</key><string>1.0.0</string></plist>",
+                "<plist><key>NiaVersion</key><string>1.0.0</string></plist>",
             )
             .unwrap();
-            let data = base.join(".zeron");
+            let data = base.join(".nia");
             std::fs::create_dir_all(&data).unwrap();
             Self { _root: root, data, bundle, engine }
         }
 
         /// What `ApplyUpdate` records: 1.0.0 → 2.0.0, into a bundle beside.
         fn request_update(&self) {
-            let incoming = self.bundle.with_file_name(".Zeron.app.new-next");
+            let incoming = self.bundle.with_file_name(".Nia.app.new-next");
             std::fs::create_dir_all(incoming.join("Contents/MacOS")).unwrap();
-            zeron_update::transaction::request(
+            nia_update::transaction::request(
                 &self.data,
-                zeron_update::transaction::Layout::MacBundle {
+                nia_update::transaction::Layout::MacBundle {
                     bundle: self.bundle.clone(),
                     incoming,
                 },
                 "1.0.0",
                 "2.0.0",
-                zeron_update::transaction::RestartMode::Relaunch,
+                nia_update::transaction::RestartMode::Relaunch,
             )
             .unwrap();
         }
@@ -1830,7 +1849,7 @@ mod tests {
     #[test]
     fn a_newer_app_installed_by_the_app_still_stops_the_engine() {
         let install = MacInstall::new();
-        let elsewhere = install.data.join("not-the-installation/Zeron Engine");
+        let elsewhere = install.data.join("not-the-installation/Nia Engine");
         for exe in [&install.engine, &elsewhere] {
             assert_eq!(install.restart_from(exe), (true, true, false), "{}", exe.display());
         }
@@ -1844,8 +1863,8 @@ mod tests {
     fn an_update_this_engine_carries_out_stops_it_flagged() {
         let install = MacInstall::new();
         install.request_update();
-        let earlier = install.bundle.with_file_name(".Zeron.app.new-earlier");
-        for exe in [install.engine.clone(), earlier.join("Contents/MacOS/Zeron Engine")] {
+        let earlier = install.bundle.with_file_name(".Nia.app.new-earlier");
+        for exe in [install.engine.clone(), earlier.join("Contents/MacOS/Nia Engine")] {
             assert_eq!(install.restart_from(&exe), (true, true, true), "{}", exe.display());
         }
     }
@@ -1857,7 +1876,7 @@ mod tests {
     fn an_update_this_engine_cant_start_never_stops_it() {
         let install = MacInstall::new();
         install.request_update();
-        let beside = install.data.join("build/Zeron Engine");
+        let beside = install.data.join("build/Nia Engine");
         assert_eq!(install.restart_from(&beside), (false, false, false));
         let refused = stop_for_update(false).unwrap_err().to_string();
         assert!(refused.contains("kept running"), "{refused}");
@@ -1869,7 +1888,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_backstop_leaves_another_engines_update_alone() {
-        use zeron_update::transaction::{self, Phase};
+        use nia_update::transaction::{self, Phase};
         let install = MacInstall::new();
         install.request_update();
         let other = InstanceLock::acquire(&install.data).unwrap();
@@ -1889,7 +1908,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_leaked_lock_of_its_own_still_comes_back() {
-        use zeron_update::transaction::{self, Phase};
+        use nia_update::transaction::{self, Phase};
         let install = MacInstall::new();
         install.request_update();
         let leaked = InstanceLock::acquire(&install.data).unwrap();
@@ -1904,7 +1923,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn another_process_trial_is_left_alone() {
-        use zeron_update::transaction::{self, Phase};
+        use nia_update::transaction::{self, Phase};
         let install = MacInstall::new();
         install.request_update();
         for phase in [Phase::Trial, Phase::Restoring] {
@@ -1932,7 +1951,7 @@ mod tests {
         install.request_update();
         std::fs::write(
             install.bundle.join("Contents/Info.plist"),
-            "<plist><key>ZeronVersion</key><string>3.0.0</string></plist>",
+            "<plist><key>NiaVersion</key><string>3.0.0</string></plist>",
         )
         .unwrap();
         assert_eq!(install.restart_from(&install.engine), (true, true, false));
@@ -1981,10 +2000,10 @@ mod tests {
             std::process::Command::new(&exe).spawn().unwrap()
         };
         assert!(!app_running(&macos), "nothing runs from the bundle yet");
-        let mut engine = start("Zeron Engine");
+        let mut engine = start("Nia Engine");
         std::thread::sleep(Duration::from_millis(200));
         assert!(!app_running(&macos), "the engine isn't the app");
-        let mut app = start("zeron");
+        let mut app = start("nia");
         std::thread::sleep(Duration::from_millis(200));
         assert!(app_running(&macos));
         for child in [&mut engine, &mut app] {
@@ -1997,17 +2016,17 @@ mod tests {
     #[test]
     fn cli_shim_writes_managed_script_and_refuses_unrecognized_targets() {
         let dir = tempfile::tempdir().unwrap();
-        let fake_exe = dir.path().join("Zeron Engine");
+        let fake_exe = dir.path().join("Nia Engine");
         std::fs::write(&fake_exe, "#!/bin/sh\necho ok \"$1\"\n").unwrap();
 
         let bin_dir = install_cli_shim_for(dir.path(), &fake_exe).expect("installs shim");
-        let shim = bin_dir.join("zeron");
+        let shim = bin_dir.join("nia");
         let meta = std::fs::symlink_metadata(&shim).unwrap();
         assert!(meta.file_type().is_file(), "must be regular file, not symlink");
         assert!(!meta.file_type().is_symlink());
         let body = std::fs::read_to_string(&shim).unwrap();
         assert!(body.starts_with(UNIX_SHIM_HEADER));
-        assert!(body.contains("Zeron Engine"));
+        assert!(body.contains("Nia Engine"));
 
         // Re-running with the same exe succeeds idempotently.
         assert_eq!(install_cli_shim_for(dir.path(), &fake_exe), Some(bin_dir.clone()));
@@ -2032,14 +2051,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("cli-shim");
         std::fs::create_dir_all(&bin_dir).unwrap();
-        let fake_exe = dir.path().join("zeron-engine.exe");
-        std::fs::write(&fake_exe, b"MZ-zeron-binary").unwrap();
+        let fake_exe = dir.path().join("nia-engine.exe");
+        std::fs::write(&fake_exe, b"MZ-nia-binary").unwrap();
 
-        let exe_shim = bin_dir.join("zeron.exe");
-        let cmd_shim = bin_dir.join("zeron.cmd");
-        let marker = bin_dir.join(".zeron-managed-exe");
+        let exe_shim = bin_dir.join("nia.exe");
+        let cmd_shim = bin_dir.join("nia.cmd");
+        let marker = bin_dir.join(".nia-managed-exe");
 
-        // 1. Native hardlink install must NOT delete an unrelated user-owned `zeron.cmd`.
+        // 1. Native hardlink install must NOT delete an unrelated user-owned `nia.cmd`.
         std::fs::write(&cmd_shim, "@echo off\r\necho user-owned\r\n").unwrap();
         assert!(install_windows_cli_shim(&bin_dir, &fake_exe, true));
         assert!(exe_shim.is_file());
@@ -2051,24 +2070,24 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&cmd_shim).unwrap(),
             "@echo off\r\necho user-owned\r\n",
-            "unrelated zeron.cmd must never be deleted"
+            "unrelated nia.cmd must never be deleted"
         );
 
-        // 2. Managed `zeron.cmd` IS cleaned up when native `zeron.exe` succeeds.
+        // 2. Managed `nia.cmd` IS cleaned up when native `nia.exe` succeeds.
         std::fs::write(&cmd_shim, format!("{WINDOWS_CMD_HEADER}\"old.exe\" %*\r\n")).unwrap();
         assert!(install_windows_cli_shim(&bin_dir, &fake_exe, true));
-        assert!(!cmd_shim.exists(), "managed zeron.cmd should be removed");
+        assert!(!cmd_shim.exists(), "managed nia.cmd should be removed");
 
-        // 3. Fallback to `.cmd` removes a previously managed `zeron.exe` so it won't shadow `.cmd`.
+        // 3. Fallback to `.cmd` removes a previously managed `nia.exe` so it won't shadow `.cmd`.
         assert!(install_windows_cli_shim(&bin_dir, &fake_exe, false));
-        assert!(!exe_shim.exists(), "stale managed zeron.exe must not shadow zeron.cmd");
+        assert!(!exe_shim.exists(), "stale managed nia.exe must not shadow nia.cmd");
         assert!(
             std::fs::read_to_string(&cmd_shim)
                 .unwrap()
                 .starts_with(WINDOWS_CMD_HEADER)
         );
 
-        // 4. An unrecognized `zeron.exe` (missing or untrusted marker) must NOT be
+        // 4. An unrecognized `nia.exe` (missing or untrusted marker) must NOT be
         //    overwritten AND must cause both native and `.cmd` fallback to decline.
         std::fs::remove_file(&cmd_shim).unwrap();
         std::fs::write(&exe_shim, b"foreign-exe").unwrap();
@@ -2076,9 +2095,9 @@ mod tests {
         assert!(!install_windows_cli_shim(&bin_dir, &fake_exe, true));
         assert!(!install_windows_cli_shim(&bin_dir, &fake_exe, false));
         assert_eq!(std::fs::read(&exe_shim).unwrap(), b"foreign-exe");
-        assert!(!cmd_shim.exists(), "must not install shadowed zeron.cmd");
+        assert!(!cmd_shim.exists(), "must not install shadowed nia.cmd");
 
-        // 5. On Unix, a symlinked marker cannot forge ownership of `zeron.exe`.
+        // 5. On Unix, a symlinked marker cannot forge ownership of `nia.exe`.
         #[cfg(unix)]
         {
             let real_marker = dir.path().join("elsewhere-marker");
@@ -2094,40 +2113,40 @@ mod tests {
             assert_eq!(std::fs::read(&exe_shim).unwrap(), b"foreign-exe");
         }
 
-        // 6. Finding #22: replacing a previously managed `zeron.exe` with an
+        // 6. Finding #22: replacing a previously managed `nia.exe` with an
         //    unrelated binary while leaving a valid v2 marker intact MUST be
-        //    rejected (SHA-256 mismatch) without overwriting `zeron.exe` or
-        //    writing a shadowed `zeron.cmd`.
+        //    rejected (SHA-256 mismatch) without overwriting `nia.exe` or
+        //    writing a shadowed `nia.cmd`.
         let _ = std::fs::remove_file(&exe_shim);
         let _ = std::fs::remove_file(&marker);
         let _ = std::fs::remove_file(&cmd_shim);
         assert!(install_windows_cli_shim(&bin_dir, &fake_exe, true));
         assert!(marker.is_file());
-        // Replace `zeron.exe` with unrelated bytes while leaving the valid marker untouched.
+        // Replace `nia.exe` with unrelated bytes while leaving the valid marker untouched.
         std::fs::remove_file(&exe_shim).unwrap();
         std::fs::write(&exe_shim, b"MZ-unrelated-user-binary").unwrap();
         assert!(
             !install_windows_cli_shim(&bin_dir, &fake_exe, true),
-            "stale marker must not authorize overwriting a replaced zeron.exe"
+            "stale marker must not authorize overwriting a replaced nia.exe"
         );
         assert!(
             !install_windows_cli_shim(&bin_dir, &fake_exe, false),
-            "stale marker must not authorize deleting a replaced zeron.exe on .cmd fallback"
+            "stale marker must not authorize deleting a replaced nia.exe on .cmd fallback"
         );
         assert_eq!(
             std::fs::read(&exe_shim).unwrap(),
             b"MZ-unrelated-user-binary",
-            "unrelated zeron.exe must remain untouched"
+            "unrelated nia.exe must remain untouched"
         );
-        assert!(!cmd_shim.exists(), "must not write shadowed zeron.cmd");
+        assert!(!cmd_shim.exists(), "must not write shadowed nia.cmd");
 
         // 7. Finding #22 (Round 4): legitimate v1 hardlink shim upgrades cleanly
         //    to v2 when file identity proves it is hardlinked to the v1 target,
         //    while a foreign executable beside a v1 marker is still refused.
-        let old_exe = dir.path().join("zeron-old.exe");
-        let new_exe = dir.path().join("zeron-new.exe");
-        std::fs::write(&old_exe, b"MZ-old-zeron-binary").unwrap();
-        std::fs::write(&new_exe, b"MZ-new-zeron-binary").unwrap();
+        let old_exe = dir.path().join("nia-old.exe");
+        let new_exe = dir.path().join("nia-new.exe");
+        std::fs::write(&old_exe, b"MZ-old-nia-binary").unwrap();
+        std::fs::write(&new_exe, b"MZ-new-nia-binary").unwrap();
         std::fs::remove_file(&exe_shim).unwrap();
         std::fs::remove_file(&marker).unwrap();
 
@@ -2165,7 +2184,7 @@ mod tests {
         assert_eq!(std::fs::read(&exe_shim).unwrap(), b"MZ-foreign-beside-v1");
 
         // 8. Interrupted install recovery:
-        //    8a. If `zeron.exe` is already hardlinked to `current_exe` (e.g. an
+        //    8a. If `nia.exe` is already hardlinked to `current_exe` (e.g. an
         //        earlier build crashed after rename before writing the marker),
         //        next launch recovers and writes the v2 marker.
         std::fs::remove_file(&exe_shim).unwrap();
@@ -2191,8 +2210,8 @@ mod tests {
         //    8b. Write-ahead staging marker recovers cleanly even if a THIRD
         //        version launches next after a crash before or after rename,
         //        while still refusing a foreign executable.
-        let v3_exe = dir.path().join("zeron-v3.exe");
-        std::fs::write(&v3_exe, b"MZ-v3-zeron-binary").unwrap();
+        let v3_exe = dir.path().join("nia-v3.exe");
+        std::fs::write(&v3_exe, b"MZ-v3-nia-binary").unwrap();
         let old_sha = file_sha256_hex(&old_exe).unwrap();
         let new_sha = file_sha256_hex(&new_exe).unwrap();
         std::fs::remove_file(&exe_shim).unwrap();
@@ -2230,7 +2249,7 @@ mod tests {
 
         // 9. Finding #8 (Round 6): verified handle refuses removal/replacement
         //    if the file at `exe_shim` was concurrently swapped after inspection,
-        //    and concurrent installers serialize cleanly under `.zeron-shim.lock`.
+        //    and concurrent installers serialize cleanly under `.nia-shim.lock`.
         std::fs::remove_file(&exe_shim).unwrap();
         std::fs::remove_file(&marker).unwrap();
         assert!(install_windows_cli_shim(&bin_dir, &v3_exe, true));

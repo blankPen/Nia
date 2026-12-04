@@ -2,8 +2,8 @@
 //! projectless, child, archived), live statuses, and PRs in every state.
 
 use chrono::Utc;
-use zeron_doc::RegistryDoc;
-use zeron_proto::{
+use nia_doc::RegistryDoc;
+use nia_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatConfig, CheckoutChangeRequestStatus,
     ChildKind, ConversationSourceContext, Device, HarnessId, ReasoningLevel, SandboxLevel, Session,
     SessionStatus, SessionWaiting, SidebarPinChange, SidebarSectionChange, Space, WaitingKind,
@@ -109,7 +109,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             created_ago_ms: HOUR,
             ..chat(
                 "chat-veil",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "Streaming veil on transcript rows",
                 "Opening the PR now. Running the checks first:",
@@ -125,7 +125,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             model: "claude-opus-5",
             ..chat(
                 "chat-picker",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "Model picker catalog sync",
                 "Before I wire the RPC, two decisions:",
@@ -141,7 +141,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             seen: false,
             ..chat(
                 "chat-tabs",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "Tool group header colors",
                 "Done — failed children stay quiet.",
@@ -194,7 +194,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
         DemoChat {
             last_ago_ms: 5 * HOUR,
             status: Some(SessionStatus::Idle),
-            waiting_on: Some("xcodebuild test -scheme Zeron"),
+            waiting_on: Some("xcodebuild test -scheme Nia"),
             ..chat(
                 "chat-ios-keyboard",
                 Some("space-mobile"),
@@ -229,7 +229,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             last_ago_ms: 10 * MIN,
             ..chat(
                 "chat-cjk",
-                Some("space-zeron-vps"),
+                Some("space-nia-vps"),
                 VPS,
                 "多言語テキストのレイアウト 🌏",
                 "日本語の長い段落です。",
@@ -258,7 +258,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             status: Some(SessionStatus::Idle),
             ..chat(
                 "chat-release",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "Release check",
                 "Four subagents are on it; I'll summarise when they report back.",
@@ -275,7 +275,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             created_ago_ms: 4 * MIN,
             ..chat(
                 "chat-release-audit",
-                Some("space-zeron-vps"),
+                Some("space-nia-vps"),
                 VPS,
                 "Audit the parser",
                 "Codex wants to run a fuzz target.",
@@ -291,7 +291,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             created_ago_ms: 4 * MIN - 1_000,
             ..chat(
                 "chat-release-notes",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "Draft the release notes",
                 "Reading the commits since 0.3.19.",
@@ -307,7 +307,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             created_ago_ms: 4 * MIN - 1_500,
             ..chat(
                 "chat-release-branch",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "Cut the release branch",
                 "Which branch should 0.3.21 be cut from?",
@@ -322,7 +322,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             created_ago_ms: 4 * MIN - 2_000,
             ..chat(
                 "chat-release-bench",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "Time the benchmark",
                 "bench.py: 0.90s for 60 runs.",
@@ -333,7 +333,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             last_ago_ms: 30 * MIN,
             ..chat(
                 "chat-side",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "Side chat: veil timing",
                 "α = 0.2 over inter-append gaps",
@@ -347,7 +347,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             last_ago_ms: 6 * MIN,
             ..chat(
                 "chat-side-easing",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "Spring vs. power curve for the veil",
                 "Keep the curve; use the spring only for the follow scroll.",
@@ -359,7 +359,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             created_ago_ms: 4 * DAY,
             ..chat(
                 "chat-oklch",
-                Some("space-zeron"),
+                Some("space-nia"),
                 MAC,
                 "OKLCH conversion drift",
                 "Gamma encode matches now.",
@@ -398,7 +398,7 @@ pub(crate) fn spaces(now: i64) -> Vec<Space> {
             icon: None,
             created_at: ms(now - ago),
         };
-    let zeron = |mut space: Space| {
+    let nia = |mut space: Space| {
         space.repository_id = Some("github.com/zeronsh/zeron".into());
         // Cloud reaches it in the demo (its fixture repositories).
         space.github_repo = Some("acme/web".into());
@@ -413,19 +413,19 @@ pub(crate) fn spaces(now: i64) -> Vec<Space> {
             false,
             20 * DAY,
         ),
-        zeron(space(
-            "space-zeron",
+        nia(space(
+            "space-nia",
             MAC,
-            "/Users/dev/zeron",
+            "/Users/dev/nia",
             None,
             true,
             9 * DAY,
         )),
         // A second clone of the same repository on the VPS.
-        zeron(space(
-            "space-zeron-vps",
+        nia(space(
+            "space-nia-vps",
             VPS,
-            "/srv/src/zeron",
+            "/srv/src/nia",
             None,
             true,
             6 * DAY,
@@ -434,8 +434,8 @@ pub(crate) fn spaces(now: i64) -> Vec<Space> {
         space(
             "space-mobile",
             MAC,
-            "/Users/dev/zeron-ios",
-            Some("Zeron iOS"),
+            "/Users/dev/nia-ios",
+            Some("Nia iOS"),
             true,
             2 * DAY,
         ),
@@ -512,7 +512,7 @@ pub(crate) fn seed(
     fixture: DemoFixture,
     self_id: &str,
     self_name: &str,
-) -> Result<Seeded, zeron_doc::DocError> {
+) -> Result<Seeded, nia_doc::DocError> {
     let now = crate::now_ms();
     let all_devices = devices(self_id, self_name, now);
     let mut change_requests = Vec::new();
@@ -625,7 +625,7 @@ pub(crate) fn seed(
                     provider: "github".into(),
                     number,
                     title: title.into(),
-                    url: format!("https://github.com/zeron-sh/zeron/pull/{number}"),
+                    url: format!("https://github.com/nia-sh/nia/pull/{number}"),
                     state,
                     base_ref: "main".into(),
                     head_ref: source.branch.clone(),

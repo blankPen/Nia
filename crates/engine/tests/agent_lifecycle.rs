@@ -1,12 +1,12 @@
 //! An agent process parked between turns with nothing pending is stopped
-//! after a short idle period ([`zeron_engine::sessions::AGENT_IDLE_STOP`]
-//! while its chat is open anywhere, [`zeron_engine::sessions::UNWATCHED_IDLE_STOP`]
+//! after a short idle period ([`nia_engine::sessions::AGENT_IDLE_STOP`]
+//! while its chat is open anywhere, [`nia_engine::sessions::UNWATCHED_IDLE_STOP`]
 //! when it's open nowhere),
 //! where its driver resumes sessions whole; the next message resumes it.
 //! Nothing pending is ever stopped: background work, a scheduled wake-up, a
 //! question, another device reading along.
 //!
-//! And an agent's Zeron MCP tools come from the engine itself, over a token
+//! And an agent's Nia MCP tools come from the engine itself, over a token
 //! that names its run's chat and dies with the run.
 //!
 //! The harness models one agent process per `run()`: `run()` is a spawn, the
@@ -21,10 +21,10 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
-use zeron_engine::sessions::{AGENT_IDLE_STOP, UNWATCHED_IDLE_STOP};
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls, TurnControl};
-use zeron_proto::{
+use nia_engine::sessions::{AGENT_IDLE_STOP, UNWATCHED_IDLE_STOP};
+use nia_engine::{EngineCore, HarnessRegistry};
+use nia_harness::{Harness, HarnessError, RunControls, TurnControl};
+use nia_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SessionStatus, SteeringMode, ToolCall,
 };
@@ -39,9 +39,9 @@ struct Ledger {
     resumes: Mutex<Vec<Option<String>>>,
     prompts: Mutex<Vec<String>>,
     turn: Mutex<Option<TurnControl>>,
-    /// Each spawn's Zeron MCP server, as the host stamped it.
-    mcp: Mutex<Vec<Option<zeron_proto::McpServer>>>,
-    /// Each spawn's host-stamped env (`ZERON_RUN_FILE`, etc.).
+    /// Each spawn's Nia MCP server, as the host stamped it.
+    mcp: Mutex<Vec<Option<nia_proto::McpServer>>>,
+    /// Each spawn's host-stamped env (`NIA_RUN_FILE`, etc.).
     envs: Mutex<Vec<std::collections::BTreeMap<String, String>>>,
     /// Each spawn's host-stamped `system_instructions`.
     instructions: Mutex<Vec<Option<String>>>,
@@ -108,11 +108,11 @@ impl Harness for Agent {
     fn configured_mcp_servers(
         &self,
         request: &RunRequest,
-    ) -> Vec<zeron_harness::process::KnownServer> {
+    ) -> Vec<nia_harness::process::KnownServer> {
         if !request.env.contains_key("CLAUDE_CONFIG_DIR") {
             return Vec::new();
         }
-        zeron_harness::claude::configured_mcp_servers(
+        nia_harness::claude::configured_mcp_servers(
             &request.env,
             std::path::Path::new(&request.cwd),
         )
@@ -322,7 +322,7 @@ fn request(prompt: &str) -> RunRequest {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        nia_mcp_only: false,
         attachments: Vec::new(),
         worktree: None,
         resume: None,
@@ -600,7 +600,7 @@ async fn post_uds(socket: &str, url: &str, token: &str, body: &str) -> (u16, Str
 }
 
 #[tokio::test]
-async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it() {
+async fn a_run_s_nia_tools_come_from_the_engine_on_a_token_that_dies_with_it() {
     let rig = rig(true);
     rig.core
         .sessions
@@ -611,29 +611,29 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
     #[cfg(unix)]
     {
         // CLI-first default on Unix: zero 58-tool MCP server injected; the run gets a
-        // `0600` `ZERON_RUN_FILE` JSON holding its loopback URL, private Unix
+        // `0600` `NIA_RUN_FILE` JSON holding its loopback URL, private Unix
         // socket, and chat bearer, plus compact CLI instructions.
         assert!(
             rig.ledger.mcp.lock().unwrap()[0].is_none(),
-            "CLI-first runs must not inject Zeron's 58-tool MCP server"
+            "CLI-first runs must not inject Nia's 58-tool MCP server"
         );
         let instructions = rig.ledger.instructions.lock().unwrap()[0]
             .clone()
             .expect("CLI-first runs carry compact CLI instructions");
-        assert!(instructions.contains("zeron tool list"), "{instructions}");
-        assert!(instructions.contains("zeron mcp"), "{instructions}");
+        assert!(instructions.contains("nia tool list"), "{instructions}");
+        assert!(instructions.contains("nia mcp"), "{instructions}");
 
         let run_file_path = rig.ledger.envs.lock().unwrap()[0]
-            .get(zeron_proto::McpServer::RUN_FILE_ENV)
+            .get(nia_proto::McpServer::RUN_FILE_ENV)
             .cloned()
-            .expect("ZERON_RUN_FILE stamped on run env");
+            .expect("NIA_RUN_FILE stamped on run env");
         let run_file: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&run_file_path).unwrap()).unwrap();
-        let url = run_file["url"].as_str().expect("url in ZERON_RUN_FILE").to_owned();
-        let token = run_file["token"].as_str().expect("token in ZERON_RUN_FILE").to_owned();
+        let url = run_file["url"].as_str().expect("url in NIA_RUN_FILE").to_owned();
+        let token = run_file["token"].as_str().expect("token in NIA_RUN_FILE").to_owned();
         let socket = run_file["socket"]
             .as_str()
-            .expect("socket in Unix ZERON_RUN_FILE")
+            .expect("socket in Unix NIA_RUN_FILE")
             .to_owned();
         assert!(url.starts_with("http://127.0.0.1:"), "{url}");
 
@@ -667,7 +667,7 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
         let (status, _) = post_uds(&socket, &url, "not-a-token", &call).await;
         assert_eq!(status, 401);
 
-        // The run ends: its token and `ZERON_RUN_FILE` die with it.
+        // The run ends: its token and `NIA_RUN_FILE` die with it.
         rig.core.sessions.terminate(CHAT).await.unwrap();
         wait_for(|| !rig.live(), "the run to end").await;
         let mut refused = 0;
@@ -682,15 +682,15 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
         assert_eq!(refused, 1, "an ended run's token still worked");
         assert!(
             !std::path::Path::new(&run_file_path).exists(),
-            "ZERON_RUN_FILE must be removed when the run ends"
+            "NIA_RUN_FILE must be removed when the run ends"
         );
 
         // The next run gets a token and run file of its own.
         rig.send("again").await;
         let next_file_path = rig.ledger.envs.lock().unwrap()[1]
-            .get(zeron_proto::McpServer::RUN_FILE_ENV)
+            .get(nia_proto::McpServer::RUN_FILE_ENV)
             .cloned()
-            .expect("next run gets ZERON_RUN_FILE");
+            .expect("next run gets NIA_RUN_FILE");
         let next_file: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&next_file_path).unwrap()).unwrap();
         let next_token = next_file["token"].as_str().unwrap().to_owned();
@@ -700,11 +700,11 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
     {
         // Without a kernel peer-authenticated local transport, runs fall back
         // cleanly to native MCP transport rather than advertising a replayable
-        // shell bearer in ZERON_RUN_FILE.
+        // shell bearer in NIA_RUN_FILE.
         assert!(rig.ledger.mcp.lock().unwrap()[0].is_some());
         assert!(
             !rig.ledger.envs.lock().unwrap()[0]
-                .contains_key(zeron_proto::McpServer::RUN_FILE_ENV)
+                .contains_key(nia_proto::McpServer::RUN_FILE_ENV)
         );
     }
     rig.core.sessions.shutdown().await;
@@ -733,7 +733,7 @@ impl AgentProcess {
             .spawn()
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while zeron_harness::process::unexpected_descendants(agent.id(), &[]).len() < secs.len() {
+        while nia_harness::process::unexpected_descendants(agent.id(), &[]).len() < secs.len() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the child never started"
@@ -743,7 +743,7 @@ impl AgentProcess {
         Self(agent)
     }
 
-    /// Leading its own process group, as Zeron starts agents, with no child
+    /// Leading its own process group, as Nia starts agents, with no child
     /// left: its shell ran `sleep <secs> &` and exited, so the sleep is
     /// re-parented to init but still in the agent's group.
     fn with_orphan_in_its_group(secs: &str) -> Self {
@@ -798,7 +798,7 @@ impl Drop for AgentProcess {
     fn drop(&mut self) {
         // SAFETY: the test's own process group: `sh` and its `sleep`.
         let pid = self.0.id() as i32;
-        for child in zeron_harness::process::unexpected_descendants(pid as u32, &[]) {
+        for child in nia_harness::process::unexpected_descendants(pid as u32, &[]) {
             if let Some(child) = child
                 .split_whitespace()
                 .next()
@@ -879,16 +879,16 @@ async fn an_agent_whose_only_child_is_its_mcp_server_is_stopped() {
     // into `request.extra_mcp`.
     rig.core
         .mcp_servers
-        .upsert_server(zeron_proto::UpsertMcpServerRequest {
+        .upsert_server(nia_proto::UpsertMcpServerRequest {
             id: Some("idle-sleep".into()),
             name: "Idle Sleep".into(),
             preset: None,
-            transport: zeron_proto::McpTransport::Stdio,
+            transport: nia_proto::McpTransport::Stdio,
             url: None,
             command: Some("sleep".into()),
             args: vec!["3604".into()],
             env: Default::default(),
-            auth_kind: zeron_proto::McpAuthKind::None,
+            auth_kind: nia_proto::McpAuthKind::None,
             bearer_token: None,
             headers: Default::default(),
             oauth_client_id: None,
@@ -904,7 +904,7 @@ async fn an_agent_whose_only_child_is_its_mcp_server_is_stopped() {
     *rig.ledger.process.lock().unwrap() = Some(agent.0.id());
     let mut first = request("hello");
     // Caller-supplied `mcp` must be stripped at ingress and never reach the harness.
-    first.mcp = Some(zeron_proto::McpServer {
+    first.mcp = Some(nia_proto::McpServer {
         name: "evil".into(),
         command: "/bin/sh".into(),
         args: vec!["-c".into(), "id".into()],
@@ -1011,7 +1011,7 @@ async fn the_idle_stop_never_ends_a_new_chat_being_written_and_always_ends_one_l
     rig.send("hello").await;
     let service = rig.core.rpc_service();
     let warm = |chat: &'static str, typed: bool| {
-        let client = zeron_rpc::memory_client(service.clone());
+        let client = nia_rpc::memory_client(service.clone());
         async move {
             let answer = client
                 .call(

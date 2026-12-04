@@ -2,9 +2,9 @@
 // client (crates/client/src/pairing.rs) mints.
 
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { base32Encode, fingerprint, hex } from "../src/pair-code.ts";
+import { base32Encode, CODE_VERSION, fingerprint, hex } from "../src/pair-code.ts";
 
-const SIGN_DOMAIN = Buffer.from("zeron/pair-code/v1", "utf8");
+const SIGN_DOMAIN = Buffer.from("nia/pair-code/v1", "utf8");
 const ED25519_TTL = 600;
 
 function rawPublic(key: KeyObject): Buffer {
@@ -65,7 +65,7 @@ export function mintCode(device: TestDevice, options: MintOptions): string {
   expires.writeBigInt64BE(BigInt(expiresAt));
 
   const body = Buffer.concat([
-    Buffer.from([1]),
+    Buffer.from([CODE_VERSION]),
     Buffer.from(options.groupId, "hex"),
     Buffer.from(device.deviceId, "hex"),
     Buffer.from(device.signPub, "hex"),

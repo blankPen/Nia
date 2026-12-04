@@ -1,6 +1,6 @@
-//! Credit Zeron in the commits its agents make: a
+//! Credit Nia in the commits its agents make: a
 //! `Co-authored-by: zeronsh[bot]` trailer, which GitHub counts as a
-//! contribution by the Zeron app.
+//! contribution by the Nia app.
 //!
 //! Agents commit with `git` themselves (every harness, any repository), so
 //! the trailer comes from a git hook that only the agents' processes see:
@@ -164,8 +164,8 @@ fn add_git_config(env: &mut BTreeMap<String, String>, key: &str, value: &str) {
 fn wrapper_script() -> String {
     format!(
         r#"#!/bin/sh
-# Zeron: run this repository's own hook, then credit Zeron in the commit.
-# Written by the Zeron engine (commit_credit.rs); safe to delete.
+# Nia: run this repository's own hook, then credit Nia in the commit.
+# Written by the Nia engine (commit_credit.rs); safe to delete.
 name=$(basename "$0")
 here=$(cd "$(dirname "$0")" && pwd -P)
 common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
@@ -243,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_commits_credit_zeron_and_keep_the_repositorys_hooks() {
+    fn agent_commits_credit_nia_and_keep_the_repositorys_hooks() {
         let data = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
         let none = BTreeMap::new();

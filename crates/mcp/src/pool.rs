@@ -1,7 +1,7 @@
 //! Shared wire types and trait for the engine-hosted external MCP client pool.
 //!
-//! `zeron-mcp` depends only on this narrow trait; the concrete pool lives in
-//! `zeron-engine` (`crates/engine/src/mcp_servers/pool.rs`) so all chats and
+//! `nia-mcp` depends only on this narrow trait; the concrete pool lives in
+//! `nia-engine` (`crates/engine/src/mcp_servers/pool.rs`) so all chats and
 //! stateless CLI invocations share one upstream connection per MCP server.
 
 use std::collections::HashMap;
@@ -166,7 +166,7 @@ impl std::hash::Hash for SessionScope {
 }
 
 impl SessionScope {
-    pub fn from_origin(origin: &crate::zeron::Origin) -> Self {
+    pub fn from_origin(origin: &crate::nia::Origin) -> Self {
         Self {
             chat_id: origin.chat_id.clone(),
             cwd: origin.cwd.clone(),
@@ -175,7 +175,7 @@ impl SessionScope {
     }
 
     pub fn from_origin_with_revocation(
-        origin: &crate::zeron::Origin,
+        origin: &crate::nia::Origin,
         revocation: Arc<GrantRevocation>,
     ) -> Self {
         Self {

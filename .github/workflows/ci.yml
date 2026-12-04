@@ -56,7 +56,7 @@ jobs:
             scripts/tests
             .github
             crates
-            apps/zeron
+            apps/nia
       - name: Planner and admission tests
         run: python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py'
       - id: plan

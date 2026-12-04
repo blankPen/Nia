@@ -102,7 +102,7 @@ local function line(): Node
 			text_size = "$font.size.sm",
 			line_height = "$font.line.sm",
 			color = function()
-				return if shown:get() == "failed" then "$zeron.tone.danger.ink" else "$text.tertiary"
+				return if shown:get() == "failed" then "$nia.tone.danger.ink" else "$text.tertiary"
 			end,
 		},
 		ui.show(function()

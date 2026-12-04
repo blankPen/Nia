@@ -80,7 +80,7 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use zeron_proto::{
+use nia_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ModelOption, ModelOptionChoice,
     ReasoningLevel, RunRequest, SandboxLevel, SlashCommand, SteeringMode, UserInputAnswer,
     UserInputQuestion,
@@ -150,9 +150,9 @@ fn agent_tools_off() -> [(String, Value); 3] {
 
 /// Dotted `thread/start` config overrides that add an injected MCP server
 /// to the user's `mcp_servers` table.
-fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
+fn codex_mcp_overrides(mcp: &nia_proto::McpServer) -> Vec<(String, Value)> {
     let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
-    // The engine serves Zeron's tools itself over Streamable HTTP, which
+    // The engine serves Nia's tools itself over Streamable HTTP, which
     // Codex speaks: no server process. These overrides ride `thread/start`
     // on the app-server's stdin, never the command line.
     let transport = match &mcp.http {
@@ -167,14 +167,14 @@ fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
         ],
     };
     transport.into_iter().chain([
-        // Our injected server's tools are Zeron's own: approve them in every
+        // Our injected server's tools are Nia's own: approve them in every
         // access mode, so Codex neither rejects a call under `never` nor
         // asks about one under the others.
         (key("default_tools_approval_mode"), "approve".into()),
-        // Codex gives up on a tool call after 60 s by default, and a Zeron
+        // Codex gives up on a tool call after 60 s by default, and a Nia
         // `wait_for_turn` (or a send that waits) may block for up to an hour
         // while another chat works: past the longest wait, plus margin.
-        (key("tool_timeout_sec"), ZERON_TOOL_TIMEOUT_SECS.into()),
+        (key("tool_timeout_sec"), NIA_TOOL_TIMEOUT_SECS.into()),
         // A cold start (a fresh machine paging the binary in) can outlast
         // the 10 s default before the server answers `initialize`.
         (key("startup_timeout_sec"), 30.into()),
@@ -184,11 +184,11 @@ fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
 
 /// Dotted `thread/start` config overrides for extra MCP servers
 /// ([`RunRequest::extra_mcp`], plugins and opt-in direct servers). Unlike
-/// Zeron's own server they get no `default_tools_approval_mode` or custom
+/// Nia's own server they get no `default_tools_approval_mode` or custom
 /// `tool_timeout_sec` (their tools are approved or refused under the chat's
 /// access mode), but they do get a 30 s `startup_timeout_sec` so cold starts
 /// and upstream OAuth refreshes don't trip Codex's 10 s handshake default.
-fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, Value)> {
+fn codex_extra_mcp_overrides(extras: &[nia_proto::McpServer]) -> Vec<(String, Value)> {
     extras
         .iter()
         .flat_map(|mcp| {
@@ -275,9 +275,9 @@ async fn plugin_mcp_servers_off(client: &RpcClient, cwd: &str) -> Option<Value> 
     (!off.is_empty()).then_some(Value::Object(off))
 }
 
-/// The longest a Zeron MCP tool may take: its longest wait (an hour) plus
+/// The longest a Nia MCP tool may take: its longest wait (an hour) plus
 /// margin for the reply.
-const ZERON_TOOL_TIMEOUT_SECS: u64 = 3600 + 120;
+const NIA_TOOL_TIMEOUT_SECS: u64 = 3600 + 120;
 
 /// A ready-to-spawn `codex login` command for the engine's account flow.
 ///
@@ -424,8 +424,8 @@ impl CodexHarness {
                     "initialize",
                     json!({
                         "clientInfo": {
-                            "name": "zeron-native",
-                            "title": "Zeron",
+                            "name": "nia-native",
+                            "title": "Nia",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
                         "capabilities": { "experimentalApi": true },
@@ -475,8 +475,8 @@ impl CodexHarness {
                     "initialize",
                     json!({
                         "clientInfo": {
-                            "name": "zeron-native",
-                            "title": "Zeron",
+                            "name": "nia-native",
+                            "title": "Nia",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
                         "capabilities": { "experimentalApi": true },
@@ -623,7 +623,7 @@ fn reasoning_level(value: &str) -> Option<ReasoningLevel> {
     })
 }
 
-/// Codex accepts both names, but Zeron has historically persisted `fast`.
+/// Codex accepts both names, but Nia has historically persisted `fast`.
 /// Normalize the app server's `priority` id so live and fallback catalogs do
 /// not produce two different settings for the same tier.
 fn normalized_service_tier(value: &str) -> &str {
@@ -795,7 +795,7 @@ fn parse_model_list_page(result: &Value) -> (Vec<(Model, bool)>, Option<String>)
 /// `skills/list` result → typed skills. Keep distinct paths for duplicate names.
 /// Identical name/path pairs are deduplicated across cwd groups. The interface's
 /// shortDescription is picker-sized; the model-facing description is a fallback.
-fn parse_skills(result: &Value) -> Vec<zeron_proto::invocation::Skill> {
+fn parse_skills(result: &Value) -> Vec<nia_proto::invocation::Skill> {
     let mut seen = HashSet::new();
     result
         .get("data")
@@ -812,13 +812,13 @@ fn parse_skills(result: &Value) -> Vec<zeron_proto::invocation::Skill> {
         .filter_map(|skill| {
             let name = skill.get("name")?.as_str()?;
             let path = skill.get("path")?.as_str()?;
-            if !zeron_proto::invocation::valid_invocation_name(name)
-                || !zeron_proto::invocation::valid_skill_path(path)
+            if !nia_proto::invocation::valid_invocation_name(name)
+                || !nia_proto::invocation::valid_skill_path(path)
                 || !seen.insert((name.to_owned(), path.to_owned()))
             {
                 return None;
             }
-            Some(zeron_proto::invocation::Skill {
+            Some(nia_proto::invocation::Skill {
                 command: None,
                 name: name.to_owned(),
                 path: path.to_owned(),
@@ -893,7 +893,7 @@ impl Harness for CodexHarness {
             && run_access(live) == run_access(next)
             && live.plan == next.plan
             && live.code_mode == next.code_mode
-            && live.zeron_mcp_only == next.zeron_mcp_only
+            && live.nia_mcp_only == next.nia_mcp_only
             && live.system_instructions == next.system_instructions
             && live.disable_native_subagents == next.disable_native_subagents
     }
@@ -902,19 +902,19 @@ impl Harness for CodexHarness {
     /// a change applies from the next turn without a new app-server.
     /// Clearing a model, effort or tier back to the default cannot be
     /// expressed that way (an omitted parameter keeps the previous value).
-    /// Code Mode and "Only Zeron's MCP servers" are `thread/start` /
+    /// Code Mode and "Only Nia's MCP servers" are `thread/start` /
     /// `thread/resume` config overrides, so switching either starts a fresh
     /// thread.
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         // Crossing FullAccess <-> restricted switches between CLI-only and the
         // CompactBridge MCP server installed at `thread/start`, so it requires
         // a new thread rather than an in-place turn reconfigure.
-        let same_transport = (live.effective_access() == zeron_proto::AccessMode::FullAccess)
-            == (next.effective_access() == zeron_proto::AccessMode::FullAccess);
+        let same_transport = (live.effective_access() == nia_proto::AccessMode::FullAccess)
+            == (next.effective_access() == nia_proto::AccessMode::FullAccess);
         live.cwd == next.cwd
             && same_transport
             && live.code_mode == next.code_mode
-            && live.zeron_mcp_only == next.zeron_mcp_only
+            && live.nia_mcp_only == next.nia_mcp_only
             && (next.model.is_some() || live.model.is_none())
             && (to_effort(next.reasoning).is_some() || to_effort(live.reasoning).is_none())
             && (service_tier(next).is_some() || service_tier(live).is_none())
@@ -955,7 +955,7 @@ impl Harness for CodexHarness {
     async fn skills(
         &self,
         cwd: &std::path::Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<nia_proto::invocation::Skill>>, HarnessError> {
         self.discover_skills(Some(cwd))
             .await
             .map(|value| Some(parse_skills(&value)))
@@ -1051,7 +1051,7 @@ impl Harness for CodexHarness {
                 Some(w.server)
             }
             Some(w) => {
-                tracing::info!(target: "zeron_harness::codex", key, "warm start not used; starting afresh");
+                tracing::info!(target: "nia_harness::codex", key, "warm start not used; starting afresh");
                 spawn_retire(w, self.kill_grace);
                 None
             }
@@ -1226,7 +1226,7 @@ fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, Harne
         tokio::spawn(async move {
             let mut lines = crate::lossy_lines::lossy_lines(stderr);
             while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(target: "zeron_harness::codex", "stderr: {line}");
+                tracing::debug!(target: "nia_harness::codex", "stderr: {line}");
                 tail.push(&line);
             }
             // The tail is complete: a crash report need not wait it out.
@@ -1287,8 +1287,8 @@ fn initialize_params(opt_out: bool) -> Value {
     }
     json!({
         "clientInfo": {
-            "name": "zeron-native",
-            "title": "Zeron",
+            "name": "nia-native",
+            "title": "Nia",
             "version": env!("CARGO_PKG_VERSION"),
         },
         "capabilities": capabilities,
@@ -1387,7 +1387,7 @@ async fn resume_thread(client: &RpcClient, params: Value) -> Result<Value, Harne
     match client.request("thread/resume", params.clone()).await {
         Err(HarnessError::Protocol(message)) if message.contains("is archived") => {
             tracing::info!(
-                target: "zeron_harness::codex",
+                target: "nia_harness::codex",
                 "thread/resume: thread archived; unarchiving it"
             );
             client
@@ -1516,12 +1516,12 @@ async fn send(tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>, ev: AgentEven
 /// Preserve the selected path in the app-server's native skill input. Text
 /// stays first for command routing; repeated selections do not load a skill twice.
 fn prompt_input(text: &str) -> Value {
-    use zeron_proto::invocation::{Invocation, invocation_links, invocation_prompt};
+    use nia_proto::invocation::{Invocation, invocation_links, invocation_prompt};
     let mut input = vec![json!({"type": "text", "text": invocation_prompt(text)})];
     let mut seen = std::collections::HashSet::new();
     for (_, invocation) in invocation_links(text) {
         if let Invocation::Skill { name, path, .. } = invocation {
-            if !zeron_proto::invocation::native_skill_identity(&path)
+            if !nia_proto::invocation::native_skill_identity(&path)
                 && seen.insert((name.clone(), path.clone()))
             {
                 input.push(json!({"type": "skill", "name": name, "path": path}));
@@ -1536,17 +1536,17 @@ fn command_request(
     text: &str,
     thread_id: &str,
 ) -> Result<Option<(&'static str, Value)>, HarnessError> {
-    let decoded = zeron_proto::invocation::invocation_prompt(text);
-    let Some((name, args)) = zeron_proto::invocation::leading_command(&decoded) else {
+    let decoded = nia_proto::invocation::invocation_prompt(text);
+    let Some((name, args)) = nia_proto::invocation::leading_command(&decoded) else {
         return Ok(None);
     };
     if matches!(name, "compact" | "review")
-        && zeron_proto::invocation::invocation_links(text)
+        && nia_proto::invocation::invocation_links(text)
             .iter()
             .any(|(_, invocation)| {
                 matches!(
                     invocation,
-                    zeron_proto::invocation::Invocation::Skill { .. }
+                    nia_proto::invocation::Invocation::Skill { .. }
                 )
             })
     {
@@ -1576,7 +1576,7 @@ fn command_request(
         | "diff" | "mention" | "mcp" | "skills" | "plan" | "fast" | "logout" | "quit" | "exit"
         | "init" | "rename" | "feedback" | "ps" | "stop" | "clean" | "archive" | "delete" => {
             Err(HarnessError::Protocol(format!(
-                "/{name} is not mapped in Zeron's Codex integration. Available commands: /compact and /review."
+                "/{name} is not mapped in Nia's Codex integration. Available commands: /compact and /review."
             )))
         }
         _ => Ok(None),
@@ -1688,7 +1688,7 @@ async fn run_session(session: Session) {
             p.insert("developerInstructions".into(), Value::String(instr.to_owned()));
         }
         if let Some(mcp) = request.mcp.as_ref().filter(|_| !title_only) {
-            // Zeron's own MCP server as dotted config overrides on top of the
+            // Nia's own MCP server as dotted config overrides on top of the
             // user's `mcp_servers` table (the same layer the title run uses
             // to switch servers off).
             let overrides = p
@@ -1698,14 +1698,14 @@ async fn run_session(session: Session) {
                 .expect("thread/start config overrides are an object");
             overrides.extend(codex_mcp_overrides(mcp));
         }
-        // Delegation goes through Zeron chats only. The engine doesn't ask this
+        // Delegation goes through Nia chats only. The engine doesn't ask this
         // of Codex yet: see `crate::switches_native_subagents`.
         if !title_only
             && (request.disable_native_subagents
                 || request
                     .mcp
                     .as_ref()
-                    .is_some_and(zeron_proto::McpServer::side_chats_only))
+                    .is_some_and(nia_proto::McpServer::side_chats_only))
         {
             p.entry("config")
                 .or_insert_with(|| json!({}))
@@ -1720,8 +1720,8 @@ async fn run_session(session: Session) {
                 .expect("thread/start config overrides are an object")
                 .extend(codex_extra_mcp_overrides(&request.extra_mcp));
         }
-        if !title_only && request.zeron_mcp_only {
-            // Only Zeron's MCP servers: ChatGPT's apps (its `codex_apps`
+        if !title_only && request.nia_mcp_only {
+            // Only Nia's MCP servers: ChatGPT's apps (its `codex_apps`
             // server) off for this thread; the user's own configured servers
             // are switched off by name once the config is read (below).
             p.entry("config")
@@ -1786,7 +1786,7 @@ async fn run_session(session: Session) {
         // without it.
         if !exited && std::mem::take(&mut opt_out) {
             tracing::debug!(
-                target: "zeron_harness::codex",
+                target: "nia_harness::codex",
                 "initialize refused ({failed}); retrying without notification opt-outs"
             );
             continue;
@@ -1794,7 +1794,7 @@ async fn run_session(session: Session) {
         if exited && attempt < STARTUP_RETRY_DELAYS.len() {
             let status = child.try_wait().ok().flatten();
             tracing::warn!(
-                target: "zeron_harness::codex",
+                target: "nia_harness::codex",
                 attempt = attempt + 1,
                 error = %crate::crash_message("codex app-server", status, &stderr_tail),
                 "app-server died before initialize; relaunching"
@@ -1880,11 +1880,11 @@ async fn run_session(session: Session) {
         }
 
         let mut start_params = start_params.clone();
-        if title_only || request.zeron_mcp_only {
+        if title_only || request.nia_mcp_only {
             // Disable each configured MCP server explicitly: an empty table
             // would merge with user configuration and leave servers enabled.
             // As the run's folder sees it, so a project's own
-            // `.codex/config.toml` servers count too. Never one Zeron put
+            // `.codex/config.toml` servers count too. Never one Nia put
             // there itself (its own server, plugins', the managed ones).
             let config = client
                 .request(
@@ -1892,7 +1892,7 @@ async fn run_session(session: Session) {
                     json!({"includeLayers": false, "cwd": request.cwd}),
                 )
                 .await?;
-            let zerons: HashSet<&str> = request
+            let nias: HashSet<&str> = request
                 .mcp
                 .iter()
                 .chain(&request.extra_mcp)
@@ -1904,7 +1904,7 @@ async fn run_session(session: Session) {
                     .or_insert_with(|| json!({}))
                     .as_object_mut()
                     .expect("thread/start config overrides are an object");
-                for name in servers.keys().filter(|name| !zerons.contains(name.as_str())) {
+                for name in servers.keys().filter(|name| !nias.contains(name.as_str())) {
                     overrides.insert(format!("mcp_servers.{name}.enabled"), false.into());
                 }
             }
@@ -1935,7 +1935,7 @@ async fn run_session(session: Session) {
                         return Err(e);
                     }
                     tracing::warn!(
-                        target: "zeron_harness::codex",
+                        target: "nia_harness::codex",
                         "thread/resume failed (starting fresh): {e}"
                     );
                     restore_notice = Some(format!(
@@ -2041,7 +2041,7 @@ async fn run_session(session: Session) {
             let effort = to_effort(live.reasoning).or(thread_mode.effort.as_deref());
             if model.is_empty() {
                 tracing::warn!(
-                    target: "zeron_harness::codex",
+                    target: "nia_harness::codex",
                     "no model to name the collaboration mode with; leaving it unchanged"
                 );
             } else {
@@ -2404,7 +2404,7 @@ async fn run_session(session: Session) {
                         let id = turn_id(&params);
                         if !router.settles(&id) {
                             tracing::debug!(
-                                target: "zeron_harness::codex",
+                                target: "nia_harness::codex",
                                 turn = %id,
                                 "stale turn/completed ignored (not the turn in flight)"
                             );
@@ -2608,7 +2608,7 @@ async fn run_session(session: Session) {
                             // outcome, so not a permanent error in the
                             // transcript (nor a sign-in prompt).
                             tracing::info!(
-                                target: "zeron_harness::codex",
+                                target: "nia_harness::codex",
                                 "codex retrying: {}", notice.message
                             );
                         } else if !done_current {
@@ -2686,7 +2686,7 @@ async fn run_session(session: Session) {
                             // fallback for older Codex without steering).
                             Err(e) => {
                                 tracing::debug!(
-                                    target: "zeron_harness::codex",
+                                    target: "nia_harness::codex",
                                     "turn/steer rejected (queued as next turn): {e}"
                                 );
                                 if router.active.as_deref() == Some(expected.as_str())
@@ -2757,7 +2757,7 @@ async fn run_session(session: Session) {
             item = turn.background_stop_requested(), if !interrupted => {
                 if let Some(open) = open_commands.get(&item) {
                     let Some(process) = open.process.clone() else {
-                        tracing::debug!(target: "zeron_harness::codex", item = %item, "no process id to terminate");
+                        tracing::debug!(target: "nia_harness::codex", item = %item, "no process id to terminate");
                         continue 'main;
                     };
                     let client = client.clone();
@@ -2765,7 +2765,7 @@ async fn run_session(session: Session) {
                     tokio::spawn(async move {
                         let params = json!({ "threadId": thread, "processId": process });
                         if let Err(e) = client.request("thread/backgroundTerminals/terminate", params).await {
-                            tracing::debug!(target: "zeron_harness::codex", "terminate failed: {e}");
+                            tracing::debug!(target: "nia_harness::codex", "terminate failed: {e}");
                         }
                     });
                     if prune_at.is_none() && prune_query.is_none()
@@ -2793,7 +2793,7 @@ async fn run_session(session: Session) {
                             .await
                         {
                             tracing::debug!(
-                                target: "zeron_harness::codex",
+                                target: "nia_harness::codex",
                                 "turn/interrupt failed (escalation will reap): {e}"
                             );
                         }
@@ -2931,7 +2931,7 @@ fn publish_background(
                 .as_deref()
                 .is_none_or(|t| Some(t) != active && Some(t) != pruning)
         })
-        .map(|(id, c)| zeron_proto::BackgroundTask {
+        .map(|(id, c)| nia_proto::BackgroundTask {
             id: id.clone(),
             command: c.command.clone(),
             description: None,
@@ -2997,7 +2997,7 @@ async fn background_terminals(client: &RpcClient, thread: &str) -> Option<HashSe
         {
             Ok(Ok(page)) => page,
             Ok(Err(e)) => {
-                tracing::debug!(target: "zeron_harness::codex", "background terminals unavailable: {e}");
+                tracing::debug!(target: "nia_harness::codex", "background terminals unavailable: {e}");
                 return None;
             }
             Err(_) => return None,
@@ -3071,7 +3071,7 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
             )
             .await
         {
-            tracing::warn!(target: "zeron_harness::codex", "turn/interrupt failed: {e}");
+            tracing::warn!(target: "nia_harness::codex", "turn/interrupt failed: {e}");
         }
     });
 }
@@ -3115,7 +3115,7 @@ async fn steer_as_new_turn(
 }
 
 // ---------------------------------------------------------------------------
-// Approvals (approval-as-input parity with zeron's UX)
+// Approvals (approval-as-input parity with nia's UX)
 // ---------------------------------------------------------------------------
 
 type RequestInputFn = Box<
@@ -3155,7 +3155,7 @@ fn handle_server_request(
         let permit = Arc::clone(slots).try_acquire_owned().ok();
         if permit.is_none() {
             tracing::warn!(
-                target: "zeron_harness::codex",
+                target: "nia_harness::codex",
                 "too many pending server requests; refusing {method}"
             );
             client.respond_error(&id, -32000, "client overloaded: too many pending requests");
@@ -3198,8 +3198,8 @@ fn handle_server_request(
         let Some(form) = elicitation::form(params) else {
             let mode = params["mode"].as_str().unwrap_or_default();
             tracing::info!(
-                target: "zeron_harness::codex",
-                mode, "declining an MCP elicitation Zeron can't ask"
+                target: "nia_harness::codex",
+                mode, "declining an MCP elicitation Nia can't ask"
             );
             client.respond(&id, elicitation::decline());
             return;
@@ -3231,7 +3231,7 @@ fn handle_server_request(
         },
         _ => {
             tracing::debug!(
-                target: "zeron_harness::codex",
+                target: "nia_harness::codex",
                 "unhandled server request: {method}"
             );
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
@@ -3459,7 +3459,7 @@ mod tests {
             access,
             plan,
             code_mode: false,
-            zeron_mcp_only: false,
+            nia_mcp_only: false,
             attachments: Vec::new(),
             worktree: None,
             resume: None,
@@ -3572,10 +3572,10 @@ mod tests {
         code_mode.code_mode = true;
         assert!(!harness.same_runtime(&live, &code_mode));
         assert!(!harness.reconfigures_in_place(&live, &code_mode));
-        let mut zeron_only = run_request(AccessMode::FullAccess, false);
-        zeron_only.zeron_mcp_only = true;
-        assert!(!harness.same_runtime(&live, &zeron_only));
-        assert!(!harness.reconfigures_in_place(&live, &zeron_only));
+        let mut nia_only = run_request(AccessMode::FullAccess, false);
+        nia_only.nia_mcp_only = true;
+        assert!(!harness.same_runtime(&live, &nia_only));
+        assert!(!harness.reconfigures_in_place(&live, &nia_only));
         assert_eq!(harness.access_modes(), &AccessMode::WITH_AUTO);
         assert!(harness.supports_plan());
     }
@@ -3788,16 +3788,16 @@ mod tests {
 mod mcp_injection_tests {
     use super::*;
 
-    /// The engine serves Zeron's tools itself: Codex gets its URL and
+    /// The engine serves Nia's tools itself: Codex gets its URL and
     /// header (over the app-server's stdin), no command to start.
     #[test]
-    fn an_engine_served_zeron_server_is_codex_http() {
-        let mcp = zeron_proto::McpServer {
-            name: "zeron".into(),
-            command: "/opt/zeron/zeron-engine".into(),
+    fn an_engine_served_nia_server_is_codex_http() {
+        let mcp = nia_proto::McpServer {
+            name: "nia".into(),
+            command: "/opt/nia/nia-engine".into(),
             args: vec!["mcp-proxy".into()],
             env: Default::default(),
-            http: Some(zeron_proto::McpHttp {
+            http: Some(nia_proto::McpHttp {
                 url: "http://127.0.0.1:4321/mcp".into(),
                 headers: [("Authorization".to_owned(), "Bearer t".to_owned())]
                     .into_iter()
@@ -3806,44 +3806,44 @@ mod mcp_injection_tests {
         };
         let overrides: std::collections::HashMap<String, Value> =
             codex_mcp_overrides(&mcp).into_iter().collect();
-        assert_eq!(overrides["mcp_servers.zeron.url"], "http://127.0.0.1:4321/mcp");
-        assert_eq!(overrides["mcp_servers.zeron.http_headers"]["Authorization"], "Bearer t");
-        assert!(!overrides.contains_key("mcp_servers.zeron.command"));
-        assert!(!overrides.contains_key("mcp_servers.zeron.env"));
-        assert_eq!(overrides["mcp_servers.zeron.default_tools_approval_mode"], "approve");
-        assert_eq!(overrides["mcp_servers.zeron.tool_timeout_sec"], ZERON_TOOL_TIMEOUT_SECS);
+        assert_eq!(overrides["mcp_servers.nia.url"], "http://127.0.0.1:4321/mcp");
+        assert_eq!(overrides["mcp_servers.nia.http_headers"]["Authorization"], "Bearer t");
+        assert!(!overrides.contains_key("mcp_servers.nia.command"));
+        assert!(!overrides.contains_key("mcp_servers.nia.env"));
+        assert_eq!(overrides["mcp_servers.nia.default_tools_approval_mode"], "approve");
+        assert_eq!(overrides["mcp_servers.nia.tool_timeout_sec"], NIA_TOOL_TIMEOUT_SECS);
     }
 
     #[test]
     fn codex_mcp_overrides_use_the_dotted_mcp_servers_keys() {
-        let mcp = zeron_proto::McpServer {
-            name: "zeron".into(),
-            command: "/opt/zeron/zeron".into(),
+        let mcp = nia_proto::McpServer {
+            name: "nia".into(),
+            command: "/opt/nia/nia".into(),
             args: vec!["mcp".into()],
-            env: [("ZERON_CHAT_ID".to_owned(), "chat-1".to_owned())]
+            env: [("NIA_CHAT_ID".to_owned(), "chat-1".to_owned())]
                 .into_iter()
                 .collect(),
             http: None,
         };
         let overrides: serde_json::Map<String, Value> =
             codex_mcp_overrides(&mcp).into_iter().collect();
-        assert_eq!(overrides["mcp_servers.zeron.command"], "/opt/zeron/zeron");
-        assert_eq!(overrides["mcp_servers.zeron.args"], json!(["mcp"]));
+        assert_eq!(overrides["mcp_servers.nia.command"], "/opt/nia/nia");
+        assert_eq!(overrides["mcp_servers.nia.args"], json!(["mcp"]));
         assert_eq!(
-            overrides["mcp_servers.zeron.env"],
-            json!({ "ZERON_CHAT_ID": "chat-1" })
+            overrides["mcp_servers.nia.env"],
+            json!({ "NIA_CHAT_ID": "chat-1" })
         );
         assert_eq!(
-            overrides["mcp_servers.zeron.default_tools_approval_mode"],
+            overrides["mcp_servers.nia.default_tools_approval_mode"],
             "approve"
         );
-        // Long Zeron waits must outlive Codex's 60 s default tool timeout.
-        assert!(overrides["mcp_servers.zeron.tool_timeout_sec"].as_u64().unwrap() > 3600);
-        assert_eq!(overrides["mcp_servers.zeron.startup_timeout_sec"], 30);
+        // Long Nia waits must outlive Codex's 60 s default tool timeout.
+        assert!(overrides["mcp_servers.nia.tool_timeout_sec"].as_u64().unwrap() > 3600);
+        assert_eq!(overrides["mcp_servers.nia.startup_timeout_sec"], 30);
     }
     #[test]
     fn codex_extra_mcp_overrides_leave_approval_to_the_access_mode() {
-        let extra = zeron_proto::McpServer {
+        let extra = nia_proto::McpServer {
             name: "plugin-focus".into(),
             command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
             args: vec!["--stdio".into()],
@@ -3876,12 +3876,12 @@ mod mcp_injection_tests {
 
     #[test]
     fn codex_extra_mcp_overrides_emit_http_url_headers_and_startup_timeout_without_auto_approve() {
-        let http_extra = zeron_proto::McpServer {
+        let http_extra = nia_proto::McpServer {
             name: "linear".into(),
-            command: "/opt/zeron/zeron".into(),
+            command: "/opt/nia/nia".into(),
             args: vec!["mcp-proxy".into()],
             env: Default::default(),
-            http: Some(zeron_proto::McpHttp {
+            http: Some(nia_proto::McpHttp {
                 url: "http://127.0.0.1:43210/mcp/server/linear".into(),
                 headers: [("Authorization".into(), "Bearer run-token".into())].into(),
             }),
@@ -3909,7 +3909,7 @@ mod skill_discovery_tests {
     use super::*;
     #[test]
     fn selected_skills_use_native_identity_for_initial_and_steered_inputs() {
-        use zeron_proto::invocation::Invocation;
+        use nia_proto::invocation::Invocation;
         let a = Invocation::Skill {
             command: None,
             name: "review".into(),
@@ -3928,7 +3928,7 @@ mod skill_discovery_tests {
             json!({"type":"skill","name":"review","path":"/repo/a b/SKILL.md"})
         );
         assert_eq!(input[2]["path"], "/repo/other/SKILL.md");
-        assert!(!input[0]["text"].as_str().unwrap().contains("zeron-invoke:"));
+        assert!(!input[0]["text"].as_str().unwrap().contains("nia-invoke:"));
         for raw in [
             "$review".into(),
             format!("`{}`", a.link()),
@@ -3955,13 +3955,13 @@ mod skill_discovery_tests {
 
     #[test]
     fn backtick_labels_keep_native_skill_identity_with_repeated_selections() {
-        use zeron_proto::invocation::{Invocation, harness_prompt};
+        use nia_proto::invocation::{Invocation, harness_prompt};
         let skill = Invocation::Skill {
             command: None,
             name: "review`ui".into(),
             path: "/repo/é skill/SKILL.md".into(),
         };
-        let file = zeron_proto::file_mentions::local_file_link("src/a`b.rs", false);
+        let file = nia_proto::file_mentions::local_file_link("src/a`b.rs", false);
         let raw = format!("{} on {file} and {}", skill.link(), skill.link());
         let input = prompt_input(&harness_prompt(&raw, HarnessId::Codex));
         assert_eq!(input.as_array().unwrap().len(), 2);
@@ -3970,8 +3970,8 @@ mod skill_discovery_tests {
             json!({"type":"skill", "name":"review`ui", "path":"/repo/é skill/SKILL.md"})
         );
         let text = input[0]["text"].as_str().unwrap();
-        assert!(!text.contains("zeron-invoke:"));
-        assert!(!text.contains("zeron-file:"));
+        assert!(!text.contains("nia-invoke:"));
+        assert!(!text.contains("nia-file:"));
         assert_eq!(text.matches("/repo/%C3%A9%20skill/SKILL.md").count(), 2);
     }
 
@@ -4009,7 +4009,7 @@ mod skill_discovery_tests {
 
     #[test]
     fn catalog_rejects_invalid_identities_without_changing_valid_names() {
-        use zeron_proto::invocation::{Invocation, invocation_links};
+        use nia_proto::invocation::{Invocation, invocation_links};
         let mut entries = vec![];
         for name in [
             "",

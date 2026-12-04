@@ -2,8 +2,8 @@
 //! device signs as itself, a dev engine signs as its configured user, and the
 //! RPC surface is pairing plus sign-out — no browser, no organizations.
 
-use zeron_engine::{Auth, AuthConfig, AuthState, Engine, WorkspaceScope};
-use zeron_rpc::TokenSource;
+use nia_engine::{Auth, AuthConfig, AuthState, Engine, WorkspaceScope};
+use nia_rpc::TokenSource;
 
 fn pairing_config(dir: &std::path::Path) -> AuthConfig {
     let mut config = AuthConfig::new("http://127.0.0.1:1", dir);
@@ -33,13 +33,13 @@ async fn a_paired_device_is_signed_in_as_itself_from_the_first_run() {
     // The bearer is the device's own relay JWT, and it verifies against the
     // key kept on disk — the relay holds nothing secret to check it.
     let token = auth.access_token().await.expect("bearer");
-    let device = zeron_client::pairing::DeviceIdentity::load(dir.path())
+    let device = nia_client::pairing::DeviceIdentity::load(dir.path())
         .expect("load the identity")
         .expect("identity written");
-    let sub = zeron_client::pairing::verify_relay_jwt(
+    let sub = nia_client::pairing::verify_relay_jwt(
         &token,
         &device.sign_pub(),
-        zeron_client::pairing::RELAY_AUDIENCE,
+        nia_client::pairing::RELAY_AUDIENCE,
         chrono::Utc::now().timestamp(),
     )
     .expect("a valid relay JWT");
@@ -88,7 +88,7 @@ async fn a_first_code_proposes_the_group_a_legacy_installation_migrated_to() {
 
     let auth = Auth::new(pairing_config(dir.path()));
     let code = auth.pairing_new_code().expect("code");
-    let group = zeron_engine::profile::legacy_group_id("acme");
+    let group = nia_engine::profile::legacy_group_id("acme");
     assert_eq!(code.group_id, group);
     assert!(
         dir.path()
@@ -103,8 +103,8 @@ async fn a_first_code_proposes_the_group_a_legacy_installation_migrated_to() {
 
 #[tokio::test]
 async fn a_paired_engine_carries_the_group_key_to_its_payloads() {
-    use zeron_engine::{EngineConfig, HarnessId};
-    use zeron_sync::cipher::GroupKeySource;
+    use nia_engine::{EngineConfig, HarnessId};
+    use nia_sync::cipher::GroupKeySource;
 
     let dir = tempfile::tempdir().unwrap();
     // The state an approved pairing leaves behind: the group and its key.
@@ -181,51 +181,51 @@ async fn a_pairing_engine_without_its_identity_signs_nobody_in() {
 /// and every `/pair/*` call — and none of the account calls.
 #[tokio::test]
 async fn the_rpc_surface_is_pairing_not_accounts() {
-    use zeron_rpc::RpcService;
+    use nia_rpc::RpcService;
 
     for method in [
-        zeron_rpc::methods::AUTH_STATUS,
-        zeron_rpc::methods::SIGN_OUT,
-        zeron_rpc::methods::ACCESS_TOKEN,
-        zeron_rpc::methods::PAIRING_STATUS,
-        zeron_rpc::methods::PAIRING_CODE,
-        zeron_rpc::methods::PAIRING_CLAIM,
-        zeron_rpc::methods::PAIRING_PENDING,
-        zeron_rpc::methods::PAIRING_APPROVE,
-        zeron_rpc::methods::PAIRING_REJECT,
-        zeron_rpc::methods::PAIRING_PEERS,
-        zeron_rpc::methods::PAIRING_REVOKE,
-        zeron_rpc::methods::PAIRING_UNPAIR,
+        nia_rpc::methods::AUTH_STATUS,
+        nia_rpc::methods::SIGN_OUT,
+        nia_rpc::methods::ACCESS_TOKEN,
+        nia_rpc::methods::PAIRING_STATUS,
+        nia_rpc::methods::PAIRING_CODE,
+        nia_rpc::methods::PAIRING_CLAIM,
+        nia_rpc::methods::PAIRING_PENDING,
+        nia_rpc::methods::PAIRING_APPROVE,
+        nia_rpc::methods::PAIRING_REJECT,
+        nia_rpc::methods::PAIRING_PEERS,
+        nia_rpc::methods::PAIRING_REVOKE,
+        nia_rpc::methods::PAIRING_UNPAIR,
     ] {
         assert!(
-            zeron_engine::rpc::AuthRpc::handles(method),
+            nia_engine::rpc::AuthRpc::handles(method),
             "{method} is served"
         );
     }
     for method in [
-        zeron_rpc::methods::SIGN_IN,
-        zeron_rpc::methods::SIGN_IN_HEADLESS,
-        zeron_rpc::methods::COMPLETE_SIGN_IN,
-        zeron_rpc::methods::STEP_UP,
-        zeron_rpc::methods::DELETE_ACCOUNT,
-        zeron_rpc::methods::LIST_ORGS,
-        zeron_rpc::methods::CREATE_ORG,
-        zeron_rpc::methods::SELECT_ORG,
+        nia_rpc::methods::SIGN_IN,
+        nia_rpc::methods::SIGN_IN_HEADLESS,
+        nia_rpc::methods::COMPLETE_SIGN_IN,
+        nia_rpc::methods::STEP_UP,
+        nia_rpc::methods::DELETE_ACCOUNT,
+        nia_rpc::methods::LIST_ORGS,
+        nia_rpc::methods::CREATE_ORG,
+        nia_rpc::methods::SELECT_ORG,
     ] {
         assert!(
-            !zeron_engine::rpc::AuthRpc::handles(method),
+            !nia_engine::rpc::AuthRpc::handles(method),
             "{method} is gone"
         );
     }
 
     let dir = tempfile::tempdir().unwrap();
     let auth = Auth::new(pairing_config(dir.path()));
-    let rpc = zeron_engine::rpc::AuthRpc::new(auth.clone());
+    let rpc = nia_engine::rpc::AuthRpc::new(auth.clone());
     let reply = rpc
-        .handle(zeron_rpc::methods::ACCESS_TOKEN, serde_json::json!({}))
+        .handle(nia_rpc::methods::ACCESS_TOKEN, serde_json::json!({}))
         .await
         .expect("access token");
-    let zeron_rpc::RpcReply::Value(json) = reply else {
+    let nia_rpc::RpcReply::Value(json) = reply else {
         panic!("a unary reply");
     };
     assert!(

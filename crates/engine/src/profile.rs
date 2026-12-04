@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use zeron_proto::WorkspaceScope;
+use nia_proto::WorkspaceScope;
 
 use crate::EngineError;
 
@@ -325,10 +325,10 @@ fn sanitize_path_id(id: &str) -> String {
 
 /// The group a legacy organization's tree moves to: a stable function of the
 /// old org id, so every device that migrated the same org lands in one group
-/// (and a first pairing code can propose it). `hex(sha256("zeron/legacy-org/v1:" + org))[..32]`.
+/// (and a first pairing code can propose it). `hex(sha256("nia/legacy-org/v1:" + org))[..32]`.
 pub fn legacy_group_id(org_id: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"zeron/legacy-org/v1:");
+    hasher.update(b"nia/legacy-org/v1:");
     hasher.update(org_id.as_bytes());
     let digest = hasher.finalize();
     digest[..16].iter().map(|byte| format!("{byte:02x}")).collect()
@@ -619,8 +619,14 @@ mod tests {
     }
 
     fn legacy_group_id_pinned() -> String {
-        // The digest of "zeron/legacy-org/v1:acme", first 16 bytes, hex.
-        "938b8db4869a50efe9d9cd397c9d3f71".to_owned()
+        // The digest of "nia/legacy-org/v1:acme", first 16 bytes, hex.
+        //
+        // The domain was "zeron/legacy-org/v1:" until the rename, so this
+        // value changed with it. An installation that migrated before the
+        // rename keeps the group its marker recorded (profile.rs
+        // `migrate_legacy_orgs` reads it back), and every device of this
+        // build derives the new one.
+        "a2b5c4a41288284475f5f77cd281463a".to_owned()
     }
 
     #[test]
@@ -698,7 +704,7 @@ mod tests {
         let core = crate::EngineCore::assemble_with_profile(
             profile,
             std::sync::Arc::new(crate::default_registry()),
-            zeron_proto::HarnessId::Mock,
+            nia_proto::HarnessId::Mock,
             None,
         )
         .unwrap();
@@ -716,13 +722,13 @@ mod tests {
     #[tokio::test]
     async fn development_constructor_uses_account_scoped_uploads() {
         let dir = tempfile::tempdir().unwrap();
-        let org_id = crate::env_or("ZERON_ORG_ID", crate::DEFAULT_ORG_ID);
-        let user_id = crate::env_or("ZERON_USER_ID", crate::DEFAULT_USER_ID);
+        let org_id = crate::env_or("NIA_ORG_ID", crate::DEFAULT_ORG_ID);
+        let user_id = crate::env_or("NIA_USER_ID", crate::DEFAULT_USER_ID);
         let expected = EngineProfile::development(dir.path(), &org_id, &user_id);
         let core = crate::EngineCore::assemble(
             dir.path(),
             std::sync::Arc::new(crate::default_registry()),
-            zeron_proto::HarnessId::Mock,
+            nia_proto::HarnessId::Mock,
             None,
         )
         .unwrap();
@@ -730,7 +736,7 @@ mod tests {
         assert_eq!(core.workspace_scope(), WorkspaceScope::Development);
         assert_eq!(core.uploads.dir(), expected.store_root().join("uploads"));
         assert!(expected.store_root().is_dir());
-        if std::env::var("ZERON_ORG_ID").is_err() && std::env::var("ZERON_USER_ID").is_err() {
+        if std::env::var("NIA_ORG_ID").is_err() && std::env::var("NIA_USER_ID").is_err() {
             assert_eq!(
                 expected.store_root(),
                 dir.path().join("orgs/dev-org/dev-user")

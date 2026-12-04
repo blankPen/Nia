@@ -300,7 +300,7 @@ describe("device room status and sidecars", () => {
         "content-type": "application/json",
         authorization: `Bearer ${token(ctx, ctx.a)}`,
       },
-      body: JSON.stringify({ repos: [{ name: "zeron" }] }),
+      body: JSON.stringify({ repos: [{ name: "nia" }] }),
     });
     assert.equal(published.status, 200);
 
@@ -308,7 +308,7 @@ describe("device room status and sidecars", () => {
       headers: { authorization: `Bearer ${token(ctx, ctx.b)}` },
     });
     assert.equal(read.status, 200);
-    assert.deepEqual(await read.json(), { repos: [{ name: "zeron" }] });
+    assert.deepEqual(await read.json(), { repos: [{ name: "nia" }] });
 
     const foreign = await fetch(url, {
       method: "POST",

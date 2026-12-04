@@ -1,5 +1,5 @@
 -- Setup's first screen for someone signed out: the way to an account, or on
--- without one. A welcome opens it (Welcome to Zeron, two lines at display
+-- without one. A welcome opens it (Welcome to Nia, two lines at display
 -- size), two lines say what an account gives, and the footer is setup's:
 -- I already have an account at the left; Skip for now, then the pill that
 -- opens the browser, at the right. One left edge of ink for the title, the
@@ -385,7 +385,7 @@ local function pairing_screen(p: Props): Node
 					end,
 					text_size = "$font.size.sm",
 					line_height = "$font.line.sm",
-					color = "$zeron.tone.danger.ink",
+					color = "$nia.tone.danger.ink",
 					wrap = true,
 				}),
 			},
@@ -437,7 +437,7 @@ function M.browser_screen(props: Props?): Node
 			text_size = "$font.size.md",
 			line_height = "$font.line.md",
 			color = function()
-				return if status:get() == "failed" then "$zeron.tone.danger.ink" else "$text.secondary"
+				return if status:get() == "failed" then "$nia.tone.danger.ink" else "$text.secondary"
 			end,
 		},
 	}

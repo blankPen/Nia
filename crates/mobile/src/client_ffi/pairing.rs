@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use rand_core::RngCore;
-use zeron_client as zc;
+use nia_client as zc;
 
 use super::on_runtime;
 use super::types::{CoreError, CoreResult};
@@ -149,7 +149,7 @@ fn random_group_id() -> String {
 
 /// The name other devices see for this one.
 fn device_name() -> String {
-    std::env::var("ZERON_DEVICE_NAME").unwrap_or_else(|_| "device".to_owned())
+    nia_env::var("DEVICE_NAME").unwrap_or_else(|| "device".to_owned())
 }
 
 fn now_secs() -> i64 {

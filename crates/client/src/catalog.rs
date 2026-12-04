@@ -151,7 +151,7 @@ const CODEX_XHIGH: &[&str] = &["low", "medium", "high", "xhigh"];
 /// device row's (the account's, or a session's machine) are Claude Code and
 /// Codex. Such a row only outlives the Cloud sandbox in old registries.
 pub fn harnesses_without_asking(device_id: &str) -> Option<Vec<HarnessInfo>> {
-    zeron_proto::is_cloud_device(device_id, "").then(fallback_harnesses)
+    nia_proto::is_cloud_device(device_id, "").then(fallback_harnesses)
 }
 
 pub fn fallback_harnesses() -> Vec<HarnessInfo> {

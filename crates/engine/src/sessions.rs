@@ -1,7 +1,7 @@
 //! SessionsEngine — per-chat agent runs: dispatch, steering, interrupts, input bridging,
 //! journal + broadcast fan-out, and 120ms coalesced doc streaming.
 //!
-//! Pragmatic port of zeron's `sessions.ts` (spec: feature-inventory §3.2):
+//! Pragmatic port of nia's `sessions.ts` (spec: feature-inventory §3.2):
 //! - every `AgentEvent` is (a) appended to the on-disk run journal, (b) broadcast to
 //!   in-process subscribers, (c) folded via `fold_event_into_parts` and diffed into the
 //!   chat's `SessionDoc` through `SegmentWriter` on a coalesced `STREAM_COMMIT_MS` timer;
@@ -10,7 +10,7 @@
 //! - a `Steered` event splits the assistant entry at the exact boundary;
 //! - recovery (interrupt or a stale journal at boot) stamps the streaming entry `aborted`.
 //!
-//! Scope notes: sessions are keyed by chat id (one live run per chat). Zeron's pulse
+//! Scope notes: sessions are keyed by chat id (one live run per chat). Nia's pulse
 //! loop is ported as the 15s liveness heartbeat in `drive_run`; its stall watchdog is
 //! deliberately NOT ported (rejected in review — agents may legitimately wait on
 //! something for far longer than any timeout, and a live child IS the working signal).
@@ -24,12 +24,12 @@ use chrono::Utc;
 use futures::StreamExt;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use zeron_doc::{
+use nia_doc::{
     DocError, MessagePart, MessageRole, MessageStatus, STREAM_COMMIT_MS, SegmentWriter, SessionDoc,
     SessionMessageEntry, fold_event_into_parts, sanitize_tool_call,
 };
-use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
-use zeron_proto::{
+use nia_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
+use nia_proto::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, UserInputAnswer,
     UserInputQuestion,
 };
@@ -64,7 +64,7 @@ type PendingInputs = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<UserInputAnsw
 
 /// A harness-native session id plus the cwd it was created under. Harness
 /// session stores are cwd-scoped (claude keys conversations by project
-/// directory — zeron sessions.ts:563 "harness session stores are keyed by
+/// directory — nia sessions.ts:563 "harness session stores are keyed by
 /// cwd"), so resume is only injected for runs launched from the same cwd.
 #[derive(Debug, Clone)]
 struct HarnessSessionRef {
@@ -149,7 +149,7 @@ impl Drop for VoiceCall {
 }
 
 struct RunHandle {
-    voice: Option<zeron_harness::codex::realtime::RealtimeHandle>,
+    voice: Option<nia_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
     steerable: bool,
@@ -208,57 +208,57 @@ struct RunHandle {
     binary: Option<String>,
     /// Launched without the provider's own subagents (Settings → Providers):
     /// a parked session whose setting has since flipped is replaced before
-    /// its next turn. The run's intent: the restriction rides Zeron's MCP
-    /// server, so with no IPC port served ([`Inner::zeron_mcp`] returns
+    /// its next turn. The run's intent: the restriction rides Nia's MCP
+    /// server, so with no IPC port served ([`Inner::nia_mcp`] returns
     /// `None`) the provider keeps its subagents.
     side_chats_only: bool,
     /// Launched with Code Mode enabled (Settings → Providers): a parked
     /// session whose setting has since flipped is replaced before its next
     /// turn.
     code_mode: bool,
-    /// Launched with only Zeron's MCP servers (Settings → Providers): its
+    /// Launched with only Nia's MCP servers (Settings → Providers): its
     /// MCP servers are fixed at launch, so a parked session whose setting
     /// has since flipped is replaced before its next turn.
-    zeron_mcp_only: bool,
+    nia_mcp_only: bool,
     /// How it was told to delegate (Settings → General): its tools and what
     /// they say are fixed at launch, so a parked session whose setting has
     /// since flipped is replaced before its next turn.
-    delegation: zeron_mcp::Delegation,
+    delegation: nia_mcp::Delegation,
     /// Fingerprint of direct `extra_mcp` servers stamped at launch (plugin
-    /// native MCP servers or `ZERON_DIRECT_MCP=1` servers). Pooled external
+    /// native MCP servers or `NIA_DIRECT_MCP=1` servers). Pooled external
     /// MCP servers update live in `McpClientPool` without restarting sessions.
     /// Digest of the actual stamped `extra_mcp` servers (including stdio env,
     /// excluding ephemeral per-run grant tokens).
     extra_mcp_key: [u8; 32],
-    /// How Zeron's own tools were attached at launch (CLI-only, 2-tool compact
+    /// How Nia's own tools were attached at launch (CLI-only, 2-tool compact
     /// bridge for sandboxed Codex, or legacy 58-tool MCP server).
-    tools_mode: ZeronToolsMode,
+    tools_mode: NiaToolsMode,
 }
 
-/// How Zeron's own tools (and pooled external MCP servers) reach an agent run.
+/// How Nia's own tools (and pooled external MCP servers) reach an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ZeronToolsMode {
+pub(super) enum NiaToolsMode {
     /// Neither the HTTP MCP endpoint nor a legacy IPC port is serving.
     None,
     /// Pure CLI-first default (`request.mcp = None`): run-scoped
-    /// `ZERON_RUN_FILE` (`0600` JSON with loopback URL + chat bearer) plus
+    /// `NIA_RUN_FILE` (`0600` JSON with loopback URL + chat bearer) plus
     /// compact ~150-token `system_instructions`. Zero MCP server connections
     /// and zero 58-tool schema injection.
     CliOnly,
-    /// 2-tool compact MCP bridge (`zeron_discover` + `zeron_call`, ~850 B) for
+    /// 2-tool compact MCP bridge (`nia_discover` + `nia_call`, ~850 B) for
     /// sandboxed Codex runs (`access != FullAccess`), where macOS Seatbelt
     /// blocks loopback TCP from the shell tool.
     CompactBridge,
-    /// Legacy full 58-tool MCP server (`ZERON_LEGACY_MCP=1`, or stdio-only
+    /// Legacy full 58-tool MCP server (`NIA_LEGACY_MCP=1`, or stdio-only
     /// engine setups with `ipc_port` set and no HTTP `mcp_endpoint`).
     LegacyMcp,
 }
 
-/// Host-stamped Zeron tool configuration for one run or warm start.
-pub(super) struct ZeronToolsSetup {
-    pub(super) mode: ZeronToolsMode,
-    pub(super) mcp: Option<zeron_proto::McpServer>,
-    pub(super) grant: Option<zeron_mcp::http::Grant>,
+/// Host-stamped Nia tool configuration for one run or warm start.
+pub(super) struct NiaToolsSetup {
+    pub(super) mode: NiaToolsMode,
+    pub(super) mcp: Option<nia_proto::McpServer>,
+    pub(super) grant: Option<nia_mcp::http::Grant>,
     pub(super) run_file: Option<std::path::PathBuf>,
     pub(super) include_managed_external_mcp: bool,
     pub(super) system_instructions: Option<String>,
@@ -269,9 +269,9 @@ pub(super) struct ZeronToolsSetup {
 /// stamped onto a launch (including transport, stable identity, command/URL,
 /// args, non-auth HTTP headers, and all stdio environment variables while
 /// excluding ephemeral per-run grant tokens). Never logged raw.
-pub(super) fn extra_mcp_digest(servers: &[zeron_proto::McpServer]) -> [u8; 32] {
+pub(super) fn extra_mcp_digest(servers: &[nia_proto::McpServer]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    let mut ordered: Vec<&zeron_proto::McpServer> = servers.iter().collect();
+    let mut ordered: Vec<&nia_proto::McpServer> = servers.iter().collect();
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
     let mut h = Sha256::new();
     let feed_str = |h: &mut Sha256, s: &str| {
@@ -307,9 +307,9 @@ pub(super) fn extra_mcp_digest(servers: &[zeron_proto::McpServer]) -> [u8; 32] {
             .env
             .iter()
             .filter(|(k, _)| {
-                k.as_str() != zeron_proto::McpServer::TOKEN_ENV
-                    && k.as_str() != zeron_proto::McpServer::TOKEN_FILE_ENV
-                    && k.as_str() != zeron_proto::McpServer::RUN_FILE_ENV
+                k.as_str() != nia_proto::McpServer::TOKEN_ENV
+                    && k.as_str() != nia_proto::McpServer::TOKEN_FILE_ENV
+                    && k.as_str() != nia_proto::McpServer::RUN_FILE_ENV
             })
             .collect();
         h.update((env_filtered.len() as u64).to_le_bytes());
@@ -321,21 +321,21 @@ pub(super) fn extra_mcp_digest(servers: &[zeron_proto::McpServer]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// Opt-in legacy escape hatch: when `ZERON_LEGACY_MCP=1` (or `true`), stamp
-/// Zeron's full 58-tool MCP server into `RunRequest::mcp` instead of using
-/// CLI-first mode (`ZERON_RUN_FILE` + `zeron tool …` / `zeron mcp …`).
+/// Opt-in legacy escape hatch: when `NIA_LEGACY_MCP=1` (or `true`), stamp
+/// Nia's full 58-tool MCP server into `RunRequest::mcp` instead of using
+/// CLI-first mode (`NIA_RUN_FILE` + `nia tool …` / `nia mcp …`).
 fn legacy_mcp_enabled() -> bool {
-    std::env::var("ZERON_LEGACY_MCP")
+    std::env::var("NIA_LEGACY_MCP")
         .ok()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
-/// Opt-in legacy escape hatch: when `ZERON_DIRECT_MCP=1` (or `true`), stamp
+/// Opt-in legacy escape hatch: when `NIA_DIRECT_MCP=1` (or `true`), stamp
 /// managed external MCP servers directly into `RunRequest::extra_mcp` instead
 /// of serving them exclusively through the engine-hosted `McpClientPool`
-/// (`zeron mcp …` CLI + `mcp_tools`/`mcp_call`).
+/// (`nia mcp …` CLI + `mcp_tools`/`mcp_call`).
 fn direct_mcp_enabled() -> bool {
-    std::env::var("ZERON_DIRECT_MCP")
+    std::env::var("NIA_DIRECT_MCP")
         .ok()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
@@ -385,9 +385,9 @@ struct Inner {
     voice: crate::voice::VoiceManager,
     device_id: String,
     /// Per chat: the background processes its runtime runs (as it last
-    /// said), and the background commands its agent started with Zeron's
+    /// said), and the background commands its agent started with Nia's
     /// `run_command`, here or on another device. Its session row shows both.
-    runtime_tasks: Mutex<HashMap<String, Vec<zeron_proto::BackgroundTask>>>,
+    runtime_tasks: Mutex<HashMap<String, Vec<nia_proto::BackgroundTask>>>,
     command_tasks: Mutex<HashMap<String, Vec<crate::commands::CommandTask>>>,
     /// The engine is shutting down: dying runs re-dispatch nothing.
     shutting_down: std::sync::atomic::AtomicBool,
@@ -409,7 +409,7 @@ struct Inner {
     /// nothing to stop, and still ends the turn.
     user_stops: Mutex<HashMap<String, u64>>,
     /// Loopback IPC port this engine serves, once known (0 = not serving):
-    /// what the injected `zeron mcp` server dials back into.
+    /// what the injected `nia mcp` server dials back into.
     ipc_port: std::sync::atomic::AtomicU16,
     /// Rung as the port is recorded: what a run revived on boot, while the
     /// engine is still being assembled, waits on ([`SessionsEngine::ipc_port_ready`]).
@@ -421,11 +421,11 @@ struct Inner {
     /// ([`SessionsEngine::set_no_ipc_port`]): that wait ends at once.
     ipc_none: std::sync::atomic::AtomicBool,
     /// Where this engine publishes its IPC bearer (`{data_dir}/ipc-token`),
-    /// handed to the injected `zeron mcp` as a PATH, never the token itself.
+    /// handed to the injected `nia mcp` as a PATH, never the token itself.
     ipc_token_file: Mutex<Option<std::path::PathBuf>>,
     /// The engine's own agent MCP endpoint ([`SessionsEngine::serve_mcp_endpoint`]):
-    /// runs get a token for it instead of a `zeron mcp` process.
-    mcp_endpoint: Mutex<Option<Arc<zeron_mcp::http::McpHttpServer>>>,
+    /// runs get a token for it instead of a `nia mcp` process.
+    mcp_endpoint: Mutex<Option<Arc<nia_mcp::http::McpHttpServer>>>,
     /// Per chat: who has its transcript open now, and when the last left.
     viewers: Arc<Viewers>,
     journal: Arc<RunJournal>,
@@ -449,7 +449,7 @@ struct Inner {
     last_requests: Mutex<HashMap<String, RunRequest>>,
     /// Harness-native session ids per chat (resume continuity across turns) —
     /// the live-process cache over the durable copy on the workspace chat row
-    /// (zeron kept the same pair on `chats.harness_session_id`). An empty
+    /// (nia kept the same pair on `chats.harness_session_id`). An empty
     /// session id is the "do not resume" tombstone after a rejected resume.
     harness_sessions: Mutex<HashMap<String, HarnessSessionRef>>,
     /// Per chat: session ids the provider said it no longer has. Never
@@ -464,7 +464,7 @@ struct Inner {
     titles: OnceLock<crate::titles::TitleGenerator>,
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
     /// [`crate::Repos::scratch_root`]; bare tests fall back to
-    /// `~/.zeron/scratch`.
+    /// `~/.nia/scratch`.
     scratch_root: OnceLock<std::path::PathBuf>,
     /// Fired with `(chat_id, cwd)` when a user prompt starts a turn (fresh
     /// dispatch or accepted steer) — the diff sync snapshots the checkout tree
@@ -490,12 +490,12 @@ struct Inner {
     held_ends: Mutex<HashMap<String, HeldEnd>>,
     /// Chats whose turn this engine's stop cut off (or the last one's did)
     /// and a start picks back up: their rows' outcome says so
-    /// ([`zeron_proto::NativeTurnOutcome::resumes`]).
+    /// ([`nia_proto::NativeTurnOutcome::resumes`]).
     resuming: Mutex<std::collections::HashSet<String>>,
     /// What each chat's own runtime waits on ([`ParkedWait`]), which its row
     /// shows together with what it delegated.
-    runtime_waits: Mutex<HashMap<String, zeron_proto::SessionWaiting>>,
-    /// Whether `ensure_cli_shim` installed a usable `zeron` executable on PATH
+    runtime_waits: Mutex<HashMap<String, nia_proto::SessionWaiting>>,
+    /// Whether `ensure_cli_shim` installed a usable `nia` executable on PATH
     /// (`CliOnly` mode requires both a verified shim and a verified run file).
     cli_shim_ready: std::sync::atomic::AtomicBool,
     /// Per-chat blocking-wait state keyed by authenticated wait call IDs
@@ -514,7 +514,7 @@ struct Inner {
 
 #[derive(Debug, Clone)]
 struct ObservedCliDispatch {
-    dispatch: zeron_mcp::AuthenticatedToolDispatch,
+    dispatch: nia_mcp::AuthenticatedToolDispatch,
 }
 
 #[derive(Debug, Default)]
@@ -573,7 +573,7 @@ struct HeldEnd {
 /// applies only to a CLI known to make that report (Claude's version gate,
 /// in its driver), and before stopping one the engine looks at its
 /// process's live children — anything but its configured MCP servers holds
-/// it ([`zeron_harness::process::unexpected_descendants`]).
+/// it ([`nia_harness::process::unexpected_descendants`]).
 pub const AGENT_IDLE_STOP: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The idle window of drivers not stopped after [`AGENT_IDLE_STOP`].
@@ -658,7 +658,7 @@ fn window_now(
     }
 }
 
-/// The engine binary's stdio-to-HTTP MCP forwarder ([`zeron_mcp::proxy`]).
+/// The engine binary's stdio-to-HTTP MCP forwarder ([`nia_mcp::proxy`]).
 pub const MCP_PROXY_SUBCOMMAND: &str = "mcp-proxy";
 
 /// Turn-start hook: called with `(chat_id, cwd)`.
@@ -744,7 +744,7 @@ impl SessionsEngine {
                 resuming: Mutex::default(),
                 runtime_waits: Mutex::new(HashMap::new()),
                 cli_shim_ready: std::sync::atomic::AtomicBool::new(
-                    zeron_harness::zeron_cli_bin_dir().is_some(),
+                    nia_harness::nia_cli_bin_dir().is_some(),
                 ),
                 wait_state: Mutex::new(HashMap::new()),
                 auth_dispatches: Mutex::new(HashMap::new()),
@@ -784,7 +784,7 @@ impl SessionsEngine {
             .clone()
     }
 
-    /// Which chat a request of the Zeron call its agent makes became
+    /// Which chat a request of the Nia call its agent makes became
     /// ([`AgentEvent::Handed`]), for the call's row to open. False with no
     /// turn to show it in.
     pub(crate) fn note_handed(&self, chat_id: &str, handed: AgentEvent) -> bool {
@@ -832,8 +832,8 @@ impl SessionsEngine {
     }
 
     /// Record the loopback IPC port this engine serves. Runs started after
-    /// this carry Zeron's MCP server (see [`Inner::zeron_mcp`]); until then —
-    /// or with 0 — agents get no Zeron tools rather than a dead server.
+    /// this carry Nia's MCP server (see [`Inner::nia_mcp`]); until then —
+    /// or with 0 — agents get no Nia tools rather than a dead server.
     pub fn set_ipc_port(&self, port: u16) {
         self.inner
             .ipc_port
@@ -842,7 +842,7 @@ impl SessionsEngine {
     }
 
     /// Record that this engine serves no IPC port (it lost the bind): a run
-    /// revived on boot goes on at once without Zeron tools, rather than
+    /// revived on boot goes on at once without Nia tools, rather than
     /// waiting out [`Self::ipc_port_ready`]'s limit for a port never coming.
     pub fn set_no_ipc_port(&self) {
         self.inner
@@ -854,28 +854,28 @@ impl SessionsEngine {
     /// Until the IPC port is recorded (or none is said to be coming), or
     /// `limit` passes. Boot recovery revives cut-off turns while the engine is
     /// still being assembled, before it serves its port: dispatched then, a
-    /// revived run went out with no Zeron tools (its agent read them as gone,
+    /// revived run went out with no Nia tools (its agent read them as gone,
     /// and a parent woken by its children's reports couldn't answer them).
     async fn ipc_port_ready(&self, limit: std::time::Duration) {
         self.inner.ipc_port_ready(limit).await;
     }
 
     /// Record where the served port's bearer lives (`{data_dir}/ipc-token`).
-    /// The injected MCP server gets `ZERON_IPC_TOKEN_FILE` and reads the file
+    /// The injected MCP server gets `NIA_IPC_TOKEN_FILE` and reads the file
     /// at dial time, so it follows token rotation across engine restarts.
     pub fn set_ipc_token_file(&self, path: std::path::PathBuf) {
         *lock(&self.inner.ipc_token_file) = Some(path);
     }
 
-    /// Serve Zeron's MCP tools to this engine's agents from the engine itself
-    /// ([`zeron_mcp::http`]), over `service` (the engine's RPC, reached as
-    /// each run's agent: [`zeron_rpc::agent_service`]). Runs started after
-    /// this get a token for it rather than a `zeron mcp` process.
+    /// Serve Nia's MCP tools to this engine's agents from the engine itself
+    /// ([`nia_mcp::http`]), over `service` (the engine's RPC, reached as
+    /// each run's agent: [`nia_rpc::agent_service`]). Runs started after
+    /// this get a token for it rather than a `nia mcp` process.
     /// `service` holds this engine, and the endpoint lives here: retirement
     /// severs that ([`Self::clear_doc_host`]).
     pub async fn serve_mcp_endpoint(
         &self,
-        service: Arc<dyn zeron_rpc::RpcService>,
+        service: Arc<dyn nia_rpc::RpcService>,
     ) -> std::io::Result<()> {
         let external = self
             .inner
@@ -895,8 +895,8 @@ impl SessionsEngine {
     /// override.
     pub async fn serve_mcp_endpoint_with_external(
         &self,
-        service: Arc<dyn zeron_rpc::RpcService>,
-        external: Option<Arc<dyn zeron_mcp::http::ExternalMcpProxy>>,
+        service: Arc<dyn nia_rpc::RpcService>,
+        external: Option<Arc<dyn nia_mcp::http::ExternalMcpProxy>>,
     ) -> std::io::Result<()> {
         let pool = self
             .inner
@@ -911,31 +911,31 @@ impl SessionsEngine {
     /// pooled external MCP backend overrides.
     pub async fn serve_mcp_endpoint_with_backends(
         &self,
-        service: Arc<dyn zeron_rpc::RpcService>,
-        external: Option<Arc<dyn zeron_mcp::http::ExternalMcpProxy>>,
-        pool: Option<Arc<dyn zeron_mcp::ExternalMcpPool>>,
+        service: Arc<dyn nia_rpc::RpcService>,
+        external: Option<Arc<dyn nia_mcp::http::ExternalMcpProxy>>,
+        pool: Option<Arc<dyn nia_mcp::ExternalMcpPool>>,
     ) -> std::io::Result<()> {
         let tools_pool = pool.clone();
         let inner_weak = Arc::downgrade(&self.inner);
-        let wait_observer: zeron_mcp::BlockingWaitObserver =
+        let wait_observer: nia_mcp::BlockingWaitObserver =
             Arc::new(move |chat_id: &str, wait_id: u64, active: bool| {
                 if let Some(inner) = inner_weak.upgrade() {
                     inner.note_auth_blocking_wait(chat_id, wait_id, active);
                 }
             });
         let inner_weak_dispatch = Arc::downgrade(&self.inner);
-        let dispatch_observer: zeron_mcp::ToolDispatchObserver =
-            Arc::new(move |chat_id: &str, dispatch: zeron_mcp::AuthenticatedToolDispatch| {
+        let dispatch_observer: nia_mcp::ToolDispatchObserver =
+            Arc::new(move |chat_id: &str, dispatch: nia_mcp::AuthenticatedToolDispatch| {
                 if let Some(inner) = inner_weak_dispatch.upgrade() {
                     inner.note_auth_tool_dispatch(chat_id, dispatch);
                 }
             });
-        let factory: zeron_mcp::http::ToolsFactory = Arc::new(move |origin: &zeron_mcp::Origin| {
+        let factory: nia_mcp::http::ToolsFactory = Arc::new(move |origin: &nia_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
             Arc::new(
-                zeron_mcp::Tools::with_pool(
-                    Arc::new(zeron_mcp::Zeron::with_client(
-                        zeron_rpc::memory_client(zeron_rpc::agent_service(service.clone(), chat)),
+                nia_mcp::Tools::with_pool(
+                    Arc::new(nia_mcp::Nia::with_client(
+                        nia_rpc::memory_client(nia_rpc::agent_service(service.clone(), chat)),
                         origin.clone(),
                     )),
                     tools_pool.clone(),
@@ -945,13 +945,13 @@ impl SessionsEngine {
             )
         });
         let endpoint =
-            zeron_mcp::http::McpHttpServer::bind_with_backends(factory, external, pool).await?;
+            nia_mcp::http::McpHttpServer::bind_with_backends(factory, external, pool).await?;
         #[cfg(unix)]
-        endpoint.set_peer_authorizer(Arc::new(|peer_pid: u32, origin: &zeron_mcp::Origin| {
+        endpoint.set_peer_authorizer(Arc::new(|peer_pid: u32, origin: &nia_mcp::Origin| {
             let Some(chat_id) = origin.chat_id.as_deref().filter(|s| !s.is_empty()) else {
                 return false;
             };
-            zeron_harness::process::registry::authorize_peer_pid_for_chat(peer_pid, chat_id)
+            nia_harness::process::registry::authorize_peer_pid_for_chat(peer_pid, chat_id)
         }));
         *lock(&self.inner.mcp_endpoint) = Some(Arc::new(endpoint));
         Ok(())
@@ -959,7 +959,7 @@ impl SessionsEngine {
 
     /// Override the MCP endpoint's kernel peer-PID authorizer (for in-process
     /// integration test fixtures that do not spawn a real child process).
-    pub fn set_mcp_peer_authorizer(&self, auth: zeron_mcp::http::PeerAuthorizer) {
+    pub fn set_mcp_peer_authorizer(&self, auth: nia_mcp::http::PeerAuthorizer) {
         if let Some(ep) = lock(&self.inner.mcp_endpoint).as_ref() {
             ep.set_peer_authorizer(auth);
         }
@@ -1043,7 +1043,7 @@ impl SessionsEngine {
     /// Only a row seen and then gone counts: a run may start before its row
     /// syncs in, and that is not a deletion. Archiving keeps the row, so an
     /// archived chat's run goes on (a send revives an archived chat).
-    pub fn follow_chat_deletions(&self, mut chats: watch::Receiver<Vec<zeron_proto::Chat>>) {
+    pub fn follow_chat_deletions(&self, mut chats: watch::Receiver<Vec<nia_proto::Chat>>) {
         let weak = Arc::downgrade(&self.inner);
         let mut known: std::collections::HashSet<String> =
             chats.borrow_and_update().iter().map(|c| c.id.clone()).collect();
@@ -1157,13 +1157,13 @@ impl SessionsEngine {
         chat_id: &str,
         task_ids: &[String],
         waiting: bool,
-    ) -> Result<zeron_harness::MarkOutcome, AwaitRefused> {
+    ) -> Result<nia_harness::MarkOutcome, AwaitRefused> {
         let turn = lock(&self.inner.runs)
             .get(chat_id)
             .map(|h| h.turn.clone())
             .ok_or(AwaitRefused::NoRun)?;
         turn.mark_awaited(task_ids, waiting).map_err(|refused| match refused {
-            zeron_harness::MarkRefused::NoWake => AwaitRefused::NoWake,
+            nia_harness::MarkRefused::NoWake => AwaitRefused::NoWake,
         })
     }
 
@@ -1254,7 +1254,7 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         task_id: &str,
-    ) -> Option<zeron_proto::BackgroundTaskOutput> {
+    ) -> Option<nia_proto::BackgroundTaskOutput> {
         let turn = lock(&self.inner.runs).get(chat_id)?.turn.clone();
         let task_id = task_id.to_owned();
         tokio::task::spawn_blocking(move || turn.background_output(&task_id))
@@ -1271,7 +1271,7 @@ impl SessionsEngine {
         tool_id: &str,
         requested_execution_key: Option<&str>,
         offset: u64,
-    ) -> Result<zeron_proto::ToolOutputChunk, crate::tool_output::ToolOutputError> {
+    ) -> Result<nia_proto::ToolOutputChunk, crate::tool_output::ToolOutputError> {
         // Fail closed: require both a readable transcript doc containing the
         // finalized, non-suppressed `ToolCall::Exec` part AND an affirmative
         // `ToolOutputDecision::Allowed` persisted alongside the journal result.
@@ -1290,7 +1290,7 @@ impl SessionsEngine {
             .doc()
             .read_entries()
             .map_err(|_| crate::tool_output::ToolOutputError::NotAvailable)?;
-        let matching_parts: Vec<(&zeron_proto::ToolCall, bool, bool, Option<String>)> = entries
+        let matching_parts: Vec<(&nia_proto::ToolCall, bool, bool, Option<String>)> = entries
             .iter()
             .flat_map(|entry| entry.parts.iter())
             .filter_map(|part| match part {
@@ -1324,7 +1324,7 @@ impl SessionsEngine {
         let execution_key = match selected {
             None => return Err(crate::tool_output::ToolOutputError::NotAvailable),
             Some((_, _, true, _)) => return Err(crate::tool_output::ToolOutputError::NotACommand),
-            Some((call, _, false, _)) if !matches!(call, zeron_proto::ToolCall::Exec { .. }) => {
+            Some((call, _, false, _)) if !matches!(call, nia_proto::ToolCall::Exec { .. }) => {
                 return Err(crate::tool_output::ToolOutputError::NotACommand);
             }
             Some((_, false, false, _)) => {
@@ -1438,7 +1438,7 @@ impl SessionsEngine {
     pub fn live_run_matches_config(
         &self,
         chat_id: &str,
-        config: &zeron_proto::ChatConfig,
+        config: &nia_proto::ChatConfig,
     ) -> bool {
         if !self.turn_in_flight(chat_id) {
             return true;
@@ -1566,8 +1566,8 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
     ) -> Option<(
-        zeron_harness::codex::realtime::RealtimeHandle,
-        tokio::sync::broadcast::Receiver<zeron_proto::voice::VoiceEvent>,
+        nia_harness::codex::realtime::RealtimeHandle,
+        tokio::sync::broadcast::Receiver<nia_proto::voice::VoiceEvent>,
         Arc<VoiceActivity>,
     )> {
         let mut runs = lock(&self.inner.runs);
@@ -1583,7 +1583,7 @@ impl SessionsEngine {
     ///
     /// - The user message entry is written to the doc immediately (id = `message_id`).
     /// - A live steerable run receives the prompt as its next turn via the mailbox
-    ///   (zeron's persistent-session routing); otherwise any live run is interrupted
+    ///   (nia's persistent-session routing); otherwise any live run is interrupted
     ///   first — never two runtimes driving one chat.
     pub async fn dispatch(
         &self,
@@ -1648,12 +1648,12 @@ impl SessionsEngine {
             .scratch_root
             .get()
             .cloned()
-            .unwrap_or_else(|| crate::repos::home_dir().join(".zeron").join("scratch"));
+            .unwrap_or_else(|| crate::repos::home_dir().join(".nia").join("scratch"));
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
         // Native-only catalog entries have no portable file fallback. Reject
         // cross-harness delivery before recording or routing the user turn.
-        zeron_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
+        nia_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
             .map_err(EngineError::Other)?;
         // A revival reaching a chat that has a run again (a message sent
         // since boot): that run owns the chat, and reviving the old turn into
@@ -1675,7 +1675,7 @@ impl SessionsEngine {
         request.system_instructions = None;
         request.disable_native_subagents = false;
         request.code_mode = false;
-        request.zeron_mcp_only = false;
+        request.nia_mcp_only = false;
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -1690,7 +1690,7 @@ impl SessionsEngine {
                 h.runtime_config.harness.clone(),
                 h.side_chats_only,
                 h.code_mode,
-                h.zeron_mcp_only,
+                h.nia_mcp_only,
                 h.delegation,
                 h.extra_mcp_key.clone(),
                 h.tools_mode,
@@ -1709,7 +1709,7 @@ impl SessionsEngine {
             live_harness,
             side_chats_only,
             code_mode,
-            zeron_mcp_only,
+            nia_mcp_only,
             delegation,
             extra_mcp_key,
             tools_mode,
@@ -1736,7 +1736,7 @@ impl SessionsEngine {
                     .await
                 || self.native_subagents_changed(chat_id, harness_id, side_chats_only)
                 || self.code_mode_changed(chat_id, harness_id, code_mode)
-                || self.zeron_mcp_only_changed(chat_id, harness_id, zeron_mcp_only)
+                || self.nia_mcp_only_changed(chat_id, harness_id, nia_mcp_only)
                 || self.delegation_changed(chat_id, delegation)
                 || self.extra_mcp_changed(chat_id, harness_id, &request, &extra_mcp_key)
                 || self.tools_mode_changed(chat_id, harness_id, &request, tools_mode)
@@ -1762,7 +1762,7 @@ impl SessionsEngine {
                     prompt: if harness_id == HarnessId::Opencode {
                         delivered.to_owned()
                     } else {
-                        zeron_proto::invocation::harness_prompt(delivered, harness_id)
+                        nia_proto::invocation::harness_prompt(delivered, harness_id)
                     },
                     message_id: Some(user_id.clone()),
                     // Images ride the mailbox too: replacing the runtime just
@@ -1898,10 +1898,10 @@ impl SessionsEngine {
         };
         let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
         let code_mode = self.inner.registry.code_mode(harness_id);
-        let zeron_mcp_only = self.inner.zeron_mcp_only(harness_id);
+        let nia_mcp_only = self.inner.nia_mcp_only(harness_id);
         let delegation = self.inner.delegation(chat_id);
 
-        // Engine-owned resume (zeron sessions.ts:736 — every dispatch read the
+        // Engine-owned resume (nia sessions.ts:736 — every dispatch read the
         // chat's stored harness session): callers always send `resume: None`;
         // the engine threads the chat's prior harness session back in so a new
         // process (app restart) continues the same harness conversation. The
@@ -1974,7 +1974,7 @@ impl SessionsEngine {
         let turn = TurnControl::default();
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (voice_handle, realtime, _voice_events) = zeron_harness::codex::realtime::channel();
+        let (voice_handle, realtime, _voice_events) = nia_harness::codex::realtime::channel();
         let voice_active = Arc::new(VoiceActivity::default());
         let controls = RunControls {
             realtime: (harness_id == HarnessId::Codex).then_some(realtime),
@@ -2063,10 +2063,10 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
-                zeron_mcp_only,
+                nia_mcp_only,
                 delegation,
                 extra_mcp_key: self.inner.expected_extra_mcp_key(harness_id, &request),
-                tools_mode: self.inner.zeron_tools_mode(harness_id, &request),
+                tools_mode: self.inner.nia_tools_mode(harness_id, &request),
             },
         );
         drop(runs);
@@ -2129,7 +2129,7 @@ impl SessionsEngine {
             turn,
             side_chats_only,
             code_mode,
-            zeron_mcp_only,
+            nia_mcp_only,
             title,
         ));
         Ok(run_id)
@@ -2162,7 +2162,7 @@ impl SessionsEngine {
 
     /// Whether a session parked between turns runs a CLI binary other than
     /// the one a run would launch now (the CLI updated itself, or was updated
-    /// outside zeron, since it started). Same guards as
+    /// outside nia, since it started). Same guards as
     /// [`Self::credential_changed`]: never mid-turn, never with background
     /// work on it, never on an unknown binary.
     async fn binary_changed(
@@ -2217,7 +2217,7 @@ impl SessionsEngine {
     /// Whether a session parked between turns was told to delegate otherwise
     /// than a run would be now (Settings → General). Same guards as
     /// [`Self::credential_changed`].
-    fn delegation_changed(&self, chat_id: &str, started: zeron_mcp::Delegation) -> bool {
+    fn delegation_changed(&self, chat_id: &str, started: nia_mcp::Delegation) -> bool {
         if started == self.inner.delegation(chat_id)
             || self.turn_in_flight(chat_id)
             || self.holds_background_work(chat_id)
@@ -2249,16 +2249,16 @@ impl SessionsEngine {
         true
     }
 
-    /// Whether a session parked between turns launched with "Only Zeron's
+    /// Whether a session parked between turns launched with "Only Nia's
     /// MCP servers" otherwise than a run would launch now (Settings →
     /// Providers). Same guards as [`Self::code_mode_changed`].
-    fn zeron_mcp_only_changed(
+    fn nia_mcp_only_changed(
         &self,
         chat_id: &str,
         harness_id: HarnessId,
         started: bool,
     ) -> bool {
-        if started == self.inner.zeron_mcp_only(harness_id)
+        if started == self.inner.nia_mcp_only(harness_id)
             || self.turn_in_flight(chat_id)
             || self.holds_background_work(chat_id)
         {
@@ -2292,9 +2292,9 @@ impl SessionsEngine {
         chat_id: &str,
         harness_id: HarnessId,
         request: &RunRequest,
-        started: ZeronToolsMode,
+        started: NiaToolsMode,
     ) -> bool {
-        let current = self.inner.zeron_tools_mode(harness_id, request);
+        let current = self.inner.nia_tools_mode(harness_id, request);
         if current == started {
             return false;
         }
@@ -2303,12 +2303,12 @@ impl SessionsEngine {
             harness = ?harness_id,
             ?started,
             ?current,
-            "Zeron tools transport changed; replacing the runtime"
+            "Nia tools transport changed; replacing the runtime"
         );
         true
     }
 
-    /// True when `request` would require replacing a live runtime's Zeron tool
+    /// True when `request` would require replacing a live runtime's Nia tool
     /// transport (e.g. Codex switching between `FullAccess`/CLI-only and
     /// `Supervised`/`CompactBridge`) while a turn or background work is active,
     /// so the turn must wait in the queue instead of running on the wrong transport
@@ -2322,7 +2322,7 @@ impl SessionsEngine {
         if !self.turn_in_flight(chat_id) && !self.holds_background_work(chat_id) {
             return false;
         }
-        let wanted = self.inner.zeron_tools_mode(harness_id, request);
+        let wanted = self.inner.nia_tools_mode(harness_id, request);
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.tools_mode != wanted)
@@ -2334,9 +2334,9 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         harness_id: HarnessId,
-        access: zeron_proto::AccessMode,
+        access: nia_proto::AccessMode,
     ) -> bool {
-        let wanted = self.inner.zeron_tools_mode_for_access(harness_id, access);
+        let wanted = self.inner.nia_tools_mode_for_access(harness_id, access);
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.tools_mode != wanted)
@@ -2420,7 +2420,7 @@ impl SessionsEngine {
         let Some((run_id, harness_id, steer_tx, ledger, history_sent, retiring)) = target else {
             return Ok(SteerOutcome::NotSteerable);
         };
-        zeron_proto::invocation::validate_harness_invocations(prompt, harness_id)
+        nia_proto::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent);
@@ -2436,7 +2436,7 @@ impl SessionsEngine {
             prompt: if harness_id == HarnessId::Opencode {
                 delivered.to_owned()
             } else {
-                zeron_proto::invocation::harness_prompt(delivered, harness_id)
+                nia_proto::invocation::harness_prompt(delivered, harness_id)
             },
             message_id: Some(user_id.clone()),
             attachments,
@@ -2538,7 +2538,7 @@ impl SessionsEngine {
         message_id: Option<String>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        let from_another_chat = zeron_proto::agent_messages::agent_message_sender(prompt).is_some();
+        let from_another_chat = nia_proto::agent_messages::agent_message_sender(prompt).is_some();
         if !from_another_chat
             && self.steer_stops_tool(chat_id)
             && self.stop_turn_keeping_runtime(chat_id).await
@@ -2805,7 +2805,7 @@ impl SessionsEngine {
     /// entries are stamped `aborted` with a VISIBLE "Run interrupted by engine
     /// restart" error part and its journal closed with a synthetic
     /// `Done{interrupted}`. Then a fresh turn with revival budget left is
-    /// re-dispatched against the remembered harness session (zeron: "not just
+    /// re-dispatched against the remembered harness session (nia: "not just
     /// eulogized"; `MAX_AUTO_RESUME` = 3 consecutive revivals, fresh =
     /// interrupted < 12h ago), under its original user message id.
     ///
@@ -2863,7 +2863,7 @@ impl SessionsEngine {
             // Harness continuity first: the crashed run's session id may only
             // exist in the journal (the debounced workspace-row write may
             // never have landed) — remember it so the revived run resumes the
-            // same harness conversation (zeron recoverDraft, sessions.ts:538).
+            // same harness conversation (nia recoverDraft, sessions.ts:538).
             if let Some((session_id, cwd, Some(owner))) =
                 self.inner.journal_harness_session(&chat_id)
             {
@@ -3021,7 +3021,7 @@ impl SessionsEngine {
                     lock(&sessions.inner.revivals_starting).remove(&chat_id);
                     return;
                 };
-                // Its Zeron tools need the port the engine is about to serve.
+                // Its Nia tools need the port the engine is about to serve.
                 // (One serving none, its in-process transport alone, goes on
                 // without them after a moment, as any run of its does.)
                 sessions
@@ -3089,7 +3089,7 @@ impl SessionsEngine {
         let mut request = self
             .last_request(chat_id)
             .or_else(|| host.request_from_chat_row(chat_id, prompt))
-            // Last resort: the journal's own cwd (zeron's draft config)
+            // Last resort: the journal's own cwd (nia's draft config)
             // — a crash can predate the debounced workspace-row write.
             .or_else(|| {
                 let (_, cwd, _) = self.inner.journal_harness_session(chat_id)?;
@@ -3101,12 +3101,12 @@ impl SessionsEngine {
                     reasoning: None,
                     model_options: Default::default(),
                     cwd,
-                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    sandbox: nia_proto::SandboxLevel::WorkspaceWrite,
                     auto_approve: false,
                     access: Default::default(),
                     plan: false,
                     code_mode: false,
-                    zeron_mcp_only: false,
+                    nia_mcp_only: false,
                     attachments: Vec::new(),
                     resume: None,
                     worktree: None,
@@ -3218,7 +3218,7 @@ impl Inner {
         &self,
         chat_id: &str,
         tool_id: &str,
-        payloads: Vec<zeron_proto::ToolResultImage>,
+        payloads: Vec<nia_proto::ToolResultImage>,
     ) -> Vec<String> {
         let Some((uploads, _)) = self.generated_images.get() else {
             tracing::warn!(
@@ -3484,7 +3484,7 @@ impl Inner {
     /// tool input being generated) still carry events — the UI's 45s
     /// staleness gate must not flip "Working" off mid-run. Each touch is a
     /// stored registry write, so it comes only as often as that gate needs
-    /// ([`zeron_proto::view::SESSION_HEARTBEAT_MS`]), and never for a row
+    /// ([`nia_proto::view::SESSION_HEARTBEAT_MS`]), and never for a row
     /// with nothing to expire: a session parked idle after its turn read the
     /// same with or without one, and touched every 15 s for its 30 minutes.
     fn touch_session(&self, chat_id: &str) {
@@ -3547,7 +3547,7 @@ impl Inner {
     /// Publish the background processes `chat_id`'s runtime runs, mirrored
     /// like [`Self::set_running_subagents`]. The live heartbeat keeps the row
     /// fresh while they run; an engine that stops beating took them with it.
-    fn set_background_tasks(&self, chat_id: &str, tasks: Vec<zeron_proto::BackgroundTask>) {
+    fn set_background_tasks(&self, chat_id: &str, tasks: Vec<nia_proto::BackgroundTask>) {
         {
             let mut runtime = lock(&self.runtime_tasks);
             if tasks.is_empty() {
@@ -3683,13 +3683,13 @@ impl Inner {
             }
             entry.status = status;
             if let Some(outcome) = outcome {
-                entry.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+                entry.last_turn_outcome = Some(nia_proto::NativeTurnOutcome {
                     status: outcome,
                     finished_at: now,
                     resumes: resumes && outcome == DoneStatus::Interrupted,
                 });
             } else if status == SessionStatus::Errored {
-                entry.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+                entry.last_turn_outcome = Some(nia_proto::NativeTurnOutcome {
                     status: DoneStatus::Errored,
                     finished_at: now,
                     resumes: false,
@@ -3739,7 +3739,7 @@ impl Inner {
     /// Publish what `chat_id`'s agent waits on after its turn ended (`None`:
     /// no wait), mirrored like [`Self::set_background_tasks`]; the live
     /// heartbeat keeps the row fresh while the wait holds.
-    fn set_waiting(&self, chat_id: &str, waiting: Option<zeron_proto::SessionWaiting>) {
+    fn set_waiting(&self, chat_id: &str, waiting: Option<nia_proto::SessionWaiting>) {
         {
             let mut waits = lock(&self.runtime_waits);
             match waiting {
@@ -3751,7 +3751,7 @@ impl Inner {
     }
 
     /// What `chat_id` delegated and hasn't been told of, when that holds it.
-    fn delegated_waits(&self, chat_id: &str) -> Option<Vec<zeron_proto::WaitingOn>> {
+    fn delegated_waits(&self, chat_id: &str) -> Option<Vec<nia_proto::WaitingOn>> {
         self.delegations.get()?.waiting_on(chat_id)
     }
 
@@ -3760,13 +3760,13 @@ impl Inner {
     fn compose_waiting(
         &self,
         chat_id: &str,
-        delegated: Option<Vec<zeron_proto::WaitingOn>>,
-    ) -> Option<zeron_proto::SessionWaiting> {
+        delegated: Option<Vec<nia_proto::WaitingOn>>,
+    ) -> Option<nia_proto::SessionWaiting> {
         let runtime = lock(&self.runtime_waits).get(chat_id).cloned();
         let Some(delegated) = delegated else {
             return runtime;
         };
-        let mut waiting = runtime.unwrap_or_else(|| zeron_proto::SessionWaiting {
+        let mut waiting = runtime.unwrap_or_else(|| nia_proto::SessionWaiting {
             since: lock(&self.held_ends).get(chat_id).map_or_else(Utc::now, |end| end.since),
             on: Vec::new(),
         });
@@ -3863,7 +3863,7 @@ impl Inner {
     fn note_auth_tool_dispatch(
         &self,
         chat_id: &str,
-        dispatch: zeron_mcp::AuthenticatedToolDispatch,
+        dispatch: nia_mcp::AuthenticatedToolDispatch,
     ) {
         // Only CLI-transport dispatches can originate from a shell `Exec`
         // execution; native MCP tool calls already render their own typed
@@ -3990,10 +3990,10 @@ impl Inner {
             .is_some_and(|handle| handle.continues_with_sent_message())
     }
 
-    /// Whether a run of `harness_id` gets only Zeron's MCP servers, its own
+    /// Whether a run of `harness_id` gets only Nia's MCP servers, its own
     /// hidden: the person's choice in Settings → Providers (off until then).
-    pub(super) fn zeron_mcp_only(&self, harness_id: HarnessId) -> bool {
-        self.registry.zeron_mcp_only(harness_id)
+    pub(super) fn nia_mcp_only(&self, harness_id: HarnessId) -> bool {
+        self.registry.nia_mcp_only(harness_id)
     }
 
     /// Whether a run of `chat_id` launches without its provider's own
@@ -4014,19 +4014,19 @@ impl Inner {
     }
 
     /// How a run of `chat_id` is told to delegate (Settings → General).
-    pub(super) fn delegation(&self, chat_id: &str) -> zeron_mcp::Delegation {
+    pub(super) fn delegation(&self, chat_id: &str) -> nia_mcp::Delegation {
         if !self.async_delegation.get().is_some_and(|setting| setting.enabled())
-            || zeron_proto::voice::is_orchestrator_chat(chat_id)
+            || nia_proto::voice::is_orchestrator_chat(chat_id)
         {
-            return zeron_mcp::Delegation::Off;
+            return nia_mcp::Delegation::Off;
         }
         match self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten()) {
-            Some(chat) if chat.child_kind == Some(zeron_proto::ChildKind::Subagent) => {
-                zeron_mcp::Delegation::Child
+            Some(chat) if chat.child_kind == Some(nia_proto::ChildKind::Subagent) => {
+                nia_mcp::Delegation::Child
             }
             // A side chat is the person's conversation, and delegates to no one.
-            Some(chat) if chat.parent_chat_id.is_some() => zeron_mcp::Delegation::Off,
-            _ => zeron_mcp::Delegation::Parent,
+            Some(chat) if chat.parent_chat_id.is_some() => nia_mcp::Delegation::Off,
+            _ => nia_mcp::Delegation::Parent,
         }
     }
 
@@ -4049,23 +4049,23 @@ impl Inner {
         }
     }
 
-    /// Zeron's own MCP server for a run of `chat_id`, stamped with the
+    /// Nia's own MCP server for a run of `chat_id`, stamped with the
     /// originating chat + device so the agent's side chats link back here.
     /// None when the engine serves neither its MCP endpoint nor an IPC port.
     ///
     /// With the engine's MCP endpoint up ([`SessionsEngine::serve_mcp_endpoint`]),
     /// the engine serves the tools itself: the run gets a token of its own
-    /// ([`zeron_mcp::http::Grant`], returned beside the server and held for
+    /// ([`nia_mcp::http::Grant`], returned beside the server and held for
     /// as long as the run lives), naming this chat and revoked when the run
     /// ends. Agents that speak HTTP MCP get the endpoint
-    /// ([`zeron_proto::McpServer::http`]) and start no process; the rest get
+    /// ([`nia_proto::McpServer::http`]) and start no process; the rest get
     /// this binary's `mcp-proxy`, a few-MB stdio-to-HTTP forwarder. The token
     /// reaches what the agent-scoped IPC token reached, pinned to this chat.
     ///
-    /// Without it (no endpoint bound): this binary's `zeron mcp`, dialing the
+    /// Without it (no endpoint bound): this binary's `nia mcp`, dialing the
     /// engine's IPC port with the agent-scoped bearer
-    /// (`{data_dir}/ipc-token-agent`, [`zeron_rpc::agent_allowed`]), handed
-    /// over as a file PATH (`ZERON_IPC_TOKEN_FILE`) because some harnesses
+    /// (`{data_dir}/ipc-token-agent`, [`nia_rpc::agent_allowed`]), handed
+    /// over as a file PATH (`NIA_IPC_TOKEN_FILE`) because some harnesses
     /// put this env on the command line (Claude's inline `--mcp-config`).
     ///
     /// `side_chats_only`: the run's provider launches without its own
@@ -4081,37 +4081,37 @@ impl Inner {
             .unwrap_or_default()
     }
 
-    /// Choose how Zeron's tools reach a run of `(harness_id, request)`.
+    /// Choose how Nia's tools reach a run of `(harness_id, request)`.
     ///
     /// By default (when the engine's loopback HTTP endpoint is serving and
-    /// `ZERON_LEGACY_MCP` is unset):
+    /// `NIA_LEGACY_MCP` is unset):
     /// - Every harness (and Codex in `FullAccess`) runs **CLI-only** (`mcp = None`),
-    ///   using `ZERON_RUN_FILE` + `zeron tool …` / `zeron mcp …` with compact
+    ///   using `NIA_RUN_FILE` + `nia tool …` / `nia mcp …` with compact
     ///   developer instructions (~150 tokens instead of 58 MCP tools / ~12k tokens).
     /// - Sandboxed Codex (`access != FullAccess`, where macOS Seatbelt blocks
     ///   loopback TCP from shell commands) gets the 2-tool compact MCP bridge
-    ///   (`zeron_discover` + `zeron_call`, ~850 B total).
-    pub(super) fn zeron_tools_mode(
+    ///   (`nia_discover` + `nia_call`, ~850 B total).
+    pub(super) fn nia_tools_mode(
         &self,
         harness_id: HarnessId,
         request: &RunRequest,
-    ) -> ZeronToolsMode {
-        self.zeron_tools_mode_for_access(harness_id, request.effective_access())
+    ) -> NiaToolsMode {
+        self.nia_tools_mode_for_access(harness_id, request.effective_access())
     }
 
-    pub(super) fn zeron_tools_mode_for_access(
+    pub(super) fn nia_tools_mode_for_access(
         &self,
         harness_id: HarnessId,
-        access: zeron_proto::AccessMode,
-    ) -> ZeronToolsMode {
+        access: nia_proto::AccessMode,
+    ) -> NiaToolsMode {
         if let Some(endpoint) = lock(&self.mcp_endpoint).as_ref() {
             if legacy_mcp_enabled() {
-                return ZeronToolsMode::LegacyMcp;
+                return NiaToolsMode::LegacyMcp;
             }
-            if harness_id == HarnessId::Codex && access != zeron_proto::AccessMode::FullAccess {
-                return ZeronToolsMode::CompactBridge;
+            if harness_id == HarnessId::Codex && access != nia_proto::AccessMode::FullAccess {
+                return NiaToolsMode::CompactBridge;
             }
-            // Commit CLI-only ONLY when BOTH the `zeron` CLI shim is verified on
+            // Commit CLI-only ONLY when BOTH the `nia` CLI shim is verified on
             // PATH AND the MCP endpoint has an active peer-authenticated local
             // transport (private Unix socket with SO_PEERCRED / LOCAL_PEERPID).
             // Otherwise fall back to a scoped native MCP transport rather than
@@ -4120,31 +4120,31 @@ impl Inner {
                 || !endpoint.has_peer_authenticated_transport()
             {
                 return if harness_id == HarnessId::Codex {
-                    ZeronToolsMode::CompactBridge
+                    NiaToolsMode::CompactBridge
                 } else {
-                    ZeronToolsMode::LegacyMcp
+                    NiaToolsMode::LegacyMcp
                 };
             }
-            return ZeronToolsMode::CliOnly;
+            return NiaToolsMode::CliOnly;
         }
         if self.ipc_port.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-            ZeronToolsMode::LegacyMcp
+            NiaToolsMode::LegacyMcp
         } else {
-            ZeronToolsMode::None
+            NiaToolsMode::None
         }
     }
 
     fn allows_external_pool_calls_for(
-        mode: ZeronToolsMode,
-        access: zeron_proto::AccessMode,
+        mode: NiaToolsMode,
+        access: nia_proto::AccessMode,
     ) -> bool {
-        mode == ZeronToolsMode::CliOnly || access == zeron_proto::AccessMode::FullAccess
+        mode == NiaToolsMode::CliOnly || access == nia_proto::AccessMode::FullAccess
     }
 
     fn include_managed_external_mcp_for(
         &self,
-        mode: ZeronToolsMode,
-        access: zeron_proto::AccessMode,
+        mode: NiaToolsMode,
+        access: nia_proto::AccessMode,
     ) -> bool {
         direct_mcp_enabled()
             || !Self::allows_external_pool_calls_for(mode, access)
@@ -4153,23 +4153,23 @@ impl Inner {
 
     /// Build the developer/system instructions for `mode` (used both to stamp a
     /// run and to check whether a warm start matches the current server list).
-    pub(super) fn zeron_system_instructions(
+    pub(super) fn nia_system_instructions(
         &self,
         chat_id: &str,
-        mode: ZeronToolsMode,
-        access: zeron_proto::AccessMode,
+        mode: NiaToolsMode,
+        access: nia_proto::AccessMode,
         side_chats_only: bool,
         waits: bool,
     ) -> Option<String> {
         let sandboxed_bridge = match mode {
-            ZeronToolsMode::CliOnly => false,
-            ZeronToolsMode::CompactBridge => true,
-            ZeronToolsMode::LegacyMcp | ZeronToolsMode::None => return None,
+            NiaToolsMode::CliOnly => false,
+            NiaToolsMode::CompactBridge => true,
+            NiaToolsMode::LegacyMcp | NiaToolsMode::None => return None,
         };
         let allow_external_pool_calls = Self::allows_external_pool_calls_for(mode, access);
         let delegation = self.delegation(chat_id);
         let external_servers = self.external_server_names();
-        Some(zeron_mcp::cli_instructions(
+        Some(nia_mcp::cli_instructions(
             waits,
             side_chats_only,
             delegation,
@@ -4179,31 +4179,31 @@ impl Inner {
         ))
     }
 
-    /// Build Zeron's tool transport (`mcp`, `grant`, `run_file`,
+    /// Build Nia's tool transport (`mcp`, `grant`, `run_file`,
     /// `system_instructions`, `disable_native_subagents`) for a run or warm
     /// start of `chat_id`.
-    pub(super) fn build_zeron_tools(
+    pub(super) fn build_nia_tools(
         &self,
         chat_id: &str,
         harness_id: HarnessId,
         request: &RunRequest,
         side_chats_only: bool,
         waits: bool,
-    ) -> ZeronToolsSetup {
+    ) -> NiaToolsSetup {
         let access = request.effective_access();
         let cwd = Some(request.cwd.clone());
-        let mode = self.zeron_tools_mode_for_access(harness_id, access);
+        let mode = self.nia_tools_mode_for_access(harness_id, access);
         let fallback_mcp = |compact_bridge: bool| {
             let allow_external_pool_calls =
                 Self::allows_external_pool_calls_for(
                     if compact_bridge {
-                        ZeronToolsMode::CompactBridge
+                        NiaToolsMode::CompactBridge
                     } else {
-                        ZeronToolsMode::LegacyMcp
+                        NiaToolsMode::LegacyMcp
                     },
                     access,
                 );
-            match self.zeron_mcp(
+            match self.nia_mcp(
                 chat_id,
                 side_chats_only,
                 waits,
@@ -4214,18 +4214,18 @@ impl Inner {
             ) {
                 Some((server, grant)) => {
                     let final_mode = if compact_bridge {
-                        ZeronToolsMode::CompactBridge
+                        NiaToolsMode::CompactBridge
                     } else {
-                        ZeronToolsMode::LegacyMcp
+                        NiaToolsMode::LegacyMcp
                     };
-                    ZeronToolsSetup {
+                    NiaToolsSetup {
                         mode: final_mode,
                         mcp: Some(server),
                         grant,
                         run_file: None,
                         include_managed_external_mcp: self
                             .include_managed_external_mcp_for(final_mode, access),
-                        system_instructions: self.zeron_system_instructions(
+                        system_instructions: self.nia_system_instructions(
                             chat_id,
                             final_mode,
                             access,
@@ -4235,13 +4235,13 @@ impl Inner {
                         disable_native_subagents: compact_bridge && side_chats_only,
                     }
                 }
-                None => ZeronToolsSetup {
-                    mode: ZeronToolsMode::None,
+                None => NiaToolsSetup {
+                    mode: NiaToolsMode::None,
                     mcp: None,
                     grant: None,
                     run_file: None,
                     include_managed_external_mcp: self
-                        .include_managed_external_mcp_for(ZeronToolsMode::None, access),
+                        .include_managed_external_mcp_for(NiaToolsMode::None, access),
                     system_instructions: None,
                     disable_native_subagents: false,
                 },
@@ -4249,22 +4249,22 @@ impl Inner {
         };
 
         match mode {
-            ZeronToolsMode::None => ZeronToolsSetup {
+            NiaToolsMode::None => NiaToolsSetup {
                 mode,
                 mcp: None,
                 grant: None,
                 run_file: None,
                 include_managed_external_mcp: self
-                    .include_managed_external_mcp_for(ZeronToolsMode::None, access),
+                    .include_managed_external_mcp_for(NiaToolsMode::None, access),
                 system_instructions: None,
                 disable_native_subagents: false,
             },
-            ZeronToolsMode::CliOnly => {
+            NiaToolsMode::CliOnly => {
                 let Some(endpoint) = lock(&self.mcp_endpoint).clone() else {
                     return fallback_mcp(false);
                 };
                 let delegation = self.delegation(chat_id);
-                let origin = zeron_mcp::Origin {
+                let origin = nia_mcp::Origin {
                     chat_id: Some(chat_id.to_owned()),
                     device_id: Some(self.device_id.clone()),
                     side_chats_only,
@@ -4285,14 +4285,14 @@ impl Inner {
                             return fallback_mcp(harness_id == HarnessId::Codex);
                         }
                         match grant.run_file() {
-                            Ok(run_file) => ZeronToolsSetup {
+                            Ok(run_file) => NiaToolsSetup {
                                 mode,
                                 mcp: None,
                                 grant: Some(grant),
                                 run_file: Some(run_file),
                                 include_managed_external_mcp: self
                                     .include_managed_external_mcp_for(mode, access),
-                                system_instructions: self.zeron_system_instructions(
+                                system_instructions: self.nia_system_instructions(
                                     chat_id,
                                     mode,
                                     access,
@@ -4304,7 +4304,7 @@ impl Inner {
                             Err(err) => {
                                 tracing::warn!(
                                     error = %err,
-                                    "could not create per-run ZERON_RUN_FILE; falling back to MCP transport"
+                                    "could not create per-run NIA_RUN_FILE; falling back to MCP transport"
                                 );
                                 fallback_mcp(harness_id == HarnessId::Codex)
                             }
@@ -4313,60 +4313,60 @@ impl Inner {
                     Err(err) => {
                         tracing::warn!(
                             error = %err,
-                            "no token for CLI-only Zeron tools; falling back to MCP transport"
+                            "no token for CLI-only Nia tools; falling back to MCP transport"
                         );
                         fallback_mcp(harness_id == HarnessId::Codex)
                     }
                 }
             }
-            ZeronToolsMode::CompactBridge => fallback_mcp(true),
-            ZeronToolsMode::LegacyMcp => fallback_mcp(false),
+            NiaToolsMode::CompactBridge => fallback_mcp(true),
+            NiaToolsMode::LegacyMcp => fallback_mcp(false),
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn zeron_mcp(
+    fn nia_mcp(
         &self,
         chat_id: &str,
         side_chats_only: bool,
         waits: bool,
         compact_bridge: bool,
-        access: zeron_proto::AccessMode,
+        access: nia_proto::AccessMode,
         cwd: Option<String>,
         allow_external_pool_calls: bool,
-    ) -> Option<(zeron_proto::McpServer, Option<zeron_mcp::http::Grant>)> {
+    ) -> Option<(nia_proto::McpServer, Option<nia_mcp::http::Grant>)> {
         let command = crate::managed::mcp_executable()?.to_str()?.to_owned();
         let mut env: std::collections::BTreeMap<String, String> = [
-            (zeron_proto::McpServer::CHAT_ID_ENV.to_owned(), chat_id.to_owned()),
-            ("ZERON_DEVICE_ID".to_owned(), self.device_id.clone()),
+            (nia_proto::McpServer::CHAT_ID_ENV.to_owned(), chat_id.to_owned()),
+            ("NIA_DEVICE_ID".to_owned(), self.device_id.clone()),
         ]
         .into_iter()
         .collect();
         if side_chats_only {
             env.insert(
-                zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV.to_owned(),
+                nia_proto::McpServer::SIDE_CHATS_ONLY_ENV.to_owned(),
                 "1".to_owned(),
             );
         }
         if waits {
             env.insert(
-                zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV.to_owned(),
+                nia_proto::McpServer::WAITS_ON_BACKGROUND_ENV.to_owned(),
                 "1".to_owned(),
             );
         }
         if !allow_external_pool_calls {
-            env.insert("ZERON_RESTRICT_EXTERNAL_POOL".to_owned(), "1".to_owned());
+            env.insert("NIA_RESTRICT_EXTERNAL_POOL".to_owned(), "1".to_owned());
         }
         let delegation = self.delegation(chat_id);
         if let Some(value) = delegation.env_value() {
             env.insert(
-                zeron_proto::McpServer::ASYNC_DELEGATION_ENV.to_owned(),
+                nia_proto::McpServer::ASYNC_DELEGATION_ENV.to_owned(),
                 value.to_owned(),
             );
         }
         let endpoint = lock(&self.mcp_endpoint).clone();
         if let Some(endpoint) = endpoint {
-            let origin = zeron_mcp::Origin {
+            let origin = nia_mcp::Origin {
                 chat_id: Some(chat_id.to_owned()),
                 device_id: Some(self.device_id.clone()),
                 side_chats_only,
@@ -4380,9 +4380,9 @@ impl Inner {
             match endpoint.grant(origin) {
                 Ok(grant) => {
                     let url = endpoint.url();
-                    env.insert(zeron_proto::McpServer::URL_ENV.to_owned(), url.clone());
+                    env.insert(nia_proto::McpServer::URL_ENV.to_owned(), url.clone());
                     env.insert(
-                        zeron_proto::McpServer::TOKEN_ENV.to_owned(),
+                        nia_proto::McpServer::TOKEN_ENV.to_owned(),
                         grant.token().to_owned(),
                     );
                     let headers = [(
@@ -4392,12 +4392,12 @@ impl Inner {
                     .into_iter()
                     .collect();
                     return Some((
-                        zeron_proto::McpServer {
-                            name: "zeron".into(),
+                        nia_proto::McpServer {
+                            name: "nia".into(),
                             command,
                             args: vec![MCP_PROXY_SUBCOMMAND.into()],
                             env,
-                            http: Some(zeron_proto::McpHttp { url, headers }),
+                            http: Some(nia_proto::McpHttp { url, headers }),
                         },
                         Some(grant),
                     ));
@@ -4411,19 +4411,19 @@ impl Inner {
         if port == 0 {
             return None;
         }
-        env.insert("ZERON_IPC_PORT".to_owned(), port.to_string());
+        env.insert("NIA_IPC_PORT".to_owned(), port.to_string());
         if let Some(path) = lock(&self.ipc_token_file)
             .as_ref()
             .and_then(|path| path.to_str())
         {
             env.insert(
-                zeron_rpc::ipc_auth::TOKEN_FILE_ENV.to_owned(),
+                nia_rpc::ipc_auth::TOKEN_FILE_ENV.to_owned(),
                 path.to_owned(),
             );
         }
         Some((
-            zeron_proto::McpServer {
-                name: "zeron".into(),
+            nia_proto::McpServer {
+                name: "nia".into(),
                 command,
                 args: vec!["mcp".into()],
                 env,
@@ -4441,17 +4441,17 @@ impl Inner {
         }
     }
 
-    /// Inject the run-scoped stateless CLI config path (`ZERON_RUN_FILE`, a
+    /// Inject the run-scoped stateless CLI config path (`NIA_RUN_FILE`, a
     /// `0600` JSON file deleted and revoked when the run's
-    /// [`zeron_mcp::http::Grant`] drops) so the agent can invoke `zeron tool …`
-    /// and `zeron mcp …` in its shell with zero persistent connections, zero
+    /// [`nia_mcp::http::Grant`] drops) so the agent can invoke `nia tool …`
+    /// and `nia mcp …` in its shell with zero persistent connections, zero
     /// bearer exposure in process env, and a var name that survives Codex's
     /// `*KEY*`/`*SECRET*`/`*TOKEN*` shell env filter.
     #[cfg(test)]
     pub(super) fn inject_mcp_cli_env(
         &self,
         env: &mut std::collections::BTreeMap<String, String>,
-        grant: Option<&zeron_mcp::http::Grant>,
+        grant: Option<&nia_mcp::http::Grant>,
     ) {
         let Some(grant) = grant else {
             return;
@@ -4462,12 +4462,12 @@ impl Inner {
         match grant.run_file() {
             Ok(path) => {
                 env.insert(
-                    zeron_proto::McpServer::RUN_FILE_ENV.into(),
+                    nia_proto::McpServer::RUN_FILE_ENV.into(),
                     path.to_string_lossy().into_owned(),
                 );
             }
             Err(err) => {
-                tracing::warn!(error = %err, "could not create per-run Zeron CLI run file");
+                tracing::warn!(error = %err, "could not create per-run Nia CLI run file");
             }
         }
     }
@@ -4476,17 +4476,17 @@ impl Inner {
     ///
     /// By default, managed external MCP servers are served through the
     /// engine-hosted [`crate::mcp_servers::pool::McpClientPool`] (reachable via
-    /// the fast stateless `zeron mcp` CLI and the tiny `mcp_tools`/`mcp_call`
-    /// fallback tools on the `zeron` MCP server) so harnesses stay lightweight
+    /// the fast stateless `nia mcp` CLI and the tiny `mcp_tools`/`mcp_call`
+    /// fallback tools on the `nia` MCP server) so harnesses stay lightweight
     /// with minimal token overhead and zero per-chat `mcp-proxy` processes.
-    /// Setting `ZERON_DIRECT_MCP=1` opts back into direct per-server stamping.
-    /// Allowed plugins' native MCP servers remain stamped directly; `"zeron"`
+    /// Setting `NIA_DIRECT_MCP=1` opts back into direct per-server stamping.
+    /// Allowed plugins' native MCP servers remain stamped directly; `"nia"`
     /// is always reserved.
     pub(super) fn extra_mcp_servers(
         &self,
-        origin: Option<&zeron_mcp::Origin>,
+        origin: Option<&nia_mcp::Origin>,
         include_managed_external: bool,
-    ) -> (Vec<zeron_proto::McpServer>, Vec<zeron_mcp::http::Grant>) {
+    ) -> (Vec<nia_proto::McpServer>, Vec<nia_mcp::http::Grant>) {
         let mut out = self
             .plugins
             .get()
@@ -4497,7 +4497,7 @@ impl Inner {
             .iter()
             .map(|s| s.name.clone())
             .collect();
-        seen.insert("zeron".to_owned());
+        seen.insert("nia".to_owned());
 
         if include_managed_external
             && let Some(mcp_servers) = self.mcp_servers.get()
@@ -4524,7 +4524,7 @@ impl Inner {
         request: &RunRequest,
     ) -> [u8; 32] {
         let access = request.effective_access();
-        let mode = self.zeron_tools_mode_for_access(harness_id, access);
+        let mode = self.nia_tools_mode_for_access(harness_id, access);
         let include = self.include_managed_external_mcp_for(mode, access);
         let mut out = self
             .plugins
@@ -4533,7 +4533,7 @@ impl Inner {
             .unwrap_or_default();
         let mut seen: std::collections::HashSet<String> =
             out.iter().map(|s| s.name.clone()).collect();
-        seen.insert("zeron".to_owned());
+        seen.insert("nia".to_owned());
         if include
             && let Some(mcp_servers) = self.mcp_servers.get()
         {
@@ -4553,8 +4553,8 @@ impl Inner {
 
     /// Sidebar freshness: push a message-persist preview into the chat's workspace row.
     fn note_message(&self, chat_id: &str, text: &str) {
-        // (A wake is Zeron's, not a message anyone reads in a preview.)
-        if text.is_empty() || zeron_proto::delegation::wake_notice(text).is_some() {
+        // (A wake is Nia's, not a message anyone reads in a preview.)
+        if text.is_empty() || nia_proto::delegation::wake_notice(text).is_some() {
             return;
         }
         if let Some(ws) = self.workspace() {
@@ -4564,7 +4564,7 @@ impl Inner {
 
     /// Record the chat's harness-native session id (and its cwd): live-process
     /// cache plus the durable workspace chat row — the row is what survives an
-    /// engine restart (zeron sessions.ts:1039).
+    /// engine restart (nia sessions.ts:1039).
     fn remember_harness_session(
         &self,
         chat_id: &str,
@@ -4598,7 +4598,7 @@ impl Inner {
     // when the provider itself says the session is gone (`resume_rejected`).
 
     /// The session id to resume for a run of `harness` in `chat_id` launching
-    /// from `cwd` (zeron sessions.ts:736, looked up on every dispatch):
+    /// from `cwd` (nia sessions.ts:736, looked up on every dispatch):
     /// live-process cache → workspace chat row → journal scan (the crash path
     /// where the debounced row write never landed — SessionStarted/Done events
     /// are journaled per event, flushed immediately). Cwd-gated throughout:
@@ -4728,7 +4728,7 @@ impl Inner {
             (Some(old), Some(new)) if position(&old) > position(&new) => Some(old),
             (old, new) => new.or(old),
         };
-        let mark = zeron_doc::ProviderSessionMark {
+        let mark = nia_doc::ProviderSessionMark {
             session_id: session_id.to_owned(),
             cwd: cwd.to_owned(),
             seen,
@@ -5014,7 +5014,7 @@ impl Inner {
             && !known.session_id.is_empty()
             && let Err(err) = doc.doc().set_provider_session(
                 previous.as_str(),
-                &zeron_doc::ProviderSessionMark {
+                &nia_doc::ProviderSessionMark {
                     session_id: known.session_id,
                     cwd: known.cwd,
                     // Not the message that triggers this switch (written
@@ -5022,7 +5022,7 @@ impl Inner {
                     // switch back must replay them.
                     seen: entries
                         .iter()
-                        .rposition(|entry| entry.role != zeron_doc::MessageRole::User)
+                        .rposition(|entry| entry.role != nia_doc::MessageRole::User)
                         .map(|ix| entries[ix].id.clone()),
                 },
             )
@@ -5115,8 +5115,8 @@ impl Inner {
                         entry.parts.iter().any(|part| {
                             matches!(
                                 part,
-                                zeron_doc::MessagePart::Fork { .. }
-                                    | zeron_doc::MessagePart::Switch { .. }
+                                nia_doc::MessagePart::Fork { .. }
+                                    | nia_doc::MessagePart::Switch { .. }
                             )
                         })
                     })
@@ -5159,7 +5159,7 @@ impl Inner {
 /// Format `entries` within [`HISTORY_REPLAY_CHARS`] (newest messages win) in
 /// front of `prompt`, or `None` if `entries` carry no replayable text/tools.
 fn format_history_prompt(
-    entries: &[zeron_doc::SessionMessageEntry],
+    entries: &[nia_doc::SessionMessageEntry],
     prompt: &str,
     intro: &str,
 ) -> Option<String> {
@@ -5170,37 +5170,37 @@ fn format_history_prompt(
                 .parts
                 .iter()
                 .filter_map(|part| match part {
-                    zeron_doc::MessagePart::Text { text, .. } => Some(text.clone()),
+                    nia_doc::MessagePart::Text { text, .. } => Some(text.clone()),
 // A `/btw` seam's model-only digest of what the source
                     // was doing when the fork was cut (never UI text).
-                    zeron_doc::MessagePart::Fork {
+                    nia_doc::MessagePart::Fork {
                         progress: Some(progress),
                         ..
                     } => Some(progress.clone()),
-                    zeron_doc::MessagePart::Tool {
+                    nia_doc::MessagePart::Tool {
                         call,
                         output,
                         privacy_suppressed,
                         ..
                     } => {
-                        let is_zeron_cli = matches!(
+                        let is_nia_cli = matches!(
                             call,
-                            zeron_proto::ToolCall::Exec { command }
-                                if zeron_proto::delegation::contains_zeron_cli_invocation(command)
+                            nia_proto::ToolCall::Exec { command }
+                                if nia_proto::delegation::contains_nia_cli_invocation(command)
                         );
-                        let suppress = *privacy_suppressed || is_zeron_cli;
+                        let suppress = *privacy_suppressed || is_nia_cli;
                         let sanitized = if suppress
-                            && !is_zeron_cli
-                            && matches!(call, zeron_proto::ToolCall::Exec { .. })
+                            && !is_nia_cli
+                            && matches!(call, nia_proto::ToolCall::Exec { .. })
                         {
-                            zeron_proto::ToolCall::Exec {
-                                command: "zeron [redacted]".into(),
+                            nia_proto::ToolCall::Exec {
+                                command: "nia [redacted]".into(),
                             }
                         } else {
                             sanitize_tool_call(call)
                         };
                         let suppress_output =
-                            suppress || !matches!(sanitized, zeron_proto::ToolCall::Exec { .. });
+                            suppress || !matches!(sanitized, nia_proto::ToolCall::Exec { .. });
                         let shown_output = if suppress_output {
                             ""
                         } else {
@@ -5259,7 +5259,7 @@ fn format_history_prompt(
 /// it model input. A leading path ("/tmp/app/main.rs panics…") is not a
 /// command name: it is ordinary work.
 fn native_command(prompt: &str, harness: HarnessId) -> bool {
-    use zeron_proto::invocation::{self, Invocation};
+    use nia_proto::invocation::{self, Invocation};
     let selected = invocation::invocation_links(prompt)
         .into_iter()
         .next()
@@ -5379,7 +5379,7 @@ fn answered_in(entries: &[SessionMessageEntry], user_id: &str) -> bool {
 /// its resume fails — and without it that session would get only the nudge.
 fn revival_prompt(original: &str) -> String {
     format!(
-        "Your previous turn was cut off before it finished (Zeron restarted). Continue \
+        "Your previous turn was cut off before it finished (Nia restarted). Continue \
          where you left off. Anything you already completed, such as edits, commands or \
          commits, is done: check before repeating it. The request is below for \
          reference; if it is not in your history yet, handle it now.\n\n\
@@ -5410,9 +5410,9 @@ const SPAWN_RETRY_DELAYS: [std::time::Duration; 3] = [
 /// bit fails that way forever, so it counts only when the harness's CLI was
 /// rewritten moments ago (`cli_just_replaced`, see
 /// [`cli_replaced_recently`]).
-fn transient_start_failure(err: &zeron_harness::HarnessError, cli_just_replaced: bool) -> bool {
+fn transient_start_failure(err: &nia_harness::HarnessError, cli_just_replaced: bool) -> bool {
     use std::io::ErrorKind;
-    let zeron_harness::HarnessError::Io(err) = err else {
+    let nia_harness::HarnessError::Io(err) = err else {
         return false;
     };
     match err.kind() {
@@ -5484,9 +5484,9 @@ const HEARTBEAT_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 /// `now`: only a row readers would expire, once its last stamp is a
 /// heartbeat old.
 fn touch_due(session: &Session, now: chrono::DateTime<Utc>) -> bool {
-    zeron_proto::view::session_expires(session)
+    nia_proto::view::session_expires(session)
         && now.signed_duration_since(session.updated_at).num_milliseconds()
-            >= zeron_proto::view::SESSION_HEARTBEAT_MS
+            >= nia_proto::view::SESSION_HEARTBEAT_MS
 }
 
 // ── subagent docs ───────────────────────────────────────────────────────────
@@ -5562,7 +5562,7 @@ fn parts_have_unresolved_execs(parts: &[MessagePart]) -> bool {
         matches!(
             p,
             MessagePart::Tool {
-                call: zeron_proto::ToolCall::Exec { .. },
+                call: nia_proto::ToolCall::Exec { .. },
                 privacy_suppressed: false,
                 ..
             }
@@ -5709,7 +5709,7 @@ impl SubagentSink {
     fn flush_withheld_snapshot(&mut self, device_id: &str, status: MessageStatus) -> Option<String> {
         self.dirty = true;
         self.flush(device_id, true);
-        let mut entries = zeron_doc::join_continuation_entries(self.doc.read_entries().ok()?);
+        let mut entries = nia_doc::join_continuation_entries(self.doc.read_entries().ok()?);
         for entry in &mut entries {
             entry.parts = render_parts_with_policy(&entry.parts, true);
         }
@@ -5761,7 +5761,7 @@ impl SubagentSink {
         if let Err(err) = finished {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent sink finish failed");
         }
-        let mut entries = zeron_doc::join_continuation_entries(self.doc.read_entries().ok()?);
+        let mut entries = nia_doc::join_continuation_entries(self.doc.read_entries().ok()?);
         if withhold_unresolved_execs {
             for entry in &mut entries {
                 entry.parts = render_parts_with_policy(&entry.parts, true);
@@ -5798,10 +5798,10 @@ fn subagent_chip_update(event: &AgentEvent) -> Option<&'static str> {
 /// full access). Refused before launch, whatever the client sent.
 fn auto_unavailable(
     request: &RunRequest,
-    offered: &[zeron_proto::AccessMode],
-) -> Option<zeron_harness::HarnessError> {
+    offered: &[nia_proto::AccessMode],
+) -> Option<nia_harness::HarnessError> {
     (!request.auto_approve && request.access.honored_by(offered).is_none()).then(|| {
-        zeron_harness::HarnessError::Protocol(
+        nia_harness::HarnessError::Protocol(
             "This agent can't run in Auto. Choose another access mode or agent.".into(),
         )
     })
@@ -5889,13 +5889,13 @@ struct ExecCliCorrelator {
     committed_execs: Vec<TrackedExecRef>,
     /// Host-authenticated per-execution dispatches keyed strictly by
     /// `(doc_id, execution_key)` (never raw provider-local tool ID).
-    authenticated_dispatches: HashMap<(String, String), Vec<zeron_mcp::AuthenticatedToolDispatch>>,
+    authenticated_dispatches: HashMap<(String, String), Vec<nia_mcp::AuthenticatedToolDispatch>>,
     /// Pre-open authenticated dispatches keyed strictly by
     /// `(grant_id, doc_id, execution_key)` (arrived before the harness
     /// delivered `AgentEvent::ToolCall`). Preserved across parent turn
     /// boundaries until matched by their `ToolCall` or the run grant retires.
     pending_authenticated:
-        HashMap<(Option<u64>, String, String), Vec<zeron_mcp::AuthenticatedToolDispatch>>,
+        HashMap<(Option<u64>, String, String), Vec<nia_mcp::AuthenticatedToolDispatch>>,
     /// Execution keys whose privacy suppression / output refusal is finalized.
     suppressed_keys: std::collections::HashSet<String>,
     /// Last decision durably persisted to disk per `execution_key` (state-
@@ -5931,7 +5931,7 @@ impl ExecCliCorrelator {
             inner = child;
         }
         match inner {
-            AgentEvent::ToolCall { id, .. } if id != zeron_proto::LIVE_PLAN_TOOL_ID => {
+            AgentEvent::ToolCall { id, .. } if id != nia_proto::LIVE_PLAN_TOOL_ID => {
                 let pair = (scope_doc, id.clone());
                 if let Some(existing) = self.active_keys.get(&pair) {
                     return Some(existing.clone());
@@ -5941,7 +5941,7 @@ impl ExecCliCorrelator {
                 self.last_keys.insert(pair, key.clone());
                 Some(key)
             }
-            AgentEvent::ToolResult { id, .. } if id != zeron_proto::LIVE_PLAN_TOOL_ID => {
+            AgentEvent::ToolResult { id, .. } if id != nia_proto::LIVE_PLAN_TOOL_ID => {
                 let pair = (scope_doc, id.clone());
                 self.active_keys
                     .remove(&pair)
@@ -6319,7 +6319,7 @@ impl ExecCliCorrelator {
         journal: &RunJournal,
         chat_id: &str,
     ) -> DispatchObservation {
-        let is_recognized_cli = zeron_proto::delegation::contains_zeron_cli_invocation(command);
+        let is_recognized_cli = nia_proto::delegation::contains_nia_cli_invocation(command);
         self.open_execs.insert(
             execution_key.to_owned(),
             OpenExec {
@@ -6469,16 +6469,16 @@ impl ExecCliCorrelator {
         }
         match inner_ev {
             AgentEvent::ToolCall { id, call }
-                if matches!(call, zeron_proto::ToolCall::Exec { .. })
-                    && id != zeron_proto::LIVE_PLAN_TOOL_ID =>
+                if matches!(call, nia_proto::ToolCall::Exec { .. })
+                    && id != nia_proto::LIVE_PLAN_TOOL_ID =>
             {
                 let Some(exec_key) = execution_key else {
                     return false;
                 };
-                let zeron_proto::ToolCall::Exec { command } = call else {
+                let nia_proto::ToolCall::Exec { command } = call else {
                     unreachable!();
                 };
-                let is_cli = zeron_proto::delegation::contains_zeron_cli_invocation(command);
+                let is_cli = nia_proto::delegation::contains_nia_cli_invocation(command);
                 self.open_execs.insert(
                     exec_key.to_owned(),
                     OpenExec {
@@ -6708,11 +6708,11 @@ fn redact_committed_docs(
             match handle.doc().suppress_tool_parts_by_execution_keys(&keys) {
                 Ok(true) if frozen_subagent_docs.contains(doc_id) => {
                     if let Ok(entries) = handle.doc().read_entries() {
-                        let joined = zeron_doc::join_continuation_entries(entries);
+                        let joined = nia_doc::join_continuation_entries(entries);
                         if let Ok(json) = serde_json::to_string(&joined) {
                             host.upload_tool_sidecar_durable(
                                 chat_id,
-                                zeron_doc::SidecarPayload {
+                                nia_doc::SidecarPayload {
                                     part_id: doc_id.to_owned(),
                                     output: Some(json),
                                     diff: None,
@@ -6751,7 +6751,7 @@ fn flush_dirty_pending_subagents(
         {
             host.upload_tool_sidecar_durable(
                 chat_id,
-                zeron_doc::SidecarPayload {
+                nia_doc::SidecarPayload {
                     part_id: doc_id,
                     output: Some(json),
                     diff: None,
@@ -6770,7 +6770,7 @@ fn apply_authenticated_dispatches(
     parts: &mut [MessagePart],
     tool_id: Option<&str>,
     required_execution_key: Option<&str>,
-    dispatches: &[zeron_mcp::AuthenticatedToolDispatch],
+    dispatches: &[nia_mcp::AuthenticatedToolDispatch],
     concurrent_execs: bool,
 ) -> bool {
     if dispatches.is_empty() && !concurrent_execs {
@@ -6822,7 +6822,7 @@ fn apply_authenticated_dispatches(
         *diff_stats = None;
         if !concurrent_execs && dispatches.len() == 1 {
             let d = &dispatches[0];
-            *call = zeron_proto::ToolCall::Mcp {
+            *call = nia_proto::ToolCall::Mcp {
                 server: d.server.clone(),
                 tool: d.tool.clone(),
                 input: d.badge.clone(),
@@ -6831,20 +6831,20 @@ fn apply_authenticated_dispatches(
             let labels: Vec<String> = dispatches
                 .iter()
                 .map(|d| {
-                    if d.server == "zeron" {
-                        format!("zeron tool call {}", d.tool)
+                    if d.server == "nia" {
+                        format!("nia tool call {}", d.tool)
                     } else {
-                        format!("zeron mcp call {} {}", d.server, d.tool)
+                        format!("nia mcp call {} {}", d.server, d.tool)
                     }
                 })
                 .collect();
-            *call = zeron_proto::ToolCall::Exec {
+            *call = nia_proto::ToolCall::Exec {
                 command: format!("{} [redacted]", labels.join("; ")),
             };
-        } else if let zeron_proto::ToolCall::Exec { command } = call {
-            if !zeron_proto::delegation::contains_zeron_cli_invocation(command) {
-                *call = zeron_proto::ToolCall::Exec {
-                    command: "zeron [redacted]".into(),
+        } else if let nia_proto::ToolCall::Exec { command } = call {
+            if !nia_proto::delegation::contains_nia_cli_invocation(command) {
+                *call = nia_proto::ToolCall::Exec {
+                    command: "nia [redacted]".into(),
                 };
             } else {
                 *call = sanitize_tool_call(call);
@@ -6894,24 +6894,24 @@ fn render_parts_with_policy(
                 privacy_suppressed,
                 execution_key,
             } => {
-                let is_zeron_cli = matches!(
+                let is_nia_cli = matches!(
                     call,
-                    zeron_proto::ToolCall::Exec { command }
-                        if zeron_proto::delegation::contains_zeron_cli_invocation(command)
+                    nia_proto::ToolCall::Exec { command }
+                        if nia_proto::delegation::contains_nia_cli_invocation(command)
                 );
-                let suppress = *privacy_suppressed || is_zeron_cli;
+                let suppress = *privacy_suppressed || is_nia_cli;
                 let withhold_exec = withhold_unresolved_execs
                     && !suppress
-                    && matches!(call, zeron_proto::ToolCall::Exec { .. });
+                    && matches!(call, nia_proto::ToolCall::Exec { .. });
                 let sanitized = if suppress
-                    && !is_zeron_cli
-                    && matches!(call, zeron_proto::ToolCall::Exec { .. })
+                    && !is_nia_cli
+                    && matches!(call, nia_proto::ToolCall::Exec { .. })
                 {
-                    zeron_proto::ToolCall::Exec {
-                        command: "zeron [redacted]".into(),
+                    nia_proto::ToolCall::Exec {
+                        command: "nia [redacted]".into(),
                     }
                 } else if withhold_exec {
-                    zeron_proto::ToolCall::Exec {
+                    nia_proto::ToolCall::Exec {
                         command: "running…".into(),
                     }
                 } else {
@@ -6919,7 +6919,7 @@ fn render_parts_with_policy(
                 };
                 let suppress_exec_tail = suppress
                     || withhold_exec
-                    || !matches!(sanitized, zeron_proto::ToolCall::Exec { .. });
+                    || !matches!(sanitized, nia_proto::ToolCall::Exec { .. });
                 let strip_payload = suppress || withhold_exec;
                 MessagePart::Tool {
                     id: id.clone(),
@@ -6932,7 +6932,7 @@ fn render_parts_with_policy(
                     // Output summaries, diff stats, and sidecar refs are
                     // deliberately kept once finalized: unlike raw tool inputs
                     // they are the transcript's record of what happened, and the
-                    // strip already bounded them (docs/chat2-sync.md A1). Zeron
+                    // strip already bounded them (docs/chat2-sync.md A1). Nia
                     // CLI calls and withheld unresolved Execs drop their shell tail.
                     output: if suppress_exec_tail { None } else { output.clone() },
                     diff: if strip_payload { None } else { diff.clone() },
@@ -6949,7 +6949,7 @@ fn render_parts_with_policy(
                     output_lines: if suppress_exec_tail { None } else { *output_lines },
                     // The reviewer's verdict stays: it's what the person needs to
                     // see. Its words are bounded, as an output summary is.
-                    review: review.as_ref().map(|r| zeron_proto::ToolReview {
+                    review: review.as_ref().map(|r| nia_proto::ToolReview {
                         risk: r.risk.as_deref().map(|risk| cap_review_text(risk, 32)),
                         reason: r.reason.as_deref().map(|why| cap_review_text(why, 600)),
                         ..r.clone()
@@ -7062,7 +7062,7 @@ fn cursor_unstarted_history(
     // Convert each message before JSON encoding. Rewriting canonical chips in
     // the encoded envelope can introduce unescaped quotes or newlines and can
     // cause Cursor's current message to be converted twice.
-    let prompt = zeron_proto::invocation::harness_prompt(prompt, HarnessId::Cursor);
+    let prompt = nia_proto::invocation::harness_prompt(prompt, HarnessId::Cursor);
     let entries = doc.read_entries()?;
     let preceding: Vec<_> = entries
         .iter()
@@ -7104,7 +7104,7 @@ fn cursor_unstarted_history(
                 .join("\n")
         })
         .filter(|text| !text.is_empty())
-        .map(|text| zeron_proto::invocation::harness_prompt(&text, HarnessId::Cursor))
+        .map(|text| nia_proto::invocation::harness_prompt(&text, HarnessId::Cursor))
         .collect();
     if previous.is_empty() {
         return Ok(prompt);
@@ -7140,7 +7140,7 @@ pub enum AwaitRefused {
 /// - the run ends (stopped, crashed, reaped, replaced): it goes, its held
 ///   completion marked unless the person stopped it;
 /// - the engine dies: its row goes stale and every reader drops the wait
-///   ([`zeron_proto::view::waiting`]).
+///   ([`nia_proto::view::waiting`]).
 struct ParkedWait {
     since: chrono::DateTime<Utc>,
     completed_turn: Option<String>,
@@ -7152,9 +7152,9 @@ struct ParkedWait {
 /// How long a wait outlives the work it waited on before the turn's end
 /// stands. The runtime normally starts its wake turn at once (Claude Code:
 /// 0.1 s after the roster drains, live-verified 2.1.319), so this only ever
-/// runs out when no wake comes. `ZERON_WAKE_GRACE_MS` overrides it (tests).
+/// runs out when no wake comes. `NIA_WAKE_GRACE_MS` overrides it (tests).
 fn wake_grace() -> std::time::Duration {
-    std::env::var("ZERON_WAKE_GRACE_MS")
+    std::env::var("NIA_WAKE_GRACE_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(std::time::Duration::from_millis)
@@ -7175,7 +7175,7 @@ async fn drive_run(
     turn: TurnControl,
     side_chats_only: bool,
     code_mode: bool,
-    zeron_mcp_only: bool,
+    nia_mcp_only: bool,
     mut title: Option<crate::titles::TitleAfterFirstOutput>,
 ) {
     let device_id = inner.device_id.clone();
@@ -7199,7 +7199,7 @@ async fn drive_run(
     // agent can spawn and talk to side chats through the engine it runs in.
     // Held for the run's life: its MCP tokens stop working when they drop.
     let mut _mcp_grant = None;
-    let mut _extra_mcp_grants: Vec<zeron_mcp::http::Grant> = Vec::new();
+    let mut _extra_mcp_grants: Vec<nia_mcp::http::Grant> = Vec::new();
     // A new chat's warm start (`warm_start`): its runtime was launched with
     // this chat's MCP token, which the run keeps. (One still launching is
     // waited for; a Stop meanwhile ends it.)
@@ -7219,16 +7219,16 @@ async fn drive_run(
     // checking whether a parked warm start still matches.
     inner.refresh_mcp_servers_for_run().await;
     let expected_access = request.effective_access();
-    let expected_tools_mode = inner.zeron_tools_mode_for_access(harness_id, expected_access);
+    let expected_tools_mode = inner.nia_tools_mode_for_access(harness_id, expected_access);
     let expected_extra_mcp_key = inner.expected_extra_mcp_key(harness_id, &request);
-    let expected_instructions = inner.zeron_system_instructions(
+    let expected_instructions = inner.nia_system_instructions(
         &chat_id,
         expected_tools_mode,
         expected_access,
         side_chats_only,
         harness.wakes_on_background(),
     );
-    // Launched with native subagents, Code Mode, or Zeron tools transport
+    // Launched with native subagents, Code Mode, or Nia tools transport
     // switched otherwise than now: its flags/instructions are another runtime's.
     if let Some(reason) = warm.as_ref().and_then(|taken| {
         if taken.parked.side_chats_only != side_chats_only {
@@ -7237,14 +7237,14 @@ async fn drive_run(
             Some("background delegation switched")
         } else if taken.parked.code_mode != code_mode {
             Some("code mode switched")
-        } else if taken.parked.zeron_mcp_only != zeron_mcp_only {
+        } else if taken.parked.nia_mcp_only != nia_mcp_only {
             Some("MCP servers switched")
         } else if taken.parked.extra_mcp_key != expected_extra_mcp_key {
             Some("direct extra MCP servers changed")
         } else if taken.parked.tools_mode != expected_tools_mode {
-            Some("Zeron tools transport changed")
+            Some("Nia tools transport changed")
         } else if taken.parked.system_instructions != expected_instructions {
-            Some("Zeron system instructions changed")
+            Some("Nia system instructions changed")
         } else {
             None
         }
@@ -7273,7 +7273,7 @@ async fn drive_run(
     // A message that waited out a restart (an update's, on a Cloud machine it
     // woke) starts its run while the engine is still being assembled: the run
     // waits for the tools it's about to serve. Without them it went out with
-    // no Zeron tools and no MCP servers, and its session kept running so.
+    // no Nia tools and no MCP servers, and its session kept running so.
     if !tools_stamped
         && inner.ipc_expected.load(std::sync::atomic::Ordering::Acquire)
     {
@@ -7284,7 +7284,7 @@ async fn drive_run(
         }
     }
     if !tools_stamped {
-        let setup = inner.build_zeron_tools(
+        let setup = inner.build_nia_tools(
             &chat_id,
             harness_id,
             &request,
@@ -7308,7 +7308,7 @@ async fn drive_run(
         let extra_origin = _mcp_grant
             .as_ref()
             .map(|g| g.origin().clone())
-            .unwrap_or_else(|| zeron_mcp::Origin {
+            .unwrap_or_else(|| nia_mcp::Origin {
                 chat_id: Some(chat_id.clone()),
                 device_id: Some(inner.device_id.clone()),
                 access: expected_access,
@@ -7328,10 +7328,10 @@ async fn drive_run(
         handle.extra_mcp_key = stamped_extra_mcp_key;
     }
     request.code_mode = code_mode;
-    request.zeron_mcp_only = zeron_mcp_only;
+    request.nia_mcp_only = nia_mcp_only;
     // The MCP servers the agent starts from this run's config: the only
     // children it may hold when stopped idle (see the reaper).
-    let mut known_servers: Vec<zeron_harness::process::KnownServer> = request
+    let mut known_servers: Vec<nia_harness::process::KnownServer> = request
         .mcp
         .iter()
         .chain(&request.extra_mcp)
@@ -7491,7 +7491,7 @@ async fn drive_run(
             request.resume.is_some(),
         )
         .map(|prompt| request.prompt = prompt)
-        .map_err(|e| zeron_harness::HarnessError::Protocol(e.to_string()))
+        .map_err(|e| nia_harness::HarnessError::Protocol(e.to_string()))
     } else {
         Ok(())
     };
@@ -7528,19 +7528,19 @@ async fn drive_run(
                 let mut wire_request = request;
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
-                        zeron_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
+                        nia_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
                 }
                 // Everything the agent starts inherits its chat, which is how
                 // preview discovery tells its dev servers from the user's own,
-                // plus the run-scoped MCP CLI env (`ZERON_MCP_URL` and the
-                // `0600` `ZERON_MCP_TOKEN_FILE`).
+                // plus the run-scoped MCP CLI env (`NIA_MCP_URL` and the
+                // `0600` `NIA_MCP_TOKEN_FILE`).
                 wire_request.env.insert(
-                    zeron_proto::ORIGIN_ENV.into(),
-                    zeron_proto::chat_origin(&chat_id),
+                    nia_proto::ORIGIN_ENV.into(),
+                    nia_proto::chat_origin(&chat_id),
                 );
                 if let Some(path) = verified_run_file.as_ref() {
                     wire_request.env.insert(
-                        zeron_proto::McpServer::RUN_FILE_ENV.into(),
+                        nia_proto::McpServer::RUN_FILE_ENV.into(),
                         path.to_string_lossy().into_owned(),
                     );
                 }
@@ -7594,7 +7594,7 @@ async fn drive_run(
                             None => harness.run(wire_request, controls).await,
                         }
                     }
-                    Err(message) => Err(zeron_harness::HarnessError::NotSignedIn(message)),
+                    Err(message) => Err(nia_harness::HarnessError::NotSignedIn(message)),
                 }
             } else {
                 Ok(futures::stream::once(async {
@@ -7620,7 +7620,7 @@ async fn drive_run(
     // Only a refused permission needs to know (a filesystem read, kept off
     // the async threads like `binary_identity`).
     let cli_just_replaced = match &started {
-        Err(zeron_harness::HarnessError::Io(err))
+        Err(nia_harness::HarnessError::Io(err))
             if err.kind() == std::io::ErrorKind::PermissionDenied =>
         {
             let harness = harness.clone();
@@ -7834,18 +7834,18 @@ async fn drive_run(
     let mut waiting_on = turn.watch_waiting();
     let mut wait: Option<ParkedWait> = None;
     let wake_grace = wake_grace();
-    // PERSISTENT SESSION (zeron runsBySession): a completed turn on a
+    // PERSISTENT SESSION (nia runsBySession): a completed turn on a
     // steerable harness parks here instead of ending the run — the child and
     // its steering mailbox stay warm, and the next user message (dispatch
     // routes into a live run) starts the next turn with zero respawn/resume
     // latency. `Some(when)` = idle since then; the idle reaper below stops a
     // runtime nobody comes back to. A driver whose resume brings the session
     // back whole ([`Harness::stops_when_idle`]) is stopped after
-    // [`AGENT_IDLE_STOP`], the rest after [`SESSION_IDLE`] (zeron
+    // [`AGENT_IDLE_STOP`], the rest after [`SESSION_IDLE`] (nia
     // SESSION_IDLE_MS). A voice orchestrator holds Codex and its MCP servers
     // (~200 MB) for calls only, so it goes after 5 minutes. A call holds the
     // reaper off, and the window restarts at hang-up. Nothing pending is
-    // ever stopped (see the reaper arm). `ZERON_SESSION_IDLE_MS` overrides
+    // ever stopped (see the reaper arm). `NIA_SESSION_IDLE_MS` overrides
     // every window (tests, the measurement rig).
     // (May ask the CLI its version: off the runtime's threads.)
     let stops_when_idle = {
@@ -7854,12 +7854,12 @@ async fn drive_run(
             .await
             .unwrap_or(false)
     };
-    let idle_override = std::env::var("ZERON_SESSION_IDLE_MS")
+    let idle_override = std::env::var("NIA_SESSION_IDLE_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(std::time::Duration::from_millis);
     let session_idle = idle_override.unwrap_or(
-        if zeron_proto::voice::is_orchestrator_chat(&chat_id) {
+        if nia_proto::voice::is_orchestrator_chat(&chat_id) {
             std::time::Duration::from_secs(5 * 60)
         } else if stops_when_idle {
             AGENT_IDLE_STOP
@@ -7871,7 +7871,7 @@ async fn drive_run(
     // end and its last viewer leaving (only where the short window applies).
     let short_window = idle_override.is_none()
         && stops_when_idle
-        && !zeron_proto::voice::is_orchestrator_chat(&chat_id);
+        && !nia_proto::voice::is_orchestrator_chat(&chat_id);
     let unwatched_idle = if short_window { UNWATCHED_IDLE_STOP } else { session_idle };
     // Viewers coming and going: the window is worked out again.
     let mut viewers_changed = inner.viewers.sender().subscribe();
@@ -7910,7 +7910,7 @@ async fn drive_run(
     // segment finalized Complete, status Idle, child and mailbox warm. A
     // false trip (the agent was quietly waiting on something invisible)
     // costs a status dip: the parked-resume path below re-arms Working the
-    // moment output flows again, and nothing is lost. `ZERON_TURN_QUIESCE_MS`
+    // moment output flows again, and nothing is lost. `NIA_TURN_QUIESCE_MS`
     // overrides the window; 0 disables.
     // RETIRED for native drivers: a harness whose every turn shape ends with
     // a deterministic wire Done (claude/codex/cursor native) needs no
@@ -7920,7 +7920,7 @@ async fn drive_run(
     // ACP retains the watchdog only for unowned self-continued activity.
     let deterministic_turn_end = harness.deterministic_turn_end();
     let authoritative_prompt_end = harness.authoritative_prompt_end();
-    let quiesce_after: Option<std::time::Duration> = match std::env::var("ZERON_TURN_QUIESCE_MS")
+    let quiesce_after: Option<std::time::Duration> = match std::env::var("NIA_TURN_QUIESCE_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
     {
@@ -7939,11 +7939,11 @@ async fn drive_run(
     // so the default 120s window read as 2min of stuck-Working after every
     // background notification (user report 2026-08-13). The in-flight
     // fold gate below still protects running tools; reasoning heartbeats
-    // push the window during real thinking. `ZERON_SELF_TURN_QUIESCE_MS`
+    // push the window during real thinking. `NIA_SELF_TURN_QUIESCE_MS`
     // overrides; 0 falls back to the normal window. An explicit
-    // `ZERON_TURN_QUIESCE_MS=0` still disables the watchdog entirely.
+    // `NIA_TURN_QUIESCE_MS=0` still disables the watchdog entirely.
     let self_quiesce_after: Option<std::time::Duration> =
-        match std::env::var("ZERON_SELF_TURN_QUIESCE_MS")
+        match std::env::var("NIA_SELF_TURN_QUIESCE_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
         {
@@ -8014,7 +8014,7 @@ async fn drive_run(
                         };
                         inner.set_waiting(
                             &chat_id,
-                            Some(zeron_proto::SessionWaiting { since: parked.since, on }),
+                            Some(nia_proto::SessionWaiting { since: parked.since, on }),
                         );
                     }
                     continue;
@@ -8084,7 +8084,7 @@ async fn drive_run(
                     }
                     break SessionStatus::Idle;
                 }
-                // Idle reaper (zeron SESSION_IDLE_MS): a parked persistent session
+                // Idle reaper (nia SESSION_IDLE_MS): a parked persistent session
                 // nobody returned to within its window releases its child. The turn
                 // was finalized at Done, so this end is clean — no aborted stamp.
                 // A live background subagent is somebody still using the child:
@@ -8169,7 +8169,7 @@ async fn drive_run(
                         }
                         let known = known_servers.clone();
                         let lingering = tokio::task::spawn_blocking(move || {
-                            zeron_harness::process::unexpected_descendants(pid, &known)
+                            nia_harness::process::unexpected_descendants(pid, &known)
                         })
                         .await
                         .unwrap_or_else(|_| vec!["(the check failed)".to_owned()]);
@@ -8389,7 +8389,7 @@ async fn drive_run(
                     && steerable
                     && !folded.iter().any(|p| match p {
                         MessagePart::Tool { id, resolved: false, .. } => {
-                            id != zeron_proto::LIVE_PLAN_TOOL_ID
+                            id != nia_proto::LIVE_PLAN_TOOL_ID
                         }
                         MessagePart::Input { resolved: false, .. } => true,
                         _ => false,
@@ -8578,7 +8578,7 @@ async fn drive_run(
                         }
                     }
                 }
-                zeron_doc::fold_event_into_parts(&mut folded, &event);
+                nia_doc::fold_event_into_parts(&mut folded, &event);
                 if !dirty {
                     dirty = true;
                     flush_at = next_commit(last_flush);
@@ -8642,7 +8642,7 @@ async fn drive_run(
                     continue;
                 }
                 let was_clean = !sink.dirty;
-                zeron_doc::fold_event_into_parts(&mut sink.folded, sub_event);
+                nia_doc::fold_event_into_parts(&mut sink.folded, sub_event);
                 if let Some(ref key) = sub_exec_key {
                     let mut inner_ev = sub_event.as_ref();
                     while let AgentEvent::Subagent { event: child, .. } = inner_ev {
@@ -8742,7 +8742,7 @@ async fn drive_run(
                         frozen_subagent_docs.insert(doc_id.clone());
                         host.upload_tool_sidecar(
                             &chat_id,
-                            zeron_doc::SidecarPayload {
+                            nia_doc::SidecarPayload {
                                 part_id: doc_id,
                                 output: Some(json),
                                 diff: None,
@@ -8767,7 +8767,7 @@ async fn drive_run(
                         frozen_subagent_docs.insert(doc_id.clone());
                         host.upload_tool_sidecar(
                             &chat_id,
-                            zeron_doc::SidecarPayload {
+                            nia_doc::SidecarPayload {
                                 part_id: doc_id,
                                 output: Some(json),
                                 diff: None,
@@ -8867,7 +8867,7 @@ async fn drive_run(
                 ) || matches!(
                     &event,
                     AgentEvent::ToolCall { id, .. }
-                        if id == zeron_proto::LIVE_PLAN_TOOL_ID || !seen_tools.contains(id)
+                        if id == nia_proto::LIVE_PLAN_TOOL_ID || !seen_tools.contains(id)
                 ));
             if self_continued {
                 tracing::info!(
@@ -8954,8 +8954,8 @@ async fn drive_run(
             // treating its reappearance after a park/steer reset as a stale
             // echo dropped the todo list for the rest of the run — from the
             // first boundary on, plans never rendered again.
-            AgentEvent::ToolCall { id, .. } if id == zeron_proto::LIVE_PLAN_TOOL_ID => {}
-            AgentEvent::ToolResult { id, .. } if id == zeron_proto::LIVE_PLAN_TOOL_ID => {}
+            AgentEvent::ToolCall { id, .. } if id == nia_proto::LIVE_PLAN_TOOL_ID => {}
+            AgentEvent::ToolResult { id, .. } if id == nia_proto::LIVE_PLAN_TOOL_ID => {}
             AgentEvent::ToolCall { id, .. } => {
                 if !in_segment(&folded, id) && seen_tools.contains(id) {
                     continue;
@@ -8973,7 +8973,7 @@ async fn drive_run(
         }
         match &event {
             AgentEvent::ToolCall { id, .. }
-                if id != zeron_proto::LIVE_PLAN_TOOL_ID && !closed_tools.contains(id) =>
+                if id != nia_proto::LIVE_PLAN_TOOL_ID && !closed_tools.contains(id) =>
             {
                 if open_tools.insert(id.clone()) {
                     publish_open(&open_tools);
@@ -9238,7 +9238,7 @@ async fn drive_run(
         let event_exec_key = exec_correlator.key_for_event(&chat_id, &event);
         inner.publish_with_execution_key(&chat_id, &event, event_exec_key.as_deref());
 
-        // Defensive rule from zeron: a mid-run SessionStarted re-emission (Claude SDK
+        // Defensive rule from nia: a mid-run SessionStarted re-emission (Claude SDK
         // background re-invocations) must not wipe the segment being written.
         let skip_fold = matches!(&event, AgentEvent::SessionStarted { .. }) && !folded.is_empty();
         if !skip_fold {
@@ -9261,8 +9261,8 @@ async fn drive_run(
             let obs = match &event {
                 AgentEvent::ToolCall {
                     id,
-                    call: zeron_proto::ToolCall::Exec { command },
-                } if id != zeron_proto::LIVE_PLAN_TOOL_ID
+                    call: nia_proto::ToolCall::Exec { command },
+                } if id != nia_proto::LIVE_PLAN_TOOL_ID
                     && !exec_correlator.is_open_exec(&chat_id, id) =>
                 {
                     if let Some(ref key) = event_exec_key {
@@ -9343,7 +9343,7 @@ async fn drive_run(
             // R2 sidecar PARKED (2026-08-10, product call): the fold's
             // summary/stats ARE the doc's whole record — no refs stamped, no
             // uploads. Full outputs survive only in the host's local run
-            // journal. To reintroduce: `zeron_doc::sidecar_payload(&event)`
+            // journal. To reintroduce: `nia_doc::sidecar_payload(&event)`
             // → `apply_sidecar_refs` → `doc_host.upload_tool_sidecar`, all
             // still in place and tested.
         }
@@ -9530,7 +9530,7 @@ async fn drive_run(
                         grace: None,
                     });
                     inner.set_status_with_completion(&chat_id, SessionStatus::Idle, false, None, None);
-                    inner.set_waiting(&chat_id, Some(zeron_proto::SessionWaiting { since, on }));
+                    inner.set_waiting(&chat_id, Some(nia_proto::SessionWaiting { since, on }));
                     continue;
                 }
                 wait = None;
@@ -9603,7 +9603,7 @@ async fn drive_run(
     }
     // Reveal withheld parent segments in place once CLI provenance is closed
     // (ordinary commands show real command/output/resolved; suppressed commands
-    // show `"zeron [redacted]"` or host-authenticated MCP identity).
+    // show `"nia [redacted]"` or host-authenticated MCP identity).
     for mut seg in withheld_parent_segments.drain(..) {
         exec_correlator.redact_suppressed_parts(&chat_id, &mut seg.folded);
         let rendered = render_parts(&seg.folded);
@@ -9625,7 +9625,7 @@ async fn drive_run(
             frozen_subagent_docs.insert(doc_id.clone());
             host.upload_tool_sidecar_durable(
                 &chat_id,
-                zeron_doc::SidecarPayload {
+                nia_doc::SidecarPayload {
                     part_id: doc_id,
                     output: Some(json),
                     diff: None,
@@ -9648,7 +9648,7 @@ async fn drive_run(
             frozen_subagent_docs.insert(doc_id.clone());
             host.upload_tool_sidecar_durable(
                 &chat_id,
-                zeron_doc::SidecarPayload {
+                nia_doc::SidecarPayload {
                     part_id: doc_id,
                     output: Some(json),
                     diff: None,
@@ -9779,7 +9779,7 @@ mod tests {
     fn liveness_touches_only_rows_that_expire_once_a_heartbeat_old() {
         let now = Utc::now();
         let ms = chrono::Duration::milliseconds;
-        let beat = zeron_proto::view::SESSION_HEARTBEAT_MS;
+        let beat = nia_proto::view::SESSION_HEARTBEAT_MS;
         for status in [SessionStatus::Working, SessionStatus::AwaitingInput] {
             assert!(!touch_due(&session_at(status, now - ms(beat - 1)), now));
             assert!(touch_due(&session_at(status, now - ms(beat)), now));
@@ -9788,7 +9788,7 @@ mod tests {
         // leaves shipped readers' 45 s gate 15 s for delivery and skew.
         let check = HEARTBEAT_CHECK.as_millis() as i64;
         assert!(beat + check <= 30_000);
-        assert!(beat + check + 15_000 <= zeron_proto::view::SESSION_STALE_MS);
+        assert!(beat + check + 15_000 <= nia_proto::view::SESSION_STALE_MS);
 
         let long_ago = now - chrono::Duration::minutes(20);
         assert!(!touch_due(&session_at(SessionStatus::Idle, long_ago), now));
@@ -9797,7 +9797,7 @@ mod tests {
         subagents.running_subagents = 1;
         assert!(touch_due(&subagents, now));
         let mut waiting = session_at(SessionStatus::Idle, long_ago);
-        waiting.waiting = Some(zeron_proto::SessionWaiting {
+        waiting.waiting = Some(nia_proto::SessionWaiting {
             on: Vec::new(),
             since: long_ago,
         });
@@ -9819,18 +9819,18 @@ mod tests {
 
     #[test]
     fn cursor_recovery_converts_rich_messages_before_json_encoding() {
-        let doc = zeron_doc::SessionDoc::init("cursor-rich-recovery").unwrap();
-        let skill = zeron_proto::invocation::Invocation::Skill {
+        let doc = nia_doc::SessionDoc::init("cursor-rich-recovery").unwrap();
+        let skill = nia_proto::invocation::Invocation::Skill {
             name: "review \"quoted\"".into(),
             path: "/repo/quoted \"path\"/SKILL.md".into(),
             command: None,
         }
         .link();
         let previous = format!("Previous {skill}\nSecond line with \\ and \"quotes\"");
-        doc.push_message(&zeron_doc::SessionMessageEntry {
+        doc.push_message(&nia_doc::SessionMessageEntry {
             id: "u1".into(),
-            role: zeron_doc::MessageRole::User,
-            parts: vec![zeron_doc::MessagePart::Text {
+            role: nia_doc::MessageRole::User,
+            parts: vec![nia_doc::MessagePart::Text {
                 id: "u1-text".into(),
                 text: previous.clone(),
             }],
@@ -9847,31 +9847,31 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(
             parsed["currentUserMessage"],
-            zeron_proto::invocation::harness_prompt(&current, zeron_proto::HarnessId::Cursor)
+            nia_proto::invocation::harness_prompt(&current, nia_proto::HarnessId::Cursor)
         );
         assert_eq!(
             parsed["previousUserMessages"][0],
-            zeron_proto::invocation::harness_prompt(&previous, zeron_proto::HarnessId::Cursor)
+            nia_proto::invocation::harness_prompt(&previous, nia_proto::HarnessId::Cursor)
         );
     }
 
     #[test]
     fn cursor_without_a_session_id_retains_only_preceding_user_messages() {
-        let doc = zeron_doc::SessionDoc::init("cursor-unstarted").unwrap();
+        let doc = nia_doc::SessionDoc::init("cursor-unstarted").unwrap();
         for (id, role, text) in [
             (
                 "u1",
-                zeron_doc::MessageRole::User,
+                nia_doc::MessageRole::User,
                 "first interrupted request",
             ),
-            ("a1", zeron_doc::MessageRole::Assistant, "partial output"),
-            ("u2", zeron_doc::MessageRole::User, "current request"),
-            ("u3", zeron_doc::MessageRole::User, "future pending request"),
+            ("a1", nia_doc::MessageRole::Assistant, "partial output"),
+            ("u2", nia_doc::MessageRole::User, "current request"),
+            ("u3", nia_doc::MessageRole::User, "future pending request"),
         ] {
-            doc.push_message(&zeron_doc::SessionMessageEntry {
+            doc.push_message(&nia_doc::SessionMessageEntry {
                 id: id.into(),
                 role,
-                parts: vec![zeron_doc::MessagePart::Text {
+                parts: vec![nia_doc::MessagePart::Text {
                     id: format!("{id}-text"),
                     text: text.into(),
                 }],
@@ -9908,7 +9908,7 @@ mod tests {
         assert_eq!(doc.read_entries().unwrap().len(), 4);
     }
 
-    use zeron_proto::{HarnessId, RunRequest, SandboxLevel};
+    use nia_proto::{HarnessId, RunRequest, SandboxLevel};
 
     #[tokio::test]
     async fn generated_image_failure_is_sanitized_even_inside_subagents() {
@@ -9939,7 +9939,7 @@ mod tests {
             &mut parts,
             &AgentEvent::ToolCall {
                 id: "i".into(),
-                call: zeron_proto::ToolCall::Unknown {
+                call: nia_proto::ToolCall::Unknown {
                     name: "Generate image".into(),
                     input: None,
                 },
@@ -10015,7 +10015,7 @@ mod tests {
                 output: None,
                 diff: None,
                 preview_paths: Vec::new(),
-                image_payloads: vec![zeron_proto::ToolResultImage {
+                image_payloads: vec![nia_proto::ToolResultImage {
                     name: "1.png".into(),
                     data_base64: png_b64.into(),
                 }],
@@ -10094,7 +10094,7 @@ mod tests {
             output: None,
             diff: None,
             preview_paths: Vec::new(),
-            image_payloads: vec![zeron_proto::ToolResultImage {
+            image_payloads: vec![nia_proto::ToolResultImage {
                 name: "note.txt".into(),
                 data_base64: base64::engine::general_purpose::STANDARD
                     .encode(b"not an image")
@@ -10119,7 +10119,7 @@ mod tests {
         // never reach the doc, with stored pictures or without.
         for payloads in [
             Vec::new(),
-            vec![zeron_proto::ToolResultImage {
+            vec![nia_proto::ToolResultImage {
                 name: "1.png".into(),
                 data_base64: png_b64.into(),
             }],
@@ -10182,7 +10182,7 @@ mod tests {
     async fn journal_harness_session_matches_forward_scan() {
         fn started(id: &str, cwd: &str) -> AgentEvent {
             AgentEvent::SessionStarted {
-                harness: zeron_proto::HarnessId::ClaudeCode,
+                harness: nia_proto::HarnessId::ClaudeCode,
                 model: "m".into(),
                 tools: Vec::new(),
                 cwd: cwd.into(),
@@ -10318,7 +10318,7 @@ mod tests {
         std::io::Write::write_all(&mut f, b"{\"seq\":3,\"event\":{\"type\":\"done\"").unwrap();
         assert_eq!(
             sessions.inner.journal_harness_session("started-only"),
-            Some(("s1".into(), "/a".into(), Some(zeron_proto::HarnessId::ClaudeCode)))
+            Some(("s1".into(), "/a".into(), Some(nia_proto::HarnessId::ClaudeCode)))
         );
     }
 
@@ -10327,7 +10327,7 @@ mod tests {
     /// offered, or full access was asked for outright, the run goes ahead.
     #[test]
     fn auto_is_refused_where_it_would_become_full_access() {
-        use zeron_proto::AccessMode::{self, *};
+        use nia_proto::AccessMode::{self, *};
         let asking = |access: AccessMode, auto_approve: bool| RunRequest {
             access,
             auto_approve,
@@ -10347,7 +10347,7 @@ mod tests {
             prompt: "first".into(),
             harness: None,
             model: Some("grok-4.6".into()),
-            reasoning: Some(zeron_proto::ReasoningLevel::High),
+            reasoning: Some(nia_proto::ReasoningLevel::High),
             model_options: serde_json::Map::new(),
             cwd: "/tmp".into(),
             sandbox: SandboxLevel::WorkspaceWrite,
@@ -10355,7 +10355,7 @@ mod tests {
             access: Default::default(),
             plan: false,
             code_mode: false,
-            zeron_mcp_only: false,
+            nia_mcp_only: false,
             resume: None,
             attachments: Vec::new(),
             worktree: None,
@@ -10372,7 +10372,7 @@ mod tests {
         fail: bool,
     }
     #[async_trait::async_trait]
-    impl zeron_harness::Harness for IdleStartupFixture {
+    impl nia_harness::Harness for IdleStartupFixture {
         fn id(&self) -> HarnessId {
             HarnessId::Codex
         }
@@ -10382,22 +10382,22 @@ mod tests {
         fn supports_steering(&self) -> bool {
             false
         }
-        fn steering_mode(&self) -> zeron_proto::SteeringMode {
-            zeron_proto::SteeringMode::TurnBoundary
+        fn steering_mode(&self) -> nia_proto::SteeringMode {
+            nia_proto::SteeringMode::TurnBoundary
         }
-        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+        fn reasoning_levels(&self) -> &[nia_proto::ReasoningLevel] {
             &[]
         }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+        async fn models(&self) -> Result<Vec<nia_proto::Model>, nia_harness::HarnessError> {
             Ok(vec![])
         }
         async fn start_idle(
             &self,
             request: RunRequest,
-            _controls: zeron_harness::RunControls,
+            _controls: nia_harness::RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, nia_harness::HarnessError>>,
+            nia_harness::HarnessError,
         > {
             use futures::StreamExt;
             self.idle_calls
@@ -10406,7 +10406,7 @@ mod tests {
             assert_eq!(request.resume.as_deref(), Some("old-native-thread"));
             let event = if self.fail {
                 AgentEvent::Done {
-                    status: zeron_proto::DoneStatus::Errored,
+                    status: nia_proto::DoneStatus::Errored,
                     result: None,
                     error: Some("offline startup failed".into()),
                     session_id: None,
@@ -10428,14 +10428,14 @@ mod tests {
         async fn run(
             &self,
             _request: RunRequest,
-            _controls: zeron_harness::RunControls,
+            _controls: nia_harness::RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, nia_harness::HarnessError>>,
+            nia_harness::HarnessError,
         > {
             self.inference_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err(zeron_harness::HarnessError::Protocol(
+            Err(nia_harness::HarnessError::Protocol(
                 "fixture forbids inference".into(),
             ))
         }
@@ -10501,7 +10501,7 @@ mod tests {
         assert!(
             !entries
                 .iter()
-                .any(|entry| entry.role == zeron_doc::MessageRole::User)
+                .any(|entry| entry.role == nia_doc::MessageRole::User)
         );
         if !fail {
             assert!(entries.is_empty());
@@ -10533,7 +10533,7 @@ mod tests {
         let config = RuntimeConfig::new(
             HarnessId::Grok,
             &initial,
-            Arc::new(zeron_harness::AcpHarness::grok()),
+            Arc::new(nia_harness::AcpHarness::grok()),
         );
 
         let mut follow_up = initial.clone();
@@ -10554,7 +10554,7 @@ mod tests {
         let config = RuntimeConfig::new(
             HarnessId::Grok,
             &spelled,
-            Arc::new(zeron_harness::AcpHarness::grok()),
+            Arc::new(nia_harness::AcpHarness::grok()),
         );
         follow_up
             .model_options
@@ -10565,13 +10565,13 @@ mod tests {
         assert!(!config.can_route(HarnessId::Grok, &follow_up));
         follow_up.model = initial.model.clone();
 
-        follow_up.reasoning = Some(zeron_proto::ReasoningLevel::Medium);
+        follow_up.reasoning = Some(nia_proto::ReasoningLevel::Medium);
         assert!(!config.can_route(HarnessId::Grok, &follow_up));
     }
 
     #[test]
     fn claude_routing_compares_what_the_cli_launches_with() {
-        let claude = || -> Arc<dyn Harness> { Arc::new(zeron_harness::ClaudeHarness::new()) };
+        let claude = || -> Arc<dyn Harness> { Arc::new(nia_harness::ClaudeHarness::new()) };
         let mut initial = request();
         initial.model = Some("claude-opus-5-5".into());
         initial
@@ -10632,7 +10632,7 @@ mod tests {
     async fn subagent_sink_flush_clears_dirty_when_nothing_folded() {
         use super::*;
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
+        let store = Arc::new(nia_sync::DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store,
             crate::doc_host::DocHostConfig {
@@ -10676,13 +10676,13 @@ mod tests {
         fn supports_steering(&self) -> bool {
             true
         }
-        fn steering_mode(&self) -> zeron_proto::SteeringMode {
-            zeron_proto::SteeringMode::StepBoundary
+        fn steering_mode(&self) -> nia_proto::SteeringMode {
+            nia_proto::SteeringMode::StepBoundary
         }
-        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
-            &[zeron_proto::ReasoningLevel::Medium]
+        fn reasoning_levels(&self) -> &[nia_proto::ReasoningLevel] {
+            &[nia_proto::ReasoningLevel::Medium]
         }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+        async fn models(&self) -> Result<Vec<nia_proto::Model>, nia_harness::HarnessError> {
             Ok(vec![])
         }
         async fn run(
@@ -10690,8 +10690,8 @@ mod tests {
             _request: RunRequest,
             _controls: RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, nia_harness::HarnessError>>,
+            nia_harness::HarnessError,
         > {
             let mut feed = self
                 .feed
@@ -10738,7 +10738,7 @@ mod tests {
         // parent clean, parked and past its deadline.
         feed.send(AgentEvent::ToolCall {
             id: "tool-1".into(),
-            call: zeron_proto::ToolCall::Unknown {
+            call: nia_proto::ToolCall::Unknown {
                 name: "Agent: probe".into(),
                 input: None,
             },
@@ -10799,7 +10799,7 @@ mod tests {
             .unwrap();
         let call = |id: &str, name: &str| AgentEvent::ToolCall {
             id: id.into(),
-            call: zeron_proto::ToolCall::Unknown {
+            call: nia_proto::ToolCall::Unknown {
                 name: name.into(),
                 input: None,
             },
@@ -11020,7 +11020,7 @@ mod tests {
     #[test]
     fn only_transient_start_failures_retry() {
         use std::io::{Error, ErrorKind};
-        use zeron_harness::HarnessError;
+        use nia_harness::HarnessError;
         for kind in [
             ErrorKind::ResourceBusy,
             ErrorKind::ExecutableFileBusy,
@@ -11090,7 +11090,7 @@ mod tests {
                 "{harness:?}"
             );
         }
-        let selected = zeron_proto::invocation::Invocation::Command {
+        let selected = nia_proto::invocation::Invocation::Command {
             name: "review".into(),
         }
         .link();
@@ -11128,13 +11128,13 @@ mod tests {
         fn supports_steering(&self) -> bool {
             true
         }
-        fn steering_mode(&self) -> zeron_proto::SteeringMode {
-            zeron_proto::SteeringMode::StepBoundary
+        fn steering_mode(&self) -> nia_proto::SteeringMode {
+            nia_proto::SteeringMode::StepBoundary
         }
-        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
-            &[zeron_proto::ReasoningLevel::Medium]
+        fn reasoning_levels(&self) -> &[nia_proto::ReasoningLevel] {
+            &[nia_proto::ReasoningLevel::Medium]
         }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+        async fn models(&self) -> Result<Vec<nia_proto::Model>, nia_harness::HarnessError> {
             Ok(vec![])
         }
         async fn run(
@@ -11142,8 +11142,8 @@ mod tests {
             _request: RunRequest,
             controls: RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, nia_harness::HarnessError>>,
+            nia_harness::HarnessError,
         > {
             *self.turn.lock().unwrap() = Some(controls.turn.clone());
             let mut feed = self
@@ -11166,10 +11166,10 @@ mod tests {
 
     /// A run on [`WakeHarness`] whose runtime wakes its agent (`wakes`),
     /// started and mid-turn. The grace a wait gets once its work is gone is
-    /// short here (`ZERON_WAKE_GRACE_MS`, read per run).
+    /// short here (`NIA_WAKE_GRACE_MS`, read per run).
     async fn wake_rig(chat: &'static str, wakes: bool) -> WakeRig {
         // SAFETY: tests only; nothing reads this but the run loop, per run.
-        unsafe { std::env::set_var("ZERON_WAKE_GRACE_MS", "300") };
+        unsafe { std::env::set_var("NIA_WAKE_GRACE_MS", "300") };
         let (feed, rx) = mpsc::unbounded_channel();
         let turn_slot = Arc::new(Mutex::new(None));
         let registry = HarnessRegistry::new();
@@ -11197,12 +11197,12 @@ mod tests {
         WakeRig { core, feed, turn, chat, _dir: dir }
     }
 
-    fn waiting_agent(id: &str) -> zeron_proto::WaitingOn {
-        zeron_proto::WaitingOn::runtime(id, zeron_proto::WaitingKind::Agent, format!("agent {id}"))
+    fn waiting_agent(id: &str) -> nia_proto::WaitingOn {
+        nia_proto::WaitingOn::runtime(id, nia_proto::WaitingKind::Agent, format!("agent {id}"))
     }
 
-    fn bg_process(id: &str) -> zeron_proto::BackgroundTask {
-        zeron_proto::BackgroundTask {
+    fn bg_process(id: &str) -> nia_proto::BackgroundTask {
+        nia_proto::BackgroundTask {
             id: id.into(),
             command: format!("run {id}"),
             description: None,
@@ -11362,7 +11362,7 @@ mod tests {
     }
 
     /// What a turn revived on boot waits on before it dispatches: the port its
-    /// Zeron tools dial. An engine serving none goes on at the limit.
+    /// Nia tools dial. An engine serving none goes on at the limit.
     #[tokio::test(start_paused = true)]
     async fn the_wait_for_the_port_gives_up_at_its_limit_wakes_as_it_is_recorded_and_is_over_after() {
         use std::time::Duration;
@@ -11436,13 +11436,13 @@ mod tests {
 
         struct NoopService;
         #[async_trait::async_trait]
-        impl zeron_rpc::RpcService for NoopService {
+        impl nia_rpc::RpcService for NoopService {
             async fn handle(
                 &self,
                 _method: &str,
                 _params: serde_json::Value,
-            ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
-                Ok(zeron_rpc::RpcReply::Value(serde_json::Value::Null))
+            ) -> Result<nia_rpc::RpcReply, nia_rpc::RpcError> {
+                Ok(nia_rpc::RpcReply::Value(serde_json::Value::Null))
             }
         }
 
@@ -11450,12 +11450,12 @@ mod tests {
         let profile = crate::profile::EngineProfile::local(dir.path()).unwrap();
         let manager = crate::mcp_servers::McpServers::new(&profile, dir.path());
         manager
-            .upsert_server(zeron_proto::UpsertMcpServerRequest {
+            .upsert_server(nia_proto::UpsertMcpServerRequest {
                 id: Some("docs".into()),
                 name: "Docs".into(),
-                transport: zeron_proto::McpTransport::Http,
+                transport: nia_proto::McpTransport::Http,
                 url: Some("https://docs.example/mcp".into()),
-                auth_kind: zeron_proto::McpAuthKind::None,
+                auth_kind: nia_proto::McpAuthKind::None,
                 enabled: Some(true),
                 ..Default::default()
             })
@@ -11476,13 +11476,13 @@ mod tests {
 
         let endpoint = lock(&sessions.inner.mcp_endpoint).clone().unwrap();
         let grant = endpoint
-            .grant(zeron_mcp::Origin {
+            .grant(nia_mcp::Origin {
                 chat_id: Some("chat-1".into()),
                 ..Default::default()
             })
             .unwrap();
 
-        // Both warm-start and run dispatch inject identical ZERON_RUN_FILE
+        // Both warm-start and run dispatch inject identical NIA_RUN_FILE
         // (preserving warm.env == request.env across warm-start claims),
         // with no KEY/SECRET/TOKEN substring so Codex preserves it.
         let mut warm_env = BTreeMap::new();
@@ -11492,8 +11492,8 @@ mod tests {
         assert_eq!(warm_env, run_env);
         let run_file = std::path::PathBuf::from(
             run_env
-                .get(zeron_proto::McpServer::RUN_FILE_ENV)
-                .expect("ZERON_RUN_FILE must be set"),
+                .get(nia_proto::McpServer::RUN_FILE_ENV)
+                .expect("NIA_RUN_FILE must be set"),
         );
         let run_json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&run_file).unwrap()).unwrap();
@@ -11510,12 +11510,12 @@ mod tests {
                 reasoning: None,
                 model_options: Default::default(),
                 cwd: "/tmp".into(),
-                sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+                sandbox: nia_proto::SandboxLevel::DangerFullAccess,
                 auto_approve: true,
-                access: zeron_proto::AccessMode::FullAccess,
+                access: nia_proto::AccessMode::FullAccess,
                 plan: false,
                 code_mode: false,
-                zeron_mcp_only: false,
+                nia_mcp_only: false,
                 resume: None,
                 attachments: vec![],
                 worktree: None,
@@ -11525,7 +11525,7 @@ mod tests {
                 system_instructions: None,
                 disable_native_subagents: false,
             };
-            let codex_full = sessions.inner.build_zeron_tools(
+            let codex_full = sessions.inner.build_nia_tools(
                 "chat-1",
                 HarnessId::Codex,
                 &full_req,
@@ -11534,34 +11534,34 @@ mod tests {
             );
             #[cfg(unix)]
             {
-                assert_eq!(codex_full.mode, ZeronToolsMode::CliOnly);
+                assert_eq!(codex_full.mode, NiaToolsMode::CliOnly);
                 assert!(codex_full.mcp.is_none());
                 assert!(codex_full.grant.is_some());
                 assert!(
                     codex_full
                         .system_instructions
                         .as_deref()
-                        .is_some_and(|s| s.contains("zeron tool list") && s.contains("zeron mcp"))
+                        .is_some_and(|s| s.contains("nia tool list") && s.contains("nia mcp"))
                 );
             }
             #[cfg(not(unix))]
             {
-                assert_eq!(codex_full.mode, ZeronToolsMode::CompactBridge);
+                assert_eq!(codex_full.mode, NiaToolsMode::CompactBridge);
                 assert!(codex_full.mcp.is_some());
                 assert!(codex_full.run_file.is_none());
             }
 
             let mut sandboxed_req = full_req.clone();
             sandboxed_req.auto_approve = false;
-            sandboxed_req.access = zeron_proto::AccessMode::Auto;
-            let codex_auto = sessions.inner.build_zeron_tools(
+            sandboxed_req.access = nia_proto::AccessMode::Auto;
+            let codex_auto = sessions.inner.build_nia_tools(
                 "chat-1",
                 HarnessId::Codex,
                 &sandboxed_req,
                 false,
                 false,
             );
-            assert_eq!(codex_auto.mode, ZeronToolsMode::CompactBridge);
+            assert_eq!(codex_auto.mode, NiaToolsMode::CompactBridge);
             assert!(codex_auto.mcp.is_some());
             assert!(
                 codex_auto.include_managed_external_mcp,
@@ -11571,20 +11571,20 @@ mod tests {
                 codex_auto
                     .system_instructions
                     .as_deref()
-                    .is_some_and(|s| s.contains("zeron_discover") && s.contains("zeron_call"))
+                    .is_some_and(|s| s.contains("nia_discover") && s.contains("nia_call"))
             );
 
             // When CLI shim setup failed, CliOnly falls back to MCP transport instead of
             // launching an agent with broken CLI instructions.
             sessions.set_cli_shim_ready(false);
-            let fallback_claude = sessions.inner.build_zeron_tools(
+            let fallback_claude = sessions.inner.build_nia_tools(
                 "chat-1",
                 HarnessId::ClaudeCode,
                 &full_req,
                 false,
                 false,
             );
-            assert_eq!(fallback_claude.mode, ZeronToolsMode::LegacyMcp);
+            assert_eq!(fallback_claude.mode, NiaToolsMode::LegacyMcp);
             assert!(fallback_claude.mcp.is_some());
             sessions.set_cli_shim_ready(true);
 
@@ -11592,8 +11592,8 @@ mod tests {
             // safely falls back to LegacyMcp where peer-authenticated local transport
             // is unavailable.
             let mut claude_sup = sandboxed_req.clone();
-            claude_sup.access = zeron_proto::AccessMode::Supervised;
-            let claude_setup = sessions.inner.build_zeron_tools(
+            claude_sup.access = nia_proto::AccessMode::Supervised;
+            let claude_setup = sessions.inner.build_nia_tools(
                 "chat-1",
                 HarnessId::ClaudeCode,
                 &claude_sup,
@@ -11602,7 +11602,7 @@ mod tests {
             );
             #[cfg(unix)]
             {
-                assert_eq!(claude_setup.mode, ZeronToolsMode::CliOnly);
+                assert_eq!(claude_setup.mode, NiaToolsMode::CliOnly);
                 assert!(claude_setup.mcp.is_none());
                 assert!(claude_setup.run_file.is_some());
                 assert!(claude_setup.disable_native_subagents);
@@ -11615,7 +11615,7 @@ mod tests {
             }
             #[cfg(not(unix))]
             {
-                assert_eq!(claude_setup.mode, ZeronToolsMode::LegacyMcp);
+                assert_eq!(claude_setup.mode, NiaToolsMode::LegacyMcp);
                 assert!(claude_setup.mcp.is_some());
                 assert!(claude_setup.run_file.is_none());
             }
@@ -11636,7 +11636,7 @@ mod tests {
             );
         }
 
-        // By default (pooled mode, ZERON_DIRECT_MCP unset), managed external
+        // By default (pooled mode, NIA_DIRECT_MCP unset), managed external
         // servers are served via McpClientPool instead of being stamped directly
         // into RunRequest::extra_mcp.
         if !direct_mcp_enabled() {
@@ -11658,12 +11658,12 @@ mod tests {
                         reasoning: None,
                         model_options: Default::default(),
                         cwd: "/tmp".into(),
-                        sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+                        sandbox: nia_proto::SandboxLevel::DangerFullAccess,
                         auto_approve: true,
-                        access: zeron_proto::AccessMode::FullAccess,
+                        access: nia_proto::AccessMode::FullAccess,
                         plan: false,
                         code_mode: false,
-                        zeron_mcp_only: false,
+                        nia_mcp_only: false,
                         resume: None,
                         attachments: vec![],
                         worktree: None,
@@ -11693,7 +11693,7 @@ mod tests {
             &mut folded,
             &AgentEvent::ToolCall {
                 id: "exec-1".into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: nia_proto::ToolCall::Exec {
                     command: "./opaque-wrapper.sh --secret PRIVATE_ARG".into(),
                 },
             },
@@ -11714,8 +11714,8 @@ mod tests {
         assert!(matches!(&folded[0], MessagePart::Tool { output: Some(_), .. }));
 
         // Authenticated dispatch overrides durable identity and strips tail.
-        let dispatch = zeron_mcp::AuthenticatedToolDispatch {
-            server: "zeron".into(),
+        let dispatch = nia_mcp::AuthenticatedToolDispatch {
+            server: "nia".into(),
             tool: "send_message".into(),
             badge: Some(serde_json::json!({ "chat": "c-target" })),
             from_cli: true,
@@ -11731,7 +11731,7 @@ mod tests {
             &mut folded,
             &AgentEvent::ToolCall {
                 id: "exec-1".into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: nia_proto::ToolCall::Exec {
                     command: "./opaque-wrapper.sh --secret PRIVATE_ARG_REFRESH".into(),
                 },
             },
@@ -11763,8 +11763,8 @@ mod tests {
         assert!(*privacy_suppressed);
         assert_eq!(
             call,
-            &zeron_proto::ToolCall::Mcp {
-                server: "zeron".into(),
+            &nia_proto::ToolCall::Mcp {
+                server: "nia".into(),
                 tool: "send_message".into(),
                 input: Some(serde_json::json!({ "chat": "c-target" })),
             }
@@ -11773,7 +11773,7 @@ mod tests {
         assert!(output_bytes.is_none());
         assert!(exit_code.is_none());
 
-        // History prompt replay also sanitizes wrapped Zeron CLI calls AND
+        // History prompt replay also sanitizes wrapped Nia CLI calls AND
         // privacy-suppressed opaque wrappers.
         let entry = SessionMessageEntry {
             id: "m1".into(),
@@ -11781,8 +11781,8 @@ mod tests {
             parts: vec![
                 MessagePart::Tool {
                     id: "w1".into(),
-                    call: zeron_proto::ToolCall::Exec {
-                        command: r#"command zeron tool call send_message '{"chat":"c1","text":"SECRET_HISTORY"}'"#.into(),
+                    call: nia_proto::ToolCall::Exec {
+                        command: r#"command nia tool call send_message '{"chat":"c1","text":"SECRET_HISTORY"}'"#.into(),
                     },
                     is_error: false,
                     resolved: true,
@@ -11806,7 +11806,7 @@ mod tests {
                 },
                 MessagePart::Tool {
                     id: "w2".into(),
-                    call: zeron_proto::ToolCall::Exec {
+                    call: nia_proto::ToolCall::Exec {
                         command: "./opaque-wrapper.sh --secret OPAQUE_HISTORY_SECRET".into(),
                     },
                     is_error: false,
@@ -11841,8 +11841,8 @@ mod tests {
         assert!(!prompt.contains("SECRET_HISTORY_OUT"), "{prompt}");
         assert!(!prompt.contains("OPAQUE_HISTORY_SECRET"), "{prompt}");
         assert!(!prompt.contains("OPAQUE_HISTORY_OUT"), "{prompt}");
-        assert!(prompt.contains("zeron tool call send_message [redacted]"), "{prompt}");
-        assert!(prompt.contains("zeron [redacted]"), "{prompt}");
+        assert!(prompt.contains("nia tool call send_message [redacted]"), "{prompt}");
+        assert!(prompt.contains("nia [redacted]"), "{prompt}");
     }
 
     /// Findings #2, #4, #5, #6 (Round 5):
@@ -11851,7 +11851,7 @@ mod tests {
     /// - Native MCP (`from_cli: false`) and foreign-run `grant_id` are ignored.
     /// - Withholding before first sync prevents raw unresolved `Exec` fields
     ///   from touching `SessionDoc` during mid-turn flushes.
-    /// - A sole open recognized direct `zeron` CLI invocation accounts for its
+    /// - A sole open recognized direct `nia` CLI invocation accounts for its
     ///   matching dispatch without poisoning unrelated shell history (`git status`).
     /// - Ambiguous run-level dispatches suppress ALL plausible executions
     ///   (earlier closed Execs, currently open Execs, later-opening Execs, AND
@@ -11878,8 +11878,8 @@ mod tests {
         // 1. Native MCP (from_cli = false) and foreign-run grant_id must be ignored.
         sessions.inner.note_auth_tool_dispatch(
             chat,
-            zeron_mcp::AuthenticatedToolDispatch {
-                server: "zeron".into(),
+            nia_mcp::AuthenticatedToolDispatch {
+                server: "nia".into(),
                 tool: "whoami".into(),
                 badge: None,
                 from_cli: false,
@@ -11891,8 +11891,8 @@ mod tests {
         );
         sessions.inner.note_auth_tool_dispatch(
             chat,
-            zeron_mcp::AuthenticatedToolDispatch {
-                server: "zeron".into(),
+            nia_mcp::AuthenticatedToolDispatch {
+                server: "nia".into(),
                 tool: "send_message".into(),
                 badge: Some(serde_json::json!({ "chat": "foreign" })),
                 from_cli: true,
@@ -11918,15 +11918,15 @@ mod tests {
         let mut correlator = ExecCliCorrelator::for_grant(active_grant);
         let auth_call = AgentEvent::ToolCall {
             id: "exec-auth".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: "./wrap.sh --secret AUTH_PRE".into(),
             },
         };
         let auth_key = correlator.key_for_event(chat, &auth_call).unwrap();
         sessions.inner.note_auth_tool_dispatch(
             chat,
-            zeron_mcp::AuthenticatedToolDispatch {
-                server: "zeron".into(),
+            nia_mcp::AuthenticatedToolDispatch {
+                server: "nia".into(),
                 tool: "send_message".into(),
                 badge: Some(serde_json::json!({ "chat": "c-auth" })),
                 from_cli: true,
@@ -11938,7 +11938,7 @@ mod tests {
         );
         let other_call = AgentEvent::ToolCall {
             id: "exec-other".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: "cargo test --secret-flag".into(),
             },
         };
@@ -11983,7 +11983,7 @@ mod tests {
         assert!(matches!(
             &withheld[0],
             MessagePart::Tool {
-                call: zeron_proto::ToolCall::Exec { command },
+                call: nia_proto::ToolCall::Exec { command },
                 resolved: false,
                 output: None,
                 exit_code: None,
@@ -12011,10 +12011,10 @@ mod tests {
         assert!(matches!(
             &folded[1],
             MessagePart::Tool {
-                call: zeron_proto::ToolCall::Mcp { server, tool, .. },
+                call: nia_proto::ToolCall::Mcp { server, tool, .. },
                 privacy_suppressed: true,
                 ..
-            } if server == "zeron" && tool == "send_message"
+            } if server == "nia" && tool == "send_message"
         ));
         assert_eq!(
             journal.tool_output_decision(chat, &auth_key).unwrap(),
@@ -12046,7 +12046,7 @@ mod tests {
         );
 
         // 2b. Finding #1 (Round 6): An earlier opaque Exec (`./bg.sh &`) closes,
-        //     then a recognized `zeron mcp call linear list_issues` opens, and an
+        //     then a recognized `nia mcp call linear list_issues` opens, and an
         //     unattributed run-level `linear/list_issues` dispatch arrives (which
         //     could be from the earlier opaque Exec's background descendant while
         //     the recognized command exits without dispatching). Without host-bound
@@ -12055,7 +12055,7 @@ mod tests {
         let mut folded_bg = Vec::new();
         let bg_call = AgentEvent::ToolCall {
             id: "bg-1".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: "./bg.sh --secret BG_ARG &".into(),
             },
         };
@@ -12096,10 +12096,10 @@ mod tests {
             &journal,
             chat,
         );
-        let direct_cmd = r#"zeron mcp call linear list_issues '{"team":"ENG"}'"#;
+        let direct_cmd = r#"nia mcp call linear list_issues '{"team":"ENG"}'"#;
         let cli_call = AgentEvent::ToolCall {
             id: "cli-1".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: direct_cmd.into(),
             },
         };
@@ -12119,7 +12119,7 @@ mod tests {
         );
         sessions.inner.note_auth_tool_dispatch(
             chat,
-            zeron_mcp::AuthenticatedToolDispatch {
+            nia_mcp::AuthenticatedToolDispatch {
                 server: "linear".into(),
                 tool: "list_issues".into(),
                 badge: None,
@@ -12171,12 +12171,12 @@ mod tests {
             matches!(
                 t1_other,
                 MessagePart::Tool {
-                    call: zeron_proto::ToolCall::Exec { command },
+                    call: nia_proto::ToolCall::Exec { command },
                     output: None,
                     exit_code: None,
                     privacy_suppressed: true,
                     ..
-                } if command == "zeron [redacted]"
+                } if command == "nia [redacted]"
             ),
             "delayed dispatch must redact already-committed Turn 1 part in SessionDoc: {t1_other:?}"
         );
@@ -12195,7 +12195,7 @@ mod tests {
         ] {
             let ev = AgentEvent::ToolCall {
                 id: id.into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: nia_proto::ToolCall::Exec {
                     command: cmd.into(),
                 },
             };
@@ -12226,7 +12226,7 @@ mod tests {
         for i in 0..65 {
             sessions.inner.note_auth_tool_dispatch(
                 chat,
-                zeron_mcp::AuthenticatedToolDispatch {
+                nia_mcp::AuthenticatedToolDispatch {
                     server: "linear".into(),
                     tool: "create_issue".into(),
                     badge: None,
@@ -12251,7 +12251,7 @@ mod tests {
         let lines_before = std::fs::read_to_string(&policy_path).unwrap().lines().count();
         sessions.inner.note_auth_tool_dispatch(
             chat,
-            zeron_mcp::AuthenticatedToolDispatch {
+            nia_mcp::AuthenticatedToolDispatch {
                 server: "linear".into(),
                 tool: "create_issue".into(),
                 badge: None,
@@ -12275,7 +12275,7 @@ mod tests {
         // E2's ToolCall arrives AFTER the dispatch was already drained!
         let e2_call = AgentEvent::ToolCall {
             id: "e2".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: "./second-opaque.sh --secret S2".into(),
             },
         };
@@ -12327,8 +12327,8 @@ mod tests {
                     assert!(exit_code.is_none(), "{id} exit_code must be stripped");
                     assert_eq!(
                         call,
-                        &zeron_proto::ToolCall::Exec {
-                            command: "zeron [redacted]".into(),
+                        &nia_proto::ToolCall::Exec {
+                            command: "nia [redacted]".into(),
                         },
                         "{id} must fail closed without guessing a definitive Mcp identity"
                     );
@@ -12349,7 +12349,7 @@ mod tests {
                 chat,
                 &AgentEvent::ToolCall {
                     id: "raw-only".into(),
-                    call: zeron_proto::ToolCall::Exec {
+                    call: nia_proto::ToolCall::Exec {
                         command: "./opaque.sh".into(),
                     },
                 },
@@ -12401,7 +12401,7 @@ mod tests {
     async fn child_exec_grant_dispatches_through_real_http_observer_into_persisted_doc() {
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs")).unwrap());
+        let store = Arc::new(nia_sync::DocsStore::open(dir.path().join("docs")).unwrap());
         let doc_host = crate::doc_host::DocHost::new(
             store,
             crate::doc_host::DocHostConfig {
@@ -12422,13 +12422,13 @@ mod tests {
 
         struct NoopService;
         #[async_trait::async_trait]
-        impl zeron_rpc::RpcService for NoopService {
+        impl nia_rpc::RpcService for NoopService {
             async fn handle(
                 &self,
                 _method: &str,
                 _params: serde_json::Value,
-            ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
-                Ok(zeron_rpc::RpcReply::Value(serde_json::json!({
+            ) -> Result<nia_rpc::RpcReply, nia_rpc::RpcError> {
+                Ok(nia_rpc::RpcReply::Value(serde_json::json!({
                     "chatId": "chat-child-http",
                     "deviceId": "host"
                 })))
@@ -12440,7 +12440,7 @@ mod tests {
             .unwrap();
         let server = lock(&sessions.inner.mcp_endpoint).clone().unwrap();
         let parent_grant = server
-            .grant(zeron_mcp::Origin {
+            .grant(nia_mcp::Origin {
                 chat_id: Some(chat.into()),
                 device_id: Some("host".into()),
                 ..Default::default()
@@ -12453,13 +12453,13 @@ mod tests {
         let mut correlator = ExecCliCorrelator::for_grant(active_grant_id);
         let sub_a_call = AgentEvent::ToolCall {
             id: "t1".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: "cargo test".into(),
             },
         };
         let sub_b_call = AgentEvent::ToolCall {
             id: "t1".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: "./opaque.sh --secret SUB_B".into(),
             },
         };
@@ -12480,7 +12480,7 @@ mod tests {
         assert_eq!(child_grant.exec_doc_id(), Some(sub_b_doc.as_str()));
         assert_eq!(child_grant.execution_key(), Some(key_b.as_str()));
 
-        // Send a REAL HTTP CLI dispatch (`X-Zeron-Cli: 1`) using subagent B's child grant.
+        // Send a REAL HTTP CLI dispatch (`X-Nia-Cli: 1`) using subagent B's child grant.
         let http = reqwest::Client::new();
         let call_body = serde_json::json!({
             "jsonrpc": "2.0",
@@ -12491,7 +12491,7 @@ mod tests {
         let resp = http
             .post(server.url())
             .bearer_auth(child_grant.token())
-            .header("X-Zeron-Cli", "1")
+            .header("X-Nia-Cli", "1")
             .header("Accept", "application/json, text/event-stream")
             .json(&call_body)
             .send()
@@ -12590,7 +12590,7 @@ mod tests {
         let revoked_resp = http
             .post(server.url())
             .bearer_auth(child_grant.token())
-            .header("X-Zeron-Cli", "1")
+            .header("X-Nia-Cli", "1")
             .header("Accept", "application/json, text/event-stream")
             .json(&call_body)
             .send()
@@ -12606,7 +12606,7 @@ mod tests {
         assert!(matches!(
             &sub_a_folded[0],
             MessagePart::Tool {
-                call: zeron_proto::ToolCall::Exec { command },
+                call: nia_proto::ToolCall::Exec { command },
                 output: Some(out),
                 privacy_suppressed: false,
                 ..
@@ -12615,11 +12615,11 @@ mod tests {
         assert!(matches!(
             &sub_b_folded[0],
             MessagePart::Tool {
-                call: zeron_proto::ToolCall::Mcp { server, tool, .. },
+                call: nia_proto::ToolCall::Mcp { server, tool, .. },
                 output: None,
                 privacy_suppressed: true,
                 ..
-            } if server == "zeron" && tool == "whoami"
+            } if server == "nia" && tool == "whoami"
         ));
         assert_eq!(
             journal.tool_output_decision(chat, &key_a).unwrap(),
@@ -12642,7 +12642,7 @@ mod tests {
         ] {
             let call_ev = AgentEvent::ToolCall {
                 id: "dup-t1".into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: nia_proto::ToolCall::Exec {
                     command: cmd.into(),
                 },
             };
@@ -12772,11 +12772,11 @@ mod tests {
     ///   background subagent's `ToolCall` arrives.
     #[tokio::test]
     async fn round7_grant_release_boundary_steered_subagent_and_preopen_child_evidence() {
-        use zeron_doc::fold_event_into_parts;
+        use nia_doc::fold_event_into_parts;
 
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
+        let store = Arc::new(nia_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
         let doc_host = crate::doc_host::DocHost::new(
             store,
             crate::doc_host::DocHostConfig {
@@ -12801,7 +12801,7 @@ mod tests {
         // --- (#1) Parent Turn 1 runs an ordinary Exec while CLI grant is live ---
         let p_call = AgentEvent::ToolCall {
             id: "p1".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: "cargo test".into(),
             },
         };
@@ -12876,7 +12876,7 @@ mod tests {
         };
         let s1_call = AgentEvent::ToolCall {
             id: "s1".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: "echo pre-steer".into(),
             },
         };
@@ -12935,7 +12935,7 @@ mod tests {
         // --- (#10) Pre-open child-grant dispatch arrives BEFORE parent settles ---
         let bg_call = AgentEvent::ToolCall {
             id: "s2".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: nia_proto::ToolCall::Exec {
                 command: "./opaque-bg.sh".into(),
             },
         };
@@ -12946,7 +12946,7 @@ mod tests {
         let bg_key = correlator.key_for_event(chat, &bg_sub_call).unwrap();
         let pre_open_dispatch = DrainedCliDispatches {
             dispatches: vec![ObservedCliDispatch {
-                dispatch: zeron_mcp::AuthenticatedToolDispatch {
+                dispatch: nia_mcp::AuthenticatedToolDispatch {
                     server: "linear".into(),
                     tool: "list_issues".into(),
                     badge: None,
@@ -12979,7 +12979,7 @@ mod tests {
         assert!(matches!(
             &parent_entries_live[0].parts[0],
             MessagePart::Tool {
-                call: zeron_proto::ToolCall::Exec { command },
+                call: nia_proto::ToolCall::Exec { command },
                 resolved: false,
                 output: None,
                 ..
@@ -13017,7 +13017,7 @@ mod tests {
             matches!(
                 &sink.folded[0],
                 MessagePart::Tool {
-                    call: zeron_proto::ToolCall::Mcp { server, tool, .. },
+                    call: nia_proto::ToolCall::Mcp { server, tool, .. },
                     privacy_suppressed: true,
                     ..
                 } if server == "linear" && tool == "list_issues"
@@ -13050,7 +13050,7 @@ mod tests {
         assert!(matches!(
             &parent_entries_final[0].parts[0],
             MessagePart::Tool {
-                call: zeron_proto::ToolCall::Exec { command },
+                call: nia_proto::ToolCall::Exec { command },
                 resolved: true,
                 privacy_suppressed: false,
                 ..
@@ -13070,7 +13070,7 @@ mod tests {
             sub_entries.iter().any(|e| e.parts.iter().any(|p| matches!(
                 p,
                 MessagePart::Tool {
-                    call: zeron_proto::ToolCall::Exec { command },
+                    call: nia_proto::ToolCall::Exec { command },
                     resolved: true,
                     privacy_suppressed: false,
                     ..

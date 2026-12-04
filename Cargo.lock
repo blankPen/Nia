@@ -3726,6 +3726,603 @@ dependencies = [
 ]
 
 [[package]]
+name = "nia"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "clap",
+ "embed-resource",
+ "libc",
+ "libmimalloc-sys",
+ "mimalloc",
+ "nia-cli",
+ "nia-engine",
+ "nia-env",
+ "nia-mcp",
+ "nia-notify",
+ "nia-proto",
+ "nia-rpc",
+ "nia-sync",
+ "nia-update",
+ "open",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nia-audio"
+version = "0.3.23"
+dependencies = [
+ "base64 0.22.1",
+ "cpal 0.18.2",
+ "crossbeam-queue",
+ "nia-proto",
+ "thiserror 2.0.20",
+ "webrtc-audio-processing",
+]
+
+[[package]]
+name = "nia-cli"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "nia-env",
+ "nia-launch",
+ "nia-update",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nia-client"
+version = "0.3.23"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "ed25519-dalek",
+ "futures",
+ "hkdf",
+ "loro",
+ "nia-doc",
+ "nia-env",
+ "nia-preview",
+ "nia-proto",
+ "nia-rpc",
+ "nia-sync",
+ "nia-term-link",
+ "nia-visual",
+ "nia-voice-session",
+ "qrcode",
+ "rand_core 0.6.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "nia-doc"
+version = "0.3.23"
+dependencies = [
+ "chrono",
+ "loro",
+ "nia-proto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
+name = "nia-engine"
+version = "0.3.23"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "core-foundation 0.10.1",
+ "dunce",
+ "fff-search",
+ "flate2",
+ "futures",
+ "gethostname",
+ "http-body-util",
+ "hyper",
+ "ignore",
+ "image",
+ "libc",
+ "loro",
+ "mlua",
+ "nia-client",
+ "nia-doc",
+ "nia-env",
+ "nia-harness",
+ "nia-launch",
+ "nia-mcp",
+ "nia-notify",
+ "nia-plugin-guard",
+ "nia-preview",
+ "nia-proto",
+ "nia-rpc",
+ "nia-sync",
+ "nia-term-link",
+ "nia-theme",
+ "nia-update",
+ "nia-visual",
+ "notify 7.0.0",
+ "portable-pty",
+ "reqwest",
+ "ring",
+ "rusqlite",
+ "same-file",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "nia-env"
+version = "0.3.23"
+
+[[package]]
+name = "nia-harness"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bzip2",
+ "chrono",
+ "deser-hjson",
+ "filetime",
+ "flate2",
+ "futures",
+ "libc",
+ "nia-doc",
+ "nia-proto",
+ "nia-voice-media",
+ "reqwest",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "nia-launch"
+version = "0.3.23"
+dependencies = [
+ "libc",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nia-markdown"
+version = "0.3.23"
+dependencies = [
+ "pulldown-cmark",
+]
+
+[[package]]
+name = "nia-mcp"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "nia-doc",
+ "nia-env",
+ "nia-proto",
+ "nia-rpc",
+ "nia-theme",
+ "nia-visual",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "nia-mobile"
+version = "0.3.23"
+dependencies = [
+ "async-trait",
+ "nia-client",
+ "nia-doc",
+ "nia-env",
+ "nia-markdown",
+ "nia-orb",
+ "nia-proto",
+ "nia-syntax",
+ "nia-term",
+ "nia-text",
+ "nia-veil",
+ "nia-visual",
+ "nia-visual-gpu",
+ "nia-voice-session",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "uniffi",
+ "zatex",
+]
+
+[[package]]
+name = "nia-mobile-bindgen"
+version = "0.3.23"
+dependencies = [
+ "uniffi",
+]
+
+[[package]]
+name = "nia-notify"
+version = "0.3.23"
+dependencies = [
+ "objc",
+ "sha2",
+ "tracing",
+]
+
+[[package]]
+name = "nia-orb"
+version = "0.3.23"
+
+[[package]]
+name = "nia-plugin-guard"
+version = "0.3.23"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nia-preview"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "chrono",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "nia-preview-label",
+ "nia-proto",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "webrtc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nia-preview-label"
+version = "0.3.23"
+
+[[package]]
+name = "nia-proto"
+version = "0.3.23"
+dependencies = [
+ "chrono",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "nia-rpc"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "futures",
+ "getrandom 0.4.3",
+ "nia-doc",
+ "nia-proto",
+ "nia-sync",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "nia-sync"
+version = "0.3.23"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "block2",
+ "chrono",
+ "futures",
+ "loro",
+ "loro-protocol",
+ "nia-doc",
+ "nia-proto",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "nia-syntax"
+version = "0.3.23"
+dependencies = [
+ "thiserror 2.0.20",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-containerfile",
+ "tree-sitter-cpp",
+ "tree-sitter-css",
+ "tree-sitter-go",
+ "tree-sitter-highlight",
+ "tree-sitter-html",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-kotlin-ng",
+ "tree-sitter-lua",
+ "tree-sitter-luau",
+ "tree-sitter-make",
+ "tree-sitter-md",
+ "tree-sitter-nix",
+ "tree-sitter-php",
+ "tree-sitter-python",
+ "tree-sitter-ruby",
+ "tree-sitter-rust",
+ "tree-sitter-sequel",
+ "tree-sitter-swift",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+ "tree-sitter-yaml",
+]
+
+[[package]]
+name = "nia-term"
+version = "0.3.23"
+dependencies = [
+ "alacritty_terminal",
+]
+
+[[package]]
+name = "nia-term-link"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "futures",
+ "nia-preview",
+ "nia-proto",
+ "nia-rpc",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "nia-text"
+version = "0.3.23"
+dependencies = [
+ "core-foundation 0.10.1",
+ "core-graphics",
+ "core-text",
+ "criterion",
+ "hashbrown 0.15.5",
+ "icu_properties",
+ "icu_segmenter",
+ "rustc-hash 2.1.3",
+ "rustybuzz",
+ "unicode-bidi",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "nia-theme"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "clap",
+ "json5",
+ "plist",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "nia-update"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "futures",
+ "libc",
+ "nia-env",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nia-veil"
+version = "0.3.23"
+
+[[package]]
+name = "nia-visual"
+version = "0.3.23"
+dependencies = [
+ "base64 0.22.1",
+ "gltf",
+ "image",
+ "mlua",
+ "naga",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "nia-visual-gpu"
+version = "0.3.23"
+dependencies = [
+ "image",
+ "nia-visual",
+ "pollster",
+ "tracing",
+ "wgpu",
+]
+
+[[package]]
+name = "nia-voice"
+version = "0.3.23"
+dependencies = [
+ "anyhow",
+ "cpal 0.17.3",
+ "hound",
+ "reqwest",
+ "rubato",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sys-locale",
+ "tempfile",
+ "tokio",
+ "transcribe-cpp",
+]
+
+[[package]]
+name = "nia-voice-media"
+version = "0.3.23"
+dependencies = [
+ "async-trait",
+ "nia-proto",
+ "nia-voice-session",
+ "semver",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "nia-voice-session"
+version = "0.3.23"
+dependencies = [
+ "async-trait",
+ "futures",
+ "nia-orb",
+ "nia-proto",
+ "nia-rpc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "nix"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8396,592 +8993,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "zeron"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "clap",
- "embed-resource",
- "libc",
- "libmimalloc-sys",
- "mimalloc",
- "open",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "windows-sys 0.61.2",
- "zeron-cli",
- "zeron-engine",
- "zeron-mcp",
- "zeron-notify",
- "zeron-proto",
- "zeron-rpc",
- "zeron-sync",
- "zeron-update",
-]
-
-[[package]]
-name = "zeron-audio"
-version = "0.3.23"
-dependencies = [
- "base64 0.22.1",
- "cpal 0.18.2",
- "crossbeam-queue",
- "thiserror 2.0.20",
- "webrtc-audio-processing",
- "zeron-proto",
-]
-
-[[package]]
-name = "zeron-cli"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "clap",
- "libc",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "windows-sys 0.61.2",
- "zeron-launch",
- "zeron-update",
-]
-
-[[package]]
-name = "zeron-client"
-version = "0.3.23"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "ed25519-dalek",
- "futures",
- "hkdf",
- "loro",
- "qrcode",
- "rand_core 0.6.4",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "tracing",
- "uuid",
- "x25519-dalek",
- "zeroize",
- "zeron-doc",
- "zeron-preview",
- "zeron-proto",
- "zeron-rpc",
- "zeron-sync",
- "zeron-term-link",
- "zeron-visual",
- "zeron-voice-session",
-]
-
-[[package]]
-name = "zeron-doc"
-version = "0.3.23"
-dependencies = [
- "chrono",
- "loro",
- "serde",
- "serde_json",
- "sha2",
- "similar",
- "thiserror 2.0.20",
- "tracing",
- "zeron-proto",
-]
-
-[[package]]
-name = "zeron-engine"
-version = "0.3.23"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "core-foundation 0.10.1",
- "dunce",
- "fff-search",
- "flate2",
- "futures",
- "gethostname",
- "http-body-util",
- "hyper",
- "ignore",
- "image",
- "libc",
- "loro",
- "mlua",
- "notify 7.0.0",
- "portable-pty",
- "reqwest",
- "ring",
- "rusqlite",
- "same-file",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "sysinfo",
- "tar",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "toml 0.8.23",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "windows-sys 0.61.2",
- "zeron-client",
- "zeron-doc",
- "zeron-harness",
- "zeron-launch",
- "zeron-mcp",
- "zeron-notify",
- "zeron-plugin-guard",
- "zeron-preview",
- "zeron-proto",
- "zeron-rpc",
- "zeron-sync",
- "zeron-term-link",
- "zeron-theme",
- "zeron-update",
- "zeron-visual",
- "zip",
-]
-
-[[package]]
-name = "zeron-harness"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.22.1",
- "bzip2",
- "chrono",
- "deser-hjson",
- "filetime",
- "flate2",
- "futures",
- "libc",
- "reqwest",
- "rusqlite",
- "semver",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2",
- "tar",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
- "windows-sys 0.61.2",
- "zeron-doc",
- "zeron-proto",
- "zeron-voice-media",
- "zip",
-]
-
-[[package]]
-name = "zeron-launch"
-version = "0.3.23"
-dependencies = [
- "libc",
- "tempfile",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "zeron-markdown"
-version = "0.3.23"
-dependencies = [
- "pulldown-cmark",
-]
-
-[[package]]
-name = "zeron-mcp"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "futures",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libc",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
- "zeron-doc",
- "zeron-proto",
- "zeron-rpc",
- "zeron-theme",
- "zeron-visual",
-]
-
-[[package]]
-name = "zeron-mobile"
-version = "0.3.23"
-dependencies = [
- "async-trait",
- "rand_core 0.6.4",
- "serde",
- "serde_json",
- "similar",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "uniffi",
- "zatex",
- "zeron-client",
- "zeron-doc",
- "zeron-markdown",
- "zeron-orb",
- "zeron-proto",
- "zeron-syntax",
- "zeron-term",
- "zeron-text",
- "zeron-veil",
- "zeron-visual",
- "zeron-visual-gpu",
- "zeron-voice-session",
-]
-
-[[package]]
-name = "zeron-mobile-bindgen"
-version = "0.3.23"
-dependencies = [
- "uniffi",
-]
-
-[[package]]
-name = "zeron-notify"
-version = "0.3.23"
-dependencies = [
- "objc",
- "sha2",
- "tracing",
-]
-
-[[package]]
-name = "zeron-orb"
-version = "0.3.23"
-
-[[package]]
-name = "zeron-plugin-guard"
-version = "0.3.23"
-dependencies = [
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "zeron-preview"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "async-trait",
- "bytes",
- "chrono",
- "futures",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "webrtc",
- "windows-sys 0.61.2",
- "zeron-preview-label",
- "zeron-proto",
-]
-
-[[package]]
-name = "zeron-preview-label"
-version = "0.3.23"
-
-[[package]]
-name = "zeron-proto"
-version = "0.3.23"
-dependencies = [
- "chrono",
- "pulldown-cmark",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "zeron-rpc"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "async-trait",
- "futures",
- "getrandom 0.4.3",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "uuid",
- "zeron-doc",
- "zeron-proto",
- "zeron-sync",
-]
-
-[[package]]
-name = "zeron-sync"
-version = "0.3.23"
-dependencies = [
- "aes-gcm",
- "base64 0.22.1",
- "block2",
- "chrono",
- "futures",
- "loro",
- "loro-protocol",
- "rand_core 0.6.4",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "tracing",
- "uuid",
- "zeron-doc",
- "zeron-proto",
-]
-
-[[package]]
-name = "zeron-syntax"
-version = "0.3.23"
-dependencies = [
- "thiserror 2.0.20",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-c-sharp",
- "tree-sitter-containerfile",
- "tree-sitter-cpp",
- "tree-sitter-css",
- "tree-sitter-go",
- "tree-sitter-highlight",
- "tree-sitter-html",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-kotlin-ng",
- "tree-sitter-lua",
- "tree-sitter-luau",
- "tree-sitter-make",
- "tree-sitter-md",
- "tree-sitter-nix",
- "tree-sitter-php",
- "tree-sitter-python",
- "tree-sitter-ruby",
- "tree-sitter-rust",
- "tree-sitter-sequel",
- "tree-sitter-swift",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
- "tree-sitter-yaml",
-]
-
-[[package]]
-name = "zeron-term"
-version = "0.3.23"
-dependencies = [
- "alacritty_terminal",
-]
-
-[[package]]
-name = "zeron-term-link"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.22.1",
- "futures",
- "serde_json",
- "tokio",
- "tracing",
- "uuid",
- "zeron-preview",
- "zeron-proto",
- "zeron-rpc",
-]
-
-[[package]]
-name = "zeron-text"
-version = "0.3.23"
-dependencies = [
- "core-foundation 0.10.1",
- "core-graphics",
- "core-text",
- "criterion",
- "hashbrown 0.15.5",
- "icu_properties",
- "icu_segmenter",
- "rustc-hash 2.1.3",
- "rustybuzz",
- "unicode-bidi",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "zeron-theme"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "clap",
- "json5",
- "plist",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "zeron-update"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "futures",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tracing",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "zeron-veil"
-version = "0.3.23"
-
-[[package]]
-name = "zeron-visual"
-version = "0.3.23"
-dependencies = [
- "base64 0.22.1",
- "gltf",
- "image",
- "mlua",
- "naga",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "zeron-visual-gpu"
-version = "0.3.23"
-dependencies = [
- "image",
- "pollster",
- "tracing",
- "wgpu",
- "zeron-visual",
-]
-
-[[package]]
-name = "zeron-voice"
-version = "0.3.23"
-dependencies = [
- "anyhow",
- "cpal 0.17.3",
- "hound",
- "reqwest",
- "rubato",
- "serde",
- "serde_json",
- "sha2",
- "sys-locale",
- "tempfile",
- "tokio",
- "transcribe-cpp",
-]
-
-[[package]]
-name = "zeron-voice-media"
-version = "0.3.23"
-dependencies = [
- "async-trait",
- "semver",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-util",
- "zeron-proto",
- "zeron-voice-session",
-]
-
-[[package]]
-name = "zeron-voice-session"
-version = "0.3.23"
-dependencies = [
- "async-trait",
- "futures",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
- "zeron-orb",
- "zeron-proto",
- "zeron-rpc",
 ]
 
 [[package]]

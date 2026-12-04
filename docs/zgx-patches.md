@@ -1,9 +1,9 @@
-# Two fixes that belong to zgx, not to Zeron
+# Two fixes that belong to zgx, not to Nia
 
-Zeron's interface is zgx (https://github.com/zeronsh/zgx), pinned by revision
+Nia's interface is zgx (https://github.com/zeronsh/zgx), pinned by revision
 in `apps/zgx/Cargo.toml` (every `zgx*` and `winit` dependency sits on the same
 rev). Two of the problems a Chinese input method brings live in zgx (and in the
-winit it vendors), not in Zeron: the patches here are what zgx needs, to be
+winit it vendors), not in Nia: the patches here are what zgx needs, to be
 applied in the zgx repository, and the rev bumped here afterwards.
 
 Both patches were made against the pinned rev
@@ -80,8 +80,8 @@ composition moves.
 2. The patches (from this repository's root):
 
    ```sh
-   git -C zgx apply /path/to/zeron/docs/zgx-ime-punctuation.patch
-   git -C zgx apply /path/to/zeron/docs/zgx-atom-preedit-spans.patch
+   git -C zgx apply /path/to/nia/docs/zgx-ime-punctuation.patch
+   git -C zgx apply /path/to/nia/docs/zgx-atom-preedit-spans.patch
    ```
 
 3. Build and test zgx, then push a branch and open a pull request. The two
@@ -93,6 +93,6 @@ composition moves.
 
 Until the rev is bumped, the two problems are still there on macOS: the
 punctuation comes out as ASCII, and a Chinese text with a composition in it
-can still panic the layout. The Zeron-side fixes for the other two problems
+can still panic the layout. The Nia-side fixes for the other two problems
 (an error when a custom worktree is enabled, and a Chinese character shown as
 two replacement characters) do not wait for this.

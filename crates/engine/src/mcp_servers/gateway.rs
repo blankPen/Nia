@@ -1,4 +1,4 @@
-//! Loopback MCP Gateway implementing [`zeron_mcp::http::ExternalMcpProxy`].
+//! Loopback MCP Gateway implementing [`nia_mcp::http::ExternalMcpProxy`].
 //!
 //! Forwards authenticated `/mcp/server/{server_id}` requests to the configured
 //! upstream remote MCP server with managed credentials injected by the engine,
@@ -17,7 +17,7 @@ use hyper::body::Frame;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode};
 
-use zeron_mcp::http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
+use nia_mcp::http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
 
 use super::{McpServers, ResolvedUpstream};
 
@@ -91,7 +91,7 @@ impl McpGateway {
                 if same && attempt.previous().len() <= 5 { attempt.follow() } else { attempt.stop() }
             }))
             .connect_timeout(Duration::from_secs(30))
-            .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| format!("failed to construct MCP gateway HTTP client: {e}"));
         Self { servers, http }
@@ -211,7 +211,7 @@ impl ExternalMcpProxy for McpGateway {
                             "mcp gateway: OAuth refresh after 401 failed"
                         );
                         return Err(format!(
-                            "MCP server '{}' needs re-authentication in Zeron (Settings → MCP): {refresh_err}",
+                            "MCP server '{}' needs re-authentication in Nia (Settings → MCP): {refresh_err}",
                             req.server_id
                         ));
                     }
@@ -251,10 +251,10 @@ impl ExternalMcpProxy for McpGateway {
                 // Never forward raw upstream 401 + WWW-Authenticate to an agent
                 // harness: harnesses interpret 401 on 127.0.0.1 as a broken
                 // client-side OAuth challenge instead of asking the user to
-                // re-authenticate in Zeron.
+                // re-authenticate in Nia.
                 if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
                     return Err(format!(
-                        "MCP server '{}' rejected its credentials (HTTP 401); sign in again in Zeron (Settings → MCP)",
+                        "MCP server '{}' rejected its credentials (HTTP 401); sign in again in Nia (Settings → MCP)",
                         req.server_id
                     ));
                 }

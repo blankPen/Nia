@@ -1,5 +1,5 @@
-//! Zeron's MCP tools served by the engine itself, over loopback Streamable
-//! HTTP — so an agent's run needs no `zeron mcp` process of its own.
+//! Nia's MCP tools served by the engine itself, over loopback Streamable
+//! HTTP — so an agent's run needs no `nia mcp` process of its own.
 //!
 //! **Stateless.** The server keeps nothing per client connection: every
 //! request is authenticated by its run's bearer token and stands on its own,
@@ -31,7 +31,7 @@
 //! carrying `Origin` (any browser page) is refused, and so is one whose
 //! `Host` isn't the loopback address (DNS rebinding). The token reaches what
 //! the old stdio server's agent token reached — the engine's
-//! agent-scoped methods ([`zeron_rpc::agent_allowed`]) — and no more; the
+//! agent-scoped methods ([`nia_rpc::agent_allowed`]) — and no more; the
 //! methods that act on "the calling chat" are pinned to the token's chat.
 
 use std::collections::HashMap;
@@ -57,11 +57,11 @@ use tokio::sync::mpsc;
 use crate::jsonrpc::{cap_reply, error_response, handle_request_with_context};
 use crate::pool::ExternalMcpPool;
 use crate::tools::Tools;
-use crate::zeron::Origin;
+use crate::nia::Origin;
 
-/// Request header sent by the stateless `zeron tool` CLI so `tools/list`
+/// Request header sent by the stateless `nia tool` CLI so `tools/list`
 /// always returns the full catalog even when a grant uses `compact_bridge`.
-pub const CLI_HEADER: &str = "x-zeron-cli";
+pub const CLI_HEADER: &str = "x-nia-cli";
 
 /// The modern revisions served statelessly.
 pub const MODERN_VERSIONS: [&str; 1] = ["2026-07-28"];
@@ -109,7 +109,7 @@ const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 
-/// Builds the tools one grant's requests run: Zeron's tools speaking for
+/// Builds the tools one grant's requests run: Nia's tools speaking for
 /// `origin`, over a connection to the engine scoped to `origin`'s chat.
 pub type ToolsFactory = Arc<dyn Fn(&Origin) -> Arc<Tools> + Send + Sync>;
 
@@ -155,7 +155,7 @@ enum GrantScope {
     /// General run capability for `/mcp` and `/mcp/pool/*`. Never valid on `/mcp/server/{id}`.
     Run,
     /// Narrowly scoped capability for ONE managed external MCP server (`/mcp/server/{id}`).
-    /// Never written to `ZERON_RUN_FILE` and never valid on `/mcp`, `/mcp/pool/*`, or any other server.
+    /// Never written to `NIA_RUN_FILE` and never valid on `/mcp`, `/mcp/pool/*`, or any other server.
     ExternalServer(String),
 }
 
@@ -377,7 +377,7 @@ impl Drop for TokenDirGuard {
     }
 }
 
-const TOKEN_DIR_PREFIX: &str = "zeron-mcp-grants-";
+const TOKEN_DIR_PREFIX: &str = "nia-mcp-grants-";
 
 #[cfg(unix)]
 fn c_path(path: &std::path::Path) -> Option<std::ffi::CString> {
@@ -600,7 +600,7 @@ fn remove_dir_tree_at_nofollow(
     let _ = unsafe { libc::unlinkat(parent_fd, c_name.as_ptr(), libc::AT_REMOVEDIR) };
 }
 
-/// Best-effort cleanup of stale `zeron-mcp-grants-{dead_pid}-*` directories
+/// Best-effort cleanup of stale `nia-mcp-grants-{dead_pid}-*` directories
 /// inside a verified, user-owned `base_fd` directory handle. Never follows
 /// symlinks and never touches files or directories owned by another user or
 /// live engine PIDs.
@@ -1057,7 +1057,7 @@ impl Grant {
                 "parent run grant is revoked",
             ));
         }
-        let token = zeron_rpc::ipc_auth::generate_token()?;
+        let token = nia_rpc::ipc_auth::generate_token()?;
         let child = Arc::new(GrantState {
             id: NEXT_GRANT_ID.fetch_add(1, Ordering::Relaxed),
             run_grant_id: self.state.run_grant_id,
@@ -1182,14 +1182,14 @@ impl Grant {
     /// Path to a `0600` JSON file (`{"url":"http://127.0.0.1:<port>/mcp","token":"<token>"}`)
     /// created lazily inside this endpoint's private `0700` directory and
     /// removed when the [`Grant`] drops. Memoized per [`Grant`] so warm-start
-    /// env comparisons match. Passed via `ZERON_RUN_FILE` (which contains no
+    /// env comparisons match. Passed via `NIA_RUN_FILE` (which contains no
     /// `KEY`/`SECRET`/`TOKEN` substring so harness shell env policies preserve
     /// it).
     pub fn run_file(&self) -> std::io::Result<PathBuf> {
         if self.state.scope != GrantScope::Run {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "external server gateway grants cannot be written to ZERON_RUN_FILE",
+                "external server gateway grants cannot be written to NIA_RUN_FILE",
             ));
         }
         let mut slot = lock(&self.run_file);
@@ -1438,7 +1438,7 @@ impl McpHttpServer {
 
     /// A fresh narrowly scoped native gateway capability for ONE managed
     /// external MCP server (`/mcp/server/{server_id}`). Cannot be written to
-    /// `ZERON_RUN_FILE`, cannot access `/mcp` or `/mcp/pool/*`, and cannot
+    /// `NIA_RUN_FILE`, cannot access `/mcp` or `/mcp/pool/*`, and cannot
     /// access any other server ID.
     pub fn grant_external_server(
         &self,
@@ -1449,7 +1449,7 @@ impl McpHttpServer {
     }
 
     fn mint_grant(&self, origin: Origin, scope: GrantScope) -> std::io::Result<Grant> {
-        let token = zeron_rpc::ipc_auth::generate_token()?;
+        let token = nia_rpc::ipc_auth::generate_token()?;
         let id = NEXT_GRANT_ID.fetch_add(1, Ordering::Relaxed);
         let run_dispatch_gate = Arc::new(Mutex::new(false));
         let state = Arc::new(GrantState {
@@ -2042,7 +2042,7 @@ fn check_modern_headers(
 }
 
 fn server_info() -> Value {
-    json!({ "name": "zeron", "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": "nia", "version": env!("CARGO_PKG_VERSION") })
 }
 
 /// A modern result: `resultType`, and the server named in `_meta`.
@@ -2493,7 +2493,7 @@ async fn handle_pool(
                 return json_response(
                     StatusCode::FORBIDDEN,
                     &json!({
-                        "error": "external MCP tools cannot be invoked through Zeron's pooled endpoint in restricted access mode; use the directly attached approval-gated MCP server tool"
+                        "error": "external MCP tools cannot be invoked through Nia's pooled endpoint in restricted access mode; use the directly attached approval-gated MCP server tool"
                     }),
                 );
             }
@@ -2635,7 +2635,7 @@ async fn handle(
         if grant.scope != GrantScope::Run {
             return refusal(
                 StatusCode::FORBIDDEN,
-                "external server gateway capability cannot access Zeron pool endpoints",
+                "external server gateway capability cannot access Nia pool endpoints",
             );
         }
         let path = request.uri().path().to_owned();
@@ -2682,7 +2682,7 @@ async fn handle(
     if grant.scope != GrantScope::Run {
         return refusal(
             StatusCode::FORBIDDEN,
-            "external server gateway capability cannot access Zeron MCP endpoint",
+            "external server gateway capability cannot access Nia MCP endpoint",
         );
     }
     let body = match collect_body_bounded_for_grant(&grant, request.into_body()).await {

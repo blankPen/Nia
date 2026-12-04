@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Nia
+GenericName=Coding Agent Controller
+Comment=Multi-device controller for coding agents
+Exec=nia %u
+TryExec=nia
+Icon=nia
+Terminal=false
+StartupNotify=true
+Categories=Development;Utility;
+Keywords=agent;claude;codex;ai;coding;
+StartupWMClass=nia
+MimeType=x-scheme-handler/nia;

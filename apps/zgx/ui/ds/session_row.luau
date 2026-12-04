@@ -221,7 +221,7 @@ function M.state(kind: status.Kind): Node
 		h = 16,
 		items = "center",
 		justify = "center",
-		color = `$zeron.status.{kind}`,
+		color = `$nia.status.{kind}`,
 		tooltip = k.long,
 		label = k.long,
 		if k.glyph then status.StatusIcon { kind = kind, size = 14 } else status.StatusDot { kind = kind, size = 6 },
@@ -263,7 +263,7 @@ function M.standing(cur: () -> Session, word: (() -> boolean)?): Node
 				end,
 				shrink = 0,
 				text_size = "$font.size.sm",
-				color = `$zeron.status.{kind}`,
+				color = `$nia.status.{kind}`,
 			},
 		}
 	end)
@@ -297,7 +297,7 @@ export type CornerProps = {
 
 -- The corner as a row wears it: its state (or time) at rest; under the
 -- pointer, its action, its glyph on the state's own centre; ⌘ held alone,
--- its jump's keys in its place (as Zeron's). The two share one box as wide
+-- its jump's keys in its place (as Nia's). The two share one box as wide
 -- as the wider (what's at rest stays, unseen, so its width holds): ⌘1 fits
 -- where a time stood and nothing moves, and a wider Ctrl+1 widens the
 -- corner, the badges before it giving way, never drawn over.
@@ -347,11 +347,11 @@ function M.Corner(props: CornerProps): Node
 	}
 end
 
--- A pull request's badge, as Zeron's: its glyph and number in its state's
+-- A pull request's badge, as Nia's: its glyph and number in its state's
 -- colour, on a wash of it; its state and title a tooltip.
 function M.pr_badge(pr: { number: number, state: string?, title: string? }): Node
 	local state = pr.state or "open"
-	local hue = `$zeron.pr.{state}`
+	local hue = `$nia.pr.{state}`
 	local known = state == "open" or state == "merged" or state == "closed" or state == "draft"
 	local named = locale.s(`ds.sidebar.pr.{if known then state else "open"}`)
 	return ui.row {
@@ -359,7 +359,7 @@ function M.pr_badge(pr: { number: number, state: string?, title: string? }): Nod
 		relative = true,
 		h = 16,
 		px = "$space.1",
-		gap = "$zeron.space.hair",
+		gap = "$nia.space.hair",
 		items = "center",
 		rounded = "$radius.sm",
 		tooltip = if pr.title
@@ -376,7 +376,7 @@ function M.pr_badge(pr: { number: number, state: string?, title: string? }): Nod
 	}
 end
 
--- Subagents running under it (Zeron's running_pill.rs): its working dot
+-- Subagents running under it (Nia's running_pill.rs): its working dot
 -- and how many (99+ past that), on a wash of the working hue; none, nothing.
 function M.subagents(n: () -> number): Node
 	return ui.show(
@@ -394,7 +394,7 @@ function M.subagents(n: () -> number): Node
 			label = function(): string
 				return locale.s("ds.sidebar.subagents_running", { n = n() })
 			end,
-			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.full", bg = "$zeron.status.working", opacity = 0.1 },
+			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.full", bg = "$nia.status.working", opacity = 0.1 },
 			status.StatusDot { kind = "working", size = 5 },
 			ui.text {
 				function(): string
@@ -403,21 +403,21 @@ function M.subagents(n: () -> number): Node
 				end,
 				text_size = "$font.size.xs",
 				weight = "$font.weight.medium",
-				color = "$zeron.status.working",
+				color = "$nia.status.working",
 				tabular = true,
 			},
 		}
 	)
 end
 
--- A group's tree, as Zeron's transcript draws its tools: a hairline trunk
+-- A group's tree, as Nia's transcript draws its tools: a hairline trunk
 -- down from under the group's tile (`trunk`: how far in), and at each row
 -- a rounded elbow off it toward the row. `last`: the trunk ends there.
 -- `through`: outer groups' trunks going on past this row (with two levels
 -- of groups, the outer one's, past an inner group's rows), by x.
 export type Tree = { last: () -> boolean, trunk: () -> number, through: (() -> { number })? }
 -- The elbow's radius, how far the gutter runs past it, and the break
--- between the branch's tip and what starts the row (Zeron's 6, 0, 4).
+-- between the branch's tip and what starts the row (Nia's 6, 0, 4).
 M.BEND, M.REACH, M.BREAK = 6, 0, 4
 function M.gutter(t: Tree): number
 	return t.trunk() + M.BEND + M.REACH
@@ -467,7 +467,7 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 			pointer_events = "none",
 			draw = function(c, _, h)
 				for _, tx in (t.through :: () -> { number })() do
-					c:fill(tree_line.trunk(tx, h), "$zeron.tree")
+					c:fill(tree_line.trunk(tx, h), "$nia.tree")
 				end
 				local x = t.trunk()
 				-- The branch meets the title's line where it reads (a compact
@@ -479,7 +479,7 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 					h = h,
 					bend = M.BEND,
 					on = not t.last(),
-				}, "$zeron.tree")
+				}, "$nia.tree")
 			end,
 		},
 	}
@@ -513,7 +513,7 @@ end
 
 -- Where a session runs, as a second line says it: what its groups don't
 -- (by project, its device; by device, its project; by both, nothing; one
--- list, both). (Zeron v2's sidebar asks for this: it lays its sessions out
+-- list, both). (Nia v2's sidebar asks for this: it lays its sessions out
 -- in one page, a line and a second line under it.)
 function M.where(project: string?, device: string?, by: any): string?
 	local p = if M.groups_by(by, "project") then nil else project
@@ -524,7 +524,7 @@ function M.where(project: string?, device: string?, by: any): string?
 	return p or d
 end
 -- A second line as one string: where it runs (`location` shown), then its
--- branch (`branch_shown`). (Zeron v2's, as above.)
+-- branch (`branch_shown`). (Nia v2's, as above.)
 function M.detail(project: string?, device: string?, branch: string?, by: any, location: boolean, branch_shown: boolean): string
 	local parts: { string } = {}
 	local where = M.where(project, device, by)
@@ -540,7 +540,7 @@ end
 -- A second line under a title: where it runs, and on what (its branch's
 -- glyph leading while `branch` shows); there while `shown` (a row with
 -- something to say), faded in and out (`wrap`: the caller's fade, the
--- sidebar's with its rail). (Zeron v2's rows draw one, as above: the
+-- sidebar's with its rail). (Nia v2's rows draw one, as above: the
 -- default's own rows are cards, and fold this line into the card.)
 function M.second_line(
 	text: () -> string,

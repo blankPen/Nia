@@ -1,6 +1,6 @@
-# zeron-relay
+# nia-relay
 
-The self-hosted Zeron relay: one Node process, no accounts.
+The self-hosted Nia relay: one Node process, no accounts.
 
 Devices pair by typing each other's **pairing code**. From then on they share a
 **group**, and the group's key never leaves the devices — the relay stores and
@@ -15,10 +15,10 @@ Deploying it (systemd, TLS, backups): [`DEPLOY.md`](DEPLOY.md).
 From npm (the package has no dependencies; Node ≥ 22.18):
 
 ```sh
-npm i -g zeron-relay
-zeron-relay                    # http://127.0.0.1:27641, db ~/.zeron/relay.sqlite
-zeron-relay --help
-npx zeron-relay               # try it without installing
+npm i -g nia-relay
+nia-relay                    # http://127.0.0.1:27641, db ~/.nia/relay.sqlite
+nia-relay --help
+npx nia-relay               # try it without installing
 ```
 
 From a checkout:
@@ -26,24 +26,24 @@ From a checkout:
 ```sh
 cd relay
 npm test            # node --test (no dependencies to install)
-npm start           # http://127.0.0.1:27641, db ./zeron-relay.sqlite
+npm start           # http://127.0.0.1:27641, db ./nia-relay.sqlite
 npm install && npm run typecheck   # optional: full TypeScript check
 ```
 
 As a service, the CLI prints the unit for the machine it runs on:
 
 ```sh
-zeron-relay systemd-unit --data-dir /var/lib/zeron   # Linux
-zeron-relay launchd-plist                            # macOS
+nia-relay systemd-unit --data-dir /var/lib/nia   # Linux
+nia-relay launchd-plist                            # macOS
 ```
 
 Environment (flags win over these):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ZERON_RELAY_PORT` | `27641` | Listen port |
-| `ZERON_RELAY_HOST` | `127.0.0.1` | Listen host |
-| `ZERON_RELAY_DB` | `~/.zeron/relay.sqlite` (`zeron-relay` CLI) / `zeron-relay.sqlite` (`npm start`) | SQLite path |
+| `NIA_RELAY_PORT` | `27641` | Listen port |
+| `NIA_RELAY_HOST` | `127.0.0.1` | Listen host |
+| `NIA_RELAY_DB` | `~/.nia/relay.sqlite` (`nia-relay` CLI) / `nia-relay.sqlite` (`npm start`) | SQLite path |
 
 Requires Node ≥ 22.18 (native TypeScript type stripping and `node:sqlite`). No
 npm dependencies.
@@ -67,7 +67,7 @@ version(1) | group_id(16) | device_id(16) | sign_pub(32) | kex_pub(32)
            | expires(8, BE) | nonce(16) | signature(64)
 ```
 
-The signature covers `"zeron/pair-code/v1"` + every byte before it. Codes are
+The signature covers `"nia/pair-code/v1"` + every byte before it. Codes are
 single-use and expire after 10 minutes.
 
 `relay/fixtures/pairing-code.json` is the cross-language contract: the Rust
@@ -167,7 +167,7 @@ to each:
 
 ### `GET /health`
 
-`{ "ok": true, "service": "zeron-relay" }`
+`{ "ok": true, "service": "nia-relay" }`
 
 ## Rooms (phase 2, registry first)
 
@@ -249,6 +249,6 @@ room, the device room (frames, liveness, supersede, control errors, durable
 nudges, sidecars) and the chat2 room (log relay, checkpoints, tails, diffs) are
 implemented and tested. The hosted Workers edge is gone: this relay is the only
 server, and the engine/CLI/desktop app default to `http://127.0.0.1:27641`
-(`ZERON_RELAY_URL` overrides it). Two surfaces the edge used to carry have no
+(`NIA_RELAY_URL` overrides it). Two surfaces the edge used to carry have no
 relay route yet — `/plugin-keys` (so plugin authorship reads as unknown) and
-error telemetry (opt-in via `ZERON_TELEMETRY_URL`).
+error telemetry (opt-in via `NIA_TELEMETRY_URL`).

@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionCommandPayload};
-use zeron_proto::{
+use nia_doc::{MessagePart, MessageRole, MessageStatus, SessionCommandPayload};
+use nia_proto::{
     Chat, CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,
     DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, Session, SessionStatus, WaitingKind,
     WaitingOn, WakeItem, WakeKind, WakeNotice, delegation,
@@ -269,7 +269,7 @@ impl Delegations {
                 unreachable: task.is_open()
                     && task.status != DelegatedStatus::Queued
                     && row_of(sessions, &task)
-                        .is_none_or(|row| zeron_proto::view::session_stale(row, now)),
+                        .is_none_or(|row| nia_proto::view::session_stale(row, now)),
                 task,
             })
             .collect()
@@ -471,7 +471,7 @@ pub fn baseline_of(sessions: &[Session], chat: &Chat) -> DelegationBaseline {
 /// one whose device went quiet), so it stands as it was.
 fn evidence(task: &DelegatedTask, row: Option<&Session>, now: DateTime<Utc>) -> Option<DelegatedStatus> {
     let row = row?;
-    if zeron_proto::view::session_stale(row, now) {
+    if nia_proto::view::session_stale(row, now) {
         return None;
     }
     let outcome = row
@@ -483,7 +483,7 @@ fn evidence(task: &DelegatedTask, row: Option<&Session>, now: DateTime<Utc>) -> 
         SessionStatus::Errored => (outcome.is_some() || task.saw_active).then_some(DelegatedStatus::Failed),
         // Its turn ended into a wait of its own: not done, and its completion
         // is held back. (A wait whose device went quiet says nothing.)
-        SessionStatus::Idle if row.waiting.is_some() => zeron_proto::view::waiting(Some(row), now)
+        SessionStatus::Idle if row.waiting.is_some() => nia_proto::view::waiting(Some(row), now)
             .is_some()
             .then_some(DelegatedStatus::Running),
         SessionStatus::Idle => {
@@ -727,7 +727,7 @@ impl Supervisor {
         let Some((request_id, questions)) = open_question(&self.doc_host, &task.child_chat_id) else {
             return false;
         };
-        if zeron_proto::is_approval(&questions) {
+        if nia_proto::is_approval(&questions) {
             return true;
         }
         if task.input.as_ref().is_some_and(|input| input.request_id == request_id) {
@@ -912,7 +912,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
     let mut body = format!(
-        "{} you delegated settled. This is Zeron, not the person: nobody wrote this message. \
+        "{} you delegated settled. This is Nia, not the person: nobody wrote this message. \
          Each result below is the child chat's own final reply, quoted.\n",
         plural(tasks.len(), "task", "tasks")
     );
@@ -949,7 +949,7 @@ fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
 }
 
 fn questions_body(doc_host: &DocHost, tasks: &[DelegatedTask]) -> String {
-    let mut body = "A chat you delegated to asks something before it can go on. This is Zeron, not the person. \
+    let mut body = "A chat you delegated to asks something before it can go on. This is Nia, not the person. \
                     Answer with respond_to_input if you can from what you know; if only the person can, ask them \
                     in your reply and end your turn (they may answer it in that chat themselves).\n"
         .to_owned();
@@ -1038,7 +1038,7 @@ fn read_reply(doc_host: &DocHost, task: &DelegatedTask) -> Reply {
 }
 
 /// What `chat` asks now, from its latest open question.
-fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_proto::UserInputQuestion>)> {
+fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<nia_proto::UserInputQuestion>)> {
     let entries = doc_host.open(chat).ok()?.doc().read_entries_shared().ok()?;
     entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
         MessagePart::Input {
@@ -1193,10 +1193,10 @@ mod tests {
         assert_eq!(evidence(&task, Some(&idle), now), Some(DelegatedStatus::Completed));
         // Ended into a wait of its own: not done.
         idle.last_completed_turn = Some("before".into());
-        idle.waiting = Some(zeron_proto::SessionWaiting { since: now, on: vec![] });
+        idle.waiting = Some(nia_proto::SessionWaiting { since: now, on: vec![] });
         assert_eq!(evidence(&task, Some(&idle), now), Some(DelegatedStatus::Running));
         idle.waiting = None;
-        idle.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+        idle.last_turn_outcome = Some(nia_proto::NativeTurnOutcome {
             status: DoneStatus::Interrupted,
             finished_at: now,
             resumes: false,
@@ -1209,7 +1209,7 @@ mod tests {
         task.baseline.last_outcome_at = Some(now);
         assert_eq!(evidence(&task, Some(&idle), now), None);
         let mut errored = row(SessionStatus::Errored);
-        errored.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+        errored.last_turn_outcome = Some(nia_proto::NativeTurnOutcome {
             status: DoneStatus::Errored,
             finished_at: now + chrono::Duration::seconds(1),
             resumes: false,

@@ -1,5 +1,5 @@
 //! Mobile / thin-client Rust crash capture (`crates/client`, shared by iOS and
-//! Android via `zeron-mobile`):
+//! Android via `nia-mobile`):
 //! - Installs a process-wide Rust panic hook that spools scrubbed panic details
 //!   (`kind: "mobile_crash"`, `severity: "fatal"`, `source: "ios"|"android"|"other"`)
 //!   atomically into `<data_dir>/crash-reports/`.
@@ -8,7 +8,7 @@
 //!   immediately with **zero tasks, zero HTTP clients, and zero idle memory**
 //!   when no crashes are pending.
 //!
-//! Opt out with `ZERON_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
+//! Opt out with `NIA_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
 
 use std::{
     backtrace::Backtrace,
@@ -39,7 +39,7 @@ fn reporting_disabled() -> bool {
         return true;
     }
     matches!(
-        std::env::var("ZERON_DISABLE_ERROR_REPORTING")
+        std::env::var("NIA_DISABLE_ERROR_REPORTING")
             .ok()
             .as_deref()
             .map(str::trim),
@@ -386,7 +386,7 @@ mod tests {
         let ev = build_mobile_panic_event(
             "slice index out of bounds for /Users/alice/app with Bearer eyJhbGciOiJIUzI1NiJ9.a.b",
             Some("crates/client/src/session/transcript.rs:112:9"),
-            Some("0: zeron_client::session::apply"),
+            Some("0: nia_client::session::apply"),
             "tokio-runtime-worker",
             "dev_mobile_1",
             1_700_000_000_000,

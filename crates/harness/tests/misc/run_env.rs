@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use zeron_harness::{CancellationToken, ClaudeHarness, CodexHarness, Harness, RunControls};
-use zeron_proto::{RunRequest, SandboxLevel, UserInputAnswer, UserInputQuestion};
+use nia_harness::{CancellationToken, ClaudeHarness, CodexHarness, Harness, RunControls};
+use nia_proto::{RunRequest, SandboxLevel, UserInputAnswer, UserInputQuestion};
 
 /// A stand-in agent CLI: records the env it was started with into its cwd
 /// (atomically, so the reader never sees a partial file) and exits.
@@ -40,7 +40,7 @@ fn request(cwd: &Path) -> RunRequest {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        nia_mcp_only: false,
         resume: None,
         attachments: Vec::new(),
         worktree: None,

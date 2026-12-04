@@ -14,10 +14,10 @@ use std::time::Duration;
 
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
-use zeron_doc::parts::SubagentStatus;
-use zeron_doc::{MessagePart, SessionMessageEntry, TranscriptUpdate, apply_transcript_frame};
-use zeron_proto::{ChatIndicator, ToolCall};
-use zeron_rpc::methods;
+use nia_doc::parts::SubagentStatus;
+use nia_doc::{MessagePart, SessionMessageEntry, TranscriptUpdate, apply_transcript_frame};
+use nia_proto::{ChatIndicator, ToolCall};
+use nia_rpc::methods;
 
 use crate::client::{Client, ClientInner};
 use crate::error::Result;
@@ -146,7 +146,7 @@ pub fn subagents(entries: &[Arc<SessionMessageEntry>]) -> Vec<SubagentInfo> {
                 _ if !*resolved => SubagentState::Running,
                 _ => SubagentState::Done,
             };
-            let (_, detail) = zeron_proto::view::tool_chip_content(call);
+            let (_, detail) = nia_proto::view::tool_chip_content(call);
             out.push(SubagentInfo {
                 origin: SubagentOrigin::Native,
                 id: id.clone(),
@@ -329,7 +329,7 @@ async fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_doc::{MessageRole, MessageStatus};
+    use nia_doc::{MessageRole, MessageStatus};
 
     fn spawn(id: &str, name: &str, status: Option<SubagentStatus>, resolved: bool) -> MessagePart {
         MessagePart::Tool {

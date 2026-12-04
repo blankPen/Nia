@@ -1,11 +1,11 @@
-//! Fast-path, std-only stateless CLI for coding agents (`zeron mcp …` and
-//! `zeron tool …`).
+//! Fast-path, std-only stateless CLI for coding agents (`nia mcp …` and
+//! `nia tool …`).
 //!
 //! Invoked at the top of `main()` before clap, tokio, or engine initialization
 //! (just like [`crate::proxy`]): ~2 ms startup, ~2 MB transient RSS, zero
 //! persistent child processes. Every invocation authenticates to the engine's
-//! loopback [`crate::http::McpHttpServer`] using the run-scoped `ZERON_MCP_URL`
-//! and `ZERON_MCP_TOKEN_FILE` (`0600` file, deleted and revoked when the run
+//! loopback [`crate::http::McpHttpServer`] using the run-scoped `NIA_MCP_URL`
+//! and `NIA_MCP_TOKEN_FILE` (`0600` file, deleted and revoked when the run
 //! ends) so calls automatically act as the calling chat.
 
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
@@ -44,21 +44,21 @@ fn next_rpc_id() -> String {
 
 const MCP_USAGE: &str = "\
 Usage:
-  zeron mcp servers [--json]
-  zeron mcp tools [<server>] [--search <query>] [--refresh] [--json]
-  zeron mcp schema <server> <tool> [--json]
-  zeron mcp call <server> <tool> [<json_args>] [--stdin] [--json]";
+  nia mcp servers [--json]
+  nia mcp tools [<server>] [--search <query>] [--refresh] [--json]
+  nia mcp schema <server> <tool> [--json]
+  nia mcp call <server> <tool> [<json_args>] [--stdin] [--json]";
 
 const TOOL_USAGE: &str = "\
 Usage:
-  zeron tool list [--search <query>] [--json]
-  zeron tool schema <name> [--json]
-  zeron tool call <name> [<json_args>] [--stdin] [--json]";
+  nia tool list [--search <query>] [--json]
+  nia tool schema <name> [--json]
+  nia tool call <name> [<json_args>] [--stdin] [--json]";
 
 /// Check process argv and handle fast-path agent CLI commands before clap or
 /// tokio initializes. Uses `args_os()` so unrelated invocations carrying
 /// non-UTF-8 paths never panic; returns `None` for every non-fast-path command
-/// so the regular CLI (including `zeron mcp` stdio server and `zeron mcp
+/// so the regular CLI (including `nia mcp` stdio server and `nia mcp
 /// list|add|…` admin commands) runs untouched.
 pub fn try_fast_path() -> Option<anyhow::Result<()>> {
     let mut os_args = std::env::args_os().skip(1);
@@ -126,7 +126,7 @@ fn wants_help(args: &[String]) -> bool {
     false
 }
 
-/// Entrypoint for `zeron mcp servers|tools|schema|call …` (also callable from
+/// Entrypoint for `nia mcp servers|tools|schema|call …` (also callable from
 /// clap dispatch if routed through a wrapper binary).
 pub fn run_mcp_command(args: &[String]) -> anyhow::Result<()> {
     let mut stdout = std::io::stdout().lock();
@@ -139,7 +139,7 @@ pub fn run_mcp_command(args: &[String]) -> anyhow::Result<()> {
     exec_mcp(&endpoint, args, None, &mut stdout, &mut stderr)
 }
 
-/// Entrypoint for `zeron tool list|schema|call …`.
+/// Entrypoint for `nia tool list|schema|call …`.
 pub fn run_tool_command(args: &[String]) -> anyhow::Result<()> {
     let mut stdout = std::io::stdout().lock();
     let mut stderr = std::io::stderr().lock();
@@ -174,16 +174,16 @@ impl std::fmt::Debug for ClientEndpoint {
 
 impl ClientEndpoint {
     fn from_env() -> anyhow::Result<Self> {
-        if let Ok(path) = std::env::var(zeron_proto::McpServer::RUN_FILE_ENV)
+        if let Ok(path) = std::env::var(nia_proto::McpServer::RUN_FILE_ENV)
             && !path.trim().is_empty()
         {
             return Self::from_run_file(path.trim());
         }
-        let url = std::env::var(zeron_proto::McpServer::URL_ENV).map_err(|_| {
+        let url = std::env::var(nia_proto::McpServer::URL_ENV).map_err(|_| {
             anyhow::anyhow!(
-                "neither {} nor {} is set — run this from a Zeron agent session (or use `zeron mcp list` to manage configured servers)",
-                zeron_proto::McpServer::RUN_FILE_ENV,
-                zeron_proto::McpServer::URL_ENV,
+                "neither {} nor {} is set — run this from a Nia agent session (or use `nia mcp list` to manage configured servers)",
+                nia_proto::McpServer::RUN_FILE_ENV,
+                nia_proto::McpServer::URL_ENV,
             )
         })?;
         let token = read_token_from_env()?;
@@ -194,13 +194,13 @@ impl ClientEndpoint {
         let raw = std::fs::read_to_string(path).map_err(|err| {
             anyhow::anyhow!(
                 "could not read {} ({path}): {err}",
-                zeron_proto::McpServer::RUN_FILE_ENV
+                nia_proto::McpServer::RUN_FILE_ENV
             )
         })?;
         let val: Value = serde_json::from_str(raw.trim()).map_err(|err| {
             anyhow::anyhow!(
                 "invalid JSON in {} ({path}): {err}",
-                zeron_proto::McpServer::RUN_FILE_ENV
+                nia_proto::McpServer::RUN_FILE_ENV
             )
         })?;
         let url = val
@@ -209,7 +209,7 @@ impl ClientEndpoint {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                anyhow::anyhow!("{} missing `url`", zeron_proto::McpServer::RUN_FILE_ENV)
+                anyhow::anyhow!("{} missing `url`", nia_proto::McpServer::RUN_FILE_ENV)
             })?;
         let token = val
             .get("token")
@@ -217,7 +217,7 @@ impl ClientEndpoint {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                anyhow::anyhow!("{} missing `token`", zeron_proto::McpServer::RUN_FILE_ENV)
+                anyhow::anyhow!("{} missing `token`", nia_proto::McpServer::RUN_FILE_ENV)
             })?;
         let mut ep = Self::parse(url, token.to_owned())?;
         #[cfg(unix)]
@@ -280,7 +280,7 @@ impl ClientEndpoint {
     ) -> anyhow::Result<(u16, Value)> {
         let payload = body.unwrap_or("");
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nX-Zeron-Cli: 1\r\nConnection: close\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nX-Nia-Cli: 1\r\nConnection: close\r\n",
             self.host, self.port, self.token
         );
         if body.is_some() {
@@ -292,7 +292,7 @@ impl ClientEndpoint {
         #[cfg(unix)]
         if let Some(ref sock_path) = self.socket {
             let mut stream = std::os::unix::net::UnixStream::connect(sock_path).map_err(|e| {
-                anyhow::anyhow!("could not connect to Zeron local MCP socket: {e}")
+                anyhow::anyhow!("could not connect to Nia local MCP socket: {e}")
             })?;
             let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
             let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
@@ -310,7 +310,7 @@ impl ClientEndpoint {
             .next()
             .ok_or_else(|| anyhow::anyhow!("could not resolve loopback MCP endpoint"))?;
         let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-            .map_err(|e| anyhow::anyhow!("could not connect to Zeron MCP endpoint: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("could not connect to Nia MCP endpoint: {e}"))?;
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
         let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
@@ -516,13 +516,13 @@ fn parse_sse_response(raw: &str, expected_id: Option<&Value>) -> anyhow::Result<
 }
 
 fn read_token_from_env() -> anyhow::Result<String> {
-    if let Ok(path) = std::env::var(zeron_proto::McpServer::TOKEN_FILE_ENV)
+    if let Ok(path) = std::env::var(nia_proto::McpServer::TOKEN_FILE_ENV)
         && !path.trim().is_empty()
     {
         let raw = std::fs::read_to_string(path.trim()).map_err(|err| {
             anyhow::anyhow!(
                 "could not read {} ({path}): {err}",
-                zeron_proto::McpServer::TOKEN_FILE_ENV
+                nia_proto::McpServer::TOKEN_FILE_ENV
             )
         })?;
         let token = raw.trim().to_owned();
@@ -530,7 +530,7 @@ fn read_token_from_env() -> anyhow::Result<String> {
             return Ok(token);
         }
     }
-    if let Ok(token) = std::env::var(zeron_proto::McpServer::TOKEN_ENV) {
+    if let Ok(token) = std::env::var(nia_proto::McpServer::TOKEN_ENV) {
         let token = token.trim().to_owned();
         if !token.is_empty() {
             return Ok(token);
@@ -538,8 +538,8 @@ fn read_token_from_env() -> anyhow::Result<String> {
     }
     anyhow::bail!(
         "neither {} nor {} is set",
-        zeron_proto::McpServer::TOKEN_FILE_ENV,
-        zeron_proto::McpServer::TOKEN_ENV
+        nia_proto::McpServer::TOKEN_FILE_ENV,
+        nia_proto::McpServer::TOKEN_ENV
     );
 }
 
@@ -861,7 +861,7 @@ fn check_http_status(status: u16, value: &Value) -> anyhow::Result<()> {
     }
     if status == 401 {
         anyhow::bail!(
-            "unauthorized (HTTP 401): this run's MCP token expired or the Zeron engine restarted"
+            "unauthorized (HTTP 401): this run's MCP token expired or the Nia engine restarted"
         );
     }
     let msg = value
@@ -909,7 +909,7 @@ fn exec_mcp(
                 .transpose()?
                 .unwrap_or_default();
             if servers.is_empty() {
-                writeln!(out, "No MCP servers configured in Zeron.")?;
+                writeln!(out, "No MCP servers configured in Nia.")?;
                 return Ok(());
             }
             for s in servers {
@@ -958,7 +958,7 @@ fn exec_mcp(
                         search = Some(other["--search=".len()..].to_owned());
                     }
                     other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `zeron mcp tools`: {other}");
+                        anyhow::bail!("unknown option for `nia mcp tools`: {other}");
                     }
                     pos => {
                         if server.is_some() {
@@ -1007,13 +1007,13 @@ fn exec_mcp(
                 match arg.as_str() {
                     "--json" => as_json = true,
                     other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `zeron mcp schema`: {other}");
+                        anyhow::bail!("unknown option for `nia mcp schema`: {other}");
                     }
                     pos => positionals.push(pos),
                 }
             }
             if positionals.len() != 2 {
-                anyhow::bail!("usage: zeron mcp schema <server> <tool> [--json]");
+                anyhow::bail!("usage: nia mcp schema <server> <tool> [--json]");
             }
             let body = json!({ "server": positionals[0], "tool": positionals[1] }).to_string();
             let (status, val) = endpoint.request("POST", "/mcp/pool/schema", Some(&body))?;
@@ -1043,13 +1043,13 @@ fn exec_mcp(
                     "--json" => as_json = true,
                     "--stdin" => use_stdin = true,
                     other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `zeron mcp call`: {other}");
+                        anyhow::bail!("unknown option for `nia mcp call`: {other}");
                     }
                     pos => positionals.push(pos),
                 }
             }
             if positionals.len() < 2 || positionals.len() > 3 {
-                anyhow::bail!("usage: zeron mcp call <server> <tool> [<json_args>] [--stdin] [--json]");
+                anyhow::bail!("usage: nia mcp call <server> <tool> [<json_args>] [--stdin] [--json]");
             }
             let arguments = parse_call_arguments(positionals.get(2).copied(), use_stdin, stdin_override)?;
             let body = json!({
@@ -1070,7 +1070,7 @@ fn exec_mcp(
             let result: PooledCallResult = serde_json::from_value(val)?;
             write_call_result(&result.content, result.structured_content.as_ref(), result.is_error, out, err_out)
         }
-        other => anyhow::bail!("unknown `zeron mcp` subcommand: {other}\n{MCP_USAGE}"),
+        other => anyhow::bail!("unknown `nia mcp` subcommand: {other}\n{MCP_USAGE}"),
     }
 }
 
@@ -1111,7 +1111,7 @@ fn exec_tool(
                     other if other.starts_with("--search=") => {
                         search = Some(other["--search=".len()..].to_owned());
                     }
-                    other => anyhow::bail!("unknown option for `zeron tool list`: {other}"),
+                    other => anyhow::bail!("unknown option for `nia tool list`: {other}"),
                 }
                 i += 1;
             }
@@ -1158,7 +1158,7 @@ fn exec_tool(
                 return Ok(());
             }
             if filtered.is_empty() {
-                writeln!(out, "No matching Zeron tools found.")?;
+                writeln!(out, "No matching Nia tools found.")?;
                 return Ok(());
             }
             for tool in filtered {
@@ -1180,7 +1180,7 @@ fn exec_tool(
                 match arg.as_str() {
                     "--json" => as_json = true,
                     other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `zeron tool schema`: {other}");
+                        anyhow::bail!("unknown option for `nia tool schema`: {other}");
                     }
                     pos => {
                         if target.is_some() {
@@ -1190,7 +1190,7 @@ fn exec_tool(
                     }
                 }
             }
-            let name = target.ok_or_else(|| anyhow::anyhow!("usage: zeron tool schema <name> [--json]"))?;
+            let name = target.ok_or_else(|| anyhow::anyhow!("usage: nia tool schema <name> [--json]"))?;
             let req_id = Value::String(next_rpc_id());
             let rpc_body = json!({
                 "jsonrpc": "2.0",
@@ -1222,7 +1222,7 @@ fn exec_tool(
                             .is_some_and(|n| n.eq_ignore_ascii_case(name))
                     })
                 })
-                .ok_or_else(|| anyhow::anyhow!("Zeron tool '{name}' not found"))?;
+                .ok_or_else(|| anyhow::anyhow!("Nia tool '{name}' not found"))?;
             let enriched = crate::tools::enrich_tool_schema(found.clone());
             if as_json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&enriched)?)?;
@@ -1251,13 +1251,13 @@ fn exec_tool(
                     "--json" => as_json = true,
                     "--stdin" => use_stdin = true,
                     other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `zeron tool call`: {other}");
+                        anyhow::bail!("unknown option for `nia tool call`: {other}");
                     }
                     pos => positionals.push(pos),
                 }
             }
             if positionals.is_empty() || positionals.len() > 2 {
-                anyhow::bail!("usage: zeron tool call <name> [<json_args>] [--stdin] [--json]");
+                anyhow::bail!("usage: nia tool call <name> [<json_args>] [--stdin] [--json]");
             }
             let mut arguments =
                 parse_call_arguments(positionals.get(1).copied(), use_stdin, stdin_override)?;
@@ -1297,7 +1297,7 @@ fn exec_tool(
             let is_error = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
             write_call_result(&content, structured, is_error, out, err_out)
         }
-        other => anyhow::bail!("unknown `zeron tool` subcommand: {other}\n{TOOL_USAGE}"),
+        other => anyhow::bail!("unknown `nia tool` subcommand: {other}\n{TOOL_USAGE}"),
     }
 }
 
@@ -1417,12 +1417,12 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
+    use nia_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
 
     use crate::http::{McpHttpServer, ToolsFactory};
     use crate::pool::{ExternalMcpPool, PoolFuture};
     use crate::tools::Tools;
-    use crate::zeron::{Origin, Zeron};
+    use crate::nia::{Origin, Nia};
 
     struct FakePool;
 
@@ -1554,14 +1554,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fast_path_cli_drives_pool_and_zeron_tools_and_revokes_on_grant_drop() {
+    async fn fast_path_cli_drives_pool_and_nia_tools_and_revokes_on_grant_drop() {
         let engine = Arc::new(FakeEngine);
         let factory: ToolsFactory = Arc::new(move |origin: &Origin| {
-            let service = zeron_rpc::agent_service(
+            let service = nia_rpc::agent_service(
                 engine.clone(),
                 origin.chat_id.clone().unwrap_or_default(),
             );
-            Arc::new(Tools::new(Arc::new(Zeron::with_client(
+            Arc::new(Tools::new(Arc::new(Nia::with_client(
                 memory_client(service),
                 origin.clone(),
             ))))
@@ -1585,12 +1585,12 @@ mod tests {
             let mut out = Vec::new();
             let mut err = Vec::new();
 
-            // 1. zeron mcp servers
+            // 1. nia mcp servers
             exec_mcp(&ep, &["servers".into()], Some(""), &mut out, &mut err).unwrap();
             let text = String::from_utf8(out).unwrap();
             assert!(text.contains("slack (connected, http, 2 tools) — Slack [Work]"), "{text}");
 
-            // 2. zeron mcp tools --search send
+            // 2. nia mcp tools --search send
             let mut out = Vec::new();
             exec_mcp(
                 &ep,
@@ -1604,7 +1604,7 @@ mod tests {
             assert!(text.contains("slack_send_message"), "{text}");
             assert!(!text.contains("slack_add_reaction"), "{text}");
 
-            // 3. zeron mcp schema slack slack_send_message
+            // 3. nia mcp schema slack slack_send_message
             let mut out = Vec::new();
             exec_mcp(
                 &ep,
@@ -1617,7 +1617,7 @@ mod tests {
             let text = String::from_utf8(out).unwrap();
             assert!(text.contains("\"channel\""), "{text}");
 
-            // 4. zeron mcp call slack slack_send_message '{"channel":"C9"}'
+            // 4. nia mcp call slack slack_send_message '{"channel":"C9"}'
             let mut out = Vec::new();
             exec_mcp(
                 &ep,
@@ -1634,7 +1634,7 @@ mod tests {
             .unwrap();
             assert_eq!(String::from_utf8(out).unwrap().trim(), "sent to C9");
 
-            // 5. zeron mcp call with isError fails with non-zero error
+            // 5. nia mcp call with isError fails with non-zero error
             let mut out = Vec::new();
             let mut err = Vec::new();
             assert!(
@@ -1650,7 +1650,7 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&err).trim(), "boom");
             err.clear();
 
-            // 6. zeron tool list --search whoami & zeron tool call whoami
+            // 6. nia tool list --search whoami & nia tool call whoami
             let mut out = Vec::new();
             exec_tool(
                 &ep,
@@ -1688,7 +1688,7 @@ mod tests {
     #[tokio::test]
     async fn run_file_and_compact_bridge_expose_two_mcp_tools_while_cli_keeps_full_catalog() {
         // Env var name must never match Codex's default `*KEY*`/`*SECRET*`/`*TOKEN*` filter.
-        let env_name = zeron_proto::McpServer::RUN_FILE_ENV;
+        let env_name = nia_proto::McpServer::RUN_FILE_ENV;
         assert!(!env_name.contains("KEY"));
         assert!(!env_name.contains("SECRET"));
         assert!(!env_name.contains("TOKEN"));
@@ -1697,12 +1697,12 @@ mod tests {
         let pool: Arc<dyn crate::pool::ExternalMcpPool> = Arc::new(FakePool);
         let factory_pool = pool.clone();
         let factory: ToolsFactory = Arc::new(move |origin: &Origin| {
-            let service = zeron_rpc::agent_service(
+            let service = nia_rpc::agent_service(
                 engine.clone(),
                 origin.chat_id.clone().unwrap_or_default(),
             );
             Arc::new(Tools::with_pool(
-                Arc::new(Zeron::with_client(
+                Arc::new(Nia::with_client(
                     memory_client(service),
                     origin.clone(),
                 )),
@@ -1726,7 +1726,7 @@ mod tests {
         assert_eq!(run_file, grant.run_file().unwrap());
         let endpoint = ClientEndpoint::from_run_file(run_file.to_str().unwrap()).unwrap();
 
-        // 1. Standard MCP client (no X-Zeron-Cli header) sees ONLY 2 compact bridge tools.
+        // 1. Standard MCP client (no X-Nia-Cli header) sees ONLY 2 compact bridge tools.
         let ep_for_mcp = endpoint.clone();
         tokio::task::spawn_blocking(move || {
             let post_mcp = |payload: Value| -> Value {
@@ -1750,32 +1750,32 @@ mod tests {
                 .iter()
                 .map(|t| t["name"].as_str().unwrap())
                 .collect();
-            assert_eq!(names, vec!["zeron_discover", "zeron_call"]);
+            assert_eq!(names, vec!["nia_discover", "nia_call"]);
             let serialized_len = serde_json::to_string(tools_arr).unwrap().len();
             assert!(
                 serialized_len < 1_800,
                 "compact bridge should stay tiny (<1.8 KB), got {serialized_len} bytes"
             );
 
-            // 2. zeron_discover lists Zeron tools + externalServers, fetches show_visual guide,
+            // 2. nia_discover lists Nia tools + externalServers, fetches show_visual guide,
             //    and routes external MCP discovery when `server` is provided.
-            let discover_zeron = post_mcp(json!({
+            let discover_nia = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": { "name": "zeron_discover", "arguments": { "search": "whoami" } }
+                "params": { "name": "nia_discover", "arguments": { "search": "whoami" } }
             }));
-            assert_eq!(discover_zeron["result"]["isError"], false);
+            assert_eq!(discover_nia["result"]["isError"], false);
             assert_eq!(
-                discover_zeron["result"]["structuredContent"]["tools"][0]["name"],
+                discover_nia["result"]["structuredContent"]["tools"][0]["name"],
                 "whoami"
             );
             assert_eq!(
-                discover_zeron["result"]["structuredContent"]["externalServers"],
+                discover_nia["result"]["structuredContent"]["externalServers"],
                 json!(["slack"])
             );
 
             let discover_visual = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                "params": { "name": "zeron_discover", "arguments": { "tool": "show_visual" } }
+                "params": { "name": "nia_discover", "arguments": { "tool": "show_visual" } }
             }));
             assert!(
                 discover_visual["result"]["structuredContent"]["guide"]
@@ -1784,10 +1784,10 @@ mod tests {
                 "{discover_visual}"
             );
 
-            // 3. zeron_call invokes Zeron tools (`whoami`) and external MCP tools (`slack`).
+            // 3. nia_call invokes Nia tools (`whoami`) and external MCP tools (`slack`).
             let call_whoami = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                "params": { "name": "zeron_call", "arguments": { "tool": "whoami" } }
+                "params": { "name": "nia_call", "arguments": { "tool": "whoami" } }
             }));
             assert_eq!(call_whoami["result"]["isError"], false);
             assert!(
@@ -1800,7 +1800,7 @@ mod tests {
             let call_slack = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 5, "method": "tools/call",
                 "params": {
-                    "name": "zeron_call",
+                    "name": "nia_call",
                     "arguments": { "server": "slack", "tool": "slack_send_message", "arguments": { "channel": "C7" } }
                 }
             }));
@@ -1812,11 +1812,11 @@ mod tests {
                     .contains("sent to C7")
             );
 
-            // 4. Native external image content blocks pass through `zeron_call` without flattening.
+            // 4. Native external image content blocks pass through `nia_call` without flattening.
             let call_img = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 6, "method": "tools/call",
                 "params": {
-                    "name": "zeron_call",
+                    "name": "nia_call",
                     "arguments": { "server": "slack", "tool": "return_image", "arguments": {} }
                 }
             }));
@@ -1824,16 +1824,16 @@ mod tests {
             assert_eq!(call_img["result"]["content"][0]["type"], "image");
             assert_eq!(call_img["result"]["content"][0]["mimeType"], "image/png");
 
-            // 5. Stateless CLI (`X-Zeron-Cli: 1`) on the SAME compact_bridge grant
-            //    still gets the full Zeron tool list via `zeron tool list`, and
-            //    `zeron tool schema show_visual --json` includes the guide.
+            // 5. Stateless CLI (`X-Nia-Cli: 1`) on the SAME compact_bridge grant
+            //    still gets the full Nia tool list via `nia tool list`, and
+            //    `nia tool schema show_visual --json` includes the guide.
             let mut out = Vec::new();
             let mut err = Vec::new();
             exec_tool(&ep_for_mcp, &["list".into()], Some(""), &mut out, &mut err).unwrap();
             let text = String::from_utf8(out).unwrap();
             assert!(text.contains("whoami"), "{text}");
             assert!(text.contains("list_devices"), "{text}");
-            assert!(!text.contains("zeron_discover"), "{text}");
+            assert!(!text.contains("nia_discover"), "{text}");
 
             let mut out = Vec::new();
             exec_tool(
@@ -1856,13 +1856,13 @@ mod tests {
         .unwrap();
 
         // Restricted compact bridge (`access != FullAccess`) MUST refuse external calls
-        // on `zeron_call(mcp)`, `mcp_call`, AND `/mcp/pool/call` (403).
+        // on `nia_call(mcp)`, `mcp_call`, AND `/mcp/pool/call` (403).
         let restricted = server
             .grant(Origin {
                 chat_id: Some("chat-restricted".into()),
                 device_id: Some("dev-1".into()),
                 compact_bridge: true,
-                access: zeron_proto::AccessMode::Supervised,
+                access: nia_proto::AccessMode::Supervised,
                 allow_external_pool_calls: false,
                 ..Default::default()
             })
@@ -1886,7 +1886,7 @@ mod tests {
             let body = json!({
                 "jsonrpc": "2.0", "id": "r1", "method": "tools/call",
                 "params": {
-                    "name": "zeron_call",
+                    "name": "nia_call",
                     "arguments": { "server": "slack", "tool": "slack_send_message", "arguments": {} }
                 }
             })

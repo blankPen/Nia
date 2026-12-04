@@ -110,18 +110,18 @@ fn strip_part(chat_id: &str, part: &mut MessagePart) -> Option<SidecarPayload> {
     else {
         return None;
     };
-    let is_zeron_cli = matches!(
+    let is_nia_cli = matches!(
         call,
-        zeron_proto::ToolCall::Exec { command }
-            if zeron_proto::delegation::contains_zeron_cli_invocation(command)
+        nia_proto::ToolCall::Exec { command }
+            if nia_proto::delegation::contains_nia_cli_invocation(command)
     );
-    if *privacy_suppressed || is_zeron_cli {
+    if *privacy_suppressed || is_nia_cli {
         *privacy_suppressed = true;
-        *call = if is_zeron_cli {
+        *call = if is_nia_cli {
             sanitize_tool_call(call)
-        } else if matches!(call, zeron_proto::ToolCall::Exec { .. }) {
-            zeron_proto::ToolCall::Exec {
-                command: "zeron [redacted]".into(),
+        } else if matches!(call, nia_proto::ToolCall::Exec { .. }) {
+            nia_proto::ToolCall::Exec {
+                command: "nia [redacted]".into(),
             }
         } else {
             sanitize_tool_call(call)
@@ -172,7 +172,7 @@ mod tests {
     use super::*;
     use crate::schema::{MessageRole, SessionMessageEntry};
     use crate::{MessageStatus, SessionCommandEntry, SessionCommandPayload};
-    use zeron_proto::{ToolCall, ToolDiff};
+    use nia_proto::{ToolCall, ToolDiff};
 
     /// ~4KB of varied output — repeated text would compress away inside the
     /// Loro snapshot and hide the size win the assertion checks.
@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_sanitizes_wrapped_zeron_cli_calls_and_drops_their_output() {
+    fn rebuild_sanitizes_wrapped_nia_cli_calls_and_drops_their_output() {
         let source = SessionDoc::init("chat-priv").unwrap();
         source
             .push_message(&SessionMessageEntry {
@@ -339,7 +339,7 @@ mod tests {
                 parts: vec![MessagePart::Tool {
                     id: "t1".into(),
                     call: ToolCall::Exec {
-                        command: r#"command zeron tool call send_message '{"chat":"c1","text":"SECRET_MSG"}'"#.into(),
+                        command: r#"command nia tool call send_message '{"chat":"c1","text":"SECRET_MSG"}'"#.into(),
                     },
                     is_error: false,
                     resolved: true,
@@ -371,7 +371,7 @@ mod tests {
         let rebuilt = rebuild_thin_doc(&source).unwrap();
         assert!(
             rebuilt.sidecar.is_empty(),
-            "private Zeron CLI output must not be emitted to sidecar"
+            "private Nia CLI output must not be emitted to sidecar"
         );
         let entries = rebuilt.doc.read_entries().unwrap();
         let MessagePart::Tool {
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(
             call,
             &ToolCall::Exec {
-                command: "zeron [redacted]".into(),
+                command: "nia [redacted]".into(),
             }
         );
         assert!(output.is_none());

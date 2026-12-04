@@ -8,9 +8,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use nia_engine::{EngineCore, HarnessRegistry};
+use nia_harness::{Harness, HarnessError, RunControls};
+use nia_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
 };
@@ -197,7 +197,7 @@ fn ask(model: &str, cwd: &str) -> RunRequest {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        nia_mcp_only: false,
         resume: None,
         attachments: vec![],
         worktree: None,
@@ -283,7 +283,7 @@ impl Rig {
     }
 
     async fn rpc(&self, method: &str, params: serde_json::Value) -> serde_json::Value {
-        let client = zeron_rpc::memory_client(self.core.rpc_service());
+        let client = nia_rpc::memory_client(self.core.rpc_service());
         client.call(method, params).await.expect(method)
     }
 
@@ -747,7 +747,7 @@ async fn a_cli_update_refuses_and_retires_warm_starts() {
 async fn a_changed_credential_is_never_run_on_the_old_one() {
     struct Switchable(Mutex<String>);
     #[async_trait]
-    impl zeron_engine::registry::RunEnvironment for Switchable {
+    impl nia_engine::registry::RunEnvironment for Switchable {
         async fn prepare(
             &self,
             _: HarnessId,

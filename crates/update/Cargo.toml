@@ -1,11 +1,12 @@
 [package]
-name = "zeron-update"
+name = "nia-update"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+nia-env.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 reqwest.workspace = true

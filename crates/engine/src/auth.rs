@@ -6,7 +6,7 @@
 //! refresh token, no session file. [`crate::pairing::Pairing`] owns the group
 //! and its key; this module owns the state the rest of the engine watches.
 //!
-//! Without pairing (a test, or `ZERON_PAIRING=0` while the last account code
+//! Without pairing (a test, or `NIA_PAIRING=0` while the last account code
 //! is cut) the engine runs a **dev** identity: always signed in as the
 //! configured user id, which is also the bearer. It has no organization.
 
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::EngineError;
-use zeron_rpc::TokenError;
+use nia_rpc::TokenError;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -37,7 +37,7 @@ pub struct AuthUser {
 
 /// AuthStatus stream payload (`SignedOut | SignedIn{user, orgId?}`), where
 /// `orgId` is the pairing group (or the dev workspace's id). Serializes as the
-/// canonical [`zeron_proto::AuthState`] wire shape (`{"state": "signedIn", …}`)
+/// canonical [`nia_proto::AuthState`] wire shape (`{"state": "signedIn", …}`)
 /// so every client parses one form.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AuthState {
@@ -68,15 +68,15 @@ impl AuthState {
     }
 
     /// The proto wire twin — the one shape the engine emits over AuthStatus.
-    pub fn to_proto(&self) -> zeron_proto::AuthState {
-        let profile = |user: &AuthUser| zeron_proto::UserProfile {
+    pub fn to_proto(&self) -> nia_proto::AuthState {
+        let profile = |user: &AuthUser| nia_proto::UserProfile {
             id: user.id.clone(),
             email: user.email.clone(),
             name: user.name.clone(),
         };
         match self {
-            AuthState::SignedOut => zeron_proto::AuthState::SignedOut,
-            AuthState::SignedIn { user, org_id } => zeron_proto::AuthState::SignedIn {
+            AuthState::SignedOut => nia_proto::AuthState::SignedOut,
+            AuthState::SignedIn { user, org_id } => nia_proto::AuthState::SignedIn {
                 user: profile(user),
                 org_id: org_id.clone(),
             },
@@ -101,7 +101,7 @@ pub struct AuthConfig {
     /// Data dir: the device identity (`device.json`) and pairing state
     /// (`pairing.json`) live here.
     pub data_dir: PathBuf,
-    /// Dev-mode bearer/user id (mirrors the old `ZERON_EDGE_TOKEN` behavior).
+    /// Dev-mode bearer/user id (mirrors the old `NIA_EDGE_TOKEN` behavior).
     pub dev_user_id: String,
     /// Pairing mode (`docs/plans/2026-12-02-device-pairing.md`): identity is
     /// this device's own key, the bearer is a self-signed relay JWT, and the
@@ -329,10 +329,10 @@ impl Auth {
     }
 
     /// Whether this device keeps its chats local while signed in
-    /// ([`zeron_proto::KEEP_CHATS_LOCAL_FILE`] in the data dir). Only
+    /// ([`nia_proto::KEEP_CHATS_LOCAL_FILE`] in the data dir). Only
     /// [`crate::Engine::initial_workspace_scope`] should act on it, once.
     pub fn keeps_chats_local(&self) -> bool {
-        zeron_proto::keeps_chats_local(&self.inner.config.data_dir)
+        nia_proto::keeps_chats_local(&self.inner.config.data_dir)
     }
 
     /// Live auth status (current value + changes).
@@ -399,10 +399,10 @@ fn pairing_state(pairing: &crate::pairing::Pairing) -> AuthState {
     }
 }
 
-/// The relay/room token seam: `Auth` IS a [`zeron_rpc::TokenSource`], so the host relay
+/// The relay/room token seam: `Auth` IS a [`nia_rpc::TokenSource`], so the host relay
 /// and link cache always dial with a fresh bearer.
 #[async_trait::async_trait]
-impl zeron_rpc::TokenSource for Auth {
+impl nia_rpc::TokenSource for Auth {
     async fn token(&self) -> Result<String, TokenError> {
         if self.inner.pairing.is_none() && self.inner.config.pairing {
             return Err(TokenError::SignedOut);
@@ -417,7 +417,7 @@ impl zeron_rpc::TokenSource for Auth {
 
 /// The preview tunnel's token seam (`/preview/{group}/ws`).
 #[async_trait::async_trait]
-impl zeron_preview::signaling::TokenSource for Auth {
+impl nia_preview::signaling::TokenSource for Auth {
     async fn token(&self) -> anyhow::Result<String> {
         Ok(self.access_token().await?)
     }

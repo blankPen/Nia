@@ -5,7 +5,7 @@
 //! Ordering mirrors the desktop sidebar (`Shell::sidebar_visible_order`,
 //! "In one list" + "Last updated"): pinned sessions in their shared manual
 //! order, then the user's sections (each in its placed order), then everything
-//! else by recency ([`zeron_proto::view::sort_active`] keys). Archived and
+//! else by recency ([`nia_proto::view::sort_active`] keys). Archived and
 //! child (side/subagent) chats never appear in the active lists, and a chat
 //! pointing at a deleted project is hidden (projectless chats are first-class).
 
@@ -14,9 +14,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use zeron_doc::WorkspaceState;
-use zeron_proto::view::{attention_rank, display_status, project_key, representative_space};
-use zeron_proto::{
+use nia_doc::WorkspaceState;
+use nia_proto::view::{attention_rank, display_status, project_key, representative_space};
+use nia_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus,
     Device, Session, SidebarPreferences, SleepState, Space, WaitingKind,
 };
@@ -102,7 +102,7 @@ pub struct SessionRow {
     /// Oldest unadopted send from this device, if any.
     pub send_state: Option<SendState>,
     pub parent_chat_id: Option<String>,
-    /// A child its parent's agent delegated to ([`zeron_proto::ChildKind::Subagent`]).
+    /// A child its parent's agent delegated to ([`nia_proto::ChildKind::Subagent`]).
     pub delegated: bool,
     /// What it waits on while [`ChatIndicator::Waiting`], first things first,
     /// each in a line ("Codex · Mac mini · Fix the parser"): empty when it
@@ -159,7 +159,7 @@ pub struct ProjectView {
     pub git_detected: bool,
     pub created_at_ms: i64,
     /// The repository project this checkout belongs to
-    /// ([`zeron_proto::view::project_key`]): clones and worktrees of one
+    /// ([`nia_proto::view::project_key`]): clones and worktrees of one
     /// repository, on any device, share it.
     pub group_key: String,
     /// The group's name — its representative checkout's — shared by every
@@ -373,7 +373,7 @@ const CLOUD_NAME: &str = "Cloud";
 /// session's own machine. Nothing makes one any more; the rows only outlive
 /// the sandbox in old registries, and the view still reads them as Cloud.
 pub(crate) fn is_cloud_device(device_id: &str) -> bool {
-    device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
+    device_id.starts_with(nia_proto::CLOUD_DEVICE_PREFIX)
 }
 
 fn is_execution_host(device: &Device) -> bool {
@@ -481,7 +481,7 @@ struct RowContext<'a> {
 
 /// One thing a chat waits on: a child chat's agent, its device where that's
 /// another one, and its task; anything else by its label.
-fn waiting_line(on: &zeron_proto::WaitingOn, chat: &Chat, rc: &RowContext<'_>) -> String {
+fn waiting_line(on: &nia_proto::WaitingOn, chat: &Chat, rc: &RowContext<'_>) -> String {
     let mut parts: Vec<String> = Vec::new();
     if on.kind == WaitingKind::SubagentChat {
         parts.extend(on.harness.map(|h| catalog::harness_label(h.as_str())));
@@ -493,7 +493,7 @@ fn waiting_line(on: &zeron_proto::WaitingOn, chat: &Chat, rc: &RowContext<'_>) -
                 .and_then(|device| device_display_name(device)),
         );
     }
-    parts.push(zeron_proto::view::single_line(&on.label));
+    parts.push(nia_proto::view::single_line(&on.label));
     parts.join(" · ")
 }
 
@@ -501,7 +501,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
     let now_ms = cx.now.timestamp_millis();
     let session = rc.sessions.get(chat.id.as_str()).copied();
     let send_state = cx.send_states.get(&chat.id).copied();
-    let host_indicator = zeron_proto::view::native_display_status(chat, session, cx.now);
+    let host_indicator = nia_proto::view::native_display_status(chat, session, cx.now);
     // A delegated child isn't listed: what it asks the person shows on its
     // parent, unless that is at work (it answers what it can).
     let child_asks = rc.asking_under.contains(chat.id.as_str());
@@ -518,12 +518,12 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         SleepState::Woke { at } => (None, Some(at.timestamp_millis())),
     };
     let waits_on_process = indicator == ChatIndicator::Waiting
-        && zeron_proto::view::waiting(session, cx.now)
+        && nia_proto::view::waiting(session, cx.now)
             .is_some_and(|w| w.on.iter().any(|on| on.kind == WaitingKind::Process));
     // (Still waiting while a child's ask shows over it.)
     let waiting = session.filter(|_| own == ChatIndicator::Waiting);
     let waiting_on = waiting
-        .and_then(|s| zeron_proto::view::waiting(Some(s), cx.now))
+        .and_then(|s| nia_proto::view::waiting(Some(s), cx.now))
         .map(|w| w.on.iter().map(|on| waiting_line(on, chat, rc)).collect())
         .unwrap_or_default();
     let waiting_since_ms = waiting
@@ -570,7 +570,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         preview: chat
             .last_message_preview
             .as_deref()
-            .map(zeron_proto::view::single_line)
+            .map(nia_proto::view::single_line)
             .filter(|p| !p.is_empty()),
         project,
         device_id: chat.device_id.clone(),
@@ -604,14 +604,14 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         last_activity_ms: sort_key(chat).timestamp_millis(),
         time_label: relative_time_label(sort_key(chat).timestamp_millis(), now_ms),
         created_at_ms: chat.created_at.timestamp_millis(),
-        unseen: zeron_proto::view::has_unseen_activity(chat, session),
+        unseen: nia_proto::view::has_unseen_activity(chat, session),
         archived: chat.archived,
         pinned: rc.pinned.contains(chat.id.as_str()),
         section_id: rc.section_of.get(chat.id.as_str()).map(|s| (*s).to_owned()),
         pull_request: change_request_for_chat(chat, cx.change_requests).cloned(),
         send_state,
         parent_chat_id: chat.parent_chat_id.clone(),
-        delegated: chat.child_kind == Some(zeron_proto::ChildKind::Subagent),
+        delegated: chat.child_kind == Some(nia_proto::ChildKind::Subagent),
         waiting_on,
         waiting_since_ms,
         child_asks,
@@ -639,7 +639,7 @@ pub(crate) fn derive(
 ) -> WorkspaceSnapshot {
     let now_ms = cx.now.timestamp_millis();
     let pinned_order: &[String] = prefs.map_or(&[], |p| p.pinned_session_ids.as_slice());
-    let sections: &[zeron_proto::SidebarSection] = prefs.map_or(&[], |p| p.sections.as_slice());
+    let sections: &[nia_proto::SidebarSection] = prefs.map_or(&[], |p| p.sections.as_slice());
     let mut section_of: HashMap<&str, &str> = HashMap::new();
     for section in sections {
         for id in &section.session_ids {
@@ -663,10 +663,10 @@ pub(crate) fn derive(
         asking_under: state
             .chats
             .iter()
-            .filter(|c| c.child_kind == Some(zeron_proto::ChildKind::Subagent) && !c.archived)
+            .filter(|c| c.child_kind == Some(nia_proto::ChildKind::Subagent) && !c.archived)
             .filter(|c| {
                 let session = rc.sessions.get(c.id.as_str()).copied();
-                zeron_proto::view::native_display_status(c, session, cx.now) == ChatIndicator::AwaitingInput
+                nia_proto::view::native_display_status(c, session, cx.now) == ChatIndicator::AwaitingInput
             })
             .filter_map(|c| c.parent_chat_id.as_deref())
             .collect(),
@@ -837,7 +837,7 @@ pub(crate) fn derive(
             device
                 .capabilities
                 .iter()
-                .any(|c| c == zeron_proto::CLOUD_SESSION_CAPABILITY)
+                .any(|c| c == nia_proto::CLOUD_SESSION_CAPABILITY)
         });
     devices.sort_by(|a, b| {
         b.is_execution_host
@@ -993,9 +993,9 @@ mod tests {
     #[test]
     fn delegated_chats_join_the_spawns_with_where_and_what_they_run_on() {
         use crate::subagents::{SubagentOrigin, SubagentState, all_subagents};
-        use zeron_proto::{ChildKind, Session, SessionStatus, SessionWaiting, WaitingKind, WaitingOn};
+        use nia_proto::{ChildKind, Session, SessionStatus, SessionWaiting, WaitingKind, WaitingOn};
         let now = chrono::Utc::now();
-        let chat = |id: &str, device: &str, parent: Option<&str>, kind: Option<ChildKind>| -> zeron_proto::Chat {
+        let chat = |id: &str, device: &str, parent: Option<&str>, kind: Option<ChildKind>| -> nia_proto::Chat {
             serde_json::from_value(serde_json::json!({
                 "id": id, "deviceId": device, "title": id, "archived": false,
                 "parentChatId": parent, "childKind": kind, "createdAt": now,
@@ -1017,12 +1017,12 @@ mod tests {
             waiting,
             blocked_on_wait: false,
         };
-        let device = |id: &str, name: &str| -> zeron_proto::Device {
+        let device = |id: &str, name: &str| -> nia_proto::Device {
             serde_json::from_value(serde_json::json!({ "id": id, "name": name, "platform": "macos" })).unwrap()
         };
         let mut waits_on = WaitingOn::runtime("t1", WaitingKind::SubagentChat, "Fix the parser");
         waits_on.device_id = Some("mini".into());
-        waits_on.harness = Some(zeron_proto::HarnessId::Codex);
+        waits_on.harness = Some(nia_proto::HarnessId::Codex);
         let state = WorkspaceState {
             chats: vec![
                 chat("parent", "mac", None, None),

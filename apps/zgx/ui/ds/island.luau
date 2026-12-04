@@ -1,4 +1,4 @@
--- An island's look and measure (the theme's `zeron.island`), for every
+-- An island's look and measure (the theme's `nia.island`), for every
 -- island: the title bar's controls over the page, the sidebar's rail. One
 -- definition, so the two are the same thing turned: the rail as wide as the
 -- title bar's island is tall, its controls the same size, as far apart, as
@@ -17,13 +17,13 @@ end
 
 function M.metrics(): Metrics
 	return {
-		radius = n("zeron.island.radius", 12),
-		inset = n("zeron.island.inset", 6),
-		pad = n("zeron.island.pad", 4),
-		control = n("zeron.island.control", 24),
-		gap = n("zeron.island.gap", 2),
-		group = n("zeron.island.group", 8),
-		blur = n("zeron.island.blur", 20),
+		radius = n("nia.island.radius", 12),
+		inset = n("nia.island.inset", 6),
+		pad = n("nia.island.pad", 4),
+		control = n("nia.island.control", 24),
+		gap = n("nia.island.gap", 2),
+		group = n("nia.island.group", 8),
+		blur = n("nia.island.blur", 20),
 	}
 end
 
@@ -40,10 +40,10 @@ end
 -- Plain tokens, never functions: an animated node runs its style's
 -- functions again each frame (the title bar's island slides).
 function M.glass(props: { [any]: any }): { [any]: any }
-	props.rounded = "$zeron.island.radius"
-	props.bg = "$zeron.island.tint"
-	props.backdrop_blur = "$zeron.island.blur"
-	props.shadow = "$zeron.island.shadow"
+	props.rounded = "$nia.island.radius"
+	props.bg = "$nia.island.tint"
+	props.backdrop_blur = "$nia.island.blur"
+	props.shadow = "$nia.island.shadow"
 	return props
 end
 

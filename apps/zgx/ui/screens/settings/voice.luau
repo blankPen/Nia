@@ -239,7 +239,7 @@ local function name(): string
 	local m = chosen()
 	return if m then m.name else ""
 end
--- Seconds (prefs.dictation_keep): 0 released at once, -1 while Zeron is open.
+-- Seconds (prefs.dictation_keep): 0 released at once, -1 while Nia is open.
 local keep_choices = {
 	{ value = 0, key = "settings.voice.keep.instant" },
 	{ value = 15, key = "settings.voice.keep.s15" },
@@ -291,9 +291,9 @@ local function marks(list: { string }, size: number): Node
 			overflow = "hidden",
 			items = "center",
 			justify = "center",
-			bg = if whole then nil else "$zeron.mark.bg",
+			bg = if whole then nil else "$nia.mark.bg",
 			border = if whole then nil else 1,
-			border_color = if whole then nil else "$zeron.mark.border",
+			border_color = if whole then nil else "$nia.mark.border",
 			ds.Mark { name = name, size = if whole then size else size * 0.62, bare = true },
 		}
 		if i < #list then
@@ -374,7 +374,7 @@ function M.view(): Node
 					ui.div {
 						w_full = true,
 						opacity = function()
-							return if on:get() then 1 else "$zeron.disabled"
+							return if on:get() then 1 else "$nia.disabled"
 						end,
 						disabled = function()
 							return not on:get()

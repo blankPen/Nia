@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use zeron_doc::{MessagePart, MessageRole, SessionDoc, SessionMessageEntry};
+use nia_doc::{MessagePart, MessageRole, SessionDoc, SessionMessageEntry};
 
-use zeron_engine::local_import::{ImportEvent, marker_grants_read_root};
-use zeron_engine::run_journal::journal_paths;
-use zeron_engine::{EngineCore, EngineProfile, HarnessId, default_registry};
+use nia_engine::local_import::{ImportEvent, marker_grants_read_root};
+use nia_engine::run_journal::journal_paths;
+use nia_engine::{EngineCore, EngineProfile, HarnessId, default_registry};
 
 fn assemble(profile: EngineProfile) -> EngineCore {
     EngineCore::assemble_with_profile(profile, Arc::new(default_registry()), HarnessId::Mock, None)
@@ -61,7 +61,7 @@ async fn seed_local(data_dir: &std::path::Path) -> (String, String, String) {
     })
     .expect("push message");
     let bytes = doc.export_snapshot().expect("snapshot");
-    let store = zeron_sync::DocsStore::open(data_dir.join("profiles").join("local"))
+    let store = nia_sync::DocsStore::open(data_dir.join("profiles").join("local"))
         .expect("open local store");
     store
         .save_snapshot_with_cursor("chat-doc", &bytes, 0, 2)
@@ -167,14 +167,14 @@ async fn local_work_imports_into_synced_profile_once() {
 
     // Doc bytes present in the synced store in born-chat2 shape (cursor 0,
     // epoch 2) — the shape DocHost pushes from VV zero on first room join.
-    let store = zeron_sync::DocsStore::open(dir.path().join("orgs").join("org1").join("user1"))
+    let store = nia_sync::DocsStore::open(dir.path().join("orgs").join("org1").join("user1"))
         .expect("open synced store");
     let (bytes, cursor, epoch) = store
         .load_snapshot_with_cursor(&chat_doc)
         .expect("load")
         .expect("imported doc row");
     assert_eq!((cursor, epoch), (0, 2));
-    let source_store = zeron_sync::DocsStore::open(dir.path().join("profiles").join("local"))
+    let source_store = nia_sync::DocsStore::open(dir.path().join("profiles").join("local"))
         .expect("open source store");
     assert_eq!(
         source_store
@@ -202,7 +202,7 @@ async fn local_work_imports_into_synced_profile_once() {
         imported_files.tool_policy.is_file(),
         "tool-output policy copied alongside journal"
     );
-    let imported_journal = zeron_engine::RunJournal::open(
+    let imported_journal = nia_engine::RunJournal::open(
         dir.path()
             .join("orgs")
             .join("org1")
@@ -214,7 +214,7 @@ async fn local_work_imports_into_synced_profile_once() {
         imported_journal
             .tool_output_decision(&chat_doc, "ek-1")
             .expect("read imported policy"),
-        Some(zeron_engine::run_journal::ToolOutputDecision::Allowed)
+        Some(nia_engine::run_journal::ToolOutputDecision::Allowed)
     );
     // Legacy chat imported without a policy file stays fail-closed (`None`).
     assert_eq!(
@@ -567,12 +567,12 @@ async fn interrupted_tool_policy_copy_never_publishes_partial_file_and_recovers_
     assert!(dst_policy.is_file());
     assert!(synced.workspace.chat(&chat_doc).expect("chat lookup").is_some());
 
-    let imported_journal = zeron_engine::RunJournal::open(&dst_journals).expect("open journal");
+    let imported_journal = nia_engine::RunJournal::open(&dst_journals).expect("open journal");
     assert_eq!(
         imported_journal
             .tool_output_decision(&chat_doc, "ek-1")
             .expect("read imported policy"),
-        Some(zeron_engine::run_journal::ToolOutputDecision::Allowed)
+        Some(nia_engine::run_journal::ToolOutputDecision::Allowed)
     );
     synced.shutdown().await;
 }

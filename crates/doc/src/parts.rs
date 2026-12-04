@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use zeron_proto::{
+use nia_proto::{
     AgentEvent, SUBAGENT_INPUT_KEEP, ToolCall, ToolDiff, ToolReview, UserInputAnswer,
     UserInputQuestion,
 };
@@ -93,10 +93,10 @@ pub struct CommandTail {
 /// the one tool output the doc keeps (see the `ToolResult` fold), and the
 /// doc syncs to the person's other devices and the cloud. So:
 /// - a command that prints secrets by nature (`env`, `cat .env`, `gh auth
-///   token`, … — [`zeron_proto::redact::command_prints_secrets`]) keeps
+///   token`, … — [`nia_proto::redact::command_prints_secrets`]) keeps
 ///   none of it, only a note saying so;
 /// - any other output is redacted
-///   ([`zeron_proto::redact::redact_command_output`]: private key blocks,
+///   ([`nia_proto::redact::redact_command_output`]: private key blocks,
 ///   env-style assignments, secret-named keys, url credentials and webhook
 ///   paths, tokens, terminal escapes) BEFORE it is cut, so a secret the cut
 ///   would split can't survive as an unrecognisable half.
@@ -123,15 +123,15 @@ pub fn command_output_end(
     if text.trim().is_empty() {
         return None;
     }
-    if zeron_proto::redact::command_prints_secrets(command) {
+    if nia_proto::redact::command_prints_secrets(command) {
         return Some(CommandTail {
-            text: zeron_proto::redact::SECRET_OUTPUT_WITHHELD.to_owned(),
+            text: nia_proto::redact::SECRET_OUTPUT_WITHHELD.to_owned(),
             bytes,
             lines: 1,
             truncated: false,
         });
     }
-    let redacted = zeron_proto::redact::redact_command_output(text);
+    let redacted = nia_proto::redact::redact_command_output(text);
     let body = redacted.trim_end();
     if body.trim().is_empty() {
         return None;
@@ -326,7 +326,7 @@ pub enum MessagePart {
         /// its verdict (approved, denied, timed out) with its risk and why.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review: Option<ToolReview>,
-        /// The chats a Zeron `create_chat(s)` or `send_message(s)` started or
+        /// The chats a Nia `create_chat(s)` or `send_message(s)` started or
         /// sent to: one per request, in order, empty where one failed (or
         /// isn't there yet).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -476,7 +476,7 @@ impl MessagePart {
 /// In place because the fold runs once per streamed event: rebuilding the
 /// accumulator each time made long turns O(n²) in allocations.
 ///
-/// Semantics from zeron `foldEventIntoParts`:
+/// Semantics from nia `foldEventIntoParts`:
 /// - `SessionStarted` / `Steered` reset the accumulator (turn boundary — makes replay safe).
 /// - `TextDelta` appends to the trailing text part, or starts a new one if the trail is not text
 ///   (a tool call in between breaks the text block).
@@ -548,10 +548,10 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
             }
         }
         AgentEvent::ToolCall { id, call } => {
-            let is_zeron_cli = matches!(
+            let is_nia_cli = matches!(
                 call,
                 ToolCall::Exec { command }
-                    if zeron_proto::delegation::contains_zeron_cli_invocation(command)
+                    if nia_proto::delegation::contains_nia_cli_invocation(command)
             );
             // Update an open (unresolved) part in place for live adapter
             // refreshes, and always update the singleton live plan chip in
@@ -565,7 +565,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     resolved,
                     privacy_suppressed,
                     ..
-                } if pid == id && (!*resolved || id == zeron_proto::LIVE_PLAN_TOOL_ID) => {
+                } if pid == id && (!*resolved || id == nia_proto::LIVE_PLAN_TOOL_ID) => {
                     Some((c, privacy_suppressed))
                 }
                 _ => None,
@@ -575,7 +575,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 // restore raw opaque command arguments.
                 if !*suppressed {
                     *existing = call.clone();
-                    *suppressed = is_zeron_cli;
+                    *suppressed = is_nia_cli;
                 }
             } else {
                 out.push(MessagePart::Tool {
@@ -598,7 +598,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     output_lines: None,
                     review: None,
                     chats: Vec::new(),
-                    privacy_suppressed: is_zeron_cli,
+                    privacy_suppressed: is_nia_cli,
                     execution_key: None,
                 });
             }
@@ -609,7 +609,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
             title,
             message,
         } => {
-            use zeron_proto::delegation::{DelegatingKind, delegating};
+            use nia_proto::delegation::{DelegatingKind, delegating};
             // The latest call it can be: still missing that request's chat,
             // and (created) asking for that title.
             for p in out.iter_mut().rev() {
@@ -689,15 +689,15 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     ..
                 } = &mut out[idx]
             {
-                    // Which chats it started or sent to is all of a Zeron
+                    // Which chats it started or sent to is all of a Nia
                     // call's result the doc keeps: what a viewer opens. (Said
                     // as it went, [`AgentEvent::Handed`]; from the result
-                    // where a run's Zeron server was older.)
+                    // where a run's Nia server was older.)
                     if chats.is_empty()
                         && let Some(output) = output.as_deref()
-                        && zeron_proto::delegation::delegating(call).is_some()
+                        && nia_proto::delegation::delegating(call).is_some()
                     {
-                        *chats = zeron_proto::delegation::result_chats(output);
+                        *chats = nia_proto::delegation::result_chats(output);
                     }
                     *e = *is_error;
                     *resolved = true;
@@ -720,12 +720,12 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     // output stays in the host's run journal, never synced;
                     // a reader who expands it asks the host for it
                     // (`ReadToolOutput`, redacted the same way).
-                    let is_zeron_cli = matches!(
+                    let is_nia_cli = matches!(
                         call,
                         ToolCall::Exec { command }
-                            if zeron_proto::delegation::contains_zeron_cli_invocation(command)
+                            if nia_proto::delegation::contains_nia_cli_invocation(command)
                     );
-                    let suppress = *privacy_suppressed || is_zeron_cli;
+                    let suppress = *privacy_suppressed || is_nia_cli;
                     if suppress {
                         *privacy_suppressed = true;
                     }
@@ -829,7 +829,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
         } => {
             let status = match event.as_ref() {
                 AgentEvent::Done { status, .. } => Some(match status {
-                    zeron_proto::DoneStatus::Errored => SubagentStatus::Failed,
+                    nia_proto::DoneStatus::Errored => SubagentStatus::Failed,
                     _ => SubagentStatus::Done,
                 }),
                 // A new assignment reopens a settled chip. Providers may
@@ -941,18 +941,18 @@ pub fn sidecar_payload(event: &AgentEvent) -> Option<SidecarPayload> {
 ///
 /// Keeps: command / path / pattern / url / query / todo items / server+tool names,
 /// a subagent spawn's model/type (see [`spawn_badge`] — a couple of short
-/// identifiers the chip names the child by), and whom a Zeron call delegates
-/// to (see [`zeron_proto::delegation::badge`]: titles, agents and recipients,
+/// identifiers the chip names the child by), and whom a Nia call delegates
+/// to (see [`nia_proto::delegation::badge`]: titles, agents and recipients,
 /// never a prompt or a message).
 /// Drops: WriteFile content, EditFile old/new strings, WebFetch prompt, Mcp/Unknown input.
 /// Full inputs remain only in the host's local run journal. Idempotent.
 pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
-    // Normalize the 2-tool compact bridge (`zeron_call`) to its canonical
+    // Normalize the 2-tool compact bridge (`nia_call`) to its canonical
     // `(server, tool)` so the sanitized chip retains identity across repeated
     // folds/sanitizations and only ever keeps allowed delegation badge fields.
-    if let Some((server, tool, _)) = zeron_proto::delegation::unwrap_compact_bridge(call) {
-        let input = if server == "zeron" {
-            zeron_proto::delegation::badge(call)
+    if let Some((server, tool, _)) = nia_proto::delegation::unwrap_compact_bridge(call) {
+        let input = if server == "nia" {
+            nia_proto::delegation::badge(call)
         } else {
             None
         };
@@ -964,43 +964,43 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
     }
 
     match call {
-        ToolCall::Exec { command } => match zeron_proto::delegation::parse_zeron_cli_command(command)
+        ToolCall::Exec { command } => match nia_proto::delegation::parse_nia_cli_command(command)
         {
-            Some(zeron_proto::delegation::ZeronCliCommand::Direct(inv)) => match inv {
-                zeron_proto::delegation::ZeronCliInvocation::ToolCall { tool, .. } => {
+            Some(nia_proto::delegation::NiaCliCommand::Direct(inv)) => match inv {
+                nia_proto::delegation::NiaCliInvocation::ToolCall { tool, .. } => {
                     ToolCall::Mcp {
-                        server: "zeron".into(),
+                        server: "nia".into(),
                         tool,
-                        input: zeron_proto::delegation::badge(call),
+                        input: nia_proto::delegation::badge(call),
                     }
                 }
-                zeron_proto::delegation::ZeronCliInvocation::ToolOther { subcommand } => {
+                nia_proto::delegation::NiaCliInvocation::ToolOther { subcommand } => {
                     ToolCall::Mcp {
-                        server: "zeron".into(),
+                        server: "nia".into(),
                         tool: format!("tool.{subcommand}"),
                         input: None,
                     }
                 }
-                zeron_proto::delegation::ZeronCliInvocation::McpCall { server, tool } => {
+                nia_proto::delegation::NiaCliInvocation::McpCall { server, tool } => {
                     ToolCall::Mcp {
                         server,
                         tool,
                         input: None,
                     }
                 }
-                zeron_proto::delegation::ZeronCliInvocation::McpOther { subcommand } => {
+                nia_proto::delegation::NiaCliInvocation::McpOther { subcommand } => {
                     ToolCall::Mcp {
                         server: "mcp".into(),
                         tool: subcommand,
                         input: None,
                     }
                 }
-                zeron_proto::delegation::ZeronCliInvocation::Ambiguous => ToolCall::Exec {
-                    command: "zeron [redacted]".into(),
+                nia_proto::delegation::NiaCliInvocation::Ambiguous => ToolCall::Exec {
+                    command: "nia [redacted]".into(),
                 },
             },
-            Some(zeron_proto::delegation::ZeronCliCommand::Embedded(invs)) => ToolCall::Exec {
-                command: zeron_proto::delegation::redact_zeron_cli_command(&invs),
+            Some(nia_proto::delegation::NiaCliCommand::Embedded(invs)) => ToolCall::Exec {
+                command: nia_proto::delegation::redact_nia_cli_command(&invs),
             },
             None => ToolCall::Exec {
                 command: command.clone(),
@@ -1022,11 +1022,11 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
         ToolCall::Mcp { server, tool, .. } => ToolCall::Mcp {
             server: server.clone(),
             tool: tool.clone(),
-            input: spawn_badge(call).or_else(|| zeron_proto::delegation::badge(call)),
+            input: spawn_badge(call).or_else(|| nia_proto::delegation::badge(call)),
         },
         ToolCall::Unknown { name, .. } => ToolCall::Unknown {
             name: name.clone(),
-            input: spawn_badge(call).or_else(|| zeron_proto::delegation::badge(call)),
+            input: spawn_badge(call).or_else(|| nia_proto::delegation::badge(call)),
         },
         other => other.clone(),
     }
@@ -1068,7 +1068,7 @@ pub fn continuation_id(root: &str, index: usize) -> String {
 ///
 /// Splitting happens at part boundaries; an oversized text part is itself chunked at char
 /// boundaries. Returns one Vec per resulting entry — the first keeps the root id, the rest are
-/// continuations (`continuation_id(root, i)`), matching `splitMessageEntry` in zeron.
+/// continuations (`continuation_id(root, i)`), matching `splitMessageEntry` in nia.
 pub fn split_parts(parts: &[MessagePart]) -> Vec<Vec<MessagePart>> {
     let mut chunks: Vec<Vec<MessagePart>> = vec![Vec::new()];
     let mut current_bytes = 0usize;
@@ -1142,7 +1142,7 @@ mod tests {
 
     #[test]
     fn a_review_folds_onto_its_call_and_a_later_one_replaces_it() {
-        use zeron_proto::ToolReviewStatus;
+        use nia_proto::ToolReviewStatus;
         let mut parts = Vec::new();
         fold_event_into_parts(
             &mut parts,
@@ -1373,7 +1373,7 @@ mod tests {
         fold_event_into_parts(
             &mut parts,
             &AgentEvent::SessionStarted {
-                harness: zeron_proto::HarnessId::Mock,
+                harness: nia_proto::HarnessId::Mock,
                 model: "m".into(),
                 tools: vec![],
                 cwd: "/".into(),
@@ -1911,7 +1911,7 @@ mod tests {
             };
             assert_eq!(
                 output,
-                zeron_proto::redact::SECRET_OUTPUT_WITHHELD,
+                nia_proto::redact::SECRET_OUTPUT_WITHHELD,
                 "{command}"
             );
             assert_eq!(*exit_code, Some(0));
@@ -2099,7 +2099,7 @@ mod tests {
 
     #[test]
     fn subagent_events_refresh_the_spawn_chip_in_place() {
-        use zeron_proto::DoneStatus;
+        use nia_proto::DoneStatus;
         let mut parts = Vec::new();
         fold_event_into_parts(
             &mut parts,
@@ -2188,7 +2188,7 @@ mod tests {
         // Mis-keyed tagged traffic (claude's background shells settled
         // through the subagent subtype, 2026-08-20) must not stamp lifecycle
         // onto an ordinary tool chip — the genus gate is the CALL.
-        use zeron_proto::DoneStatus;
+        use nia_proto::DoneStatus;
         let mut parts = Vec::new();
         fold_event_into_parts(
             &mut parts,
@@ -2252,12 +2252,12 @@ mod tests {
         assert_eq!(payload.output.as_deref(), Some("full output"));
     }
 
-    /// A Zeron call that starts chats keeps whom it starts and which chats
+    /// A Nia call that starts chats keeps whom it starts and which chats
     /// they are, and nothing it told them.
     #[test]
     fn a_delegating_call_keeps_who_and_never_what() {
         let call = ToolCall::Mcp {
-            server: "zeron".into(),
+            server: "nia".into(),
             tool: "create_chats".into(),
             input: Some(serde_json::json!({ "requests": [
                 { "title": "Audit", "harness": "codex", "prompt": "the secret plan", "cwd": "/home/me" },
@@ -2270,7 +2270,7 @@ mod tests {
         assert!(json.contains("Audit") && json.contains("codex"), "{json}");
         assert!(!json.contains("secret") && !json.contains("only words") && !json.contains("/home/me"), "{json}");
         let sent = sanitize_tool_call(&ToolCall::Mcp {
-            server: "zeron".into(),
+            server: "nia".into(),
             tool: "send_message".into(),
             input: Some(serde_json::json!({ "chat": "Audit", "text": "the secret plan" })),
         });
@@ -2302,12 +2302,12 @@ mod tests {
         assert!(output.is_none());
     }
 
-    /// Zeron's server says which chat each request became, in any order,
+    /// Nia's server says which chat each request became, in any order,
     /// before the call returns.
     #[test]
     fn handed_chats_land_on_their_requests() {
         let call = |tool: &str, input| ToolCall::Mcp {
-            server: "zeron".into(),
+            server: "nia".into(),
             tool: tool.into(),
             input: Some(input),
         };
@@ -2343,18 +2343,18 @@ mod tests {
     fn cli_and_compact_bridge_calls_strip_private_args_and_outputs_idempotently() {
         // 1. CLI delegation call with inline private prompt -> normalized to Mcp with badge only.
         let cli_create = ToolCall::Exec {
-            command: r#"zeron tool call create_chat '{"title":"Audit","harness":"codex","prompt":"confidential roadmap details"}'"#.into(),
+            command: r#"nia tool call create_chat '{"title":"Audit","harness":"codex","prompt":"confidential roadmap details"}'"#.into(),
         };
         let clean_cli = sanitize_tool_call(&cli_create);
         assert_eq!(sanitize_tool_call(&clean_cli), clean_cli, "idempotent");
         let serialized = serde_json::to_string(&clean_cli).unwrap();
         assert!(serialized.contains("Audit") && serialized.contains("codex"), "{serialized}");
         assert!(!serialized.contains("confidential"), "{serialized}");
-        assert!(zeron_proto::delegation::delegating(&clean_cli).is_some());
+        assert!(nia_proto::delegation::delegating(&clean_cli).is_some());
 
         // 2. CLI external MCP call with private message -> normalized to Mcp with no args.
         let cli_mcp = ToolCall::Exec {
-            command: r#"zeron mcp call slack post_message '{"channel":"C1","text":"private payroll note"}'"#.into(),
+            command: r#"nia mcp call slack post_message '{"channel":"C1","text":"private payroll note"}'"#.into(),
         };
         let clean_mcp = sanitize_tool_call(&cli_mcp);
         assert_eq!(
@@ -2401,12 +2401,12 @@ mod tests {
         assert!(exit_code.is_none(), "CLI tool exit code must be suppressed");
         assert_eq!(chats, &["child-99"]);
 
-        // 4. Compact bridge `zeron_call` preserves canonical inner tool identity across double sanitization and Handed.
+        // 4. Compact bridge `nia_call` preserves canonical inner tool identity across double sanitization and Handed.
         let bridge = ToolCall::Mcp {
-            server: "zeron".into(),
-            tool: "zeron_call".into(),
+            server: "nia".into(),
+            tool: "nia_call".into(),
             input: Some(serde_json::json!({
-                "kind": "zeron",
+                "kind": "nia",
                 "tool": "create_chat",
                 "arguments": {
                     "title": "Fix PR",
@@ -2443,9 +2443,9 @@ mod tests {
         };
         assert_eq!(chats, &["c-handed"]);
 
-        // 5. Compound shell command embedding a Zeron CLI call strips sensitive payload.
+        // 5. Compound shell command embedding a Nia CLI call strips sensitive payload.
         let compound = ToolCall::Exec {
-            command: r#"echo hi && zeron mcp call linear create_issue '{"title":"top secret"}'"#.into(),
+            command: r#"echo hi && nia mcp call linear create_issue '{"title":"top secret"}'"#.into(),
         };
         let clean_compound = sanitize_tool_call(&compound);
         let cjson = serde_json::to_string(&clean_compound).unwrap();
@@ -2458,9 +2458,9 @@ mod tests {
 
         // 6. Shell wrappers (`command`, `sh -c`, dynamic `$TOOL`) strip private args AND suppress output tail during live folding.
         for cmd in [
-            r#"command zeron tool call send_message '{"chat":"c1","text":"PRIVATE_BODY"}'"#,
-            r#"sh -c 'zeron tool call create_chat "{\"prompt\":\"PRIVATE_BODY\"}"'"#,
-            r#"command zeron tool call "$TOOL" '{"prompt":"PRIVATE_BODY"}'"#,
+            r#"command nia tool call send_message '{"chat":"c1","text":"PRIVATE_BODY"}'"#,
+            r#"sh -c 'nia tool call create_chat "{\"prompt\":\"PRIVATE_BODY\"}"'"#,
+            r#"command nia tool call "$TOOL" '{"prompt":"PRIVATE_BODY"}'"#,
         ] {
             let raw = ToolCall::Exec {
                 command: cmd.into(),

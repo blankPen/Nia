@@ -4,7 +4,7 @@
 //! - Built-in official remote MCP server presets ([`presets`])
 //! - Local-only atomic `0600` store ([`local_store`])
 //! - Standards-compliant OAuth 2.1 + PKCE `S256` + RFC 7591 DCR client ([`oauth`])
-//! - Loopback MCP Gateway implementing [`zeron_mcp::http::ExternalMcpProxy`] ([`gateway`])
+//! - Loopback MCP Gateway implementing [`nia_mcp::http::ExternalMcpProxy`] ([`gateway`])
 //! - One engine-hosted upstream client pool for every managed MCP server ([`pool`])
 //! - All 10 managed MCP server RPC methods (`WatchMcpServers`, `ListMcpServers`,
 //!   `UpsertMcpServer`, `SetMcpServerEnabled`, `DeleteMcpServer`, `StartMcpAuth`,
@@ -28,13 +28,13 @@ use futures::stream::BoxStream;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use zeron_proto::{
+use nia_proto::{
     CancelMcpAuthRequest, DeleteMcpServerRequest, DisconnectMcpAuthRequest, McpAuthKind, McpHttp,
     McpPreset, McpServer, McpServerStatus, McpServerView, McpServersSnapshot, McpStorage,
     McpTransport, PollMcpAuthRequest, SetMcpServerEnabledRequest, StartMcpAuthRequest,
     UpsertMcpServerRequest,
 };
-use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
+use nia_rpc::{RpcError, RpcReply, methods, parse_params};
 
 use crate::profile::EngineProfile;
 
@@ -43,7 +43,7 @@ use self::local_store::{LocalMcpServer, LocalOAuthState, LocalStore};
 use self::oauth::{OAuthCompletedTokens, OAuthFlowManager, StartFlowOptions};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const RESERVED_SERVER_ID: &str = "zeron";
+const RESERVED_SERVER_ID: &str = "nia";
 const MAX_SERVER_ID_LEN: usize = 64;
 /// The longest account name (it rides into agents' tool names, slugged).
 const MAX_ACCOUNT_LABEL_LEN: usize = 40;
@@ -122,7 +122,7 @@ pub struct McpServers {
     http: reqwest::Client,
     snapshot_tx: watch::Sender<McpServersSnapshot>,
     /// Changes agents asked for, waiting for the person here (`requests`).
-    requests: Mutex<Vec<zeron_proto::McpRequestView>>,
+    requests: Mutex<Vec<nia_proto::McpRequestView>>,
     /// Those being answered now (`requests`).
     answering: Mutex<std::collections::HashSet<String>>,
     /// This device's windows following the servers: who a request can ask.
@@ -160,9 +160,9 @@ impl McpServers {
         manager
     }
 
-    /// Build the [`zeron_mcp::http::ExternalMcpProxy`] gateway backed by this
+    /// Build the [`nia_mcp::http::ExternalMcpProxy`] gateway backed by this
     /// manager.
-    pub fn gateway(self: &Arc<Self>) -> Arc<dyn zeron_mcp::http::ExternalMcpProxy> {
+    pub fn gateway(self: &Arc<Self>) -> Arc<dyn nia_mcp::http::ExternalMcpProxy> {
         Arc::new(McpGateway::new(self.clone()))
     }
 
@@ -174,8 +174,8 @@ impl McpServers {
             .clone()
     }
 
-    /// Trait-object handle to [`Self::pool`] for `zeron-mcp`.
-    pub fn external_pool(self: &Arc<Self>) -> Arc<dyn zeron_mcp::ExternalMcpPool> {
+    /// Trait-object handle to [`Self::pool`] for `nia-mcp`.
+    pub fn external_pool(self: &Arc<Self>) -> Arc<dyn nia_mcp::ExternalMcpPool> {
         self.pool()
     }
 
@@ -316,9 +316,9 @@ impl McpServers {
     ///   or `auth_kind == None`) get dual-transport configs pointing at the
     ///   loopback MCP Gateway (`endpoint.server_url(&id)`) with
     ///   `Authorization: Bearer {grant_token}` AND fallback `mcp-proxy` stdio
-    ///   command (`ZERON_MCP_URL`, `ZERON_MCP_TOKEN`).
+    ///   command (`NIA_MCP_URL`, `NIA_MCP_TOKEN`).
     /// - Local (`Stdio`) servers that are enabled get direct stdio configs.
-    /// - Never emits a server named `"zeron"`.
+    /// - Never emits a server named `"nia"`.
     /// Construct [`McpServer`] entries to stamp into `RunRequest.extra_mcp`
     /// for an agent run, minting one narrowly scoped external-gateway [`Grant`]
     /// per remote managed server so each native MCP attachment can reach ONLY
@@ -331,12 +331,12 @@ impl McpServers {
     ///   loopback MCP Gateway (`endpoint.server_url(&id)`) with a server-scoped
     ///   bearer token AND fallback `mcp-proxy` stdio command.
     /// - Local (`Stdio`) servers that are enabled get direct stdio configs.
-    /// - Never emits a server named `"zeron"`.
+    /// - Never emits a server named `"nia"`.
     pub fn extra_mcp_servers(
         &self,
-        endpoint: Option<&zeron_mcp::http::McpHttpServer>,
-        origin: Option<&zeron_mcp::Origin>,
-    ) -> (Vec<McpServer>, Vec<zeron_mcp::http::Grant>) {
+        endpoint: Option<&nia_mcp::http::McpHttpServer>,
+        origin: Option<&nia_mcp::Origin>,
+    ) -> (Vec<McpServer>, Vec<nia_mcp::http::Grant>) {
         self.build_extra_mcp_servers(endpoint, origin, true)
     }
 
@@ -347,17 +347,17 @@ impl McpServers {
     /// digests match the stamped run identically.
     pub fn extra_mcp_server_descriptors(
         &self,
-        endpoint: Option<&zeron_mcp::http::McpHttpServer>,
+        endpoint: Option<&nia_mcp::http::McpHttpServer>,
     ) -> Vec<McpServer> {
         self.build_extra_mcp_servers(endpoint, None, false).0
     }
 
     fn build_extra_mcp_servers(
         &self,
-        endpoint: Option<&zeron_mcp::http::McpHttpServer>,
-        origin: Option<&zeron_mcp::Origin>,
+        endpoint: Option<&nia_mcp::http::McpHttpServer>,
+        origin: Option<&nia_mcp::Origin>,
         mint_grants: bool,
-    ) -> (Vec<McpServer>, Vec<zeron_mcp::http::Grant>) {
+    ) -> (Vec<McpServer>, Vec<nia_mcp::http::Grant>) {
         let mut out = Vec::new();
         let mut grants = Vec::new();
         let mut seen = HashSet::new();
@@ -382,7 +382,7 @@ impl McpServers {
         };
 
         let make_gateway_server =
-            |id: &str| -> Option<(McpServer, Option<zeron_mcp::http::Grant>)> {
+            |id: &str| -> Option<(McpServer, Option<nia_mcp::http::Grant>)> {
                 let ep = endpoint?;
                 if mint_grants {
                     let orig = origin?;
@@ -476,13 +476,13 @@ impl McpServers {
         params: Value,
     ) -> Result<RpcReply, RpcError> {
         match method {
-            methods::WATCH_MCP_SERVERS => Ok(RpcReply::Stream(self.watch_stream(zeron_rpc::caller()))),
+            methods::WATCH_MCP_SERVERS => Ok(RpcReply::Stream(self.watch_stream(nia_rpc::caller()))),
             methods::LIST_MCP_SERVERS => {
-                let caller = zeron_rpc::caller();
+                let caller = nia_rpc::caller();
                 to_unary(&shown_to(&caller, self.snapshot()))
             }
             methods::REFRESH_MCP_SERVERS => {
-                let caller = zeron_rpc::caller();
+                let caller = nia_rpc::caller();
                 let snap = self.refresh().await;
                 to_unary(&shown_to(&caller, snap))
             }
@@ -511,17 +511,17 @@ impl McpServers {
                 to_unary(&snap)
             }
             methods::REQUEST_MCP_CHANGE => {
-                let req: zeron_proto::RequestMcpChangeParams = parse_params(params)?;
+                let req: nia_proto::RequestMcpChangeParams = parse_params(params)?;
                 let view = self.request_change(req).await.map_err(RpcError::Failed)?;
                 to_unary(&view)
             }
             methods::GET_MCP_REQUEST => {
-                let req: zeron_proto::McpRequestParams = parse_params(params)?;
+                let req: nia_proto::McpRequestParams = parse_params(params)?;
                 let view = self.get_request(&req.id).map_err(RpcError::Failed)?;
                 to_unary(&view)
             }
             methods::RESOLVE_MCP_REQUEST => {
-                let req: zeron_proto::McpRequestParams = parse_params(params)?;
+                let req: nia_proto::McpRequestParams = parse_params(params)?;
                 let view = self
                     .resolve_request(&req.id, req.approve)
                     .await
@@ -566,7 +566,7 @@ impl McpServers {
 
     /// The snapshot, followed by `caller`; this device's own window counted
     /// while it does (it's whom a request asks).
-    fn watch_stream(&self, caller: zeron_rpc::Caller) -> BoxStream<'static, Value> {
+    fn watch_stream(&self, caller: nia_rpc::Caller) -> BoxStream<'static, Value> {
         let rx = self.snapshot_tx.subscribe();
         let window = caller.is_local().then(|| Window::open(&self.windows));
         Box::pin(futures::stream::unfold(
@@ -892,7 +892,7 @@ impl McpServers {
     pub async fn start_auth(
         self: &Arc<Self>,
         req: StartMcpAuthRequest,
-    ) -> Result<zeron_proto::StartMcpAuthResponse, String> {
+    ) -> Result<nia_proto::StartMcpAuthResponse, String> {
         let id = strip_mcp_prefix(req.id.trim()).to_owned();
         let (server_name, server_url, stored_client_id, stored_client_secret, stored_scopes) =
             if let Some(local) = self.local_store.get(&id) {
@@ -1007,7 +1007,7 @@ impl Drop for Window {
 /// whole. An agent or another device sees where a server is, never a key
 /// its address or its command's arguments may hold; and another device none
 /// of what agents asked for here, which only a window here answers.
-fn shown_to(caller: &zeron_rpc::Caller, mut snapshot: McpServersSnapshot) -> McpServersSnapshot {
+fn shown_to(caller: &nia_rpc::Caller, mut snapshot: McpServersSnapshot) -> McpServersSnapshot {
     if caller.is_local() {
         return snapshot;
     }
@@ -1015,7 +1015,7 @@ fn shown_to(caller: &zeron_rpc::Caller, mut snapshot: McpServersSnapshot) -> Mcp
         server.url = server.url.as_deref().and_then(gateway::url_origin);
         server.args.clear();
     }
-    if matches!(caller, zeron_rpc::Caller::Peer { .. }) {
+    if matches!(caller, nia_rpc::Caller::Peer { .. }) {
         snapshot.requests.clear();
     }
     snapshot
@@ -1024,7 +1024,7 @@ fn shown_to(caller: &zeron_rpc::Caller, mut snapshot: McpServersSnapshot) -> Mcp
 fn build_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
-        .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -1040,7 +1040,7 @@ fn is_remote_ready(view: &McpServerView) -> bool {
 fn build_gateway_mcp_server(
     agent_name: &str,
     server_id: &str,
-    endpoint: &zeron_mcp::http::McpHttpServer,
+    endpoint: &nia_mcp::http::McpHttpServer,
     grant_token: &str,
     proxy_cmd: &str,
 ) -> McpServer {
@@ -1077,7 +1077,7 @@ fn validate_server_id(id: &str) -> Result<(), String> {
         ));
     }
     if id == RESERVED_SERVER_ID {
-        return Err("MCP server id 'zeron' is reserved".into());
+        return Err("MCP server id 'nia' is reserved".into());
     }
     let bytes = id.as_bytes();
     if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
@@ -1118,7 +1118,7 @@ fn agent_slug(input: &str, max: usize) -> String {
 /// name's: two custom servers of one name are two accounts of it. One
 /// account goes by the service's name (`linear`); several by it and each's
 /// account name (`linear_work`), or its place among them when it has none
-/// (`linear_2`). Never `zeron` (Zeron's own server), never two alike.
+/// (`linear_2`). Never `nia` (Nia's own server), never two alike.
 fn assign_agent_names(servers: &mut [McpServerView]) {
     const SERVICE_MAX: usize = 20;
     let service = |v: &McpServerView| {
@@ -1237,7 +1237,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-    use zeron_mcp::http::{ExternalProxyRequest, McpHttpServer, ToolsFactory};
+    use nia_mcp::http::{ExternalProxyRequest, McpHttpServer, ToolsFactory};
 
     fn local_manager() -> (tempfile::TempDir, Arc<McpServers>) {
         let dir = tempfile::tempdir().unwrap();
@@ -1340,13 +1340,13 @@ mod tests {
             .unwrap();
         assert!(mgr.snapshot().servers.is_empty());
 
-        // Reject reserved "zeron" id
+        // Reject reserved "nia" id
         let err = mgr
             .handle_rpc(
                 methods::UPSERT_MCP_SERVER,
                 serde_json::json!({
-                    "id": "zeron",
-                    "name": "Zeron",
+                    "id": "nia",
+                    "name": "Nia",
                     "transport": "http",
                     "url": "https://example.com/mcp",
                     "authKind": "none"
@@ -1411,15 +1411,15 @@ mod tests {
         .unwrap();
 
         let factory: ToolsFactory = Arc::new(|origin| {
-            let client = zeron_rpc::memory_client(Arc::new(NoopRpc));
-            Arc::new(zeron_mcp::Tools::new(Arc::new(
-                zeron_mcp::Zeron::with_client(client, origin.clone()),
+            let client = nia_rpc::memory_client(Arc::new(NoopRpc));
+            Arc::new(nia_mcp::Tools::new(Arc::new(
+                nia_mcp::Nia::with_client(client, origin.clone()),
             )))
         });
         let ep = McpHttpServer::bind_with_external(factory, Some(mgr.gateway()))
             .await
             .unwrap();
-        let run_grant = ep.grant(zeron_mcp::Origin::default()).unwrap();
+        let run_grant = ep.grant(nia_mcp::Origin::default()).unwrap();
 
         let (extra, extra_grants) = mgr.extra_mcp_servers(Some(&ep), Some(run_grant.origin()));
         assert_eq!(extra.len(), 2);
@@ -1539,7 +1539,7 @@ mod tests {
         mgr.upsert_server(upsert(format!("{base}/away"), key)).await.unwrap();
         let send = || async {
             mgr.gateway()
-                .forward(zeron_mcp::http::ExternalProxyRequest {
+                .forward(nia_mcp::http::ExternalProxyRequest {
                     server_id: "keyed".into(),
                     method: hyper::Method::POST,
                     headers: Default::default(),
@@ -1715,19 +1715,19 @@ mod tests {
 
         // Also verify real HTTP routing through McpHttpServer::bind_with_external
         let factory: ToolsFactory = Arc::new(|origin| {
-            let client = zeron_rpc::memory_client(Arc::new(NoopRpc));
-            Arc::new(zeron_mcp::Tools::new(Arc::new(
-                zeron_mcp::Zeron::with_client(client, origin.clone()),
+            let client = nia_rpc::memory_client(Arc::new(NoopRpc));
+            Arc::new(nia_mcp::Tools::new(Arc::new(
+                nia_mcp::Nia::with_client(client, origin.clone()),
             )))
         });
         let ep = McpHttpServer::bind_with_external(factory, Some(mgr.gateway()))
             .await
             .unwrap();
-        let run_grant = ep.grant(zeron_mcp::Origin::default()).unwrap();
+        let run_grant = ep.grant(nia_mcp::Origin::default()).unwrap();
         // An external server is reached only with a grant scoped to THAT
         // server: the general run grant must not open `/mcp/server/{id}`.
         let scoped_grant = ep
-            .grant_external_server(zeron_mcp::Origin::default(), "mock-oauth")
+            .grant_external_server(nia_mcp::Origin::default(), "mock-oauth")
             .unwrap();
         let client = reqwest::Client::new();
 
@@ -1833,15 +1833,15 @@ mod tests {
     }
 
     #[test]
-    fn agent_names_are_never_zeron_alike_or_long() {
+    fn agent_names_are_never_nia_alike_or_long() {
         let mut servers = [
-            view("zeron-1", "Zeron", None, None),
+            view("nia-1", "Nia", None, None),
             view("a", "Sentry", Some("sentry"), Some("Work")),
             view("b", "Sentry", Some("sentry"), Some("work")),
             view("c", "Sentry", Some("sentry"), Some("an account name far longer than any tool name allows")),
         ];
         let names = named(&mut servers);
-        assert_eq!(names[0].1, "zeron_mcp");
+        assert_eq!(names[0].1, "nia_mcp");
         assert_eq!(names[1].1, "sentry_work");
         assert_eq!(names[2].1, "sentry_work_2");
         assert!(names[3].1.starts_with("sentry_an_account"));
@@ -1899,13 +1899,13 @@ mod tests {
 
         // A run gets each account by the name agents know it by, reached by its id.
         let factory: ToolsFactory = Arc::new(|origin| {
-            let client = zeron_rpc::memory_client(Arc::new(NoopRpc));
-            Arc::new(zeron_mcp::Tools::new(Arc::new(
-                zeron_mcp::Zeron::with_client(client, origin.clone()),
+            let client = nia_rpc::memory_client(Arc::new(NoopRpc));
+            Arc::new(nia_mcp::Tools::new(Arc::new(
+                nia_mcp::Nia::with_client(client, origin.clone()),
             )))
         });
         let ep = McpHttpServer::bind_with_external(factory, Some(mgr.gateway())).await.unwrap();
-        let origin = zeron_mcp::Origin::default();
+        let origin = nia_mcp::Origin::default();
         mgr.upsert_server(linear(Some("linear-2"), Some("Personal"))).await.unwrap();
         let (extra, _grants) = mgr.extra_mcp_servers(Some(&ep), Some(&origin));
         let route = |name: &str| {
@@ -1917,7 +1917,7 @@ mod tests {
 
     struct NoopRpc;
     #[async_trait::async_trait]
-    impl zeron_rpc::RpcService for NoopRpc {
+    impl nia_rpc::RpcService for NoopRpc {
         async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
             Err(RpcError::UnknownMethod(method.to_owned()))
         }

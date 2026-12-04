@@ -47,7 +47,7 @@ export type Props = {
 	card: boolean?,
 }
 
--- What the sidebar and its rail share: the view options (Zeron's Organize,
+-- What the sidebar and its rail share: the view options (Nia's Organize,
 -- Sort and Show), its width, where sessions are put, and the session open.
 -- Kept across launches, but the session open (the route's) and the places
 -- (the engine's).
@@ -57,7 +57,7 @@ local shared = {
 	-- project, then device; none, one list). By project, then device, until
 	-- changed. Kept as one choice before ("project"): read and kept as its
 	-- levels from now (below).
-	-- (Zeron v4: one list of session cards, each carrying its project: the
+	-- (Nia v4: one list of session cards, each carrying its project: the
 	-- tree is there to be asked for, in Organize.)
 	organize = ui.persist("shell_sidebar_organize", {} :: any),
 	-- Both levels as the view menu's rows stand (dragged by their handles):
@@ -71,9 +71,9 @@ local shared = {
 		harness = ui.persist("shell_sidebar_show_harness", true),
 		project_icon = ui.persist("shell_sidebar_show_project_icon", true),
 		location = ui.persist("shell_sidebar_show_location", true),
-		-- (Zeron's "Show archived": off until asked for.)
+		-- (Nia's "Show archived": off until asked for.)
 		archived = ui.persist("shell_sidebar_show_archived", false),
-		-- (Zeron's project filter over the list: off until asked for.)
+		-- (Nia's project filter over the list: off until asked for.)
 		project_filter = ui.persist("shell_sidebar_show_project_filter", false),
 		-- The projects with none but archived sessions, folded into one row
 		-- at the projects' end: listed there (closed until it's opened), or
@@ -323,7 +323,7 @@ end
 -- none). Written by a plugin, so read with care: what isn't that shape is
 -- nil, and a word it doesn't know counts for nothing. Who's narrowing it is
 -- the host's word (`sidebar.filter_by`: the name of the plugin allowed to,
--- src/plugins), never the plugin's own `by`, which could claim to be Zeron.
+-- src/plugins), never the plugin's own `by`, which could claim to be Nia.
 local KNOWN = { working = true, waiting = true, input = true, approval = true, failed = true, done = true, woke = true, idle = true }
 local filter = ui.shared("sidebar.filter", nil :: any)
 local filter_by = ui.shared("sidebar.filter_by", nil :: any)
@@ -370,7 +370,7 @@ local function only_project(): string?
 	end
 	return nil
 end
--- (The filter put away: it shows everything again, as Zeron's clears it.)
+-- (The filter put away: it shows everything again, as Nia's clears it.)
 ui.effect(function()
 	if not shared.details.project_filter:get() and shared.project:peek() ~= nil then
 		shared.project:set(nil)
@@ -604,7 +604,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	return out
 end)
 
--- The project filter (Zeron's, its view options' "Project filter"): all
+-- The project filter (Nia's, its view options' "Project filter"): all
 -- projects, or one, searched for, the list narrowed to it.
 local ALL = "::all"
 local function project_filter(): Node
@@ -636,7 +636,7 @@ local function project_filter(): Node
 				search = function(): string
 					return locale.s("shell.sidebar.project_filter.search")
 				end,
-				-- (Zeron's, pinned under the projects.)
+				-- (Nia's, pinned under the projects.)
 				actions = {
 					{
 						label = ui.t("shell.sidebar.project_filter.new_project") :: any,
@@ -716,7 +716,7 @@ local function filter_notice(): Node
 end
 
 -- You, at the foot: your name, else your email; signed out, the
--- workspace's ("Local", as Zeron's: kept on this device); nothing until the
+-- workspace's ("Local", as Nia's: kept on this device); nothing until the
 -- engine has said which.
 type User = { id: string?, name: string }
 local function user(): User
@@ -770,7 +770,7 @@ local function connection_line(): Node
 			-- as far from them.)
 			px = "$space.2",
 			pb = "$space.2",
-			gap = "$zeron.space.tight",
+			gap = "$nia.space.tight",
 			items = "center",
 			ui.row {
 				shrink = 0,
@@ -818,7 +818,7 @@ local function foot_notes(): Node
 		ui.div {
 			w_full = true,
 			mt = function(): any
-				return if notice_h:get() > 0 then "$zeron.list.gap" else 0
+				return if notice_h:get() > 0 then "$nia.list.gap" else 0
 			end,
 			star(),
 		},
@@ -826,7 +826,7 @@ local function foot_notes(): Node
 end
 
 -- "Star on GitHub", over you at the foot, until it's put away (its × or
--- following it), and then never again on this Mac: Zeron's, to where its
+-- following it), and then never again on this Mac: Nia's, to where its
 -- landing page links.
 local REPO = "https://github.com/blankPen/Nia"
 local starred = ui.persist("shell_star_banner_dismissed", false)
@@ -851,12 +851,12 @@ function star(): Node
 			pl = "$space.2",
 			-- (Its × as far in from the end as from the top: (30 − 22) / 2.)
 			pr = "$space.1",
-			gap = "$zeron.space.tight",
+			gap = "$nia.space.tight",
 			items = "center",
 			rounded = "$radius.lg",
-			bg = "$zeron.tone.accent.wash",
-			hover = { bg = "$zeron.tone.accent.edge" },
-			color = "$zeron.tone.accent.ink",
+			bg = "$nia.tone.accent.wash",
+			hover = { bg = "$nia.tone.accent.edge" },
+			color = "$nia.tone.accent.ink",
 			cursor = "pointer",
 			on_click = function()
 				ui.invoke("open_url", REPO)
@@ -872,7 +872,7 @@ function star(): Node
 			ui.div { shrink = 0, y = 0.5, ds.Icon { name = "star-bold", size = 12 } },
 			ui.text { ui.t("shell.sidebar.star"), grow = 1, min_w = 0, text_size = "$font.size.xs", weight = "$font.weight.medium" },
 			ui.div {
-				theme = { zeron = { icon_button = { radius = control.nest("$radius.lg", "$space.1") } } },
+				theme = { nia = { icon_button = { radius = control.nest("$radius.lg", "$space.1") } } },
 				ds.IconButton { icon = "close", label = ui.t("common.dismiss"), tooltip = locale.s("common.dismiss"), size = "sm", tone = "quiet", on_click = away },
 			},
 		}
@@ -882,7 +882,7 @@ end
 -- Renaming a session: which, and the name being typed.
 local renaming = ui.state("shell_renaming", nil :: string?)
 local rename_open = ui.state("shell_rename_open", false)
--- The session renamed in its row (Zeron's inline rename), while it is.
+-- The session renamed in its row (Nia's inline rename), while it is.
 local renaming_row = ui.state("shell_renaming_row", nil :: string?)
 -- The sessions asked about deleting (one, or those picked out), and their
 -- dialog.
@@ -1030,8 +1030,8 @@ end)
 -- The sessions the list shows, in its order (those folded away, and those
 -- past a group's "Show N more", left out): ⌘1–9 go to its first nine.
 M.order = ui.state("shell_sidebar_order", {} :: { string })
--- ⌘ held alone: those nine wear their keys (Zeron's jump hints): shown at
--- once, as Zeron's are, kept through the ⌘1–9 they offer, and only while
+-- ⌘ held alone: those nine wear their keys (Nia's jump hints): shown at
+-- once, as Nia's are, kept through the ⌘1–9 they offer, and only while
 -- this window is the one typed in and no palette has the keys. Any other
 -- key pressed meanwhile is a shortcut (⌘C), not a look at them: they go
 -- until the modifiers held change again (`M.key_pressed`, from the shell's
@@ -1091,7 +1091,7 @@ function M.archive(id: string)
 	sessions.archive(id)
 end
 
--- (Copied, said so, as Zeron's: "Path copied".)
+-- (Copied, said so, as Nia's: "Path copied".)
 local function copy(text: string?, what: string)
 	if text then
 		ui.clipboard.write(text)
@@ -1155,11 +1155,11 @@ local function copies_menu(c: sessions.Chat): { any }
 		},
 	}
 	table.insert(copies, {
-		label = locale.s("shell.sidebar.menu.zeron_link"),
+		label = locale.s("shell.sidebar.menu.nia_link"),
 		icon = "arrow-up-right",
 		on_select = function()
 			sessions.link(c.id):after(function(link: any)
-				copy(if type(link) == "string" then link else nil, locale.s("shell.sidebar.menu.zeron_link"))
+				copy(if type(link) == "string" then link else nil, locale.s("shell.sidebar.menu.nia_link"))
 			end, function()
 				ds.toast.show { title = locale.s("shell.sidebar.menu.link_not_ready"), tone = "danger" }
 			end)
@@ -1296,7 +1296,7 @@ local function stop_delegated_entry(chats: { sessions.Chat }): any
 		end,
 	}
 end
--- Deleting asks once more (Zeron's "Delete session?"), once it knows what
+-- Deleting asks once more (Nia's "Delete session?"), once it knows what
 -- goes with them, to say so.
 local function ask_delete(ids: { string })
 	local subagents, sides, left = 0, 0, #ids
@@ -1319,7 +1319,7 @@ local function ask_delete(ids: { string })
 	end
 end
 
--- A session's menu, as the gallery's (Zeron's sidebar chat menu): rename,
+-- A session's menu, as the gallery's (Nia's sidebar chat menu): rename,
 -- pin, copy, move into one of your sections, archive (kept: Settings →
 -- Archived lists it), delete (for good, asked once more); then plugins'
 -- items, under their names (screens/plugins/menus: the app's registry of
@@ -1495,7 +1495,7 @@ local function project_dialogs(): Node
 		end
 		return n
 	end
-	-- (Its sessions as Zeron counts them: those in it, not archived.)
+	-- (Its sessions as Nia counts them: those in it, not archived.)
 	local function removing(): string
 		local id = project_acting:get()
 		local p = project_of(id)
@@ -1601,7 +1601,7 @@ local function project_dialogs(): Node
 	}
 end
 
--- Deleting sessions, asked once more (Zeron's "Delete session?"): for
+-- Deleting sessions, asked once more (Nia's "Delete session?"): for
 -- good, so its red Delete waits on Cancel.
 local function title_of(c: sessions.Chat?): string
 	return if c and c.title ~= "" then (string.gsub(c.title, "%s+", " ")) else locale.s("shell.sidebar.session.new_session")
@@ -1742,7 +1742,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		shown = if card then view.sidebar_shown else nil,
 		before = if card then 5 else nil,
 		-- (Its edge double-clicked: the chat and the panel split again, as
-		-- Zeron's `reset_panel_widths`.)
+		-- Nia's `reset_panel_widths`.)
 		on_reset = function()
 			view.seam_reset:set(view.seam_reset:peek() + 1)
 		end,
@@ -1798,7 +1798,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() },
+			else ui.column { w_full = true, gap = "$nia.list.gap", project_filter(), filter_notice() },
 		tip = if props.island then nil else foot_notes(),
 		-- (The rail has no list to scroll, and its own folds.)
 		offset = if props.island then nil else shared.offset,
@@ -1863,7 +1863,7 @@ end
 -- `Sidebar { … }` builds it; `sidebar.pin(id)`, `sidebar.archive(id)` and
 -- `sidebar.rename(id)` act on a session as its menu does.
 function M.rename(id: string)
-	-- In its row, where the list shows it (as Zeron's); else (folded away,
+	-- In its row, where the list shows it (as Nia's); else (folded away,
 	-- filtered out) the dialog.
 	if table.find(M.order:peek(), id) then
 		renaming_row:set(id)

@@ -30,16 +30,18 @@ use x25519_dalek::{PublicKey as KexPublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 /// Bumped whenever the code layout or signing domain changes.
-pub const CODE_VERSION: u8 = 1;
+///
+/// 2: the signing domain became `nia/pair-code/v1` (it was `zeron/…`).
+pub const CODE_VERSION: u8 = 2;
 /// A pairing code is valid for ten minutes (Security model, decided).
 pub const CODE_TTL_SECS: i64 = 600;
 /// Relay JWTs are short-lived; the plan caps them at five minutes.
 pub const RELAY_JWT_TTL_SECS: i64 = 240;
 
 /// Domain separation for the code signature.
-const CODE_SIGN_DOMAIN: &[u8] = b"zeron/pair-code/v1";
+const CODE_SIGN_DOMAIN: &[u8] = b"nia/pair-code/v1";
 /// Domain separation for the group-key wrapping KDF and AEAD.
-const WRAP_DOMAIN: &[u8] = b"zeron/group-key-wrap/v1";
+const WRAP_DOMAIN: &[u8] = b"nia/group-key-wrap/v1";
 
 /// Bytes of a device/group id (hex-encoded on the wire).
 pub const ID_LEN: usize = 16;
@@ -1778,7 +1780,7 @@ mod tests {
     // --- cross-language golden vector ------------------------------------
 
     /// The fixture the Node relay's tests read. Regenerate with
-    /// `cargo test -p zeron-client --lib print_golden_vector -- --ignored --nocapture`.
+    /// `cargo test -p nia-client --lib print_golden_vector -- --ignored --nocapture`.
     fn golden_device() -> DeviceIdentity {
         let sign = SigningKey::from_bytes(&[0x11u8; 32]);
         DeviceIdentity {

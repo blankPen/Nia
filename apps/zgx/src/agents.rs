@@ -18,7 +18,7 @@
 //! An agent that keeps a login per model provider (Pi, OpenCode, Hermes)
 //! also carries `groups`, its accounts by provider (`provider_groups`):
 //! `{ { id, name, accounts, login?, key?, hint?, read_only } }`, each with
-//! its own one in use and its own ways to add one (`login`, who Zeron signs
+//! its own one in use and its own ways to add one (`login`, who Nia signs
 //! you in to; `key`, who issues the API key it adds; neither: `hint` says
 //! how the agent does), and
 //! `login_for`, the provider its sign-in under way is for. `agents.logins`
@@ -446,7 +446,7 @@ pub fn install(host: &ScriptHost) {
         if let Some(page) = page.filter(|p| openable(p))
             && let Err(error) = crate::auth::open_sign_in(&page)
         {
-            eprintln!("zeron-zgx: agents: the browser didn't open: {error}");
+            eprintln!("nia-zgx: agents: the browser didn't open: {error}");
         }
     });
     let a = agents.clone();
@@ -562,7 +562,7 @@ pub(crate) fn glyph(id: &str) -> Option<String> {
 }
 
 /// `id` as the engine's harness (an agent from the ACP registry's too).
-fn harness_id(id: &str) -> Option<zeron_proto::HarnessId> {
+fn harness_id(id: &str) -> Option<nia_proto::HarnessId> {
     serde_json::from_value(json!(id)).ok()
 }
 
@@ -576,21 +576,21 @@ struct Group {
     name: String,
     /// Its accounts: indices into the agent's list, in its order.
     rows: Vec<usize>,
-    /// Who Zeron signs you in to for it ("ChatGPT", "Claude"): none where it
+    /// Who Nia signs you in to for it ("ChatGPT", "Claude"): none where it
     /// can't.
     login: Option<String>,
-    /// Who issues the API key Zeron adds for it ("OpenRouter"): none where
+    /// Who issues the API key Nia adds for it ("OpenRouter"): none where
     /// it adds none.
     key: Option<String>,
 }
 
-/// An agent's accounts by provider: first every provider Zeron signs in to,
+/// An agent's accounts by provider: first every provider Nia signs in to,
 /// in its order, then those it adds API keys for, then any other its
 /// accounts are on, in the order they come. A provider with none yet is
 /// one to add (its sign-in or key). An account naming no provider (an
 /// older engine's) is in the first group.
-fn provider_groups(harness: zeron_proto::HarnessId, accounts: &[Json]) -> Vec<Group> {
-    use zeron_proto::providers::{account_group_label, api_key_option, api_key_options, login_option, login_options};
+fn provider_groups(harness: nia_proto::HarnessId, accounts: &[Json]) -> Vec<Group> {
+    use nia_proto::providers::{account_group_label, api_key_option, api_key_options, login_option, login_options};
     let mut order: Vec<String> = Vec::new();
     order.extend(login_options(harness).into_iter().filter_map(|o| o.provider.map(String::from)));
     for option in api_key_options(harness) {
@@ -620,11 +620,11 @@ fn provider_groups(harness: zeron_proto::HarnessId, accounts: &[Json]) -> Vec<Gr
         .collect()
 }
 
-/// Each per-provider agent's providers Zeron adds to, for a composer's
+/// Each per-provider agent's providers Nia adds to, for a composer's
 /// Account row to offer (`agents.logins`): `{ [harness] = { [provider] = {
 /// name, login?, key? } } }` — who it signs you in to, who issues the key.
 fn logins_value() -> Value {
-    use zeron_proto::providers::{groups_by_provider, PROVIDERS};
+    use nia_proto::providers::{groups_by_provider, PROVIDERS};
     let by = PROVIDERS.iter().filter(|(h, _, _)| groups_by_provider(*h)).filter_map(|(harness, _, _)| {
         let id = serde_json::to_value(harness).ok()?.as_str()?.to_owned();
         let groups: Vec<(String, Value)> = provider_groups(*harness, &[])
@@ -735,9 +735,9 @@ impl Agents {
                 // An agent that keeps a login per model provider: its
                 // accounts by provider, each group with its own in use and
                 // its own way to add one (nil: one group, as ever).
-                let groups = harness_id(id).filter(|h| zeron_proto::providers::groups_by_provider(*h)).map(|harness| {
+                let groups = harness_id(id).filter(|h| nia_proto::providers::groups_by_provider(*h)).map(|harness| {
                     let list = accounts.get(id).map(Vec::as_slice).unwrap_or_default();
-                    let read_only = !zeron_proto::providers::switches_accounts(harness);
+                    let read_only = !nia_proto::providers::switches_accounts(harness);
                     let groups: Vec<Value> = provider_groups(harness, list)
                         .into_iter()
                         .map(|g| {
@@ -770,7 +770,7 @@ impl Agents {
                     ),
                     ("mark", mark(id).map_or(Value::Nil, Value::from)),
                     // An agent added from the ACP registry: its one-ink icon
-                    // (it has no mark), and no accounts of Zeron's to show.
+                    // (it has no mark), and no accounts of Nia's to show.
                     ("registry", Value::Bool(id.starts_with("acp."))),
                     ("icon", h["icon"].as_str().map_or(Value::Nil, Value::from)),
                     ("installed", Value::Bool(h["installed"].as_bool().unwrap_or(true))),
@@ -871,7 +871,7 @@ impl Agents {
         let params = addressed_to(target, params);
         engine::get().spawn(async move {
             if let Err(error) = engine::get().call(method, params).await {
-                eprintln!("zeron-zgx: agents: {method} failed: {error}");
+                eprintln!("nia-zgx: agents: {method} failed: {error}");
             }
         });
     }
@@ -931,7 +931,7 @@ impl Agents {
         let params = self.addressed(params);
         engine::get().spawn(async move {
             if let Err(error) = engine::get().call(method, params).await {
-                eprintln!("zeron-zgx: agents: {method} failed: {error}");
+                eprintln!("nia-zgx: agents: {method} failed: {error}");
             }
         });
     }
@@ -1009,7 +1009,7 @@ impl Agents {
                 self.publish();
             }
             // (Not told: the row offers the sign-in, as before.)
-            Err(error) => eprintln!("zeron-zgx: agents: {id} didn't say whether it's signed in: {error}"),
+            Err(error) => eprintln!("nia-zgx: agents: {id} didn't say whether it's signed in: {error}"),
         }
     }
 
@@ -1025,7 +1025,7 @@ impl Agents {
                 Ok(Value::Nil)
             }
             Err(error) => {
-                eprintln!("zeron-zgx: agents: {id}'s key wasn't kept: {error}");
+                eprintln!("nia-zgx: agents: {id}'s key wasn't kept: {error}");
                 Err(fail(&error))
             }
         }
@@ -1049,7 +1049,7 @@ impl Agents {
                 Ok(Value::Nil)
             }
             Err(error) => {
-                eprintln!("zeron-zgx: agents: {id} didn't sign out: {error}");
+                eprintln!("nia-zgx: agents: {id} didn't sign out: {error}");
                 Err(fail(&error))
             }
         }
@@ -1062,7 +1062,7 @@ impl Agents {
             // (Another device's, asked before the switch: not shown.)
             Ok(_) if *self.target.borrow() != asked_of => {}
             Ok(snapshot) => self.take_accounts(&snapshot),
-            Err(error) => eprintln!("zeron-zgx: agents: accounts unavailable: {error}"),
+            Err(error) => eprintln!("nia-zgx: agents: accounts unavailable: {error}"),
         }
     }
 
@@ -1179,7 +1179,7 @@ impl Agents {
                 Ok(Value::Nil)
             }
             Err(error) => {
-                eprintln!("zeron-zgx: agents: ActivateAgentAccount failed: {error}");
+                eprintln!("nia-zgx: agents: ActivateAgentAccount failed: {error}");
                 if let (Some(before), Some(device)) = (before, self.device_accounts.borrow_mut().get_mut(&key)) {
                     device.accounts = before;
                 }
@@ -1242,7 +1242,7 @@ impl Agents {
                 Ok(Value::Nil)
             }
             Err(error) => {
-                eprintln!("zeron-zgx: agents: {id}'s code didn't finish the sign-in: {error}");
+                eprintln!("nia-zgx: agents: {id}'s code didn't finish the sign-in: {error}");
                 self.settle(&id, generation, true);
                 Err(fail(&error))
             }
@@ -1285,7 +1285,7 @@ impl Agents {
         let start = match engine::get().call("StartAgentLogin", addressed_to(device, params)).await {
             Ok(start) => start,
             Err(error) => {
-                eprintln!("zeron-zgx: agents: {id}'s sign-in didn't start: {error}");
+                eprintln!("nia-zgx: agents: {id}'s sign-in didn't start: {error}");
                 self.settle(&id, generation, true);
                 return Err(fail(&error));
             }
@@ -1305,7 +1305,7 @@ impl Agents {
             if let Some(url) = start["url"].as_str().filter(|u| !u.is_empty() && openable(u))
                 && let Err(error) = crate::auth::open_sign_in(url)
             {
-                eprintln!("zeron-zgx: agents: the browser didn't open: {error}");
+                eprintln!("nia-zgx: agents: the browser didn't open: {error}");
             }
             if let Some(login) = self.logins.borrow_mut().get_mut(&id) {
                 login.code = true;
@@ -1321,7 +1321,7 @@ impl Agents {
                 && opened.as_deref() != Some(url)
             {
                 if let Err(error) = crate::auth::open_sign_in(url) {
-                    eprintln!("zeron-zgx: agents: the browser didn't open: {error}");
+                    eprintln!("nia-zgx: agents: the browser didn't open: {error}");
                 }
                 opened = Some(url.to_string());
                 // Kept, for the card to open again.
@@ -1348,7 +1348,7 @@ impl Agents {
             let poll = match engine::get().call("PollAgentLogin", addressed_to(device, json!({ "loginId": login_id }))).await {
                 Ok(poll) => poll,
                 Err(error) => {
-                    eprintln!("zeron-zgx: agents: lost {id}'s sign-in: {error}");
+                    eprintln!("nia-zgx: agents: lost {id}'s sign-in: {error}");
                     self.settle(&id, generation, true);
                     return Err(fail(&error));
                 }
@@ -1370,7 +1370,7 @@ impl Agents {
                 }
                 Some("error") => {
                     eprintln!(
-                        "zeron-zgx: agents: {id}'s sign-in failed: {}",
+                        "nia-zgx: agents: {id}'s sign-in failed: {}",
                         poll["message"].as_str().unwrap_or("no reason given")
                     );
                     // An agent from the ACP registry says why in its own
@@ -1461,7 +1461,7 @@ impl Agents {
             }
             Ok(_) => Ok(Value::Nil),
             Err(error) => {
-                eprintln!("zeron-zgx: agents: {id} couldn't be turned {}: {error}", if enabled { "on" } else { "off" });
+                eprintln!("nia-zgx: agents: {id} couldn't be turned {}: {error}", if enabled { "on" } else { "off" });
                 // The list as the engine has it, so the switch goes back.
                 self.publish();
                 Err(fail(&error))
@@ -1513,7 +1513,7 @@ impl Agents {
                 Ok(Value::Nil)
             }
             Err(error) => {
-                eprintln!("zeron-zgx: agents: {method} failed: {error}");
+                eprintln!("nia-zgx: agents: {method} failed: {error}");
                 Err(if fail(&error) == "offline" { "offline".into() } else { error })
             }
         }
@@ -1558,7 +1558,7 @@ impl Agents {
         let (state, why) = match &reply {
             Ok(outcome) => reset_state(outcome["outcome"].as_str()),
             Err(error) => {
-                eprintln!("zeron-zgx: agents: the reset wasn't used: {error}");
+                eprintln!("nia-zgx: agents: the reset wasn't used: {error}");
                 ("failed", Some(reset_failure(error)))
             }
         };
@@ -1618,7 +1618,7 @@ impl Agents {
                 Ok(Value::Nil)
             }
             Err(error) => {
-                eprintln!("zeron-zgx: agents: {id} didn't install: {error}");
+                eprintln!("nia-zgx: agents: {id} didn't install: {error}");
                 self.publish();
                 Err(fail(&error))
             }
@@ -1858,10 +1858,10 @@ fn device_accounts_value(accounts: &[Json]) -> Value {
     let mut by: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for account in accounts {
         let Some(harness) = account["harness"].as_str() else { continue };
-        let Ok(id) = serde_json::from_value::<zeron_proto::HarnessId>(account["harness"].clone()) else {
+        let Ok(id) = serde_json::from_value::<nia_proto::HarnessId>(account["harness"].clone()) else {
             continue;
         };
-        if !zeron_proto::providers::signs_in(id) {
+        if !nia_proto::providers::signs_in(id) {
             continue;
         }
         let windows: Vec<Value> = account["usageWindows"]
@@ -1886,9 +1886,9 @@ fn device_accounts_value(accounts: &[Json]) -> Value {
         // Its model provider, where its agent keeps a login per provider
         // (the Account row shows only the model's provider's), and what
         // that provider's group is called.
-        if let Some(provider) = account["provider"].as_str().filter(|_| zeron_proto::providers::groups_by_provider(id)) {
+        if let Some(provider) = account["provider"].as_str().filter(|_| nia_proto::providers::groups_by_provider(id)) {
             fields.push(("provider", Value::from(provider)));
-            fields.push(("group", Value::from(zeron_proto::providers::account_group_label(id, provider).as_str())));
+            fields.push(("group", Value::from(nia_proto::providers::account_group_label(id, provider).as_str())));
         }
         if let Some(error) = account["usageError"].as_str() {
             fields.push(("error", Value::from(error)));
@@ -1899,10 +1899,10 @@ fn device_accounts_value(accounts: &[Json]) -> Value {
 }
 
 /// Whether an account can be put in use: one the engine can swap to, of an
-/// agent whose logins Zeron switches (never Hermes' own pool on a computer).
+/// agent whose logins Nia switches (never Hermes' own pool on a computer).
 fn can_switch(account: &Json) -> bool {
     account["switchable"].as_bool().unwrap_or(false)
-        && account["harness"].as_str().and_then(harness_id).is_some_and(zeron_proto::providers::switches_accounts)
+        && account["harness"].as_str().and_then(harness_id).is_some_and(nia_proto::providers::switches_accounts)
 }
 
 /// What an account goes by.
@@ -2049,7 +2049,7 @@ mod tests {
             .map(|g| (g.provider.as_str(), g.name.as_str(), g.rows.clone(), g.login.as_deref(), g.key.as_deref()))
             .collect();
         assert_eq!(&shape[..3], &[
-            // Zeron's own sign-ins first, in their order (Anthropic takes
+            // Nia's own sign-ins first, in their order (Anthropic takes
             // a Claude sign-in and an API key alike)…
             ("openai-codex", "ChatGPT", vec![1, 2], Some("ChatGPT"), None),
             ("anthropic", "Anthropic", vec![0], Some("Claude"), Some("Anthropic")),

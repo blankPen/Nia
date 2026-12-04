@@ -1,6 +1,6 @@
-//! The hosted model list: a small JSON file on Zeron's edge
+//! The hosted model list: a small JSON file on Nia's edge
 //! (`<edge>/models/v1.json`) that lets the model pickers learn new models,
-//! a better order and better labels without a Zeron release.
+//! a better order and better labels without a Nia release.
 //!
 //! It only ever adjusts the catalog the harness already built (curated rows
 //! plus what the installed CLI reports): it can add a row the installed CLI is
@@ -19,7 +19,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use zeron_proto::{HarnessId, Model, ModelOption, ModelOptionChoice, ReasoningLevel};
+use nia_proto::{HarnessId, Model, ModelOption, ModelOptionChoice, ReasoningLevel};
 
 /// The schema this engine reads. A breaking change ships at a new path
 /// (`/models/v2.json`) with `schema: 2`; this engine keeps reading v1.
@@ -411,8 +411,7 @@ pub fn list_url_on(edge: &str, hosts: &[String]) -> Option<String> {
 /// `NIA_HOSTED_MODELS_HOST`. Empty by default: the list is a hosted service's
 /// own, and a self-hosted deployment has none until it names one.
 fn hosted_model_hosts() -> Vec<String> {
-    std::env::var("NIA_HOSTED_MODELS_HOST")
-        .ok()
+    nia_env::var("HOSTED_MODELS_HOST")
         .map(|value| {
             value
                 .split(',')
@@ -442,14 +441,12 @@ pub struct HostedModels {
 }
 
 impl HostedModels {
-    /// For the engine's own endpoint (`ZERON_RELAY_URL`). The hosted list
+    /// For the engine's own endpoint (`NIA_RELAY_URL`). The hosted list
     /// lives on the deployment's own host (`NIA_HOSTED_MODELS_HOST`) and is off
     /// for every relay that does not name one.
     pub fn for_engine(data_dir: &Path) -> Arc<Self> {
-        let edge = std::env::var("ZERON_RELAY_URL")
-            .or_else(|_| std::env::var("ZERON_EDGE_URL"))
-            .ok()
-            .filter(|v| !v.trim().is_empty())
+        let edge = nia_env::var("RELAY_URL")
+            .or_else(|| nia_env::var("EDGE_URL"))
             .unwrap_or_else(|| DEFAULT_EDGE.into());
         let url = list_url(&edge);
         if url.is_none() {
@@ -499,7 +496,7 @@ impl HostedModels {
                 // A redirect could leave our domain: none are followed.
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(TIMEOUT)
-                .user_agent(concat!("zeron-engine/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("nia-engine/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .ok()
         });

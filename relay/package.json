@@ -1,11 +1,11 @@
 {
-  "name": "zeron-relay",
+  "name": "nia-relay",
   "version": "0.1.0",
   "type": "module",
-  "description": "Self-hosted Zeron relay: device pairing and sync rooms. Transport only — it never holds a private key or a group key.",
+  "description": "Self-hosted Nia relay: device pairing and sync rooms. Transport only — it never holds a private key or a group key.",
   "license": "MIT",
   "bin": {
-    "zeron-relay": "dist/bin/zeron-relay.js"
+    "nia-relay": "dist/bin/nia-relay.js"
   },
   "files": [
     "dist",
@@ -24,7 +24,7 @@
     "prepublishOnly": "node --test test/*.test.ts"
   },
   "keywords": [
-    "zeron",
+    "nia",
     "relay",
     "self-hosted",
     "pairing"

@@ -1,9 +1,9 @@
 --!strict
--- GitHub: your pull requests in Zeron, as a plugin built only from what any
+-- GitHub: your pull requests in Nia, as a plugin built only from what any
 -- plugin can use. GitHub is asked through its CLI as you're signed in to it
--- on this Mac (`zeron.run`, "commands": ["gh"]), what it says kept in the
--- plugin's own database (`zeron.db`).
--- Everything it draws is Zeron's design system, lent to plugins (`@ds`), so
+-- on this Mac (`nia.run`, "commands": ["gh"]), what it says kept in the
+-- plugin's own database (`nia.db`).
+-- Everything it draws is Nia's design system, lent to plugins (`@ds`), so
 -- it follows the template in use.
 --
 -- Step 1: each session's pull request beside its title in the sidebar, the
@@ -17,35 +17,35 @@
 -- Step 3: the pull request board, a page of its own (board.luau). And
 -- notifications as your pull requests move (notices.luau).
 
-local zeron = require("./zeron")("github")
+local nia = require("./nia")("github")
 local Badge = require("./badge")
 local CardRow = require("./card_row")
 -- GitHub through gh, as you're signed in on this Mac (pulls.luau), and each
 -- session's pull request, kept up to date (watch.luau).
-local pulls = require("./pulls")(zeron)
-local watch = require("./watch")(zeron, pulls)
-local Viewer = require("./viewer")(zeron, pulls)
-local Board = require("./board")(zeron, pulls, Viewer)
+local pulls = require("./pulls")(nia)
+local watch = require("./watch")(nia, pulls)
+local Viewer = require("./viewer")(nia, pulls)
+local Board = require("./board")(nia, pulls, Viewer)
 -- Merged and closed pull requests, said (notices.luau).
-require("./notices")(zeron, watch)
+require("./notices")(nia, watch)
 
-zeron.place {
+nia.place {
 	at = ".session-title",
 	after = function(): Node
-		local id = zeron.need("session").id
+		local id = nia.need("session").id
 		local pr = watch.pr(id)
 		-- The row's session's panel (read here: a click comes later).
-		local panel = zeron.context("panel")
+		local panel = nia.context("panel")
 		return ui.show(function(): boolean
 			return pr() ~= nil
 		end, Badge {
-			words = zeron,
+			words = nia,
 			pr = pr,
 			on_open = function()
 				local now = pr()
 				if now and panel then
 					-- Its session, then the pull request in its panel.
-					zeron.open({ session = id })
+					nia.open({ session = id })
 					panel.open_tab {
 						kind = "github-pr",
 						-- (Named by what it is: its title, its number while it has none.)
@@ -60,12 +60,12 @@ zeron.place {
 }
 
 -- The same pull request in the session's hover card, a row under its
--- branch (Zeron's card), where the badge's state and title are said: the
+-- branch (Nia's card), where the badge's state and title are said: the
 -- badge has no tooltip of its own.
-zeron.place {
+nia.place {
 	at = ".session-card-end",
 	after = function(): Node
-		local pr = watch.pr(zeron.need("session").id)
+		local pr = watch.pr(nia.need("session").id)
 		return ui.show(function(): boolean
 			return pr() ~= nil
 		end, CardRow(pr))
@@ -74,36 +74,36 @@ zeron.place {
 
 -- In the Git plugin's Changes head (its `git.branch` slot): this branch's
 -- pull request, or Create pull request (git_slot.luau).
-local GitSlot = require("./git_slot")(zeron, watch)
-zeron.place {
+local GitSlot = require("./git_slot")(nia, watch)
+nia.place {
 	at = "slot:git.branch",
 	after = GitSlot.build,
 }
 
 -- In the Git plugin's History: faces, pull requests, its page on GitHub
 -- (git_history.luau).
-require("./git_history")(zeron, pulls)
+require("./git_history")(nia, pulls)
 
--- In the panel home's details (core's `zeron.panel.details` slot): the
+-- In the panel home's details (core's `nia.panel.details` slot): the
 -- session's pull request, under its branch (panel_row.luau).
-zeron.place {
-	at = "slot:zeron.panel.details",
-	after = require("./panel_row")(zeron, watch),
+nia.place {
+	at = "slot:nia.panel.details",
+	after = require("./panel_row")(nia, watch),
 }
 
-zeron.tab("github-pr", function(tab: any): Node
+nia.tab("github-pr", function(tab: any): Node
 	return Viewer { tab = tab }
 end)
 
 -- Step 3: the pull request board, a page of its own in the sidebar.
-zeron.page {
+nia.page {
 	id = "pulls",
 	-- (A function: the sidebar's entry follows the language.)
-	title = zeron.t("page.pulls"),
+	title = nia.t("page.pulls"),
 	icon = "pull-request",
 	build = function(page: any): Node
 		-- (Props of its own: what a place gives is read-only. Its panel: the
 		-- page's own, where a pull request opens as a tab.)
-		return Board { page = page, panel = zeron.context("panel") }
+		return Board { page = page, panel = nia.context("panel") }
 	end,
 }

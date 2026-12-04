@@ -1,4 +1,4 @@
-// The `zeron-relay` command: run the relay, or print a service unit for it.
+// The `nia-relay` command: run the relay, or print a service unit for it.
 //
 // The package is zero-dependency and ships the TypeScript sources; Node ≥ 22.18
 // runs them natively (`node:sqlite`, type stripping). Everything here is a thin
@@ -11,10 +11,10 @@ import { fileURLToPath } from "node:url";
 
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_PORT = 27641;
-/// Where a foreground `zeron-relay` keeps its database, next to the app's data.
-export const DEFAULT_DATA_DIR = join(homedir(), ".zeron");
+/// Where a foreground `nia-relay` keeps its database, next to the app's data.
+export const DEFAULT_DATA_DIR = join(homedir(), ".nia");
 /// The systemd unit's data directory (`DEPLOY.md`'s production layout).
-export const SYSTEMD_DATA_DIR = "/var/lib/zeron";
+export const SYSTEMD_DATA_DIR = "/var/lib/nia";
 
 export interface ServeOptions {
   host: string;
@@ -31,7 +31,7 @@ export type Command =
 
 export class UsageError extends Error {}
 
-/** `~/.zeron/relay.sqlite`, the CLI's default (absolute: never the CWD). */
+/** `~/.nia/relay.sqlite`, the CLI's default (absolute: never the CWD). */
 export function defaultDatabase(dataDir = DEFAULT_DATA_DIR): string {
   return join(dataDir, "relay.sqlite");
 }
@@ -45,7 +45,7 @@ export function packageVersion(): string {
         const manifest = JSON.parse(
           readFileSync(join(dir, "package.json"), "utf8"),
         ) as { name?: string; version?: string };
-        if (manifest.name === "zeron-relay") return manifest.version ?? "0.0.0";
+        if (manifest.name === "nia-relay") return manifest.version ?? "0.0.0";
       } catch {
         // no manifest at this level
       }
@@ -79,11 +79,11 @@ export function parseArgs(
     }
   }
 
-  let host = env.ZERON_RELAY_HOST ?? DEFAULT_HOST;
-  let rawPort = env.ZERON_RELAY_PORT ?? String(DEFAULT_PORT);
-  let database = env.ZERON_RELAY_DB;
+  let host = env.NIA_RELAY_HOST ?? DEFAULT_HOST;
+  let rawPort = env.NIA_RELAY_PORT ?? String(DEFAULT_PORT);
+  let database = env.NIA_RELAY_DB;
   let dataDir: string | undefined;
-  let user = env.ZERON_RELAY_USER ?? "zeron";
+  let user = env.NIA_RELAY_USER ?? "nia";
 
   const value = (flag: string, at: number): string => {
     const next = args[at + 1];
@@ -133,7 +133,7 @@ export function parseArgs(
   const directory =
     dataDir ??
     (command === "systemd-unit" ? SYSTEMD_DATA_DIR : DEFAULT_DATA_DIR);
-  // `--data-dir` names the whole layout; `--db` and ZERON_RELAY_DB are exact.
+  // `--data-dir` names the whole layout; `--db` and NIA_RELAY_DB are exact.
   const resolved = database ?? defaultDatabase(directory);
   const options: ServeOptions = { host, port, database: resolved };
   if (command === "systemd-unit") {
@@ -152,7 +152,7 @@ export function parseArgs(
 export function entryScript(): string {
   const invoked = process.argv[1];
   if (invoked === undefined) {
-    throw new Error("cannot locate the zeron-relay entry script");
+    throw new Error("cannot locate the nia-relay entry script");
   }
   return realpathSync(invoked);
 }
@@ -172,7 +172,7 @@ export function systemdUnit(input: {
     .map(systemdQuote)
     .join(" ");
   return `[Unit]
-Description=Zeron relay
+Description=Nia relay
 After=network-online.target
 Wants=network-online.target
 
@@ -214,7 +214,7 @@ export function launchdPlist(input: {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>sh.zeron.relay</string>
+  <string>sh.nia.relay</string>
   <key>ProgramArguments</key>
   <array>
 ${argumentsXml}
@@ -233,28 +233,28 @@ ${argumentsXml}
 }
 
 export function helpText(): string {
-  return `zeron-relay ${packageVersion()} — the self-hosted Zeron relay
+  return `nia-relay ${packageVersion()} — the self-hosted Nia relay
 
 Usage:
-  zeron-relay [options]                 run the relay in the foreground
-  zeron-relay systemd-unit [options]    print a systemd unit (Linux servers)
-  zeron-relay launchd-plist [options]   print a LaunchAgent (macOS)
+  nia-relay [options]                 run the relay in the foreground
+  nia-relay systemd-unit [options]    print a systemd unit (Linux servers)
+  nia-relay launchd-plist [options]   print a LaunchAgent (macOS)
 
 Options:
-  --host <addr>       bind address              (default ${DEFAULT_HOST}; env ZERON_RELAY_HOST)
-  --port <n>          TCP port                  (default ${DEFAULT_PORT}; env ZERON_RELAY_PORT)
+  --host <addr>       bind address              (default ${DEFAULT_HOST}; env NIA_RELAY_HOST)
+  --port <n>          TCP port                  (default ${DEFAULT_PORT}; env NIA_RELAY_PORT)
   --data-dir <dir>    data directory            (default ${DEFAULT_DATA_DIR})
-  --db <path>         SQLite file               (default <data-dir>/relay.sqlite; env ZERON_RELAY_DB)
-  --user <name>       service user, systemd-unit only (default zeron)
+  --db <path>         SQLite file               (default <data-dir>/relay.sqlite; env NIA_RELAY_DB)
+  --user <name>       service user, systemd-unit only (default nia)
   -h, --help          this help
   -V, --version       print the version
 
 Install as a service:
-  sudo zeron-relay systemd-unit --data-dir /var/lib/zeron > /etc/systemd/system/zeron-relay.service
-  sudo systemctl enable --now zeron-relay
+  sudo nia-relay systemd-unit --data-dir /var/lib/nia > /etc/systemd/system/nia-relay.service
+  sudo systemctl enable --now nia-relay
 
-  zeron-relay launchd-plist > ~/Library/LaunchAgents/sh.zeron.relay.plist
-  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/sh.zeron.relay.plist
+  nia-relay launchd-plist > ~/Library/LaunchAgents/sh.nia.relay.plist
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/sh.nia.relay.plist
 `;
 }
 
@@ -275,7 +275,7 @@ export async function main(
     command = parseArgs(argv, env);
   } catch (error) {
     if (error instanceof UsageError) {
-      console.error(`zeron-relay: ${error.message}\n`);
+      console.error(`nia-relay: ${error.message}\n`);
       console.error(helpText());
       process.exitCode = 2;
       return;

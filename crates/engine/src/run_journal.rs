@@ -1,4 +1,4 @@
-//! Per-session on-disk event journal (port of zeron's `run-journal.ts`, JSONL-shaped).
+//! Per-session on-disk event journal (port of nia's `run-journal.ts`, JSONL-shaped).
 //!
 //! One append-only JSONL file per chat under `{data_dir}/journals/{chat_id}.jsonl`; each
 //! line is `{"seq": n, "event": AgentEvent}` with a monotonically increasing `seq`. The
@@ -32,7 +32,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use zeron_proto::{AgentEvent, ToolCall};
+use nia_proto::{AgentEvent, ToolCall};
 
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
@@ -274,7 +274,7 @@ impl RunJournal {
         validated_journal_path(&self.dir, chat_id, "stopped")
     }
 
-    /// Auto-resume revival budget (zeron `resumeAttempt`/`MAX_AUTO_RESUME`):
+    /// Auto-resume revival budget (nia `resumeAttempt`/`MAX_AUTO_RESUME`):
     /// persisted beside the journal so a run that CRASHES THE ENGINE cannot
     /// revive itself in an infinite boot loop. Stored as `{count} {last_ms}`;
     /// a ledger whose last revival is older than `since_ms` has expired (a
@@ -480,7 +480,7 @@ impl RunJournal {
     }
 
     /// Events with `seq > after_seq`, in order. A cursor ahead of the last issued seq is
-    /// from a previous era (file replaced) — falls back to a full replay, mirroring zeron.
+    /// from a previous era (file replaced) — falls back to a full replay, mirroring nia.
     pub fn replay(
         &self,
         chat_id: &str,
@@ -1003,7 +1003,7 @@ pub fn journal_paths(dir: &Path, chat_id: &str) -> Result<JournalFilePaths, Jour
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_proto::DoneStatus;
+    use nia_proto::DoneStatus;
 
     fn text(s: &str) -> AgentEvent {
         AgentEvent::TextDelta { text: s.into() }
