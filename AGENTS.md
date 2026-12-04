@@ -2,8 +2,6 @@
 
 给在这个仓库里工作的 AI agent 的说明：代码、命令、约定与边界。
 
-> `.gitignore` 排除了 `CLAUDE.md`、`.claude/`、`.agents/`：这些是本地的，不进仓库。Claude Code 读不到 `AGENTS.md`，本机放一个 `CLAUDE.md` 写着 `@AGENTS.md` 即可（同样不入库）。
-
 ## 这个项目是什么
 
 Nia —— 本地优先的多设备编码代理控制器。你在这台机器上驱动 Claude Code、Codex、Cursor、Devin、OpenCode、Grok、Hermes、Pi、Antigravity、Muse 等代理；会话留在本机，可选地通过自建 relay 在多设备间同步。
