@@ -555,6 +555,15 @@ struct TerminalIdParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ReadTerminalParams {
+    terminal_id: String,
+    /// Newest lines of output to return.
+    #[serde(default)]
+    lines: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SubscribeTerminalParams {
     terminal_id: String,
     #[serde(default)]
@@ -2553,6 +2562,8 @@ fn forwardable(method: &str) -> bool {
             | methods::RESIZE_TERMINAL
             | methods::CLOSE_TERMINAL
             | methods::TERMINAL_STATUS
+            | methods::LIST_TERMINALS
+            | methods::READ_TERMINAL
             // A command runs on the device it names.
             | methods::RUN_COMMAND
             | methods::READ_COMMAND_OUTPUT
@@ -5818,6 +5829,18 @@ impl RpcService for EngineRpc {
                     .status(&p.terminal_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
+            }
+            methods::LIST_TERMINALS => {
+                let chat = params.get("chatId").and_then(|c| c.as_str());
+                RpcReply::value(&self.terminals.list(chat))
+            }
+            methods::READ_TERMINAL => {
+                let p: ReadTerminalParams = parse_params(params)?;
+                let log = self
+                    .terminals
+                    .read(&p.terminal_id, p.lines)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&log)
             }
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;

@@ -166,7 +166,7 @@ test("the launcher's bands line up: the trigger, the tabs, the headings, the til
 	local _, key_end = edges(tree, enter)
 	expect(`count ends {count_end}`).to_be(`count ends {key_end}`)
 	-- Nothing typed: what to type, quiet, on the names' line.
-	expect(tree).to_contain('text "Search files, chats, attachments"')
+	expect(tree).to_contain('text "Search files, chats, terminals, attachments"')
 	local hint = edges(tree, "Search files") :: number
 	local name = edges(tree, 'text "chat"') :: number
 	expect(`hint at {hint}`).to_be(`hint at {name}`)
@@ -219,7 +219,7 @@ test("the launcher's top, its tabs and its keys are each centred on their band's
 	local row = 28
 	local mid = top + inset + row / 2
 	local _, ay, _, ah = find(tree, 'text "@"')
-	local _, hy, _, hh = find(tree, 'text "Search files, chats, attachments"')
+	local _, hy, _, hh = find(tree, 'text "Search files, chats, terminals, attachments"')
 	local _, cy, _, ch = find(tree, " results")
 	centred("@", ay, ah, mid)
 	centred("hint", hy, hh, mid)

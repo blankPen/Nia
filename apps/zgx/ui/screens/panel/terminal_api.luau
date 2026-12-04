@@ -8,6 +8,7 @@
 --   api.status(id, device)         { busy, exited }
 --   api.close(id, device)          the engine's terminal ended
 --   api.write(id, device, text)    typed into it, as from the keyboard
+--   api.list(target)               the terminals open there (composer `@`)
 --   api.term(key, options?)        zgx's session for `key` (ui.term)
 --   api.view(props)                zgx's terminal view (ui.terminal)
 
@@ -35,6 +36,12 @@ end
 
 function M.write(id: string, device: string?, text: string): any
 	return ui.call("terminal.write", { id = id, device = device, text = text })
+end
+
+-- The terminals open on `target`'s device (the chat's, when it names one):
+-- [{ id, chatId?, cwd, shell, cols, rows, busy, exited, idleSeconds }].
+function M.list(target: { chat: string?, device: string? }): any
+	return ui.call("terminal.list", { chat = target.chat, device = target.device })
 end
 
 function M.term(key: string, options: any?): any

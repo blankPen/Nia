@@ -773,6 +773,17 @@ files_stub.search = function(target: any, query: string): any
 	return settled(found)
 end
 
+-- The terminals the chat has open on its device, as the host lists them
+-- (screens/panel/terminal_api), asked as `@` opens.
+local TerminalApi = require("@app/screens/panel/terminal_api")
+local terminals_stub = TerminalApi :: any
+terminals_stub.list = function(target: any): any
+	note(`terminals:{target.chat or target.space or "?"}`)
+	return settled {
+		{ id = "t1", cwd = "/work/atlas", shell = "zsh", cols = 80, rows = 24, busy = false, exited = false, idleSeconds = 3 },
+	}
+end
+
 -- The agent's `/` commands and `$` skills, as the host lists them
 -- (screens/chat/invocations), each read noted.
 local Invocations = require("@app/screens/chat/invocations")
@@ -1873,6 +1884,10 @@ local panel_stub: any = (require :: any)("@app/screens/panel")
 panel_stub.open_file = function(session: any, path: string)
 	note(`open_file:{if type(session) == "table" then session.id else session}:{path}`)
 end
+-- A terminal a chat mentions, opened in that chat's panel.
+panel_stub.open_terminal = function(session: any, id: string, device: string?)
+	note(`open_terminal:{if type(session) == "table" then session.id else session}:{id}:{device or "here"}`)
+end
 -- The app taking web links (ds/links, as the shell sets it for "Open links
 -- in Nia"): each link opened is noted, nothing else happens.
 ui.command {
@@ -1915,6 +1930,21 @@ files_stub.reveal = function(target: any, path: string): any
 	note(`reveal:{target.chat}:{target.root}:{path}`)
 	return settled(nil)
 end
+-- A prompt that mentions an open terminal: its chip, and where clicking it
+-- opens that terminal (`open_terminal:`).
+ui.command {
+	id = "terminal_turn",
+	title = "A prompt mentioning a terminal",
+	run = function()
+		store.messages:push {
+			id = "tu1",
+			role = "user",
+			text = "Why did [zsh · atlas](nia-terminal:t1) fail?",
+			at = "Sep 8, 2:10 PM",
+			copy = "Why did zsh · atlas fail?",
+		}
+	end,
+}
 ui.command {
 	id = "link_turn",
 	title = "A turn with file links",

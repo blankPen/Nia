@@ -32,6 +32,9 @@ loro.workspace = true
 tokio.workspace = true
 futures.workspace = true
 nia-term-link.workspace = true
+# ReadTerminal renders a terminal's replay window through the same emulator
+# the app draws with.
+nia-term.workspace = true
 async-trait.workspace = true
 # Agents' Nia MCP tools, served by the engine itself (`nia_mcp::http`).
 nia-mcp.workspace = true

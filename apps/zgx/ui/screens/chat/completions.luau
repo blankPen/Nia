@@ -1,6 +1,7 @@
 -- What a chat's composer offers as `@`, `/` and `$` are typed, for whichever
 -- composer shows that chat (the chat page's, a side chat's): the files of where
--- it works, the agent's commands and skills, then Nia's own.
+-- it works, the other chats and the terminals it has open, the agent's
+-- commands and skills, then Nia's own.
 --
 --   local c = Completions.bind { key, text, agent, target, files, in_chat, run }
 --   ds.Composer { mentions = c.lists, on_mention = c.on_mention,
@@ -17,6 +18,8 @@ local files = require("@app/screens/files/api")
 local sessions = require("@account/sessions")
 local Carried = require("@app/screens/chat/carried")
 local ChatLinks = require("@app/screens/chat/chat_links")
+local TerminalLinks = require("@app/screens/chat/terminal_links")
+local TerminalApi = require("@app/screens/panel/terminal_api")
 local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
 local mentions = require("@ds/composer_mentions")
@@ -61,11 +64,12 @@ export type Bind = {
 	chat: (() -> string?)?,
 }
 
--- `@`'s sections, in their order: the chat's files, other chats, what the
--- draft carries.
+-- `@`'s sections, in their order: the chat's files, other chats, the
+-- terminals it has open, what the draft carries.
 local SECTIONS = {
 	{ id = "files", key = "chat.composer.mention_sections.files" },
 	{ id = "chats", key = "chat.composer.mention_sections.chats" },
+	{ id = "terminals", key = "chat.composer.mention_sections.terminals" },
 	{ id = "attachments", key = "chat.composer.mention_sections.attachments" },
 }
 
@@ -114,6 +118,36 @@ function M.bind(b: Bind): { [string]: any }
 						else nil,
 					icon = "side-chat",
 					link = ChatLinks.link(title, c.id),
+				})
+			end
+		end
+		return out
+	end
+	-- The terminals this chat has open on its device: each by its shell and
+	-- folder; picked, Nia's terminal mention. Read as `@` opens, kept after.
+	local terminals = ui.state(`{b.key}_terminals`, {} :: { any })
+	local terminals_for = ui.state(`{b.key}_terminals_for`, nil :: string?)
+	local function terminal_items(): { any }
+		local out = {}
+		for _, t in terminals:get() do
+			local folder = string.match(t.cwd or "", "([^/]+)/?$") or t.cwd or ""
+			local shell = if type(t.shell) == "string" then t.shell else ""
+			local raw = if shell ~= "" and folder ~= ""
+				then `{shell} · {folder}`
+				elseif folder ~= ""
+				then folder
+				else shell
+			local label = TerminalLinks.title(raw)
+			local link = TerminalLinks.link(label, t.id)
+			if link then
+				table.insert(out, {
+					section = "terminals",
+					value = word(label),
+					label = label,
+					-- (Where it runs.)
+					detail = t.cwd,
+					icon = "terminal",
+					link = link,
 				})
 			end
 		end
@@ -172,6 +206,9 @@ function M.bind(b: Bind): { [string]: any }
 		if at_typed:get() then
 			for _, c in chats() do
 				table.insert(at, c)
+			end
+			for _, t in terminal_items() do
+				table.insert(at, t)
 			end
 		end
 		for _, a in attachments() do
@@ -275,6 +312,36 @@ function M.bind(b: Bind): { [string]: any }
 			end, function()
 				sources:set { ["@"] = {}, ["/"] = {}, ["$"] = {} }
 			end)
+		end)
+	end)
+	-- The terminals the chat has open are read once as `@` opens (the last
+	-- list showing meanwhile), and again for another chat or device.
+	ui.effect(function()
+		local t = Draft.end_token(b.text)
+		if not t or t.trigger ~= "@" then
+			-- (The next `@` reads them again: one may have opened, or closed.)
+			if terminals_for:peek() ~= nil then
+				terminals_for:set(nil)
+			end
+			return
+		end
+		local target: any = b.files()
+		if not target then
+			return
+		end
+		local key = `{target.device or ""}:{target.chat or target.space or ""}`
+		if key == terminals_for:peek() then
+			return
+		end
+		terminals_for:set(key)
+		TerminalApi.list({ chat = target.chat, device = target.device }):after(function(found: any)
+			if terminals_for:peek() == key then
+				terminals:set(found or {})
+			end
+		end, function()
+			if terminals_for:peek() == key then
+				terminals:set({})
+			end
 		end)
 	end)
 	local sections = {}
