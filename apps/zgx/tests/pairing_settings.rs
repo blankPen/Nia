@@ -58,7 +58,7 @@ fn a_pairing_status_opens_the_section() {
         &mut app,
         "settings_pairing",
         r#"{"deviceId":"ab12ab12ab12ab12ab12ab12ab12ab12","groupId":null,"paired":false,
-            "name":"Test Mac","relayUrl":"http://127.0.0.1:27641"}"#,
+            "name":"Test Mac","relayUrl":"http://127.0.0.1:28641"}"#,
     );
     set(&mut app, "settings_pairing_enabled", r#"true"#);
     assert_eq!(app.error(), None, "the pairing section failed to build");

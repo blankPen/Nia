@@ -23,7 +23,7 @@ From npm — this is the short path:
 
 ```sh
 npm i -g nia-relay            # no dependencies; Node ≥ 22.18
-nia-relay                     # [relay] listening on http://127.0.0.1:27641
+nia-relay                     # [relay] listening on http://127.0.0.1:28641
 nia-relay --help
 ```
 
@@ -42,8 +42,8 @@ npm start                # db ./nia-relay.sqlite
 Then point the app at it (the default already is that address):
 
 ```sh
-NIA_RELAY_URL=http://127.0.0.1:27641 nia        # CLI / headless
-NIA_RELAY_URL=http://127.0.0.1:27641 nia-zgx    # desktop app
+NIA_RELAY_URL=http://127.0.0.1:28641 nia        # CLI / headless
+NIA_RELAY_URL=http://127.0.0.1:28641 nia-zgx    # desktop app
 ```
 
 The pairing code is generated **on the device**, never by the relay: open
@@ -71,7 +71,7 @@ nia-relay systemd-unit --user nia --data-dir /var/lib/nia \
   | sudo tee /etc/systemd/system/nia-relay.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now nia-relay
-curl -s http://127.0.0.1:27641/health   # {"ok":true,"service":"nia-relay"}
+curl -s http://127.0.0.1:28641/health   # {"ok":true,"service":"nia-relay"}
 journalctl -u nia-relay -f            # logs
 ```
 
@@ -90,7 +90,7 @@ Type=simple
 User=nia
 Group=nia
 WorkingDirectory=/var/lib/nia
-ExecStart=/usr/bin/node /usr/local/lib/node_modules/nia-relay/dist/bin/nia-relay.js --host 127.0.0.1 --port 27641 --db /var/lib/nia/relay.sqlite
+ExecStart=/usr/bin/node /usr/local/lib/node_modules/nia-relay/dist/bin/nia-relay.js --host 127.0.0.1 --port 28641 --db /var/lib/nia/relay.sqlite
 Restart=on-failure
 RestartSec=3
 # The relay keeps ciphertext only, but it is still the one place devices trust:
@@ -115,7 +115,7 @@ The relay is an ordinary long-running Node process, so pm2 runs it too:
 
 ```sh
 pm2 start "$(which nia-relay)" --name nia-relay -- \
-  --host 127.0.0.1 --port 27641 --db /var/lib/nia/relay.sqlite
+  --host 127.0.0.1 --port 28641 --db /var/lib/nia/relay.sqlite
 pm2 save && pm2 startup      # start it again after a reboot
 ```
 
@@ -134,7 +134,7 @@ package outside `/home` (a system NodeSource/nvm-free install is simplest).
 
 ```caddyfile
 relay.example.com {
-    reverse_proxy 127.0.0.1:27641
+    reverse_proxy 127.0.0.1:28641
 }
 ```
 
@@ -150,7 +150,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/relay.example.com/privkey.pem;
 
     location / {
-        proxy_pass http://127.0.0.1:27641;
+        proxy_pass http://127.0.0.1:28641;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";

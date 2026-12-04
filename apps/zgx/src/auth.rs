@@ -20,7 +20,7 @@
 //!     onboarding already read as unavailable there).
 //!
 //! The relay is configurable: `NIA_RELAY_URL` (`NIA_ZGX_EDGE` and
-//! `NIA_EDGE_URL` still work as aliases), else `http://127.0.0.1:27641`.
+//! `NIA_EDGE_URL` still work as aliases), else `http://127.0.0.1:28641`.
 //! Nia.app's beta and a development build differ only in which engine they
 //! start, not in which server they talk to.
 //!
@@ -93,7 +93,7 @@ struct Env {
 /// Where the relay lives. The hosted Workers edge is gone: the app talks to
 /// the self-hosted relay, whose address is configurable.
 ///
-///   NIA_RELAY_URL   the relay's base URL (http://127.0.0.1:27641)
+///   NIA_RELAY_URL   the relay's base URL (http://127.0.0.1:28641)
 ///   NIA_ZGX_EDGE    the variable this app used before the relay
 pub struct Endpoint {
     pub name: &'static str,
@@ -322,7 +322,7 @@ mod endpoint_tests {
     fn without_an_override_the_relay_is_the_default() {
         let at = endpoint_with(|_| None, None);
         assert_eq!(at.relay, nia_cli::DEFAULT_RELAY_URL);
-        assert_eq!(nia_cli::DEFAULT_RELAY_URL, "http://127.0.0.1:27641");
+        assert_eq!(nia_cli::DEFAULT_RELAY_URL, "http://127.0.0.1:28641");
     }
 
     #[test]

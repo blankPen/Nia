@@ -28,7 +28,7 @@ pub const EARLY_REFRESH_SECS: i64 = 60;
 
 /// The self-hosted relay's default address: the placeholder every deployment
 /// overrides with its own (`NIA_RELAY_URL`; the engine's config carries it).
-pub const DEFAULT_RELAY_URL: &str = "http://127.0.0.1:27641";
+pub const DEFAULT_RELAY_URL: &str = "http://127.0.0.1:28641";
 /// The WorkOS client id to authorize with, when a deployment has one. Empty
 /// by default: account sign-in needs a provider of its own, and device
 /// pairing — the identity this build uses — needs none.

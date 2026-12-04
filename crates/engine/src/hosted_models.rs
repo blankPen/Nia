@@ -38,7 +38,7 @@ pub const TTL: Duration = Duration::from_secs(6 * 60 * 60);
 /// After a failed fetch, wait this long before the next try.
 const RETRY: Duration = Duration::from_secs(30 * 60);
 const TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_EDGE: &str = "http://127.0.0.1:27641";
+const DEFAULT_EDGE: &str = "http://127.0.0.1:28641";
 
 // ── format ──────────────────────────────────────────────────────────────
 

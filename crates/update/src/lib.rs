@@ -2888,8 +2888,8 @@ mod tests {
     #[test]
     fn a_local_edge_serves_its_own_feed_and_another_never_does() {
         assert_eq!(
-            loopback_feed("http://127.0.0.1:27641").as_deref(),
-            Some("http://127.0.0.1:27641/releases")
+            loopback_feed("http://127.0.0.1:28641").as_deref(),
+            Some("http://127.0.0.1:28641/releases")
         );
         assert_eq!(
             loopback_feed("http://localhost:8080/").as_deref(),

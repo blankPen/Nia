@@ -41,7 +41,7 @@ local photo_n = 0
 -- The relay's address, as Settings keeps it, and what it answers: "relay",
 -- "no_relay" or "offline" (a host named "offline.example" answers nothing,
 -- "notrelay.example" something that isn't a relay).
-local relay_url = "http://127.0.0.1:27641"
+local relay_url = "http://127.0.0.1:28641"
 local relay_source = "default"
 local relay_reach = "relay"
 

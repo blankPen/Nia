@@ -546,7 +546,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
 
 /** `node src/server.ts` — the self-hosted default. */
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const port = Number(process.env.NIA_RELAY_PORT ?? 27641);
+  const port = Number(process.env.NIA_RELAY_PORT ?? 28641);
   const host = process.env.NIA_RELAY_HOST ?? "127.0.0.1";
   const database = process.env.NIA_RELAY_DB ?? "nia-relay.sqlite";
   const relay = createRelay({ database });

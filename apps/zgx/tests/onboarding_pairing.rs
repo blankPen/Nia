@@ -32,7 +32,7 @@ fn setup_account(account: &'static str) -> TestApp {
         host.async_action("account.pairing_status", |_| async {
             Ok(json(
                 r#"{"deviceId":"ab12ab12ab12ab12ab12ab12ab12ab12","groupId":null,
-                    "paired":false,"name":"Test Mac","relayUrl":"http://127.0.0.1:27641"}"#,
+                    "paired":false,"name":"Test Mac","relayUrl":"http://127.0.0.1:28641"}"#,
             ))
         });
         host.async_action("account.pairing_code", |_| async {

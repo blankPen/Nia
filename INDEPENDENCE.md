@@ -67,7 +67,7 @@ self-hosted feed.
 is gone. Releases are GitHub Releases, and the manifest, the per-version
 manifest and `latest.txt` are published beside the artifacts.
 
-**The relay address.** The engine's default relay is `http://127.0.0.1:27641`
+**The relay address.** The engine's default relay is `http://127.0.0.1:28641`
 (a relay on the machine itself), configurable with `NIA_RELAY_URL`. The iOS
 app reads its relay from the `NIARelayURL` Info.plist key.
 
@@ -83,7 +83,7 @@ from a host the deployment names in `NIA_HOSTED_MODELS_HOST`. Unset means off.
 
 | Variable | Effect |
 | --- | --- |
-| `NIA_RELAY_URL` | The relay's base URL (default `http://127.0.0.1:27641`). |
+| `NIA_RELAY_URL` | The relay's base URL (default `http://127.0.0.1:28641`). |
 | `NIA_RELEASES_URL` | The release feed's base URL, for a deployment that hosts its own releases. |
 | `NIA_BETA_RELEASES_URL` | The beta feed's base URL, when it is not the stable feed's `beta/`. |
 | `NIA_WORKOS_CLIENT_ID` | The WorkOS client id, for a deployment with one. |

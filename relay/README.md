@@ -16,7 +16,7 @@ From npm (the package has no dependencies; Node ≥ 22.18):
 
 ```sh
 npm i -g nia-relay
-nia-relay                    # http://127.0.0.1:27641, db ~/.nia/relay.sqlite
+nia-relay                    # http://127.0.0.1:28641, db ~/.nia/relay.sqlite
 nia-relay --help
 npx nia-relay               # try it without installing
 ```
@@ -26,7 +26,7 @@ From a checkout:
 ```sh
 cd relay
 npm test            # node --test (no dependencies to install)
-npm start           # http://127.0.0.1:27641, db ./nia-relay.sqlite
+npm start           # http://127.0.0.1:28641, db ./nia-relay.sqlite
 npm install && npm run typecheck   # optional: full TypeScript check
 ```
 
@@ -41,7 +41,7 @@ Environment (flags win over these):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NIA_RELAY_PORT` | `27641` | Listen port |
+| `NIA_RELAY_PORT` | `28641` | Listen port |
 | `NIA_RELAY_HOST` | `127.0.0.1` | Listen host |
 | `NIA_RELAY_DB` | `~/.nia/relay.sqlite` (`nia-relay` CLI) / `nia-relay.sqlite` (`npm start`) | SQLite path |
 
@@ -248,7 +248,7 @@ Device identity, device auth, `/pair/*`, key delivery, the group-scoped registry
 room, the device room (frames, liveness, supersede, control errors, durable
 nudges, sidecars) and the chat2 room (log relay, checkpoints, tails, diffs) are
 implemented and tested. The hosted Workers edge is gone: this relay is the only
-server, and the engine/CLI/desktop app default to `http://127.0.0.1:27641`
+server, and the engine/CLI/desktop app default to `http://127.0.0.1:28641`
 (`NIA_RELAY_URL` overrides it). Two surfaces the edge used to carry have no
 relay route yet — `/plugin-keys` (so plugin authorship reads as unknown) and
 error telemetry (opt-in via `NIA_TELEMETRY_URL`).
