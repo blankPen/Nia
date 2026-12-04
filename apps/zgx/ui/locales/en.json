@@ -1104,15 +1104,17 @@
         "all": "Nothing to mention yet",
         "files": "No files",
         "chats": "No other chats",
+        "terminals": "No open terminals",
         "attachments": "Nothing attached to this message"
       },
       "none": {
         "all": "Nothing matches “{q}”",
         "files": "No files match “{q}”",
         "chats": "No chats match “{q}”",
+        "terminals": "No terminals match “{q}”",
         "attachments": "No attachments match “{q}”"
       },
-      "placeholder": "Search files, chats, attachments"
+      "placeholder": "Search files, chats, terminals, attachments"
     }
   },
   "settings": {
@@ -2935,6 +2937,9 @@
     "chat_links": {
       "untitled": "Untitled chat"
     },
+    "terminal_links": {
+      "untitled": "Terminal"
+    },
     "invocations": {
       "couldnt_list": "Commands couldn't be listed"
     },
@@ -3000,6 +3005,7 @@
       "mention_sections": {
         "files": "Files",
         "chats": "Chats",
+        "terminals": "Terminals",
         "attachments": "Attachments"
       },
       "attachment_kind": {

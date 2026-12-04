@@ -210,7 +210,9 @@ pub fn harness_prompt(text: &str, harness: crate::HarnessId) -> String {
     // Browser annotations become plain text blocks for every provider.
     let text = crate::annotation::annotation_prompt(&crate::file_mentions::file_mention_prompt(
         &crate::attachment_mentions::attachment_mention_prompt(
-            &crate::chat_mentions::chat_mention_prompt(text),
+            &crate::chat_mentions::chat_mention_prompt(
+                &crate::terminal_mentions::terminal_mention_prompt(text),
+            ),
         ),
     ));
     if harness == crate::HarnessId::Codex {
@@ -325,6 +327,18 @@ mod tests {
                 "compare Image 1 with Image 3",
                 "{harness:?}"
             );
+        }
+    }
+
+    #[test]
+    fn terminal_chips_reach_every_provider_as_a_readable_reference() {
+        let raw = format!(
+            "why did {} fail?",
+            crate::terminal_mentions::terminal_mention_link("t1", "zsh · nia").unwrap()
+        );
+        let expected = "why did the open terminal \"zsh · nia\" (terminal id t1; read its output with the Nia read_terminal tool) fail?";
+        for harness in HARNESSES {
+            assert_eq!(harness_prompt(&raw, harness), expected, "{harness:?}");
         }
     }
 

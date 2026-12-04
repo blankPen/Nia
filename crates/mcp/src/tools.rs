@@ -26,6 +26,7 @@ mod commands;
 mod delegation;
 mod mcp_servers;
 mod plugins;
+mod terminals;
 mod themes;
 pub use plugins::ListedTool;
 pub(crate) use plugins::is_plugin_tool_name;
@@ -401,6 +402,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(plugins::catalog());
     tools.extend(themes::catalog());
     tools.extend(commands::catalog());
+    tools.extend(terminals::catalog());
     tools.extend(mcp_servers::catalog());
     tools
 }
@@ -1219,7 +1221,7 @@ impl Tools {
 
     /// Tool definitions returned for MCP `tools/list`. When `compact_bridge`
     /// is enabled and `full_override` is false, returns only the 2 compact
-    /// bridge tools (~850 bytes total) instead of the full 58-tool catalog.
+    /// bridge tools (~850 bytes total) instead of the full catalog.
     /// CLI callers pass `full_override = true` (`X-Nia-Cli: 1`).
     pub async fn list_for_mcp(&self, full_override: bool) -> Vec<ListedTool> {
         self.list_for_mcp_with_source(full_override, None)
@@ -1345,6 +1347,9 @@ impl Tools {
             }
             command if commands::NAMES.contains(&command) => {
                 return self.commands(command, args).await;
+            }
+            terminal if terminals::NAMES.contains(&terminal) => {
+                return self.terminals(terminal, args).await;
             }
             theme if themes::NAMES.contains(&theme) => {
                 return self.themes(theme, args).await;
