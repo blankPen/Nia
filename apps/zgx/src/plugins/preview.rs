@@ -98,6 +98,12 @@ pub const BLOCKED: &[&str] = &[
     "home.save_action",
     "sessions.delete",
     "sessions.remove_device",
+    // (What your chats and your devices are called: a preview renames
+    // nothing of yours.)
+    "sessions.rename",
+    "sessions.rename_project",
+    "sessions.rename_device",
+    "sessions.set_project_icon",
     "projects.clone",
     "projects.delete",
     "engine.restart",

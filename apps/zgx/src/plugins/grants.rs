@@ -33,6 +33,10 @@ pub const FILES_SLOTS: &[&str] = &["git.branch", "git.commit", "git.commit.face"
 
 /// What the app shows every plugin to read and follow. The app writes them
 /// (screens/plugins); plugins may read them, and write none.
+///
+/// (The shared state is one store, every script's: a plugin that names
+/// another key of the app's reads it too, and writes it. These are the keys
+/// a plugin is *meant* to have; see the note in `plugins/mod.rs`.)
 pub const SHARED_READ: &[&str] = &[
     "nia.route",
     "nia.appearance",

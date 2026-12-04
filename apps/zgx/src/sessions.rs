@@ -870,7 +870,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let id = args.field("id").map(text).unwrap_or_default();
         let title = args.field("title").map(text).unwrap_or_default();
         let params = json!({ "op": "renameChat", "chatId": id, "title": title.trim() });
-        async move { a.mutate(params).await.map_err(String::from) }
+        { let allowed = crate::plugins::preview::refuse("sessions.rename"); async move {
+            allowed?;
+            a.mutate(params).await.map_err(String::from)
+        } }
     });
     let a = s.clone();
     crate::plugins::app_async_action(&host, "sessions.rename_project", move |args| {
@@ -878,7 +881,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let id = args.field("id").map(text).unwrap_or_default();
         let name = args.field("name").map(text).filter(|n| !n.trim().is_empty());
         let params = json!({ "op": "renameSpace", "spaceId": id, "name": name });
-        async move { a.mutate(params).await.map_err(String::from) }
+        { let allowed = crate::plugins::preview::refuse("sessions.rename_project"); async move {
+            allowed?;
+            a.mutate(params).await.map_err(String::from)
+        } }
     });
     // A project's picture, whole (`SetSpaceIcon`): an emoji or an image's
     // URL, and a hue; none of them, its default tile again.
@@ -887,12 +893,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let part = |key: &str| args.field(key).map(text).filter(|v| !v.trim().is_empty());
         let icon = json!({ "emoji": part("emoji"), "image": part("image"), "hue": part("hue") });
         let params = json!({ "op": "setSpaceIcon", "spaceId": id, "icon": icon });
-        async move {
+        { let allowed = crate::plugins::preview::refuse("sessions.set_project_icon"); async move {
+            allowed?;
             match engine::get().call("Mutate", params).await {
                 Ok(_) => Ok(Value::Nil),
                 Err(error) => Err(icon_fail(&error).to_string()),
             }
-        }
+        } }
     });
     let a = s.clone();
     crate::plugins::app_async_action(&host, "sessions.rename_device", move |args| {
@@ -900,12 +907,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let id = args.field("id").map(text).unwrap_or_default();
         let name = args.field("name").map(text).unwrap_or_default();
         let params = json!({ "op": "renameDevice", "deviceId": id, "name": name.trim() });
-        async move {
+        { let allowed = crate::plugins::preview::refuse("sessions.rename_device"); async move {
+            allowed?;
             if name.trim().is_empty() {
                 return Err("invalid".to_string());
             }
             a.mutate(params).await.map_err(String::from)
-        }
+        } }
     });
     // Another of your devices removed from the account (`RemoveDevice`): its
     // chats and projects stay. Refused, in a word the page says plainly: this

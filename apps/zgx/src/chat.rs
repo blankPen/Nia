@@ -1241,7 +1241,10 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let lanes: Rc<RefCell<HashMap<String, Rc<View>>>> = Rc::default();
     {
         let (lanes, host) = (lanes.clone(), host.clone());
-        host.clone().action("chat.open_lane", move |args| {
+        // (The app's own: a plugin opens no lane of its own, and reads no
+        // lane's states.)
+        let watched = host.clone();
+        crate::plugins::app_action(&watched, "chat.open_lane", move |args| {
             let slot = args.field("slot").map(text).unwrap_or_default();
             if slot.is_empty() {
                 return;

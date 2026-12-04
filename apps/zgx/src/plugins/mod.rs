@@ -20,11 +20,10 @@
 //! rewritten as you switch or save and reloaded in place.
 //!
 //! What plugins reach of Nia, besides the hooks and screens zgx gives
-//! them: read-only shared state the app keeps (`grants::SHARED_READ`,
-//! screens/plugins), the app's own state that only an allowed plugin may
-//! read (`grants::SHARED_GATED`, kept by the host, asked by `nia.gated`),
-//! the two app actions it may call (`grants::ACTIONS`; every other action of
-//! the app's is closed to it), and their own calls and actions,
+//! them: the app's own state that only an allowed plugin may read
+//! (`grants::SHARED_GATED`, kept by the host, asked by `nia.gated`), the two
+//! app actions it may call (`grants::ACTIONS`; every other action of the
+//! app's is closed to it), and their own calls and actions,
 //! `plugin.<id>.*`:
 //!
 //! - `plugin.<id>.calls` (its own state, read only): what's waiting for
@@ -36,6 +35,17 @@
 //!   until it says it heard them (`plugin.<id>.ack(seq)`);
 //!   `plugin.<id>.send { to, data }` sends (`PluginSend`).
 //! - `plugin.<id>.menus(items)`: its menu items; `plugin.<id>.toast(text)`.
+//!
+//! The shared state (`ui.shared`) is one store, every script's, in zgx 0.2
+//! as in 0.1: a plugin that names a key of the app's (`chat.messages`,
+//! `chat.draft`, `account`, …) reads it, and writes it. What the app
+//! shows every plugin to read and follow (`grants::SHARED_READ`,
+//! screens/plugins) is what it *means* to share; the rest of the app's own
+//! state is not closed to a plugin yet. Closing it is a naming problem,
+//! not a permission one: the keys the app keeps its own under must be
+//! names no plugin can guess (or the store must be per script, which is
+//! zgx's to give). Until then, a plugin is as trusted as the one who
+//! installed it, as far as the app's own data goes.
 //!
 //! Allowing a plugin happens in a window of its own (`consent`).
 
@@ -405,18 +415,22 @@ pub fn app_action(host: &ScriptHost, name: impl Into<String>, action: impl Fn(Va
 /// promise would show in the window.
 pub fn app_async_action<F, Fut>(host: &ScriptHost, name: impl Into<String>, action: F)
 where
-    F: Fn(Value) -> Fut + 'static,
+    F: Fn(Value) -> Fut + Clone + 'static,
     Fut: std::future::Future<Output = Result<Value, String>> + 'static,
 {
     let watched = host.clone();
     host.async_action(name, move |arg| {
+        // The caller is read as the call is taken (an awaited action's body
+        // runs after `calling_script()` is cleared), and the body itself
+        // runs only for a caller allowed it: a refused call does nothing
+        // of the action, not even the part before its future.
         let allowed = calling_plugin(&watched).is_none();
-        let future = action(arg);
+        let action = action.clone();
         async move {
             if !allowed {
                 return Ok(Value::Nil);
             }
-            future.await
+            action(arg).await
         }
     });
 }
@@ -2529,19 +2543,21 @@ impl Bridge {
     /// other script may call it (`own_may`).
     fn own_async_action<F, Fut>(&self, id: &str, name: &str, action: F)
     where
-        F: Fn(Value) -> Fut + 'static,
+        F: Fn(Value) -> Fut + Clone + 'static,
         Fut: std::future::Future<Output = Result<Value, String>> + 'static,
     {
         let me = Rc::downgrade(&self.me());
         let id = id.to_string();
         self.host.async_action(format!("plugin.{id}.{name}"), move |arg| {
+            // (As `app_async_action`: the permission is read as the call is
+            // taken, and the body runs only for a caller allowed it.)
             let allowed = me.upgrade().is_some_and(|b| b.own_may(&id));
-            let future = action(arg);
+            let action = action.clone();
             async move {
                 if !allowed {
                     return Err("This plugin wasn't allowed to do that".to_string());
                 }
-                future.await
+                action(arg).await
             }
         });
     }

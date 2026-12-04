@@ -598,6 +598,9 @@ return ui.component(function(props: Props): Node
 					table.insert(out, {
 						value = a.id,
 						label = a.email,
+						-- (Its own: the address is drawn private, as
+						-- PrivateText does, when the setting says so.)
+						private = true,
 						disabled = not a.active and not a.can_switch,
 						description = if words[1] ~= "" and words[2] ~= ""
 							then `{words[1]} · {words[2]}`

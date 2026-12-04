@@ -11,23 +11,6 @@
 # on.
 #
 # ---------------------------------------------------------------------------
-# rust: a synced chat republished without its last rows and whole again, within
-# two frames (Meanwhile::LastRowsDroppedOnce). The list drops a gone row's
-# measured height and gives the row back an estimate, and the estimate for the
-# chat's long last reply is far past where the row lays out (its runs: about
-# 3,600 points against the 1,511 measured), so the frame the rows come back,
-# with the view at the end the list follows, shows nothing; the row rebuilt
-# that frame is empty too, its contents landing the frame after. The app can't
-# hold the rows (it would copy the whole list each change) or give their height
-# (a measured list takes estimates for rows it has not measured; `heights` rows
-# would stop sizing themselves), and asking the list to scroll can't help: the
-# reveal places by the same estimate. The frame after, the rows are measured
-# and the end shows. Waits on zgx: a measured list keeping a row's height (and
-# contents) when the row leaves and comes back. The same chat without a
-# republish (`a_long_chat_…`) passes and still runs.
-rust: transcript_scroll_tests::a_synced_chat_scrolled_up_from_its_end_passes_through_every_message
-#
-# ---------------------------------------------------------------------------
 # luau: three Settings tests name rows their screens don't draw. The screens
 # and the tests came from the same fork point, and the tests run ahead of the
 # screens there too (upstream's own list said every test passed, which these
