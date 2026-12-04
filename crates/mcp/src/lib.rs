@@ -16,16 +16,25 @@
 //! environment. Every send from such an agent is then attributed to its
 //! originating chat, and a chat can never message itself.
 
+pub mod cli;
 pub mod http;
 mod jsonrpc;
+pub mod pool;
 pub mod proxy;
 mod tools;
 mod transcript;
 mod nia;
 
 pub use http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
-pub use jsonrpc::serve_stdio;
-pub use tools::{ListedTool, ToolDef, Tools};
+pub use jsonrpc::{cli_instructions, serve_stdio};
+pub use pool::{
+    ExternalMcpPool, PoolFuture, PooledCallResult, PooledServerInfo, PooledToolSchema,
+    PooledToolSummary,
+};
+pub use tools::{
+    AuthenticatedToolDispatch, BlockingWaitObserver, ListedTool, ToolDef, ToolDispatchObserver,
+    Tools,
+};
 pub use transcript::{RenderOptions, RenderedMessage, render_entries};
 pub use nia::{Delegation, Origin, Nia};
 
@@ -49,7 +58,7 @@ impl McpConfig {
     /// Resolve from the process environment: `NIA_IPC_PORT` /
     /// `NIA_DATA_DIR` for the engine, `NIA_CHAT_ID` / `NIA_DEVICE_ID`
     /// for the originating chat. The first two also read the legacy
-    /// `ZERON_` names (crates/env).
+    /// `NIA_` names (crates/env).
     pub fn from_env() -> Self {
         let ipc_port = nia_env::var("IPC_PORT")
             .and_then(|p| p.parse().ok())
