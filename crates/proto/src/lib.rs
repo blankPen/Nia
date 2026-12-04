@@ -26,6 +26,7 @@ pub mod relay_gen;
 pub mod providers;
 pub mod run_errors;
 pub mod sidebar_pins;
+pub mod terminal_mentions;
 pub mod view;
 pub mod voice;
 pub mod workspace;

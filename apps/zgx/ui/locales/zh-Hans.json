@@ -1104,15 +1104,17 @@
         "all": "暂无可提及的内容",
         "files": "没有文件",
         "chats": "没有其他对话",
+        "terminals": "没有打开的终端",
         "attachments": "这条消息没有附件"
       },
       "none": {
         "all": "没有与“{q}”匹配的内容",
         "files": "没有与“{q}”匹配的文件",
         "chats": "没有与“{q}”匹配的对话",
+        "terminals": "没有与“{q}”匹配的终端",
         "attachments": "没有与“{q}”匹配的附件"
       },
-      "placeholder": "搜索文件、对话和附件"
+      "placeholder": "搜索文件、对话、终端和附件"
     }
   },
   "settings": {
@@ -2935,6 +2937,9 @@
     "chat_links": {
       "untitled": "未命名对话"
     },
+    "terminal_links": {
+      "untitled": "终端"
+    },
     "invocations": {
       "couldnt_list": "无法列出命令"
     },
@@ -3000,6 +3005,7 @@
       "mention_sections": {
         "files": "文件",
         "chats": "对话",
+        "terminals": "终端",
         "attachments": "附件"
       },
       "attachment_kind": {

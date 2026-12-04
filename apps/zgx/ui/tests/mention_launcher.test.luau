@@ -1,6 +1,7 @@
 -- The composer's `@` list as a launcher (ds/mention_launcher,
--- screens/chat/completions): the chat's files, its other chats and what the
--- draft carries, in sections under scopes (All, Files, Chats, Attachments)
+-- screens/chat/completions): the chat's files, its other chats, the terminals
+-- it has open and what the draft carries, in sections under scopes (All,
+-- Files, Chats, Terminals, Attachments)
 -- that Tab and Shift+Tab go through; what's typed narrows every section;
 -- each scope says when it has nothing. A pick inserts a file's mention, a
 -- chat's, or a reference to what's attached, which goes out as
@@ -60,7 +61,7 @@ test("`@` opens the launcher: what's typed and how many match, the scopes, the s
 	app:type(BOX, "@")
 	settle(app)
 	local tree = app:tree("#mention-launcher")
-	for _, tab in { "All", "Files", "Chats", "Attachments" } do
+	for _, tab in { "All", "Files", "Chats", "Terminals", "Attachments" } do
 		expect(tree).to_contain(`tab "{tab}"`)
 	end
 	local shown = rows(app)
@@ -91,6 +92,11 @@ test("Tab and Shift+Tab go through the scopes, each listing its own kind; the ar
 	local chats = rows(app)
 	expect(chats).to_contain("Long chat")
 	expect(chats).never.to_contain("chat.rs")
+	app:key("Tab")
+	settle(app)
+	local terminals = rows(app)
+	expect(terminals).to_contain("zsh · atlas")
+	expect(terminals).never.to_contain("Long chat")
 	app:key("Tab")
 	settle(app)
 	local attached = rows(app)
@@ -147,7 +153,7 @@ test("each scope says when it has nothing, and when nothing matches", function()
 	local app = chat()
 	app:type(BOX, "@")
 	settle(app)
-	for _ = 1, 3 do
+	for _ = 1, 4 do
 		app:key("Tab")
 	end
 	settle(app)
@@ -155,6 +161,9 @@ test("each scope says when it has nothing, and when nothing matches", function()
 	app:type(BOX, "zzzz")
 	settle(app)
 	expect(app:tree("#mention-launcher")).to_contain("No attachments match “zzzz”")
+	app:key("shift+Tab")
+	settle(app)
+	expect(app:tree("#mention-launcher")).to_contain("No terminals match “zzzz”")
 	app:key("shift+Tab")
 	settle(app)
 	expect(app:tree("#mention-launcher")).to_contain("No chats match “zzzz”")
@@ -177,6 +186,21 @@ test("a file picked goes as its mention, a chat as Nia's chat link", function()
 	local calls = app:state("calls")
 	expect(calls).to_contain("nia-file:")
 	expect(calls).to_contain("[Long chat](nia-chat:s1)")
+end)
+
+test("an open terminal picked goes as Nia's terminal link", function()
+	local app = chat()
+	app:type(BOX, "@zsh")
+	settle(app)
+	expect(rows(app)).to_contain("zsh · atlas")
+	app:key("Enter")
+	settle(app)
+	expect(app:text(BOX)).to_contain("zsh-atlas")
+	app:key("Enter")
+	settle(app)
+	expect(app:wait('~"zsh"', { timeout_ms = 2000 })).to_be(true)
+	expect(app:state("calls")).to_contain("[zsh · atlas](nia-terminal:t1)")
+	expect(app:error()).to_be(nil)
 end)
 
 test("what's attached, picked, goes as its mention by name; removing it deletes its inline chip", function()

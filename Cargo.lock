@@ -3873,6 +3873,7 @@ dependencies = [
  "nia-proto",
  "nia-rpc",
  "nia-sync",
+ "nia-term",
  "nia-term-link",
  "nia-theme",
  "nia-update",

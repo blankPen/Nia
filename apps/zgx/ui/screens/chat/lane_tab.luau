@@ -1150,6 +1150,20 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			route.open_session(other)
 			return
 		end
+		local terminal = string.match(target, "^nia%-terminal:([%w%-_]+)$")
+		if terminal then
+			local panel: any = boundary.load("@app/screens/panel")
+			local home = home_session()
+			-- (A split's pane: focused, so its panel, where the terminal opens, shows.)
+			if split then
+				route.open_session(chat)
+			end
+			local s = route.session:peek()
+			if panel and panel.open_terminal and home then
+				(panel.open_terminal :: any)(home, terminal, if s then s.device else nil, route.project:peek())
+			end
+			return
+		end
 		local s = view.session:peek()
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
 		local panel: any = boundary.load("@app/screens/panel")

@@ -21,6 +21,10 @@
 //!   allows every tool call), whatever sandbox level the chat records, so
 //!   it gains nothing; anything less would let a supervised agent do
 //!   through it what it would itself have to ask for.
+//! - Reading the terminals the person has open (`ListTerminals`,
+//!   `ReadTerminal`) is for an agent whose own chat runs with full access on
+//!   the same terms: their output is what runs on the person's machine. It
+//!   is read-only — opening, typing into or closing one stays the app's.
 //!
 //! The calling chat is the one its MCP server names (`x-nia-chat`): the
 //! engine sets that server's environment, so a sandboxed agent can't change
@@ -101,7 +105,9 @@ impl EngineRpc {
             method,
             methods::RUN_COMMAND | methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND | methods::LIST_BACKGROUND_COMMANDS
         );
-        if !command && !matches!(method, methods::MUTATE | methods::QUEUE_MESSAGE | methods::QUEUE_COMMAND) {
+        // What runs on the person's machine, as a command does.
+        let terminal = matches!(method, methods::LIST_TERMINALS | methods::READ_TERMINAL);
+        if !command && !terminal && !matches!(method, methods::MUTATE | methods::QUEUE_MESSAGE | methods::QUEUE_COMMAND) {
             return Ok(params);
         }
         let chats = self.workspace.read_chats().unwrap_or_default();
@@ -138,6 +144,17 @@ impl EngineRpc {
                 && matches!(method, methods::RUN_COMMAND | methods::LIST_BACKGROUND_COMMANDS)
             {
                 params["chatId"] = json!(chat);
+            }
+            return Ok(params);
+        }
+        if terminal {
+            let full = calling.as_ref().is_none_or(|c| {
+                c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
+            });
+            if !full {
+                return Err(refused(
+                    "A terminal shows what runs on the person's machine: only a chat with full access reads one. Ask the person to give this chat full access, or to paste what it shows",
+                ));
             }
             return Ok(params);
         }
@@ -409,10 +426,42 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
+    /// The terminals the person has open show what runs on their machine:
+    /// only an agent whose chat has full access reads them, and reading is
+    /// all it can do (opening, typing into and closing stay the app's).
+    #[tokio::test]
+    async fn only_a_full_access_agent_reads_a_terminal() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        chat(&core, "app", "App", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+        let open = json!({"terminalId":"t1", "lines":5});
+        for method in [methods::LIST_TERMINALS, methods::READ_TERMINAL] {
+            let refused =
+                with_caller(agent("careful"), async { rpc.agent_gate(method, open.clone()) }).await;
+            assert!(
+                matches!(&refused, Err(nia_rpc::RpcError::Failed(m)) if m.contains("only a chat with full access")),
+                "{method}: {refused:?}"
+            );
+            let allowed = with_caller(agent("app"), async { rpc.agent_gate(method, open.clone()) })
+                .await
+                .unwrap();
+            assert_eq!(allowed, open, "{method}");
+            // A server set up by hand, in no chat, is capped by nothing.
+            with_caller(Caller::Agent { chat: None }, async {
+                rpc.agent_gate(method, open.clone())
+            })
+            .await
+            .unwrap();
+        }
+        // The person's own call is untouched.
+        assert_eq!(rpc.agent_gate(methods::READ_TERMINAL, open.clone()).unwrap(), open);
+        core.sessions.shutdown().await;
+    }
+
     /// A command an agent leaves running shows on its chat's row with its
     /// runtime's background processes: the person reads it (without taking
-    /// what the agent reads next) and stops it there; one that ends goes.
-    #[tokio::test]
+    /// what the agent reads next) and stops it there; one that ends goes.    #[tokio::test]
     async fn a_chat_shows_the_commands_its_agent_left_running() {
         let (_temp, core) = core().await;
         chat(&core, "free", "Free", "danger-full-access", "full-access").await;

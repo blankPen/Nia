@@ -183,6 +183,9 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	if kind == "terminal" and extra then
 		-- (A run action's: its name, and what runs it.)
 		tab.title, tab.run = extra.title, extra.run
+		-- (One a chat mentions: its engine terminal, on the device it's on;
+		-- the tab attaches to it rather than opening another.)
+		tab.terminal, tab.device = extra.terminal, extra.device
 	end
 	if kind == "terminal" then
 		local count = 0

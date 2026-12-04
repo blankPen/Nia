@@ -106,6 +106,16 @@ local function Session(id: Id?): Node
 			route.open_session(chat)
 			return
 		end
+		local terminal = string.match(target, "^nia%-terminal:([%w%-_]+)$")
+		if terminal then
+			local panel: any = boundary.load("@app/screens/panel")
+			local s = store.session:peek()
+			local id = which()
+			if panel and panel.open_terminal and id then
+				(panel.open_terminal :: any)(id, terminal, if s then s.device else nil, route.project:peek())
+			end
+			return
+		end
 		local s = store.session:peek()
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
 		local panel: any = boundary.load("@app/screens/panel")
