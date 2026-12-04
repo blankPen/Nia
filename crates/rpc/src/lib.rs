@@ -291,6 +291,8 @@ pub mod methods {
     pub const SEARCH_HOME_FOLDERS: &str = "SearchHomeFolders";
     /// The new-project picker closed: drop the host's home index if unpinned.
     pub const RELEASE_HOME_FOLDER_SEARCH: &str = "ReleaseHomeFolderSearch";
+    /// This host's coding-agent session logs, resolved to project folders.
+    pub const SCAN_LOCAL_PROJECTS: &str = "ScanLocalProjects";
     /// Fuzzy relative-path search rooted in a known chat or space checkout.
     pub const SEARCH_FILES: &str = "SearchFiles";
     // Device-local workspace filesystem operations. All are relay-forwardable;

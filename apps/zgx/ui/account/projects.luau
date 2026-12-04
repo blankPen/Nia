@@ -10,6 +10,9 @@
 --   projects.search_home(device, query) { matches = { { path, relative,
 --                                       is_repo } }, indexing }
 --   projects.release_home(device)
+--   projects.scan()                     this Mac's agent session logs:
+--                                       { projects = { { path, name,
+--                                       sources, lastActiveAt } }, truncated }
 --   projects.clone(device, url, parent) { path, name }
 --   projects.create(device, path, git)  the new project's id
 --   projects.delete(id)                 gone, and its sessions with it
@@ -53,6 +56,11 @@ function M.search_home(device: string, query: string): any
 end
 function M.release_home(device: string)
 	ui.call("projects.release_home", on(device)):after(function() end, function() end)
+end
+-- The project folders this Mac's coding agents have worked in, from their
+-- session logs (already deduplicated to git repositories by the engine).
+function M.scan(): any
+	return ui.call("projects.scan", {})
 end
 function M.clone(device: string, url: string, parent: string): any
 	return ui.call("projects.clone", with(device, { url = url, parent = parent }))

@@ -69,6 +69,7 @@ mod private_file;
 pub mod plugins;
 pub mod profile;
 pub mod project_actions;
+pub mod project_scan;
 pub mod registry;
 pub mod remote_terminals;
 pub mod repos;

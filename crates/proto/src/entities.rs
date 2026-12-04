@@ -946,6 +946,33 @@ pub struct HomeFolderSearchResult {
     pub indexing: bool,
 }
 
+/// `ScanLocalProjects`: a project directory seen in this host's agent session
+/// logs (Claude Code, Codex, OpenCode), resolved to the git repository that
+/// holds it. Worktrees report their main repository; temporary folders and
+/// non-repositories are left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedProject {
+    /// Absolute path of the repository root on the host.
+    pub path: String,
+    /// The folder's name, the default project name.
+    pub name: String,
+    /// Which agents' logs this folder was found in: "claude", "codex",
+    /// "opencode", most useful first.
+    pub sources: Vec<String>,
+    /// The newest session seen for it, as an RFC 3339 instant.
+    pub last_active_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScanResult {
+    pub projects: Vec<ScannedProject>,
+    /// True when the candidate cap dropped some older projects.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// A browse root beyond home: a mounted drive/volume (or the system root).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

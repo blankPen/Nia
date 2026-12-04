@@ -2507,6 +2507,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_DRIVES
             | methods::SEARCH_HOME_FOLDERS
             | methods::RELEASE_HOME_FOLDER_SEARCH
+            | methods::SCAN_LOCAL_PROJECTS
             | methods::SEARCH_FILES
             | methods::LIST_WORKSPACE_DIRECTORY
             | methods::SEARCH_WORKSPACE_FILES
@@ -5346,6 +5347,12 @@ impl RpcService for EngineRpc {
                 self.repos.release_home_folder_search();
                 RpcReply::value(&serde_json::json!({}))
             }
+            methods::SCAN_LOCAL_PROJECTS => {
+                let result = crate::project_scan::scan()
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&result)
+            }
             methods::LIST_DRIVES => {
                 let drives = self
                     .repos
@@ -6885,6 +6892,8 @@ mod tests {
         assert!(!is_stream_method(methods::SEARCH_WORKSPACE_CONTENT));
         assert!(forwardable(methods::SEARCH_HOME_FOLDERS));
         assert!(forwardable(methods::RELEASE_HOME_FOLDER_SEARCH));
+        assert!(forwardable(methods::SCAN_LOCAL_PROJECTS));
+        assert!(!is_stream_method(methods::SCAN_LOCAL_PROJECTS));
         assert!(!is_stream_method(methods::READ_WORKSPACE_FILE));
         assert!(!is_stream_method(methods::WRITE_WORKSPACE_FILE));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));
