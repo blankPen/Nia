@@ -831,6 +831,31 @@ mod tests {
         assert_eq!(spawner.problem(), Some(Problem::StartFailed));
     }
 
+    /// Another engine holds the data dir and doesn't answer: after a while
+    /// the app says so instead of waiting forever. (The production callers
+    /// must ask the spawner even while the lock is held for this to run.)
+    #[test]
+    fn a_held_data_dir_that_never_answers_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = std::fs::File::create(dir.path().join("engine.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(nia_launch::data_dir_held(dir.path()));
+        let config = Config {
+            port: free_port(),
+            data_dir: dir.path().to_path_buf(),
+            bin: Some(dir.path().join("no-such-engine")),
+            home: None,
+            spawn: true,
+            edge: String::new(),
+            managed: false,
+        };
+        let mut spawner = Spawner::new();
+        spawner.held_since = Some(Instant::now() - HELD_LIMIT);
+        assert!(!spawner.start_if_due(&config), "nothing is started");
+        assert_eq!(spawner.problem(), Some(Problem::HeldByOther));
+        drop(lock);
+    }
+
     /// A start returns at once (the process is made on a thread of its own),
     /// and the engine it started counts as coming up until a second could
     /// be started: one start, not two, however soon it's asked again.

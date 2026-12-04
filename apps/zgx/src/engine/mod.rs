@@ -133,9 +133,7 @@ pub fn install(cx: &mut WindowContext) {
 /// supervisor finds none: the engine starts up beside the window's.
 pub fn start_ahead() {
     let engine = get();
-    if let Ok(config) = &engine.config
-        && !nia_launch::data_dir_held(&config.data_dir)
-    {
+    if let Ok(config) = &engine.config {
         engine.spawner.borrow_mut().start_if_due(config);
     }
 }
@@ -382,12 +380,11 @@ impl Engine {
             // which that engine replaced as it started again).
             let stale = refused.as_ref() == Some(&token);
             let mut refused_now = false;
-            // No engine holds the data dir (a launch after a restart of the
-            // computer, or after the engine stopped): none is running, so
-            // one is started before dialling, not once a dial is refused.
-            if !nia_launch::data_dir_held(&config.data_dir) {
-                self.spawner.borrow_mut().start_if_due(config);
-            }
+            // No engine answers: start one if none holds the data dir, or
+            // wait (and eventually say why) when another one does. The
+            // spawner makes that call; asking it only when the lock is free
+            // would leave a held-but-not-serving data dir silent forever.
+            self.spawner.borrow_mut().start_if_due(config);
             match dial_engine(config, token.clone()).await {
                 Ok(rpc) => {
                     delay = Duration::from_millis(250);
@@ -690,7 +687,7 @@ mod tests {
     fn the_engine_is_dialled_where_it_says_it_is() {
         let dir = tempfile::tempdir().unwrap();
         // An engine on a port of its own, accepting this data dir's token.
-        let served = engine_on_legacy_port(dir.path(), "the-token");
+        let served = engine_on_legacy_port("the-token");
         // The port this app asked for has nothing on it.
         let config = Config::for_test(free_port(), dir.path().to_path_buf());
         nia_launch::publish_port(&config.data_dir, served).unwrap();
@@ -710,7 +707,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // The data dir's token, and an engine that refuses any other.
         std::fs::write(dir.path().join("ipc-token"), "the-token").unwrap();
-        let legacy = engine_on_legacy_port(dir.path(), "the-token");
+        let legacy = engine_on_legacy_port("the-token");
         // The data dir is held: an engine of this install's has it.
         let lock = std::fs::File::options()
             .read(true)
@@ -736,7 +733,7 @@ mod tests {
     fn an_engine_on_an_older_port_refusing_the_token_is_not_used() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("ipc-token"), "the-token").unwrap();
-        let legacy = engine_on_legacy_port(dir.path(), "another-token");
+        let legacy = engine_on_legacy_port("another-token");
         let lock = std::fs::File::options()
             .read(true)
             .write(true)
@@ -764,7 +761,8 @@ mod tests {
     /// An engine serving on a port of its own, accepting the handshake
     /// only with `token`, and keeping the connection open.
     #[cfg(unix)]
-    fn engine_on_legacy_port(data_dir: &std::path::Path, token: &str) -> u16 {
+    fn engine_on_legacy_port(token: &str) -> u16 {
+        let token = token.to_owned();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -776,7 +774,7 @@ mod tests {
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.strip_prefix("Bearer "))
                     .unwrap_or_default();
-                if bearer == token {
+                if bearer == token.as_str() {
                     Ok(response)
                 } else {
                     let mut response = response;
@@ -795,7 +793,6 @@ mod tests {
                 }
             }
         });
-        let _ = data_dir;
         port
     }
 }
