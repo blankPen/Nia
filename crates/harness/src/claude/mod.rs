@@ -58,6 +58,8 @@ mod mcp_config;
 pub use mcp_config::configured_mcp_servers;
 mod normalize;
 pub mod refresh_lock;
+mod support;
+mod user_settings;
 mod wire;
 
 use std::path::PathBuf;
@@ -671,6 +673,25 @@ impl ClaudeHarness {
         if caps_context_at_200k(request) {
             cmd.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
         }
+        // A titling run reads no settings file (`--setting-sources ""` below),
+        // so a user whose Claude Code authenticates through the `env` block of
+        // their own settings — a gateway's `ANTHROPIC_BASE_URL` with its
+        // `ANTHROPIC_AUTH_TOKEN` — has no credentials in that run: the CLI
+        // comes back "Not logged in", and the chat is named after the prompt's
+        // first words instead (a Chinese prompt becomes a pinyin branch name).
+        // The block is applied here instead, so the throwaway run reaches the
+        // same gateway the chat's own run does. Only the environment is read;
+        // the settings' hooks and plugins stay out of a run that only names a
+        // chat.
+        if title_only {
+            for (key, value) in user_settings::env_for(&request.env) {
+                // Nia's own PATH (the agent's directory first) wins: the CLI
+                // is already found by the time the settings would be read.
+                if key != "PATH" {
+                    cmd.env(key, value);
+                }
+            }
+        }
         // Host-resolved environment (a Cloud device's `ANTHROPIC_API_KEY`
         // from the user's own key, `GH_TOKEN`, …). Never a Claude.ai
         // subscription token: those stay inside the CLI's own login.
@@ -690,6 +711,13 @@ impl ClaudeHarness {
                 "--setting-sources",
                 "",
             ]);
+            // A titling run is thrown away and never resumed, so the session
+            // it would leave behind in the user's own `~/.claude/projects` is
+            // a file nobody reads. A CLI that does not know the option exits
+            // on it, so it is only passed to one that has it.
+            if support::accepts_no_session_persistence(exe) {
+                cmd.arg("--no-session-persistence");
+            }
             if !managed_mcp_config() {
                 cmd.arg("--strict-mcp-config");
             }
@@ -2741,6 +2769,114 @@ mod tests {
                 "title_only {title_only}"
             );
         }
+    }
+
+    /// A titling run reads no settings file of its own, so the user's own
+    /// settings environment is applied to it: a user whose Claude Code
+    /// authenticates through that block (a gateway's `ANTHROPIC_BASE_URL` with
+    /// its `ANTHROPIC_AUTH_TOKEN`) would otherwise have no credentials in that
+    /// run at all — the CLI comes back "Not logged in" and the chat is named
+    /// after the prompt's first words instead.
+    #[test]
+    fn a_titling_run_carries_the_users_settings_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:8080"}}"#,
+        )
+        .unwrap();
+        let mut request = RunRequest {
+            mcp: None,
+            prompt: "hi".into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: serde_json::Map::new(),
+            cwd: String::new(),
+            sandbox: nia_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: Default::default(),
+            plan: false,
+            code_mode: false,
+            nia_mcp_only: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+        request.env.insert(
+            "CLAUDE_CONFIG_DIR".into(),
+            dir.path().display().to_string(),
+        );
+        let base_url = |title_only: bool| {
+            let mut cmd =
+                ClaudeHarness::build_command(std::path::Path::new("claude"), &request, title_only);
+            cmd.as_std_mut()
+                .get_envs()
+                .find(|(key, _)| *key == "ANTHROPIC_BASE_URL")
+                .and_then(|(_, value)| value.map(|v| v.to_os_string()))
+        };
+        assert_eq!(
+            base_url(true).as_deref(),
+            Some(std::ffi::OsStr::new("http://127.0.0.1:8080"))
+        );
+        // An ordinary run reads the settings itself; Nia does not repeat them.
+        assert_eq!(base_url(false), None);
+    }
+
+    /// A titling run is thrown away, so it leaves no session behind in the
+    /// user's own `~/.claude/projects`. The CLI exits on an option it does not
+    /// know, so the flag is only passed to one that lists it.
+    #[cfg(unix)]
+    #[test]
+    fn a_titling_run_leaves_no_session_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("claude");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\ncat <<'HELP'\n  --no-session-persistence\nHELP\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let request = RunRequest {
+            mcp: None,
+            prompt: "hi".into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: serde_json::Map::new(),
+            cwd: String::new(),
+            sandbox: nia_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: Default::default(),
+            plan: false,
+            code_mode: false,
+            nia_mcp_only: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+        let cmd = ClaudeHarness::build_command(&cli, &request, true);
+        assert!(
+            cmd.as_std()
+                .get_args()
+                .any(|arg| arg == "--no-session-persistence")
+        );
+        // An ordinary run is resumed later: its session is kept.
+        let cmd = ClaudeHarness::build_command(&cli, &request, false);
+        assert!(
+            !cmd.as_std()
+                .get_args()
+                .any(|arg| arg == "--no-session-persistence")
+        );
     }
 
     /// "Only Nia's MCP servers": the CLI is told to load `--mcp-config`'s
