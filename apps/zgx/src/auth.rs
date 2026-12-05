@@ -268,7 +268,8 @@ mod endpoint_tests {
     #[test]
     fn without_an_override_the_relay_is_the_default() {
         let at = endpoint_with(|_| None, None);
-        assert_eq!(at.relay, nia_cli::DEFAULT_RELAY_URL);
+        // The default, without the trailing slash an address is trimmed of.
+        assert_eq!(at.relay, nia_cli::DEFAULT_RELAY_URL.trim_end_matches('/'));
         assert_eq!(nia_cli::DEFAULT_RELAY_URL, "http://49.235.61.172:27641/");
     }
 
