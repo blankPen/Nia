@@ -41,7 +41,6 @@ local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local sessions = require("@account/sessions")
 local auth = require("@account/auth")
-local store = require("@app/screens/settings/store")
 local PrivateText = require("@ds/private_text")
 local state = require("@app/screens/plugins/state")
 local page = require("@app/screens/plugins/page")
@@ -129,17 +128,16 @@ ui.effect(function()
 		put(out.page_session, id)
 	end
 end)
--- You, as far as Nia knows you yet: the account's, then Settings'
--- profile and username once they've loaded.
+-- This device, as far as Nia knows it: pairing is the identity, and what
+-- other devices see is this one's name.
 ui.effect(function()
 	local user: any = auth.user:get()
-	local me: any = store.me:get() or {}
 	local id = if user then user.id else nil
 	put(out.profile, {
 		id = id or ui.null,
-		name = me.name or (if user then user.first_name else nil) or ui.null,
-		username = store.username:get() or ui.null,
-		email = me.email or (if user then user.email else nil) or ui.null,
+		name = (if user then user.name else nil) or ui.null,
+		username = ui.null,
+		email = ui.null,
 	})
 	if profile_id ~= id then
 		profile_id = id

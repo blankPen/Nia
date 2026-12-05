@@ -1,9 +1,6 @@
--- What onboarding does: move through the flow, sign in, apply the look,
--- finish.
+-- What onboarding does: move through the flow, apply the look, finish.
 
 local state = require("./state")
-local auth = require("@account/auth")
-local api = require("@account/api")
 local material = require("@ds/material")
 local palettes = require("@ds/palettes")
 
@@ -37,8 +34,7 @@ function M.next()
 	end
 end
 
--- Back to the step before this one in the active path, never to claiming
--- a username: once passed, it is done for good (a username is yours).
+-- Back to the step before this one in the active path.
 function M.back()
 	local step = state.step:peek()
 	local order = state.order()
@@ -46,106 +42,21 @@ function M.back()
 	while i > 1 do
 		i -= 1
 		local s = order[i]
-		-- (Nor to Sign in once signed in: leaving is Sign out.)
+		-- (Not to Pair, once that's behind: leaving is Sign out.)
 		local signin = s == "signin" and state.path:peek() == "signed_in"
-		if s ~= "username" and not signin then
+		if not signin then
 			state.step:set(s)
 			return
 		end
 	end
 end
 
--- Sign-in's two ways to an account, through the browser: "create" opens
--- its sign-up, "existing" its sign-in. `state.signin` is "waiting" until it
--- comes back, then `signed_in` or `sign_in_failed`; a sign-in given up
--- here goes back to ready. Clicking again while waiting starts afresh (the
--- first is given up).
--- Whether this load is the one waiting on the browser (and then on
--- Nia's answers): a reload's new scripts hear nothing of an earlier
--- load's calls, so Sign in, still "waiting", is theirs to finish (init.luau
--- goes on once the account says signed in).
-local asking = false
-function M.asking(): boolean
-	return asking
-end
-
-function M.start_sign_in(kind: state.Account)
-	state.account:set(kind)
-	state.signin:set("waiting")
-	asking = true
-	auth.sign_in(kind, function(user, failure)
-		if not user then
-			asking = false
-		end
-		if user then
-			M.signed_in()
-		elseif failure == "cancelled" then
-			state.signin:set("ready")
-		else
-			M.sign_in_failed()
-		end
-	end)
-end
-
--- Stops waiting on the browser (closed it, or changed their mind).
-function M.cancel_sign_in()
-	auth.cancel()
-	asking = false
-	state.signin:set("ready")
-end
-
--- How long sign-in waits on Nia's answers before going on without them
--- (each step that needs one asks again).
-local ASK = 4000
-
--- Signed in (just now, or a session that was kept): the signed-in way
--- through. Two things are asked first, together: the pages the account
--- has finished (they leave the path) and whether it has its username (then
--- claiming one isn't a step). Then on to the first page left; with none
--- left, setup is done. Meanwhile Sign in stays as it was (or, on a launch,
--- isn't drawn).
-function M.signed_in()
-	state.path:set("signed_in")
-	state.claimed:set(false)
-	state.name_done:set(false)
-	local pending = 2
-	local account_done: { string } = {}
-	local went = false
-	asking = true
-	local function go()
-		if went then
-			return
-		end
-		went = true
-		asking = false
-		M.start_run(account_done)
-		state.signin:set("ready")
-	end
-	local function answered()
-		pending -= 1
-		if pending == 0 then
-			go()
-		end
-	end
-	ui.after(ASK, go)
-	api.onboarding():after(function(ids: { string })
-		account_done = ids
-		answered()
-	end, answered)
-	api.username():after(function(name: string?)
-		state.name_done:set(name ~= nil)
-		answered()
-	end, answered)
-end
-
--- A run starts: it opens on the first page not finished before it (the
--- account's, as Nia answered, and this Mac's); with none left, on done.
-function M.start_run(account_done: { string })
+-- A run starts: it opens on the first page not finished before it; with
+-- none left, on done. (There is no account to keep pages on: pairing is the
+-- identity, so the pages are this Mac's.)
+function M.start_run()
 	local passed: { [string]: boolean } = {}
 	if not state.replay then
-		for _, id in account_done do
-			passed[id] = true
-		end
 		for id, done in state.device_done:peek() do
 			passed[id] = done
 		end
@@ -164,59 +75,29 @@ function M.start_run(account_done: { string })
 	state.step:set(first or "done")
 end
 
--- A page left forwards is finished: on the account, or on this Mac.
+-- A page left forwards is finished on this Mac.
 function M.finished(step: state.Step)
-	local scope = state.PAGES[step]
-	if scope == "device" then
-		local done = table.clone(state.device_done:peek())
-		done[step] = true
-		state.device_done:set(done)
-	elseif scope == "account" and state.path:peek() == "signed_in" then
-		api.onboarded({ step }):after(function() end, function() end)
-	end
+	local done = table.clone(state.device_done:peek())
+	done[step] = true
+	state.device_done:set(done)
 end
 
--- Paired: the same way through as a sign-in, without an account's pages or
--- username (the group is the identity).
+-- Paired (or signed in on the dev bearer): the way through, without the
+-- pairing step.
 function M.paired()
-	state.path:set("skipped")
-	state.name_done:set(true)
-	M.start_run({})
+	state.path:set("signed_in")
+	M.start_run()
 end
 
--- Without an account: the look, then the agents.
+-- Without a group: the look, the projects and the agents.
 function M.skip_sign_in()
 	state.path:set("skipped")
-	state.name_done:set(false)
-	M.start_run({})
+	M.start_run()
 end
 
--- It didn't: the screen says so and its way on reads Try again
--- (`auth.says(auth.failure:get())` is the line for why).
-function M.sign_in_failed()
-	state.signin:set("failed")
-end
-
--- The username is claimed: on to the next step.
-function M.claimed_username(_claimed: { username: string })
-	state.claimed:set(true)
-	state.name_done:set(true)
-	M.next()
-end
-
--- The account had a username after all (the answer at sign-in came late,
--- or it was claimed elsewhere a moment ago): past claiming one.
-function M.has_username()
-	state.name_done:set(true)
-	M.next()
-end
-
--- Signed out (asked for, or the session went): back to the start.
+-- Signed out (asked for, or the group went): back to the start.
 function M.signed_out()
-	state.signin:set("ready")
 	state.path:set("skipped")
-	state.name_done:set(false)
-	state.claimed:set(false)
 	state.step:set("signin")
 end
 
@@ -244,14 +125,9 @@ end
 -- Frosted or opaque, for the whole app (ds.material).
 M.frosted = material.frosted
 
--- Setup's done: what's new is marked seen for a run that went through
--- setup (news of what it just met), and the host opens the main window in
--- this one's place (remembering setup's done, so a launch signed in opens
--- there).
+-- Setup's done: the host opens the main window in this one's place
+-- (remembering setup's done, so a launch in a group opens there).
 function M.finish()
-	if state.path:peek() == "signed_in" and #state.NEWS > 0 then
-		api.onboarded(state.NEWS):after(function() end, function() end)
-	end
 	ui.invoke("app.open_main")
 end
 

@@ -23,6 +23,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.nia_core.ConnectivityState
+import uniffi.nia_core.PairingCodeView
+import uniffi.nia_core.PairingDevice
+import uniffi.nia_core.PairingJoinView
+import uniffi.nia_core.pairingCollect
+import uniffi.nia_core.pairingDevice
+import uniffi.nia_core.pairingJoin
+import uniffi.nia_core.pairingNewCode
 import uniffi.nia_core.ProjectView
 import uniffi.nia_core.SendState
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -31,8 +38,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import uniffi.nia_core.AuthCallback
-import uniffi.nia_core.AuthOrg
 import uniffi.nia_core.ChatConfig
 import uniffi.nia_core.ClientEvent
 import uniffi.nia_core.ClientListener
@@ -52,12 +57,7 @@ import uniffi.nia_core.StreamSpeed
 import uniffi.nia_core.TranscriptScale
 import uniffi.nia_core.WorkspaceSnapshot
 import uniffi.nia_core.WorktreeSpec
-import uniffi.nia_core.authExchangeCode
-import uniffi.nia_core.authListOrgs
 import uniffi.nia_core.authProductionEdgeUrl
-import uniffi.nia_core.authRefresh
-import uniffi.nia_core.parseAuthCallback
-import uniffi.nia_core.workosAuthorizeUrl
 import java.io.File
 import java.util.UUID
 
@@ -123,10 +123,6 @@ class AppModel(private val app: Application) {
     /** Chat ids whose session or composer changed. */
     private val _sessionEvents = MutableSharedFlow<String>(extraBufferCapacity = 256)
     val sessionEvents: SharedFlow<String> = _sessionEvents
-
-    /** Organizations to pick from mid sign-in (more than one). */
-    val orgChoice = MutableStateFlow<Pair<List<AuthOrg>, CompletableDeferred<AuthOrg?>>?>(null)
-    val signInError = MutableStateFlow<String?>(null)
 
     /** App-wide snackbars ("Archived · Undo", open failures) shown by the shell. */
     val toasts = MutableSharedFlow<Toast>(extraBufferCapacity = 8)
@@ -213,10 +209,6 @@ class AppModel(private val app: Application) {
     val isDemo: Boolean get() = _client.value?.isDemo() == true
     private var refreshScheduled = false
     /** The pending sign-in's OAuth `state` (persisted: the process may die while the browser is up). */
-    private var authState: String?
-        get() = settings.getString("authState", null)
-        set(value) = settings.edit().putString("authState", value).apply()
-
     private val listener = object : ClientListener {
         override fun onEvent(event: ClientEvent) {
             main.post { handle(event) }
@@ -226,7 +218,12 @@ class AppModel(private val app: Application) {
     fun boot(options: LaunchOptions) {
         launch = options
         if (_client.value != null) return
-        if (options.signedOut) credentials.clear()
+        if (options.signedOut) {
+            credentials.clear()
+            // For a paired device the way in *is* the identity on disk: a
+            // fresh start means forgetting it too.
+            identityDir.deleteRecursively()
+        }
         // The demo starts from the in-memory defaults, never a real account's options.
         if (options.demo) lastDraft = NewSessionDraft()
         watchNetwork()
@@ -247,6 +244,8 @@ class AppModel(private val app: Application) {
             // A `route` with nobody signed in opens on the demo (screenshots, tests).
             options.demo || options.route != null && stored == null -> start(Credentials.Demo(demoOptions()))
             stored != null -> start(stored)
+            // A paired device keeps its own identity: no account, no keystore.
+            pairingStatus()?.paired == true -> start(Credentials.Paired)
         }
         // Relative times ("4m") and staleness age without events.
         scope.launch {
@@ -271,11 +270,18 @@ class AppModel(private val app: Application) {
 
     private val coreDir get() = File(app.filesDir, "core")
 
+    /**
+     * This device's own identity (`device.json`) and its group membership
+     * (`pairing.json`). It belongs to the *device*, not to an account: it
+     * outlives a sign-in, and it is kept out of the account store.
+     */
+    private val identityDir get() = File(app.filesDir, "identity")
+
     /** Local docs belong to one identity: another account starts empty. */
     private fun claimCoreDir(credentials: Credentials) {
         val owner = when (credentials) {
-            is Credentials.WorkOs -> "${credentials.userId}/${credentials.orgId}"
             is Credentials.Dev -> "${credentials.userId}/${credentials.orgId}"
+            is Credentials.Paired -> "paired"
             is Credentials.Demo -> return
         }
         val marker = File(coreDir, ".owner")
@@ -292,6 +298,7 @@ class AppModel(private val app: Application) {
         val config = CoreConfig(
             edgeUrl = edgeUrl,
             dataDir = dir.path,
+            identityDir = identityDir.path,
             deviceId = deviceId,
             deviceName = deviceName(),
             platform = "android",
@@ -302,12 +309,10 @@ class AppModel(private val app: Application) {
         )
         return try {
             val client = CoreClient(config, credentials, listener)
-            if (credentials is Credentials.WorkOs) this.credentials.store(credentials)
             _client.value = client
             client.setNetworkOnline(networkPath.online)
             refreshWorkspace()
             client.preloadSessions()
-            backfillProfile()
             true
         } catch (e: Exception) {
             Log.e("Nia", "core start failed", e)
@@ -321,6 +326,50 @@ class AppModel(private val app: Application) {
 
     val edgeUrl: String get() = launch.edge ?: authProductionEdgeUrl()
 
+    // ── pairing (docs/plans/2026-12-02-device-pairing.md) ───────────────────
+
+    /**
+     * This device's pairing state: its id, its name, and the group it is in.
+     * Read from the identity directory: no network, no account.
+     */
+    fun pairingStatus(): PairingDevice? = runCatching {
+        pairingDevice(identityDir.path, edgeUrl)
+    }.getOrNull()
+
+    /**
+     * Open a group with a six-digit match code, to read out or type in. The
+     * code is registered with the relay, which keeps only its stretched
+     * verifier: whoever types the code is let in, and the relay still cannot
+     * read the code back out of its own database.
+     */
+    suspend fun newPairingCode(): PairingCodeView =
+        pairingNewCode(identityDir.path, edgeUrl)
+
+    /**
+     * Type another device's match code and join the group it opens. Nobody
+     * approves it: the code is the permission. The two devices agree the
+     * group key with X25519, so the relay never held it.
+     */
+    suspend fun joinPairingCode(code: String): PairingJoinView =
+        pairingJoin(identityDir.path, edgeUrl, code)
+
+    /**
+     * Collect what the relay knows: a key a member handed over, the group it
+     * is in, and the key agreed with the device that opened it.
+     */
+    suspend fun collectPairing(): PairingDevice? = runCatching {
+        pairingCollect(identityDir.path, edgeUrl)
+    }.getOrNull()
+
+    /**
+     * Start as a paired device: the identity and the group's key stay in the
+     * identity directory, and the platform never sees them.
+     */
+    fun startPaired(): Boolean {
+        if (_client.value != null) return true
+        return start(Credentials.Paired)
+    }
+
     private val deviceId: String
         get() {
             val prefs = app.getSharedPreferences("device", 0)
@@ -332,69 +381,6 @@ class AppModel(private val app: Application) {
 
     private fun deviceName(): String =
         Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
-
-    // ── sign-in ────────────────────────────────────────────────────────────
-
-    /** The WorkOS authorize URL to open in a Custom Tab. */
-    fun beginSignIn(): String {
-        val state = UUID.randomUUID().toString()
-        authState = state
-        return workosAuthorizeUrl(state)
-    }
-
-    /** `nia://callback?code=…`: code → tokens → org → client. */
-    fun handleCallback(url: String) {
-        when (val cb = parseAuthCallback(url)) {
-            is AuthCallback.Code -> {
-                // Only the sign-in this app started (a forged callback could sign in as someone else).
-                if (authState == null || cb.state != authState) {
-                    signInError.value = "Sign-in was interrupted. Try again."
-                    return
-                }
-                authState = null
-                scope.launch { signIn(cb.code) }
-            }
-            is AuthCallback.Error -> signInError.value = cb.description ?: cb.error
-            null -> Unit
-        }
-    }
-
-    private suspend fun signIn(code: String) {
-        try {
-            val exchange = authExchangeCode(edgeUrl, code)
-            val orgs = authListOrgs(edgeUrl, exchange.tokens.accessToken)
-            if (orgs.isEmpty()) {
-                signInError.value = "This account isn't in an organization yet."
-                return
-            }
-            val org = if (orgs.size == 1) orgs[0] else {
-                val choice = CompletableDeferred<AuthOrg?>()
-                orgChoice.value = orgs to choice
-                choice.await().also { orgChoice.value = null } ?: return
-            }
-            val tokens = authRefresh(edgeUrl, exchange.tokens.refreshToken, org.organizationId)
-            val user = exchange.user
-            val name = listOfNotNull(user.firstName, user.lastName).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
-            credentials.profile = CredentialStore.Profile(name.ifEmpty { null }, user.email, org.name)
-            if (!start(Credentials.WorkOs(user.id, org.organizationId, tokens))) {
-                signInError.value = "Couldn't open your workspace. Try signing in again."
-            }
-        } catch (e: Exception) {
-            signInError.value = e.message ?: "Sign-in failed"
-        }
-    }
-
-    /** Logins from before profiles were saved: recover the org name. */
-    private fun backfillProfile() {
-        val stored = credentials.stored() as? Credentials.WorkOs ?: return
-        if (credentials.profile.orgName != null) return
-        scope.launch {
-            val orgs = runCatching { authListOrgs(edgeUrl, stored.tokens.accessToken) }.getOrNull() ?: return@launch
-            val org = orgs.firstOrNull { it.organizationId == stored.orgId } ?: return@launch
-            credentials.profile = credentials.profile.copy(orgName = org.name)
-            refreshWorkspace()
-        }
-    }
 
     /** The user signing out: this device forgets the account's local docs. */
     fun signOut() = signOutLocally(forget = true)
@@ -424,16 +410,19 @@ class AppModel(private val app: Application) {
         newSessionImages = emptyList()
     }
 
+    /** This device's name: pairing has no account, the device is the identity. */
     val accountName: String
         get() = when {
             isDemo -> "Demo"
             _client.value == null -> "Signed out"
-            else -> credentials.profile.let { it.name ?: it.email ?: "Signed in" }
+            else -> pairingStatus()?.name ?: "This device"
         }
 
     val accountDetail: String
-        get() = if (isDemo) "Offline demo workspace" else credentials.profile.let { p ->
-            listOfNotNull(if (p.name != null) p.email else null, p.orgName).joinToString(" · ").ifEmpty { "Nia account" }
+        get() = when {
+            isDemo -> "Offline demo workspace"
+            pairingStatus()?.paired == true -> "In a group with other devices"
+            else -> "This device only"
         }
 
     // ── events ─────────────────────────────────────────────────────────────
@@ -444,8 +433,6 @@ class AppModel(private val app: Application) {
             is ClientEvent.SessionChanged -> _sessionEvents.tryEmit(event.chatId)
             is ClientEvent.ComposerChanged -> _sessionEvents.tryEmit(event.chatId)
             is ClientEvent.ConnectivityChanged -> _connectivity.value = event.connectivity
-            is ClientEvent.AuthRefreshed -> credentials.updateTokens(event.tokens)
-            is ClientEvent.AuthExpired -> signOutLocally(forget = false)
         }
     }
 

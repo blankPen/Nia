@@ -13,7 +13,7 @@ use nia_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange};
 use crate::attachments::{self, AttachmentCache};
 use crate::auth::TokenProvider;
 use crate::catalog::{self, HarnessInfo, ModelInfo};
-use crate::config::{AuthTokens, ClientConfig, Credentials};
+use crate::config::{ClientConfig, Credentials};
 use crate::connectivity::{
     Connectivity, ConnectivityState, ConnectivityTracker, RawConnectivity, SendState,
 };
@@ -622,7 +622,7 @@ impl Client {
             return Err(ClientError::InvalidArgument("device_id is required".into()));
         }
         let events = EventPump::new(listener);
-        let tokens = TokenProvider::new(&credentials, config.edge_base(), events.clone());
+        let tokens = TokenProvider::new(&credentials);
         // Live: restore the registry replica + open the docs store first, so
         // the very first snapshot renders the cached workspace (instant).
         let (registry, store) = if credentials.is_demo() {
@@ -674,23 +674,7 @@ impl Client {
             }
             _ => Backend::Live(Box::new({
                 crate::crash::install_panic_hook(&inner.config.data_dir, &inner.config.device_id);
-                let initial_bearer = match &credentials {
-                    Credentials::WorkOs { tokens, .. } => Some(tokens.access_token.clone()),
-                    Credentials::Dev { user_id, org_id } => Some(if org_id.is_empty() {
-                        user_id.clone()
-                    } else {
-                        format!("{user_id}@{org_id}")
-                    }),
-                    // A paired device has no long-lived bearer: crash uploads
-                    // dial unauthenticated (the relay answers 401) rather than
-                    // minting a token this early in startup.
-                    Credentials::Paired { .. } | Credentials::Demo(_) => None,
-                };
-                crate::crash::maybe_spawn_startup_upload(
-                    inner.config.data_dir.clone(),
-                    inner.config.edge_base().to_owned(),
-                    initial_bearer,
-                );
+                crate::crash::maybe_spawn_startup_upload(inner.config.data_dir.clone());
                 catalog::DiskCatalog::new(&inner.config.data_dir).warm_labels();
                 LiveBackend::new(
                     &inner,
@@ -766,11 +750,6 @@ impl Client {
         // Dropping the cores stops their rooms (each flushes its snapshot).
         lock(&self.inner.sessions).clear();
         self.inner.attachment_cache.clear();
-    }
-
-    /// The platform restored/re-signed a newer WorkOS pair.
-    pub fn update_tokens(&self, tokens: AuthTokens) {
-        self.inner.tokens.update_tokens(tokens);
     }
 
     // ── workspace reads ────────────────────────────────────────────────────

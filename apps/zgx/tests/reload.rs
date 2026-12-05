@@ -22,21 +22,9 @@ use zgx_script::{ScriptHost, Value, testing::TestApp};
 const CALLS: &[&str] = &[
     "about.apply",
     "about.check",
-    "account.delete",
-    "account.photo_file",
-    "account.photo_size",
-    "account.remove_photo",
-    "account.set_photo",
-    "account.set_title",
-    "account.check_username",
-    "account.claim_username",
-    "account.onboarded",
-    "account.onboarding",
-    "account.sign_in",
     "account.sign_out",
-    "account.username",
-    "account.me",
-    "account.rename",
+    "devices.signing_keys",
+    "devices.revoke_key",
     "account.keeps_chats_local",
     "account.keep_chats_local",
     "agents.complete",
@@ -91,7 +79,6 @@ const CALLS: &[&str] = &[
 
 /// What they invoke with `ui.invoke` (and the host's own window actions).
 const INVOKES: &[&str] = &[
-    "account.cancel",
     "agents.cancel",
     "agents.dismiss",
     "agents.load",
@@ -148,23 +135,16 @@ fn fetches(name: &str) -> bool {
             name,
             "chat.open"
                 | "chat.catalog"
-                | "account.username"
-                | "account.onboarding"
-                | "account.me"
                 | "notifications.get"
                 | "settings.engine"
                 | "about.check"
-                | "account.photo_file"
+                | "devices.signing_keys"
                 | "mcp.refresh"
         ))
 }
 
-/// What the stubs answer, as JSON (the rest answer nothing): an account
-/// with its username and the pages it finished.
-const ANSWERS: &[(&str, &str)] = &[
-    ("account.username", r#""ada""#),
-    ("account.onboarding", "[]"),
-];
+/// What the stubs answer, as JSON (the rest answer nothing).
+const ANSWERS: &[(&str, &str)] = &[];
 
 /// What the stubs answer that's made rather than written out: a folder
 /// of files and a long file, for a panel scrolled down both (as JSON).

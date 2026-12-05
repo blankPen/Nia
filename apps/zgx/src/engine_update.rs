@@ -38,8 +38,8 @@ use crate::engine::{self, manager};
 const INTERFACE: &str = "zgx-interface-v1";
 
 /// Whether an engine advertising `capabilities` serves this interface. Only
-/// the beta asks: a development build's staging engine is whatever the
-/// checkout built.
+/// the beta asks: a development build's engine is whatever the checkout
+/// built.
 fn serves_interface(capabilities: &serde_json::Value) -> bool {
     !cfg!(feature = "beta")
         || capabilities

@@ -21,7 +21,6 @@ fn background_engine_serves_its_port_and_stops_on_request() {
         .env("NIA_DATA_DIR", dir.path())
         .env("NIA_IPC_PORT", port.to_string())
         // Development auth with no bearer: an offline runtime.
-        .env("NIA_WORKOS_CLIENT_ID", "")
         .env_remove("NIA_EDGE_TOKEN")
         .env("NIA_EDGE_URL", "http://127.0.0.1:1")
         .env("NIA_DISABLE_NOTIFICATIONS", "1")

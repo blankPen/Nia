@@ -6,8 +6,8 @@
 -- the frame (ds.material), the accent on the frame's tokens (ds.look). All
 -- of it is in Settings → Appearance too.
 --
--- Signed in, the way back is Sign out: back from here is Sign in, which
--- an account has passed, so the bottom left leaves the account instead.
+-- In a group, the way back is Leave group: back from here is Pair, which
+-- this device has passed, so the bottom left leaves the group instead.
 
 local ds = require("@ds")
 local Onboarding = ds.Onboarding

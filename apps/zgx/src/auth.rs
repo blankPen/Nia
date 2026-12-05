@@ -1,6 +1,5 @@
 //! Nia's identity, for the scripts: the engine's session (src/engine) and
-//! the calls setup makes as it (a username, and the onboarding pages
-//! finished).
+//! the calls setup makes as it.
 //!
 //! **Device pairing is the identity** (`docs/plans/2026-12-02-device-pairing.md`):
 //! the engine keeps this device's own key, and pairing joins a group; the
@@ -8,51 +7,29 @@
 //! A pairing device is signed in as itself from its first run; `paired` says
 //! whether it is in a group, and setup waits for that.
 //!
-//! An engine that still runs accounts keeps the browser way in (legacy): it
-//! builds the sign-in, catches the browser's return on its loopback, keeps
-//! the session and refreshes it (`account.sign_in`/`account.cancel`).
-//!
 //! The engine owns all of it, so this app holds no session of its own. Here:
-//!   - `account` follows the engine's `AuthStatus`;
-//!   - a few calls the engine doesn't make carry the engine's bearer
-//!     (`AccessToken`, local IPC only). They target the relay's address; the
-//!     hosted edge that used to answer them is gone (`/auth/me`, usernames and
-//!     onboarding already read as unavailable there).
+//!   - `account` follows the engine's `AuthStatus`.
 //!
 //! The relay is configurable: `NIA_RELAY_URL` (`NIA_ZGX_EDGE` and
-//! `NIA_EDGE_URL` still work as aliases), else `http://127.0.0.1:28641`.
+//! `NIA_EDGE_URL` still work as aliases), else the deployment's own.
 //! Nia.app's beta and a development build differ only in which engine they
 //! start, not in which server they talk to.
 //!
 //! What scripts see, `account`:
-//!   { state = "restoring" | "signed_out" | "waiting" | "signed_in",
-//!     user = { id, email, first_name }?, failure = why the last sign-in
-//!     didn't finish?, env = "staging" | "production" | "custom",
-//!     pairing = this engine pairs devices instead of accounts,
-//!     paired = it is in a group }
+//!   { state = "restoring" | "signed_out" | "signed_in",
+//!     user = { id, name }?, failure = why the last sign-out said so?,
+//!     env = "default" | "custom",
+//!     pairing = this engine pairs devices, paired = it is in a group }
 //! and call, each rejecting with an outcome word as its `message`:
-//!   account.sign_in(kind)        the user; cancelled, timed_out
-//!                                ("create" opens on a new account, asked
-//!                                afresh; "existing" on signing in)
-//!   account.cancel (an action)   gives up the sign-in waiting on the browser
 //!   account.sign_out             nil
-//!   account.username             your username, or nil
-//!   account.check_username(name) { available, reason = invalid | reserved | taken }
-//!   account.claim_username(name) { username }; taken, reserved, invalid,
-//!                                already_claimed, not_ready, rate_limited
-//!   account.onboarding           the onboarding pages finished: { id }
-//!   account.onboarded({ id })    records them; every one finished
-//! Any of them can also reject with offline, signed_out or failed.
-//!
-//! (A browser that turns the sign-in down ends at the engine's page; the
-//! engine's session never arrives, so it ends `timed_out` or `cancelled`.
-//! Earlier builds kept their own session in the Keychain, `sh.nia.zgx`;
-//! it is left as it is, unused.)
+//!   account.pairing_status       this device's id, name and group
+//!   account.pairing_code         a six-digit code to read out
+//!   account.pairing_join(code)   join the group the code opens
 
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use serde_json::{Value as Json, json};
@@ -61,26 +38,16 @@ use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{self, rpc::Watch};
 
-/// Development builds' only: a beta build has none of it.
-#[cfg(not(feature = "beta"))]
-const STAGING: Env = Env {
-    name: "staging",
-    relay: nia_cli::DEFAULT_RELAY_URL,
-};
-const PRODUCTION: Env = Env {
-    name: "production",
+/// The relay's default address (every build, unless the launch or Settings
+/// names another).
+const DEFAULT: Env = Env {
+    name: "default",
     relay: nia_cli::DEFAULT_RELAY_URL,
 };
 
-/// How long the browser has to come back (the engine forgets a sign-in
-/// after 15 minutes).
-const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
-/// How long a launch with no session kept waits for the engine's word before
+/// How long a launch with no identity kept waits for the engine's word before
 /// saying signed out. (With one kept, it waits for the engine: [`gives_up_on_session`].)
 const RESTORE_WAIT: Duration = Duration::from_secs(20);
-/// A bearer this close to its end is asked for again.
-const TOKEN_SLACK: i64 = 30;
-const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Why a call didn't give its answer: the word scripts get.
 type Outcome = &'static str;
@@ -93,7 +60,7 @@ struct Env {
 /// Where the relay lives. The hosted Workers edge is gone: the app talks to
 /// the self-hosted relay, whose address is configurable.
 ///
-///   NIA_RELAY_URL   the relay's base URL (http://127.0.0.1:28641)
+///   NIA_RELAY_URL   the relay's base URL (the default above)
 ///   NIA_ZGX_EDGE    the variable this app used before the relay
 pub struct Endpoint {
     pub name: &'static str,
@@ -141,12 +108,11 @@ pub fn endpoint() -> Endpoint {
     )
 }
 
-/// The base address (staging's in a development build) and the relay's own:
-/// `NIA_RELAY_URL`, the app's former `NIA_ZGX_EDGE`, or the legacy
-/// `NIA_EDGE_URL`, then `<data dir>/relay-url` (a launch from Finder has no
-/// environment), else the base's.
+/// The relay's address: `NIA_RELAY_URL`, the app's former `NIA_ZGX_EDGE`, or
+/// the legacy `NIA_EDGE_URL`, then `<data dir>/relay-url` (a launch from
+/// Finder has no environment), else the default.
 fn endpoint_with(var: impl Fn(&str) -> Option<String>, file: Option<String>) -> Endpoint {
-    let base = base_env(&var);
+    let base = &DEFAULT;
     let from_env = nia_env::var_from(&var, "RELAY_URL")
         .or_else(|| nia_env::var_from(&var, "ZGX_EDGE"))
         .or_else(|| nia_env::var_from(&var, "EDGE_URL"));
@@ -250,26 +216,11 @@ fn probe_get(url: &str) -> Http {
     }
 }
 
-/// The build's base: development builds default to staging's identity,
-/// beta builds to production's, and either may be named by `NIA_ZGX_ENV`.
-#[cfg(not(feature = "beta"))]
-fn base_env(var: &impl Fn(&str) -> Option<String>) -> &'static Env {
-    match var("NIA_ZGX_ENV").as_deref() {
-        Some("production" | "prod") => &PRODUCTION,
-        _ => &STAGING,
-    }
-}
-
-#[cfg(feature = "beta")]
-fn base_env(_var: &impl Fn(&str) -> Option<String>) -> &'static Env {
-    &PRODUCTION
-}
-
-/// Production's endpoint (the relay's default address).
-pub fn production() -> Endpoint {
+/// The relay's default endpoint.
+pub fn default_endpoint() -> Endpoint {
     Endpoint {
-        name: PRODUCTION.name,
-        relay: PRODUCTION.relay.into(),
+        name: DEFAULT.name,
+        relay: DEFAULT.relay.into(),
         source: Source::Default,
     }
 }
@@ -309,20 +260,17 @@ pub fn use_relay(url: &str) {
 mod endpoint_tests {
     use super::*;
 
-    /// A variable set to the relay's own name for it.
+    /// The relay named in the environment.
     fn relay_vars(key: &str) -> Option<String> {
-        match key {
-            "NIA_ZGX_ENV" => Some("staging".into()),
-            "NIA_RELAY_URL" => Some("https://relay.example".into()),
-            _ => None,
-        }
+        (key == "NIA_RELAY_URL").then(|| "https://relay.example".into())
     }
 
     #[test]
     fn without_an_override_the_relay_is_the_default() {
         let at = endpoint_with(|_| None, None);
-        assert_eq!(at.relay, nia_cli::DEFAULT_RELAY_URL);
-        assert_eq!(nia_cli::DEFAULT_RELAY_URL, "http://127.0.0.1:28641");
+        // The default, without the trailing slash an address is trimmed of.
+        assert_eq!(at.relay, nia_cli::DEFAULT_RELAY_URL.trim_end_matches('/'));
+        assert_eq!(nia_cli::DEFAULT_RELAY_URL, "http://49.235.61.172:27641/");
     }
 
     #[test]
@@ -407,18 +355,9 @@ mod endpoint_tests {
         assert_eq!(both.relay, "https://new.example");
     }
 
-    #[cfg(not(feature = "beta"))]
     #[test]
-    fn a_development_build_is_staging_unless_told() {
-        assert_eq!(endpoint_with(|_| None, None).name, STAGING.name);
-        let at = endpoint_with(|key| (key == "NIA_ZGX_ENV").then(|| "production".into()), None);
-        assert_eq!(at.name, PRODUCTION.name);
-    }
-
-    #[cfg(feature = "beta")]
-    #[test]
-    fn a_beta_build_is_production_unless_a_relay_is_named() {
-        assert_eq!(endpoint_with(|_| None, None).name, PRODUCTION.name);
+    fn without_a_named_relay_the_default_is_the_identity() {
+        assert_eq!(endpoint_with(|_| None, None).name, DEFAULT.name);
         assert_eq!(endpoint_with(relay_vars, None).name, "custom");
     }
 }
@@ -426,8 +365,8 @@ mod endpoint_tests {
 #[derive(Clone, PartialEq)]
 struct User {
     id: String,
-    email: String,
-    first_name: Option<String>,
+    /// This device's name, as the other devices see it.
+    name: Option<String>,
 }
 
 /// The engine's session, as its `AuthStatus` says.
@@ -440,30 +379,16 @@ enum Session {
     SignedIn { user: User, org: Option<String> },
 }
 
-struct Access {
-    token: String,
-    expires: i64,
-}
-
 struct Auth {
     /// Where the relay is: changed by Settings, so the app's own calls
     /// follow the address the user kept.
     endpoint: RefCell<Endpoint>,
     accounts: RefCell<Vec<Shared>>,
     session: RefCell<Session>,
-    /// A sign-in waiting on the browser.
-    waiting: Cell<bool>,
     failure: Cell<Option<Outcome>>,
     /// The launch, with no session kept, gave up waiting for the engine:
     /// shown signed out.
     gave_up: Cell<bool>,
-    access: RefCell<Option<Access>>,
-    /// Moves on every sign-in, cancel and sign-out: what comes back for an
-    /// older one changes nothing.
-    generation: Cell<u64>,
-    /// Signed out here, as asked: the next sign-in asks for an account
-    /// afresh, not the one the browser is still signed into.
-    signed_out_here: Cell<bool>,
     /// The engine's `AuthStatus`, on the current connection.
     watch: RefCell<Option<Watch>>,
     started: Cell<bool>,
@@ -545,14 +470,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     }
 
     let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.sign_in", move |kind| {
-        let a = a.clone();
-        let create = text(&kind) == "create";
-        { let allowed = crate::plugins::preview::refuse("account.sign_in"); async move { allowed?; a.sign_in(create).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    crate::plugins::app_action(&host, "account.cancel", move |_| a.cancel());
-    let a = auth.clone();
     crate::plugins::app_async_action(&host, "account.sign_out", move |_| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.sign_out"); async move { allowed?;
@@ -568,35 +485,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         engine::get().keep_chats_local(matches!(on, Value::Bool(true)))?;
         Ok(Value::Nil)
     } });
-    let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.username", move |_| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.username"); async move { allowed?; a.username().await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.check_username", move |name| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.check_username"); async move { allowed?; a.check_username(text(&name)).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.claim_username", move |name| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.claim_username"); async move { allowed?; a.claim_username(text(&name)).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.onboarding", move |_| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.onboarding"); async move { allowed?; a.onboarding().await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.onboarded", move |ids| {
-        let a = a.clone();
-        let ids: Vec<String> = match &ids {
-            Value::List(list) => list.iter().map(text).collect(),
-            _ => Vec::new(),
-        };
-        { let allowed = crate::plugins::preview::refuse("account.onboarded"); async move { allowed?; a.onboarded(ids).await.map_err(String::from) } }
-    });
     // Pairing identity (`docs/plans/2026-12-02-device-pairing.md`): the way in
     // and the way back, in place of the browser. The engine owns every step;
     // the scripts show what it answers.
@@ -635,9 +523,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
 }
 
-/// A call to the edge as the account, for the host's other calls (Settings'
-/// profile, src/settings.rs): its status and body, or the
-/// outcome word (offline, signed_out, failed).
 /// Who is signed in, and the workspace the engine names for the session:
 /// what a conversation link's workspace is hashed from.
 pub(crate) fn signed_in() -> Option<(String, Option<String>)> {
@@ -647,23 +532,13 @@ pub(crate) fn signed_in() -> Option<(String, Option<String>)> {
     })
 }
 
-pub(crate) async fn edge(method: &'static str, path: String, body: Option<Json>) -> Result<(u16, Json), Outcome> {
-    let auth = AUTH.with(Rc::clone);
-    auth.authed(method, path, body).await
-}
-
-/// The same with a body of raw bytes (a photo), as `content_type`.
-pub(crate) async fn edge_bytes(method: &'static str, path: String, bytes: Vec<u8>, content_type: &'static str) -> Result<(u16, Json), Outcome> {
-    let auth = AUTH.with(Rc::clone);
-    auth.authed_bytes(method, path, bytes, content_type).await
-}
-
-/// Whether the engine keeps a session, without reading it: a launch signed
-/// in skips the intro.
-pub fn session_exists() -> bool {
+/// Whether this installation has a pairing identity on disk: a launch that
+/// has one skips the intro. (The engine creates `device.json` on its first
+/// run; an engine on the dev identity never does.)
+pub fn identity_exists() -> bool {
     let account = endpoint();
     engine::manager::Config::from_env(&account.relay)
-        .is_ok_and(|config| config.data_dir.join("session.json").is_file())
+        .is_ok_and(|config| config.data_dir.join("device.json").is_file())
 }
 
 /// Whether a launch still without the engine's answer shows signed out.
@@ -682,12 +557,8 @@ impl Auth {
             endpoint: RefCell::new(endpoint),
             accounts: RefCell::default(),
             session: RefCell::new(Session::Unknown),
-            waiting: Cell::new(false),
             failure: Cell::new(None),
             gave_up: Cell::new(false),
-            access: RefCell::default(),
-            generation: Cell::new(0),
-            signed_out_here: Cell::new(false),
             watch: RefCell::default(),
             started: Cell::new(false),
             set_up_waiters: RefCell::default(),
@@ -698,7 +569,6 @@ impl Auth {
         let session = self.session.borrow();
         let state = match &*session {
             Session::SignedIn { .. } => "signed_in",
-            _ if self.waiting.get() => "waiting",
             Session::Unknown if !self.gave_up.get() => "restoring",
             _ => "signed_out",
         };
@@ -706,8 +576,7 @@ impl Auth {
         let user = match &*session {
             Session::SignedIn { user, .. } => Value::record([
                 ("id", Value::from(user.id.as_str())),
-                ("email", Value::from(user.email.as_str())),
-                ("first_name", user.first_name.as_deref().map_or(Value::Nil, Value::from)),
+                ("name", user.name.as_deref().map_or(Value::Nil, Value::from)),
             ]),
             _ => Value::Nil,
         };
@@ -758,14 +627,7 @@ impl Auth {
             let heard = Rc::downgrade(&auth);
             let watch = rpc.watch("AuthStatus", json!({}), move |item| {
                 if let Some(auth) = heard.upgrade() {
-                    let was_signed_in = auth.signed_in();
                     auth.heard(session_from(&item));
-                    if auth.signed_in() && (!was_signed_in || auth.access.borrow().is_none()) {
-                        let warm = auth.clone();
-                        engine::get().spawn(async move {
-                            let _ = warm.bearer().await;
-                        });
-                    }
                 }
             });
             *auth.watch.borrow_mut() = Some(watch);
@@ -777,7 +639,6 @@ impl Auth {
         let changed = *self.session.borrow() != session;
         if changed {
             // A new session: its bearer is another.
-            self.access.borrow_mut().take();
             crate::errors::set_bearer(None);
         }
         let now_signed_in = matches!(session, Session::SignedIn { .. });
@@ -793,7 +654,7 @@ impl Auth {
         }
         if now_signed_in {
             self.failure.set(None);
-        } else if was_signed_in && self.failure.get().is_none() && !self.signed_out_here.get() {
+        } else if was_signed_in && self.failure.get().is_none() {
             // Signed out, not by asking here: the session was refused.
             eprintln!("nia-zgx: account: the session ended");
             self.failure.set(Some("expired"));
@@ -811,100 +672,12 @@ impl Auth {
     /// say it's gone, whatever keeps it from answering now.
     async fn restore_deadline(self: Rc<Self>) {
         zgx::timer::sleep(RESTORE_WAIT).await;
-        let kept = session_exists() && engine::get().can_start();
+        let kept = identity_exists() && engine::get().can_start();
         if *self.session.borrow() == Session::Unknown && gives_up_on_session(kept) {
             eprintln!("nia-zgx: account: no answer from the engine yet; shown signed out");
             self.gave_up.set(true);
             self.publish();
         }
-    }
-
-    fn next_generation(&self) -> u64 {
-        self.generation.set(self.generation.get() + 1);
-        self.generation.get()
-    }
-
-    /// The engine's sign-in page, opened, then the engine's session awaited.
-    async fn sign_in(self: Rc<Self>, create: bool) -> Result<Value, Outcome> {
-        if self.signed_in() {
-            return Ok(self.value());
-        }
-        let generation = self.next_generation();
-        self.waiting.set(true);
-        self.failure.set(None);
-        self.publish();
-        let result = self.browser_sign_in(create, generation).await;
-        if self.generation.get() != generation {
-            // Cancelled or signed out meanwhile: that already said so.
-            return Err("cancelled");
-        }
-        self.waiting.set(false);
-        match result {
-            Ok(()) => {
-                self.signed_out_here.set(false);
-                self.publish();
-                eprintln!("nia-zgx: account: signed in");
-                Ok(self.value())
-            }
-            Err(outcome) => {
-                eprintln!("nia-zgx: account: sign-in didn't finish ({outcome})");
-                self.failure.set(Some(outcome));
-                self.publish();
-                Err(outcome)
-            }
-        }
-    }
-
-    /// `create` opens on making an account and asks for it afresh (a
-    /// browser still signed into someone would otherwise hand back that
-    /// account, unasked); signing in may reuse it, unless someone signed out
-    /// here.
-    async fn browser_sign_in(&self, create: bool, generation: u64) -> Result<(), Outcome> {
-        let params = if create {
-            json!({ "screenHint": "sign-up", "fresh": true })
-        } else {
-            json!({ "screenHint": "sign-in", "fresh": self.signed_out_here.get() })
-        };
-        let answer = engine::get()
-            .call_soon("SignIn", params)
-            .await
-            .map_err(|error| {
-                eprintln!("nia-zgx: account: the engine didn't start a sign-in: {error}");
-                engine::outcome(&error)
-            })?;
-        // Empty: the engine has no sign-in to do (development).
-        if let Some(url) = answer["url"].as_str().filter(|url| !url.is_empty()) {
-            if !url.starts_with("https://") {
-                return Err("failed");
-            }
-            if let Err(error) = open_sign_in(url) {
-                eprintln!("nia-zgx: account: the browser didn't open: {error}");
-                return Err("failed");
-            }
-        }
-        let until = Instant::now() + SIGN_IN_WAIT;
-        loop {
-            if self.generation.get() != generation {
-                return Err("cancelled");
-            }
-            if self.signed_in() {
-                return Ok(());
-            }
-            if Instant::now() >= until {
-                return Err("timed_out");
-            }
-            zgx::timer::sleep(Duration::from_millis(200)).await;
-        }
-    }
-
-    fn cancel(&self) {
-        if !self.waiting.get() {
-            return;
-        }
-        self.next_generation();
-        self.waiting.set(false);
-        self.failure.set(Some("cancelled"));
-        self.publish();
     }
 
     /// One of the engine's pairing calls (`docs/plans/2026-12-02-device-pairing.md`),
@@ -922,10 +695,6 @@ impl Auth {
     /// Signed out: the engine's session ended (the engine forgets it), as
     /// asked here.
     async fn sign_out(&self) {
-        self.next_generation();
-        self.waiting.set(false);
-        self.signed_out_here.set(true);
-        self.access.borrow_mut().take();
         crate::errors::set_bearer(None);
         if let Err(error) = engine::get().call("SignOut", json!({})).await {
             eprintln!("nia-zgx: account: the engine didn't sign out: {error}");
@@ -937,163 +706,20 @@ impl Auth {
         eprintln!("nia-zgx: account: signed out");
     }
 
-    /// The engine's bearer, kept until it nears its end.
-    async fn bearer(&self) -> Result<String, Outcome> {
-        if let Some(access) = &*self.access.borrow()
-            && access.expires - now() > TOKEN_SLACK
-        {
-            return Ok(access.token.clone());
-        }
-        let answer = engine::get()
-            .call("AccessToken", json!({}))
-            .await
-            .map_err(|error| engine::outcome(&error))?;
-        let token = answer["token"].as_str().ok_or("failed")?.to_string();
-        // No expiry said: used once, asked for again next time.
-        let expires = answer["expiresAt"].as_i64().unwrap_or_else(now);
-        crate::errors::set_bearer(Some(token.clone()));
-        *self.access.borrow_mut() = Some(Access {
-            token: token.clone(),
-            expires,
-        });
-        Ok(token)
-    }
-
-    /// A call to the edge as the account: asked again once with a fresh
-    /// bearer if the token was refused.
-    async fn authed(
-        &self,
-        method: &'static str,
-        path: String,
-        body: Option<Json>,
-    ) -> Result<(u16, Json), Outcome> {
-        let url = format!("{}{path}", self.endpoint.borrow().relay);
-        for attempt in 0..2 {
-            let bearer = self.bearer().await?;
-            let (url, body) = (url.clone(), body.clone());
-            let answer = off_thread(move || request(method, &url, Some(&bearer), body))
-                .await
-                .unwrap_or(Http::Offline);
-            match answer {
-                Http::Ok(json) => return Ok((200, json)),
-                Http::Status(401, _) if attempt == 0 => {
-                    self.access.borrow_mut().take();
-                }
-                Http::Status(401, _) => return Err("signed_out"),
-                Http::Status(status, json) => return Ok((status, json)),
-                Http::Offline => return Err("offline"),
-            }
-        }
-        Err("failed")
-    }
-
-    /// `authed`, with a body of raw bytes.
-    async fn authed_bytes(
-        &self,
-        method: &'static str,
-        path: String,
-        bytes: Vec<u8>,
-        content_type: &'static str,
-    ) -> Result<(u16, Json), Outcome> {
-        let url = format!("{}{path}", self.endpoint.borrow().relay);
-        let bytes = std::sync::Arc::new(bytes);
-        for attempt in 0..2 {
-            let bearer = self.bearer().await?;
-            let (url, bytes) = (url.clone(), bytes.clone());
-            let answer = off_thread(move || request_bytes(method, &url, &bearer, &bytes, content_type))
-                .await
-                .unwrap_or(Http::Offline);
-            match answer {
-                Http::Ok(json) => return Ok((200, json)),
-                Http::Status(401, _) if attempt == 0 => {
-                    self.access.borrow_mut().take();
-                }
-                Http::Status(401, _) => return Err("signed_out"),
-                Http::Status(status, json) => return Ok((status, json)),
-                Http::Offline => return Err("offline"),
-            }
-        }
-        Err("failed")
-    }
-
-    async fn username(&self) -> Result<Value, Outcome> {
-        match self.authed("GET", "/username".into(), None).await? {
-            (200, body) => Ok(body["username"].as_str().map_or(Value::Nil, Value::from)),
-            _ => Err("failed"),
-        }
-    }
-
-    /// The onboarding pages the account has finished (the edge's
-    /// `GET /onboarding`): their ids, a list.
-    async fn onboarding(&self) -> Result<Value, Outcome> {
-        match self.authed("GET", "/onboarding".into(), None).await? {
-            (200, body) => Ok(done_ids(&body)),
-            _ => Err("failed"),
-        }
-    }
-
-    /// Records onboarding pages `ids` as finished (`POST /onboarding`):
-    /// every finished id, as GET answers.
-    async fn onboarded(&self, ids: Vec<String>) -> Result<Value, Outcome> {
-        let body = json!({ "done": ids });
-        match self.authed("POST", "/onboarding".into(), Some(body)).await? {
-            (200, body) => Ok(done_ids(&body)),
-            (400, _) => Err("invalid"),
-            _ => Err("failed"),
-        }
-    }
-
-    async fn check_username(&self, name: String) -> Result<Value, Outcome> {
-        let path = format!("/username/check?username={}", encode(&name));
-        match self.authed("GET", path, None).await? {
-            (200, body) => Ok(Value::record([
-                ("available", Value::Bool(body["available"].as_bool() == Some(true))),
-                ("reason", body["reason"].as_str().map_or(Value::Nil, Value::from)),
-            ])),
-            (429, _) => Err("rate_limited"),
-            _ => Err("failed"),
-        }
-    }
-
-    async fn claim_username(&self, name: String) -> Result<Value, Outcome> {
-        let body = json!({ "username": name });
-        match self.authed("POST", "/username".into(), Some(body)).await? {
-            (200, body) => Ok(Value::record([(
-                "username",
-                body["username"].as_str().map_or(Value::Nil, Value::from),
-            )])),
-            (status, body) => Err(match (status, body["error"].as_str()) {
-                (400, _) => "invalid",
-                (403, Some("reserved_username")) => "reserved",
-                (409, Some("username_taken")) => "taken",
-                (409, Some("already_claimed")) => "already_claimed",
-                (409, Some("not_ready")) => "not_ready",
-                (429, _) => "rate_limited",
-                _ => "failed",
-            }),
-        }
-    }
-
-
 }
 
-/// The engine's `AuthStatus` (`{state, user?, orgId?}`) as a session. An
-/// account the engine is still finishing setup for counts as signed in.
+/// The engine's `AuthStatus` (`{state, user?, orgId?}`) as a session (the
+/// device's own identity; `orgId` carries the pairing group).
 fn session_from(item: &Json) -> Session {
     let user = || {
         let u = &item["user"];
         Some(User {
             id: u["id"].as_str()?.into(),
-            email: u["email"].as_str()?.into(),
-            // The engine keeps the whole name; setup greets by the first.
-            first_name: u["name"]
-                .as_str()
-                .and_then(|name| name.split_whitespace().next())
-                .map(Into::into),
+            name: u["name"].as_str().map(Into::into),
         })
     };
     match item["state"].as_str() {
-        Some("signedIn") | Some("needsOrganization") => match user() {
+        Some("signedIn") => match user() {
             Some(user) => Session::SignedIn {
                 user,
                 org: item["orgId"].as_str().map(Into::into),
@@ -1150,15 +776,6 @@ pub fn no_browser(url: &str) -> bool {
     true
 }
 
-/// `{ done: { id: time } }`'s ids, as a list.
-fn done_ids(body: &Json) -> Value {
-    let ids: Vec<Value> = body["done"]
-        .as_object()
-        .map(|done| done.keys().map(|id| Value::from(id.as_str())).collect())
-        .unwrap_or_default();
-    Value::List(ids.into())
-}
-
 pub fn text(value: &Value) -> String {
     match value {
         Value::Str(s) => s.to_string(),
@@ -1174,46 +791,6 @@ enum Http {
     Offline,
 }
 
-/// One request, blocking: for a worker thread.
-fn request(method: &str, url: &str, bearer: Option<&str>, body: Option<Json>) -> Http {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(HTTP_TIMEOUT)
-        .user_agent("nia-zgx")
-        .build();
-    let mut req = agent.request(method, url).set("accept", "application/json");
-    if let Some(token) = bearer {
-        req = req.set("authorization", &format!("Bearer {token}"));
-    }
-    let answer = match body {
-        Some(body) => req.send_json(body),
-        None => req.call(),
-    };
-    match answer {
-        Ok(res) => Http::Ok(res.into_json().unwrap_or(Json::Null)),
-        Err(ureq::Error::Status(status, res)) => Http::Status(status, res.into_json().unwrap_or(Json::Null)),
-        Err(ureq::Error::Transport(_)) => Http::Offline,
-    }
-}
-
-/// One request with a body of raw bytes, blocking: for a worker thread.
-fn request_bytes(method: &str, url: &str, bearer: &str, bytes: &[u8], content_type: &str) -> Http {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(HTTP_TIMEOUT)
-        .user_agent("nia-zgx")
-        .build();
-    let answer = agent
-        .request(method, url)
-        .set("accept", "application/json")
-        .set("authorization", &format!("Bearer {bearer}"))
-        .set("content-type", content_type)
-        .send_bytes(bytes);
-    match answer {
-        Ok(res) => Http::Ok(res.into_json().unwrap_or(Json::Null)),
-        Err(ureq::Error::Status(status, res)) => Http::Status(status, res.into_json().unwrap_or(Json::Null)),
-        Err(ureq::Error::Transport(_)) => Http::Offline,
-    }
-}
-
 /// `work` on a thread of its own, its answer awaited on the main thread
 /// (None only if it panicked).
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
@@ -1224,22 +801,7 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
     rx.recv().await
 }
 
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
 
-fn encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
 
 #[cfg(test)]
 mod tests {
@@ -1321,7 +883,7 @@ mod tests {
         assert!(!is_set_up());
         let (tell, mut heard) = zgx::task::latest::<()>();
         auth.set_up_waiters.borrow_mut().push(tell);
-        auth.heard(session_from(&json!({ "state": "signedIn", "user": { "id": "u", "email": "a@b.c" } })));
+        auth.heard(session_from(&json!({ "state": "signedIn", "user": { "id": "u", "name": "This Mac" } })));
         assert!(is_set_up());
         assert_eq!(block_on(heard.recv()), Some(()));
         assert!(auth.set_up_waiters.borrow().is_empty());
@@ -1331,19 +893,14 @@ mod tests {
     #[test]
     fn the_engines_auth_status_reads_as_a_session() {
         assert!(matches!(session_from(&json!({ "state": "signedOut" })), Session::SignedOut));
-        let user = json!({ "id": "u1", "email": "a@example.com", "name": "Ada Lovelace" });
-        match session_from(&json!({ "state": "signedIn", "user": user, "orgId": "org_1" })) {
+        let user = json!({ "id": "u1", "name": "Ada's Mac" });
+        match session_from(&json!({ "state": "signedIn", "user": user, "orgId": "group_1" })) {
             Session::SignedIn { user, org } => {
-                assert_eq!(user.first_name.as_deref(), Some("Ada"));
-                assert_eq!(org.as_deref(), Some("org_1"));
+                assert_eq!(user.name.as_deref(), Some("Ada's Mac"));
+                assert_eq!(org.as_deref(), Some("group_1"));
             }
             _ => panic!("signed in"),
         }
-        // The engine still finishing setup is signed in, with no workspace yet.
-        assert!(matches!(
-            session_from(&json!({ "state": "needsOrganization", "user": user })),
-            Session::SignedIn { org: None, .. }
-        ));
         // A user the engine didn't send can't be signed in.
         assert!(matches!(session_from(&json!({ "state": "signedIn" })), Session::SignedOut));
     }

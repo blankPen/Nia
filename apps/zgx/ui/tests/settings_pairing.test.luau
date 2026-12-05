@@ -71,15 +71,14 @@ test("the relay's state is said under its address, in no row of its own", functi
 	expect(shows(app, "Connection")).to_be(false)
 end)
 
-test("the code is a picture to scan, and the words to copy", function()
+test("the match code is six digits, to read out or copy", function()
 	local app = open()
 	-- The code is minted on demand.
 	app:click(`{PAGE} >> role:button "Show code"`)
 	app:frames(20)
 
-	-- It is drawn: a pairing code is far too long to read out.
-	expect(app:has(`{PAGE} >> role:img "Pairing code to scan"`)).to_be(true)
-	-- The words are there too, to copy.
-	expect(app:has(`{PAGE} >> ~"abcde-fghij"`)).to_be(true)
+	-- Six digits: there is nothing to scan, so there is no picture either.
+	expect(app:has(`{PAGE} >> role:img "Pairing code to scan"`)).to_be(false)
+	expect(app:has(`{PAGE} >> ~"472913"`)).to_be(true)
 	expect(app:has(`{PAGE} >> role:button "Copy code"`)).to_be(true)
 end)

@@ -2,9 +2,8 @@
 // client (crates/client/src/pairing.rs) mints.
 
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { base32Encode, CODE_VERSION, fingerprint, hex } from "../src/pair-code.ts";
+import { fingerprint, hex, matchCodeVerifier } from "../src/pair-code.ts";
 
-const SIGN_DOMAIN = Buffer.from("nia/pair-code/v1", "utf8");
 const ED25519_TTL = 600;
 
 function rawPublic(key: KeyObject): Buffer {
@@ -46,37 +45,52 @@ export function relayJwt(device: TestDevice, audience: string, now: number, ttl 
   return `${header}.${claims}.${base64url(signature)}`;
 }
 
-export interface MintOptions {
+export interface MatchCodeOptions {
   groupId: string;
   now: number;
-  /** Defaults to ten minutes, matching the client. */
-  ttl?: number;
-  /** Override nonce bytes for deterministic vectors. */
-  nonce?: Buffer;
+  /** The six digits; defaults to one fixed code. */
+  code?: string;
+  /** The salt the code is stretched with. */
+  salt?: Buffer;
 }
 
-/** Mint a self-signed pairing code and return its display form. */
-export function mintCode(device: TestDevice, options: MintOptions): string {
-  const nonce = options.nonce ?? Buffer.from(
-    Array.from({ length: 16 }, () => Math.floor(Math.random() * 256)),
-  );
-  const expiresAt = options.now + (options.ttl ?? ED25519_TTL);
-  const expires = Buffer.alloc(8);
-  expires.writeBigInt64BE(BigInt(expiresAt));
+/** The salt a code is stretched with. Defaults to one fixed salt. */
+export function matchSalt(): Buffer {
+  return Buffer.from("00112233445566778899aabbccddeeff", "hex");
+}
 
-  const body = Buffer.concat([
-    Buffer.from([CODE_VERSION]),
-    Buffer.from(options.groupId, "hex"),
-    Buffer.from(device.deviceId, "hex"),
-    Buffer.from(device.signPub, "hex"),
-    Buffer.from(device.kexPub, "hex"),
-    expires,
-    nonce,
-  ]);
-  const signature = sign(null, Buffer.concat([SIGN_DOMAIN, body]), device.signKey);
-  const wire = Buffer.concat([body, signature]);
-  const encoded = base32Encode(wire);
-  return encoded.match(/.{1,5}/g)!.join("-");
+/** What the relay stores for a code: the stretched code, hex. */
+export function matchVerifier(code: string, salt: Buffer): string {
+  return matchCodeVerifier(code, salt).toString("hex");
+}
+
+/** The body a device posts to open a group with a match code. */
+export function registerBody(
+  device: TestDevice,
+  options: MatchCodeOptions,
+): Record<string, unknown> {
+  const salt = options.salt ?? matchSalt();
+  const code = options.code ?? "472913";
+  return {
+    verifier: matchVerifier(code, salt),
+    salt: salt.toString("hex"),
+    group_id: options.groupId,
+    device_id: device.deviceId,
+    sign_pub: device.signPub,
+    kex_pub: device.kexPub,
+    name: `device-${device.deviceId.slice(0, 4)}`,
+  };
+}
+
+/** The body a device posts to join with a typed code. */
+export function joinBody(device: TestDevice, code: string): Record<string, unknown> {
+  return {
+    code,
+    device_id: device.deviceId,
+    sign_pub: device.signPub,
+    kex_pub: device.kexPub,
+    name: `device-${device.deviceId.slice(0, 4)}`,
+  };
 }
 
 export function sha256(bytes: Buffer): string {

@@ -5,6 +5,7 @@
 //! newer host's values never fail to cross the boundary.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use nia_client as zc;
@@ -27,7 +28,7 @@ pub enum CoreError {
     HostError { message: String },
     #[error("network: {message}")]
     Network { message: String },
-    /// Credentials rejected. Irrecoverable cases also raise `AuthExpired`.
+    /// Credentials rejected.
     #[error("auth: {message}")]
     Auth { message: String },
     #[error("storage: {message}")]
@@ -71,6 +72,11 @@ pub struct CoreConfig {
     /// Writable directory for registry/doc snapshots and caches, scoped by
     /// the platform to the signed-in identity (sign-out wipes it).
     pub data_dir: String,
+    /// Writable directory for this device's identity (`device.json`) and its
+    /// group membership (`pairing.json`). It belongs to the *device*, not to
+    /// an account: it outlives a sign-in, and the platform must keep it out of
+    /// the account store. Only read when the credentials are `Paired`.
+    pub identity_dir: String,
     /// Stable device id (`ios-xxxxxxxx`), stamped on every command/queue row.
     pub device_id: String,
     /// Human name for presence/attribution ("Wing's iPhone").
@@ -94,30 +100,6 @@ impl From<CoreConfig> for zc::ClientConfig {
             platform: c.platform,
             app_version: c.app_version,
             relay_layer: c.relay_layer,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthTokens {
-    pub access_token: String,
-    pub refresh_token: String,
-}
-
-impl From<zc::AuthTokens> for AuthTokens {
-    fn from(t: zc::AuthTokens) -> Self {
-        Self {
-            access_token: t.access_token,
-            refresh_token: t.refresh_token,
-        }
-    }
-}
-
-impl From<AuthTokens> for zc::AuthTokens {
-    fn from(t: AuthTokens) -> Self {
-        Self {
-            access_token: t.access_token,
-            refresh_token: t.refresh_token,
         }
     }
 }
@@ -188,100 +170,26 @@ impl From<DemoOptions> for zc::DemoOptions {
 /// How the client authenticates against the edge.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Credentials {
-    /// WorkOS session scoped to `org_id`.
-    WorkOs {
-        user_id: String,
-        org_id: String,
-        tokens: AuthTokens,
-    },
-    /// `AUTH_MODE=dev` edge: the bearer is `userId@orgId`.
+    /// `AUTH_MODE=dev` edge: the bearer is `userId@orgId` (development only;
+    /// the platform never offers it, a launch argument picks it).
     Dev { user_id: String, org_id: String },
     /// Fully offline dataset with a simulated host.
     Demo { options: DemoOptions },
+    /// A device that joined a group by pairing: its identity and the group's
+    /// key live in the identity directory, and the platform never sees them.
+    /// The client reads both from there when it starts.
+    Paired,
 }
 
-impl From<Credentials> for zc::Credentials {
-    fn from(c: Credentials) -> Self {
-        match c {
-            Credentials::WorkOs {
-                user_id,
-                org_id,
-                tokens,
-            } => zc::Credentials::WorkOs {
-                user_id,
-                org_id,
-                tokens: tokens.into(),
-            },
-            Credentials::Dev { user_id, org_id } => zc::Credentials::Dev { user_id, org_id },
-            Credentials::Demo { options } => zc::Credentials::Demo(options.into()),
-        }
-    }
-}
-
-// ── auth ──────────────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthUser {
-    pub id: String,
-    pub email: Option<String>,
-    pub first_name: Option<String>,
-    pub last_name: Option<String>,
-}
-
-impl From<zc::auth::AuthUser> for AuthUser {
-    fn from(u: zc::auth::AuthUser) -> Self {
-        Self {
-            id: u.id,
-            email: u.email,
-            first_name: u.first_name,
-            last_name: u.last_name,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthOrg {
-    pub id: String,
-    pub organization_id: String,
-    pub name: String,
-}
-
-impl From<zc::auth::AuthOrg> for AuthOrg {
-    fn from(o: zc::auth::AuthOrg) -> Self {
-        Self {
-            id: o.id,
-            organization_id: o.organization_id,
-            name: o.name,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthExchange {
-    pub user: AuthUser,
-    /// Unscoped pair: refresh with an organization id before use.
-    pub tokens: AuthTokens,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum AuthCallback {
-    Code {
-        code: String,
-        state: Option<String>,
-    },
-    Error {
-        error: String,
-        description: Option<String>,
-    },
-}
-
-impl From<zc::auth::AuthCallback> for AuthCallback {
-    fn from(c: zc::auth::AuthCallback) -> Self {
-        match c {
-            zc::auth::AuthCallback::Code { code, state } => AuthCallback::Code { code, state },
-            zc::auth::AuthCallback::Error { error, description } => {
-                AuthCallback::Error { error, description }
-            }
+impl Credentials {
+    /// The client-side credentials. `Paired` is built from the identity
+    /// directory — the private keys can't cross the FFI boundary, so they are
+    /// read on this side.
+    pub(crate) fn into_client(self, identity_dir: &Path) -> CoreResult<zc::Credentials> {
+        match self {
+            Credentials::Dev { user_id, org_id } => Ok(zc::Credentials::Dev { user_id, org_id }),
+            Credentials::Demo { options } => Ok(zc::Credentials::Demo(options.into())),
+            Credentials::Paired => super::pairing::client_credentials(identity_dir),
         }
     }
 }
@@ -348,36 +256,23 @@ pub enum ClientEvent {
     ConnectivityChanged {
         connectivity: Connectivity,
     },
-    /// The WorkOS pair rotated — persist it now (the old refresh token is spent).
-    AuthRefreshed {
-        tokens: AuthTokens,
-    },
-    /// The session can't be refreshed any more — sign out.
-    AuthExpired {
-        reason: String,
-    },
 }
 
-impl From<zc::ClientEvent> for ClientEvent {
-    fn from(e: zc::ClientEvent) -> Self {
-        match e {
-            zc::ClientEvent::WorkspaceChanged { revision } => {
-                ClientEvent::WorkspaceChanged { revision }
-            }
-            zc::ClientEvent::SessionChanged { chat_id, revision } => {
-                ClientEvent::SessionChanged { chat_id, revision }
-            }
-            zc::ClientEvent::ComposerChanged { chat_id, revision } => {
-                ClientEvent::ComposerChanged { chat_id, revision }
-            }
-            zc::ClientEvent::ConnectivityChanged(c) => ClientEvent::ConnectivityChanged {
-                connectivity: c.into(),
-            },
-            zc::ClientEvent::AuthRefreshed(tokens) => ClientEvent::AuthRefreshed {
-                tokens: tokens.into(),
-            },
-            zc::ClientEvent::AuthExpired { reason } => ClientEvent::AuthExpired { reason },
+/// The event as the platform sees it.
+pub(crate) fn event_from_client(e: zc::ClientEvent) -> ClientEvent {
+    match e {
+        zc::ClientEvent::WorkspaceChanged { revision } => {
+            ClientEvent::WorkspaceChanged { revision }
         }
+        zc::ClientEvent::SessionChanged { chat_id, revision } => {
+            ClientEvent::SessionChanged { chat_id, revision }
+        }
+        zc::ClientEvent::ComposerChanged { chat_id, revision } => {
+            ClientEvent::ComposerChanged { chat_id, revision }
+        }
+        zc::ClientEvent::ConnectivityChanged(c) => ClientEvent::ConnectivityChanged {
+            connectivity: c.into(),
+        },
     }
 }
 

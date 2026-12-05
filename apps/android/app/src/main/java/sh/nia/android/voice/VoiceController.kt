@@ -201,7 +201,7 @@ class VoiceController(
         .stateIn(scope, SharingStarted.Eagerly, workspace.value?.devices.orEmpty())
 
     private val _selectedHost = MutableStateFlow<String?>(null)
-    /** The remembered host (per user and organization). */
+    /** The remembered host (per device, and the group it is in). */
     val selectedHost: StateFlow<String?> = _selectedHost.asStateFlow()
     private val _selectedStyle = MutableStateFlow<String?>(null)
     /** The remembered voice style; null is the host's default. */
@@ -223,7 +223,7 @@ class VoiceController(
 
     init {
         current = WeakReference(this)
-        // Remembered host and style belong to one user in one organization.
+        // Remembered host and style belong to one device in one group.
         scope.launch { client.collect { loadPreferences() } }
     }
 

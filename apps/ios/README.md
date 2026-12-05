@@ -50,7 +50,7 @@ Nia/
   Threads/     Sessions (foldable sidebar sections)/folder/search lists,
                cells, new-project folder browser
   Shell/       Tab bar (Sessions, Settings, search; "New session" accessory
-               with live summary), sign-in
+               with live summary), pairing (six-digit match code)
   Debug/       Transcript lab + hitch meter
 NiaLiveActivity/  Widget extension: the voice call's Live Activity (Dynamic
                Island + Lock Screen), with the orb's states exported from
@@ -107,9 +107,9 @@ A session's subagents, side chats and terminals (`Companions/`):
 | `-route chat:<id>` / `new` / `more` / `search` | Open a screen at launch |
 | `-send-on-open <text>` | With `-route chat:<id>`: send this once the session is open, for rigs driving a real stack (DEBUG) |
 | `-network-offline` | Report no network path whatever the OS says: a simulator shares its Mac's network (DEBUG) |
-| `-no-relay-layer` | Behave as a build without the relay layer does: an old phone in an account of new devices (DEBUG) |
+| `-no-relay-layer` | Behave as a build without the relay layer does: an older phone in a group of newer devices (DEBUG) |
 | `-companions` / `-terminal [-terminal-demo]` / `-subagent <tool id>` / `-side-chat <id>` | With `-route chat:<id>`: open its companions panel, a terminal (typing a scripted demo), a subagent, or a side chat (DEBUG) |
-| `-signedout` | Clear stored credentials |
+| `-signedout` | Clear stored credentials and this device's pairing identity |
 | `-dev <userId> <orgId> [-edge <url>]` | Dev bearer against an `AUTH_MODE=dev` edge (e.g. `wrangler dev`); not persisted |
 | `-harness <id>` | Default harness for new sessions (`mock` for live-stack tests) |
 | `-bench` (with `-lab`) | Display-link fling benchmark; writes `Documents/bench.json` |

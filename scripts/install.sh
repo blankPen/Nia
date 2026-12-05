@@ -6,12 +6,12 @@
 # Installs the native binary (requires the system ALSA runtime) to
 # ~/.nia/app, puts `nia` on PATH, adds a launcher entry and icon under
 # $XDG_DATA_HOME (default ~/.local/share), and runs it as a local-only
-# systemd user service that survives reboots. Signing in is optional and
-# enables sync after a restart. Re-running
+# systemd user service that survives reboots. Pairing this device (nia
+# login) is optional and enables sync after a restart. Re-running
 # upgrades in place; ~/.nia state is preserved.
 #
-# The binary ships with production endpoints baked in: no NIA_EDGE_URL or
-# client-id configuration needed. Overrides (if any) go in ~/.nia/env.
+# The binary ships with the project's relay baked in: no NIA_RELAY_URL
+# configuration needed. Overrides (if any) go in ~/.nia/env.
 set -eu
 
 # Where the release artifacts live: the latest release's asset downloads.
@@ -141,8 +141,8 @@ install_desktop_entry "$dest" "$app_root" \
   || echo "warn: could not install the desktop entry — Nia won't appear in application launchers"
 
 # --- service -----------------------------------------------------------------
-# The daemon is useful before auth: without a saved session it serves the local
-# profile. Login only changes which profile the next daemon start selects.
+# The daemon is useful before pairing: an unpaired device serves the local
+# profile. Pairing only changes which profile the next daemon start selects.
 
 service=manual
 if command -v systemctl >/dev/null 2>&1 && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
@@ -192,13 +192,13 @@ case "$service" in
     echo "the engine is running with the new version (local-only unless sync is enabled)."
     echo "  systemctl --user status nia    check the service"
     echo ""
-    echo "optional sync (local sessions stay local):"
+    echo "optional sync with another device (local sessions stay local):"
     echo "  systemctl --user stop nia"
-    echo "  nia login"
+    echo "  nia login    # type the six-digit code the other device shows"
     echo "  systemctl --user restart nia"
     ;;
   manual)
     echo "next: run the local-only engine with \`nia headless\`."
-    echo "optional sync: run \`nia login\` before starting the engine."
+    echo "optional sync: run \`nia login\` before starting the engine (the other device shows a six-digit code)."
     ;;
 esac

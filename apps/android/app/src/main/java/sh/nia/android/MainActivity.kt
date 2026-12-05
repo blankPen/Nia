@@ -104,7 +104,10 @@ class MainActivity : ComponentActivity() {
         }
         val data = intent?.data ?: return
         if (data.scheme != "nia") return
-        if (data.host == "callback") model.handleCallback(data.toString()) else model.browser.links.tryEmit(data)
+        // `nia://callback` was the account sign-in's return; there are no
+        // accounts any more. Other links open in the in-app browser.
+        if (data.host == "callback") return
+        model.browser.links.tryEmit(data)
     }
 
     override fun onResume() {

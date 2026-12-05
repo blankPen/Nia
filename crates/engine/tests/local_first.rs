@@ -11,7 +11,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::handshake::server::{
     Request as WsRequest, Response as WsResponse,
 };
-use nia_engine::{AuthState, Engine, EngineConfig, EngineInfo, HarnessId, WorkspaceScope};
+use nia_engine::{Engine, EngineConfig, EngineInfo, HarnessId, WorkspaceScope};
 use nia_rpc::{connect_ipc, connect_ws, memory_client, methods};
 
 fn config(

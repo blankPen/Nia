@@ -1,15 +1,28 @@
 //! Pairing for the mobile apps (`docs/plans/2026-12-02-device-pairing.md`).
 //!
 //! A phone has no account: it holds a device identity (`device.json`, mode
-//! 0600), shows a pairing code the other device types in, and joins the
-//! group the code names. The relay never holds a key — the group's key is
-//! minted by the device that approves the claim and wrapped to every member.
+//! 0600), shows a six-digit match code the other device types in, and joins
+//! the group the code names. Nobody approves it — the code is the permission.
+//!
+//! The code is a ticket, not a key: the group's key is agreed between the two
+//! devices with X25519, so the relay never holds it and a code that leaks
+//! buys a seat in the group, never its contents.
 //!
 //! The state the platform keeps is the same file the desktop engine writes
 //! (`pairing.json`: the group and its key), so a device that moves between
 //! the two keeps its place in the group.
+//!
+//! ## Where these files live
+//!
+//! Every function here takes an **identity directory**, not the client's data
+//! directory. The identity (`device.json`, the private keys) and the group
+//! membership (`pairing.json`, the group key) belong to the *device*, not to
+//! an account: switching accounts must not destroy them, and signing out
+//! should not either. The platform keeps this directory beside the client's
+//! data directory and never hands its path to the account store.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rand_core::RngCore;
 use nia_client as zc;
@@ -29,33 +42,32 @@ pub struct PairingDevice {
     pub device_id: String,
     /// The name other devices see.
     pub name: String,
-    /// Whether this device is in a group.
+    /// Whether this device is in a group and holds its key.
     pub paired: bool,
     /// The group it is in, when it is paired.
     pub group_id: Option<String>,
 }
 
-/// A pairing code to show as a QR code (and to copy).
+/// A match code to read out or type in.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PairingCodeView {
-    /// The code itself — base32, dashes and spaces are accepted on the way in.
+    /// The six digits.
     pub code: String,
-    /// The group the code proposes.
+    /// The group the code opens.
     pub group_id: String,
     /// When the code stops working (epoch seconds).
     pub expires_at: i64,
 }
 
-/// A claim waiting on this device's decision.
+/// The answer to typing another device's match code.
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct PairingClaimView {
-    pub claim_id: String,
-    /// The device that asked to join.
-    pub device_id: String,
-    /// The name it announced.
-    pub name: Option<String>,
-    /// The group it asked to join.
-    pub group_id: Option<String>,
+pub struct PairingJoinView {
+    /// The group the code opened.
+    pub group_id: String,
+    /// The group already had a key, so this device cannot agree one: a
+    /// member has to hand it over.
+    pub needs_key: bool,
+    /// When the code stops working (epoch seconds).
     pub expires_at: i64,
 }
 
@@ -70,17 +82,6 @@ pub struct PairingPeerView {
     pub is_self: bool,
 }
 
-/// The result of approving a claim.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct PairingApprovalView {
-    /// The group the claim joined.
-    pub group_id: String,
-    /// The devices that share it now.
-    pub members: Vec<PairingPeerView>,
-    /// How many wrapped keys the relay took (the relay holds no key itself).
-    pub delivered: u32,
-}
-
 // ── state ───────────────────────────────────────────────────────────────────
 
 /// The group this device is in and its key — the same shape the desktop
@@ -93,22 +94,37 @@ struct PairingFile {
     /// Hex of the 32-byte group key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group_key: Option<String>,
+    /// The group this device is opening with a match code: the same group
+    /// until somebody joins it (a second code must not open another).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opening_group: Option<String>,
+    /// The group key has not arrived yet: a member has to hand it over.
+    #[serde(default)]
+    awaiting_key: bool,
+    /// The peers this device has already handed the group key to.
+    #[serde(default)]
+    key_delivered: Vec<String>,
 }
 
-fn state_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(PAIRING_FILE)
+fn state_path(identity_dir: &Path) -> PathBuf {
+    identity_dir.join(PAIRING_FILE)
 }
 
-fn read_state(data_dir: &Path) -> PairingFile {
-    std::fs::read_to_string(state_path(data_dir))
+fn read_state(identity_dir: &Path) -> PairingFile {
+    std::fs::read_to_string(state_path(identity_dir))
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
 /// Write the pairing state, owner-readable only: it holds the group's key.
-fn write_state(data_dir: &Path, state: &PairingFile) -> Result<(), CoreError> {
-    let path = state_path(data_dir);
+fn write_state(identity_dir: &Path, state: &PairingFile) -> Result<(), CoreError> {
+    let path = state_path(identity_dir);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| CoreError::Storage {
+            message: format!("could not create the identity directory: {err}"),
+        })?;
+    }
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|err| CoreError::Internal {
             message: format!("could not serialize the pairing state: {err}"),
@@ -160,9 +176,37 @@ fn now_secs() -> i64 {
 }
 
 /// This device's identity, created on first use.
-fn device(data_dir: &Path) -> Result<zc::pairing::DeviceIdentity, CoreError> {
-    zc::pairing::DeviceIdentity::load_or_create(data_dir).map_err(|err| CoreError::Auth {
+fn device(identity_dir: &Path) -> Result<zc::pairing::DeviceIdentity, CoreError> {
+    zc::pairing::DeviceIdentity::load_or_create(identity_dir).map_err(|err| CoreError::Auth {
         message: format!("could not load this device's identity: {err}"),
+    })
+}
+
+/// The credentials for a device that is already in a group: its own identity,
+/// the group it syncs in, and the group's key.
+///
+/// Nothing here crosses the FFI boundary — the private keys stay in the
+/// identity directory, and the platform only ever holds the enum variant.
+pub(crate) fn client_credentials(identity_dir: &Path) -> CoreResult<zc::Credentials> {
+    let device = device(identity_dir)?;
+    let state = read_state(identity_dir);
+    let group_id = state.group_id.ok_or(CoreError::Auth {
+        message: "this device isn't paired with anything yet".to_owned(),
+    })?;
+    // The group's key seals every sync payload. Without it the client would
+    // hold ciphertext it cannot open, so this is an error, not a warning.
+    let group_key = state
+        .group_key
+        .as_deref()
+        .and_then(hex32)
+        .map(zc::pairing::GroupKey::from_bytes)
+        .ok_or(CoreError::Auth {
+            message: "the group key hasn't been collected yet".to_owned(),
+        })?;
+    Ok(zc::Credentials::Paired {
+        device: Arc::new(device),
+        group_id,
+        group_key: Some(group_key),
     })
 }
 
@@ -170,73 +214,132 @@ fn device(data_dir: &Path) -> Result<zc::pairing::DeviceIdentity, CoreError> {
 
 /// This device's pairing state: its id, its name, and the group it is in.
 #[uniffi::export]
-pub fn pairing_device(data_dir: String, _relay_url: String) -> CoreResult<PairingDevice> {
-    let dir = PathBuf::from(data_dir);
+pub fn pairing_device(identity_dir: String, _relay_url: String) -> CoreResult<PairingDevice> {
+    let dir = PathBuf::from(identity_dir);
     let device = device(&dir)?;
     let state = read_state(&dir);
     Ok(PairingDevice {
         device_id: device.device_id().to_owned(),
         name: device_name(),
-        paired: state.group_id.is_some(),
+        paired: state.group_id.is_some() && state.group_key.is_some(),
         group_id: state.group_id.clone(),
     })
 }
 
-/// A pairing code to show as a QR code, and to copy for a typed entry.
+/// Open a group with a six-digit match code, to read out or type in.
+///
+/// The code is registered with the relay, which keeps only its stretched
+/// verifier: whoever types the code is let in, and the relay still cannot
+/// read the code back out of its own database.
 #[uniffi::export]
-pub fn pairing_new_code(data_dir: String, _relay_url: String) -> CoreResult<PairingCodeView> {
-    let dir = PathBuf::from(data_dir);
-    let device = device(&dir)?;
-    let group = read_state(&dir)
-        .group_id
-        .unwrap_or_else(random_group_id);
-    let code = device
-        .new_code(&group, now_secs())
-        .map_err(|err| CoreError::Auth {
-            message: format!("could not create a pairing code: {err}"),
-        })?;
-    Ok(PairingCodeView {
-        code: code.encode(),
-        group_id: code.group_id_hex(),
-        expires_at: code.expires_at,
-    })
-}
-
-/// Present another device's pairing code. The claim waits on that device's
-/// approval; the joiner collects the group key once it is approved.
-#[uniffi::export]
-pub async fn pairing_claim(
-    data_dir: String,
+pub async fn pairing_new_code(
+    identity_dir: String,
     relay_url: String,
-    code: String,
-) -> CoreResult<String> {
-    let dir = PathBuf::from(data_dir);
+) -> CoreResult<PairingCodeView> {
+    let dir = PathBuf::from(identity_dir);
     let device = device(&dir)?;
-    let receipt = on_runtime({
+    let mut state = read_state(&dir);
+    let group_id = state
+        .group_id
+        .clone()
+        .or_else(|| state.opening_group.clone())
+        .unwrap_or_else(random_group_id);
+    let code = zc::pairing::MatchCode::generate();
+    let salt = zc::pairing::MatchCode::new_salt();
+    on_runtime({
         let device = device.clone();
+        let code = code.clone();
+        let group_id = group_id.clone();
         async move {
-        let parsed = zc::pairing::PairingCode::decode(code.trim()).map_err(|err| {
-            zc::ClientError::InvalidArgument(format!("that is not a pairing code: {err}"))
-        })?;
-        zc::pairing::claim(&relay_url, &parsed, &device, None, None)
+            zc::pairing::register_code(
+                &relay_url,
+                &device,
+                &code,
+                &salt,
+                &group_id,
+                Some(&device_name()),
+            )
             .await
             .map_err(|err| zc::ClientError::Auth(format!("the relay refused the code: {err}")))
         }
     })
     .await?;
-    Ok(receipt.claim_id)
+    // A later code before anybody joins proposes this same group, not another.
+    state.opening_group = Some(group_id.clone());
+    write_state(&dir, &state)?;
+    Ok(PairingCodeView {
+        code: code.as_str().to_owned(),
+        group_id,
+        expires_at: now_secs() + zc::pairing::CODE_TTL_SECS,
+    })
 }
 
-/// Collect what the relay holds for this device: the group key an approving
-/// device wrapped to it, and its membership. A device that was approved is
-/// paired once this returns `paired: true`.
+/// Type another device's match code and join the group it opens.
+///
+/// Nobody approves it: the code is the permission. The two devices agree the
+/// group key with X25519, so the joiner is in the group and can decrypt it —
+/// but the relay never held the key and never saw anything that could
+/// reconstruct it.
+#[uniffi::export]
+pub async fn pairing_join(
+    identity_dir: String,
+    relay_url: String,
+    code: String,
+) -> CoreResult<PairingJoinView> {
+    let dir = PathBuf::from(identity_dir);
+    let device = device(&dir)?;
+    let parsed = zc::pairing::MatchCode::parse(code.trim()).map_err(|err| {
+        CoreError::InvalidArgument {
+            message: format!("that is not a match code: {err}"),
+        }
+    })?;
+    let receipt = on_runtime({
+        let device = device.clone();
+        async move {
+            zc::pairing::join_group(&relay_url, &parsed, &device, Some(&device_name()))
+                .await
+                .map_err(|err| zc::ClientError::Auth(format!("the relay refused the code: {err}")))
+        }
+    })
+    .await?;
+
+    let mut state = read_state(&dir);
+    state.group_id = Some(receipt.group_id.clone());
+    if receipt.needs_key {
+        // The group already had a key: a member hands it over.
+        state.awaiting_key = true;
+    } else {
+        let peer = hex32(&receipt.peer_kex_pub).ok_or(CoreError::Internal {
+            message: "the relay did not answer with the other device's key".to_owned(),
+        })?;
+        let key = device.agree_group_key(&peer).map_err(|err| CoreError::Internal {
+            message: format!("could not agree the group key: {err}"),
+        })?;
+        state.group_key = Some(hex_encode(key.as_bytes()));
+        state.awaiting_key = false;
+    }
+    write_state(&dir, &state)?;
+
+    Ok(PairingJoinView {
+        group_id: receipt.group_id,
+        needs_key: receipt.needs_key,
+        expires_at: receipt.expires_at,
+    })
+}
+
+/// Collect what the relay knows about this device: a key a member handed
+/// over, the group it is in, and the key agreed with the device that opened
+/// it.
+///
+/// A device that is paired once this returns `paired: true`.
 #[uniffi::export]
 pub async fn pairing_collect(
-    data_dir: String,
+    identity_dir: String,
     relay_url: String,
 ) -> CoreResult<PairingDevice> {
-    let dir = PathBuf::from(data_dir);
+    let dir = PathBuf::from(identity_dir);
     let device = device(&dir)?;
+
     let (deliveries, peers) = on_runtime({
         let device = device.clone();
         async move {
@@ -258,13 +361,23 @@ pub async fn pairing_collect(
         };
         state.group_id = Some(delivery.group_id.clone());
         state.group_key = Some(hex_encode(key.as_bytes()));
+        state.awaiting_key = false;
     }
     if state.group_id.is_none() {
         // Membership without a key: the device is in the group but has not
-        // collected its key yet (the approving device still has to deliver
-        // it).
+        // collected its key yet.
         if let Some(group) = peers.groups.first() {
             state.group_id = Some(group.clone());
+        }
+    }
+    // The key of a group opened with a match code is X25519 over the two
+    // devices that opened it, so this device can agree it — as long as it is
+    // one of them.
+    if state.group_key.is_none() && !state.awaiting_key {
+        if let Some(partner) = partner_of(&peers, &device) {
+            if let Some(key) = agreed_key(&device, &peers, &partner) {
+                state.group_key = Some(hex_encode(key.as_bytes()));
+            }
         }
     }
     if state.group_id.is_some() {
@@ -278,155 +391,13 @@ pub async fn pairing_collect(
     })
 }
 
-/// The claims waiting on this device's decision.
-#[uniffi::export]
-pub async fn pairing_pending(
-    data_dir: String,
-    relay_url: String,
-) -> CoreResult<Vec<PairingClaimView>> {
-    let dir = PathBuf::from(data_dir);
-    let device = device(&dir)?;
-    let claims = on_runtime({
-        let device = device.clone();
-        async move {
-        zc::pairing::pending(&relay_url, &device)
-            .await
-            .map_err(|err| zc::ClientError::Auth(format!("could not read claims: {err}")))
-        }
-    })
-    .await?;
-    Ok(claims
-        .into_iter()
-        .map(|claim| PairingClaimView {
-            claim_id: claim.claim_id,
-            device_id: claim.device_id,
-            name: claim.name,
-            group_id: claim.group_id,
-            expires_at: claim.expires_at,
-        })
-        .collect())
-}
-
-/// Approve a claim: mint a group key and wrap it to every member, including
-/// the one that just claimed. The relay stores the wrapped key and hands it
-/// over once — it never sees an unwrapped key.
-#[uniffi::export]
-pub async fn pairing_approve(
-    data_dir: String,
-    relay_url: String,
-    claim_id: String,
-) -> CoreResult<PairingApprovalView> {
-    let dir = PathBuf::from(data_dir);
-    let device = device(&dir)?;
-    let state = read_state(&dir);
-
-    let (approval, members) = on_runtime({
-        let relay_url = relay_url.clone();
-        let claim_id = claim_id.clone();
-        let device = device.clone();
-        let group = state.group_id.clone();
-        async move {
-            // A device that is already in a group keeps its own; a device
-            // that joins one proposes the group the claim names.
-            let requested = match group {
-                Some(group) => group,
-                None => {
-                    let claims = zc::pairing::pending(&relay_url, &device)
-                        .await
-                        .map_err(|err| {
-                            zc::ClientError::Auth(format!("could not read claims: {err}"))
-                        })?;
-                    claims
-                        .into_iter()
-                        .find(|claim| claim.claim_id == claim_id)
-                        .and_then(|claim| claim.group_id)
-                        .unwrap_or_else(random_group_id)
-                }
-            };
-            let approval = zc::pairing::approve(&relay_url, &device, &claim_id, &requested, None)
-                .await
-                .map_err(|err| {
-                    zc::ClientError::Auth(format!("the relay refused the approval: {err}"))
-                })?;
-            let members = approval.members.clone();
-            Ok((approval, members))
-        }
-    })
-    .await?;
-
-    let key = zc::pairing::GroupKey::random();
-    let mut deliveries = Vec::new();
-    for member in &members {
-        let Some(kex) = hex32(&member.kex_pub) else {
-            continue;
-        };
-        let Ok(wrapped) = key.wrap_to(&kex) else {
-            continue;
-        };
-        deliveries.push((member.device_id.clone(), wrapped));
-    }
-    let delivered = on_runtime({
-        let relay_url = relay_url.clone();
-        let device = device.clone();
-        let group_id = approval.group_id.clone();
-        let deliveries = deliveries.clone();
-        async move {
-            zc::pairing::deliver_keys(&relay_url, &device, &group_id, &deliveries)
-                .await
-                .map_err(|err| {
-                    zc::ClientError::Auth(format!("could not deliver the group key: {err}"))
-                })?;
-            Ok(deliveries.len())
-        }
-    })
-    .await?;
-
-    // The approving device keeps its own copy of the key.
-    let mut next = state;
-    next.group_id = Some(approval.group_id.clone());
-    next.group_key = Some(hex_encode(key.as_bytes()));
-    write_state(&dir, &next)?;
-
-    Ok(PairingApprovalView {
-        group_id: approval.group_id.clone(),
-        members: members
-            .into_iter()
-            .map(|member| PairingPeerView {
-                is_self: member.device_id == device.device_id(),
-                device_id: member.device_id,
-                name: member.name,
-                groups: vec![approval.group_id.clone()],
-            })
-            .collect(),
-        delivered: delivered as u32,
-    })
-}
-
-/// Reject a claim without granting membership.
-#[uniffi::export]
-pub async fn pairing_reject(
-    data_dir: String,
-    relay_url: String,
-    claim_id: String,
-) -> CoreResult<()> {
-    let dir = PathBuf::from(data_dir);
-    let device = device(&dir)?;
-    on_runtime(async move {
-        zc::pairing::reject(&relay_url, &device, &claim_id)
-            .await
-            .map_err(|err| zc::ClientError::Auth(format!("could not reject the claim: {err}")))
-    })
-    .await?;
-    Ok(())
-}
-
 /// Every device sharing a group with this one.
 #[uniffi::export]
 pub async fn pairing_peers(
-    data_dir: String,
+    identity_dir: String,
     relay_url: String,
 ) -> CoreResult<Vec<PairingPeerView>> {
-    let dir = PathBuf::from(data_dir);
+    let dir = PathBuf::from(identity_dir);
     let device = device(&dir)?;
     let peers = on_runtime({
         let device = device.clone();
@@ -453,11 +424,11 @@ pub async fn pairing_peers(
 /// remain: a new group key, wrapped to each survivor.
 #[uniffi::export]
 pub async fn pairing_revoke(
-    data_dir: String,
+    identity_dir: String,
     relay_url: String,
     device_id: String,
 ) -> CoreResult<()> {
-    let dir = PathBuf::from(data_dir);
+    let dir = PathBuf::from(identity_dir);
     let device = device(&dir)?;
     let state = read_state(&dir);
     let (revocation, members) = on_runtime({
@@ -465,11 +436,11 @@ pub async fn pairing_revoke(
         let device = device.clone();
         let device_id = device_id.clone();
         async move {
-            let revocation = zc::pairing::revoke(&relay_url, &device, &device_id)
-                .await
-                .map_err(|err| zc::ClientError::Auth(format!("could not revoke: {err}")))?;
-            let members = revocation.members.clone();
-            Ok((revocation, members))
+        let revocation = zc::pairing::revoke(&relay_url, &device, &device_id)
+            .await
+            .map_err(|err| zc::ClientError::Auth(format!("could not revoke: {err}")))?;
+        let members = revocation.members.clone();
+        Ok((revocation, members))
         }
     })
     .await?;
@@ -509,6 +480,8 @@ pub async fn pairing_revoke(
         let mut next = state.clone();
         next.group_id = Some(group_id);
         next.group_key = Some(hex_encode(key.as_bytes()));
+        next.awaiting_key = false;
+        next.key_delivered.clear();
         write_state(&dir, &next)?;
     }
     Ok(())
@@ -517,9 +490,39 @@ pub async fn pairing_revoke(
 /// Leave the group: this device keeps its identity and its local data, and
 /// is local-only again.
 #[uniffi::export]
-pub fn pairing_unpair(data_dir: String) -> CoreResult<()> {
-    let dir = PathBuf::from(data_dir);
+pub fn pairing_unpair(identity_dir: String) -> CoreResult<()> {
+    let dir = PathBuf::from(identity_dir);
     write_state(&dir, &PairingFile::default())
+}
+
+/// The device this one agreed the group key with.
+///
+/// The relay names both ends of the pair: the device that opened the group
+/// and the device that typed the code. Whichever of the two this device is
+/// not, that is the one.
+fn partner_of(peers: &zc::pairing::Peers, device: &zc::pairing::DeviceIdentity) -> Option<String> {
+    let me = device.device_id();
+    match (peers.key_peer.as_deref(), peers.key_seed.as_deref()) {
+        (Some(peer), _) if peer != me => Some(peer.to_owned()),
+        (_, Some(seed)) if seed != me => Some(seed.to_owned()),
+        _ => None,
+    }
+}
+
+/// The group key agreed with `partner`, if that device's key-agreement
+/// public key is known.
+fn agreed_key(
+    device: &zc::pairing::DeviceIdentity,
+    peers: &zc::pairing::Peers,
+    partner: &str,
+) -> Option<zc::pairing::GroupKey> {
+    let kex = peers
+        .peers
+        .iter()
+        .find(|peer| peer.device_id == partner)
+        .and_then(|peer| peer.kex_pub.as_deref())?;
+    let kex = hex32(kex)?;
+    device.agree_group_key(&kex).ok()
 }
 
 #[cfg(test)]
@@ -548,6 +551,9 @@ mod tests {
         let state = PairingFile {
             group_id: Some("ab".repeat(16)),
             group_key: Some(hex_encode(&[7u8; 32])),
+            opening_group: None,
+            awaiting_key: false,
+            key_delivered: Vec::new(),
         };
         write_state(dir.path(), &state).expect("write the state");
         assert_eq!(read_state(dir.path()).group_id, state.group_id);
@@ -571,15 +577,13 @@ mod tests {
     }
 
     #[test]
-    fn a_code_names_a_group_and_expires() {
-        let dir = tempfile::tempdir().unwrap();
-        let code = pairing_new_code(dir.path().to_string_lossy().to_string(), String::new())
-            .expect("a pairing code");
-        assert_eq!(code.group_id.len(), 32, "the group id is hex");
-        assert!(code.expires_at > now_secs(), "the code has a future expiry");
-        assert!(!code.code.is_empty());
-        // The code is what the other device types in.
-        let parsed = zc::pairing::PairingCode::decode(&code.code).expect("the code parses");
-        assert_eq!(parsed.group_id_hex(), code.group_id);
+    fn a_match_code_is_six_digits() {
+        let code = zc::pairing::MatchCode::generate();
+        assert_eq!(code.as_str().len(), 6, "a match code is six digits");
+        assert!(code.as_str().bytes().all(|byte| byte.is_ascii_digit()));
+        // A code read aloud is written down as it is spoken.
+        let spoken = zc::pairing::MatchCode::parse(&format!(" {} ", code.as_str()))
+            .expect("the code parses");
+        assert_eq!(spoken, code);
     }
 }

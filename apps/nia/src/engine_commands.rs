@@ -14,10 +14,7 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
             let config = engine_config_from_env();
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(async {
-                crate::crash::maybe_spawn_startup_upload(
-                    config.data_dir.clone(),
-                    config.edge_url.clone(),
-                );
+                crate::crash::maybe_spawn_startup_upload(config.data_dir.clone());
                 let engine = nia_engine::Engine::new(config);
                 engine.run().await
             })

@@ -2,10 +2,10 @@
 
 The self-hosted Nia relay: one Node process, no accounts.
 
-Devices pair by typing each other's **pairing code**. From then on they share a
-**group**, and the group's key never leaves the devices — the relay stores and
-forwards membership and ciphertext only. It never holds a private key, a group
-key, a chat, or a file.
+Devices pair by typing each other's **six-digit match code**. From then on they
+share a **group**, and the group's key never leaves the devices — the relay
+stores and forwards membership and ciphertext only. It never holds a private
+key, a group key, a match code, a chat, or a file.
 
 Design and phasing: [`docs/plans/2026-12-02-device-pairing.md`](../docs/plans/2026-12-02-device-pairing.md).
 Deploying it (systemd, TLS, backups): [`DEPLOY.md`](DEPLOY.md).
@@ -57,77 +57,74 @@ The device authenticates to the relay with a **self-signed EdDSA JWT**:
 `sub = device_id`, `aud = "relay"`, `exp ≤ 5 min`. There are no passwords and no
 relay-side secret; the relay verifies against `device.sign_pub`.
 
-## Pairing code
+## Match code
 
-A code is self-signed and self-describing, so the relay can verify it but can
-never mint one. Wire layout (185 bytes, shown as inline base32 in groups of 5):
+A device makes a **six-digit match code** and registers only its stretched
+form: `verifier = PBKDF2-HMAC-SHA256(code, salt, 120 000)` with a fresh 16-byte
+salt. The code itself never reaches the relay, so the relay can recognise a
+typed code without holding one. Codes are single-use and expire after 10
+minutes; joins are rate-limited per device and per address.
 
-```
-version(1) | group_id(16) | device_id(16) | sign_pub(32) | kex_pub(32)
-           | expires(8, BE) | nonce(16) | signature(64)
-```
+Holding the right code is the permission — there is nobody to approve. The
+group's key is agreed over X25519 between the two devices (HKDF, domain
+`nia/pair-group/v1`), so a leaked code costs a seat, not the contents.
 
-The signature covers `"nia/pair-code/v1"` + every byte before it. Codes are
-single-use and expire after 10 minutes.
-
-`relay/fixtures/pairing-code.json` is the cross-language contract: the Rust
-client (`crates/client/src/pairing.rs`) generates it and both test suites assert
-it, so a format drift on either side fails a test.
+`relay/fixtures/pairing-code.json` is the cross-language contract for the relay
+JWT and device fingerprints: the Rust client (`crates/client/src/pairing.rs`)
+generates it and both test suites assert it, so a format drift on either side
+fails a test.
 
 ## API
 
 All responses are JSON. `POST` bodies are JSON. Authenticated routes take
 `Authorization: Bearer <relay JWT>`.
 
-### `POST /pair/claim`
+### `POST /pair/register`
 
-Device B presents device A's code and its own public keys.
-
-```json
-{ "code": "<pairing code>", "device_id": "…", "sign_pub": "…hex…",
-  "kex_pub": "…hex…", "name": "Pixel", "wrapped_key": { "epk": "…", "nonce": "…", "ciphertext": "…" } }
-```
-
-- `202` — claim recorded, owner notified on its next poll.
-- `200` — the same device re-claimed the same code (idempotent).
-- `400` — malformed or forged code; `410` — expired; `409` — already used or
-  claimed by another device, or a device claiming its own code; `429` — rate
-  limited.
-
-`wrapped_key` is opaque to the relay. It is the joiner's candidate group key,
-wrapped to the code owner's X25519 key (AES-256-GCM).
-
-### `GET /pair/pending` *(auth)*
-
-Claims addressed to this device:
+Device A opens a group with a match code. It has no relay row yet, so it
+proves itself with a JWT over the signing key it presents
+(`aud = "relay-register"`, verified against `sign_pub`).
 
 ```json
-{ "claims": [ { "claimId": "…", "deviceId": "…", "signPub": "…", "kexPub": "…",
-                "name": "Pixel", "wrappedKey": {…}, "groupId": "…",
-                "createdAt": 0, "expiresAt": 0 } ] }
+{ "verifier": "…hex…", "salt": "…hex…", "group_id": "… (32 hex)",
+  "sign_pub": "…hex…", "kex_pub": "…hex…", "name": "Mac" }
 ```
 
-### `POST /pair/approve` *(auth)*
+`204`. The relay upserts the device, ensures the group, records A's membership
+and stores the verifier with its salt and expiry.
+
+### `POST /pair/join`
+
+Device B types A's match code.
 
 ```json
-{ "claim_id": "…", "group_id": "… (32 hex)" }
+{ "code": "472913", "device_id": "…", "sign_pub": "…hex…",
+  "kex_pub": "…hex…", "name": "Pixel" }
 ```
-
-Creates the membership rows and answers the surviving group plus its members,
-so the owner can wrap the group key to each of them:
 
 ```json
-{ "groupId": "…", "groupIds": ["…"], "members": [ { "deviceId": "…", "kexPub": "…", "name": "…" } ] }
+{ "groupId": "…", "peerKexPub": "…hex… | null", "peerDeviceId": "… | null",
+  "needsKey": false, "expiresAt": 0 }
 ```
 
-**Auto-grouping.** Approving unions every non-revoked group of both parties with
-the requested id, and the lexicographically smallest id survives. That makes the
-"B and C pair later → the two groups merge" case deterministic without a
+- `400` — a malformed code, or `device_id` not the fingerprint of `sign_pub`.
+- `404` — no registered code has that verifier.
+- `409` — the code was already used, or the device is the one that opened it.
+- `429` — rate limited (per device and per address).
+
+`needsKey: false` means the group had no key yet: A's X25519 key comes back and
+the two devices agree the key themselves. `needsKey: true` means the group
+already had a key — a member must wrap it and leave it for B (`/pair/key`).
+
+**Star membership.** Joining unions the joiner's non-revoked groups with the
+one the code names, and the lexicographically smallest id survives. That makes
+"B and C pair later → the two groups merge" deterministic without a
 coordinator, and it is retry-safe.
 
-### `POST /pair/reject` *(auth)*
+### `POST /pair/name` *(auth)*
 
-`{ "claim_id": "…" }` → `204`. Consumes the code without granting membership.
+`{ "name": "…" }` — the name the group's other devices see this device by.
+`200` with `{ "name": "…" }`; 1–64 characters.
 
 ### `POST /pair/key` *(auth)*
 
@@ -140,7 +137,8 @@ Deliver wrapped group keys to the other members of a group:
 
 `204`. The caller must be a live member, each addressee must be one too, and a
 device cannot deliver to itself. The relay stores ciphertext only. This is how
-approval and revocation hand the (re-keyed) group key to everyone who remains.
+a later joiner receives the existing key, and how revocation hands the re-keyed
+one to everyone who remains.
 
 ### `GET /pair/keys` *(auth)*
 
@@ -151,15 +149,15 @@ handed over **once**; uncollected ones expire after an hour.
 ### `GET /pair/peers` *(auth)*
 
 ```json
-{ "deviceId": "…", "groups": ["…"], "peers": [ { "deviceId": "…", "name": "…", "lastSeen": 0, "groups": ["…"] } ] }
+{ "deviceId": "…", "groups": ["…"], "keySeed": "… | null", "keyPeer": "… | null",
+  "peers": [ { "deviceId": "…", "name": "…", "lastSeen": 0, "kexPub": "…hex…", "groups": ["…"] } ] }
 ```
 
 ### `POST /pair/revoke` *(auth)*
 
 `{ "device_id": "…" }` removes the device from every group it shares with the
-caller and drops pending claims addressed to it. The relay cannot rotate the
-group key; it answers with the remaining members so the caller wraps a new key
-to each:
+caller. The relay cannot rotate the group key; it answers with the remaining
+members so the caller wraps a new key to each:
 
 ```json
 { "revoked": "…", "groupIds": ["…"], "members": [ { "deviceId": "…", "kexPub": "…" } ] }
@@ -237,10 +235,11 @@ Frame wire (unchanged from the Workers `DeviceRoom`, binary):
 
 ## Data
 
-SQLite: `device` (public keys only), `grp`, `member`, `claim`, `pending`,
-`key_delivery`, `registry_meta`/`registry_row`, `chat_row`, `sidecar`,
-`nudge`/`nudge_reconcile`. `claim.code_blob` is the code as received and is
-kept only until it expires; every key column holds ciphertext only.
+SQLite: `device` (public keys only), `grp` (with `key_seed`/`key_peer`),
+`member`, `pair_code` (the PBKDF2 verifier and its salt), `key_delivery`,
+`registry_meta`/`registry_row`, `chat_row`, `sidecar`, `nudge`/`nudge_reconcile`.
+No column holds a match code or a key in the clear; every key column holds
+ciphertext only.
 
 ## Status
 
@@ -248,7 +247,8 @@ Device identity, device auth, `/pair/*`, key delivery, the group-scoped registry
 room, the device room (frames, liveness, supersede, control errors, durable
 nudges, sidecars) and the chat2 room (log relay, checkpoints, tails, diffs) are
 implemented and tested. The hosted Workers edge is gone: this relay is the only
-server, and the engine/CLI/desktop app default to `http://127.0.0.1:28641`
-(`NIA_RELAY_URL` overrides it). Two surfaces the edge used to carry have no
-relay route yet — `/plugin-keys` (so plugin authorship reads as unknown) and
-error telemetry (opt-in via `NIA_TELEMETRY_URL`).
+server, and the engine/CLI/desktop app default to
+`http://49.235.61.172:27641/` (`NIA_RELAY_URL` overrides it). One surface the edge used to carry has no
+relay route yet — `/plugin-keys` (so plugin authorship reads as unknown). Error telemetry is not the
+relay's: a deployment that wants it points `NIA_TELEMETRY_URL` at its own collector, and unset (the
+default) means reports stay on the device.

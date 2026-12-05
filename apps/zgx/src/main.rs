@@ -163,7 +163,7 @@ use zgx_desktop::{
 use zgx_script::{ScriptHost, Shared, Value};
 
 /// Where `ui.persist` keeps its files: the Nia app's (the beta), apart from
-/// development builds', which are staging's.
+/// development builds'.
 const APP_ID: &str = if cfg!(feature = "beta") { "nia" } else { "nia-zgx" };
 
 /// Setup's window, in points: room for a step and its footer, no more.
@@ -328,7 +328,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Where a launch opens (`opening`). Asking for `intro` still plays it.
     if matches!(screen, Screen::Intro) && !asked_for_intro {
-        let session = auth::session_exists();
+        let session = auth::identity_exists();
         match opening(session, session && finished_setup_before(), welcomed(), onboarded()) {
             Opening::Intro => {}
             Opening::Welcome => WELCOME.store(true, std::sync::atomic::Ordering::Relaxed),

@@ -6,7 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { openDatabase } from "../src/db.ts";
 import { handlePairRequest, resetClaimLimiter, type PairContext } from "../src/pair-routes.ts";
 import { createRelay, type Relay } from "../src/server.ts";
-import { mintCode, newDevice, relayJwt, type TestDevice } from "./device.ts";
+import { joinBody, newDevice, registerBody, relayJwt, type TestDevice } from "./device.ts";
 
 const RELAY = "relay";
 const GROUP = "ab".repeat(16);
@@ -30,27 +30,19 @@ async function paired(): Promise<Paired> {
   const ctx: PairContext = { db, now: () => now.value };
   const a = newDevice();
   const b = newDevice();
-  const code = mintCode(a, { groupId: GROUP, now: now.value });
+  handlePairRequest(ctx, {
+    method: "POST",
+    path: "/pair/register",
+    headers: { authorization: `Bearer ${relayJwt(a, "relay-register", now.value)}` },
+    body: registerBody(a, { groupId: GROUP, now: now.value }),
+  });
   const claimed = handlePairRequest(ctx, {
     method: "POST",
-    path: "/pair/claim",
+    path: "/pair/join",
     headers: {},
-    body: {
-      code,
-      device_id: b.deviceId,
-      sign_pub: b.signPub,
-      kex_pub: b.kexPub,
-    },
+    body: joinBody(b, "472913"),
   });
-  assert.equal(claimed.status, 202);
-  const { claimId } = claimed.body as { claimId: string };
-  const approved = handlePairRequest(ctx, {
-    method: "POST",
-    path: "/pair/approve",
-    headers: { authorization: `Bearer ${relayJwt(a, RELAY, now.value)}` },
-    body: { claim_id: claimId, group_id: GROUP },
-  });
-  assert.equal(approved.status, 200);
+  assert.equal(claimed.status, 200);
 
   const relay = createRelay({ db, now: () => now.value });
   const base = await relay.listen();
@@ -183,18 +175,17 @@ describe("registry room authorization", () => {
     resetClaimLimiter(db);
     const now = { value: NOW };
     const ctx: PairContext = { db, now: () => now.value };
-    const code = mintCode(a, { groupId: OTHER_GROUP, now: now.value });
-    const claimed = handlePairRequest(ctx, {
-      method: "POST",
-      path: "/pair/claim",
-      headers: {},
-      body: { code, device_id: b.deviceId, sign_pub: b.signPub, kex_pub: b.kexPub },
-    }) as { body: { claimId: string } };
     handlePairRequest(ctx, {
       method: "POST",
-      path: "/pair/approve",
-      headers: { authorization: `Bearer ${relayJwt(a, RELAY, now.value)}` },
-      body: { claim_id: claimed.body.claimId, group_id: OTHER_GROUP },
+      path: "/pair/register",
+      headers: { authorization: `Bearer ${relayJwt(a, "relay-register", now.value)}` },
+      body: registerBody(a, { groupId: OTHER_GROUP, now: now.value }),
+    });
+    handlePairRequest(ctx, {
+      method: "POST",
+      path: "/pair/join",
+      headers: {},
+      body: joinBody(b, "472913"),
     });
     // A revokes B.
     handlePairRequest(ctx, {

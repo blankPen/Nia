@@ -1,6 +1,6 @@
-//! UniFFI facade over `nia-client`: the account-scoped [`CoreClient`], the
+//! UniFFI facade over `nia-client`: the identity-scoped [`CoreClient`], the
 //! per-chat [`SessionHandle`], the foreign [`ClientListener`], and the static
-//! helpers the platform needs before a client exists (sign-in, catalogs,
+//! helpers the platform needs before a client exists (pairing, catalogs,
 //! formatting).
 //!
 //! Threading: every method is safe from any thread and never blocks on the
@@ -21,6 +21,7 @@ mod voice;
 pub use voice::*;
 mod types;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use nia_client as zc;
@@ -39,7 +40,7 @@ struct ListenerBridge(Arc<dyn ClientListener>);
 
 impl zc::ClientListener for ListenerBridge {
     fn on_event(&self, event: zc::ClientEvent) {
-        self.0.on_event(event.into());
+        self.0.on_event(types::event_from_client(event));
     }
 }
 
@@ -57,8 +58,8 @@ where
     zc::runtime::run(fut).await.map_err(Into::into)
 }
 
-/// One signed-in account (or Demo mode). Create one per sign-in; call
-/// `shutdown()` on sign-out.
+/// One identity — this device's pairing identity, a dev bearer, or Demo
+/// mode. Create one per sign-in; call `shutdown()` on sign-out.
 #[derive(uniffi::Object)]
 pub struct CoreClient {
     pub(crate) client: zc::Client,
@@ -89,9 +90,13 @@ impl CoreClient {
         credentials: Credentials,
         listener: Arc<dyn ClientListener>,
     ) -> CoreResult<Arc<Self>> {
+        // The paired credentials come from the identity directory, not from
+        // the platform: the private keys never cross the FFI boundary.
+        let identity_dir = config.identity_dir.clone();
+        let credentials = credentials.into_client(Path::new(&identity_dir))?;
         let client = zc::Client::new(
             config.into(),
-            credentials.into(),
+            credentials,
             Arc::new(ListenerBridge(listener)),
         )?;
         Ok(Arc::new(Self { client }))
@@ -116,11 +121,6 @@ impl CoreClient {
     /// Stop all background work (sign-out). Snapshots stay readable.
     pub fn shutdown(&self) {
         self.client.shutdown();
-    }
-
-    /// The platform restored/re-signed a newer WorkOS pair.
-    pub fn update_tokens(&self, tokens: AuthTokens) {
-        self.client.update_tokens(tokens.into());
     }
 
     // ── workspace reads ────────────────────────────────────────────────────
@@ -574,64 +574,6 @@ impl CoreClient {
 #[uniffi::export]
 pub fn auth_production_edge_url() -> String {
     zc::auth::DEFAULT_RELAY_URL.to_owned()
-}
-
-/// OAuth callback scheme (`nia`).
-#[uniffi::export]
-pub fn auth_callback_scheme() -> String {
-    zc::auth::CALLBACK_SCHEME.to_owned()
-}
-
-/// WorkOS AuthKit authorize URL (start of the web-auth session).
-#[uniffi::export]
-pub fn workos_authorize_url(state: String) -> String {
-    zc::auth::workos_authorize_url(&state)
-}
-
-/// `code`/`state` (or the provider error) of a `nia://callback?…` URL.
-#[uniffi::export]
-pub fn parse_auth_callback(url: String) -> Option<AuthCallback> {
-    zc::auth::parse_auth_callback(&url).map(Into::into)
-}
-
-/// Exchange an authorization code for an (unscoped) token pair.
-#[uniffi::export]
-pub async fn auth_exchange_code(edge_url: String, code: String) -> CoreResult<AuthExchange> {
-    let exchange = zc::auth::exchange_code(&edge_url, &code).await?;
-    Ok(AuthExchange {
-        user: exchange.user.into(),
-        tokens: exchange.tokens.into(),
-    })
-}
-
-/// Organizations the (unscoped) access token's user belongs to.
-#[uniffi::export]
-pub async fn auth_list_orgs(edge_url: String, access_token: String) -> CoreResult<Vec<AuthOrg>> {
-    Ok(zc::auth::list_orgs(&edge_url, &access_token)
-        .await?
-        .into_iter()
-        .map(Into::into)
-        .collect())
-}
-
-/// Rotate the pair; `organization_id` scopes the access token to an org.
-#[uniffi::export]
-pub async fn auth_refresh(
-    edge_url: String,
-    refresh_token: String,
-    organization_id: Option<String>,
-) -> CoreResult<AuthTokens> {
-    Ok(
-        zc::auth::refresh(&edge_url, &refresh_token, organization_id.as_deref())
-            .await?
-            .into(),
-    )
-}
-
-/// A JWT's `exp` claim (epoch seconds).
-#[uniffi::export]
-pub fn jwt_expiry(jwt: String) -> Option<i64> {
-    zc::auth::jwt_expiry(&jwt)
 }
 
 /// Static harness catalog (the device-unreachable fallback).

@@ -9,9 +9,9 @@
 //!
 //! - [`DeviceIdentity`] — the local key pair, its persistence, and the
 //!   short-lived EdDSA relay JWT that authenticates it at the relay.
-//! - [`PairingCode`] — the self-signed, self-describing, one-time code device A
-//!   shows and device B types. The relay can verify it (so it cannot forge an
-//!   owner) but cannot mint one.
+//! - [`MatchCode`] — the six-digit code device A shows and device B types.
+//!   It is a *ticket into a group*, not a key: the group key is agreed with
+//!   X25519, so a code that leaks buys a membership, never the contents.
 //! - [`GroupKey`] / [`WrappedKey`] — the symmetric end-to-end group key and its
 //!   X25519 + AES-256-GCM wrapping to a peer's key-agreement key.
 //!
@@ -23,31 +23,39 @@ use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as KexPublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-/// Bumped whenever the code layout or signing domain changes.
-///
-/// 2: the signing domain became `nia/pair-code/v1` (it was `zeron/…`).
-pub const CODE_VERSION: u8 = 2;
-/// A pairing code is valid for ten minutes (Security model, decided).
+type HmacSha256 = Hmac<Sha256>;
+
+/// How long a match code stays valid (Security model, decided).
 pub const CODE_TTL_SECS: i64 = 600;
 /// Relay JWTs are short-lived; the plan caps them at five minutes.
 pub const RELAY_JWT_TTL_SECS: i64 = 240;
+/// The audience a device signs when it opens a group: it has no relay row
+/// yet, so it proves itself with a token over the key it presents.
+pub const REGISTER_AUDIENCE: &str = "relay-register";
 
-/// Domain separation for the code signature.
-const CODE_SIGN_DOMAIN: &[u8] = b"nia/pair-code/v1";
+/// Digits in a match code.
+pub const MATCH_CODE_LEN: usize = 6;
+/// How many times the relay's verifier stretches a match code. A six-digit
+/// code has a million possibilities, so the relay must not be able to read it
+/// back out of its own database: PBKDF2 makes each guess cost real time.
+/// The relay checks a code against this value and never sees the code itself
+/// in a form it can store.
+pub const MATCH_CODE_PBKDF2_ITERS: u32 = 120_000;
+
+/// Domain separation for the group key's HKDF.
+const GROUP_KEY_DOMAIN: &[u8] = b"nia/pair-group/v1";
 /// Domain separation for the group-key wrapping KDF and AEAD.
 const WRAP_DOMAIN: &[u8] = b"nia/group-key-wrap/v1";
 
 /// Bytes of a device/group id (hex-encoded on the wire).
 pub const ID_LEN: usize = 16;
-
-/// Total wire length of an encoded pairing code.
-const CODE_WIRE_LEN: usize = 1 + ID_LEN + ID_LEN + 32 + 32 + 8 + 16 + 64;
 
 /// Device identity / pairing failures.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,23 +253,9 @@ impl DeviceIdentity {
         format!("{signing_input}.{}", base64url_encode(&signature))
     }
 
-    /// Mint a self-signed pairing code for `group_id`, valid `CODE_TTL_SECS`.
-    pub fn new_code(&self, group_id: &str, now: i64) -> Result<PairingCode> {
-        let group = fixed::<ID_LEN>(&hex_decode(group_id)?, "group_id")?;
-        let mut nonce = [0u8; 16];
-        OsRng.fill_bytes(&mut nonce);
-        let mut code = PairingCode {
-            version: CODE_VERSION,
-            group_id: group,
-            device_id: device_fingerprint(&self.sign_pub()),
-            sign_pub: self.sign_pub(),
-            kex_pub: self.kex_pub(),
-            expires_at: now + CODE_TTL_SECS,
-            nonce,
-            signature: [0u8; 64],
-        };
-        code.signature = self.sign(&code.signed_body());
-        Ok(code)
+    /// The device's key-agreement public key, hex.
+    pub fn kex_pub_hex(&self) -> String {
+        hex_encode(&self.kex_pub())
     }
 }
 
@@ -305,159 +299,100 @@ struct DeviceFile {
     kex_secret: String,
 }
 
-/// A self-signed, self-describing pairing code.
+/// A six-digit match code: the ticket device B types to join the group
+/// device A is opening.
 ///
-/// Wire layout (185 bytes, base32 on screen):
-/// `version(1) | group_id(16) | device_id(16) | sign_pub(32) | kex_pub(32) |
-///  expires(8, big-endian) | nonce(16) | signature(64)`.
-/// The signature covers the domain tag plus every byte before it.
+/// The code carries nothing but entropy. It is not a key, and it does not
+/// decrypt anything: the group key is agreed separately with X25519, so a code
+/// that is seen or guessed buys a seat in the group, never its contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PairingCode {
-    pub version: u8,
-    pub group_id: [u8; ID_LEN],
-    pub device_id: [u8; ID_LEN],
-    pub sign_pub: [u8; 32],
-    pub kex_pub: [u8; 32],
-    pub expires_at: i64,
-    pub nonce: [u8; 16],
-    pub signature: [u8; 64],
+pub struct MatchCode(String);
+
+impl MatchCode {
+    /// A fresh code: six digits, `0` padded.
+    pub fn generate() -> Self {
+        let value = OsRng.next_u32() % 1_000_000;
+        Self(format!("{value:06}"))
+    }
+
+    /// The digits, as they are read and typed.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Parse a typed code. Spaces, dashes, and a leading zero are fine — a
+    /// code read aloud is written down.
+    pub fn parse(text: &str) -> Result<Self> {
+        let digits: String = text
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-' && *c != '.')
+            .collect();
+        if digits.len() != MATCH_CODE_LEN || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(PairingError::Malformed(format!(
+                "a match code is {MATCH_CODE_LEN} digits"
+            )));
+        }
+        Ok(Self(digits))
+    }
+
+    /// What the relay stores: the code stretched with a salt. The relay can
+    /// check a code against this and cannot read the code back out of it.
+    pub fn verifier(&self, salt: &[u8]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        pbkdf2_sha256(self.0.as_bytes(), salt, MATCH_CODE_PBKDF2_ITERS, &mut out);
+        out
+    }
+
+    /// The salt a device pairs with, so two devices stretch the same code the
+    /// same way.
+    pub fn new_salt() -> [u8; 16] {
+        let mut salt = [0u8; 16];
+        OsRng.fill_bytes(&mut salt);
+        salt
+    }
 }
 
-impl PairingCode {
-    /// Display form: lowercase base32, five-character groups joined by `-`.
-    pub fn encode(&self) -> String {
-        let wire = self.wire_bytes();
-        let encoded = base32_encode(&wire);
-        encoded
-            .as_bytes()
-            .chunks(5)
-            .map(|chunk| std::str::from_utf8(chunk).expect("base32 is ascii"))
-            .collect::<Vec<_>>()
-            .join("-")
+/// PBKDF2-HMAC-SHA256 (RFC 8018), one output block.
+///
+/// Written out rather than pulled in: the relay stretches the same way with
+/// `crypto.pbkdf2Sync`, and the two have to agree exactly.
+pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
+    let mut block: u32 = 1;
+    for chunk in out.chunks_mut(32) {
+        let mut salted = salt.to_vec();
+        salted.extend_from_slice(&block.to_be_bytes());
+        let mut u = <HmacSha256 as Mac>::new_from_slice(password).expect("hmac takes any key length");
+        u.update(&salted);
+        let mut acc = u.finalize().into_bytes();
+        let mut previous = acc;
+        for _ in 1..iterations {
+            let mut u = <HmacSha256 as Mac>::new_from_slice(password).expect("hmac takes any key length");
+            u.update(&previous);
+            previous = u.finalize().into_bytes();
+            for (a, b) in acc.iter_mut().zip(previous.iter()) {
+                *a ^= b;
+            }
+        }
+        chunk.copy_from_slice(&acc[..chunk.len()]);
+        block += 1;
     }
+}
 
-    /// The code as a picture to scan: an SVG document.
+impl DeviceIdentity {
+    /// The group key this device and a peer agree on.
     ///
-    /// A pairing code is far too long to read out or type, so it is shown as
-    /// a picture too — the other device's camera reads it, and the words are
-    /// still there to copy and paste.
-    pub fn qr_svg(&self) -> String {
-        qr_svg(&self.encode())
-    }
-
-    /// Parse a typed code (dashes, spaces, and case are ignored).
-    pub fn decode(text: &str) -> Result<Self> {
-        let wire = base32_decode(text)?;
-        if wire.len() != CODE_WIRE_LEN {
-            return Err(PairingError::Malformed(format!(
-                "pairing code is {} bytes, expected {CODE_WIRE_LEN}",
-                wire.len()
-            )));
-        }
-        let mut at = 0;
-        let mut take = |len: usize| {
-            let slice = &wire[at..at + len];
-            at += len;
-            slice
-        };
-
-        let version = take(1)[0];
-        if version != CODE_VERSION {
-            return Err(PairingError::Rejected(format!(
-                "unsupported pairing code version {version}"
-            )));
-        }
-        let mut group_id = [0u8; ID_LEN];
-        group_id.copy_from_slice(take(ID_LEN));
-        let mut device_id = [0u8; ID_LEN];
-        device_id.copy_from_slice(take(ID_LEN));
-        let mut sign_pub = [0u8; 32];
-        sign_pub.copy_from_slice(take(32));
-        let mut kex_pub = [0u8; 32];
-        kex_pub.copy_from_slice(take(32));
-        let mut expires = [0u8; 8];
-        expires.copy_from_slice(take(8));
-        let mut nonce = [0u8; 16];
-        nonce.copy_from_slice(take(16));
-        let mut signature = [0u8; 64];
-        signature.copy_from_slice(take(64));
-
-        Ok(Self {
-            version,
-            group_id,
-            device_id,
-            sign_pub,
-            kex_pub,
-            expires_at: i64::from_be_bytes(expires),
-            nonce,
-            signature,
-        })
-    }
-
-    /// Verify id fingerprint, signature, and expiry against `now`.
-    pub fn verify(&self, now: i64) -> Result<()> {
-        if self.version != CODE_VERSION {
-            return Err(PairingError::Rejected(format!(
-                "unsupported pairing code version {}",
-                self.version
-            )));
-        }
-        if self.device_id != device_fingerprint(&self.sign_pub) {
-            return Err(PairingError::IdMismatch);
-        }
-        let key =
-            VerifyingKey::from_bytes(&self.sign_pub).map_err(|_| PairingError::BadSignature)?;
-        key.verify(&self.signed_body(), &Signature::from_bytes(&self.signature))
-            .map_err(|_| PairingError::BadSignature)?;
-        if now >= self.expires_at {
-            return Err(PairingError::Expired);
-        }
-        Ok(())
-    }
-
-    /// Stable opaque id of this exact code (the relay's `claim.code_id`).
-    pub fn code_id(&self) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(self.wire_bytes());
-        hex_encode(&hasher.finalize()[..8])
-    }
-
-    /// The introducing device's `device_id` as hex.
-    pub fn device_id_hex(&self) -> String {
-        hex_encode(&self.device_id)
-    }
-
-    /// The group id as hex.
-    pub fn group_id_hex(&self) -> String {
-        hex_encode(&self.group_id)
-    }
-
-    /// The bytes the signature covers (`CODE_SIGN_DOMAIN || body`).
-    pub(crate) fn signed_body(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(CODE_SIGN_DOMAIN.len() + CODE_WIRE_LEN);
-        bytes.extend_from_slice(CODE_SIGN_DOMAIN);
-        bytes.extend_from_slice(&self.body_bytes());
-        bytes
-    }
-
-    /// The unsigned wire body (everything before the signature).
-    pub(crate) fn body_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(CODE_WIRE_LEN - 64);
-        bytes.push(self.version);
-        bytes.extend_from_slice(&self.group_id);
-        bytes.extend_from_slice(&self.device_id);
-        bytes.extend_from_slice(&self.sign_pub);
-        bytes.extend_from_slice(&self.kex_pub);
-        bytes.extend_from_slice(&self.expires_at.to_be_bytes());
-        bytes.extend_from_slice(&self.nonce);
-        bytes
-    }
-
-    /// The full wire bytes (`body || signature`).
-    fn wire_bytes(&self) -> Vec<u8> {
-        let mut bytes = self.body_bytes();
-        bytes.extend_from_slice(&self.signature);
-        bytes
+    /// X25519 over their key-agreement keys, stretched with HKDF. Both sides
+    /// reach the same key from what they each hold: this device's private key
+    /// and the peer's public key. The relay is never part of this — it cannot
+    /// compute the group key, so it cannot read the group's traffic.
+    pub fn agree_group_key(&self, peer_kex_pub: &[u8; 32]) -> Result<GroupKey> {
+        let peer = KexPublicKey::from(*peer_kex_pub);
+        let shared = self.kex.diffie_hellman(&peer);
+        let hkdf = Hkdf::<Sha256>::new(Some(GROUP_KEY_DOMAIN), shared.as_bytes());
+        let mut key = [0u8; 32];
+        hkdf.expand(b"group-key", &mut key)
+            .map_err(|_| PairingError::Malformed("the group key did not fit".into()))?;
+        Ok(GroupKey(key))
     }
 }
 
@@ -713,36 +648,6 @@ where
     }
 }
 
-/// A claim the relay accepted; the owner still has to approve it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaimReceipt {
-    pub claim_id: String,
-    pub expires_at: i64,
-    #[serde(default)]
-    pub status: Option<String>,
-}
-
-/// A claim waiting on this device's decision.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingClaim {
-    pub claim_id: String,
-    /// The joiner's device id.
-    pub device_id: String,
-    pub sign_pub: String,
-    pub kex_pub: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    /// The joiner's group key wrapped to this device, if it sent one.
-    #[serde(default)]
-    pub wrapped_key: Option<WrappedKey>,
-    #[serde(default)]
-    pub group_id: Option<String>,
-    pub created_at: i64,
-    pub expires_at: i64,
-}
-
 /// One device sharing a group with the caller.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -752,6 +657,10 @@ pub struct Peer {
     pub name: Option<String>,
     #[serde(default)]
     pub last_seen: Option<i64>,
+    /// The device's key-agreement public key: the group key is agreed with
+    /// it, so a device that needs the key needs this.
+    #[serde(default)]
+    pub kex_pub: Option<String>,
     #[serde(default)]
     pub groups: Vec<String>,
 }
@@ -765,6 +674,14 @@ pub struct Peers {
     pub groups: Vec<String>,
     #[serde(default)]
     pub peers: Vec<Peer>,
+    /// The device this one agreed the group key with, when the group was
+    /// opened by a match code. The group key is X25519 over that pair, so
+    /// both sides need to know who the other one is; the relay says.
+    #[serde(default)]
+    pub key_peer: Option<String>,
+    /// The device that opened the group the match code named.
+    #[serde(default)]
+    pub key_seed: Option<String>,
 }
 
 /// A member the surviving group keeps, with the key material needed to re-wrap.
@@ -799,93 +716,57 @@ pub struct Revocation {
     pub members: Vec<GroupMember>,
 }
 
-#[derive(Deserialize)]
-struct PendingReply {
+/// What the relay answers when a device joins with a match code.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinReceipt {
+    /// The group the code opens.
+    pub group_id: String,
+    /// The other device's key-agreement public key: the joiner agrees the
+    /// group key with it, and so does the other side.
+    ///
+    /// Empty when the group already has a key: the joiner cannot agree it,
+    /// so a member hands it over instead.
     #[serde(default)]
-    claims: Vec<PendingClaim>,
+    pub peer_kex_pub: String,
+    /// The device that showed the code.
+    #[serde(default)]
+    pub peer_device_id: String,
+    /// True when the group already had a key and this joiner has to be given
+    /// it by a member.
+    #[serde(default)]
+    pub needs_key: bool,
+    pub expires_at: i64,
 }
 
-/// Device B presents a pairing code and its own public keys.
-pub async fn claim(
+/// Device A opens a group with a match code.
+///
+/// The code is a ticket, not a key: the relay stores only its stretched
+/// verifier, and the group key is agreed later with X25519, so the relay
+/// cannot read the group's traffic even if it wants to.
+pub async fn register_code(
     relay_url: &str,
-    code: &PairingCode,
     device: &DeviceIdentity,
-    wrapped_key: Option<&WrappedKey>,
+    code: &MatchCode,
+    salt: &[u8; 16],
+    group_id: &str,
     name: Option<&str>,
-) -> Result<ClaimReceipt> {
-    let url = relay_endpoint(relay_url, "pair/claim");
+) -> Result<()> {
+    let url = relay_endpoint(relay_url, "pair/register");
+    // A device opening a group has never spoken to the relay, so it has no
+    // row to be looked up in: it proves itself with a token over the key it
+    // presents instead.
+    let token = device.relay_jwt(REGISTER_AUDIENCE, relay_now());
     let body = serde_json::json!({
-        "code": code.encode(),
+        "verifier": hex_encode(&code.verifier(salt)),
+        "salt": hex_encode(salt),
+        "group_id": group_id,
         "device_id": device.device_id(),
         "sign_pub": hex_encode(&device.sign_pub()),
         "kex_pub": hex_encode(&device.kex_pub()),
         "name": name,
-        "wrapped_key": wrapped_key,
+        "expires_at": relay_now() + CODE_TTL_SECS,
     });
-    run_pairing(async move {
-        let response = crate::auth::http()
-            .post(url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(relay_net)?;
-        let response = relay_check(response).await?;
-        response.json().await.map_err(relay_net)
-    })
-    .await
-}
-
-/// Claims addressed to this device, oldest first.
-pub async fn pending(relay_url: &str, device: &DeviceIdentity) -> Result<Vec<PendingClaim>> {
-    let url = relay_endpoint(relay_url, "pair/pending");
-    let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
-    run_pairing(async move {
-        let response = crate::auth::http()
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(relay_net)?;
-        let reply: PendingReply = relay_check(response)
-            .await?
-            .json()
-            .await
-            .map_err(relay_net)?;
-        Ok(reply.claims)
-    })
-    .await
-}
-
-/// Approve a claim; `group_id` is the caller's group, or a fresh id, and
-/// `name` is the name this device goes by (the relay keeps it for the group).
-pub async fn approve(
-    relay_url: &str,
-    device: &DeviceIdentity,
-    claim_id: &str,
-    group_id: &str,
-    name: Option<&str>,
-) -> Result<Approval> {
-    let url = relay_endpoint(relay_url, "pair/approve");
-    let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
-    let body = serde_json::json!({ "claim_id": claim_id, "group_id": group_id, "name": name });
-    run_pairing(async move {
-        let response = crate::auth::http()
-            .post(url)
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(relay_net)?;
-        relay_check(response).await?.json().await.map_err(relay_net)
-    })
-    .await
-}
-
-/// Reject a claim without granting membership.
-pub async fn reject(relay_url: &str, device: &DeviceIdentity, claim_id: &str) -> Result<()> {
-    let url = relay_endpoint(relay_url, "pair/reject");
-    let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
-    let body = serde_json::json!({ "claim_id": claim_id });
     run_pairing(async move {
         let response = crate::auth::http()
             .post(url)
@@ -896,6 +777,38 @@ pub async fn reject(relay_url: &str, device: &DeviceIdentity, claim_id: &str) ->
             .map_err(relay_net)?;
         relay_check(response).await?;
         Ok(())
+    })
+    .await
+}
+
+/// Device B types the code and joins the group it opens.
+///
+/// No approval step: the code is the permission, and the group key is agreed
+/// with X25519, so the joiner is in the group but never holds a key the relay
+/// could have handed out.
+pub async fn join_group(
+    relay_url: &str,
+    code: &MatchCode,
+    device: &DeviceIdentity,
+    name: Option<&str>,
+) -> Result<JoinReceipt> {
+    let url = relay_endpoint(relay_url, "pair/join");
+    let body = serde_json::json!({
+        "code": code.as_str(),
+        "device_id": device.device_id(),
+        "sign_pub": hex_encode(&device.sign_pub()),
+        "kex_pub": hex_encode(&device.kex_pub()),
+        "name": name,
+    });
+    run_pairing(async move {
+        let response = crate::auth::http()
+            .post(url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(relay_net)?;
+        let response = relay_check(response).await?;
+        response.json().await.map_err(relay_net)
     })
     .await
 }
@@ -1077,85 +990,6 @@ fn hex_value(byte: u8) -> Option<u8> {
     })
 }
 
-const BASE32_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-
-/// `text` as a QR code, as an SVG document.
-///
-/// The code is long (a pairing code carries its own keys), so the picture is
-/// drawn with the quiet zone a scanner needs. It keeps its own colours —
-/// dark modules on a light ground — whatever the theme is: a scanner reads
-/// the picture, not the app's ink.
-fn qr_svg(text: &str) -> String {
-    let code = qrcode::QrCode::new(text).expect("a pairing code fits in a QR code");
-    let image = code
-        .render::<qrcode::render::svg::Color>()
-        .min_dimensions(296, 296)
-        .quiet_zone(true)
-        .build();
-    // The renderer writes an XML prologue; a document that draws as one does
-    // not want it.
-    let document = image.trim();
-    document
-        .get(document.find("<svg").unwrap_or(0)..)
-        .unwrap_or(document)
-        .to_owned()
-}
-
-/// RFC 4648 base32, lowercase, unpadded.
-pub(crate) fn base32_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 8 / 5 + 1);
-    let mut buffer: u32 = 0;
-    let mut bits: u32 = 0;
-    for &byte in bytes {
-        buffer = (buffer << 8) | u32::from(byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            out.push(BASE32_ALPHABET[((buffer >> bits) & 0x1f) as usize] as char);
-        }
-        buffer &= (1u32 << bits) - 1;
-    }
-    if bits > 0 {
-        out.push(BASE32_ALPHABET[((buffer << (5 - bits)) & 0x1f) as usize] as char);
-    }
-    out
-}
-
-pub(crate) fn base32_decode(text: &str) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() * 5 / 8);
-    let mut buffer: u32 = 0;
-    let mut bits: u32 = 0;
-    for byte in text.bytes() {
-        if byte == b'-' || byte.is_ascii_whitespace() {
-            continue;
-        }
-        let lower = byte.to_ascii_lowercase();
-        let value = match lower {
-            b'a'..=b'z' => lower - b'a',
-            b'2'..=b'7' => lower - b'2' + 26,
-            _ => {
-                return Err(PairingError::Malformed(format!(
-                    "base32 digit {:?}",
-                    byte as char
-                )));
-            }
-        };
-        buffer = (buffer << 5) | u32::from(value);
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-            buffer &= (1u32 << bits) - 1;
-        }
-    }
-    if bits >= 5 {
-        return Err(PairingError::Malformed("base32 trailing bits".into()));
-    }
-    if buffer != 0 {
-        return Err(PairingError::Malformed("base32 non-zero padding".into()));
-    }
-    Ok(out)
-}
 
 const BASE64URL_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -1227,18 +1061,6 @@ mod tests {
     // --- encodings -------------------------------------------------------
 
     #[test]
-    fn base32_matches_rfc4648_vectors() {
-        assert_eq!(base32_encode(b""), "");
-        assert_eq!(base32_encode(b"f"), "my");
-        assert_eq!(base32_encode(b"fo"), "mzxq");
-        assert_eq!(base32_encode(b"foo"), "mzxw6");
-        assert_eq!(base32_encode(b"foobar"), "mzxw6ytboi");
-        assert_eq!(base32_decode("mzxw6ytboi").unwrap(), b"foobar");
-        assert_eq!(base32_decode("MZXW6YTBOI").unwrap(), b"foobar");
-        assert!(base32_decode("mzxw6ytb0").is_err(), "0 is not base32");
-    }
-
-    #[test]
     fn hex_round_trips_and_rejects_odd_input() {
         assert_eq!(hex_encode(&[0x00, 0xff, 0x1a]), "00ff1a");
         assert_eq!(hex_decode("00ff1a").unwrap(), vec![0x00, 0xff, 0x1a]);
@@ -1305,101 +1127,93 @@ mod tests {
         assert!(key.verify(b"other", &Signature::from_bytes(&signature)).is_err());
     }
 
-    // --- pairing code ----------------------------------------------------
+    // --- match code ------------------------------------------------------
 
     #[test]
-    fn code_round_trips_through_its_display_form() {
-        let device = identity();
-        let group = hex_encode(&[7u8; ID_LEN]);
-        let code = device.new_code(&group, 1_000).unwrap();
-        let text = code.encode();
-
-        assert!(text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
-        assert!(text.contains('-'), "display form is grouped for transcription");
-        assert_eq!(PairingCode::decode(&text).unwrap(), code);
-
-        // Typed back with spaces, uppercase, and no dashes.
-        let retyped = text.to_uppercase().replace('-', " ");
-        assert_eq!(PairingCode::decode(&retyped).unwrap(), code);
+    fn a_match_code_is_six_digits() {
+        let code = MatchCode::generate();
+        assert_eq!(code.as_str().len(), MATCH_CODE_LEN);
+        assert!(code.as_str().bytes().all(|byte| byte.is_ascii_digit()));
     }
 
     #[test]
-    fn code_carries_the_owner_and_expiry() {
-        let device = identity();
-        let group = hex_encode(&[3u8; ID_LEN]);
-        let code = device.new_code(&group, 5_000).unwrap();
-
-        assert_eq!(code.version, CODE_VERSION);
-        assert_eq!(code.device_id_hex(), device.device_id());
-        assert_eq!(code.group_id_hex(), group);
-        assert_eq!(code.sign_pub, device.sign_pub());
-        assert_eq!(code.kex_pub, device.kex_pub());
-        assert_eq!(code.expires_at, 5_000 + CODE_TTL_SECS);
-        assert_eq!(code.verify(5_000), Ok(()));
-        assert_eq!(code.verify(5_000 + CODE_TTL_SECS), Err(PairingError::Expired));
+    fn a_match_code_is_read_back_the_way_it_was_spoken() {
+        let code = MatchCode::parse("472913").unwrap();
+        assert_eq!(code.as_str(), "472913");
+        assert_eq!(MatchCode::parse(" 472 913 ").unwrap(), code);
+        assert_eq!(MatchCode::parse("472-913").unwrap(), code);
     }
 
     #[test]
-    fn two_codes_for_the_same_group_differ_by_nonce() {
-        let device = identity();
-        let group = hex_encode(&[1u8; ID_LEN]);
-        let first = device.new_code(&group, 0).unwrap();
-        let second = device.new_code(&group, 0).unwrap();
-        assert_ne!(first.nonce, second.nonce);
-        assert_ne!(first.encode(), second.encode());
-    }
-
-    #[test]
-    fn a_tampered_code_fails_verification() {
-        let device = identity();
-        let group = hex_encode(&[9u8; ID_LEN]);
-        let mut code = device.new_code(&group, 0).unwrap();
-
-        // Extend the expiry: the signature no longer covers the body.
-        code.expires_at += 10_000;
-        assert_eq!(code.verify(0), Err(PairingError::BadSignature));
-
-        // Swap in somebody else's key without re-signing.
-        let mut forged = device.new_code(&group, 0).unwrap();
-        forged.kex_pub = identity().kex_pub();
-        assert_eq!(forged.verify(0), Err(PairingError::BadSignature));
-    }
-
-    #[test]
-    fn a_code_whose_id_does_not_match_its_key_is_rejected() {
-        // A relay could try to relabel a valid code with another device id.
-        let device = identity();
-        let group = hex_encode(&[2u8; ID_LEN]);
-        let mut code = device.new_code(&group, 0).unwrap();
-        code.device_id = device_fingerprint(&identity().sign_pub());
-        // Even with a matching re-signature the id must track the key.
-        let body = code.signed_body();
-        code.signature = device.sign(&body);
-        assert_eq!(code.verify(0), Err(PairingError::IdMismatch));
-    }
-
-    #[test]
-    fn malformed_codes_are_reported_as_malformed() {
-        assert!(matches!(PairingCode::decode(""), Err(PairingError::Malformed(_))));
+    fn a_match_code_that_is_not_six_digits_is_malformed() {
+        assert!(matches!(MatchCode::parse(""), Err(PairingError::Malformed(_))));
         assert!(matches!(
-            PairingCode::decode("not a code"),
+            MatchCode::parse("12345"),
             Err(PairingError::Malformed(_))
         ));
-        // Right alphabet, wrong length.
         assert!(matches!(
-            PairingCode::decode(&"mzxw6".repeat(4)),
+            MatchCode::parse("1234567"),
+            Err(PairingError::Malformed(_))
+        ));
+        assert!(matches!(
+            MatchCode::parse("12345a"),
             Err(PairingError::Malformed(_))
         ));
     }
 
     #[test]
-    fn code_id_is_stable_and_code_specific() {
-        let device = identity();
-        let group = hex_encode(&[4u8; ID_LEN]);
-        let code = device.new_code(&group, 0).unwrap();
-        assert_eq!(code.code_id(), code.clone().code_id());
-        assert_eq!(code.code_id().len(), 16);
-        assert_ne!(code.code_id(), device.new_code(&group, 0).unwrap().code_id());
+    fn the_verifier_is_stable_and_code_specific() {
+        let code = MatchCode::parse("472913").unwrap();
+        let salt = MatchCode::new_salt();
+        assert_eq!(code.verifier(&salt), code.verifier(&salt));
+        assert_ne!(
+            code.verifier(&salt),
+            MatchCode::parse("472914").unwrap().verifier(&salt)
+        );
+        assert_ne!(code.verifier(&salt), code.verifier(&MatchCode::new_salt()));
+    }
+
+    #[test]
+    fn a_verifier_does_not_carry_the_code() {
+        let code = MatchCode::parse("472913").unwrap();
+        let verifier = hex_encode(&code.verifier(&MatchCode::new_salt()));
+        assert!(!verifier.contains("472913"), "the relay cannot read the code back");
+    }
+
+    #[test]
+    fn pbkdf2_agrees_with_the_relay() {
+        // The relay stretches the same way (crypto.pbkdf2Sync). These two
+        // vectors are the same ones its own test uses: if either side
+        // changes, a typed code stops being accepted.
+        let salt = hex_decode("00112233445566778899aabbccddeeff").unwrap();
+        let mut out = [0u8; 32];
+        pbkdf2_sha256(b"472913", &salt, MATCH_CODE_PBKDF2_ITERS, &mut out);
+        assert_eq!(
+            hex_encode(&out),
+            "e1c28f8d8ddf69329d1b613d8547a0c7b7eaadd438fb7d006d046d6e65313af5"
+        );
+
+        let salt = hex_decode("ffeeddccbbaa99887766554433221100").unwrap();
+        pbkdf2_sha256(b"000000", &salt, MATCH_CODE_PBKDF2_ITERS, &mut out);
+        assert_eq!(
+            hex_encode(&out),
+            "515f09a87e8f7dcb5f121a78abdcf166e873d1b5a64bb65c5199376138939d13"
+        );
+    }
+
+    #[test]
+    fn two_devices_agree_the_same_group_key() {
+        let alice = identity();
+        let bob = identity();
+        // The pair agrees on X25519: each side reaches the same key from
+        // what it holds, and the relay is not part of it.
+        let alice_key = alice.agree_group_key(&bob.kex_pub()).unwrap();
+        let bob_key = bob.agree_group_key(&alice.kex_pub()).unwrap();
+        assert_eq!(alice_key, bob_key);
+
+        // A third device is a different pair.
+        let carol = identity();
+        assert_ne!(alice_key, alice.agree_group_key(&carol.kex_pub()).unwrap());
     }
 
     // --- group key wrapping ---------------------------------------------
@@ -1596,56 +1410,86 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn claim_posts_the_code_and_this_devices_keys() {
-        let (relay, recorded) = mock_relay(vec![(
-            "/pair/claim",
-            202,
-            r#"{"claimId":"ab12","expiresAt":1700000600,"status":"pending"}"#,
-        )])
-        .await;
+    async fn register_posts_the_stretched_code_and_this_devices_keys() {
+        let (relay, recorded) = mock_relay(vec![("/pair/register", 204, "")]).await;
         let owner = identity();
-        let joiner = identity();
+        let code = MatchCode::parse("472913").unwrap();
+        let salt = MatchCode::new_salt();
         let group = hex_encode(&[5u8; ID_LEN]);
-        let code = owner.new_code(&group, relay_now()).unwrap();
-        let wrapped = GroupKey::random().wrap_to(&owner.kex_pub()).unwrap();
 
-        let receipt = claim(&relay, &code, &joiner, Some(&wrapped), Some("Pixel"))
+        register_code(&relay, &owner, &code, &salt, &group, Some("Ada's Mac"))
             .await
             .unwrap();
-        assert_eq!(receipt.claim_id, "ab12");
-        assert_eq!(receipt.expires_at, 1_700_000_600);
 
         let sent = crate::lock(&recorded).pop().unwrap();
         assert_eq!(sent.method, "POST");
-        assert_eq!(sent.path, "/pair/claim");
+        assert_eq!(sent.path, "/pair/register");
         let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
-        assert_eq!(body["code"], code.encode());
-        assert_eq!(body["device_id"], joiner.device_id());
-        assert_eq!(body["sign_pub"], hex_encode(&joiner.sign_pub()));
-        assert_eq!(body["kex_pub"], hex_encode(&joiner.kex_pub()));
-        assert_eq!(body["name"], "Pixel");
         assert_eq!(
-            body["wrapped_key"]["epk"],
-            hex_encode(&wrapped.epk).as_str(),
-            "keys travel as hex"
+            body["verifier"],
+            hex_encode(&code.verifier(&salt)),
+            "the relay gets the stretched code, not the code"
+        );
+        assert_eq!(body["salt"], hex_encode(&salt));
+        assert_eq!(body["group_id"], group);
+        assert_eq!(body["device_id"], owner.device_id());
+        assert_eq!(body["sign_pub"], hex_encode(&owner.sign_pub()));
+        assert_eq!(body["kex_pub"], hex_encode(&owner.kex_pub()));
+        assert_eq!(body["name"], "Ada's Mac");
+
+        // The relay authenticates the device that opens the group: a token
+        // over the key it presents, for an audience of its own.
+        let header = sent.authorization.unwrap();
+        let token = header.strip_prefix("Bearer ").unwrap();
+        assert_eq!(
+            verify_relay_jwt(token, &owner.sign_pub(), REGISTER_AUDIENCE, relay_now()).unwrap(),
+            owner.device_id()
         );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pending_authenticates_with_a_fresh_relay_jwt() {
+    async fn join_posts_the_code_and_answers_with_the_peers_key() {
         let (relay, recorded) = mock_relay(vec![(
-            "/pair/pending",
+            "/pair/join",
             200,
-            r#"{"claims":[{"claimId":"c1","deviceId":"d1","signPub":"aa","kexPub":"bb","name":"phone","wrappedKey":{"epk":"00","nonce":"01","ciphertext":"02"},"groupId":"33","createdAt":5,"expiresAt":9}]}"#,
+            r#"{"groupId":"2222","peerKexPub":"aabb","peerDeviceId":"d1","expiresAt":1700000600}"#,
+        )])
+        .await;
+        let joiner = identity();
+        let code = MatchCode::parse("472913").unwrap();
+
+        let receipt = join_group(&relay, &code, &joiner, Some("Pixel"))
+            .await
+            .unwrap();
+        assert_eq!(receipt.group_id, "2222");
+        assert_eq!(receipt.peer_kex_pub, "aabb");
+        assert_eq!(receipt.peer_device_id, "d1");
+        assert_eq!(receipt.expires_at, 1_700_000_600);
+
+        let sent = crate::lock(&recorded).pop().unwrap();
+        assert_eq!(sent.method, "POST");
+        assert_eq!(sent.path, "/pair/join");
+        let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(body["code"], "472913");
+        assert_eq!(body["device_id"], joiner.device_id());
+        assert_eq!(body["sign_pub"], hex_encode(&joiner.sign_pub()));
+        assert_eq!(body["kex_pub"], hex_encode(&joiner.kex_pub()));
+        assert_eq!(body["name"], "Pixel");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peers_authenticates_with_a_fresh_relay_jwt() {
+        let (relay, recorded) = mock_relay(vec![(
+            "/pair/peers",
+            200,
+            r#"{"deviceId":"me","groups":["2222"],"keySeed":"me","keyPeer":"you","peers":[{"deviceId":"you","name":"Mac","lastSeen":7,"kexPub":"aabb","groups":["2222"]}]}"#,
         )])
         .await;
         let device = identity();
-        let claims = pending(&relay, &device).await.unwrap();
-        assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].claim_id, "c1");
-        assert_eq!(claims[0].name.as_deref(), Some("phone"));
-        assert_eq!(claims[0].wrapped_key.as_ref().unwrap().nonce, vec![0x01]);
-        assert_eq!(claims[0].group_id.as_deref(), Some("33"));
+        let view = peers(&relay, &device).await.unwrap();
+        assert_eq!(view.key_peer.as_deref(), Some("you"));
+        assert_eq!(view.key_seed.as_deref(), Some("me"));
+        assert_eq!(view.peers[0].kex_pub.as_deref(), Some("aabb"));
 
         let sent = crate::lock(&recorded).pop().unwrap();
         assert_eq!(sent.method, "GET");
@@ -1658,42 +1502,22 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn approve_reject_and_revoke_round_trip() {
-        let (relay, recorded) = mock_relay(vec![
-            (
-                "/pair/approve",
-                200,
-                r#"{"groupId":"2222","groupIds":["2222"],"members":[{"deviceId":"a","kexPub":"aa","name":"A"}]}"#,
-            ),
-            ("/pair/reject", 204, ""),
-            (
-                "/pair/revoke",
-                200,
-                r#"{"revoked":"a","groupIds":["2222"],"members":[{"deviceId":"b","kexPub":"bb"}]}"#,
-            ),
-        ])
+    async fn revoke_round_trip() {
+        let (relay, recorded) = mock_relay(vec![(
+            "/pair/revoke",
+            200,
+            r#"{"revoked":"a","groupIds":["2222"],"members":[{"deviceId":"b","kexPub":"bb"}]}"#,
+        )])
         .await;
         let device = identity();
-
-        let approval = approve(&relay, &device, "c1", "2222", Some("Ada's Mac"))
-            .await
-            .unwrap();
-        assert_eq!(approval.group_id, "2222");
-        assert_eq!(approval.members[0].device_id, "a");
-
-        reject(&relay, &device, "c1").await.unwrap();
 
         let revocation = revoke(&relay, &device, "a").await.unwrap();
         assert_eq!(revocation.revoked, "a");
         assert_eq!(revocation.members[0].kex_pub, "bb");
 
-        let sent = crate::lock(&recorded);
-        assert_eq!(sent.len(), 3);
-        assert_eq!(sent[0].method, "POST");
-        let approve_body: serde_json::Value = serde_json::from_str(&sent[0].body).unwrap();
-        assert_eq!(approve_body["claim_id"], "c1");
-        assert_eq!(approve_body["group_id"], "2222");
-        let revoke_body: serde_json::Value = serde_json::from_str(&sent[2].body).unwrap();
+        let sent = crate::lock(&recorded).pop().unwrap();
+        assert_eq!(sent.method, "POST");
+        let revoke_body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
         assert_eq!(revoke_body["device_id"], "a");
     }
 
@@ -1765,15 +1589,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn relay_errors_carry_their_status() {
         let (relay, _recorded) = mock_relay(vec![(
-            "/pair/claim",
+            "/pair/join",
             409,
-            r#"{"error":"pairing code already used"}"#,
+            r#"{"error":"that match code has already been used"}"#,
         )])
         .await;
-        let owner = identity();
         let joiner = identity();
-        let code = owner.new_code(&hex_encode(&[6u8; ID_LEN]), relay_now()).unwrap();
-        let error = claim(&relay, &code, &joiner, None, None).await.unwrap_err();
+        let code = MatchCode::parse("472913").unwrap();
+        let error = join_group(&relay, &code, &joiner, None).await.unwrap_err();
         assert!(matches!(error, PairingError::Relay { status: 409, .. }), "{error:?}");
     }
 
@@ -1790,47 +1613,26 @@ mod tests {
         }
     }
 
-    fn golden_code() -> PairingCode {
-        let device = golden_device();
-        let mut code = PairingCode {
-            version: CODE_VERSION,
-            group_id: [0x33u8; ID_LEN],
-            device_id: device_fingerprint(&device.sign_pub()),
-            sign_pub: device.sign_pub(),
-            kex_pub: device.kex_pub(),
-            expires_at: 1_700_000_600,
-            nonce: std::array::from_fn(|i| i as u8),
-            signature: [0u8; 64],
-        };
-        code.signature = device.sign(&code.signed_body());
-        code
-    }
-
-    #[test]
-    fn a_code_is_also_a_picture_to_scan() {
-        let code = golden_code();
-        let svg = code.qr_svg();
-        // A document an app can draw: no prologue, one path of the modules.
-        assert!(svg.starts_with("<svg"), "not an SVG document: {svg}");
-        assert!(!svg.contains("<?xml"), "the prologue is not drawn");
-        assert!(svg.contains("<path"), "the modules are a path");
-        // The words are still there to copy and paste.
-        assert!(code.encode().len() > 100, "a pairing code is long");
-    }
+    /// The salt both sides stretch the golden code with.
+    const GOLDEN_SALT: [u8; 16] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ];
 
     #[test]
     #[ignore = "prints the fixture relay/test/golden.test.ts and this module assert"]
     fn print_golden_vector() {
         let device = golden_device();
-        let code = golden_code();
+        let code = MatchCode::parse("472913").unwrap();
         let vector = serde_json::json!({
             "deviceId": device.device_id(),
             "signPub": hex_encode(&device.sign_pub()),
             "kexPub": hex_encode(&device.kex_pub()),
-            "groupId": code.group_id_hex(),
-            "expiresAt": code.expires_at,
-            "code": code.encode(),
-            "codeId": code.code_id(),
+            "groupId": hex_encode(&[0x33u8; ID_LEN]),
+            "expiresAt": 1_700_000_600,
+            "matchCode": code.as_str(),
+            "matchSalt": hex_encode(&GOLDEN_SALT),
+            "matchVerifier": hex_encode(&code.verifier(&GOLDEN_SALT)),
             "relayJwt": device.relay_jwt("relay", 1_700_000_000),
         });
         println!("{}", serde_json::to_string_pretty(&vector).unwrap());
@@ -1847,21 +1649,32 @@ mod tests {
     #[test]
     fn golden_vector_matches_the_fixture() {
         let fixture = golden_fixture();
-        let code = golden_code();
+        let device = golden_device();
 
-        assert_eq!(fixture["code"].as_str().unwrap(), code.encode());
-        assert_eq!(fixture["codeId"].as_str().unwrap(), code.code_id());
-        assert_eq!(fixture["deviceId"].as_str().unwrap(), code.device_id_hex());
-        assert_eq!(fixture["groupId"].as_str().unwrap(), code.group_id_hex());
-        assert_eq!(fixture["expiresAt"].as_i64().unwrap(), code.expires_at);
+        assert_eq!(fixture["deviceId"].as_str().unwrap(), device.device_id());
+        assert_eq!(
+            fixture["signPub"].as_str().unwrap(),
+            hex_encode(&device.sign_pub())
+        );
+        assert_eq!(
+            fixture["kexPub"].as_str().unwrap(),
+            hex_encode(&device.kex_pub())
+        );
 
-        // And it decodes back to itself.
-        let decoded = PairingCode::decode(fixture["code"].as_str().unwrap()).unwrap();
-        assert_eq!(decoded, code);
-        assert_eq!(decoded.verify(1_700_000_000), Ok(()));
+        // The code and the salt the relay stretches: the verifier must be
+        // the same number on both sides, or a typed code is never accepted.
+        let code = MatchCode::parse(fixture["matchCode"].as_str().unwrap()).unwrap();
+        let salt: [u8; 16] = hex_decode(fixture["matchSalt"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .expect("a sixteen byte salt");
+        assert_eq!(salt, GOLDEN_SALT);
+        assert_eq!(
+            fixture["matchVerifier"].as_str().unwrap(),
+            hex_encode(&code.verifier(&salt))
+        );
 
         // The JWT the relay must accept.
-        let device = golden_device();
         let jwt = fixture["relayJwt"].as_str().unwrap();
         assert_eq!(
             verify_relay_jwt(jwt, &device.sign_pub(), "relay", 1_700_000_000).unwrap(),

@@ -1719,30 +1719,25 @@
     },
     "pairing": {
       "title": "配对",
-      "description": "无需账号即可配对设备：在这里显示配对码，在另一台设备上输入。配对的设备共享同一个组，组密钥从不离开设备。",
+      "description": "无需账号即可配对设备：在这里显示 6 位匹配码，在另一台设备上输入。谁输入了正确的匹配码，谁就能加入；组密钥由两台设备协商得出，从不离开设备。",
       "this_device": "此设备",
       "rename": "重命名",
       "name_of": "此设备的名称",
       "paired_as": "{name} 已配对 · 组 {group}",
       "unpaired": "{name} 尚未配对",
-      "asks_to_pair": "{device} 请求与此设备配对",
-      "approve": "批准",
-      "reject": "拒绝",
       "revoke": "撤销",
       "peer_id": "设备 {id}",
       "copy": "复制配对码",
-      "qr_label": "可扫描的配对码",
-      "qr_hint": "用另一台设备扫描这张图片，或复制下面的配对码。",
-      "code_hint": "在另一台设备上显示此配对码。它只能使用一次，十分钟内有效。",
+      "code_hint": "在另一台设备上输入这个匹配码。它只能使用一次，10 分钟内有效。",
       "hide_code": "隐藏配对码",
-      "waiting_label": "等待另一台设备批准",
-      "waiting_hint": "从对方提交起有十分钟，还剩 {left}。",
+      "waiting_label": "等待组密钥",
+      "waiting_hint": "该组已有密钥，需要由某个成员交过来。还剩 {left}。",
       "cancel_wait": "停止等待",
-      "show_label": "显示配对码",
-      "show_hint": "配对码在此设备本地生成：在被使用之前，中继上不会记录任何内容。",
-      "show": "显示配对码",
-      "enter_label": "输入另一台设备的配对码",
-      "enter_hint": "粘贴另一台设备显示的配对码（连字符和空格都不影响）。",
+      "show_label": "显示匹配码",
+      "show_hint": "6 位数字，由本设备生成。中继只保存一份经过拉伸的副本，读不出原码。",
+      "show": "显示匹配码",
+      "enter_label": "输入另一台设备的匹配码",
+      "enter_hint": "输入另一台设备显示的 6 位数字（连字符和空格都不影响）。",
       "pair": "配对",
       "failed": "配对未成功",
       "try_later": "请稍后重试。"
@@ -1971,90 +1966,6 @@
       "couldnt_remove_photo": "无法移除你的头像"
     },
     "profile": {
-      "title": "账户",
-      "description": "你的账户，以及你在 Nia 中的样子。",
-      "terms": "账户 资料 你 我 登录",
-      "photo": {
-        "label": "头像",
-        "terms": "头像 照片 图片 avatar picture image",
-        "own": "在 Nia 中显示在你的名称旁。",
-        "from_sign_in": "来自你登录时使用的账户。",
-        "avatar": "你的头像",
-        "change": "更改",
-        "choose": "选择头像",
-        "images": "图像",
-        "open_failed": "无法打开该图片",
-        "open_failed_body": "Nia 无法将其读取为 PNG 或 JPEG。",
-        "preview": "头像的显示效果",
-        "zoom": "缩放"
-      },
-      "crop": {
-        "title": "你的头像",
-        "body": "拖动以调整位置，缩放以填满圆形。",
-        "confirm": "使用头像"
-      },
-      "name": {
-        "label": "名称",
-        "terms": "显示名称 名字 姓氏 重命名 display name first last rename",
-        "description": "你在 Nia 里的称呼。",
-        "empty": "请填写一个称呼。",
-        "too_long": "名称太长。"
-      },
-      "job_title": {
-        "label": "职位",
-        "terms": "工作 角色 职位 职责 job role position what you do",
-        "description": "显示在你的名称下方。",
-        "placeholder": "你的工作",
-        "too_long": "职位太长。"
-      },
-      "username": {
-        "label": "用户名",
-        "terms": "用户名 地址 认领",
-        "not_chosen": "尚未选择。"
-      },
-      "email": {
-        "label": "登录身份",
-        "terms": "邮箱 地址 邮件 账户 同步",
-        "not_signed_in": "未登录",
-        "local": "会话保留在此电脑上。",
-        "sync": "你的会话会在所有设备间同步。"
-      },
-      "devices": {
-        "label": "已登录的设备",
-        "terms": "设备 机器 电脑 devices machines computers",
-        "this": "此设备"
-      },
-      "sign_out": {
-        "label": "退出登录",
-        "terms": "退出登录 离开 账户 会话 log out logout leave account session",
-        "busy": "正在退出登录…",
-        "description": "此电脑将停止同步，直到你重新登录。",
-        "confirm_title": "退出登录 Nia？",
-        "confirm_body": "你的会话会保留在账户中。此电脑上将重新打开设置流程。"
-      },
-      "delete": {
-        "label": "删除账户",
-        "terms": "移除 关闭 账户 抹掉 永久 remove close account erase forever",
-        "busy": "正在删除你的账户…",
-        "description": "永久删除你的账户及其中的所有内容。",
-        "failed": "无法删除你的账户",
-        "confirm_title": "删除你的账户？",
-        "confirm_body": "你将在所有设备上退出登录。此操作无法撤销。你需要重新登录以确认是你本人。",
-        "step_up": {
-          "title": "要删除你的账户，请重新登录",
-          "body": "请在浏览器中完成登录。登录后，你的账户将立即被删除。"
-        }
-      },
-      "save": "保存更改",
-      "signed_out": {
-        "description": "登录后在 Nia 中展示真实的你。",
-        "yours": "登录后即可拥有",
-        "name": "你的名称和头像",
-        "name_description": "在每个对话旁显示的你。",
-        "sessions": "随处可用的会话",
-        "sessions_description": "在手机或另一台电脑上接着聊。",
-        "sign_in": "登录"
-      },
       "keys": {
         "label": "签名密钥",
         "terms": "密钥 签名 插件 模板 安全 撤销 指纹 设备 keys signing plugins templates revoke fingerprint",
@@ -2774,20 +2685,8 @@
   "onboarding": {
     "skip_for_now": "暂时跳过",
     "not_now": "以后再说",
-    "signin": {
-      "title": "欢迎使用\nNia",
-      "lines": {
-        "phone": "在手机上接着聊。",
-        "machines": "在你的任意设备上运行智能体。"
-      },
-      "waiting": "请在浏览器中完成登录。",
-      "failed": "无法登录。未进行任何更改。",
-      "have_account": "我已有账户",
-      "waiting_browser": "等待浏览器",
-      "create": "创建账户"
-    },
     "appearance": {
-      "sign_out": "退出登录",
+      "sign_out": "离开设备组",
       "title": "打造你的专属外观",
       "body": "选择一种外观。你可以随时在设置中更改。"
     },
@@ -2802,17 +2701,13 @@
     "pairing": {
       "title": "配对这台设备",
       "line": "与一台你在用的设备配对。之后你的对话和智能体会在你的各台设备间保持同步。",
-      "show": "显示配对码",
+      "show": "显示匹配码",
       "hide_code": "隐藏配对码",
       "working": "处理中…",
-      "code_hint": "在另一台设备上输入这个配对码。它只能使用一次，10 分钟内有效。",
-      "qr_label": "可扫描的配对码",
-      "qr_hint": "在另一台设备上扫描这张图片，或输入下面的配对码。",
-      "waiting": "等待另一台设备批准（还剩 {left}）。",
-      "enter": "另一台设备的配对码",
+      "code_hint": "在另一台设备上输入这个匹配码。它只能使用一次，10 分钟内有效。",
+      "waiting": "等待组密钥（还剩 {left}）。",
+      "enter": "另一台设备的匹配码",
       "pair": "配对",
-      "approve": "批准",
-      "reject": "拒绝",
       "offline": "无法连接到中继服务器，请稍后再试。",
       "failed": "配对失败，请再试一次。"
     },
@@ -2824,30 +2719,11 @@
       },
       "local": {
         "label": "对话保留在此电脑上",
-        "description": "随时登录，将对话同步到其他设备。"
+        "description": "随时与另一台设备配对，将对话同步过去。"
       },
       "open_nia": "打开 Nia",
       "title": "一切就绪",
       "body": "以下是已完成的设置。"
-    },
-    "username": {
-      "checking_label": "正在检查用户名",
-      "checking": "正在检查",
-      "available": "可用",
-      "taken": "已被使用",
-      "reserved": "已保留",
-      "invalid": "只能使用字母、数字、_ 和 -",
-      "start": "以字母或数字开头",
-      "short": "至少 {n} 个字符",
-      "long": "最多 {n} 个字符",
-      "unknown": "无法检查",
-      "saving": "正在保存",
-      "title": "领取你的用户名",
-      "failed": "无法保存 @{name}。{says}未进行任何更改。",
-      "body": "这是你的地址，永久属于你。",
-      "field": "用户名",
-      "placeholder": "用户名",
-      "not_chosen": "尚未选择。"
     },
     "providers": {
       "title_install": "安装智能体",
@@ -3325,31 +3201,6 @@
       "detail": "要在后台继续运行直到完成，还是现在停止？",
       "keep": "继续运行",
       "stop": "立即停止"
-    }
-  },
-  "account": {
-    "api": {
-      "says": {
-        "offline": "暂时无法连接到 Nia。",
-        "signed_out": "你已退出登录。",
-        "taken": "此用户名已被使用。",
-        "reserved": "此用户名已保留。",
-        "invalid": "这还不是有效的用户名。",
-        "already_claimed": "你已有用户名。",
-        "not_ready": "你的账户仍在设置中。请稍后重试。",
-        "rate_limited": "尝试次数过多。请等待一分钟后重试。",
-        "failed": "出错了。"
-      }
-    },
-    "auth": {
-      "says": {
-        "cancelled": "登录已取消。",
-        "denied": "登录在浏览器中被拒绝。准备好后请重试。",
-        "timed_out": "浏览器未能完成登录。请重试。",
-        "offline": "无法连接到 Nia。请检查连接，然后重试。",
-        "expired": "你已退出登录。请重新登录以继续。",
-        "failed": "登录未完成。请重试。"
-      }
     }
   },
   "plugins": {

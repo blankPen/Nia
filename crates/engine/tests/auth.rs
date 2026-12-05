@@ -3,12 +3,34 @@
 //! RPC surface is pairing plus sign-out — no browser, no organizations.
 
 use nia_engine::{Auth, AuthConfig, AuthState, Engine, WorkspaceScope};
-use nia_rpc::TokenSource;
 
 fn pairing_config(dir: &std::path::Path) -> AuthConfig {
     let mut config = AuthConfig::new("http://127.0.0.1:1", dir);
     config.pairing = true;
     config
+}
+
+/// A relay that answers everything with `204 No Content`: enough for a device
+/// that only registers a match code.
+async fn stub_relay() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 204 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .await;
+            });
+        }
+    });
+    url
 }
 
 fn dev_config(dir: &std::path::Path) -> AuthConfig {
@@ -50,7 +72,8 @@ async fn a_paired_device_is_signed_in_as_itself_from_the_first_run() {
 #[tokio::test]
 async fn leaving_the_group_keeps_the_identity_and_returns_to_local() {
     let dir = tempfile::tempdir().unwrap();
-    let auth = Auth::new(pairing_config(dir.path()));
+    // An engine's first run writes the device identity.
+    Auth::new(pairing_config(dir.path()));
     // The state approval leaves behind: the group and its key.
     std::fs::write(
         dir.path().join("pairing.json"),
@@ -86,8 +109,11 @@ async fn a_first_code_proposes_the_group_a_legacy_installation_migrated_to() {
     std::fs::create_dir_all(&legacy).unwrap();
     std::fs::write(legacy.join("chats.sqlite3"), b"rows").unwrap();
 
-    let auth = Auth::new(pairing_config(dir.path()));
-    let code = auth.pairing_new_code().expect("code");
+    let relay = stub_relay().await;
+    let mut config = pairing_config(dir.path());
+    config.edge_url = relay;
+    let auth = Auth::new(config);
+    let code = auth.pairing_new_code().await.expect("code");
     let group = nia_engine::profile::legacy_group_id("acme");
     assert_eq!(code.group_id, group);
     assert!(
@@ -104,7 +130,6 @@ async fn a_first_code_proposes_the_group_a_legacy_installation_migrated_to() {
 #[tokio::test]
 async fn a_paired_engine_carries_the_group_key_to_its_payloads() {
     use nia_engine::{EngineConfig, HarnessId};
-    use nia_sync::cipher::GroupKeySource;
 
     let dir = tempfile::tempdir().unwrap();
     // The state an approved pairing leaves behind: the group and its key.
@@ -178,7 +203,7 @@ async fn a_pairing_engine_without_its_identity_signs_nobody_in() {
 }
 
 /// The RPC surface a pairing build serves: status, sign-out, the local token,
-/// and every `/pair/*` call — and none of the account calls.
+/// and every `/pair/*` call.
 #[tokio::test]
 async fn the_rpc_surface_is_pairing_not_accounts() {
     use nia_rpc::RpcService;
@@ -189,10 +214,7 @@ async fn the_rpc_surface_is_pairing_not_accounts() {
         nia_rpc::methods::ACCESS_TOKEN,
         nia_rpc::methods::PAIRING_STATUS,
         nia_rpc::methods::PAIRING_CODE,
-        nia_rpc::methods::PAIRING_CLAIM,
-        nia_rpc::methods::PAIRING_PENDING,
-        nia_rpc::methods::PAIRING_APPROVE,
-        nia_rpc::methods::PAIRING_REJECT,
+        nia_rpc::methods::PAIRING_JOIN,
         nia_rpc::methods::PAIRING_PEERS,
         nia_rpc::methods::PAIRING_REVOKE,
         nia_rpc::methods::PAIRING_UNPAIR,
@@ -200,21 +222,6 @@ async fn the_rpc_surface_is_pairing_not_accounts() {
         assert!(
             nia_engine::rpc::AuthRpc::handles(method),
             "{method} is served"
-        );
-    }
-    for method in [
-        nia_rpc::methods::SIGN_IN,
-        nia_rpc::methods::SIGN_IN_HEADLESS,
-        nia_rpc::methods::COMPLETE_SIGN_IN,
-        nia_rpc::methods::STEP_UP,
-        nia_rpc::methods::DELETE_ACCOUNT,
-        nia_rpc::methods::LIST_ORGS,
-        nia_rpc::methods::CREATE_ORG,
-        nia_rpc::methods::SELECT_ORG,
-    ] {
-        assert!(
-            !nia_engine::rpc::AuthRpc::handles(method),
-            "{method} is gone"
         );
     }
 

@@ -50,10 +50,7 @@ fn run_engine(config: nia_engine::EngineConfig) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         if std::env::var_os(nia_engine::managed::APP_ENV).is_none() {
-            crate::crash::maybe_spawn_startup_upload(
-                config.data_dir.clone(),
-                config.edge_url.clone(),
-            );
+            crate::crash::maybe_spawn_startup_upload(config.data_dir.clone());
         }
         nia_engine::Engine::new(config).run_managed().await
     })
@@ -75,10 +72,7 @@ fn run_engine(config: nia_engine::EngineConfig) -> anyhow::Result<()> {
                 .and_then(|runtime| {
                     runtime.block_on(async {
                         if std::env::var_os(nia_engine::managed::APP_ENV).is_none() {
-                            crate::crash::maybe_spawn_startup_upload(
-                                config.data_dir.clone(),
-                                config.edge_url.clone(),
-                            );
+                            crate::crash::maybe_spawn_startup_upload(config.data_dir.clone());
                         }
                         nia_engine::Engine::new(config).run_managed().await
                     })

@@ -1,26 +1,21 @@
--- Settings' pages: General, Appearance, Notifications and Profile (yours,
--- your account included); Providers (this Mac's agents), Devices and
--- Projects (the folders your sessions work in). Each is a module of its
--- own with `ID`, `TITLE` and `view`, added to the shell's settings
--- (screens/shell/settings: the list, the page beside it), ahead of Plugins
--- and the shell's Archived. Also the search atop the list (⌘F,
+-- Settings' pages: General, Appearance, Notifications, Providers (this Mac's
+-- agents), Devices and Projects (the folders your sessions work in). Each is
+-- a module of its own with `ID`, `TITLE` and `view`, added to the shell's
+-- settings (screens/shell/settings: the list, the page beside it), ahead of
+-- Plugins and the shell's Archived. Also the search atop the list (⌘F,
 -- search.luau), and the sessions' chimes (chimes.luau).
 --
 -- The shell preloads this module (screens/shell/init.luau's list), so a
 -- broken save here shows as that failure, not a blank window.
 
 local settings = require("@app/screens/shell/settings")
-local route = require("@app/screens/shell/route")
-local auth = require("@account/auth")
 local search = require("@app/screens/settings/search")
-local store = require("@app/screens/settings/store")
 require("@app/screens/settings/chimes")
 
 local general = require("@app/screens/settings/general")
 local appearance = require("@app/screens/settings/appearance")
 local activity_page = require("@app/screens/settings/activity")
 local notifications = require("@app/screens/settings/notifications")
-local profile = require("@app/screens/settings/profile")
 local providers = require("@app/screens/settings/providers")
 local mcp_page = require("@app/screens/settings/mcp")
 local devices = require("@app/screens/settings/devices")
@@ -66,7 +61,6 @@ add(voice, "microphone", "Personal")
 add(files, "folder", "Personal")
 add(shortcuts, "keyboard", "Personal")
 add(appshots, "gallery", "Personal")
-add(profile, "user-rounded", "Personal")
 -- The panel's browser, under a heading of its own (room for what it grows:
 -- site data, permissions, downloads).
 add(browser, "global", "Browser")
@@ -92,32 +86,5 @@ settings.head(search.Field, {
 		return search.query:get() ~= ""
 	end,
 })
-
--- Account is Profile's now: a way in to `settings/account` (a link, a
--- history entry, a saved route) lands there, on the account's rows.
-ui.effect(function()
-	local r = route.current:get()
-	if r.name == "settings" and r.page == "account" then
-		search.open({ page = "profile", key = "email", title = "", where = "", score = 0 })
-	end
-end)
-
--- Your profile once a run while signed in (the sidebar shows your photo
--- from it): kept over a reload, so a reload asks nothing again.
-local asked_me = ui.state("settings_me_asked_for", "")
-ui.effect(function()
-	local u = auth.user:get()
-	if u and asked_me:peek() ~= u.id then
-		asked_me:set(u.id)
-		store.load_me()
-	end
-end)
-
--- Signed out, nothing of the account stays for the next one.
-ui.effect(function()
-	if auth.state:get() == "signed_out" then
-		store.forget()
-	end
-end)
 
 return {}

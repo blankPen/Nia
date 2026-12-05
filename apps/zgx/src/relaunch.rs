@@ -235,7 +235,7 @@ mod tests {
 
     fn launch() -> Launch {
         let pairs = [
-            ("NIA_ZGX_ENV", "production"),
+            ("NIA_RELAY_URL", "https://relay.example"),
             ("NIA_ZGX_ENGINE_PORT", "27881"),
             ("XDG_ACTIVATION_TOKEN", "spent"),
             ("DESKTOP_STARTUP_ID", "spent"),
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(command.get_current_dir(), Some(Path::new("/work/apps/zgx")));
         let envs = envs(&command);
         let get = |key: &str| envs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-        assert_eq!(get("NIA_ZGX_ENV"), Some(Some("production".into())));
+        assert_eq!(get("NIA_RELAY_URL"), Some(Some("https://relay.example".into())));
         assert_eq!(get("NIA_ZGX_ENGINE_PORT"), Some(Some("27881".into())));
         // Told this process, not the one this launch replaced.
         assert_eq!(get(PREDECESSOR), Some(Some("4242".into())));

@@ -96,7 +96,8 @@ transcript/  TranscriptState (layout engine + viewport: anchoring, follow the
 terminal/    TerminalView (a shell on the chat's host: paints the Rust
              emulator's frames, IME and hardware keys, scrollback fling,
              pinch to resize, selection), TerminalGlyphs (box drawing, blocks)
-ui/          Sign-in and the welcome pages, sessions (a Material 3 bottom
+ui/          Pairing (a six-digit match code) and the welcome pages, sessions
+             (a Material 3 bottom
              app bar with the New session FAB), session + composer,
              companions (subagents, side chats, terminals: chips above the
              composer and a sheet), subagent transcripts, terminal + key bar,
@@ -127,6 +128,6 @@ adb shell am start -n sh.nia.android/.MainActivity \
 | `--es route providers[:<device id>]` / `accounts:<target>` / `welcome[:<step>]` | The Providers page, an agent's accounts, the welcome pages |
 | `--es companion companions` / `terminal` / `side-chat:<id>` / `subagent:<tool id>` / `model-picker` | With `route chat:<id>`, open the companions sheet, a terminal, a side chat, a subagent or the model picker over it (`model-picker` also works with `route new`) |
 | `--ez terminal-demo true` | The opened terminal types a short script (screenshots) |
-| `--ez signedout true` | Clear stored credentials |
+| `--ez signedout true` | Clear stored credentials and this device's pairing identity |
 | `--es wallpaper <path>` / `none` | Set (or clear) the wallpaper from a file the app can read, e.g. `adb push art.jpg /data/local/tmp/ && adb shell run-as sh.nia.android cp /data/local/tmp/art.jpg files/` then `--es wallpaper /data/user/0/sh.nia.android/files/art.jpg` |
 | `--es wallpaper-effect <none\|dither\|ascii\|halftone\|scanlines>` | Wallpaper effect |

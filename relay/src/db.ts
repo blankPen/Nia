@@ -28,10 +28,31 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
     );
 
     -- "group" is reserved in SQL; the table is grp.
+    -- key_peer is the device this group's key was agreed with, when the
+    -- group was opened by a match code: the key is X25519 over that pair,
+    -- so both sides have to know who the other one is.
     CREATE TABLE IF NOT EXISTS grp (
       id         TEXT PRIMARY KEY,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      key_seed   TEXT,
+      key_peer   TEXT
     );
+
+    -- Match codes: one row per code a device has opened a group with. The
+    -- relay stores the code stretched (PBKDF2), so it can check a typed code
+    -- without ever holding one.
+    CREATE TABLE IF NOT EXISTS pair_code (
+      verifier   TEXT PRIMARY KEY,          -- PBKDF2(code, salt), hex
+      salt       TEXT NOT NULL,
+      device_id  TEXT NOT NULL,             -- the device that showed the code
+      sign_pub   TEXT NOT NULL,
+      kex_pub    TEXT NOT NULL,
+      group_id   TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at    INTEGER,
+      created_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS pair_code_device ON pair_code(device_id);
 
     CREATE TABLE IF NOT EXISTS member (
       group_id   TEXT NOT NULL REFERENCES grp(id) ON DELETE CASCADE,
@@ -41,22 +62,6 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
       PRIMARY KEY (group_id, device_id)
     );
     CREATE INDEX IF NOT EXISTS member_device ON member(device_id);
-
-    CREATE TABLE IF NOT EXISTS claim (
-      code_id     TEXT PRIMARY KEY,
-      code_blob   TEXT NOT NULL,
-      device_id   TEXT NOT NULL,            -- the code owner (introducer)
-      expires_at  INTEGER NOT NULL,
-      consumed_at INTEGER
-    );
-
-    CREATE TABLE IF NOT EXISTS pending (
-      claim_id   TEXT PRIMARY KEY REFERENCES claim(code_id) ON DELETE CASCADE,
-      device_id  TEXT NOT NULL,             -- the addressee (code owner)
-      payload    TEXT NOT NULL,             -- opaque claim body from the joiner
-      created_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS pending_device ON pending(device_id);
 
     -- Group keys in transit: one member wraps a key to another's X25519 key
     -- and the relay hands the ciphertext over. Opaque here, consumed once.
@@ -156,6 +161,15 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
     );
   `);
   db.prepare("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema', ?)").run(String(SCHEMA_VERSION));
+  // Older databases predate the group's key_peer column; SQLite has no
+  // "ADD COLUMN IF NOT EXISTS", so check and add.
+  const groupColumns = db.prepare("PRAGMA table_info(grp)").all() as { name: string }[];
+  if (!groupColumns.some((column) => column.name === "key_peer")) {
+    db.exec("ALTER TABLE grp ADD COLUMN key_peer TEXT");
+  }
+  if (!groupColumns.some((column) => column.name === "key_seed")) {
+    db.exec("ALTER TABLE grp ADD COLUMN key_seed TEXT");
+  }
   return db;
 }
 
@@ -258,6 +272,40 @@ export function ensureGroup(db: DatabaseSync, groupId: string, now: number): voi
   db.prepare("INSERT OR IGNORE INTO grp (id, created_at) VALUES (?, ?)").run(groupId, now);
 }
 
+/** The device this group's key was agreed with, when it was opened by a code. */
+export function groupKeyPeer(db: DatabaseSync, groupId: string): string | undefined {
+  const row = db.prepare("SELECT key_peer FROM grp WHERE id = ?").get(groupId) as
+    | { key_peer: string | null }
+    | undefined;
+  return row?.key_peer ?? undefined;
+}
+
+/** Remember who a group's key was agreed with (the pair that opened it). */
+export function setGroupKeyPeer(
+  db: DatabaseSync,
+  groupId: string,
+  deviceId: string,
+): void {
+  db.prepare("UPDATE grp SET key_peer = ? WHERE id = ?").run(deviceId, groupId);
+}
+
+/** The device a group's key hangs off: the one that opened the group. */
+export function groupKeySeed(db: DatabaseSync, groupId: string): string | undefined {
+  const row = db.prepare("SELECT key_seed FROM grp WHERE id = ?").get(groupId) as
+    | { key_seed: string | null }
+    | undefined;
+  return row?.key_seed ?? undefined;
+}
+
+/** Remember the device a group's key hangs off. */
+export function setGroupKeySeed(
+  db: DatabaseSync,
+  groupId: string,
+  deviceId: string,
+): void {
+  db.prepare("UPDATE grp SET key_seed = ? WHERE id = ?").run(deviceId, groupId);
+}
+
 export function addMember(
   db: DatabaseSync,
   groupId: string,
@@ -340,7 +388,5 @@ export function revokeDevice(db: DatabaseSync, byDeviceId: string, deviceId: str
       deviceId,
     );
   }
-  // Claims still waiting on the revoked device are dead.
-  db.prepare("DELETE FROM pending WHERE device_id = ?").run(deviceId);
   return groupIds;
 }

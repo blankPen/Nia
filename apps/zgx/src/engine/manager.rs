@@ -9,13 +9,13 @@
 //! data in `NIA_DATA_DIR` or ~/.nia (crates/cli's paths), on
 //! `NIA_IPC_PORT` or 28654. One already serving that port is used as it is
 //! (the shipping app's, before this one was installed). It talks to the
-//! configured relay (src/auth.rs), and a staging engine (port 28871,
+//! configured relay (src/auth.rs), and a development engine (port 28871,
 //! ~/.nia-staging) is refused. No more devices, no other data: the same
 //! engine as before the beta. When the bundle is replaced by a newer one, the
 //! engine restarts into it by itself once nothing runs (crates/update
 //! `SupersededRestart`, weighing the bundle's `NiaEngineVersion`).
 //!
-//! **Development builds** work through a staging engine: the one at
+//! **Development builds** work through an engine of their own: the one at
 //! `NIA_ZGX_ENGINE_PORT` (28871) with its data in `NIA_ZGX_ENGINE_DATA`
 //! (~/.nia-staging), scripts/staging-app.sh's. One already serving that port
 //! is used as it is; otherwise this app starts `nia-engine`
@@ -81,8 +81,8 @@ fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<Pa
     dirs
 }
 
-const STAGING_PORT: u16 = 28871;
-const STAGING_DATA: &str = ".nia-staging";
+const DEV_PORT: u16 = 28871;
+const DEV_DATA: &str = ".nia-staging";
 
 const BETA: bool = cfg!(feature = "beta");
 
@@ -181,10 +181,10 @@ pub fn started_build(config: &Config) -> Option<String> {
 }
 
 /// A development build's engine's data dir: its own, never production's.
-pub fn staging_data_dir(var: impl Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
+pub fn dev_data_dir(var: impl Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
     var("NIA_ZGX_ENGINE_DATA")
         .map(|dir| expand(&dir, home))
-        .unwrap_or_else(|| home.join(STAGING_DATA))
+        .unwrap_or_else(|| home.join(DEV_DATA))
 }
 
 /// The data dir the engine for this launch would use, without building a
@@ -199,7 +199,7 @@ pub fn data_dir_now() -> PathBuf {
             key => var(key).map(Into::into),
         })
     } else {
-        staging_data_dir(var, &home)
+        dev_data_dir(var, &home)
     }
 }
 
@@ -221,7 +221,7 @@ impl Config {
         if BETA {
             Self::nia_app(var, home, exe, edge)
         } else {
-            Self::staging(var, home, edge)
+            Self::development(var, home, edge)
         }
     }
 
@@ -237,11 +237,11 @@ impl Config {
             "HOME" => Some(home.as_os_str().to_owned()),
             key => var(key).map(Into::into),
         });
-        if port == STAGING_PORT {
-            return Err(format!("port {STAGING_PORT} is the staging engine's"));
+        if port == DEV_PORT {
+            return Err(format!("port {DEV_PORT} is the development engine's"));
         }
-        if same_dir(&data_dir, &home.join(STAGING_DATA)) {
-            return Err(format!("~/{STAGING_DATA} is the staging engine's"));
+        if same_dir(&data_dir, &home.join(DEV_DATA)) {
+            return Err(format!("~/{DEV_DATA} is the development engine's"));
         }
         Ok(Self {
             port,
@@ -254,8 +254,8 @@ impl Config {
         })
     }
 
-    /// A development build's: a staging engine, never production's.
-    fn staging(
+    /// A development build's: an engine of its own, never production's.
+    fn development(
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
         edge: &str,
@@ -265,9 +265,9 @@ impl Config {
                 .trim()
                 .parse()
                 .map_err(|_| format!("NIA_ZGX_ENGINE_PORT `{raw}` isn't a port"))?,
-            None => STAGING_PORT,
+            None => DEV_PORT,
         };
-        let data_dir = staging_data_dir(&var, home);
+        let data_dir = dev_data_dir(&var, home);
         if var("NIA_ZGX_ENGINE_PRODUCTION").as_deref() != Some("1") {
             if PRODUCTION_PORTS.contains(&port) {
                 return Err(format!("port {port} is the production engine's (NIA_ZGX_ENGINE_PRODUCTION=1 to use it anyway)"));
@@ -545,8 +545,8 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
         .env("NIA_EDGE_URL", &config.relay())
         // Device pairing (docs/plans/2026-12-02-device-pairing.md) is the
         // identity this app starts the engine in: setup pairs this device
-        // with another's code. `NIA_ZGX_PAIRING=0` still asks for the old
-        // browser sign-in, until the WorkOS layer is deleted.
+        // with another's code. `NIA_ZGX_PAIRING=0` starts it on the dev
+        // identity instead (tests and live checks).
         .env(
             "NIA_PAIRING",
             std::env::var("NIA_ZGX_PAIRING").unwrap_or_else(|_| "1".into()),
@@ -668,7 +668,7 @@ mod tests {
     #[test]
     fn a_development_build_refuses_the_production_engine() {
         let home = Path::new("/Users/someone");
-        let edge = "https://staging.nia.sh";
+        let edge = "https://relay.example";
         assert!(config_of(&[("NIA_ZGX_ENGINE_PORT", "28654")], home, None, edge).is_err());
         assert!(config_of(&[("NIA_ZGX_ENGINE_DATA", "~/.nia")], home, None, edge).is_err());
         assert!(config_of(&[("NIA_ZGX_ENGINE_DATA", "~/.comet-native")], home, None, edge).is_err());
@@ -683,13 +683,13 @@ mod tests {
             let profile = [("USERPROFILE", r"C:\Users\someone"), ("NIA_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Nia")];
             assert!(config_of(&profile, home, None, edge).is_err());
         }
-        let staging = config_of(&[], home, None, edge).unwrap();
-        assert_eq!((staging.port, staging.data_dir.clone()), (STAGING_PORT, home.join(STAGING_DATA)));
-        assert!(!staging.follows_bundle());
+        let development = config_of(&[], home, None, edge).unwrap();
+        assert_eq!((development.port, development.data_dir.clone()), (DEV_PORT, home.join(DEV_DATA)));
+        assert!(!development.follows_bundle());
     }
 
     /// The beta manages Nia.app's own engine: its port and data, the
-    /// bundle's engine, production's edge and sign-in; never staging's.
+    /// bundle's engine, production's relay; never a development build's.
     #[cfg(feature = "beta")]
     #[test]
     fn a_beta_build_manages_nia_app_s_engine() {
@@ -700,7 +700,7 @@ mod tests {
         let exe = macos.join("nia");
         std::fs::write(macos.join("Nia Engine"), "").unwrap();
         let home = Path::new("/Users/someone");
-        let prod = crate::auth::production();
+        let prod = crate::auth::default_endpoint();
         let beta = config_of(&[], home, Some(&exe), &prod.relay).unwrap();
         assert_eq!((beta.port, beta.data_dir.clone()), (28654, home.join(".nia")));
         assert_eq!(beta.startable(), Some(macos.join("Nia Engine").as_path()));
@@ -710,7 +710,7 @@ mod tests {
         // development variables don't.
         let moved = config_of(&[("NIA_DATA_DIR", "/tmp/z"), ("NIA_IPC_PORT", "27700"), ("NIA_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.relay).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
-        // Never staging's engine.
+        // Never a development build's engine.
         assert!(config_of(&[("NIA_IPC_PORT", "28871")], home, Some(&exe), &prod.relay).is_err());
         assert!(config_of(&[("NIA_DATA_DIR", "/Users/someone/.nia-staging")], home, Some(&exe), &prod.relay).is_err());
         let _ = std::fs::remove_dir_all(&dir);

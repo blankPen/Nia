@@ -238,10 +238,11 @@ impl Auth {
         Ok(status)
     }
 
-    /// Mint a pairing code to show on this device.
-    pub fn pairing_new_code(&self) -> Result<crate::pairing::PairingCodeView, EngineError> {
+    /// Open a group with a six-digit match code, to show on this device.
+    pub async fn pairing_new_code(&self) -> Result<crate::pairing::PairingCodeView, EngineError> {
         self.pairing_service()?
             .new_code()
+            .await
             .map_err(crate::pairing::engine_error)
     }
 
@@ -254,48 +255,17 @@ impl Auth {
             .map_err(crate::pairing::engine_error)
     }
 
-    /// Present another device's code (the joiner's half of pairing).
-    pub async fn pairing_claim(
-        &self,
-        code: &str,
-    ) -> Result<crate::pairing::ClaimView, EngineError> {
+    /// Type another device's match code and join the group it opens.
+    ///
+    /// There is nobody to approve it: the code is the permission.
+    pub async fn pairing_join(&self, code: &str) -> Result<crate::pairing::JoinView, EngineError> {
         let pairing = self.pairing_service()?;
-        pairing
-            .claim(code)
-            .await
-            .map_err(crate::pairing::engine_error)
-    }
-
-    /// Claims waiting on this device's decision.
-    pub async fn pairing_pending(
-        &self,
-    ) -> Result<Vec<crate::pairing::PendingView>, EngineError> {
-        self.pairing_service()?
-            .pending()
-            .await
-            .map_err(crate::pairing::engine_error)
-    }
-
-    /// Approve a claim: membership is recorded, then this device mints a new
-    /// group key and wraps it to every member.
-    pub async fn pairing_approve(
-        &self,
-        claim_id: &str,
-    ) -> Result<crate::pairing::ApprovalView, EngineError> {
-        let pairing = self.pairing_service()?;
-        let approval = pairing
-            .approve(claim_id)
+        let join = pairing
+            .join(code)
             .await
             .map_err(crate::pairing::engine_error)?;
         self.announce_pairing();
-        Ok(approval)
-    }
-
-    pub async fn pairing_reject(&self, claim_id: &str) -> Result<(), EngineError> {
-        self.pairing_service()?
-            .reject(claim_id)
-            .await
-            .map_err(crate::pairing::engine_error)
+        Ok(join)
     }
 
     /// Every device sharing this device's group.
@@ -386,8 +356,13 @@ impl Auth {
 }
 
 /// A pairing device is signed in from its first run: the identity is local and
-/// there is no account to sign into. `org_id` carries the group once paired.
+/// there is no account to sign into. `org_id` carries the group once the
+/// device is paired — a group it has joined but whose key has not arrived yet
+/// (`awaiting_key`) is not one it can sync through, so it stays out of
+/// `org_id` and the UI keeps waiting (the key arrives on a later
+/// [`Auth::pairing_status`] sync, which announces the group).
 fn pairing_state(pairing: &crate::pairing::Pairing) -> AuthState {
+    let group = pairing.group_id().filter(|_| pairing.group_key().is_some());
     AuthState::SignedIn {
         user: AuthUser {
             id: pairing.device_id().to_owned(),
@@ -395,7 +370,7 @@ fn pairing_state(pairing: &crate::pairing::Pairing) -> AuthState {
             email: String::new(),
             name: Some(pairing.name().to_owned()),
         },
-        org_id: pairing.group_id(),
+        org_id: group,
     }
 }
 

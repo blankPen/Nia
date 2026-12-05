@@ -39,7 +39,8 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- WorkOS sign-in returns to nia://callback (shared with iOS). -->
+            <!-- Old account sign-in returns to nia://callback (kept so a
+                 stale link doesn't open the browser); pairing needs none. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

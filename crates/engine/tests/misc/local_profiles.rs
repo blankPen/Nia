@@ -333,11 +333,7 @@ async fn a_legacy_org_tree_moves_under_the_group_the_first_code_proposes() {
         shutdown(core).await;
     }
 
-    let config = config(
-        dir.path(),
-        "http://127.0.0.1:1".into(),
-        None,
-    );
+    let config = config(dir.path(), stub_relay().await, None);
     let auth = Engine::build_auth(&config).await;
     // Nothing paired yet: the installation is local, even though its old
     // account tree was moved (`docs/plans/2026-12-02-device-pairing.md`).
@@ -357,7 +353,7 @@ async fn a_legacy_org_tree_moves_under_the_group_the_first_code_proposes() {
 
     // The first code this installation shows proposes that same group, so
     // pairing a second device brings the old chats into the shared workspace.
-    let code = auth.pairing_new_code().expect("a pairing code");
+    let code = auth.pairing_new_code().await.expect("a pairing code");
     assert_eq!(code.group_id, group);
 }
 
@@ -529,4 +525,27 @@ async fn leaving_the_group_does_not_change_the_running_local_profile() {
     );
 
     runtime.shutdown().await;
+}
+
+/// A relay that answers everything with `204 No Content`: enough for a device
+/// that only registers a match code.
+async fn stub_relay() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 204 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .await;
+            });
+        }
+    });
+    url
 }

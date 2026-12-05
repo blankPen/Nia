@@ -1031,8 +1031,8 @@ public func FfiConverterTypeClientListener_lower(_ value: ClientListener) -> UIn
 
 
 /**
- * One signed-in account (or Demo mode). Create one per sign-in; call
- * `shutdown()` on sign-out.
+ * One identity — this device's pairing identity, a dev bearer, or Demo
+ * mode. Create one per sign-in; call `shutdown()` on sign-out.
  */
 public protocol CoreClientProtocol: AnyObject, Sendable {
     
@@ -1265,11 +1265,6 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func unregisterPushTarget() async throws 
     
     /**
-     * The platform restored/re-signed a newer WorkOS pair.
-     */
-    func updateTokens(tokens: AuthTokens) 
-    
-    /**
      * Chunked upload of one file; returns its durable path on the host.
      */
     func uploadAttachment(deviceId: String, name: String, data: Data, progress: UploadProgress?) async throws  -> String
@@ -1358,8 +1353,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
 }
 /**
- * One signed-in account (or Demo mode). Create one per sign-in; call
- * `shutdown()` on sign-out.
+ * One identity — this device's pairing identity, a dev bearer, or Demo
+ * mode. Create one per sign-in; call `shutdown()` on sign-out.
  */
 open class CoreClient: CoreClientProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -2179,18 +2174,6 @@ open func unregisterPushTarget()async throws   {
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
-}
-    
-    /**
-     * The platform restored/re-signed a newer WorkOS pair.
-     */
-open func updateTokens(tokens: AuthTokens)  {try! rustCall() {
-        uniffiCallStatus in
-    uniffi_nia_mobile_fn_method_coreclient_update_tokens(
-            self.uniffiCloneHandle(),
-        FfiConverterTypeAuthTokens_lower(tokens),uniffiCallStatus
-    )
-}
 }
     
     /**
@@ -6564,240 +6547,6 @@ public func FfiConverterTypeAppshotLabel_lower(_ value: AppshotLabel) -> RustBuf
 }
 
 
-public struct AuthExchange: Equatable, Hashable {
-    public var user: AuthUser
-    /**
-     * Unscoped pair: refresh with an organization id before use.
-     */
-    public var tokens: AuthTokens
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(user: AuthUser, 
-        /**
-         * Unscoped pair: refresh with an organization id before use.
-         */tokens: AuthTokens) {
-        self.user = user
-        self.tokens = tokens
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension AuthExchange: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthExchange: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthExchange {
-        return
-            try AuthExchange(
-                user: FfiConverterTypeAuthUser.read(from: &buf), 
-                tokens: FfiConverterTypeAuthTokens.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AuthExchange, into buf: inout [UInt8]) {
-        FfiConverterTypeAuthUser.write(value.user, into: &buf)
-        FfiConverterTypeAuthTokens.write(value.tokens, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthExchange_lift(_ buf: RustBuffer) throws -> AuthExchange {
-    return try FfiConverterTypeAuthExchange.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthExchange_lower(_ value: AuthExchange) -> RustBuffer {
-    return FfiConverterTypeAuthExchange.lower(value)
-}
-
-
-public struct AuthOrg: Equatable, Hashable {
-    public var id: String
-    public var organizationId: String
-    public var name: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(id: String, organizationId: String, name: String) {
-        self.id = id
-        self.organizationId = organizationId
-        self.name = name
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension AuthOrg: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthOrg: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthOrg {
-        return
-            try AuthOrg(
-                id: FfiConverterString.read(from: &buf), 
-                organizationId: FfiConverterString.read(from: &buf), 
-                name: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AuthOrg, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.id, into: &buf)
-        FfiConverterString.write(value.organizationId, into: &buf)
-        FfiConverterString.write(value.name, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthOrg_lift(_ buf: RustBuffer) throws -> AuthOrg {
-    return try FfiConverterTypeAuthOrg.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthOrg_lower(_ value: AuthOrg) -> RustBuffer {
-    return FfiConverterTypeAuthOrg.lower(value)
-}
-
-
-public struct AuthTokens: Equatable, Hashable {
-    public var accessToken: String
-    public var refreshToken: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(accessToken: String, refreshToken: String) {
-        self.accessToken = accessToken
-        self.refreshToken = refreshToken
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension AuthTokens: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthTokens: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthTokens {
-        return
-            try AuthTokens(
-                accessToken: FfiConverterString.read(from: &buf), 
-                refreshToken: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AuthTokens, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.accessToken, into: &buf)
-        FfiConverterString.write(value.refreshToken, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthTokens_lift(_ buf: RustBuffer) throws -> AuthTokens {
-    return try FfiConverterTypeAuthTokens.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthTokens_lower(_ value: AuthTokens) -> RustBuffer {
-    return FfiConverterTypeAuthTokens.lower(value)
-}
-
-
-public struct AuthUser: Equatable, Hashable {
-    public var id: String
-    public var email: String?
-    public var firstName: String?
-    public var lastName: String?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(id: String, email: String?, firstName: String?, lastName: String?) {
-        self.id = id
-        self.email = email
-        self.firstName = firstName
-        self.lastName = lastName
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension AuthUser: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthUser: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthUser {
-        return
-            try AuthUser(
-                id: FfiConverterString.read(from: &buf), 
-                email: FfiConverterOptionString.read(from: &buf), 
-                firstName: FfiConverterOptionString.read(from: &buf), 
-                lastName: FfiConverterOptionString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AuthUser, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.id, into: &buf)
-        FfiConverterOptionString.write(value.email, into: &buf)
-        FfiConverterOptionString.write(value.firstName, into: &buf)
-        FfiConverterOptionString.write(value.lastName, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthUser_lift(_ buf: RustBuffer) throws -> AuthUser {
-    return try FfiConverterTypeAuthUser.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthUser_lower(_ value: AuthUser) -> RustBuffer {
-    return FfiConverterTypeAuthUser.lower(value)
-}
-
-
 public struct BoxPrim: Equatable, Hashable {
     public var x: Float
     public var y: Float
@@ -7437,6 +7186,13 @@ public struct CoreConfig: Equatable, Hashable {
      */
     public var dataDir: String
     /**
+     * Writable directory for this device's identity (`device.json`) and its
+     * group membership (`pairing.json`). It belongs to the *device*, not to
+     * an account: it outlives a sign-in, and the platform must keep it out of
+     * the account store. Only read when the credentials are `Paired`.
+     */
+    public var identityDir: String
+    /**
      * Stable device id (`ios-xxxxxxxx`), stamped on every command/queue row.
      */
     public var deviceId: String
@@ -7466,6 +7222,12 @@ public struct CoreConfig: Equatable, Hashable {
          * the platform to the signed-in identity (sign-out wipes it).
          */dataDir: String, 
         /**
+         * Writable directory for this device's identity (`device.json`) and its
+         * group membership (`pairing.json`). It belongs to the *device*, not to
+         * an account: it outlives a sign-in, and the platform must keep it out of
+         * the account store. Only read when the credentials are `Paired`.
+         */identityDir: String, 
+        /**
          * Stable device id (`ios-xxxxxxxx`), stamped on every command/queue row.
          */deviceId: String, 
         /**
@@ -7480,6 +7242,7 @@ public struct CoreConfig: Equatable, Hashable {
          */relayLayer: Bool = false) {
         self.edgeUrl = edgeUrl
         self.dataDir = dataDir
+        self.identityDir = identityDir
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.platform = platform
@@ -7505,6 +7268,7 @@ public struct FfiConverterTypeCoreConfig: FfiConverterRustBuffer {
             try CoreConfig(
                 edgeUrl: FfiConverterString.read(from: &buf), 
                 dataDir: FfiConverterString.read(from: &buf), 
+                identityDir: FfiConverterString.read(from: &buf), 
                 deviceId: FfiConverterString.read(from: &buf), 
                 deviceName: FfiConverterString.read(from: &buf), 
                 platform: FfiConverterString.read(from: &buf), 
@@ -7516,6 +7280,7 @@ public struct FfiConverterTypeCoreConfig: FfiConverterRustBuffer {
     public static func write(_ value: CoreConfig, into buf: inout [UInt8]) {
         FfiConverterString.write(value.edgeUrl, into: &buf)
         FfiConverterString.write(value.dataDir, into: &buf)
+        FfiConverterString.write(value.identityDir, into: &buf)
         FfiConverterString.write(value.deviceId, into: &buf)
         FfiConverterString.write(value.deviceName, into: &buf)
         FfiConverterString.write(value.platform, into: &buf)
@@ -9598,181 +9363,15 @@ public func FfiConverterTypeOutgoingAttachment_lower(_ value: OutgoingAttachment
 
 
 /**
- * The result of approving a claim.
- */
-public struct PairingApprovalView: Equatable, Hashable {
-    /**
-     * The group the claim joined.
-     */
-    public var groupId: String
-    /**
-     * The devices that share it now.
-     */
-    public var members: [PairingPeerView]
-    /**
-     * How many wrapped keys the relay took (the relay holds no key itself).
-     */
-    public var delivered: UInt32
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(
-        /**
-         * The group the claim joined.
-         */groupId: String, 
-        /**
-         * The devices that share it now.
-         */members: [PairingPeerView], 
-        /**
-         * How many wrapped keys the relay took (the relay holds no key itself).
-         */delivered: UInt32) {
-        self.groupId = groupId
-        self.members = members
-        self.delivered = delivered
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension PairingApprovalView: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypePairingApprovalView: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairingApprovalView {
-        return
-            try PairingApprovalView(
-                groupId: FfiConverterString.read(from: &buf), 
-                members: FfiConverterSequenceTypePairingPeerView.read(from: &buf), 
-                delivered: FfiConverterUInt32.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: PairingApprovalView, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.groupId, into: &buf)
-        FfiConverterSequenceTypePairingPeerView.write(value.members, into: &buf)
-        FfiConverterUInt32.write(value.delivered, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypePairingApprovalView_lift(_ buf: RustBuffer) throws -> PairingApprovalView {
-    return try FfiConverterTypePairingApprovalView.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypePairingApprovalView_lower(_ value: PairingApprovalView) -> RustBuffer {
-    return FfiConverterTypePairingApprovalView.lower(value)
-}
-
-
-/**
- * A claim waiting on this device's decision.
- */
-public struct PairingClaimView: Equatable, Hashable {
-    public var claimId: String
-    /**
-     * The device that asked to join.
-     */
-    public var deviceId: String
-    /**
-     * The name it announced.
-     */
-    public var name: String?
-    /**
-     * The group it asked to join.
-     */
-    public var groupId: String?
-    public var expiresAt: Int64
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(claimId: String, 
-        /**
-         * The device that asked to join.
-         */deviceId: String, 
-        /**
-         * The name it announced.
-         */name: String?, 
-        /**
-         * The group it asked to join.
-         */groupId: String?, expiresAt: Int64) {
-        self.claimId = claimId
-        self.deviceId = deviceId
-        self.name = name
-        self.groupId = groupId
-        self.expiresAt = expiresAt
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension PairingClaimView: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypePairingClaimView: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairingClaimView {
-        return
-            try PairingClaimView(
-                claimId: FfiConverterString.read(from: &buf), 
-                deviceId: FfiConverterString.read(from: &buf), 
-                name: FfiConverterOptionString.read(from: &buf), 
-                groupId: FfiConverterOptionString.read(from: &buf), 
-                expiresAt: FfiConverterInt64.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: PairingClaimView, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.claimId, into: &buf)
-        FfiConverterString.write(value.deviceId, into: &buf)
-        FfiConverterOptionString.write(value.name, into: &buf)
-        FfiConverterOptionString.write(value.groupId, into: &buf)
-        FfiConverterInt64.write(value.expiresAt, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypePairingClaimView_lift(_ buf: RustBuffer) throws -> PairingClaimView {
-    return try FfiConverterTypePairingClaimView.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypePairingClaimView_lower(_ value: PairingClaimView) -> RustBuffer {
-    return FfiConverterTypePairingClaimView.lower(value)
-}
-
-
-/**
- * A pairing code to show as a QR code (and to copy).
+ * A match code to read out or type in.
  */
 public struct PairingCodeView: Equatable, Hashable {
     /**
-     * The code itself — base32, dashes and spaces are accepted on the way in.
+     * The six digits.
      */
     public var code: String
     /**
-     * The group the code proposes.
+     * The group the code opens.
      */
     public var groupId: String
     /**
@@ -9784,10 +9383,10 @@ public struct PairingCodeView: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * The code itself — base32, dashes and spaces are accepted on the way in.
+         * The six digits.
          */code: String, 
         /**
-         * The group the code proposes.
+         * The group the code opens.
          */groupId: String, 
         /**
          * When the code stops working (epoch seconds).
@@ -9855,7 +9454,7 @@ public struct PairingDevice: Equatable, Hashable {
      */
     public var name: String
     /**
-     * Whether this device is in a group.
+     * Whether this device is in a group and holds its key.
      */
     public var paired: Bool
     /**
@@ -9873,7 +9472,7 @@ public struct PairingDevice: Equatable, Hashable {
          * The name other devices see.
          */name: String, 
         /**
-         * Whether this device is in a group.
+         * Whether this device is in a group and holds its key.
          */paired: Bool, 
         /**
          * The group it is in, when it is paired.
@@ -9928,6 +9527,87 @@ public func FfiConverterTypePairingDevice_lift(_ buf: RustBuffer) throws -> Pair
 #endif
 public func FfiConverterTypePairingDevice_lower(_ value: PairingDevice) -> RustBuffer {
     return FfiConverterTypePairingDevice.lower(value)
+}
+
+
+/**
+ * The answer to typing another device's match code.
+ */
+public struct PairingJoinView: Equatable, Hashable {
+    /**
+     * The group the code opened.
+     */
+    public var groupId: String
+    /**
+     * The group already had a key, so this device cannot agree one: a
+     * member has to hand it over.
+     */
+    public var needsKey: Bool
+    /**
+     * When the code stops working (epoch seconds).
+     */
+    public var expiresAt: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The group the code opened.
+         */groupId: String, 
+        /**
+         * The group already had a key, so this device cannot agree one: a
+         * member has to hand it over.
+         */needsKey: Bool, 
+        /**
+         * When the code stops working (epoch seconds).
+         */expiresAt: Int64) {
+        self.groupId = groupId
+        self.needsKey = needsKey
+        self.expiresAt = expiresAt
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PairingJoinView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePairingJoinView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairingJoinView {
+        return
+            try PairingJoinView(
+                groupId: FfiConverterString.read(from: &buf), 
+                needsKey: FfiConverterBool.read(from: &buf), 
+                expiresAt: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PairingJoinView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.groupId, into: &buf)
+        FfiConverterBool.write(value.needsKey, into: &buf)
+        FfiConverterInt64.write(value.expiresAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairingJoinView_lift(_ buf: RustBuffer) throws -> PairingJoinView {
+    return try FfiConverterTypePairingJoinView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairingJoinView_lower(_ value: PairingJoinView) -> RustBuffer {
+    return FfiConverterTypePairingJoinView.lower(value)
 }
 
 
@@ -13833,80 +13513,6 @@ public func FfiConverterTypeWorktreeSpec_lower(_ value: WorktreeSpec) -> RustBuf
 
 
 
-public enum AuthCallback: Equatable, Hashable {
-    
-    case code(code: String, state: String?
-    )
-    case error(error: String, description: String?
-    )
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension AuthCallback: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthCallback: FfiConverterRustBuffer {
-    typealias SwiftType = AuthCallback
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthCallback {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .code(code: try FfiConverterString.read(from: &buf), state: try FfiConverterOptionString.read(from: &buf)
-        )
-        
-        case 2: return .error(error: try FfiConverterString.read(from: &buf), description: try FfiConverterOptionString.read(from: &buf)
-        )
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: AuthCallback, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case let .code(code,state):
-            writeInt(&buf, Int32(1))
-            FfiConverterString.write(code, into: &buf)
-            FfiConverterOptionString.write(state, into: &buf)
-            
-        
-        case let .error(error,description):
-            writeInt(&buf, Int32(2))
-            FfiConverterString.write(error, into: &buf)
-            FfiConverterOptionString.write(description, into: &buf)
-            
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthCallback_lift(_ buf: RustBuffer) throws -> AuthCallback {
-    return try FfiConverterTypeAuthCallback.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthCallback_lower(_ value: AuthCallback) -> RustBuffer {
-    return FfiConverterTypeAuthCallback.lower(value)
-}
-
-
-
-
 public enum BoxStyle: Equatable, Hashable {
     
     case fill
@@ -14173,16 +13779,6 @@ public enum ClientEvent: Equatable, Hashable {
     )
     case connectivityChanged(connectivity: Connectivity
     )
-    /**
-     * The WorkOS pair rotated — persist it now (the old refresh token is spent).
-     */
-    case authRefreshed(tokens: AuthTokens
-    )
-    /**
-     * The session can't be refreshed any more — sign out.
-     */
-    case authExpired(reason: String
-    )
 
 
 
@@ -14216,12 +13812,6 @@ public struct FfiConverterTypeClientEvent: FfiConverterRustBuffer {
         case 4: return .connectivityChanged(connectivity: try FfiConverterTypeConnectivity.read(from: &buf)
         )
         
-        case 5: return .authRefreshed(tokens: try FfiConverterTypeAuthTokens.read(from: &buf)
-        )
-        
-        case 6: return .authExpired(reason: try FfiConverterString.read(from: &buf)
-        )
-        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -14250,16 +13840,6 @@ public struct FfiConverterTypeClientEvent: FfiConverterRustBuffer {
         case let .connectivityChanged(connectivity):
             writeInt(&buf, Int32(4))
             FfiConverterTypeConnectivity.write(connectivity, into: &buf)
-            
-        
-        case let .authRefreshed(tokens):
-            writeInt(&buf, Int32(5))
-            FfiConverterTypeAuthTokens.write(tokens, into: &buf)
-            
-        
-        case let .authExpired(reason):
-            writeInt(&buf, Int32(6))
-            FfiConverterString.write(reason, into: &buf)
             
         }
     }
@@ -14938,7 +14518,7 @@ enum CoreError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
     case Network(message: String
     )
     /**
-     * Credentials rejected. Irrecoverable cases also raise `AuthExpired`.
+     * Credentials rejected.
      */
     case Auth(message: String
     )
@@ -15101,12 +14681,8 @@ public func FfiConverterTypeCoreError_lower(_ value: CoreError) -> RustBuffer {
 public enum Credentials: Equatable, Hashable {
     
     /**
-     * WorkOS session scoped to `org_id`.
-     */
-    case workOs(userId: String, orgId: String, tokens: AuthTokens
-    )
-    /**
-     * `AUTH_MODE=dev` edge: the bearer is `userId@orgId`.
+     * `AUTH_MODE=dev` edge: the bearer is `userId@orgId` (development only;
+     * the platform never offers it, a launch argument picks it).
      */
     case dev(userId: String, orgId: String
     )
@@ -15115,6 +14691,12 @@ public enum Credentials: Equatable, Hashable {
      */
     case demo(options: DemoOptions
     )
+    /**
+     * A device that joined a group by pairing: its identity and the group's
+     * key live in the identity directory, and the platform never sees them.
+     * The client reads both from there when it starts.
+     */
+    case paired
 
 
 
@@ -15136,14 +14718,13 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .workOs(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf), tokens: try FfiConverterTypeAuthTokens.read(from: &buf)
+        case 1: return .dev(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf)
         )
         
-        case 2: return .dev(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf)
+        case 2: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
         )
         
-        case 3: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
-        )
+        case 3: return .paired
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -15153,23 +14734,20 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .workOs(userId,orgId,tokens):
-            writeInt(&buf, Int32(1))
-            FfiConverterString.write(userId, into: &buf)
-            FfiConverterString.write(orgId, into: &buf)
-            FfiConverterTypeAuthTokens.write(tokens, into: &buf)
-            
-        
         case let .dev(userId,orgId):
-            writeInt(&buf, Int32(2))
+            writeInt(&buf, Int32(1))
             FfiConverterString.write(userId, into: &buf)
             FfiConverterString.write(orgId, into: &buf)
             
         
         case let .demo(options):
-            writeInt(&buf, Int32(3))
+            writeInt(&buf, Int32(2))
             FfiConverterTypeDemoOptions.write(options, into: &buf)
             
+        
+        case .paired:
+            writeInt(&buf, Int32(3))
+        
         }
     }
 }
@@ -19335,30 +18913,6 @@ fileprivate struct FfiConverterOptionTypeWorktreeSpec: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeAuthCallback: FfiConverterRustBuffer {
-    typealias SwiftType = AuthCallback?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeAuthCallback.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeAuthCallback.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterOptionTypeQueueGate: FfiConverterRustBuffer {
     typealias SwiftType = QueueGate?
 
@@ -19546,31 +19100,6 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterString.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypeAuthOrg: FfiConverterRustBuffer {
-    typealias SwiftType = [AuthOrg]
-
-    public static func write(_ value: [AuthOrg], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeAuthOrg.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AuthOrg] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [AuthOrg]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeAuthOrg.read(from: &buf))
         }
         return seq
     }
@@ -19996,31 +19525,6 @@ fileprivate struct FfiConverterSequenceTypeOutgoingAttachment: FfiConverterRustB
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeOutgoingAttachment.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypePairingClaimView: FfiConverterRustBuffer {
-    typealias SwiftType = [PairingClaimView]
-
-    public static func write(_ value: [PairingClaimView], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypePairingClaimView.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PairingClaimView] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [PairingClaimView]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypePairingClaimView.read(from: &buf))
         }
         return seq
     }
@@ -20710,50 +20214,6 @@ public func coreVersion() -> String  {
 })
 }
 /**
- * OAuth callback scheme (`nia`).
- */
-public func authCallbackScheme() -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_nia_mobile_fn_func_auth_callback_scheme(uniffiCallStatus
-    )
-})
-}
-/**
- * Exchange an authorization code for an (unscoped) token pair.
- */
-public func authExchangeCode(edgeUrl: String, code: String)async throws  -> AuthExchange  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_auth_exchange_code(FfiConverterString.lower(edgeUrl),FfiConverterString.lower(code)
-                )
-            },
-            pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_nia_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_nia_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeAuthExchange_lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-/**
- * Organizations the (unscoped) access token's user belongs to.
- */
-public func authListOrgs(edgeUrl: String, accessToken: String)async throws  -> [AuthOrg]  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_auth_list_orgs(FfiConverterString.lower(edgeUrl),FfiConverterString.lower(accessToken)
-                )
-            },
-            pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_nia_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_nia_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceTypeAuthOrg.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-/**
  * The relay's default address (deployments override it with their own).
  */
 public func authProductionEdgeUrl() -> String  {
@@ -20762,23 +20222,6 @@ public func authProductionEdgeUrl() -> String  {
     uniffi_nia_mobile_fn_func_auth_production_edge_url(uniffiCallStatus
     )
 })
-}
-/**
- * Rotate the pair; `organization_id` scopes the access token to an org.
- */
-public func authRefresh(edgeUrl: String, refreshToken: String, organizationId: String?)async throws  -> AuthTokens  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_auth_refresh(FfiConverterString.lower(edgeUrl),FfiConverterString.lower(refreshToken),FfiConverterOptionString.lower(organizationId)
-                )
-            },
-            pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_nia_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_nia_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeAuthTokens_lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
 }
 /**
  * Static harness catalog (the device-unreachable fallback).
@@ -20810,17 +20253,6 @@ public func harnessLabel(harness: String) -> String  {
 })
 }
 /**
- * A JWT's `exp` claim (epoch seconds).
- */
-public func jwtExpiry(jwt: String) -> Int64?  {
-    return try!  FfiConverterOptionInt64.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_nia_mobile_fn_func_jwt_expiry(
-        FfiConverterString.lower(jwt),uniffiCallStatus
-    )
-})
-}
-/**
  * Largest attachment the composer may pick (bytes).
  */
 public func maxAttachmentBytes() -> UInt64  {
@@ -20836,17 +20268,6 @@ public func modelLabel(harness: String, model: String) -> String  {
     uniffi_nia_mobile_fn_func_model_label(
         FfiConverterString.lower(harness),
         FfiConverterString.lower(model),uniffiCallStatus
-    )
-})
-}
-/**
- * `code`/`state` (or the provider error) of a `nia://callback?…` URL.
- */
-public func parseAuthCallback(url: String) -> AuthCallback?  {
-    return try!  FfiConverterOptionTypeAuthCallback.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_nia_mobile_fn_func_parse_auth_callback(
-        FfiConverterString.lower(url),uniffiCallStatus
     )
 })
 }
@@ -20903,63 +20324,17 @@ public func relativeTimeLabel(atMs: Int64, nowMs: Int64) -> String  {
 })
 }
 /**
- * WorkOS AuthKit authorize URL (start of the web-auth session).
+ * Collect what the relay knows about this device: a key a member handed
+ * over, the group it is in, and the key agreed with the device that opened
+ * it.
+ *
+ * A device that is paired once this returns `paired: true`.
  */
-public func workosAuthorizeUrl(state: String) -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_nia_mobile_fn_func_workos_authorize_url(
-        FfiConverterString.lower(state),uniffiCallStatus
-    )
-})
-}
-/**
- * Approve a claim: mint a group key and wrap it to every member, including
- * the one that just claimed. The relay stores the wrapped key and hands it
- * over once — it never sees an unwrapped key.
- */
-public func pairingApprove(dataDir: String, relayUrl: String, claimId: String)async throws  -> PairingApprovalView  {
+public func pairingCollect(identityDir: String, relayUrl: String)async throws  -> PairingDevice  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_pairing_approve(FfiConverterString.lower(dataDir),FfiConverterString.lower(relayUrl),FfiConverterString.lower(claimId)
-                )
-            },
-            pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_nia_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_nia_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypePairingApprovalView_lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-/**
- * Present another device's pairing code. The claim waits on that device's
- * approval; the joiner collects the group key once it is approved.
- */
-public func pairingClaim(dataDir: String, relayUrl: String, code: String)async throws  -> String  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_pairing_claim(FfiConverterString.lower(dataDir),FfiConverterString.lower(relayUrl),FfiConverterString.lower(code)
-                )
-            },
-            pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_nia_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_nia_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterString.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-/**
- * Collect what the relay holds for this device: the group key an approving
- * device wrapped to it, and its membership. A device that was approved is
- * paired once this returns `paired: true`.
- */
-public func pairingCollect(dataDir: String, relayUrl: String)async throws  -> PairingDevice  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_pairing_collect(FfiConverterString.lower(dataDir),FfiConverterString.lower(relayUrl)
+                uniffi_nia_mobile_fn_func_pairing_collect(FfiConverterString.lower(identityDir),FfiConverterString.lower(relayUrl)
                 )
             },
             pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
@@ -20972,35 +20347,66 @@ public func pairingCollect(dataDir: String, relayUrl: String)async throws  -> Pa
 /**
  * This device's pairing state: its id, its name, and the group it is in.
  */
-public func pairingDevice(dataDir: String, relayUrl: String)throws  -> PairingDevice  {
+public func pairingDevice(identityDir: String, relayUrl: String)throws  -> PairingDevice  {
     return try  FfiConverterTypePairingDevice_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
         uniffiCallStatus in
     uniffi_nia_mobile_fn_func_pairing_device(
-        FfiConverterString.lower(dataDir),
+        FfiConverterString.lower(identityDir),
         FfiConverterString.lower(relayUrl),uniffiCallStatus
     )
 })
 }
 /**
- * A pairing code to show as a QR code, and to copy for a typed entry.
+ * Type another device's match code and join the group it opens.
+ *
+ * Nobody approves it: the code is the permission. The two devices agree the
+ * group key with X25519, so the joiner is in the group and can decrypt it —
+ * but the relay never held the key and never saw anything that could
+ * reconstruct it.
  */
-public func pairingNewCode(dataDir: String, relayUrl: String)throws  -> PairingCodeView  {
-    return try  FfiConverterTypePairingCodeView_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
-        uniffiCallStatus in
-    uniffi_nia_mobile_fn_func_pairing_new_code(
-        FfiConverterString.lower(dataDir),
-        FfiConverterString.lower(relayUrl),uniffiCallStatus
-    )
-})
+public func pairingJoin(identityDir: String, relayUrl: String, code: String)async throws  -> PairingJoinView  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_nia_mobile_fn_func_pairing_join(FfiConverterString.lower(identityDir),FfiConverterString.lower(relayUrl),FfiConverterString.lower(code)
+                )
+            },
+            pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_nia_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_nia_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePairingJoinView_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+/**
+ * Open a group with a six-digit match code, to read out or type in.
+ *
+ * The code is registered with the relay, which keeps only its stretched
+ * verifier: whoever types the code is let in, and the relay still cannot
+ * read the code back out of its own database.
+ */
+public func pairingNewCode(identityDir: String, relayUrl: String)async throws  -> PairingCodeView  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_nia_mobile_fn_func_pairing_new_code(FfiConverterString.lower(identityDir),FfiConverterString.lower(relayUrl)
+                )
+            },
+            pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_nia_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_nia_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePairingCodeView_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
 /**
  * Every device sharing a group with this one.
  */
-public func pairingPeers(dataDir: String, relayUrl: String)async throws  -> [PairingPeerView]  {
+public func pairingPeers(identityDir: String, relayUrl: String)async throws  -> [PairingPeerView]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_pairing_peers(FfiConverterString.lower(dataDir),FfiConverterString.lower(relayUrl)
+                uniffi_nia_mobile_fn_func_pairing_peers(FfiConverterString.lower(identityDir),FfiConverterString.lower(relayUrl)
                 )
             },
             pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
@@ -21011,48 +20417,14 @@ public func pairingPeers(dataDir: String, relayUrl: String)async throws  -> [Pai
         )
 }
 /**
- * The claims waiting on this device's decision.
- */
-public func pairingPending(dataDir: String, relayUrl: String)async throws  -> [PairingClaimView]  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_pairing_pending(FfiConverterString.lower(dataDir),FfiConverterString.lower(relayUrl)
-                )
-            },
-            pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_nia_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_nia_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceTypePairingClaimView.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-/**
- * Reject a claim without granting membership.
- */
-public func pairingReject(dataDir: String, relayUrl: String, claimId: String)async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_pairing_reject(FfiConverterString.lower(dataDir),FfiConverterString.lower(relayUrl),FfiConverterString.lower(claimId)
-                )
-            },
-            pollFunc: ffi_nia_mobile_rust_future_poll_void,
-            completeFunc: ffi_nia_mobile_rust_future_complete_void,
-            freeFunc: ffi_nia_mobile_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-/**
  * Remove a device from every shared group, then re-key the ones that
  * remain: a new group key, wrapped to each survivor.
  */
-public func pairingRevoke(dataDir: String, relayUrl: String, deviceId: String)async throws   {
+public func pairingRevoke(identityDir: String, relayUrl: String, deviceId: String)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_nia_mobile_fn_func_pairing_revoke(FfiConverterString.lower(dataDir),FfiConverterString.lower(relayUrl),FfiConverterString.lower(deviceId)
+                uniffi_nia_mobile_fn_func_pairing_revoke(FfiConverterString.lower(identityDir),FfiConverterString.lower(relayUrl),FfiConverterString.lower(deviceId)
                 )
             },
             pollFunc: ffi_nia_mobile_rust_future_poll_void,
@@ -21066,10 +20438,10 @@ public func pairingRevoke(dataDir: String, relayUrl: String, deviceId: String)as
  * Leave the group: this device keeps its identity and its local data, and
  * is local-only again.
  */
-public func pairingUnpair(dataDir: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+public func pairingUnpair(identityDir: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
         uniffiCallStatus in
     uniffi_nia_mobile_fn_func_pairing_unpair(
-        FfiConverterString.lower(dataDir),uniffiCallStatus
+        FfiConverterString.lower(identityDir),uniffiCallStatus
     )
 }
 }
@@ -21214,19 +20586,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nia_mobile_checksum_func_core_version() != 42325) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_auth_callback_scheme() != 6755) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_nia_mobile_checksum_func_auth_exchange_code() != 1861) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_nia_mobile_checksum_func_auth_list_orgs() != 11488) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_nia_mobile_checksum_func_auth_production_edge_url() != 59017) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_nia_mobile_checksum_func_auth_refresh() != 25703) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_func_fallback_harnesses() != 36887) {
@@ -21238,16 +20598,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nia_mobile_checksum_func_harness_label() != 5918) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_jwt_expiry() != 11958) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_nia_mobile_checksum_func_max_attachment_bytes() != 51950) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_func_model_label() != 23815) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_nia_mobile_checksum_func_parse_auth_callback() != 34575) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_func_parse_user_message() != 40525) {
@@ -21265,37 +20619,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nia_mobile_checksum_func_relative_time_label() != 32236) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_workos_authorize_url() != 14062) {
+    if (uniffi_nia_mobile_checksum_func_pairing_collect() != 34045) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_pairing_approve() != 55885) {
+    if (uniffi_nia_mobile_checksum_func_pairing_device() != 42602) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_pairing_claim() != 33715) {
+    if (uniffi_nia_mobile_checksum_func_pairing_join() != 60410) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_pairing_collect() != 242) {
+    if (uniffi_nia_mobile_checksum_func_pairing_new_code() != 26575) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_pairing_device() != 26197) {
+    if (uniffi_nia_mobile_checksum_func_pairing_peers() != 60209) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_pairing_new_code() != 43933) {
+    if (uniffi_nia_mobile_checksum_func_pairing_revoke() != 25084) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_pairing_peers() != 53565) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_nia_mobile_checksum_func_pairing_pending() != 60721) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_nia_mobile_checksum_func_pairing_reject() != 63331) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_nia_mobile_checksum_func_pairing_revoke() != 33081) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_nia_mobile_checksum_func_pairing_unpair() != 16009) {
+    if (uniffi_nia_mobile_checksum_func_pairing_unpair() != 26903) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_func_agent_login_rules() != 16943) {
@@ -21506,9 +20848,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_method_coreclient_unregister_push_target() != 44848) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_nia_mobile_checksum_method_coreclient_update_tokens() != 14652) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_method_coreclient_upload_attachment() != 33333) {

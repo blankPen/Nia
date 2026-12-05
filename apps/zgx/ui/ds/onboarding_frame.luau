@@ -119,13 +119,13 @@ end
 -- screen; and the footer, as the user set it: the way on at the bottom right
 -- as the filled pill with the arrow (`continue`), a Skip (`aside`)
 -- immediately left of it, and at the bottom left a way back (`back`) or any
--- other quiet button that belongs there (`lead`: the first screen's "I
--- already have an account"). Both ends sit the same way: every button's box
+-- other quiet button that belongs there (`lead`: the first screen's way
+-- past pairing). Both ends sit the same way: every button's box
 -- on the window's inset, so box matches box and ink matches ink (a left
 -- label and the right arrow both a pill's padding in from their edges). A
 -- page whose text must line up with a footer label moves its text to the
 -- label; the button doesn't move. Without `step`, a quiet `note` stands at
--- the bottom left (who is signed in). The screen stands at the top of the
+-- the bottom left (who this device is). The screen stands at the top of the
 -- room between the slot and the footer, its title on the line every step's
 -- is on (`center` floats it in the middle instead, for a scene of its own);
 -- `top` also lets it scroll (a list longer than the room).
@@ -152,7 +152,7 @@ export type StepProps = {
 	aside: Node?,
 	continue: Forward?,
 	note: Node?,
-	-- The screen centred in its room, top to bottom (Sign in, a scene of
+	-- The screen centred in its room, top to bottom (Pairing, a scene of
 	-- its own), rather than its title at every step's place.
 	center: boolean?,
 	-- In the footer's middle, centred on the window whatever stands at its
@@ -566,8 +566,8 @@ end
 -- Setup's footer buttons, one family of pills (Button's own pill shape), as
 -- the user chose for onboarding: the way on (`Forward`) is the one filled
 -- pill, the secondary tone with an arrow after its words; every other action
--- (Back, with an arrow before its words; Skip, Sign out, I already have an
--- account) is a ghost pill, no fill until touched. Scoped to setup: Button
+-- (Back, with an arrow before its words; Skip, Pair later) is a ghost pill,
+-- no fill until touched. Scoped to setup: Button
 -- itself keeps its corners. `label` may be a function.
 function M.Forward(props: Forward): Node
 	local given, choice = props.choices, props.choice
@@ -643,7 +643,7 @@ end
 -- its words and arrow), solid white with dark words so it stands on a
 -- night sky or a sunrise alike, a touch greyer as it is touched; no shadow
 -- of its own. It
--- is the object that becomes sign-in's way on as the intro hands over, so
+-- is the object that becomes pairing's way on as the intro hands over, so
 -- it is the same pill, only dressed for the scene. `size` "lg" stands it a
 -- step larger on a whole display. A press gives a little.
 export type WayIn = Forward & { id: string?, size: ("md" | "lg")? }

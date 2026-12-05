@@ -1,6 +1,6 @@
-//! Setup's first screen on a paired-device installation
-//! (`docs/plans/2026-12-02-device-pairing.md`): the browser gives way to
-//! pairing. An engine that runs accounts keeps the browser screen.
+//! Setup's first screen: pairing with another device
+//! (`docs/plans/2026-12-02-device-pairing.md`). There is no account and no
+//! browser sign-in any more.
 //!
 //! The host's `account` says which identity the engine keeps (`pairing`),
 //! and the engine answers `account.pairing_*`; the screen is read off the
@@ -37,20 +37,10 @@ fn setup_account(account: &'static str) -> TestApp {
         });
         host.async_action("account.pairing_code", |_| async {
             Ok(json(
-                r#"{"code":"AAAAA-BBBBB-CCCCC","codeId":"ab12",
-                    "groupId":"cd34cd34cd34cd34","expiresAt":9999999999}"#,
+                r#"{"code":"472913","groupId":"cd34cd34cd34cd34","expiresAt":9999999999}"#,
             ))
         });
-        host.async_action("account.pairing_pending", |_| async {
-            Ok(json(
-                r#"{"claims":[{"claimId":"c1","deviceId":"ef56ef56ef56ef56",
-                    "name":"Test Phone","groupId":"cd34cd34cd34cd34","createdAt":1,
-                    "expiresAt":9999999999,"hasWrappedKey":true}]}"#,
-            ))
-        });
-        host.async_action("account.pairing_claim", |_| async { Ok(Value::Nil) });
-        host.async_action("account.pairing_approve", |_| async { Ok(Value::Nil) });
-        host.async_action("account.pairing_reject", |_| async { Ok(Value::Nil) });
+        host.async_action("account.pairing_join", |_| async { Ok(Value::Nil) });
         host
     });
     app.ui.scene.borrow_mut().resize(1205., 705.);
@@ -59,52 +49,29 @@ fn setup_account(account: &'static str) -> TestApp {
 }
 
 /// A pairing installation: signed in as itself, not yet in a group.
-const PAIRING: &str = r#"{"state":"signed_in","user":{"id":"ab12ab12ab12ab12ab12ab12ab12ab12","email":""},"env":"none","pairing":true,"paired":false}"#;
+const PAIRING: &str = r#"{"state":"signed_in","user":{"id":"ab12ab12ab12ab12ab12ab12ab12ab12","name":"Test Mac"},"env":"none","pairing":true,"paired":false}"#;
 /// A pairing installation that is in a group.
-const PAIRED: &str = r#"{"state":"signed_in","user":{"id":"ab12ab12ab12ab12ab12ab12ab12ab12","email":""},"env":"none","pairing":true,"paired":true}"#;
-/// An engine that runs accounts, signed out.
-const ACCOUNT: &str = r#"{"state":"signed_out","env":"staging","pairing":false}"#;
+const PAIRED: &str = r#"{"state":"signed_in","user":{"id":"ab12ab12ab12ab12ab12ab12ab12ab12","name":"Test Mac"},"env":"none","pairing":true,"paired":true}"#;
 
-fn setup(pairing: bool) -> TestApp {
-    setup_account(if pairing { PAIRING } else { ACCOUNT })
-}
-
-/// An engine that runs accounts keeps the browser screen: the way in is the
-/// browser, and no pairing words appear.
-#[test]
-fn an_account_engine_keeps_the_browser_screen() {
-    let mut app = setup(false);
-    assert_eq!(app.error(), None, "setup failed to load");
-    let tree = app.tree();
-    assert!(
-        tree.contains("I already have an account"),
-        "the browser screen rendered:\n{tree}"
-    );
-    assert!(
-        !tree.contains("Pair this device"),
-        "no pairing screen for an account engine:\n{tree}"
-    );
+fn setup() -> TestApp {
+    setup_account(PAIRING)
 }
 
 /// A pairing installation opens on pairing: this device's code, or another
 /// device's.
 #[test]
 fn a_pairing_engine_opens_on_pairing() {
-    let mut app = setup(true);
+    let mut app = setup();
     assert_eq!(app.error(), None, "setup failed to load");
     let tree = app.tree();
     assert!(
         tree.contains("Pair this device"),
         "the pairing screen rendered:\n{tree}"
     );
-    assert!(tree.contains("Show a pairing code"), "the code action rendered");
+    assert!(tree.contains("Show a match code"), "the code action rendered");
     assert!(
-        tree.contains("The other device's code"),
+        tree.contains("The other device's match code"),
         "the join field rendered:\n{tree}"
-    );
-    assert!(
-        !tree.contains("I already have an account"),
-        "the browser's way in is gone:\n{tree}"
     );
 }
 
@@ -117,25 +84,20 @@ fn a_paired_engine_moves_past_signin() {
     assert_eq!(app.error(), None, "setup failed to load");
     let tree = app.tree();
     assert!(!tree.contains("Pair this device"), "pairing is done:\n{tree}");
-    assert!(
-        !tree.contains("I already have an account"),
-        "no browser way in:\n{tree}"
-    );
 }
 
-/// Showing a code draws it, and the claims it brings: another device
-/// waiting on this one, with its decision.
+/// Showing a code shows the six digits: there is nobody to approve, so the
+/// code is the whole of it.
 #[test]
-fn a_code_brings_the_claims_it_waits_on() {
-    let mut app = setup(true);
-    app.click(r#"role:button "Show a pairing code""#);
+fn a_code_shows_six_digits() {
+    let mut app = setup();
+    app.click(r#"role:button "Show a match code""#);
     app.frames(30);
     assert_eq!(app.error(), None, "showing a code failed");
     let tree = app.tree();
-    assert!(tree.contains("AAAAA-BBBBB-CCCCC"), "the code rendered:\n{tree}");
-    assert!(tree.contains("Test Phone"), "the claim rendered:\n{tree}");
+    assert!(tree.contains("472913"), "the code rendered:\n{tree}");
     assert!(
-        tree.contains("Approve") && tree.contains("Reject"),
-        "the decision rendered:\n{tree}"
+        !tree.contains("Approve") && !tree.contains("Reject"),
+        "there is nothing to approve:\n{tree}"
     );
 }

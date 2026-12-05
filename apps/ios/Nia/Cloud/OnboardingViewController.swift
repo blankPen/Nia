@@ -1,10 +1,11 @@
 import UIKit
 
 /// First run, in the desktop's steps: make it yours (a look and a new-chat
-/// wallpaper), sync (log in), your agents (Settings → Providers itself, with
-/// its device switcher), then notifications — the phone's own — and "You're
-/// all set". The first two run signed out from the welcome page; the rest
-/// pick up after logging in. Everything can be changed later in Settings.
+/// wallpaper), sync (pair a device), your agents (Settings → Providers itself,
+/// with its device switcher), then notifications — the phone's own — and
+/// "You're all set". The first two run signed out from the welcome page; the
+/// rest pick up once the device is paired. Everything can be changed later in
+/// Settings.
 final class OnboardingViewController: UIViewController {
     enum Step: Int, CaseIterable {
         case appearance, sync, agents, notifications, done
@@ -26,9 +27,6 @@ final class OnboardingViewController: UIViewController {
 
     private let app: AppModel
     private var step: Step
-    private let workos = WorkOSSignIn()
-    private var loggingIn = false
-    private var loginError: String?
     private var wallpaperObserver: NSObjectProtocol?
     /// Called when the flow ends; `startSession` asks for the new-session page.
     var onFinish: ((_ startSession: Bool) -> Void)?
@@ -209,10 +207,11 @@ final class OnboardingViewController: UIViewController {
             if app.isSignedIn {
                 footer.addArrangedSubview(primary("Continue") { [weak self] in self?.go(.agents) })
             } else {
-                let login = primary(loggingIn ? "Logging in…" : "Log in") { [weak self] in self?.logIn() }
-                login.isEnabled = !loggingIn
-                login.accessibilityIdentifier = "onboarding-log-in"
-                footer.addArrangedSubview(login)
+                // The way in: a device that already syncs shows a six-digit
+                // match code, and nobody approves it.
+                let pair = primary("Pair a device") { [weak self] in self?.pairDevice() }
+                pair.accessibilityIdentifier = "onboarding-pair-device"
+                footer.addArrangedSubview(pair)
             }
         case .agents:
             footer.addArrangedSubview(primary("Continue") { [weak self] in self?.go(.notifications) })
@@ -286,7 +285,7 @@ final class OnboardingViewController: UIViewController {
     }
 
     private func syncPage() -> UIView {
-        let header = heading("Sync your work", "Log in to keep your chats, projects and settings in step everywhere you use Nia.")
+        let header = heading("Sync your work", "Pair a device to keep your chats, projects and settings in step everywhere you use Nia.")
         let rows = [
             ("iphone.and.arrow.forward", "On every device", "Pick up a chat on your phone or another computer, right where you left it."),
             ("laptopcomputer", "Run agents anywhere", "Start work on any of your machines from whichever one you're at."),
@@ -297,11 +296,8 @@ final class OnboardingViewController: UIViewController {
         status.font = Fonts.ui(.sans, 14)
         status.numberOfLines = 0
         if app.isSignedIn {
-            status.text = AccountProfile.load().email.map { "Signed in as \($0)" } ?? "You're signed in"
+            status.text = "This device is in a group."
             status.textColor = Palette.secondary
-        } else if let loginError {
-            status.text = loginError
-            status.textColor = Palette.danger
         }
         return stack([header, SettingCard(rows: rows), status])
     }
@@ -400,7 +396,7 @@ final class OnboardingViewController: UIViewController {
             let style = ["System", "Light", "Dark"][min(2, max(0, UserDefaults.standard.integer(forKey: "appearance")))]
             let lines = [
                 ("Appearance", WallpaperStore.isSet ? "\(style) · Wallpaper" : style),
-                ("Sync", AccountProfile.load().email.map { "Signed in as \($0)" } ?? "Signed in"),
+                ("Sync", "This device is in a group"),
             ]
             for (ix, (label, value)) in lines.enumerated() {
                 if ix > 0 {
@@ -554,18 +550,15 @@ final class OnboardingViewController: UIViewController {
 
     // MARK: Actions
 
-    private func logIn() {
-        guard !loggingIn else { return }
-        loggingIn = true
-        loginError = nil
-        renderFooter()
-        Task { @MainActor in
-            let error = await self.workos.run(app: self.app, from: self)
-            // Signed in, the shell takes over and this page goes with it.
-            self.loggingIn = false
-            self.loginError = error
-            if self.view.window != nil { self.render(animated: false) }
+    /// Pairing a device: the match-code screen. A paired device signs itself
+    /// in, so the shell takes over and this page goes with it.
+    private func pairDevice() {
+        let pairing = PairingViewController(app: app)
+        pairing.onPaired = { [weak self] in
+            self?.dismiss(animated: true) { self?.finish(startSession: false) }
         }
+        pairing.modalTransitionStyle = .crossDissolve
+        present(pairing, animated: true)
     }
 
     private func finish(startSession: Bool) {

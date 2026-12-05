@@ -62,7 +62,7 @@ fn account_status(scope: WorkspaceScope, auth: &AuthState) -> AccountStatus {
 }
 
 /// `nia login`: pair this device with one you already use — the other device
-/// shows a code, this one enters it — and wait for the approval.
+/// shows a match code, this one types it — and wait for the group key.
 pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
     std::fs::create_dir_all(&config.data_dir)?;
     let _lock = engine_lock(&config, "pair")?;
@@ -85,18 +85,22 @@ pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
         .map(|user| user.id.clone())
         .unwrap_or_else(|| "<unknown>".into());
     println!("Pairing this device ({device}).");
-    println!("On a device you already use, open Settings → Devices and show its pairing code.");
-    println!("Then paste it here and press enter:");
+    println!("On a device you already use, open Settings → Devices and show its match code.");
+    println!("Then type the six digits here and press enter:");
     let mut code = String::new();
     std::io::stdin().read_line(&mut code)?;
     let code = code.trim();
     if code.is_empty() {
-        anyhow::bail!("no pairing code entered");
+        anyhow::bail!("no match code entered");
     }
-    auth.pairing_claim(code)
+    let join = auth
+        .pairing_join(code)
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    println!("Waiting for the other device to approve…");
+    println!("Joined group {}.", join.group_id);
+    if join.needs_key {
+        println!("That group already had a key; waiting for a member to hand it over…");
+    }
     let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(10 * 60);
     loop {
         match auth.pairing_status().await {
@@ -111,7 +115,7 @@ pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
             Err(error) => eprintln!("pairing status: {error}"),
         }
         if tokio::time::Instant::now() >= deadline {
-            anyhow::bail!("the other device did not approve in time");
+            anyhow::bail!("the group key did not arrive in time");
         }
         tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
     }
@@ -258,12 +262,10 @@ mod tests {
 
     #[tokio::test]
     async fn logout_makes_the_next_engine_start_local() {
-        use nia_engine::pairing::Pairing;
-
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());
-        // The state approval leaves behind: the group and its key (camelCase,
-        // as `Pairing` persists it).
+        // The state a pairing leaves behind: the group and its key (camelCase,
+        // as the engine persists it).
         std::fs::write(
             dir.path().join("pairing.json"),
             format!(

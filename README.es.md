@@ -35,15 +35,15 @@ nia daemon start|stop|restart|status
 
 ## Sincronización entre dispositivos (opcional)
 
-Inicia sesión para lanzar un agente en un dispositivo y seguirlo o controlarlo desde otro:
+Empareja este dispositivo con otro que ya uses para lanzar un agente en un dispositivo y seguirlo o controlarlo desde otro:
 
 ```bash
 nia daemon stop
-nia login        # o: nia logout para volver al modo solo local
+nia login        # escribe el código de seis dígitos que muestra el otro dispositivo; nia logout deja el grupo
 nia daemon start
 ```
 
-Los dispositivos con sesión iniciada en la misma cuenta pueden leer y escribir los archivos del espacio de trabajo de los demás, así que inicia sesión solo en dispositivos de confianza. Las sesiones locales existentes nunca se suben.
+Emparejar pone los dispositivos en un mismo grupo: pueden leer y escribir los archivos del espacio de trabajo de los demás, así que empareja solo dispositivos de confianza. Todo viaja por tu propio relay, solo cifrado: el relay nunca guarda una clave, un código, una conversación ni un archivo. Las sesiones locales existentes nunca se suben.
 
 ## Patrocinadores
 

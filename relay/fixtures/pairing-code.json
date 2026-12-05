@@ -1,10 +1,11 @@
 {
-  "code": "aiztg-mztgm-ztgmz-tgmzt-gmztg-mzrbo-tifsf-ncnit-s4piw-vuidk-vyxuc-kwizh-ik5uv-m5bg2-f5iyk-6jzwq-ejflo-gqbno-xykif-dglex-pbzxb-6vgqt-wsrbt-3s72k-niw64-xpyz2-lu45v-xaghd-6ivby-thsm6-cxb4q-aaaaa-absvh-42yaa-aqeay-eauda-ocajb-ifqyd-iob4e-fw6hv-jr7yd-wl54r-u3woo-56ekk-v2hxf-hgtml-4dsad-rgzyx-gasqr-4nbtn-7d2m7-rplcs-z7wex-4uix4-bspuq-ad6hy-b3uhe-ahdzt-loaly-m",
-  "codeId": "3cacc17480a54230",
   "deviceId": "10ba682c8ad13513971e8b56881aab8b",
   "expiresAt": 1700000600,
   "groupId": "33333333333333333333333333333333",
   "kexPub": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20",
+  "matchCode": "472913",
+  "matchSalt": "00112233445566778899aabbccddeeff",
+  "matchVerifier": "e1c28f8d8ddf69329d1b613d8547a0c7b7eaadd438fb7d006d046d6e65313af5",
   "relayJwt": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWxheSIsImV4cCI6MTcwMDAwMDI0MCwiaWF0IjoxNzAwMDAwMDAwLCJzdWIiOiIxMGJhNjgyYzhhZDEzNTEzOTcxZThiNTY4ODFhYWI4YiJ9.7rxh7Aa6LqK9F8jwsNnwCi22Ws9Ri5-_5mooPq5Y8FybZM3ZT1hv2Ow-uDbysRJGTog1WvJAJuSXuOauX1JBCQ",
   "signPub": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
 }

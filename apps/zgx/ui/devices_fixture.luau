@@ -1,7 +1,14 @@
 -- Settings → Devices on its own, for tests/pairing_settings.rs: the shell's
 -- fixture doesn't load the real Settings pages, so the pairing section is
--- mounted here (hidden or shown by the engine's `settings.engine` answers,
--- which the test stubs).
+-- mounted here. The test drives the page's own states with `set_state`; the
+-- engine's answers stay on their way (a promise that never settles) instead of
+-- failing as unknown host actions in a test host.
+local host = require("@app/screens/settings/host")
+host.call = function(_name: string, _arg: any?): any
+	return { after = function() end }
+end
+host.invoke = function(_name: string, _arg: any?) end
+
 local ds = require("@ds")
 ds.setup()
 local sessions = require("@account/sessions")

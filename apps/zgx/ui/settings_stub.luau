@@ -1,19 +1,16 @@
--- Settings' host calls, answered here as the host would (no engine or edge
--- in a test host): your profile and username, this computer's engine
--- settings and banners. The shell's fixture requires it, so Settings' pages
+-- Settings' host calls, answered here as the host would (no engine in a
+-- test host): this computer's engine settings, its relay and banners. The shell's fixture requires it, so Settings' pages
 -- build headless; the tests drive it (tests/settings_in_place.test.luau).
 --
 -- What was asked, in order, is `settings_stub_calls` (a state, "name" or
 -- "name:detail" each). `ui.command`s change the data as the edge would on
 -- its own, or make the next change fail:
---   settings_stub.sign_in          signed in as Ada (else signed out)
+--   settings_stub.sign_in          in a group, as Ada's Mac (else signed out)
 --   settings_stub.restoring        the engine hasn't answered yet
 --   settings_stub.signed_out       the engine says signed out
---   settings_stub.open_account     a way in to `settings/account` (a link)
 --   settings_stub.refuse_next      the next change is refused ("refused")
 
 local host = require("@app/screens/settings/host")
-local api = require("@account/api")
 local auth = require("@account/auth")
 
 local M = {}
@@ -25,7 +22,7 @@ local refuse = ui.state("settings_stub_refuse", false)
 -- the engine's own words, said as words the page knows).
 local refuse_word = ui.state("settings_stub_refuse_word", "refused")
 local about_next = ui.state("settings_stub_about_next", "ok")
--- The account's signing keys: "some" (this computer's, one new on another
+-- The group's signing keys: "some" (this computer's, one new on another
 -- device, one revoked; listed out of order) or "none".
 local keys_mode = ui.state("settings_stub_keys", "some")
 local signing_keys = {
@@ -33,11 +30,6 @@ local signing_keys = {
 	{ key = "k_old", fingerprint = "0b0b 1c1c 2d2d 3e3e 4f4f 5a5a 6b6b 7c7c", device_name = "old-laptop", device_id = "d_old", this_device = false, created_at = 1780000000, revoked_at = 1785000000 },
 	{ key = "k_mac", fingerprint = "a1b2 c3d4 e5f6 0718 2930 4a5b 6c7d 8e9f", device_name = "Ada's MacBook Pro", device_id = "d_mac", this_device = true, created_at = 1790000000 },
 }
--- What the next photo upload answers ("ok", or a refusal like "too_large").
-local photo_word = ui.state("settings_stub_photo_word", "ok")
--- The last square a photo was cut at, for a test to read.
-local last_crop = ui.state("settings_stub_last_crop", {} :: any)
-local photo_n = 0
 -- The relay's address, as Settings keeps it, and what it answers: "relay",
 -- "no_relay" or "offline" (a host named "offline.example" answers nothing,
 -- "notrelay.example" something that isn't a relay).
@@ -73,7 +65,6 @@ local function change(value: any): any
 	return settled(value)
 end
 
-local me = { first_name = "Ada", last_name = "Lovelace", name = "Ada Lovelace", email = "ada@example.net" }
 local engine: { [string]: any } = {
 	GetCommitCredit = { enabled = false },
 	GetAsyncDelegation = { enabled = false, chosen = false },
@@ -92,34 +83,22 @@ local engine: { [string]: any } = {
 	PairingStatus = {
 		deviceId = "d_pair",
 		paired = true,
+		awaitingKey = false,
 		groupId = "0123456789abcdef",
 		name = "Ada's Mac",
 	},
-	-- The claims waiting on this device, and the group's other devices.
-	PairingPending = { claims = {} },
+	-- The group's other devices.
 	PairingPeers = { peers = {} },
-	-- A pairing code this device minted: the words to copy, and the picture
-	-- to scan (the engine draws it; the stub keeps a small one).
+	-- A match code this device minted: six digits, to read out or type in.
 	PairingCode = {
-		code = "abcde-fghij-klmno-pqrst-uvwxy-01234-56789-abcde-fghij-klmno-pqrst-uvwxy-01234-56789",
-		codeId = "c_pair",
+		code = "472913",
 		groupId = "0123456789abcdef",
 		expiresAt = os.time() + 600,
-		qrSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8" width="8" height="8">'
-			.. '<rect width="8" height="8" fill="#fff"/>'
-			.. '<rect width="4" height="4" fill="#000"/>'
-			.. '<rect x="4" y="4" width="4" height="4" fill="#000"/></svg>',
 	},
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
 
 local answers: { [string]: (arg: any) -> any } = {
-	["account.me"] = function()
-		return settled(table.clone(me))
-	end,
-	-- Settings → Voice: Ultra downloaded; Cohere as `settings_stub_voice`
-	-- says ("absent", "partial": some files, "installed"), and whether this
-	-- processor runs them (`supported`).
 	["dictation.call"] = function(arg: any)
 		local v = voice:peek()
 		return settled(if arg.op == "status"
@@ -133,52 +112,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			elseif arg.op == "inputs" then {}
 			else nil)
 	end,
-	["account.rename"] = function(name: string)
-		local r = change(nil)
-		if r.error then
-			return r
-		end
-		local first, rest = string.match(name, "^(%S+)%s*(.*)$")
-		me.name, me.first_name, me.last_name = name, first or name, rest or ""
-		return settled(table.clone(me))
-	end,
-	-- Profile's title and photo, as the edge answers (src/settings.rs).
-	-- `settings_stub_photo_word`: the next photo upload's.
-	["account.set_title"] = function(title: string)
-		local r = change(nil)
-		if r.error then
-			return r
-		end
-		me.title = if title ~= "" then title else nil
-		return settled(table.clone(me))
-	end,
-	["account.photo_size"] = function()
-		return settled({ w = 1200, h = 800 })
-	end,
-	["account.set_photo"] = function(arg: any)
-		local r = change(nil)
-		if r.error then
-			return r
-		end
-		if photo_word:peek() ~= "ok" then
-			local word = photo_word:peek()
-			photo_word:set("ok")
-			return settled(nil, word)
-		end
-		photo_n += 1
-		me.avatar = string.format("https://staging.nia.sh/auth/avatars/%032x", photo_n)
-		last_crop:set({ x = arg.x, y = arg.y, side = arg.side })
-		return settled(table.clone(me))
-	end,
-	-- A photo's file: the app's own PNG, whatever the address.
-	["account.photo_file"] = function()
-		return settled("assets/favicons/nia.png")
-	end,
-	["account.remove_photo"] = function()
-		me.avatar = nil
-		return settled(table.clone(me))
-	end,
-	["account.signing_keys"] = function()
+	["devices.signing_keys"] = function()
 		if keys_mode:peek() == "none" then
 			return settled({ keys = {}, new_keys = {} })
 		end
@@ -188,7 +122,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		return settled({ keys = out, new_keys = { "k_dev" } })
 	end,
-	["account.revoke_key"] = function(key: string)
+	["devices.revoke_key"] = function(key: string)
 		for _, k in signing_keys do
 			if k.key == key then
 				k.revoked_at = 1793700000
@@ -361,22 +295,11 @@ end
 stub.invoke = function(name: string, arg: any?)
 	log(if detail(arg) ~= "" then `{name}:{detail(arg)}` else name)
 end
--- A photo picked: the app's own PNG, so a headless host can draw it.
+-- A picture picked (the wallpaper's): the app's own PNG, so a headless host
+-- can draw it.
 stub.open_files = function(_opts: any): any
 	log("open_files")
 	return settled({ { path = "assets/favicons/nia.png", name = "nia.png", size = 1, type = "image/png" } })
-end
-
--- The account's own calls (account/api), the same way.
-local apis = api :: any
--- (No username yet.)
-apis.username = function(): any
-	log("account.username")
-	return settled(nil)
-end
-apis.check = function(name: string): any
-	log(`account.check_username:{name}`)
-	return settled({ available = true })
 end
 -- This computer's agents and another device's (account/agents): one each, so
 -- a switch of device shows whose.
@@ -496,15 +419,8 @@ ui.command {
 		auth.account:set({
 			state = "signed_in",
 			env = "staging",
-			user = { id = "user_ada", email = "ada@example.net", first_name = "Ada" },
+			user = { id = "user_ada", name = "Ada" },
 		} :: any)
-	end,
-}
-ui.command {
-	id = "settings_stub.open_account",
-	title = "Open Settings' old Account page",
-	run = function()
-		require("@app/screens/shell/route").settings("account")
 	end,
 }
 -- What the main window's theme overrides now (ds.look): its accent, a
