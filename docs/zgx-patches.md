@@ -4,14 +4,10 @@ Nia's interface is zgx (our fork: https://github.com/blankPen/zgx, of upstream
 https://github.com/zeronsh/zgx), pinned by revision in
 `apps/zgx/Cargo.toml` (every `zgx*` and `winit` dependency sits on the same
 rev). Two of the problems a Chinese input method brings live in zgx (and in the
-winit it vendors), not in Nia: the patches here are what zgx needs, applied in
-our fork's repository, and the rev bumped here afterwards.
+winit it vendors), not in Nia. **Both are fixed in our fork**; this file says
+where, so neither is done twice.
 
-Both patches were made against the pinned rev
-`b9e744dddf5f05affba571f0c69aa579c34e1e3a` and compile against it
-(`cargo build -p zgx --offline --lib`, `cargo build -p winit --offline`).
-
-## `zgx-ime-punctuation.patch` — a punctuation the input method transformed
+## The punctuation the input method transformed — landed
 
 Touches `vendor/winit/src/platform_impl/macos/view.rs` (zgx vendors winit).
 
@@ -34,13 +30,17 @@ nothing, it only transformed the key — so the commit was dropped here and the
 key event (`event.rs` / `keyboard_input.rs`) reached the application as the
 ASCII `,` or `/`.
 
-**The fix.** winit keeps the characters of the key being handled
-(`key_characters`, set where the key event is turned into its characters). If
-the input method commits something *other* than the key's own characters, the
-commit is the input method's answer to the key, and it is committed: the
-commit is accepted with or without marked text.
+**How it landed.** zgx commit `d5ace55e` ("An input method's punctuation
+reaches the editor as the input method wrote it"): the commit is accepted
+whether or not there is marked text, and the input method is told apart from a
+plain keyboard layout with Carbon (`TISPropertyInputSourceType`) — a keyboard
+layout's own commit is not a composition and is not taken twice.
 
-## `zgx-atom-preedit-spans.patch` — the atoms of a text with a composition in it
+A local patch had been prepared for this (`zgx-ime-punctuation.patch`, keyed on
+winit's `key_characters`); Carbon's answer replaced it, and the patch file was
+removed.
+
+## The atoms of a text with a composition in it — landed
 
 Touches `crates/zgx/src/widgets.rs`.
 
@@ -62,38 +62,37 @@ that belongs to the committed text but not to the shown one: the layout slices
 the shown text at that offset, and a Chinese character (three bytes) cut in
 two is the panic.
 
-**The fix.** The atom spans are made over the text that shows
-(`composed_text`: the committed text with the composition in it, and where the
-composition sits), and every atom's range is moved by the composition's length
-when it sits after it (`shown_range`). The line cache's atom spans are then
-keyed by the shown text's revision as well, so they are made again when the
-composition moves.
+**How it landed.** zgx commit `ae4ca88f1` ("An atom's range over the text that
+shows, not the committed text"): the atom spans are made over the text that
+shows (`composed_text`: the committed text with the composition in it, and
+where the composition sits), and every atom's range is moved by the
+composition's length when it sits after it (`shown_range`). The line cache's
+atom spans are keyed by the composition's place as well, so they are made
+again when it moves, and the atom icons follow the same range.
 
-## Landing them
+The local patch that carried this (`zgx-atom-preedit-spans.patch`) was made
+against an older rev and did not apply to the pinned one; the change was made
+in the fork directly, and the patch file was removed.
 
-1. A copy of our fork at the pinned rev:
+## Where the pinned rev stands
+
+| rev | what it carries |
+|---|---|
+| `d5ace55e` | the input method's punctuation reaches the editor |
+| `ae4ca88f1` | an atom's range over the text that shows — **the pinned rev** |
+
+Both are on our fork's `main`. Upstream `zeronsh/zgx` has neither yet.
+
+## Changing zgx
+
+1. Make the change in the fork (it is ours; no pull request needed), then
+   test it there:
 
    ```sh
-   git clone https://github.com/blankPen/zgx
-   git -C zgx checkout b9e744dddf5f05affba571f0c69aa579c34e1e3a
+   git clone git@github.com:blankPen/zgx.git && cd zgx
+   cargo test -p zgx --lib
    ```
 
-2. The patches (from this repository's root):
-
-   ```sh
-   git -C zgx apply /path/to/nia/docs/zgx-ime-punctuation.patch
-   git -C zgx apply /path/to/nia/docs/zgx-atom-preedit-spans.patch
-   ```
-
-3. Build and test zgx, then commit to our fork (no pull request needed: it is
-   ours now). The two changes are independent: either may land on its own.
-
-4. When the rev is bumped here, every `zgx*` and `winit` dependency in
-   `apps/zgx/Cargo.toml` moves to it together (they share one rev), and
-   `Cargo.lock` is updated with it.
-
-Until the rev is bumped, the two problems are still there on macOS: the
-punctuation comes out as ASCII, and a Chinese text with a composition in it
-can still panic the layout. The Nia-side fixes for the other two problems
-(an error when a custom worktree is enabled, and a Chinese character shown as
-two replacement characters) do not wait for this.
+2. Move the rev in `apps/zgx/Cargo.toml`: every `zgx*` and `winit` dependency
+   shares one rev, so they move together, and `apps/zgx/Cargo.lock` is updated
+   with it.
