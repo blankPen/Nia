@@ -32,12 +32,14 @@ fn alias(key: &str) -> String {
     key.replace("ALIAS", if cfg!(target_os = "macos") { "meta" } else { "ctrl" })
 }
 
-/// A plugin's init.luau declaring `commands`, then failing if `broken`.
-fn body(commands: &[(&str, &str)], broken: bool) -> String {
+/// A plugin `name`'s init.luau declaring `commands`, then failing if
+/// `broken`. (Each command's id names the plugin, `<name>/<id>`: zgx 0.2
+/// knows no plugin and tells no script's commands apart.)
+fn body(name: &str, commands: &[(&str, &str)], broken: bool) -> String {
     let mut out = String::new();
     for (id, key) in commands {
         let menu = if *id == "nameless" { "" } else { "Test" };
-        out.push_str(&format!("ui.command {{ id = \"{id}\", title = \"{id}\", menu = \"{menu}\", key = \"{}\", run = function() end }}\n", alias(key)));
+        out.push_str(&format!("ui.command {{ id = \"{name}/{id}\", title = \"{id}\", menu = \"{menu}\", key = \"{}\", run = function() end }}\n", alias(key)));
     }
     if broken {
         out.push_str("error(\"broken on purpose\")\n");
@@ -71,7 +73,7 @@ fn nia_s_shortcuts_survive_plugins_coming_and_going() {
     // Nia's shortcuts as the platform names them.
     let nia_names: Vec<String> = expected.iter().filter_map(|(_, k)| accelerator(k)).map(|a| a.label()).collect();
 
-    let write = |name: &str, commands: &[(&str, &str)], broken: bool| plugin(&dir, name, &body(commands, broken));
+    let write = |name: &str, commands: &[(&str, &str)], broken: bool| plugin(&dir, name, &body(name, commands, broken));
     let mut version = 0;
     let mut broken = false;
     write("keys", KEYS[version], false);
@@ -82,14 +84,14 @@ fn nia_s_shortcuts_survive_plugins_coming_and_going() {
     let mut on: Vec<&'static str> = builtins.to_vec();
     let all = ["git", "github", "parallax-scenes", "keys", "rival", "flaky"];
     let set = |w: &mut Window, on: &[&str]| {
-        let plugins: Vec<zgx_script::Plugin> = on
+        let plugins: Vec<zgx_script::Script> = on
             .iter()
             .map(|id| match builtin_items.iter().find(|i| i.id() == *id) {
-                Some(item) => item.plugin().expect("a built-in loads"),
-                None => zgx_script::Plugin { name: (*id).into(), entry: dir.join(id).join("init.luau"), grants: vec![] },
+                Some(item) => item.script().expect("a built-in loads"),
+                None => zgx_script::Script::file(*id, dir.join(id).join("init.luau")),
             })
             .collect();
-        w.app.host.set_plugins(plugins);
+        w.app.host.set_scripts(plugins);
         // (A reload that fails keeps the window as it was, as the app's.)
         let _ = w.app.host.reload();
         w.app.frames(5);

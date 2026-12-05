@@ -183,25 +183,43 @@ return function(props: Props): Node
 		-- the inset).
 		ui.show(
 			measured,
-			ui.div {
-				id = if props.id then `{props.id}-thumb` else nil,
-				absolute = true,
-				left = PAD,
-				top = PAD,
-				h = h - PAD * 2,
-				rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
-				bg = "$nia.segmented.thumb",
-				w = motion.spring(ui.computed(function(): number
+			function(): Node
+				-- Built once the segments have their widths: the thumb's
+				-- springs then start where they land (its width, its
+				-- place), so it doesn't grow in from nothing as the control
+				-- opens (nor again when a reload rebuilds it).
+				--
+				-- Its width is the chosen segment's. Where the segments share
+				-- the track's width (filling) or have one of their own (a
+				-- fixed width), that width is the layout's, and the thumb
+				-- takes it as it is: a spring there would make it lag the
+				-- segment it stands on (and play that lag again after a
+				-- reload rebuilds the control). Where the segments are as
+				-- wide as their labels, the width changes with the choice,
+				-- and the thumb glides to it.
+				local function thumb_w(): number
 					return width(index:get() + 1)
-				end), SPRING),
-				x = motion.spring(ui.computed(function(): number
-					local x = 0
-					for i = 1, index:get() do
-						x += width(i)
-					end
-					return x
-				end), SPRING),
-			}
+				end
+				return ui.div {
+					id = if props.id then `{props.id}-thumb` else nil,
+					absolute = true,
+					left = PAD,
+					top = PAD,
+					h = h - PAD * 2,
+					rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
+					bg = "$nia.segmented.thumb",
+					w = if fixed or props.fill
+						then ui.computed(thumb_w)
+						else motion.spring(ui.computed(thumb_w), SPRING),
+					x = motion.spring(ui.computed(function(): number
+						local x = 0
+						for i = 1, index:get() do
+							x += width(i)
+						end
+						return x
+					end), SPRING),
+				}
+			end
 		),
 		table.unpack(segments),
 	}

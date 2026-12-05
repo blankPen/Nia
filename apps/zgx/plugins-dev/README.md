@@ -85,7 +85,7 @@ nia.place {
 
 **Stable names.** These keep their names across Nia's updates, and every template keeps them: `#sidebar`, `.session-row`, `#session-header`, `.message`, `#chat-composer`, `.file-row`, `.file-tab`, `.panel-tab`. Place by these where you can; others may move (`describe_elements` marks each).
 
-Adding (`before`, `after`) needs `ui.add`. Anything marked `hook = false` (or private) is never reachable, whatever the selector: the account and sign-out, approvals, allowing plugins, deleting files, and the like.
+Adding (`before`, `after`) needs `ui.add`. Which elements a plugin may reach is Nia's own rule now (zgx 0.2 keeps none between scripts): a template's marked-private parts, the consent windows and Settings itself are held out by Nia (`grants.rs`), whatever the selector.
 
 **What it reads: ids, then records.** A place gives ids (`session = <id>`), and `nia.context(name)` turns one into the record of it this plugin was allowed: fields it wasn't allowed are absent, never an error. `nia.need(name)` is the same, except where there's none: the node draws nothing there, and Settings → Plugins says why ("Session status needs a session, but it's in the title bar").
 
@@ -103,7 +103,7 @@ A node that replaces an element stands where it stood, so it reads what's given 
 - The sidebar's sessions are one virtual list, so they're filtered by setting `ui.shared("sidebar.filter")` to `{ statuses = {…}, by = "<your plugin's name>" }`.
 - That takes `ui.change` on `#sidebar` (or `.session-row`).
 
-**Nia's components** (no grant). Nia lends every plugin its design system (zgx's `Capability::Package("ds")`, `plugins::lend_design_system`): a plugin requires `@ds/…` (`require("@ds/button")`) into its own VM, from the app running now (`.live`), so its buttons, badges and text match whatever template is in use. It lends components only, no data and no authority. `docs/plugins.md` ("Nia's components") has the details; GitHub (`plugins-builtin/github`) is built on them.
+**Nia's components** (no grant). Nia lends every plugin its design system (`plugins::lend_design_system`): a plugin requires `@ds/…` (`require("@ds/button")`) into its own VM, from the app running now (`.live`), so its buttons, badges and text match whatever template is in use. It lends components only, no data and no authority. `docs/plugins.md` ("Nia's components") has the details; GitHub (`plugins-builtin/github`) is built on them.
 
 **GitHub, through Nia's sign-in** (`github`; `github.write` to comment). The plugin never holds a token. `nia.github.watch_pr(session_id)` keeps a session's pull request watched (the engine pushes changes), and `nia.github.pr(url)` / `nia.github.diff(url)` answer for a pull request's own address on GitHub.
 

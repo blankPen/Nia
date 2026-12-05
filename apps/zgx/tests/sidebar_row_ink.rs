@@ -1,12 +1,15 @@
 //! The sidebar's words keep the scheme's ink as the scheme switches (Light,
-//! Dark, Light, System, Dark, Light), in every state a row takes: a session
-//! at rest and one under the pointer in `text.secondary`; working, asking,
-//! done (unseen) and selected in `text.primary`; times and the "Projects"
-//! heading in `text.tertiary`; a group's header in `text.primary`. Before zgx
-//! d81d2c33 (#1439) a style re-run that saw nothing of its own change kept a
-//! text's colour from the first switch: a light theme after a dark one left
-//! the rows at rest in the dark scheme's ink (white on the light sidebar),
-//! as the app showed it.
+//! Dark, Light, System, Dark, Light), in every state a row takes and in both
+//! the densities the sidebar has. In its cards (its regular rows) a
+//! session's title is the card's headline, in `text.primary` whatever state
+//! the session is in; in its compact rows (a line a session) the title at
+//! rest and under the pointer is `text.secondary`, and working, asking,
+//! done (unseen) and selected in `text.primary`. Either way the times and
+//! the "Projects" heading are in `text.tertiary`, and a group's header in
+//! `text.primary`. Before zgx d81d2c33 (#1439) a style re-run that saw
+//! nothing of its own change kept a text's colour from the first switch: a
+//! light theme after a dark one left the rows at rest in the dark scheme's
+//! ink (white on the light sidebar), as the app showed it.
 //!
 //! Read off the scene, where zgx paints it (the Lua test kit can't see
 //! colours): every shown text node in the sidebar with a row's words,
@@ -69,6 +72,40 @@ fn scheme(app: &mut TestApp, which: &str) {
     app.frames(30);
 }
 
+/// Every row's words, and the ink each wears in the density the sidebar is
+/// in: a card's title is its headline (the primary), a compact row's title
+/// at rest the quieter one.
+fn check(
+    app: &mut TestApp,
+    which: &str,
+    switch: usize,
+    fix_the_build: &str,
+    title: ColorToken,
+    wrong: &mut Vec<String>,
+) {
+    let root = app.ui.theme().root().clone();
+    let expect: [(&str, &str, ColorToken); 9] = [
+        ("Write the docs", "at rest", title),
+        ("Answer the review", "under the pointer", title),
+        ("Tidy the tests", "selected", tok::TEXT_PRIMARY),
+        ("Fix the build", fix_the_build, tok::TEXT_PRIMARY),
+        ("Ship the release", "asking", tok::TEXT_PRIMARY),
+        ("Borealis", "a group's header", tok::TEXT_PRIMARY),
+        ("Projects", "the heading", tok::TEXT_TERTIARY),
+        ("1h", "a time", tok::TEXT_TERTIARY),
+        ("2h", "a time, its row selected", tok::TEXT_TERTIARY),
+    ];
+    for (words, state, token) in expect {
+        let want = root.color_untracked(token);
+        let got = inks(app, words);
+        if got.is_empty() || got.iter().any(|c| *c != want) {
+            wrong.push(format!(
+                "after {which} (switch {switch}): \"{words}\" ({state}) painted {got:?}, its token is {want:?}",
+            ));
+        }
+    }
+}
+
 #[test]
 fn sidebar_rows_wear_each_schemes_ink_in_every_state() {
     let mut app =
@@ -86,6 +123,8 @@ fn sidebar_rows_wear_each_schemes_ink_in_every_state() {
     let mut fix_the_build = "working";
     // Every miss, each switch's and state's, said at the end.
     let mut wrong: Vec<String> = vec![];
+    // The sidebar's cards: a title is the card's headline, the primary ink
+    // in every state.
     for (i, which) in ["Light", "Dark", "Light", "System", "Dark", "Light"]
         .into_iter()
         .enumerate()
@@ -96,32 +135,35 @@ fn sidebar_rows_wear_each_schemes_ink_in_every_state() {
             fix_the_build = "done";
         }
         scheme(&mut app, which);
-        let root = app.ui.theme().root().clone();
-        let expect: [(&str, &str, ColorToken); 9] = [
-            ("Write the docs", "at rest", tok::TEXT_SECONDARY),
-            (
-                "Answer the review",
-                "under the pointer",
-                tok::TEXT_SECONDARY,
-            ),
-            ("Tidy the tests", "selected", tok::TEXT_PRIMARY),
-            ("Fix the build", fix_the_build, tok::TEXT_PRIMARY),
-            ("Ship the release", "asking", tok::TEXT_PRIMARY),
-            ("Borealis", "a group's header", tok::TEXT_PRIMARY),
-            ("Projects", "the heading", tok::TEXT_TERTIARY),
-            ("1h", "a time", tok::TEXT_TERTIARY),
-            ("2h", "a time, its row selected", tok::TEXT_TERTIARY),
-        ];
-        for (words, state, token) in expect {
-            let want = root.color_untracked(token);
-            let got = inks(&mut app, words);
-            if got.is_empty() || got.iter().any(|c| *c != want) {
-                wrong.push(format!(
-                    "after {which} (switch {}): \"{words}\" ({state}) painted {got:?}, its token is {want:?}",
-                    i + 1
-                ));
-            }
-        }
+        check(
+            &mut app,
+            which,
+            i + 1,
+            fix_the_build,
+            tok::TEXT_PRIMARY,
+            &mut wrong,
+        );
+    }
+    // Its compact rows: a title at rest (and under the pointer) is the
+    // quieter one, and the sessions in a state (or picked) the primary.
+    assert!(
+        app.host.run_command("fixture.compact"),
+        "no `fixture.compact` in the fixture"
+    );
+    app.frames(30);
+    for (i, which) in ["Light", "Dark", "Light", "System", "Dark", "Light"]
+        .into_iter()
+        .enumerate()
+    {
+        scheme(&mut app, which);
+        check(
+            &mut app,
+            which,
+            i + 1,
+            "done",
+            tok::TEXT_SECONDARY,
+            &mut wrong,
+        );
     }
     assert!(
         wrong.is_empty(),

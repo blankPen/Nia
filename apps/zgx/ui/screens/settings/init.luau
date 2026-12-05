@@ -46,7 +46,7 @@ local function ahead(): string
 	return "archived"
 end
 
-local function add(m: Module, icon: string, group: string, private: boolean?)
+local function add(m: Module, icon: string, group: string)
 	settings.add {
 		id = m.ID,
 		title = m.TITLE,
@@ -55,7 +55,6 @@ local function add(m: Module, icon: string, group: string, private: boolean?)
 		-- (The shell centres each page in the room beside the list.)
 		view = m.view,
 		before = ahead(),
-		private = private,
 	}
 end
 
@@ -73,7 +72,7 @@ add(profile, "user-rounded", "Personal")
 add(browser, "global", "Browser")
 add(browser_history, "clock-circle", "Browser")
 add(providers, "widget", "Devices")
-add(mcp_page, "remote-server", "Devices", true)
+add(mcp_page, "remote-server", "Devices")
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
 -- Last, under Nia's own heading (the shipping app's About and its

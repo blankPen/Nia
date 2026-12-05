@@ -524,10 +524,18 @@ pub fn named(error: &str, templates: &Path) -> Vec<String> {
     if let Ok(real) = std::fs::canonicalize(&live) {
         spellings.push(spelt(&real));
     }
-    let body = match error.find(": runtime error: ") {
-        Some(at) => &error[at + ": runtime error: ".len()..],
-        None => error,
-    };
+    // zgx 0.2 names the throwing UI function on the line before the error
+    // itself (`app.luau: in the text function … (defined at …):`, then
+    // `runtime error: screens/card.luau:3: …` on the next): the preamble's
+    // `app.luau` is who ran it, never where it failed, so the search starts
+    // at the kind wherever it sits (a line of its own, or after the path, as
+    // it used to).
+    const KINDS: [&str; 3] = ["runtime error: ", "memory error: ", "callback error: "];
+    let body = KINDS
+        .iter()
+        .filter_map(|kind| error.find(kind).map(|at| at + kind.len()))
+        .min()
+        .map_or(error, |at| &error[at..]);
     let is_path = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | '@');
     let mut out: Vec<String> = Vec::new();
     let mut from = 0;
@@ -902,6 +910,13 @@ mod tests {
         write(&live, "app.luau", "return 1");
         let names = |error: &str| named(error, &templates);
         assert_eq!(names("app.luau: runtime error: screens/card.luau:3: broke"), vec!["screens/card.luau"]);
+        // zgx 0.2: the throwing UI function's line first (`app.luau` ran it,
+        // and is in `.live` too), the error itself on the next.
+        assert_eq!(
+            names("app.luau: in the text function of `card` (defined at screens/card.luau:3):\nruntime error: screens/card.luau:3: broke later"),
+            vec!["screens/card.luau"],
+            "the preamble's script isn't where it failed"
+        );
         assert_eq!(
             names("app.luau: runtime error: screens\\card.luau:3: broke later\nstack traceback:\n\t[C]: in function 'error'\n\tscreens\\card.luau:3: in function <screens\\card.luau:3>"),
             vec!["screens/card.luau"],

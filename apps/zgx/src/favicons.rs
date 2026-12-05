@@ -17,7 +17,7 @@ const MAX_BYTES: u64 = 512 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 pub fn install(host: &ScriptHost) {
-    host.async_action("favicon.fetch", |arg| {
+    crate::plugins::app_async_action(&host, "favicon.fetch", |arg| {
         // A request of the host's own would carry out what a preview put in
         // its URL. No icon, as for a page without one. (Decided as it's
         // asked, not as its future first runs.)

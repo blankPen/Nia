@@ -97,7 +97,8 @@ test("a long chat scrolled up from its end passes through every message: a mouse
 end)
 
 -- Its last prompt sent from the composer, its reply streamed in at the end
--- (the runway and the send's glide), then read up from the end.
+-- (the prompt staying there, the view following it down), then read up from
+-- the end.
 test("a long chat scrolled up from its end after a turn sent here passes through every message", function()
 	local app = open("long_chat_sent")
 	app:type("role:textbox", "three and one sounds like the most optional option")

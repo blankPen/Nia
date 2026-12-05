@@ -47,7 +47,14 @@
 --   file      { id }  + path, name with "files.read" (else an id of its own)
 --   appearance "light" | "dark";  route { name, session?, page? }
 --
--- What else each part needs, in nia-plugin.json's `permissions`:
+-- What else each part needs, in nia-plugin.json's `permissions`. Nia
+-- checks what it can at the host: the app's two actions answer only a
+-- plugin allowed them, every other action of the app's is closed to a
+-- plugin, its own state only a plugin allowed that, and its files and
+-- blocks as their records say. What a plugin draws it draws (zgx 0.2 keeps
+-- no rules between scripts), so "ui.add" and "ui.change" are what a plugin
+-- says it does, held to by the engine's review of its manifest, not a
+-- refusal at the element:
 --
 --   nia.place                  "ui.add" (adding), "ui.change" (replacing)
 --   nia.tool { name, run }
@@ -156,6 +163,21 @@ return function(id: string): any
 		return made[id]
 	end
 	local prefix = `plugin.{id}`
+	-- A state Nia tells this plugin (`records`, `store`, its own menus): its
+	-- own, under a name the host names and no other script can take
+	-- (`plugin.<id>.own`, answered to this plugin alone), starting from
+	-- what it was told before it loaded. With no host (a preview, or a
+	-- test), the plain name, which nothing tells.
+	local function own(name: string, initial: any): any
+		local ok, got = pcall(ui.call_sync, `{prefix}.own`, name)
+		if ok and type(got) == "table" and type(got.slot) == "string" and got.slot ~= "" then
+			return ui.state(got.slot, if got.value ~= nil then got.value else initial)
+		end
+		return ui.state(`{prefix}.{name}`, initial)
+	end
+	-- What changed of the app's own state that only an allowed plugin may
+	-- read (`nia.gated`): read as a state is, so those reading it hear.
+	local gated_tick = ui.shared("nia.gated_tick", 0)
 	-- The app's own events, named `nia:<event>` by the engine.
 	local APP_PREFIX = "nia:"
 	local M = {}
@@ -215,7 +237,7 @@ return function(id: string): any
 	end
 
 	-- What you were allowed of each, kept by Nia for this plugin alone.
-	local records = ui.shared(`{prefix}.records`, {} :: any)
+	local records = own("records", {} :: any)
 
 	-- An id of this plugin's own for a file: the same file, the same id,
 	-- for this plugin alone (another plugin's id for it differs).
@@ -535,6 +557,21 @@ return function(id: string): any
 		}
 	end
 
+	-- A command of the app's menu (its item and its shortcut). Its id is the
+	-- plugin's own (`<plugin>/<id>`): zgx 0.2 keeps one command list for
+	-- every script and names no script's, so Nia tells a plugin's commands
+	-- by that prefix (a plain id would be Nia's, and one of Nia's own would
+	-- fail the plugin's load).
+	function M.command(c: { id: string, title: string?, key: string?, menu: string?, run: () -> () })
+		ui.command {
+			id = `{id}/{c.id}`,
+			title = c.title or c.id,
+			key = c.key,
+			menu = c.menu,
+			run = c.run,
+		}
+	end
+
 	-- A page of this plugin's own, listed in the sidebar ("pages.add").
 	-- `build` draws it: `page` is { id, title }.
 	local pages: { [string]: (page: any) -> Node } = {}
@@ -582,7 +619,7 @@ return function(id: string): any
 	-- `{ number, title, url, state = "open" | "merged" | "closed", base,
 	-- head }`, or nil for none (or not heard yet). It follows that session
 	-- alone: another's moving tells it nothing.
-	local github_heard = ui.shared(`{prefix}.github`, {} :: any)
+	local github_heard = own("github", {} :: any)
 	local watched: { [string]: number } = {}
 	local asking = false
 	local function ask_github()
@@ -769,7 +806,7 @@ return function(id: string): any
 	-- megabyte at most; removing the plugin removes it):
 	--   local seen = nia.store("seen", {})
 	--   seen:get()      (followed where it's read)   seen:set(value)
-	local kept = ui.shared(`{prefix}.store`, {} :: any)
+	local kept = own("store", {} :: any)
 	function M.store(key: string, default: any): any
 		local box = {}
 		function box.get(_self: any): any
@@ -797,7 +834,7 @@ return function(id: string): any
 	-- the key itself). Without a locales folder it all says the key: use
 	-- plain strings instead. (Nia's own words, the design system's, follow
 	-- the language by themselves.)
-	local words = ui.shared(`{prefix}.locales`, {} :: any)
+	local words = own("locales", {} :: any)
 	-- (The locale Nia shows, as it shares it.)
 	local locale_shown = ui.shared("nia.locale", "en")
 	local function shown(): string
@@ -845,7 +882,7 @@ return function(id: string): any
 	--   nia.settings().tone      every value, followed where it's read
 	--   nia.setting("tone"):get()
 	--   nia.on_setting(function(id, value, was) … end)
-	local settings_now = ui.shared(`{prefix}.settings`, {} :: any)
+	local settings_now = own("settings", {} :: any)
 	function M.settings(): { [string]: any }
 		return table.clone(settings_now:get() or {})
 	end
@@ -973,7 +1010,7 @@ return function(id: string): any
 
 	-- Calls waiting for this plugin (tools, menu items): each run once, as
 	-- it arrives. The host takes a call off the list once it's answered.
-	local calls = ui.shared(`{prefix}.calls`, {} :: { Call })
+	local calls = own("calls", {} :: { Call })
 	-- (Those started are kept across a reload of the plugin, so a call
 	-- still running isn't run again.)
 	local running = ui.state(`{prefix}.started`, {} :: { [string]: boolean })
@@ -1025,7 +1062,7 @@ return function(id: string): any
 	-- "<id>.<name>", … }`), as ContextMenu entries under each plugin's
 	-- name, run there with `context` (plain data) as chosen. Read as the
 	-- menu opens.
-	local offered = ui.shared(`{prefix}.menu_items`, {} :: { any })
+	local offered = own("menu_items", {} :: { any })
 	function M.menu_entries(name: string, context: { [string]: any }?): { any }
 		local kind = `{id}.{name}`
 		local out: { any } = {}
@@ -1089,7 +1126,7 @@ return function(id: string): any
 	end
 
 	-- Messages from your other devices, each heard once, in order.
-	local inbox = ui.shared(`{prefix}.inbox`, {} :: { Message })
+	local inbox = own("inbox", {} :: { Message })
 	local listeners: { (Message) -> () } = {}
 	local heard = 0
 	ui.effect(function()
@@ -1123,7 +1160,11 @@ return function(id: string): any
 	end
 
 	function M.devices(): any
-		return ui.shared("nia.devices", {} :: { any })
+		-- (What the app keeps of its own that only a plugin allowed
+		-- "devices" may read: asked of the host, and what changed of it.)
+		gated_tick:get()
+		local ok, found = pcall(ui.call_sync, "nia.gated", "nia.devices")
+		return (if ok then found else nil) or {}
 	end
 
 	-- The window it's drawn in: whether it shows (not hidden, minimised or
@@ -1397,7 +1438,7 @@ return function(id: string): any
 	-- Your comments still on a draft (not sent, not taken off), by their
 	-- `key`: the session's draft each is on, and whether its chip is under
 	-- the pointer. Read in a build: it changes as they do.
-	local composed = ui.shared(`{prefix}.composed`, {} :: { [string]: any })
+	local composed = own("composed", {} :: { [string]: any })
 	function M.composed(): { [string]: { session: string?, hovered: boolean } }
 		return composed:get() or {}
 	end
@@ -1407,10 +1448,12 @@ return function(id: string): any
 	-- "image", "chat", …) and name, never a file's path. Read in a build or
 	-- an effect: it changes as the draft does. Nil until Nia says.
 	-- (Reached on first read: only a plugin allowed "draft" may.)
-	local draft: any = nil
 	function M.draft(): { session: string?, text: string, attachments: { { kind: string, name: string } } }?
-		draft = draft or ui.shared("nia.draft", nil :: any)
-		return draft:get()
+		-- (What the app keeps of its own that only a plugin allowed
+		-- "draft" may read: asked of the host, and what changed of it.)
+		gated_tick:get()
+		local ok, found = pcall(ui.call_sync, "nia.gated", "nia.draft")
+		return if ok then found else nil
 	end
 
 	-- The draft shown, taken whole (its words, its chips, the passages
@@ -1441,7 +1484,7 @@ return function(id: string): any
 	-- What Nia keeps for you, by key: the chat each was taken from, its
 	-- words, what it carries (as `draft()` says it) and when (os.time).
 	-- Read in a build: it changes as you take and put back.
-	local drafts = ui.shared(`{prefix}.drafts`, {} :: { [string]: any })
+	local drafts = own("drafts", {} :: { [string]: any })
 	function M.drafts(): { [string]: { session: string?, text: string, attachments: { { kind: string, name: string } }, at: number } }
 		return drafts:get() or {}
 	end

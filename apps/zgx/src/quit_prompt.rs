@@ -63,7 +63,7 @@ thread_local! {
 
 /// `app.quit_words`: the scripts' words for the question.
 pub fn install(host: &zgx_script::ScriptHost) {
-    host.action("app.quit_words", |args| {
+    crate::plugins::app_action(&host, "app.quit_words", |args| {
         let field = |key: &str| {
             args.field(key)
                 .map(crate::auth::text)

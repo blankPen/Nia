@@ -68,7 +68,7 @@ test("sessions group by when they last moved, today first", function()
 	-- Where each ran: its project and computer.
 	expect(app:has(`{PAGE} >> "Atlas · MacBook Pro"`)).to_be(true)
 	expect(app:has(`{PAGE} >> "Borealis · devbox"`)).to_be(true)
-	expect(app:tree(row("Investigate memory spike"))).to_contain('"Atlas"')
+	expect(app:tree(row("Investigate memory spike"))).to_contain('"Atlas · MacBook Pro"')
 	-- The count in the header.
 	expect(app:has(`{PAGE} >> "37 sessions, hidden from the sidebar until restored."`)).to_be(true)
 end)

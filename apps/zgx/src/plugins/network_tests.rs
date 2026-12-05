@@ -1,8 +1,9 @@
-//! R15: what a plugin's requests from the window reach, through zgx's own
-//! transport against a server on this machine. Each URL here is asked as a
-//! plugin's `ui.fetch` would, so the transport's reading of the URL and the
-//! rule's are the ones that ship. (`ui.socket`: this app has no connector, so
-//! a plugin's has nothing to connect through; zgx's own tests hold the hook.)
+//! R15: what a plugin's requests from the window reach, through Nia's own
+//! transport (`network::install`, over `Network`) against a server on this
+//! machine. Each URL here is asked as a plugin's `ui.fetch` would, so the
+//! transport's reading of the URL and the rule's are the ones that ship.
+//! (`ui.socket`: this app has no connector, so a plugin's has nothing to
+//! connect through; zgx's own tests hold the hook.)
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener};
@@ -10,9 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zgx_script::testing::TestApp;
-use zgx_script::{Capability, FetchPolicy, Plugin, ScriptHost, Url};
+use zgx_script::{Script, ScriptHost};
 
-use super::network::Network;
+use super::network::{self, Network};
 
 /// A server on this machine: `/hop` redirects to `location`, the rest is 200
 /// with the Host header it was sent. How many requests reached it, and the
@@ -76,12 +77,13 @@ fn as_plugin(code: &str, hosts: &[&str]) -> TestApp {
     std::fs::write(&entry, format!("{code}\nui.contribute(\"bar\", shown)")).unwrap();
     let hosts: Vec<String> = hosts.iter().map(|h| h.to_string()).collect();
     TestApp::new(move |runtime| {
-        let host = ScriptHost::inline(runtime, "app", r#"return ui.column { ui.slot("bar") }"#);
-        zgx_run::install_fetcher(&host);
+        let host = ScriptHost::inline(runtime, "app.luau", r#"return ui.column { ui.slot("bar") }"#);
         let network = Network::default();
         network.set([("plug".to_string(), hosts)]);
-        host.fetch_policy(network);
-        host.set_plugins(vec![Plugin { name: "plug".into(), entry, grants: vec![Capability::Fetch] }]);
+        // (Nia's transport, held to `network`: the plugin's requests are the
+        // plugin's, the app's own script's no plugin's.)
+        network::install(&host, network);
+        host.set_scripts(vec![Script::file("plug", entry)]);
         host
     })
 }
@@ -176,8 +178,7 @@ fn a_redirect_to_this_device_is_never_followed() {
     // is refused as it's about to connect, whichever way it's written.
     let open = Network::default();
     open.set([("plug".to_string(), Vec::new())]);
-    let url = |host: &str, port| Url::new(format!("http://{host}/"), "http", host, port);
-    assert!(open.url(Some("plug"), &url("example.com", None)).is_ok());
+    assert!(open.url(Some("plug"), "http://example.com/").is_ok());
     assert!(open.address(Some("plug"), "example.com", "93.184.216.34".parse().unwrap()).is_ok());
     for (host, address) in [("127.0.0.1", "127.0.0.1"), ("localhost", "::1"), ("rebound.example.com", "10.0.0.7"), ("metadata.google.internal", "169.254.169.254")] {
         let address: IpAddr = address.parse().unwrap();
@@ -230,15 +231,14 @@ fn the_app_s_own_requests_are_unchanged() {
     let server = serve("");
     let code = format!("{}\nreturn ui.column {{ shown }}", fetching(&format!("http://127.0.0.1:{}/", server.port), "{}"));
     let mut app = TestApp::new(move |runtime| {
-        let host = ScriptHost::inline(runtime, "app", code);
-        zgx_run::install_fetcher(&host);
-        host.fetch_policy(Network::default());
+        let host = ScriptHost::inline(runtime, "app.luau", code);
+        network::install(&host, Network::default());
         host
     });
     assert_eq!(answered(&mut app), "ok 200");
     assert_eq!(hits(&server), 1);
     let policy = Network::default();
-    assert!(policy.url(None, &Url::new("http://127.0.0.1/", "http", "127.0.0.1", None)).is_ok());
+    assert!(policy.url(None, "http://127.0.0.1/").is_ok());
     assert!(policy.address(None, "127.0.0.1", "127.0.0.1".parse().unwrap()).is_ok());
     assert!(policy.header(None, "127.0.0.1", "Authorization").is_ok());
 }
@@ -248,7 +248,7 @@ fn the_app_s_own_requests_are_unchanged() {
 fn a_plugin_s_picture_is_held_to_the_rule() {
     let server = serve("");
     let code = format!(r#"local shown = ui.image {{ id = "picture", w = 10, h = 10, src = "http://127.0.0.1:{}/a.png" }}"#, server.port);
-    let mut app = as_plugin(&code, &[]);
+    let app = as_plugin(&code, &[]);
     for _ in 0..20 {
         app.frames(2);
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -269,9 +269,9 @@ fn a_plugin_s_picture_is_held_to_the_rule() {
 #[test]
 fn what_isn_t_listed_reaches_nothing() {
     let network = Network::default();
-    assert!(network.url(Some("gone"), &Url::new("https://example.com/", "https", "example.com", None)).is_err());
+    assert!(network.url(Some("gone"), "https://example.com/").is_err());
     network.set([("bad".to_string(), vec!["http://x.com/path".to_string()])]);
-    assert!(network.url(Some("bad"), &Url::new("https://example.com/", "https", "example.com", None)).is_err());
+    assert!(network.url(Some("bad"), "https://example.com/").is_err());
     network.set([("plug".to_string(), Vec::new())]);
-    assert!(network.url(Some("plug"), &Url::new("file:///etc/hosts", "file", "", None)).is_err());
+    assert!(network.url(Some("plug"), "file:///etc/hosts").is_err());
 }

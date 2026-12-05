@@ -1688,7 +1688,6 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				-- What an agent may do is the person's to say: no plugin
 				-- reaches these.
-				hook = false,
 				gap = "$space.2",
 				items = "center",
 				Button { locale.t("ds.composer.deny"), size = "sm", tone = "ghost", on_click = props.on_deny },
@@ -2658,9 +2657,8 @@ return ui.component(function(props: Props): Node
 				-- worktree of its own.)
 				if switch then ui.div { on_resize = measure(switch_w, "w"), shrink = 0, hook = false, switch } else nil,
 				table.unpack(left),
-				-- (Out of plugins' reach: it says what the agent may do
-				-- unasked, so it sits past the model, by the ring.)
-				if access then ui.div { on_resize = measure(access_w, "w"), shrink = 0, hook = false, access } else nil,
+				-- (What an agent may do unasked is the person's to say.)
+				if access then ui.div { on_resize = measure(access_w, "w"), shrink = 0, access } else nil,
 			},
 			ui.row {
 				hook = "chat.composer.toolbar.end",

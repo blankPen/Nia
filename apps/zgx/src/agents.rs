@@ -329,7 +329,7 @@ pub fn install(host: &ScriptHost) {
     // Takes the newer version an agent has ready, and how its updates
     // come (notify, auto-when-idle, off).
     let a = agents.clone();
-    host.async_action("agents.update", move |id| {
+    crate::plugins::app_async_action(&host, "agents.update", move |id| {
         let params = a.addressed(json!({ "harness": text(&id) }));
         async move {
             engine::get()
@@ -340,7 +340,7 @@ pub fn install(host: &ScriptHost) {
         }
     });
     let a = agents.clone();
-    host.async_action("agents.set_update_policy", move |args| {
+    crate::plugins::app_async_action(&host, "agents.set_update_policy", move |args| {
         let id = args.field("id").map(text).unwrap_or_default();
         let policy = args.field("policy").map(text).unwrap_or_default();
         let params = a.addressed(json!({ "harness": id, "policy": policy }));
@@ -357,29 +357,29 @@ pub fn install(host: &ScriptHost) {
     });
     // Whose agents to show: a device's id, or nil for this Mac's.
     let a = agents.clone();
-    host.action("agents.target", move |id| {
+    crate::plugins::app_action(&host, "agents.target", move |id| {
         let id = text(&id);
         a.retarget(if id.is_empty() { None } else { Some(id) });
     });
     let a = agents.clone();
-    host.action("agents.watch_device", move |key| a.watch_device(text(&key)));
+    crate::plugins::app_action(&host, "agents.watch_device", move |key| a.watch_device(text(&key)));
     let a = agents.clone();
-    host.action("agents.refresh_device", move |key| a.load_device(text(&key), true));
+    crate::plugins::app_action(&host, "agents.refresh_device", move |key| a.load_device(text(&key), true));
     let a = agents.clone();
-    host.async_action("agents.switch_on", move |args| {
+    crate::plugins::app_async_action(&host, "agents.switch_on", move |args| {
         let a = a.clone();
         let key = args.field("device").map(text).unwrap_or_default();
         let (id, account) = harness_and_account(&args);
         async move { a.switch_on(key, id, account).await.map_err(String::from) }
     });
     let a = agents.clone();
-    host.action("agents.load", move |_| {
+    crate::plugins::app_action(&host, "agents.load", move |_| {
         a.wanted.set(true);
         let a = a.clone();
         engine::get().spawn(async move { a.load().await });
     });
     let a = agents.clone();
-    host.async_action("agents.sign_in", move |args| {
+    crate::plugins::app_async_action(&host, "agents.sign_in", move |args| {
         let a = a.clone();
         // `id`, or `{ id, method }` (a registry agent's method of its
         // choosing), or `{ id, provider }` (one model provider's login of an
@@ -399,7 +399,7 @@ pub fn install(host: &ScriptHost) {
     // device), rejecting with why not in the engine's words — which never
     // hold the key.
     let a = agents.clone();
-    host.async_action("agents.add_key", move |args| {
+    crate::plugins::app_async_action(&host, "agents.add_key", move |args| {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let provider = args.field("provider").map(text).unwrap_or_default();
@@ -413,7 +413,7 @@ pub fn install(host: &ScriptHost) {
     // An API key's name (no secret: on whichever device shows it), rejecting
     // with the engine's words.
     let a = agents.clone();
-    host.async_action("agents.rename", move |args| {
+    crate::plugins::app_async_action(&host, "agents.rename", move |args| {
         let a = a.clone();
         let (id, account) = harness_and_account(&args);
         let name = args.field("name").map(text).unwrap_or_default();
@@ -423,7 +423,7 @@ pub fn install(host: &ScriptHost) {
         } }
     });
     let a = agents.clone();
-    host.async_action("agents.set_key", move |args| {
+    crate::plugins::app_async_action(&host, "agents.set_key", move |args| {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let var = args.field("var").map(text).unwrap_or_default();
@@ -431,17 +431,17 @@ pub fn install(host: &ScriptHost) {
         { let allowed = crate::plugins::preview::refuse("agents.set_key"); async move { allowed?; a.set_key(id, var, value).await.map_err(String::from) } }
     });
     let a = agents.clone();
-    host.action("agents.cancel", move |id| a.cancel(&text(&id)));
+    crate::plugins::app_action(&host, "agents.cancel", move |id| a.cancel(&text(&id)));
     // A registry agent signed out (its own `logout`).
     let a = agents.clone();
-    host.async_action("agents.sign_out", move |id| {
+    crate::plugins::app_async_action(&host, "agents.sign_out", move |id| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("agents.sign_out"); async move { allowed?; a.sign_out(text(&id)).await.map_err(String::from) } }
     });
     // The page a sign-in under way opened, again (a closed tab, a browser
     // that didn't come forward).
     let a = agents.clone();
-    host.action("agents.open_page", move |id| {
+    crate::plugins::app_action(&host, "agents.open_page", move |id| {
         let page = a.logins.borrow().get(&text(&id)).and_then(|l| l.page.clone());
         if let Some(page) = page.filter(|p| openable(p))
             && let Err(error) = crate::auth::open_sign_in(&page)
@@ -450,57 +450,57 @@ pub fn install(host: &ScriptHost) {
         }
     });
     let a = agents.clone();
-    host.async_action("agents.complete", move |args| {
+    crate::plugins::app_async_action(&host, "agents.complete", move |args| {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let code = args.field("code").map(text).unwrap_or_default();
         async move { a.complete(id, code).await.map_err(String::from) }
     });
     let a = agents.clone();
-    host.action("agents.dismiss", move |id| {
+    crate::plugins::app_action(&host, "agents.dismiss", move |id| {
         if let Some(login) = a.logins.borrow_mut().get_mut(&text(&id)) {
             login.failed = false;
         }
         a.publish();
     });
     let a = agents.clone();
-    host.async_action("agents.set_enabled", move |args| {
+    crate::plugins::app_async_action(&host, "agents.set_enabled", move |args| {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let enabled = matches!(args.field("enabled"), Some(Value::Bool(true)));
         async move { a.set_enabled(id, enabled).await.map_err(String::from) }
     });
     let a = agents.clone();
-    host.async_action("agents.switch", move |args| {
+    crate::plugins::app_async_action(&host, "agents.switch", move |args| {
         let a = a.clone();
         let (id, account) = harness_and_account(&args);
         async move { a.account_call("ActivateAgentAccount", id, account).await.map_err(String::from) }
     });
     let a = agents.clone();
-    host.async_action("agents.remove", move |args| {
+    crate::plugins::app_async_action(&host, "agents.remove", move |args| {
         let a = a.clone();
         let (id, account) = harness_and_account(&args);
         { let allowed = crate::plugins::preview::refuse("agents.remove"); async move { allowed?; a.account_call("ForgetAgentAccount", id, account).await.map_err(String::from) } }
     });
     let a = agents.clone();
-    host.async_action("agents.install", move |id| {
+    crate::plugins::app_async_action(&host, "agents.install", move |id| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("agents.install"); async move { allowed?; a.install(text(&id)).await.map_err(String::from) } }
     });
     let a = agents.clone();
-    host.action("agents.cancel_install", move |id| {
+    crate::plugins::app_action(&host, "agents.cancel_install", move |id| {
         let id = text(&id);
         a.spawn_call("CancelInstall", json!({ "harness": id }));
     });
     let a = agents.clone();
-    host.async_action("agents.use_reset", move |args| {
+    crate::plugins::app_async_action(&host, "agents.use_reset", move |args| {
         let a = a.clone();
         let account = args.field("account").map(text).unwrap_or_default();
         let credit = args.field("credit").map(text).unwrap_or_default();
         async move { a.use_reset(account, credit).await.map_err(String::from) }
     });
     let a = agents;
-    host.action("agents.dismiss_reset", move |account| {
+    crate::plugins::app_action(&host, "agents.dismiss_reset", move |account| {
         let account = text(&account);
         let mut resets = a.resets.borrow_mut();
         if resets.get(&account).is_some_and(|r| r.state != "using") {

@@ -202,7 +202,7 @@ fn host(
     *slot.borrow_mut() = Some(shared.clone());
     fetch(shared.clone(), last.clone(), pending.borrow().clone(), generation.clone(), None);
     let window = cx.window.clone();
-    host.action("appearance", move |value| {
+    crate::plugins::app_action(&host, "appearance", move |value| {
         crate::set_appearance(
             &window,
             match value {
@@ -212,12 +212,12 @@ fn host(
         )
     });
     let window = cx.window.clone();
-    host.action("close", move |_| window.close());
+    crate::plugins::app_action(&host, "close", move |_| window.close());
 
     // Your answer: the package as shown (its hash), installed or not. The
     // window closes once the engine has it, and the main window looks again.
     let (weak, window, out) = (Rc::downgrade(bridge), cx.window.clone(), shared);
-    host.action("templates.decide", move |arg| {
+    crate::plugins::app_action(&host, "templates.decide", move |arg| {
         let allow = arg.field("allow").is_some_and(Value::truthy);
         let hash = arg.field("hash").map(text).unwrap_or_default();
         // Keeping a template in preview: recorded here, by the app alone

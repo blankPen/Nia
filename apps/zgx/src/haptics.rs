@@ -10,7 +10,7 @@
 use zgx_script::ScriptHost;
 
 pub fn install(host: &ScriptHost) {
-    host.action("haptic.step", |_| step());
+    crate::plugins::app_action(&host, "haptic.step", |_| step());
 }
 
 /// One detent's tap: AppKit's level change, performed now.
