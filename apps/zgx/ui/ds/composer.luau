@@ -40,7 +40,7 @@ local FadeText = require("@self/fade_text")
 local Tile = require("@self/tile")
 local Dropdown = require("@self/dropdown")
 local ModelPicker = require("@self/model_picker")
-local Segmented = require("@self/segmented")
+local Context = require("@self/composer_context")
 local Switch = require("@self/switch")
 local Menu = require("@self/menu")
 local IconButton = require("@self/icon_button").IconButton
@@ -390,37 +390,6 @@ local function worded(t: { [string]: any }, words: { [string]: string }): any
 	return out
 end
 
--- The access modes, as Nia offers them; their icons (Central Icons,
--- centralicons.com, round outlined, radius 2, stroke 1.5) say what each
--- does: it waits for you (a raised hand), edits go through (a pencil with
--- sparkles), the agent's reviewer vets each action (a shield), nothing is
--- held back (an open padlock). Auto only where the agent has one (`auto`),
--- or while it's the mode chosen. (Made as they're read, in the locale's
--- words.)
-local function ACCESS(auto: boolean, chosen: string?): { Dropdown.Item }
-	local items = {
-		worded({ value = "supervised", icon = "access-supervised" }, {
-			label = "ds.composer.access.supervised",
-			description = "ds.composer.access.supervised_hint",
-		}),
-		worded({ value = "edits", icon = "access-edits" }, {
-			label = "ds.composer.access.edits",
-			description = "ds.composer.access.edits_hint",
-		}),
-	}
-	if auto or chosen == "auto" then
-		table.insert(items, worded({ value = "auto", icon = "shield-check", disabled = not auto }, {
-			label = if auto then "ds.composer.access.auto" else "ds.composer.access.auto_unavailable",
-			description = if auto then "ds.composer.access.auto_hint" else "ds.composer.access.auto_unavailable_hint",
-		}))
-	end
-	table.insert(items, worded({ value = "full", icon = "access-full" }, {
-		label = "ds.composer.access.full",
-		description = "ds.composer.access.full_hint",
-	}))
-	return items
-end
-
 -- Plan mode's row at the access panel's foot: an item's shape, its icon on
 -- its title's line, its switch (centred) where the check would be. The row
 -- (or the switch) flips it.
@@ -572,7 +541,10 @@ local function submenu(
 	-- Choices named by the row but not listed (one an action picks).
 	unlisted: ({ Choice } | () -> { Choice })?,
 	-- Told of a pick, after `value` takes it.
-	on_choose: ((v: string) -> ())?
+	on_choose: ((v: string) -> ())?,
+	-- How the rows are drawn (T3Code's projects are a combobox's: a tile at
+	-- 16 and a name at 14).
+	style: Dropdown.RowStyle?
 ): Node
 	local function current(): Choice
 		local v = value:get()
@@ -597,7 +569,10 @@ local function submenu(
 		-- (Dropdown hands its label on, as the trigger's name.)
 		label = label :: any,
 		search = search or false,
-		width = 260,
+		row_style = style,
+		-- (T3Code's project list is a combobox's wide: 288, its rows a tile
+		-- at 16 and a name at 14.)
+		width = if style == "combobox" then 288 else 260,
 		submenu = true,
 		-- Close beside the panel, as a submenu sits: 2 from its edge (the
 		-- row it opens from sits 5 inside it, its inset and border).
@@ -656,14 +631,16 @@ export type Project = {
 local NO_PROJECT = "none"
 
 -- The head of where-it-works's panel: "Work in", then the device it runs
--- on, the project there and the checkout, each a row opening its choices
--- beside the panel (the project's with "New project" under them).
+-- on and the project there, each a row opening its choices beside the
+-- panel (the project's with "New project" under them).
+--
+-- (The checkout — the project's own folder or a worktree of its own — has a
+-- chip of its own, in the strip; the panel says only where it works.)
 local function work_in(
 	corridor: Menu.Corridor,
 	project: State<string?>?,
 	projects: ({ Project } | State<{ Project }> | () -> { Project })?,
 	on_new_project: (() -> ())?,
-	checkout: State<string?>?,
 	device: State<string?>?,
 	devices: ({ Device } | State<{ Device }> | () -> { Device })?
 ): Node
@@ -729,30 +706,7 @@ local function work_in(
 				worded({ icon = "plus", on_click = on_new_project }, { label = "ds.composer.project.new" }),
 			}, function(): { Choice }
 				return { worded({ value = NO_PROJECT, icon = "folder" }, { label = "ds.composer.project.none" }) }
-			end)
-		)
-	end
-		-- Whether the project chosen is a folder with no git.
-	if checkout then
-		local function plain(): boolean
-			if not project or not projects then
-				return false
-			end
-			local v = project:get()
-			for _, pr in list_of(projects) :: { Project } do
-				if pr.value == v then
-					return pr.plain == true
-				end
-			end
-			return false
-		end
-		-- A checkout is a project's: with none, no row; nor in a folder
-		-- with no git, with only itself to work in.
-		table.insert(
-			rows,
-			ui.show(function(): boolean
-				return (project == nil or project:get() ~= NO_PROJECT) and not plain()
-			end, submenu(corridor, locale.t("ds.composer.checkout.label"), checkout, CHECKOUTS, 2))
+			end, nil, "combobox")
 		)
 	end
 	return ui.column { w_full = true, gap = "$nia.list.gap", table.unpack(rows) }
@@ -1318,8 +1272,8 @@ return ui.component(function(props: Props): Node
 		return if on then "bottom" else "top"
 	end
 	-- In a project, its refs: the branch chip's list. With none, no refs to
-	-- pick: the chip says so (a folder, "No project"), and opens on where to
-	-- work alone.
+	-- pick: the chip is not there at all (there is no ref to run on, and
+	-- nothing for it to say).
 	local project = props.project
 	local function in_project(): boolean
 		return project == nil or project:get() ~= NO_PROJECT
@@ -1338,6 +1292,19 @@ return ui.component(function(props: Props): Node
 		end
 		return nil
 	end
+	-- Whether the branch chip is there: a ref to run on, and a project to run
+	-- it in. With no project named (none chosen, or none known yet) there is
+	-- no ref to pick and nothing for the chip to say: it is not there.
+	-- An existing chat's place is fixed, and said, whatever it is.
+	local function branch_shown(): boolean
+		if not props.branch then
+			return false
+		end
+		if props.branch_fixed and props.branch_fixed() ~= nil then
+			return true
+		end
+		return chosen_project() ~= nil
+	end
 	-- Where it runs off the branch: a worktree, or (nil) the project's own
 	-- checkout.
 	local function runs_in(): Icon.Name?
@@ -1348,11 +1315,12 @@ return ui.component(function(props: Props): Node
 		local checkout = props.checkout
 		return if checkout and checkout:get() == "local" then nil else "worktree"
 	end
-	-- The checkout switch (the footer's left end): the current branch or a
-	-- worktree of its own, as a switch between the two. (The panel's checkout
-	-- row says the same, with the project's own reasons.)
+	-- The checkout switch (the footer's left end, after where it works): the
+	-- project's own folder or a worktree of its own, as a switch between the
+	-- two.
 	-- An existing chat's place is fixed: there is nothing to switch. A folder
-	-- with no git has only itself to work in: no switch.
+	-- with no git has only itself to work in: no switch. With no project
+	-- named, there is no folder to work in: no switch either.
 	local function switch_shown(): boolean
 		if not props.checkout or (props.branch_fixed and props.branch_fixed() ~= nil) then
 			return false
@@ -1361,7 +1329,7 @@ return ui.component(function(props: Props): Node
 		if chosen and chosen.plain then
 			return false
 		end
-		return in_project()
+		return chosen ~= nil
 	end
 	-- The footer folds a step at a time as it runs short of room, the
 	-- fullest that fits: 0, all of it; 1, the access mode without "Plan"; 2,
@@ -1456,11 +1424,11 @@ return ui.component(function(props: Props): Node
 		-- run on inside a layout that cannot settle. The room they must fit
 		-- in is what is tracked.)
 		local a = if props.access then access_w:peek() else 0
-		local b = if props.branch then branch_chip_w:peek() else 0
+		local b = if branch_shown() then branch_chip_w:peek() else 0
 		-- (The switch, where it is shown at all: an existing chat's place is
 		-- fixed, and there is nothing to switch.)
 		local s = if switch_shown() then switch_w:peek() else 0
-		if (props.access and a <= 0) or (props.branch and b <= 0) or (switch_shown() and s <= 0) then
+		if (props.access and a <= 0) or (branch_shown() and b <= 0) or (switch_shown() and s <= 0) then
 			return level
 		end
 		access_at[access_fold(level)] = a
@@ -1471,15 +1439,15 @@ return ui.component(function(props: Props): Node
 		-- What fold `lv` takes; nil, not yet measured.
 		local function needs(lv: number): number?
 			local access_now = if props.access then access_at[access_fold(lv)] else 0
-			local branch_now = if not props.branch then 0 else branch_at[branch_fold(lv)]
+			local branch_now = if not branch_shown() then 0 else branch_at[branch_fold(lv)]
 			local where_now = if not props.branch then 0 else where_min(lv)
 			local switch_now = if not switch_shown() then 0 else switch_at[switch_fold(lv)]
 			if access_now == nil or where_now == nil or branch_now == nil or switch_now == nil then
 				return nil
 			end
 			-- Its gaps: between the footer's two groups, and within them (the
-			-- left's switch, place and access; the right's branch and ring).
-			local gaps = 1 + (if switch_shown() then 2 else 1) + (if props.branch then 1 else 0)
+			-- left's place and switch; the right's branch and ring).
+			local gaps = 1 + (if switch_shown() then 2 else 1) + (if branch_shown() then 1 else 0)
 			return switch_now + where_now + access_now + branch_now + ring_now + FOOTER_SIDES + FOOTER_GAP * gaps
 		end
 		-- Unfolding needs a little more than folding took, so a width at
@@ -1556,40 +1524,39 @@ return ui.component(function(props: Props): Node
 		}
 	end)
 
-	-- The access mode: its icon and name; with plan mode on, "Plan" after it
-	-- and the icon in the accent (all that tells of it, folded).
+	-- The access mode: what the agent may do unasked. A chip naming the
+	-- mode, opening a panel that shows the modes as a track of glyphs and
+	-- says what the one under the pointer means, as T3Code's does.
 	local access: Node? = nil
 	if props.access then
 		local plan = props.plan
-		access = Dropdown {
-			fold = function()
-				return access_fold(fold:get())
-			end,
-			accent = if plan
-				then function()
-					return plan:get()
-				end
-				else nil,
-			value = props.access,
-			items = function(): { Dropdown.Item }
-				local chosen = props.access and props.access:get()
-				return ACCESS(props.access_auto ~= nil and props.access_auto(), chosen)
-			end,
-			tone = "chip",
-			label = locale.t("ds.composer.access.label") :: any,
-			search = false,
-			width = 300,
-			detail = if plan
-				then function()
-					return if plan:get() then locale.s("ds.composer.plan.short") else ""
-				end
-				else nil,
-			extra = if plan then plan_row(plan) else nil,
-			-- (At the footer's left end: its panel opens up from a session's
-			-- foot, and down over a new chat's art, its left edge on the
-			-- chip's so it stays in the window.)
-			placement = { side = side(), align = "start", offset = 6 },
-		}
+		-- (The panel opens on the side the composer's is on: up from a
+		-- session's foot, down over a new chat's art.)
+		access = ui.presence(side, function(at: string): Node
+			return Context.Permissions {
+				value = props.access,
+				auto = function(): boolean
+					return props.access_auto ~= nil and props.access_auto()
+				end,
+				-- (Short of room, the chip is its glyph alone.)
+				folded = function(): boolean
+					return access_fold(fold:get()) >= 2
+				end,
+				side = function(): string
+					return at
+				end,
+				-- (Plan mode's own row, under the panel's: Nia's own, beside
+				-- T3Code's modes.)
+				extra = if plan then plan_row(plan) else nil,
+				-- (Plan mode on: the chip's glyph takes the accent and says
+				-- so after the mode's name.)
+				plan = if plan
+					then function(): boolean
+						return plan:get()
+					end
+					else nil,
+			}
+		end)
 	end
 	local mic = ui.show(dictating, Button {
 		tone = "accent",
@@ -2381,8 +2348,8 @@ return ui.component(function(props: Props): Node
 			return over_art ~= nil and over_art()
 		end
 		footer_on_tray = on_tray
-		-- The checkout switch leads the left, then where it works and the
-		-- access mode; the branch closes the right, by the ring.
+		-- Where it works leads the left (the device and the project), then
+		-- the checkout it works in; the branch closes the right, by the ring.
 		if props.branch then
 			local checkout = props.checkout
 			local picker_corridor = if checkout or props.device or props.project then Menu.corridor() else nil
@@ -2394,7 +2361,6 @@ return ui.component(function(props: Props): Node
 						props.project,
 						props.projects :: any,
 						props.on_new_project,
-						checkout,
 						props.device,
 						props.devices :: any
 					)
@@ -2422,47 +2388,38 @@ return ui.component(function(props: Props): Node
 				return ui.button {
 					label = label :: any,
 					h = CHIP_H,
-					px = "$nia.space.tight",
+					-- (T3Code's small control: 7 of inset at its sides.)
+					px = ui.raw(7, "a control's inset at its sides"),
 					gap = "$nia.space.tight",
 					items = "center",
 					min_w = 0,
 					rounded = CHIP_RADIUS,
 					text_size = "$font.size.sm",
-					weight = "$font.weight.medium",
+					-- (T3Code's small control: its words in the muted ink, in a
+					-- regular weight, brightening under the pointer.)
+					weight = "$font.weight.regular",
 					bg = function(): string
 						return if menu.open:get() then "$hover" else "#00000000"
 					end,
-					color = "$text.tertiary",
-					hover = { bg = "$hover", color = "$text.secondary" },
-					active = { bg = "$pressed", color = "$text.secondary" },
+					color = "$text.secondary",
+					hover = { bg = "$hover", color = "$text.primary" },
+					active = { bg = "$pressed", color = "$text.primary" },
 					on_click = menu.toggle,
 					table.unpack(place_line(place)),
 				}
 			end
-			-- The checkout, at the footer's left end: the current branch or a
-			-- worktree of its own, as a switch between the two. (The panel's
-			-- checkout row says the same, with the project's own reasons.)
-			-- Short of room, it folds to its two icons alone.
+			-- The workspace, at the footer's left end: where the chat works (the
+			-- project's own checkout, or a worktree of its own), as a chip opening
+			-- a menu of the two, as T3Code's does. (The panel's checkout row
+			-- says the same, with the project's own reasons.)
+			-- Short of room, it folds to its glyph alone.
 			switch = if checkout
-				then ui.show(switch_shown, Segmented {
+				then ui.show(switch_shown, Context.Workspace {
 					value = checkout,
-					h = CHIP_H,
-					id = "composer-checkout-switch",
-					icon_only = function(): boolean
+					folded = function(): boolean
 						return switch_fold(fold:get()) >= 2
 					end,
-					options = {
-						{
-							value = "local",
-							label = locale.t("ds.composer.checkout.switch_local") :: any,
-							icon = "git-branch",
-						},
-						{
-							value = "worktree",
-							label = locale.t("ds.composer.checkout.switch_worktree") :: any,
-							icon = "worktree",
-						},
-					},
+					side = side,
 				})
 				else nil
 			-- Where it works: the device and the project, its panel choosing
@@ -2490,37 +2447,32 @@ return ui.component(function(props: Props): Node
 					})
 				end,
 			}
-			-- The branch, at the footer's right end: the ref it runs on.
-			local branch_picker = Dropdown {
+			-- The branch, at the footer's right end: the ref it runs on, as a
+			-- chip opening the project's refs, as T3Code's does.
+			local branch_picker = Context.Branch {
 				value = props.branch,
-				label = locale.t("ds.composer.branch.label") :: any,
 				-- (A string: Dropdown names its field by it only so.)
 				search = locale.s("ds.composer.branch.search"),
 				items = (props.branches or {}) :: any,
 				empty = props.branches_empty,
+				-- (With no project to run it on, no refs to pick: the chip is
+				-- not there at all.)
 				list_when = in_project,
-				-- (No project to run it on: no refs to pick, and the chip says
-				-- so, as the place chip does.)
-				say = function(): string?
-					if in_project() then
-						return nil
-					end
-					return locale.s("ds.composer.project.none")
+				folded = function(): boolean
+					return branch_fold(fold:get()) >= 2
 				end,
-				width = 280,
-				tone = "chip",
-				icon = "git-branch",
-				fold = function(): number
-					return branch_fold(fold:get())
-				end,
-				placement = { side = side(), align = "end", offset = 6 },
+				side = side,
 			}
 			-- An existing chat's: where it works, said; its panel says so too
 			-- (nothing there to change, as a chat can't move).
 			local fixed = props.branch_fixed
+			-- The ref an existing chat runs on, by name (empty: none named).
+			local function fixed_name(): string
+				local f = fixed and fixed()
+				return if f and f.name then f.name else ""
+			end
 			local static_corridor = if fixed then Menu.corridor() else nil
 			local fixed_value = ui.use_state(nil :: string?)
-			local fixed_branch_value = ui.use_state(nil :: string?)
 			local static: Node? = if fixed and static_corridor
 				then Dropdown {
 					value = fixed_value,
@@ -2564,27 +2516,31 @@ return ui.component(function(props: Props): Node
 					end,
 				}
 				else nil
-			-- The branch, said (an existing chat can't change it).
+			-- The branch, said (an existing chat can't change it): a chip in
+			-- the strip's look, opening nothing.
 			local static_branch: Node? = if fixed
-				then Dropdown {
-					value = fixed_branch_value,
-					label = locale.t("ds.composer.branch.label") :: any,
-					items = {},
-					search = false,
-					list_when = function(): boolean
-						return false
-					end,
-					width = 280,
-					tone = "chip",
-					icon = "git-branch",
-					say = function(): string
-						local f = fixed()
-						return locale.s("ds.composer.branch.fixed", { name = if f and f.name then f.name else "" })
-					end,
-					fold = function(): number
-						return branch_fold(fold:get())
-					end,
-					placement = { side = side(), align = "end", offset = 6 },
+				then ui.row {
+					h = 24,
+					px = ui.raw(7, "a control's inset at its sides"),
+					gap = ui.raw(6, "the gap between a control's glyph and its words"),
+					items = "center",
+					rounded = ui.raw(8, "a control's corner"),
+					shrink = 0,
+					ui.div {
+						shrink = 0,
+						color = "$text.secondary",
+						Icon { name = "git-branch", size = 12 },
+					},
+					ui.show(function(): boolean
+						return branch_fold(fold:get()) < 2 and fixed_name() ~= ""
+					end, ui.text {
+						function(): string
+							return locale.s("ds.composer.branch.fixed", { name = fixed_name() })
+						end,
+						text_size = ui.raw(12, "a control's words"),
+						color = "$text.secondary",
+						shrink = 0,
+					}),
 				}
 				else nil
 			table.insert(
@@ -2603,17 +2559,20 @@ return ui.component(function(props: Props): Node
 			)
 			-- The branch chip, at the footer's right end: the ref a new chat
 			-- runs on (its own chip, listing the project's refs), or the one
-			-- an existing chat runs on (said; it can't change).
+			-- an existing chat runs on (said; it can't change). With no
+			-- project there is no ref to run on: no chip at all.
 			right_branch = if fixed
 				then ui.show(function(): boolean
 					return (fixed :: any)() ~= nil
 				end, static_branch, branch_picker)
-				else branch_picker
+				else ui.show(branch_shown, branch_picker)
 		end
 		footer = ui.row {
 			id = props.toolbar_id,
 			on_resize = measure(footer_w, "w"),
 			relative = true,
+			-- (Every control on the strip is a small one, 24 high, as
+			-- T3Code's are.)
 			h = 24,
 			-- On the tray: a tight step under the pill and above the tray's
 			-- foot (the pill's full control inset read too airy there), and
@@ -2653,12 +2612,10 @@ return ui.component(function(props: Props): Node
 				min_w = 0,
 				grow = 1,
 				overflow = "hidden",
-				-- (The checkout, at the left end: the current branch or a
-				-- worktree of its own.)
-				if switch then ui.div { on_resize = measure(switch_w, "w"), shrink = 0, switch } else nil,
+				-- (Where it works leads: the device and the project. The
+				-- checkout it works in follows, its own chip.)
 				table.unpack(left),
-				-- (What an agent may do unasked is the person's to say.)
-				if access then ui.div { on_resize = measure(access_w, "w"), shrink = 0, access } else nil,
+				if switch then ui.div { on_resize = measure(switch_w, "w"), shrink = 0, switch } else nil,
 			},
 			ui.row {
 				hook = "chat.composer.toolbar.end",
@@ -2666,10 +2623,12 @@ return ui.component(function(props: Props): Node
 				items = "center",
 				shrink = 0,
 				gap = "$space.1",
-				-- (The branch, at the right end: the ref it runs on.)
+				-- (The branch, then what an agent may do unasked, as T3Code's
+				-- strip has them: the ref it runs on, and the mode it runs in.)
 				if right_branch
 					then ui.div { on_resize = measure(branch_chip_w, "w"), shrink = 0, right_branch }
 					else nil,
+				if access then ui.div { on_resize = measure(access_w, "w"), shrink = 0, access } else nil,
 				ui.row {
 					on_resize = measure(ring_w, "w"),
 					items = "center",

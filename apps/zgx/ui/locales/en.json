@@ -565,7 +565,8 @@
         "auto_unavailable": "Auto unavailable",
         "auto_unavailable_hint": "This agent doesn't support Auto. Choose another access mode or agent.",
         "full": "Full access",
-        "full_hint": "Run commands and edits without asking."
+        "full_hint": "Run commands and edits without asking.",
+        "heading": "Permissions"
       },
       "plan": {
         "mode": "Plan mode",
@@ -574,12 +575,13 @@
       },
       "checkout": {
         "label": "Checkout",
-        "switch_local": "Current branch",
-        "switch_worktree": "New worktree",
         "local": "Local checkout",
         "local_hint": "Work in the project's own folder.",
         "worktree": "Worktree",
-        "worktree_hint": "An isolated copy, on a branch of its own."
+        "worktree_hint": "An isolated copy, on a branch of its own.",
+        "heading": "Checkout",
+        "mode_local": "Current checkout",
+        "mode_worktree": "New worktree"
       },
       "work_in": "Work in",
       "project": {

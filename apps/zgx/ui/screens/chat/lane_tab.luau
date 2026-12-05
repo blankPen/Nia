@@ -385,7 +385,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	local access = ui.state(`chat_lane_access_{chat}`, nil :: string?)
 	local project = ui.state(`chat_lane_project_{chat}`, nil :: string?)
 	local device = ui.state(`chat_lane_device_{chat}`, nil :: string?)
-	local checkout = ui.state(`chat_lane_checkout_{chat}`, nil :: string?)
+	-- (The project's own folder, until it says otherwise: the chip and the
+	-- place's glyph say the same, and the plan runs there.)
+	local checkout = ui.state(`chat_lane_checkout_{chat}`, "local" :: string?)
 	local fast = ui.state(`chat_lane_fast_{chat}`, false)
 	local options = ui.state(`chat_lane_options_{chat}`, nil :: { [string]: any }?)
 	local plan = ui.state(`chat_lane_plan_{chat}`, false)

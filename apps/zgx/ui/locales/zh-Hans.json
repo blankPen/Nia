@@ -565,7 +565,8 @@
         "auto_unavailable": "自动模式不可用",
         "auto_unavailable_hint": "此智能体不支持自动模式。请选择其他访问模式或智能体。",
         "full": "完全访问",
-        "full_hint": "运行命令和编辑时不询问。"
+        "full_hint": "运行命令和编辑时不询问。",
+        "heading": "权限"
       },
       "plan": {
         "mode": "计划模式",
@@ -574,12 +575,13 @@
       },
       "checkout": {
         "label": "检出",
-        "switch_local": "使用当前分支",
-        "switch_worktree": "新建工作树",
         "local": "本地检出",
         "local_hint": "在项目自己的文件夹中工作。",
         "worktree": "工作树",
-        "worktree_hint": "拥有独立分支的隔离副本。"
+        "worktree_hint": "拥有独立分支的隔离副本。",
+        "heading": "检出方式",
+        "mode_local": "当前检出",
+        "mode_worktree": "新建工作树"
       },
       "work_in": "工作位置",
       "project": {
