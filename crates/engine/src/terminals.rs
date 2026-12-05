@@ -28,7 +28,9 @@ mod windows;
 use tokio::sync::{mpsc, watch};
 
 use nia_doc::TERMINAL_OUTPUT_BATCH_MS;
-use nia_proto::{TerminalActivity, TerminalEvent, TerminalSession, TerminalStatus};
+use nia_proto::{
+    TerminalActivity, TerminalEvent, TerminalInfo, TerminalLog, TerminalSession, TerminalStatus,
+};
 
 pub mod link;
 mod program_status;
@@ -42,10 +44,22 @@ const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_REPLAY_BYTES: usize = 1024 * 1024;
 const EXITED_TTL: Duration = Duration::from_secs(30 * 60);
 const REAPER_INTERVAL: Duration = Duration::from_secs(60);
+/// [`Terminals::read`] without `lines`: this many newest lines.
+const DEFAULT_LOG_LINES: usize = 120;
+/// [`Terminals::read`]'s cap on `lines`.
+const MAX_LOG_LINES: usize = 2000;
+/// [`Terminals::read`]'s cap on the text it returns.
+const MAX_LOG_BYTES: usize = 256 * 1024;
 
 struct LiveTerminal {
     chat_id: Option<String>,
     seen_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Where it was opened and under which shell ([`Terminals::list`]).
+    cwd: String,
+    shell: String,
+    /// Its size, kept across a viewer's resize ([`Terminals::read`] feeds the
+    /// replay window back through an emulator of this size).
+    size: (u16, u16),
     programs: ProgramTracker,
     // Keep the private action script alive until the shell exits or the tab is closed.
     initial_script: Option<tempfile::NamedTempFile>,
@@ -204,6 +218,48 @@ impl Drop for TerminalsInner {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether something other than the shell holds the PTY's foreground — a
+/// program is running in it.
+fn busy(live: &LiveTerminal) -> bool {
+    if live.exited {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        match (
+            live.master.as_ref().and_then(|m| m.process_group_leader()),
+            live.shell_pid,
+        ) {
+            (Some(leader), Some(shell)) => leader > 0 && leader as u32 != shell,
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// The newest `lines` lines of `text`, keeping at most [`MAX_LOG_BYTES`] of
+/// them, cut at a line start so a character is never split. Whether older
+/// output was left out.
+fn tail_text(text: &str, lines: usize) -> (String, bool) {
+    let all: Vec<&str> = text.lines().collect();
+    let start = all.len().saturating_sub(lines);
+    let mut tail = all[start..].join("\n");
+    let mut truncated = start > 0;
+    if tail.len() > MAX_LOG_BYTES {
+        let mut cut = tail.len() - MAX_LOG_BYTES;
+        while !tail.is_char_boundary(cut) {
+            cut += 1;
+        }
+        let next = tail[cut..].find('\n').map_or(0, |newline| newline + 1);
+        tail = tail[cut + next..].to_owned();
+        truncated = true;
+    }
+    (tail, truncated)
 }
 
 #[derive(Clone)]
@@ -502,6 +558,12 @@ impl Terminals {
         let session = Arc::new(Mutex::new(LiveTerminal {
             chat_id: None,
             seen_at: None,
+            cwd: cwd.to_string(),
+            shell: shell_name.clone(),
+            size: {
+                let size = clamp_size(cols, rows);
+                (size.cols, size.rows)
+            },
             programs: ProgramTracker::default(),
             initial_script,
             #[cfg(all(test, windows))]
@@ -705,6 +767,7 @@ impl Terminals {
             return Ok(());
         }
         let size = clamp_size(cols, rows);
+        session.size = (size.cols, size.rows);
         session.replies.resize(size.cols, size.rows);
         let Some(master) = session.master.as_ref() else {
             return Ok(());
@@ -720,20 +783,86 @@ impl Terminals {
     pub fn status(&self, terminal_id: &str) -> Result<TerminalStatus, EngineError> {
         let session = self.session(terminal_id)?;
         let live = lock(&session);
-        if live.exited {
-            return Ok(TerminalStatus { busy: false, exited: true });
+        Ok(TerminalStatus {
+            busy: busy(&live),
+            exited: live.exited,
+        })
+    }
+
+    /// The terminals open on this device, most recently active first, or only
+    /// those opened for `chat`. Read-only: opening, typing into and closing a
+    /// terminal stay the app's.
+    pub fn list(&self, chat: Option<&str>) -> Vec<TerminalInfo> {
+        let sessions: Vec<(String, Arc<Mutex<LiveTerminal>>)> = lock(&self.inner.sessions)
+            .iter()
+            .map(|(id, session)| (id.clone(), session.clone()))
+            .collect();
+        let mut terminals: Vec<_> = sessions
+            .into_iter()
+            .filter_map(|(id, session)| {
+                let live = lock(&session);
+                if chat.is_some_and(|chat| live.chat_id.as_deref() != Some(chat)) {
+                    return None;
+                }
+                let info = TerminalInfo {
+                    id,
+                    chat_id: live.chat_id.clone(),
+                    cwd: live.cwd.clone(),
+                    shell: live.shell.clone(),
+                    cols: live.size.0,
+                    rows: live.size.1,
+                    busy: busy(&live),
+                    exited: live.exited,
+                    idle_seconds: live.last_active_at.elapsed().as_secs(),
+                };
+                Some((live.last_active_at, info))
+            })
+            .collect();
+        terminals.sort_by(|(a, _), (b, _)| b.cmp(a));
+        terminals.into_iter().map(|(_, info)| info).collect()
+    }
+
+    /// A terminal's newest output as plain text: its replay window fed
+    /// through an emulator, so control sequences resolve as the person saw
+    /// them. Read-only — nothing is written to the PTY and no query is
+    /// answered. `lines` defaults to [`DEFAULT_LOG_LINES`], capped at
+    /// [`MAX_LOG_LINES`]; the text is capped at [`MAX_LOG_BYTES`].
+    pub fn read(&self, terminal_id: &str, lines: Option<u32>) -> Result<TerminalLog, EngineError> {
+        let session = self.session(terminal_id)?;
+        let live = lock(&session);
+        let mut emulator = nia_term::emulator::Emulator::new(live.size.0, live.size.1);
+        let mut exit_code = None;
+        for event in &live.replay {
+            match event {
+                TerminalEvent::Data { data, .. } => {
+                    if let Ok(bytes) = BASE64.decode(data) {
+                        emulator.feed(&bytes);
+                    }
+                }
+                TerminalEvent::Exit {
+                    exit_code: code, ..
+                } => exit_code = Some(*code),
+            }
         }
-        #[cfg(unix)]
-        let busy = match (
-            live.master.as_ref().and_then(|m| m.process_group_leader()),
-            live.shell_pid,
-        ) {
-            (Some(leader), Some(shell)) => leader > 0 && leader as u32 != shell,
-            _ => false,
-        };
-        #[cfg(not(unix))]
-        let busy = false;
-        Ok(TerminalStatus { busy, exited: false })
+        let (text, truncated) = tail_text(
+            &emulator.text(true),
+            lines
+                .map(|lines| lines as usize)
+                .unwrap_or(DEFAULT_LOG_LINES)
+                .clamp(1, MAX_LOG_LINES),
+        );
+        Ok(TerminalLog {
+            terminal_id: terminal_id.to_owned(),
+            chat_id: live.chat_id.clone(),
+            cwd: live.cwd.clone(),
+            shell: live.shell.clone(),
+            text,
+            seq: live.seq,
+            truncated,
+            busy: busy(&live),
+            exited: live.exited,
+            exit_code,
+        })
     }
 
     /// Kill the shell (if still running) and drop the session + replay buffer.
@@ -1583,6 +1712,65 @@ mod initial_command_tests {
         assert!(!terminals.status(&session.id).unwrap().exited);
         terminals.close(&session.id).unwrap();
         assert!(terminals.status(&session.id).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_terminal_is_listed_and_its_output_read_as_plain_text() {
+        let root = tempfile::tempdir().unwrap();
+        let terminals = Terminals::new();
+        let session = terminals
+            .open_with_shell(root.path().to_str().unwrap(), 100, 30, Some("/bin/sh"))
+            .unwrap();
+        terminals.associate_chat(&session.id, "chat-1").unwrap();
+        terminals.write(&session.id, "printf 'hello\\nworld\\n'\n").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if terminals.read(&session.id, None).unwrap().text.contains("world") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let log = terminals.read(&session.id, None).unwrap();
+        assert!(log.text.contains("hello\nworld"), "{:?}", log.text);
+        assert!(!log.text.contains('\u{1b}'), "{:?}", log.text);
+        let tail = terminals.read(&session.id, Some(1)).unwrap();
+        assert_eq!(tail.text.lines().count(), 1, "{:?}", tail.text);
+        assert!(tail.truncated);
+        assert!(!log.exited && !log.busy);
+        assert_eq!((log.shell.as_str(), log.cwd.as_str()), ("sh", root.path().to_str().unwrap()));
+        assert_eq!(log.chat_id.as_deref(), Some("chat-1"));
+        assert!(log.seq > 0);
+
+        let all = terminals.list(Some("chat-1"));
+        assert_eq!(all.len(), 1);
+        let info = &all[0];
+        assert_eq!((info.id.as_str(), info.cols, info.rows), (session.id.as_str(), 100, 30));
+        assert_eq!(info.chat_id.as_deref(), Some("chat-1"));
+        assert!(!info.busy && !info.exited);
+        assert!(terminals.list(Some("other-chat")).is_empty());
+        assert_eq!(terminals.list(None).len(), 1);
+        terminals.close(&session.id).unwrap();
+    }
+
+    #[test]
+    fn the_newest_lines_of_output_are_kept() {
+        assert_eq!(tail_text("a\nb\nc", 2), ("b\nc".into(), true));
+        assert_eq!(tail_text("a\nb", 5), ("a\nb".into(), false));
+        assert_eq!(tail_text("", 5), (String::new(), false));
+    }
+
+    #[test]
+    fn a_huge_read_is_cut_at_a_line_start() {
+        let line = "x".repeat(1024);
+        let text = vec![line.as_str(); 400].join("\n");
+        let (tail, truncated) = tail_text(&text, MAX_LOG_LINES);
+        assert!(truncated);
+        assert!(tail.len() <= MAX_LOG_BYTES);
+        assert!(tail.starts_with(&line), "cut on a line start");
     }
 
     #[tokio::test]

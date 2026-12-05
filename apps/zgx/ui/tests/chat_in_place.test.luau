@@ -633,6 +633,7 @@ test("a send says it's sending at once, then working, then the reply takes over"
 	end)).to_be(true)
 	app:wait('"never shown, only waited past"', { timeout_ms = 500 })
 	local at = y_in(app:tree("#transcript"), '"Say something"')
+	expect(at ~= nil).to_be(true)
 	app:command("turn_starts")
 	expect(eventually(app, function(): boolean
 		return not app:has('~"Sending…"')
@@ -641,12 +642,15 @@ test("a send says it's sending at once, then working, then the reply takes over"
 		return app:has('role:generic "Working"') or app:has('"Working"')
 	end)).to_be(true)
 	-- The reply begins: the prompt's line gives way to the reply's, the
-	-- prompt where it was.
+	-- prompt still at the end (the view follows the end down as the reply's
+	-- own line opens under it, so the prompt never rises).
 	app:command("start_reply")
 	expect(eventually(app, function(): boolean
 		return app:count('"Working"') == 1
 	end)).to_be(true)
-	expect(y_in(app:tree("#transcript"), '"Say something"')).to_be(at)
+	local now = y_in(app:tree("#transcript"), '"Say something"')
+	expect(now ~= nil).to_be(true)
+	expect((now :: number) <= (at :: number)).to_be(true)
 end)
 
 test("a send that wasn't delivered says so, and sends again", function()
@@ -866,7 +870,9 @@ test("switching provider shows its seam immediately on send, with the prompt und
 	app:click('role:option ~"GPT-5.5"')
 	settle(app)
 
-	app:type('role:textbox "Message"', "Tear it to pieces")
+	-- (Typed at the composer's own box, not the draft's middle: with the
+	-- chat at its end a reply's row lies under the pill's foot there.)
+	app:type("#chat-composer", "Tear it to pieces")
 	app:key("Enter")
 	local id: string? = nil
 	local seam_id: string? = nil

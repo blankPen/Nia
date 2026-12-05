@@ -918,6 +918,23 @@ local function chat(id: string): sessions.Chat?
 	return nil
 end
 
+-- An archived session, as the shelf has it. (Not in [`chat`]: a side chat is
+-- a chat the sidebar doesn't list, and an archived one is listed — on its
+-- shelf. Keeping them apart tells the two apart in the menu.)
+local function archived_chat(id: string): sessions.Chat?
+	for _, c in sessions.now:peek().archived or {} do
+		if c.id == id then
+			return c
+		end
+	end
+	return nil
+end
+
+-- Any session a menu can be about: listed, archived, or a side chat.
+local function any_chat(id: string): sessions.Chat?
+	return chat(id) or archived_chat(id)
+end
+
 -- Whether `id` is a side chat (under another): the sidebar lists none, so
 -- pinning it or putting it in a section doesn't apply.
 local function is_side(id: string): boolean
@@ -1089,6 +1106,11 @@ function M.archive(id: string)
 		route.new_chat()
 	end
 	sessions.archive(id)
+end
+
+-- (Back from the shelf: it stays where it was, only no longer archived.)
+function M.unarchive(id: string)
+	sessions.unarchive(id)
 end
 
 -- (Copied, said so, as Nia's: "Path copied".)
@@ -1331,7 +1353,7 @@ local function menu_of(wanted: { string }): { any }?
 	local chats: { sessions.Chat } = {}
 	local busy = 0
 	for _, id in wanted do
-		local c = chat(id)
+		local c = any_chat(id)
 		if c then
 			table.insert(ids, id)
 			table.insert(chats, c)
@@ -1345,6 +1367,16 @@ local function menu_of(wanted: { string }): { any }?
 	-- (A side chat's: without what doesn't apply to it.)
 	local side = one ~= nil and is_side(one.id)
 	local pinned = all_in(ids, shared.places:peek().pinned)
+	-- (An archived session's: it says "Unarchive" where a listed one's says
+	-- "Archive" — the shelf's rows are archived, and archived is what their
+	-- menu offers to undo.)
+	local archived = false
+	for _, id in ids do
+		if archived_chat(id) ~= nil then
+			archived = true
+			break
+		end
+	end
 	local all: { any } = {
 		one ~= nil and {
 			label = locale.s("common.rename"),
@@ -1378,15 +1410,21 @@ local function menu_of(wanted: { string }): { any }?
 		{ separator = true },
 		{
 			-- (No key: ⌘⌫ is a text field's, deleting to the line's start.)
-			label = locale.s("common.archive"),
-			icon = "archive-minimalistic",
-			disabled = if busy == 0
+			-- (An archived session's says "Unarchive" instead: it is already
+			-- archived, and this is what undoes that.)
+			label = locale.s(if archived then "common.unarchive" else "common.archive"),
+			icon = if archived then "inbox" else "archive-minimalistic",
+			disabled = if archived or busy == 0
 				then nil
 				elseif one then locale.s("shell.sidebar.menu.archive_working")
 				else locale.s("shell.sidebar.menu.archive_working_some", { n = busy }),
 			on_select = function()
 				for _, id in ids do
-					M.archive(id)
+					if archived_chat(id) ~= nil then
+						M.unarchive(id)
+					else
+						M.archive(id)
+					end
 				end
 			end,
 		},

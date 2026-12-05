@@ -574,6 +574,8 @@
       },
       "checkout": {
         "label": "检出",
+        "switch_local": "使用当前分支",
+        "switch_worktree": "新建工作树",
         "local": "本地检出",
         "local_hint": "在项目自己的文件夹中工作。",
         "worktree": "工作树",
@@ -1104,15 +1106,17 @@
         "all": "暂无可提及的内容",
         "files": "没有文件",
         "chats": "没有其他对话",
+        "terminals": "没有打开的终端",
         "attachments": "这条消息没有附件"
       },
       "none": {
         "all": "没有与“{q}”匹配的内容",
         "files": "没有与“{q}”匹配的文件",
         "chats": "没有与“{q}”匹配的对话",
+        "terminals": "没有与“{q}”匹配的终端",
         "attachments": "没有与“{q}”匹配的附件"
       },
-      "placeholder": "搜索文件、对话和附件"
+      "placeholder": "搜索文件、对话、终端和附件"
     }
   },
   "settings": {
@@ -2406,6 +2410,7 @@
     "remove": "移除",
     "copy": "拷贝",
     "archive": "归档",
+    "unarchive": "取消归档",
     "dismiss": "关闭",
     "save": "保存",
     "discard": "舍弃",
@@ -2935,6 +2940,9 @@
     "chat_links": {
       "untitled": "未命名对话"
     },
+    "terminal_links": {
+      "untitled": "终端"
+    },
     "invocations": {
       "couldnt_list": "无法列出命令"
     },
@@ -3000,6 +3008,7 @@
       "mention_sections": {
         "files": "文件",
         "chats": "对话",
+        "terminals": "终端",
         "attachments": "附件"
       },
       "attachment_kind": {
@@ -3304,6 +3313,12 @@
       "old": "此版本 Nia 需要更新的引擎",
       "old_tip": "引擎版本低于此版本的要求。打开“关于与更新”即可回到稳定版。",
       "short_old": "需要更新的引擎"
+    },
+    "problem": {
+      "no_engine": "Nia 没有可启动的引擎。重新安装 Nia，或用 NIA_ZGX_ENGINE_BIN 指向一个 nia-engine 可执行文件。",
+      "held_by_other": "另一个 Nia 引擎占着这个数据文件夹，却不响应。退出另一个 Nia（或停掉它的引擎）后再试。",
+      "no_port": "没有空闲端口留给 Nia 的引擎了。腾出一个端口（还有旧的 Nia 引擎在跑？），然后重试。",
+      "start_failed": "Nia 的引擎没能启动。重新安装 Nia，或从终端启动以查看错误。"
     },
     "quit": {
       "working": "{n, plural, other {还有 # 个对话正在进行。}}",

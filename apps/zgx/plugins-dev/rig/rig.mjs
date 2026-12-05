@@ -30,7 +30,7 @@ const log = (...a) => console.error("rig:", ...a);
 // -- engines ------------------------------------------------------------------
 
 function cleanEnv() {
-  // Never inherit the engine this runs under (NIA_IPC_PORT=27654,
+  // Never inherit the engine this runs under (NIA_IPC_PORT=28654,
   // NIA_DATA_DIR, NIA_APP, …).
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {

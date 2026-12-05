@@ -29,6 +29,10 @@ test("Show all and Show fewer move the button and what follows together, frame f
 	app:resize(900, 700)
 	app:command("go_s6")
 	app:frames(30)
+	-- (The chat's room from an always two-line composer: its group's summary
+	-- waits above the clip, so a reader scrolls up to it.)
+	app:scroll("#transcript", -400)
+	app:frames(30)
 	app:click('role:button ~"Thought process"')
 	app:frames(30)
 	local rest = gap(app)

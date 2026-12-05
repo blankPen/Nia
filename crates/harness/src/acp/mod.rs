@@ -10229,7 +10229,7 @@ mod mcp_injection_tests {
             name: "nia".into(),
             command: "/opt/nia/nia".into(),
             args: vec!["mcp".into()],
-            env: [("NIA_IPC_PORT".to_owned(), "27654".to_owned())]
+            env: [("NIA_IPC_PORT".to_owned(), "28654".to_owned())]
                 .into_iter()
                 .collect(),
             http: None,
@@ -10241,7 +10241,7 @@ mod mcp_injection_tests {
                 "name": "nia",
                 "command": "/opt/nia/nia",
                 "args": ["mcp"],
-                "env": [{ "name": "NIA_IPC_PORT", "value": "27654" }],
+                "env": [{ "name": "NIA_IPC_PORT", "value": "28654" }],
             })]
         );
     }

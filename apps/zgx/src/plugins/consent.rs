@@ -249,7 +249,7 @@ fn host(cx: &mut WindowContext, bridge: &Rc<Bridge>, id: Rc<RefCell<String>>, on
     see(&seen, bridge, &id.borrow(), &on.borrow());
     *slot.borrow_mut() = Some(shared.clone());
     let window = cx.window.clone();
-    host.action("appearance", move |value| {
+    crate::plugins::app_action(&host, "appearance", move |value| {
         crate::set_appearance(
             &window,
             match value {
@@ -259,14 +259,14 @@ fn host(cx: &mut WindowContext, bridge: &Rc<Bridge>, id: Rc<RefCell<String>>, on
         )
     });
     let window = cx.window.clone();
-    host.action("close", move |_| window.close());
+    crate::plugins::app_action(&host, "close", move |_| window.close());
 
     // Your answer: what was shown (its hash), allowed or not, on the device
     // it's on. The window closes once that engine has it. Only of the sheet
     // shown now, as it is (`seen`), and an Allow only once it has shown a
     // moment (`ARMED`).
     let (weak, window, out, ons, ids, seen_) = (Rc::downgrade(bridge), cx.window.clone(), shared.clone(), on.clone(), id.clone(), seen.clone());
-    host.action("plugins.decide", move |arg| {
+    crate::plugins::app_action(&host, "plugins.decide", move |arg| {
         let Some(b) = weak.upgrade() else { return };
         let id = arg.field("id").map(text).unwrap_or_default();
         let allow = arg.field("allow").is_some_and(Value::truthy);
@@ -319,7 +319,7 @@ fn host(cx: &mut WindowContext, bridge: &Rc<Bridge>, id: Rc<RefCell<String>>, on
     // it is): removed, or installed again from where it came from, which
     // asks again from its sheet.
     let (weak, window, out, ons, ids) = (Rc::downgrade(bridge), cx.window.clone(), shared.clone(), on.clone(), id.clone());
-    host.action("plugins.remove_tampered", move |arg| {
+    crate::plugins::app_action(&host, "plugins.remove_tampered", move |arg| {
         let Some(b) = weak.upgrade() else { return };
         let Some(id) = tampered_shown(&b, &arg, &ons.borrow(), &ids.borrow()) else { return };
         eprintln!("nia-zgx: plugins: {id} removed (changed since it was allowed)");
@@ -341,7 +341,7 @@ fn host(cx: &mut WindowContext, bridge: &Rc<Bridge>, id: Rc<RefCell<String>>, on
         });
     });
     let (weak, out, ons, ids) = (Rc::downgrade(bridge), shared.clone(), on.clone(), id.clone());
-    host.action("plugins.reinstall", move |arg| {
+    crate::plugins::app_action(&host, "plugins.reinstall", move |arg| {
         let Some(b) = weak.upgrade() else { return };
         let Some(id) = tampered_shown(&b, &arg, &ons.borrow(), &ids.borrow()) else { return };
         eprintln!("nia-zgx: plugins: {id} installed again (changed since it was allowed)");
@@ -362,7 +362,7 @@ fn host(cx: &mut WindowContext, bridge: &Rc<Bridge>, id: Rc<RefCell<String>>, on
     // (Only the plugin shown, by someone Nia can't name, unchanged since
     // you allowed it: never one someone else signed.)
     let (weak, out, ids) = (Rc::downgrade(bridge), shared, id);
-    host.action("plugins.sign", move |arg| {
+    crate::plugins::app_action(&host, "plugins.sign", move |arg| {
         let Some(b) = weak.upgrade() else { return };
         if on.borrow().is_some() {
             return;

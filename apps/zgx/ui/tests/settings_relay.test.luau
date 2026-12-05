@@ -39,7 +39,7 @@ end
 test("the relay in use is said, where it came from, and that it answers", function()
 	local app = open()
 	expect(shows(app, "Relay in use")).to_be(true)
-	expect(shows(app, "http://127.0.0.1:27641")).to_be(true)
+	expect(shows(app, "http://127.0.0.1:28641")).to_be(true)
 	-- Nothing is set yet: the default is in use, and said.
 	expect(shows(app, "No address is set: the local relay's default is used.")).to_be(true)
 	-- The address is only half of it: a relay answers there.
@@ -81,7 +81,7 @@ test("a relay address nothing answers at is not kept", function()
 	expect(asked(app, "settings.relay.set:http://offline.example")).to_be(true)
 	expect(shows(app, "Nothing answers at that address — not saved.")).to_be(true)
 	-- The address in use is the one it was.
-	expect(shows(app, "http://127.0.0.1:27641")).to_be(true)
+	expect(shows(app, "http://127.0.0.1:28641")).to_be(true)
 	expect(shows(app, "Saved")).to_be(false)
 end)
 

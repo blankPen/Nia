@@ -41,7 +41,7 @@ pub use nia::{Delegation, Origin, Nia};
 /// How `nia mcp` finds the engine and who it speaks for.
 #[derive(Debug, Clone)]
 pub struct McpConfig {
-    /// Loopback IPC port of the engine to proxy (`NIA_IPC_PORT`, default 27654).
+    /// Loopback IPC port of the engine to proxy (`NIA_IPC_PORT`, default 28654).
     pub ipc_port: u16,
     /// The engine's data dir, whose `ipc-token-agent` authenticates the IPC
     /// dial (`NIA_DATA_DIR`; the `nia` binary fills in its default). The
@@ -62,7 +62,7 @@ impl McpConfig {
     pub fn from_env() -> Self {
         let ipc_port = nia_env::var("IPC_PORT")
             .and_then(|p| p.parse().ok())
-            .unwrap_or(27654);
+            .unwrap_or(28654);
         Self {
             ipc_port,
             data_dir: nia_env::var("DATA_DIR")

@@ -112,8 +112,8 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
     let app = TestApp::try_new(|runtime| {
         let host = crate::plugins::lend_design_system(ScriptHost::new(runtime, script.clone()), &script);
         // (What a window host answers and a test host doesn't.)
-        host.action("appearance", |_| {});
-        host.action("close", |_| {});
+        crate::plugins::app_action(&host, "appearance", |_| {});
+        crate::plugins::app_action(&host, "close", |_| {});
         // (The network, as every window has it: remote pictures.)
         zgx_run::install_fetcher(&host);
         crate::plugins::dev_plugins(&host);

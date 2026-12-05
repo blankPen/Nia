@@ -40,7 +40,7 @@ baked in would have hidden which of the two was actually breaking.
 
 | What | Where | Why it stays |
 | --- | --- | --- |
-| `zgx` crates | `apps/zgx/Cargo.toml` | Pinned to a fixed rev (`95e8d09`) of `zeronsh/zgx`. A pinned rev does not follow upstream; it changes only when someone bumps it by hand. Forking zgx is the next step if the pin ever needs to go. |
+| `zgx` crates | `apps/zgx/Cargo.toml` | Our own fork, `blankPen/zgx` (of upstream `zeronsh/zgx`), pinned to a fixed rev. We sync from upstream by hand and bump the rev when we do; upstream attribution stays. |
 | `gpui-component` | via zgx | Same: an upstream crate at a pinned revision. |
 | MIT / Apache-2.0 notices | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Required by the licences. The original copyright holders stay named. |
 | Theme provenance | `crates/theme/src/builtins.rs` | The `source` metadata records where a theme came from. Rewriting it would misattribute the work. |
@@ -67,7 +67,7 @@ self-hosted feed.
 is gone. Releases are GitHub Releases, and the manifest, the per-version
 manifest and `latest.txt` are published beside the artifacts.
 
-**The relay address.** The engine's default relay is `http://127.0.0.1:27641`
+**The relay address.** The engine's default relay is `http://127.0.0.1:28641`
 (a relay on the machine itself), configurable with `NIA_RELAY_URL`. The iOS
 app reads its relay from the `NIARelayURL` Info.plist key.
 
@@ -83,13 +83,13 @@ from a host the deployment names in `NIA_HOSTED_MODELS_HOST`. Unset means off.
 
 | Variable | Effect |
 | --- | --- |
-| `NIA_RELAY_URL` | The relay's base URL (default `http://127.0.0.1:27641`). |
+| `NIA_RELAY_URL` | The relay's base URL (default `http://127.0.0.1:28641`). |
 | `NIA_RELEASES_URL` | The release feed's base URL, for a deployment that hosts its own releases. |
 | `NIA_BETA_RELEASES_URL` | The beta feed's base URL, when it is not the stable feed's `beta/`. |
 | `NIA_WORKOS_CLIENT_ID` | The WorkOS client id, for a deployment with one. |
 | `NIA_HOSTED_MODELS_HOST` | Hosts allowed to serve the hosted model list. |
 | `NIA_DATA_DIR` | Where the engine keeps its data (default `~/.nia`, `%LOCALAPPDATA%\Nia`). |
-| `NIA_IPC_PORT` | The engine's local IPC port (default `27654`). |
+| `NIA_IPC_PORT` | The engine's local IPC port (default `28654`). |
 | `NIA_HARNESS` | The harness chats start on when nothing else says (default `claude-code`). |
 | `NIA_DEVICE_NAME` | The name this device is known by. |
 | `NIA_EDGE_TOKEN` | The token the engine's own services are given. |

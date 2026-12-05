@@ -1433,6 +1433,16 @@ local function to_end(list: Ref, offset: State<number>, rows: number)
 		el:scroll_to_row(rows, { align = "end" })
 	end
 	offset:set(PAST_END)
+	-- (The row the send just made may be measured a frame after it is: with
+	-- the end's room read for it too, the row lands clear of what floats
+	-- over the foot, not under it.)
+	ui.after(16, function()
+		local now = list:peek()
+		if now and rows > 0 then
+			now:scroll_to_row(rows, { align = "end" })
+		end
+		offset:set(PAST_END)
+	end)
 end
 -- The prompts sent from this window (kept across a reload): only a turn
 -- sent here holds the runway under its prompt, as Nia reserves the view

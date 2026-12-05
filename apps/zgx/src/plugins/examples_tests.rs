@@ -11,6 +11,20 @@ use zgx_script::{ScriptHost, testing::TestApp};
 
 use super::{Item, expose_own, expose_surface, json_value, records, value_json};
 
+/// What the bridge tells plugin `id`: its own state (zgx 0.2 keeps a
+/// script's state its own: the shared store is every script's, and none of a
+/// plugin's own lives there), under the unguessable name the host makes for
+/// it (`super::slot`). A plugin that hasn't loaded, or doesn't declare it,
+/// keeps nothing.
+fn tell_state(host: &ScriptHost, id: &str, name: &str, value: zgx_script::Value) {
+    super::tell_state(host, id, name, value);
+}
+
+/// What plugin `id` holds at `name` in its own state now.
+fn told(host: &ScriptHost, id: &str, name: &str) -> zgx_script::Value {
+    super::plugin_state(host, id, name).unwrap_or(zgx_script::Value::Nil)
+}
+
 fn example(id: &str) -> Item {
     from(Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins-dev").join(id), id)
 }
@@ -287,6 +301,12 @@ pub(super) fn shell_with(items: Vec<Item>, github: World) -> (TestApp, Heard) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
     let heard: Heard = Heard::default();
     let log = heard.clone();
+    // (Its own words, as the bridge publishes them once each script has
+    // loaded: its own state, not the shared store.)
+    let words: Vec<(String, zgx_script::Value)> = items
+        .iter()
+        .map(|i| (i.id().to_string(), json_value(&super::locales::read(Path::new(i.json["snapshot"].as_str().unwrap())))))
+        .collect();
     let app = TestApp::new(move |runtime| {
         let heard = log.clone();
         let host = super::lend_design_system(ScriptHost::new(runtime, path.clone()), &path);
@@ -302,23 +322,23 @@ pub(super) fn shell_with(items: Vec<Item>, github: World) -> (TestApp, Heard) {
         for item in &items {
             let id = item.id().to_string();
             expose_own(&host, &id);
-            // (Its own words, as the bridge publishes them.)
-            super::locales::publish(&host, &id, Path::new(item.json["snapshot"].as_str().unwrap()));
             for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "open_url", "setting_status", "cost"] {
                 let (heard, key) = (heard.clone(), format!("plugin.{id}.{name}"));
                 host.action(key.clone(), move |v: zgx_script::Value| heard.borrow_mut().push((key.clone(), v.to_json())));
             }
             {
-                // (Storage as the host keeps it: written, then published.)
-                let store = host.shared(&format!("plugin.{id}.store"), json_value(&serde_json::json!({})));
+                // (Storage as the host keeps it: written, then published into
+                // the plugin's own state, once it is loaded.)
+                let host2 = host.clone();
+                let id = id.clone();
                 host.action(format!("plugin.{id}.store_set"), move |v: zgx_script::Value| {
                     let json: serde_json::Value = serde_json::from_str(&v.to_json()).unwrap();
-                    let mut now: serde_json::Value = serde_json::from_str(&store.signal().with_untracked(zgx_script::Value::clone).to_json()).unwrap_or_default();
+                    let mut now: serde_json::Value = serde_json::from_str(&told(&host2, &id, "store").to_json()).unwrap_or_default();
                     if !now.is_object() {
                         now = serde_json::json!({});
                     }
                     now[json["key"].as_str().unwrap()] = json["value"].clone();
-                    store.set(json_value(&now));
+                    tell_state(&host2, &id, "store", json_value(&now));
                 });
             }
             {
@@ -329,11 +349,17 @@ pub(super) fn shell_with(items: Vec<Item>, github: World) -> (TestApp, Heard) {
                 });
             }
             fake_github(&host, &id, github.clone(), heard.clone());
-            plugins.extend(item.plugin());
+            plugins.extend(item.script());
         }
-        host.set_plugins(plugins);
+        host.set_scripts(plugins);
         host
     });
+    for (id, words) in words {
+        tell_state(&app.host, &id, "locales", words);
+    }
+    // (Reloaded after: a place builds once, and the bridge tells a plugin's
+    // own words before it runs; here they're told once its states exist.)
+    app.host.reload().unwrap();
     app.ui.scene.borrow_mut().resize(1200., 800.);
     app.frames(30);
     (app, heard)
@@ -347,7 +373,7 @@ fn publish_records(app: &TestApp, items: &[Item]) {
     };
     for item in items {
         let value = records::records_with(&item.permissions(), &item.change(), &sources);
-        app.host.shared(&format!("plugin.{}.records", item.id()), zgx_script::Value::Nil).set(json_value(&value));
+        tell_state(&app.host, item.id(), "records", json_value(&value));
     }
     app.frames(10);
 }
@@ -600,7 +626,7 @@ fn asked_repositories(run: &serde_json::Value) -> (Vec<String>, usize) {
 fn github_at_scale(world_json: serde_json::Value) -> (TestApp, Heard, World) {
     let items = vec![builtin("github")];
     let github = world(world_json);
-    let (mut app, heard) = shell_with(items.clone(), github.clone());
+    let (app, heard) = shell_with(items.clone(), github.clone());
     assert!(app.host.run_command("scale"));
     app.frames(10);
     publish_records(&app, &items);
@@ -664,7 +690,6 @@ fn sidebar_backsteps(steps: usize) -> (Vec<(usize, f32)>, TestApp) {
     let (mut app, _heard, github) = github_at_scale(json!({ "viewer": "ada", "repos_by_cwd": true, "branches": {} }));
     // As rows come into view, GitHub has their pull requests, and the
     // engine (watching what shows) tells them too.
-    let engine = app.host.shared("plugin.github.github", json_value(&json!({})));
     // (The host keeps what its watches last said, hundreds of sessions'.)
     let mut told = serde_json::Map::new();
     for n in 1..=500usize {
@@ -672,7 +697,7 @@ fn sidebar_backsteps(steps: usize) -> (Vec<(usize, f32)>, TestApp) {
         let number = (i * 10 + k) as u64;
         told.insert(format!("s{n}"), json!({ "number": number, "title": format!("PR {i}-{k}"), "url": format!("https://github.com/o/r{i}/pull/{number}"), "state": "open", "base": "main", "head": format!("r{i}-{k}"), "ci": "pending", "review": "unknown" }));
     }
-    engine.set(json_value(&serde_json::Value::Object(told.clone())));
+    tell_state(&app.host, "github", "github", json_value(&serde_json::Value::Object(told.clone())));
     app.frames(10);
     let mut arrive = |app: &mut TestApp, names: &[(String, f32)]| {
         for (name, _) in names {
@@ -683,7 +708,7 @@ fn sidebar_backsteps(steps: usize) -> (Vec<(usize, f32)>, TestApp) {
             github.borrow_mut()["branches"][&b] = branch_pr(number, "OPEN", json!({ "headRefName": b, "title": format!("PR {i}-{k}") }));
             told.insert(format!("s{n}"), json!({ "number": number, "title": format!("PR {i}-{k}"), "url": format!("https://github.com/o/r{i}/pull/{number}"), "state": "open", "base": "main", "head": b, "ci": "pending", "review": "unknown" }));
         }
-        engine.set(json_value(&serde_json::Value::Object(told.clone())));
+        tell_state(&app.host, "github", "github", json_value(&serde_json::Value::Object(told.clone())));
         let _ = app;
     };
     let rows = |app: &mut TestApp| -> Vec<(String, f32)> {
@@ -826,7 +851,7 @@ fn a_pull_request_moving_tells_only_its_own_row() {
     app.frames(120);
     let (_, a2) = reads_of(&mut app, "a2").unwrap();
     // The engine tells a1's pull request: a1's row reads it; a2's isn't told.
-    app.host.shared("plugin.github.github", json_value(&json!({}))).set(json_value(&json!({ "a1": {
+    tell_state(&app.host, "github", "github", json_value(&json!({ "a1": {
         "number": 77, "title": "From the engine", "url": "https://github.com/zeronsh/zgx/pull/77", "state": "open", "base": "main", "head": "fix/build", "ci": "passed", "review": "approved",
     } })));
     assert!(app.wait_until(|app| reads_of(app, "a1").is_some_and(|(n, _)| n == "77")), "{:?}", app.texts());
@@ -843,7 +868,7 @@ fn a_pull_request_moving_tells_only_its_own_row() {
 
 #[test]
 fn github_runs_two_gh_at_once_at_most() {
-    let (mut app, heard, github) = github_at_scale(json!({ "viewer": "ada", "repos_by_cwd": true, "branches": {} }));
+    let (app, heard, github) = github_at_scale(json!({ "viewer": "ada", "repos_by_cwd": true, "branches": {} }));
     github.borrow_mut()["hold"] = json!(true);
     let mark = runs(&heard).len();
     assert!(app.host.run_command("github/refresh"));
@@ -854,7 +879,7 @@ fn github_runs_two_gh_at_once_at_most() {
 
 #[test]
 fn github_asks_less_as_its_quota_runs_low_and_not_at_all_near_its_end() {
-    let (mut app, heard, github) = github_at_scale(json!({ "viewer": "ada", "repos_by_cwd": true, "branches": {} }));
+    let (app, heard, github) = github_at_scale(json!({ "viewer": "ada", "repos_by_cwd": true, "branches": {} }));
     let count = |from: usize| runs(&heard)[from..].iter().filter(|r| r["args"][1] == "graphql").count();
     let mark = runs(&heard).len();
     app.frames(10 * 60 * 60);
@@ -906,7 +931,7 @@ fn github_leaves_what_the_engine_watches_to_the_engine() {
     assert!(watched(&heard).contains("\"a1\""), "{}", watched(&heard));
     // The engine says a1's: shown, from there; and gh asks of it no more
     // at a half minute's pace.
-    app.host.shared("plugin.github.github", json_value(&json!({}))).set(json_value(&json!({ "a1": {
+    tell_state(&app.host, "github", "github", json_value(&json!({ "a1": {
         "number": 77, "title": "From the engine", "url": "https://github.com/zeronsh/zgx/pull/77", "state": "open", "base": "main", "head": "fix/build", "ci": "failed", "review": "unknown",
     } })));
     assert!(app.wait_until(|app| app.texts().iter().any(|t| t == "77")), "{}", app.tree());
@@ -1019,6 +1044,12 @@ const BADGE_PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72,
 /// `viewer`, and what the plugin asked: each run of gh, each link opened
 /// (`open_url`), each picture fetched (`fetch`).
 fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
+    viewer_with_storage(github, None)
+}
+
+/// `viewer_with`, its `ui.persist` saved under `storage` when there is one
+/// (two windows on one directory start from what the first saved).
+fn viewer_with_storage(github: serde_json::Value, storage: Option<PathBuf>) -> (TestApp, Heard) {
     let entry = crate::ui_dir().join("github_viewer_fixture.luau");
     let item = builtin("github");
     let github = world(github);
@@ -1027,6 +1058,10 @@ fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
     let app = TestApp::new(move |runtime| {
         // (Nia's design system lent as the app lends it, from ui/.)
         let host = super::lend_design_system(ScriptHost::new(runtime, &entry), &entry);
+        let host = match storage {
+            Some(dir) => host.storage(dir),
+            None => host,
+        };
         host.shared("zgx.window.size", zgx_script::window_size_value(600., 1200.));
         {
             // (Offline, as `offline`, and what was asked of the network heard.)
@@ -1055,8 +1090,6 @@ fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
         }
         expose_surface(&host);
         expose_own(&host, "github");
-        // (Its own words, as the bridge publishes them.)
-        super::locales::publish(&host, "github", &super::builtin_dir().join("github"));
         for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "store_set", "cost"] {
             host.action(format!("plugin.github.{name}"), |_| {});
         }
@@ -1065,9 +1098,14 @@ fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
             host.action("plugin.github.open_url", move |v: zgx_script::Value| calls.borrow_mut().push(("open_url".into(), v.to_json())));
         }
         fake_github(&host, "github", github.clone(), calls.clone());
-        host.set_plugins(item.plugin().into_iter().collect());
+        host.set_scripts(item.script().into_iter().collect());
         host
     });
+    // (Its own words, as the bridge publishes them into its own state.)
+    tell_state(&app.host, "github", "locales", json_value(&super::locales::read(&super::builtin_dir().join("github"))));
+    // (Reloaded after: a place builds once, and the bridge tells a plugin's
+    // own words before it runs; here they're told once its states exist.)
+    app.host.reload().unwrap();
     // (Room for all of it: a click lands only inside the window.)
     app.ui.scene.borrow_mut().resize(600., 1200.);
     app.frames(10);
@@ -1391,6 +1429,48 @@ fn github_s_viewer_merges_closes_and_reviews_a_pull_request() {
     app.frames(10);
     assert!(runs(&asked).iter().any(|r| ran(r, &["closePullRequest", "PR_1"])), "{:?}", runs(&asked));
     assert_eq!(app.error(), None);
+}
+
+/// How you last had a pull request go in, and whether its branch went after,
+/// are kept: a window opened later starts as the last one ended, not as any
+/// new pull request would.
+#[test]
+fn github_s_viewer_remembers_how_a_pull_request_goes_in_and_its_branch() {
+    let head = "f".repeat(40);
+    let detail = json!({
+        "title": "Add the primitives", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+        "headRefName": "nia/primitives", "baseRefName": "main", "headRefOid": head,
+        "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "viewerDidAuthor": false, "isCrossRepository": false,
+        "allCommits": { "totalCount": 3 },
+        "ci": { "state": "passed" }, "statusCheckRollup": [ { "name": "Build", "status": "COMPLETED", "conclusion": "SUCCESS" } ],
+        "reviews": [ { "author": { "login": "theo" }, "body": "", "state": "APPROVED", "submittedAt": "2026-11-01T10:00:00Z" } ],
+    });
+    let repo = json!({ "viewerPermission": "WRITE", "squashMergeAllowed": true, "mergeCommitAllowed": true, "rebaseMergeAllowed": true });
+    let github = json!({ "viewer": "ada", "pr": detail, "repo": repo });
+    let storage = tempfile::tempdir().unwrap();
+    let state = storage.path().join("state");
+    {
+        // A pull request going in by a merge commit, its branch kept after.
+        let (mut app, _) = viewer_with_storage(github.clone(), Some(state.clone()));
+        app.frames(10);
+        assert!(app.tree().contains("\"Squash and merge\""), "a new pull request starts with the first way: {}", app.tree());
+        app.click("#github-pr-merge >> role:radio \"Merge commit\"");
+        app.click("#github-pr-merge >> role:switch \"Delete the branch after\"");
+        app.frames(10);
+        assert!(app.tree().contains("\"Merge pull request\""), "{}", app.tree());
+        assert_eq!(app.error(), None);
+        app.host.save();
+    }
+    // Opened again, from what that window saved.
+    let (mut app, _) = viewer_with_storage(github, Some(state));
+    app.frames(10);
+    assert_eq!(app.error(), None);
+    let tree = app.tree();
+    assert!(tree.contains("\"Merge pull request\""), "the way last chosen: {tree}");
+    assert!(
+        tree.lines().any(|line| line.contains("switch \"Delete the branch after\"") && line.contains("unchecked")),
+        "the branch kept after, as last chosen: {tree}"
+    );
 }
 
 #[test]
@@ -1725,22 +1805,21 @@ fn board() -> (TestApp, Heard) {
             "reviewing": page(vec![row(9, "Review me", false)], None, 1),
         },
     }));
+    // (Its projects' folders: "files.read".)
+    let records = json!({ "profile": {}, "projects": {
+        "p1": { "name": "Atlas", "path": "/work/atlas", "repository": "commit:atlas", "created": 200, "here": true },
+        "p2": { "name": "Borealis", "path": "/work/borealis" },
+        // (Atlas again, newer, on another device.)
+        "p3": { "name": "atlas-box", "path": "/srv/atlas", "repository": "commit:atlas", "created": 300, "here": false },
+        // (A repository first added elsewhere: its name, this device's clone.)
+        "p4": { "name": "Cedar", "path": "/srv/cedar", "repository": "commit:cedar", "created": 100, "here": false },
+        "p5": { "name": "cedar-clone", "path": "/work/cedar", "repository": "commit:cedar", "created": 200, "here": true },
+    } });
     let app = TestApp::new(move |runtime| {
         let host = super::lend_design_system(ScriptHost::new(runtime, &entry), &entry);
         offline(&host);
         expose_surface(&host);
         expose_own(&host, "github");
-        super::locales::publish(&host, "github", &super::builtin_dir().join("github"));
-        // (Its projects' folders: "files.read".)
-        host.shared("plugin.github.records", zgx_script::Value::Nil).set(json_value(&json!({ "profile": {}, "projects": {
-            "p1": { "name": "Atlas", "path": "/work/atlas", "repository": "commit:atlas", "created": 200, "here": true },
-            "p2": { "name": "Borealis", "path": "/work/borealis" },
-            // (Atlas again, newer, on another device.)
-            "p3": { "name": "atlas-box", "path": "/srv/atlas", "repository": "commit:atlas", "created": 300, "here": false },
-            // (A repository first added elsewhere: its name, this device's clone.)
-            "p4": { "name": "Cedar", "path": "/srv/cedar", "repository": "commit:cedar", "created": 100, "here": false },
-            "p5": { "name": "cedar-clone", "path": "/work/cedar", "repository": "commit:cedar", "created": 200, "here": true },
-        } })));
         for name in ["result", "ack", "menus", "toast", "add_page", "github_watch", "open_url", "cost"] {
             host.action(format!("plugin.github.{name}"), |_| {});
         }
@@ -1753,20 +1832,29 @@ fn board() -> (TestApp, Heard) {
             host.action("plugin.github.problem", move |v: zgx_script::Value| calls.borrow_mut().push(("problem".into(), v.to_json())));
         }
         {
-            // (Storage as the host keeps it: written, then published.)
-            let (calls, store) = (calls.clone(), host.shared("plugin.github.store", json_value(&json!({}))));
+            // (Storage as the host keeps it: written, then published into its
+            // own state.)
+            let (calls, host2) = (calls.clone(), host.clone());
             host.action("plugin.github.store_set", move |v: zgx_script::Value| {
                 let json: serde_json::Value = serde_json::from_str(&v.to_json()).unwrap();
                 calls.borrow_mut().push(("store_set".into(), v.to_json()));
-                let mut now: serde_json::Value = serde_json::from_str(&store.signal().with_untracked(zgx_script::Value::clone).to_json()).unwrap_or_default();
+                let mut now: serde_json::Value = serde_json::from_str(&told(&host2, "github", "store").to_json()).unwrap_or_default();
                 now[json["key"].as_str().unwrap()] = json["value"].clone();
-                store.set(json_value(&now));
+                tell_state(&host2, "github", "store", json_value(&now));
             });
         }
         fake_github(&host, "github", github.clone(), calls.clone());
-        host.set_plugins(item.plugin().into_iter().collect());
+        host.set_scripts(item.script().into_iter().collect());
         host
     });
+    // (Its own words and records, as the bridge publishes them into its own
+    // state once the script has loaded.)
+    tell_state(&app.host, "github", "locales", json_value(&super::locales::read(&super::builtin_dir().join("github"))));
+    tell_state(&app.host, "github", "records", json_value(&records));
+    // (Reloaded after: a place builds once, and the bridge tells a plugin's
+    // own words and records before it runs; here they're told once its
+    // states exist.)
+    app.host.reload().unwrap();
     app.ui.scene.borrow_mut().resize(1100., 900.);
     app.frames(10);
     (app, asked)
@@ -1852,7 +1940,7 @@ fn github_s_page_is_titled_in_the_language_shown() {
     // Its sidebar entry follows Settings → Language as it changes: listed
     // again under the same id, in the plugin's own words.
     let items = vec![builtin("github")];
-    let (mut app, heard) = shell_hearing(items.clone());
+    let (app, heard) = shell_hearing(items.clone());
     publish_records(&app, &items);
     app.frames(10);
     let titles = |heard: &Heard| -> Vec<String> {
@@ -1936,7 +2024,7 @@ fn wallpaper_gpu_memory() {
         "list": [{ "id": "parallax-scenes", "name": manifest["name"], "status": "on", "ui": manifest["ui"], "permissions": manifest["permissions"], "allowed": manifest["permissions"], "ask": [] }],
     })));
     let parallax = std::env::var("WALLPAPER_PARALLAX").unwrap_or_else(|_| "normal".into());
-    app.host.shared("plugin.parallax-scenes.settings", zgx_script::Value::Nil).set(json_value(&json!({ "scene": "violet-dusk", "parallax": parallax })));
+    tell_state(&app.host, "parallax-scenes", "settings", json_value(&json!({ "scene": "violet-dusk", "parallax": parallax })));
     let (w, h, scale) = (1200f32, 800f32, 2f32);
     let mut gpu = GpuRenderer::new((w * scale) as u32, (h * scale) as u32).expect("an offscreen GPU");
     gpu.set_scale_factor(scale);
@@ -2068,14 +2156,14 @@ fn parallax_scenes_draws_a_new_chat_s_background_as_its_settings_say() {
         "state": "ready",
         "list": [{ "id": "parallax-scenes", "name": manifest["name"], "status": "on", "ui": manifest["ui"], "permissions": manifest["permissions"], "allowed": manifest["permissions"], "ask": [] }],
     })));
-    app.host.shared("plugin.parallax-scenes.settings", zgx_script::Value::Nil).set(json_value(&json!({ "scene": "aurora", "parallax": "normal" })));
+    tell_state(&app.host, "parallax-scenes", "settings", json_value(&json!({ "scene": "aurora", "parallax": "normal" })));
     app.host.set_state("shell_wallpaper_plugin", zgx_script::Value::from("parallax-scenes")).unwrap();
     app.frames(30);
     assert!(app.find("parallax-scene").is_some(), "its scene in the place: {}", app.tree());
     assert!(app.find(".scene-aurora").is_some(), "the scene its settings name");
     assert!(app.bounds("parallax-scene").width > 400., "it fills the background: {:?}", app.bounds("parallax-scene"));
     // Another scene set: it follows.
-    app.host.shared("plugin.parallax-scenes.settings", zgx_script::Value::Nil).set(json_value(&json!({ "scene": "wheat", "parallax": "off" })));
+    tell_state(&app.host, "parallax-scenes", "settings", json_value(&json!({ "scene": "wheat", "parallax": "off" })));
     app.frames(30);
     assert!(app.find(".scene-wheat").is_some(), "{}", app.tree());
     // Let go (Appearance's None back): the place, and the scene, go.
@@ -2101,8 +2189,8 @@ fn greeter_reads_its_settings_and_hears_each_change() {
     book.sync(&[settings::On { id: "settings-demo".into(), name: "Greeter".into(), hash: "h1".into(), builtin: false }], |_| settings::manifest_in(&snapshot));
     // Not one of Nia's own: its permission row is left out.
     assert!(!book.list().to_string().contains("screen-recording"), "{}", book.list());
-    let own = app.host.shared("plugin.settings-demo.settings", zgx_script::Value::Nil);
-    let publish = |book: &settings::Book| own.set(json_value(&serde_json::Value::Object(book.values("settings-demo"))));
+    let host = app.host.clone();
+    let publish = |book: &settings::Book| tell_state(&host, "settings-demo", "settings", json_value(&serde_json::Value::Object(book.values("settings-demo"))));
     publish(&book);
     app.frames(10);
     assert_eq!(app.text("greeter"), "Hello", "its defaults: {}", app.tree());
@@ -2739,23 +2827,37 @@ fn git_in_within(
     let calls: Heard = Heard::default();
     let heard = calls.clone();
     let played = service.clone();
+    // (Its records and own words, published into its own state once each
+    // script has loaded.)
+    let seeded = records.clone();
+    let ids_for_state: Vec<String> = items.iter().map(|i| i.id().to_string()).collect();
+    let words: Vec<(String, zgx_script::Value)> = items
+        .iter()
+        .map(|i| (i.id().to_string(), json_value(&super::locales::read(Path::new(i.json["snapshot"].as_str().unwrap())))))
+        .collect();
     let app = TestApp::new(move |runtime| {
         let host = super::lend_design_system(ScriptHost::new(runtime, &entry).limits(limits), &entry);
         host.shared("zgx.window.size", zgx_script::window_size_value(1200., 800.));
         offline(&host);
         expose_surface(&host);
+        // The app's tell (the bridge's `nia.plugin_tell` in the app): what
+        // screens/plugins tells a plugin, as a fixture's effects say it.
+        let teller = host.clone();
+        host.action("nia.plugin_tell", move |asked: zgx_script::Value| {
+            let id = asked.field("id").map(super::text).unwrap_or_default();
+            let name = asked.field("name").map(super::text).unwrap_or_default();
+            super::tell_state(&teller, &id, &name, asked.field("value").cloned().unwrap_or(zgx_script::Value::Nil));
+        });
         let mut plugins = Vec::new();
         for item in &items {
             let id = item.id().to_string();
             expose_own(&host, &id);
-            super::locales::publish(&host, &id, Path::new(item.json["snapshot"].as_str().unwrap()));
             for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "store_set", "cost", "open_url", "notify", "compose_comment"] {
                 let (calls, key) = (calls.clone(), format!("plugin.{id}.{name}"));
                 host.action(key.clone(), move |v: zgx_script::Value| calls.borrow_mut().push((key.clone(), v.to_json())));
             }
-            host.shared(&format!("plugin.{id}.records"), zgx_script::Value::Nil).set(json_value(&records));
             fake_github(&host, &id, gh.clone(), calls.clone());
-            plugins.extend(item.plugin());
+            plugins.extend(item.script());
         }
         // Menus a plugin offers others (plugin_menus), routed as the bridge
         // routes them: each plugin's items kept, each plugin told those for
@@ -2769,7 +2871,7 @@ fn git_in_within(
                 let all: Vec<zgx_script::Value> = all_menus.borrow().values().flatten().map(json_value).collect();
                 for id in &ids {
                     let mine: Vec<serde_json::Value> = super::plugin_menus::offered_to(id, &all).iter().map(value_json).collect();
-                    host.shared(&format!("plugin.{id}.menu_items"), json_value(&json!([]))).set(json_value(&json!(mine)));
+                    tell_state(&host, id, "menu_items", json_value(&json!(mine)));
                 }
             }
         };
@@ -2794,13 +2896,12 @@ fn git_in_within(
                 let Some((target, item)) = super::plugin_menus::route(&offering, &asked, &all) else { return };
                 seq.set(seq.get() + 1);
                 let context: serde_json::Value = asked.field("context").map(|c| serde_json::from_str(&c.to_json()).unwrap_or_default()).unwrap_or_default();
-                let calls_state = host2.shared(&format!("plugin.{target}.calls"), json_value(&json!([])));
-                let mut now: serde_json::Value = serde_json::from_str(&calls_state.signal().with_untracked(zgx_script::Value::clone).to_json()).unwrap_or(json!([]));
+                let mut now: serde_json::Value = serde_json::from_str(&told(&host2, &target, "calls").to_json()).unwrap_or(json!([]));
                 if !now.is_array() {
                     now = json!([]);
                 }
                 now.as_array_mut().unwrap().push(json!({ "id": format!("menu-{}", seq.get()), "kind": "menu", "item": item, "args": context }));
-                calls_state.set(json_value(&now));
+                tell_state(&host2, &target, "calls", json_value(&now));
             });
         }
         // The device's Git service: each call heard, answered as `service` says.
@@ -2822,9 +2923,19 @@ fn git_in_within(
             };
             async move { answer.map(|v| json_value(&v)) }
         });
-        host.set_plugins(plugins);
+        host.set_scripts(plugins);
         host
     });
+    for id in &ids_for_state {
+        tell_state(&app.host, id, "records", json_value(&seeded));
+    }
+    for (id, words) in words {
+        tell_state(&app.host, &id, "locales", words);
+    }
+    // (Reloaded after: a place builds once, and the bridge tells a plugin's
+    // own words and records before it runs; here they're told once its
+    // states exist.)
+    app.host.reload().unwrap();
     app.ui.scene.borrow_mut().resize(1200., 800.);
     app.frames(10);
     (app, heard, service)
@@ -2838,8 +2949,7 @@ fn tell_git(app: &mut TestApp, data: serde_json::Value) {
 
 /// `data` said `n` times at once (before the window draws again).
 fn tell_git_n(app: &mut TestApp, data: serde_json::Value, n: usize) {
-    let inbox = app.host.shared("plugin.git.inbox", json_value(&json!([])));
-    let mut now: serde_json::Value = serde_json::from_str(&inbox.signal().with_untracked(zgx_script::Value::clone).to_json()).unwrap_or(json!([]));
+    let mut now: serde_json::Value = serde_json::from_str(&told(&app.host, "git", "inbox").to_json()).unwrap_or(json!([]));
     if !now.is_array() {
         now = json!([]);
     }
@@ -2848,7 +2958,7 @@ fn tell_git_n(app: &mut TestApp, data: serde_json::Value, n: usize) {
         let seq = list.len() + 1;
         list.push(json!({ "seq": seq, "from": { "id": "box", "name": "box" }, "event": "changed", "here": false, "data": data, "at": 0 }));
     }
-    inbox.set(json_value(&now));
+    tell_state(&app.host, "git", "inbox", json_value(&now));
     app.frames(2);
 }
 
@@ -3280,22 +3390,26 @@ fn git_s_diff_comments_go_to_the_chat_s_draft_and_mark_their_lines() {
     let (k1, k2) = (one["key"].as_str().unwrap().to_owned(), range["key"].as_str().unwrap().to_owned());
     let mark = |line: &str| format!("\"{line}\" >> .diff-mark");
     let bar = |line: &str| format!("\"{line}\" >> .diff-mark-bar");
-    app.host.set_state("git_fixture.composed", json_value(&json!({ k1.clone(): { "session": "s1", "hovered": false }, k2.clone(): { "session": "s1", "hovered": false } }))).unwrap();
+    // (The fixture tells the plugin what screens/plugins tells it, as the
+    // bridge does: zgx 0.2 keeps a script's own state out of the shared
+    // store, and `nia.plugin_tell` writes the plugin's.)
+    let carried = |app: &mut TestApp, value: serde_json::Value| git_fixture(app, "composed", json_value(&value));
+    carried(&mut app, json!({ k1.clone(): { "session": "s1", "hovered": false }, k2.clone(): { "session": "s1", "hovered": false } }));
     app.frames(5);
     for line in ["+fn lines() {}", " fn lanes() {}", "-fn rows() {}", "+fn rows(n: usize) {}"] {
         assert!(app.opacity(&mark(line)) > 0.99, "{line} marked");
         assert!(app.opacity(&bar(line)) < 0.9, "{line} quiet");
     }
-    app.host.set_state("git_fixture.composed", json_value(&json!({ k1.clone(): { "session": "s1", "hovered": true }, k2.clone(): { "session": "s1", "hovered": false } }))).unwrap();
+    carried(&mut app, json!({ k1.clone(): { "session": "s1", "hovered": true }, k2.clone(): { "session": "s1", "hovered": false } }));
     app.frames(5);
     assert!(app.opacity(&bar("+fn lines() {}")) > 0.99, "its chip pointed at: lit");
     assert!(app.opacity(&bar(" fn lanes() {}")) < 0.9, "the other stays quiet");
-    app.host.set_state("git_fixture.composed", json_value(&json!({ k2: { "session": "s1", "hovered": false } }))).unwrap();
+    carried(&mut app, json!({ k2: { "session": "s1", "hovered": false } }));
     app.frames(5);
     assert!(app.opacity(&mark("+fn lines() {}")) < 0.01, "its chip taken off: no mark");
     assert!(app.opacity(&mark(" fn lanes() {}")) > 0.99);
     // Another chat's comment marks nothing here.
-    app.host.set_state("git_fixture.composed", json_value(&json!({ k1: { "session": "s2", "hovered": false } }))).unwrap();
+    carried(&mut app, json!({ k1: { "session": "s2", "hovered": false } }));
     app.frames(5);
     assert!(app.opacity(&mark("+fn lines() {}")) < 0.01);
     assert_eq!(app.error(), None);
@@ -3488,7 +3602,7 @@ fn github_puts_faces_pull_requests_and_its_menu_items_in_git_s_history() {
     let asked = runs(&heard).iter().filter(|r| ran(r, &["associatedPullRequests"])).count();
     assert_eq!(asked, 1, "one batch for the rows: {:?}", runs(&heard));
     // Its menu items, offered to Git's commit menu alone (plugin_menus)…
-    let offered = app.host.shared("plugin.git.menu_items", zgx_script::Value::Nil).signal().get().to_json();
+    let offered = told(&app.host, "git", "menu_items").to_json();
     assert!(offered.contains("View on GitHub") && offered.contains("Copy GitHub link") && offered.contains("git.commit"), "{offered}");
     // …and, chosen in Git's menu, run in GitHub's plugin with the commit.
     app.host
@@ -3811,7 +3925,7 @@ fn a_large_diff_loads_within_a_plugin_s_memory() {
     // syntax lexer's call over 8,000 lines came past a debug build's 500 ms,
     // a budget for a runaway, which this isn't. (zgx-script's tests hold
     // the budget itself.)
-    let limits = zgx_script::Limits { load: std::time::Duration::from_secs(30), call: std::time::Duration::from_secs(30), ..Default::default() };
+    let limits = zgx_script::Limits { load: Some(std::time::Duration::from_secs(30)), call: Some(std::time::Duration::from_secs(30)), ..Default::default() };
     let (mut app, _heard, _) = git_tab_within(w, None, limits);
     assert!(app.wait_until(|app| app.find("#git-diff").is_some()), "{}", app.tree());
     for _ in 0..40 {
@@ -3901,10 +4015,10 @@ fn every_list_row_hovers_by_the_design_system_s_one_recipe() {
     }
 }
 
-/// Settings, sealed from plugins (`#shell-settings`, `hook = false`), lays
-/// its pages out at their full width with plugins loaded, its rows
-/// clickable, whether plugins load before Settings opens or while it's
-/// open (the window reloads with them, as the bridge's do).
+/// Settings (`#shell-settings`: `hook = false` until zgx 0.2, which keeps
+/// nothing private) lays its pages out at their full width with plugins
+/// loaded, its rows clickable, whether plugins load before Settings opens or
+/// while it's open (the window reloads with them, as the bridge's do).
 #[test]
 fn settings_pages_lay_out_at_full_width_with_plugins_loaded() {
     let items = vec![builtin("parallax-scenes"), builtin("git"), builtin("github")];
@@ -3923,7 +4037,7 @@ fn settings_pages_lay_out_at_full_width_with_plugins_loaded() {
                     app.host.action(format!("plugin.{}.{name}", item.id()), |_| {});
                 }
             }
-            app.host.set_plugins(items.iter().filter_map(Item::plugin).collect());
+            app.host.set_scripts(items.iter().filter_map(Item::script).collect());
             app.host.reload().unwrap();
             app.frames(30);
         }
@@ -3949,6 +4063,10 @@ fn shell_with_agents(items: Vec<Item>, answer: serde_json::Value) -> (TestApp, H
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
     let heard: Heard = Heard::default();
     let log = heard.clone();
+    let words: Vec<(String, zgx_script::Value)> = items
+        .iter()
+        .map(|i| (i.id().to_string(), json_value(&super::locales::read(Path::new(i.json["snapshot"].as_str().unwrap())))))
+        .collect();
     let app = TestApp::new(move |runtime| {
         let heard = log.clone();
         let host = super::lend_design_system(ScriptHost::new(runtime, path.clone()), &path);
@@ -3961,7 +4079,6 @@ fn shell_with_agents(items: Vec<Item>, answer: serde_json::Value) -> (TestApp, H
         for item in &items {
             let id = item.id().to_string();
             expose_own(&host, &id);
-            super::locales::publish(&host, &id, Path::new(item.json["snapshot"].as_str().unwrap()));
             for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "open_url", "setting_status", "cost", "store_set", "service_call"] {
                 let (heard, key) = (heard.clone(), format!("plugin.{id}.{name}"));
                 host.action(key.clone(), move |v: zgx_script::Value| heard.borrow_mut().push((key.clone(), v.to_json())));
@@ -3977,11 +4094,17 @@ fn shell_with_agents(items: Vec<Item>, answer: serde_json::Value) -> (TestApp, H
                 };
                 async move { out }
             });
-            plugins.extend(item.plugin());
+            plugins.extend(item.script());
         }
-        host.set_plugins(plugins);
+        host.set_scripts(plugins);
         host
     });
+    for (id, words) in words {
+        tell_state(&app.host, &id, "locales", words);
+    }
+    // (Reloaded after: a place builds once, and the bridge tells a plugin's
+    // own words before it runs; here they're told once its states exist.)
+    app.host.reload().unwrap();
     app.ui.scene.borrow_mut().resize(1200., 800.);
     app.frames(30);
     (app, heard)
@@ -3989,15 +4112,14 @@ fn shell_with_agents(items: Vec<Item>, answer: serde_json::Value) -> (TestApp, H
 
 /// An event in plugin `id`'s inbox, as the bridge brings one (this device's).
 fn tell(app: &mut TestApp, id: &str, event: &str, data: serde_json::Value) {
-    let inbox = app.host.shared(&format!("plugin.{id}.inbox"), json_value(&json!([])));
-    let mut now: serde_json::Value = serde_json::from_str(&inbox.signal().with_untracked(zgx_script::Value::clone).to_json()).unwrap_or(json!([]));
+    let mut now: serde_json::Value = serde_json::from_str(&told(&app.host, id, "inbox").to_json()).unwrap_or(json!([]));
     if !now.is_array() {
         now = json!([]);
     }
     let list = now.as_array_mut().unwrap();
     let seq = list.len() + 1;
     list.push(json!({ "seq": seq, "from": { "id": "this-mac", "name": "This Mac" }, "event": event, "here": true, "data": data, "at": 0 }));
-    inbox.set(json_value(&now));
+    tell_state(&app.host, id, "inbox", json_value(&now));
     app.frames(5);
 }
 
@@ -4134,7 +4256,7 @@ end)
         "new_chat": { "status": "sent", "chat": "c9", "id": "m2" },
         "answer": { "refuse": "not_found: That chat isn't waiting on a question" },
     });
-    let (mut app, heard) = shell_with_agents(vec![item], answers);
+    let (app, heard) = shell_with_agents(vec![item], answers);
     assert_eq!(app.error(), None);
     app.frames(10);
     let asked: Vec<serde_json::Value> = said(&heard, "agents").iter().map(|s| serde_json::from_str(s).unwrap()).collect();

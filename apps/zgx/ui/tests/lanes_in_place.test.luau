@@ -270,22 +270,32 @@ local function footer_words(app: any): string
 	return table.concat(out)
 end
 
-test("a new side chat's footer is the chat page's: access, where it works, the model, all as its parent", function()
+test("a new side chat's composer is the chat page's: where it works on the footer, the branch at its other end, the model on the pill, all as its parent", function()
 	local app = open()
 	app:click('#session-lanes >> role:button "New side chat"')
 	app:frames(40)
-	-- The parent's access, and where it works as a picker (it isn't made yet).
+	-- The parent's access, where it works as a picker (it isn't made yet),
+	-- and the branch it runs on.
 	expect(app:has('.side-chat-tab >> role:button "Access"')).to_be(true)
 	expect(footer_words(app)).to_contain("Supervised")
+	expect(app:has('.side-chat-tab >> role:button "Work in"')).to_be(true)
 	expect(app:has('.side-chat-tab >> role:button "Branch"')).to_be(true)
 	expect(footer_words(app)).to_contain("atlas")
 	expect(footer_words(app)).to_contain("main")
-	-- In the chat page's order: access, place, then the model.
+	-- In the chat page's order: where it works leads the footer, the access
+	-- mode follows it, the branch closes the other end, and the model is on
+	-- the pill's foot, above the footer and before Send.
 	local function x(target: string): number
 		return tonumber((app:tree(target):match(" (%-?%d+),%-?%d+ %d+x%d+"))) or -1
 	end
-	local a, b, m = x('.side-chat-tab >> role:button "Access"'), x('.side-chat-tab >> role:button "Branch"'), x('.side-chat-tab >> role:button "Model"')
-	expect(a < b and b < m).to_be(true)
+	local function y(target: string): number
+		return tonumber((app:tree(target):match(" %-?%d+,(%-?%d+) %d+x%d+"))) or -1
+	end
+	local tab = ".side-chat-tab >> "
+	expect(x(tab .. 'role:button "Work in"') < x(tab .. 'role:button "Access"')).to_be(true)
+	expect(x(tab .. 'role:button "Access"') < x(tab .. 'role:button "Branch"')).to_be(true)
+	expect(y(tab .. 'role:button "Model"') < y(tab .. 'role:button "Branch"')).to_be(true)
+	expect(x(tab .. 'role:button "Model"') < x(tab .. 'role:button "Send message"')).to_be(true)
 	-- Sent as it stands: made where its parent is (no place of its own), with
 	-- the parent's access.
 	app:type('.side-chat-tab >> role:textbox', "hi")
@@ -374,7 +384,7 @@ test("a side chat's access and place picks stick per chat and go with its first 
 	expect(calls(app)).to_contain(`place:{chat}:p2:d:feature:/zephyr:`)
 	expect(calls(app)).to_contain(`pick:{chat}:claude-code/opus-5.5:claude-code:high:edits:worktree`)
 	-- Made: where it works is said, no longer picked.
-	expect(app:has('.side-chat-tab >> role:button "Branch"')).to_be(false)
+	expect(app:has('.side-chat-tab >> role:button "Work in"')).to_be(false)
 	expect(app:has('.side-chat-tab >> "Branch feature"')).to_be(true)
 end)
 
@@ -382,7 +392,7 @@ test("a side chat that's made shows where it works, fixed, and its own access", 
 	local app = open()
 	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
 	app:frames(30)
-	expect(app:has('.side-chat-tab >> role:button "Branch"')).to_be(false)
+	expect(app:has('.side-chat-tab >> role:button "Work in"')).to_be(false)
 	expect(app:has('.side-chat-tab >> "Branch feature"')).to_be(true)
 	expect(footer_words(app)).to_contain("Auto-accept edits")
 	app:type('.side-chat-tab >> role:textbox', "next")

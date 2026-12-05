@@ -1299,14 +1299,16 @@ impl Engine {
 
         // A daemon exists to serve this port, so a bind failure is fatal here —
         // unlike the headed app, which can still work over its in-process
-        // transport (see `serve_ipc`).
+        // transport (see `serve_ipc`). A port taken by something else is not
+        // a failure: the engine serves on the next free one and says which.
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel();
         let service: Arc<dyn RpcService> = Arc::new(HeadlessRpc {
             inner: runtime.core().rpc_service(),
             doc_host: runtime.core().doc_host.clone(),
             stop_tx,
         });
-        let server = serve_ipc(config.ipc_port, &config.data_dir, service).await?;
+        let (served_port, server) =
+            serve_ipc_or_next(config.ipc_port, &config.data_dir, service).await?;
         // Only a port this process actually serves goes to agents: the
         // injected MCP server must dial back into THIS engine. (Its bearer
         // first: a run revived on boot waits on the port, then reads both.)
@@ -1324,7 +1326,7 @@ impl Engine {
         {
             tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `nia mcp`");
         }
-        runtime.core().sessions.set_ipc_port(config.ipc_port);
+        runtime.core().sessions.set_ipc_port(served_port);
         update_trial::prove_and_commit(runtime.core(), &config);
         let corruption_watch =
             watch_store_corruption(runtime.core().doc_host.store().path().to_path_buf(), false);
@@ -1443,17 +1445,64 @@ async fn shutdown_signal() -> std::io::Result<()> {
 /// [`InstanceLock`]), so rotating the file before binding cannot strand
 /// another engine's clients — and a client that sees the port open always
 /// finds the new token already published.
+///
+/// The port asked for, or an error: the engine serves on exactly this one.
+/// Returns the port served on.
 pub async fn serve_ipc(
     port: u16,
     data_dir: &Path,
     service: std::sync::Arc<dyn nia_rpc::RpcService>,
-) -> std::io::Result<tokio::task::JoinHandle<()>> {
+) -> std::io::Result<(u16, tokio::task::JoinHandle<()>)> {
     let tokens = nia_rpc::ipc_auth::issue_tokens(data_dir)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!(port, "IPC server listening");
-    Ok(tokio::spawn(nia_rpc::serve_ws_listener_scoped(
+    // Which port it ended up on, said in its data dir: whoever talks to
+    // this engine asks there, not at the port it wished for.
+    let _ = nia_launch::publish_port(data_dir, port);
+    let server = tokio::spawn(nia_rpc::serve_ws_listener_scoped(
         listener, service, tokens,
-    )))
+    ));
+    Ok((port, server))
+}
+
+/// The port asked for, or the next free one after it when something else
+/// holds it: another Nia install, or an unrelated program that took the
+/// port. A taken port must not stop the engine (and leave the app mute).
+///
+/// Which port it ended up on is said in `{data_dir}/ipc-port`
+/// ([`nia_launch::publish_port`]), so the app that started it finds it
+/// there.
+pub async fn serve_ipc_or_next(
+    port: u16,
+    data_dir: &Path,
+    service: std::sync::Arc<dyn nia_rpc::RpcService>,
+) -> std::io::Result<(u16, tokio::task::JoinHandle<()>)> {
+    // The tokens first, before any port opens: a client that sees the port
+    // open must find the new token already published (the caller holds
+    // the data dir, so rotating the file strands nobody).
+    let tokens = nia_rpc::ipc_auth::issue_tokens(data_dir)?;
+    let mut last = std::io::Error::other("no free IPC port");
+    for candidate in port..port.saturating_add(nia_launch::PORT_SEARCH) {
+        match tokio::net::TcpListener::bind(("127.0.0.1", candidate)).await {
+            Ok(listener) => {
+                if candidate != port {
+                    tracing::warn!(
+                        port,
+                        served = candidate,
+                        "the IPC port was taken; serving on the next free one"
+                    );
+                }
+                tracing::info!(port = candidate, "IPC server listening");
+                let _ = nia_launch::publish_port(data_dir, candidate);
+                let server = tokio::spawn(nia_rpc::serve_ws_listener_scoped(
+                    listener, service, tokens,
+                ));
+                return Ok((candidate, server));
+            }
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
 }
 
 /// Best-effort human name for this device's registry row.

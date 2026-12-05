@@ -528,7 +528,6 @@ function M.view(): Node
 				search.anchor("signing_keys", signing_keys.section()),
 				-- Signing out, last: out of plugins' reach.
 				ui.column {
-					hook = false,
 					w_full = true,
 					search.anchor(
 						"sign_out",

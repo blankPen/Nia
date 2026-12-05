@@ -78,3 +78,17 @@ test("an engine too old for this interface: restarted, then the way back to Stab
 	app:frames(10)
 	expect(app:has("#engine-update")).to_be(false)
 end)
+
+-- No engine at all, and none coming (src/engine_update.rs says why in
+-- `engine.problem`): the reason is shown, so the app is not a mute
+-- window.
+test("no engine, and none coming: the reason is said", function()
+	local app = open()
+	app:set_state("engine.problem", { problem = "no_engine" })
+	expect(app:wait('role:status >> ~"Nia has no engine to start."', { timeout_ms = 15000 })).to_be(true)
+	expect(app:has("#engine-problem")).to_be(true)
+	-- An engine again: the reason goes.
+	app:set_state("engine.problem", { problem = nil })
+	app:frames(10)
+	expect(app:has("#engine-problem")).to_be(false)
+end)

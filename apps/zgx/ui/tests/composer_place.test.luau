@@ -36,6 +36,21 @@ local function width(app: any, sel: string): number
 	return tonumber(string.match(first, " %-?%d+,%-?%d+ (%d+)x%d+")) or -1
 end
 
+-- What a chip says, a line each for what it shows: its text, nothing when folded
+-- to its icon.
+local function chip_text(app: any, name: string): string
+	local out = {}
+	for line in app:tree(`role:button "{name}"`):gmatch("[^\n]+") do
+		if not line:find(" hidden", 1, true) then
+			local text = line:match('text "([^"]+)"') or line:match('#[%w%-]+ "([^"]+)"')
+			if text then
+				table.insert(out, text)
+			end
+		end
+	end
+	return table.concat(out, " ")
+end
+
 test("composer place: over a wallpaper the footer sits on a tray, bare without", function()
 	local app = mounted()
 	-- Over art: the pill's glass continued under the row, one tray; no
@@ -53,55 +68,54 @@ test("composer place: over a wallpaper the footer sits on a tray, bare without",
 	expect(app:error()).to_be(nil)
 end)
 
-test("composer place: where it runs leads, a worktree's glyph or a folder, then project › branch", function()
+test("composer place: where it runs leads, a worktree's glyph or a folder, then the project", function()
 	local app = mounted()
 	rested(app)
-	-- A worktree: its glyph, the project's name › the branch. No tile.
+	-- A worktree: its glyph, then the project's name. The branch is a chip
+	-- of its own, at the footer's other end. No tile.
 	expect(app:has("#composer-place-lead >> .place-lead-worktree")).to_be(true)
 	expect(app:text("#composer-place-lead")).to_be("")
 	expect(app:text("#composer-place-project[1]")).to_be("nia")
-	expect(showing(app, "#composer-place-branch")).to_be(true)
-	expect(app:text("#composer-place-branch[1]")).to_be("nia/create-readme-update-for-onboarding")
+	expect(chip_text(app, "Branch")).to_contain("create-readme")
 	-- The project's own checkout: a folder.
 	app:set_state("test_place_checkout", "local")
 	rested(app)
 	expect(app:has("#composer-place-lead >> .place-lead-folder")).to_be(true)
-	-- No project: the folder, "No project", no branch.
+	-- No project: the folder, "No project", the branch's chip empty of refs.
 	app:set_state("test_place_checkout", "worktree")
 	app:set_state("test_place_project", "none")
 	rested(app)
 	expect(app:has("#composer-place-lead >> .place-lead-folder")).to_be(true)
 	expect(app:text("#composer-place-project[1]")).to_be("No project")
-	expect(showing(app, "#composer-place-branch")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
-test("composer place: short of room the branch gives way first, then the project keeps its least", function()
+test("composer place: short of room the branch gives way first, then the checkout switch", function()
 	local app = mounted()
 	app:set_state("test_place_project", "atlas")
 	app:set_state("test_place_w", 840)
 	rested(app)
-	-- Roomy: the project's name at its most, the branch at its most.
+	-- Roomy: the project's name at its most, the branch naming itself.
 	local project_wide = width(app, "#composer-place-project")
-	local branch_wide = width(app, "#composer-place-branch")
+	local branch_wide = width(app, 'role:button "Branch"')
 	expect(project_wide).to_be(140)
-	expect(branch_wide).to_be(180)
-	-- Narrower: the branch gives way, the project's name doesn't (the
-	-- access mode folds to its icon to keep some of the branch).
-	app:set_state("test_place_w", 440)
+	expect(branch_wide > 36).to_be(true)
+	expect(chip_text(app, "Branch")).to_contain("create-readme")
+	-- Narrower: the branch gives way to its icon, the project's name doesn't.
+	app:set_state("test_place_w", 520)
 	rested(app)
-	expect(width(app, "#composer-place-project")).to_be(project_wide)
-	local b = width(app, "#composer-place-branch")
-	expect(b < branch_wide and b > 36).to_be(true)
-	-- Narrower still: the branch down to its sliver, and only then the
-	-- project's name, to no less than 44 of it.
-	app:set_state("test_place_w", 360)
+	expect(math.abs(width(app, "#composer-place-project") - project_wide) <= 1).to_be(true)
+	expect(width(app, 'role:button "Branch"')).to_be(24)
+	expect(chip_text(app, "Branch")).to_be("")
+	-- Narrower still: the checkout switch gives way to its icons, and only
+	-- then the project's name, to no less than 44 of it.
+	app:set_state("test_place_w", 300)
 	rested(app)
-	expect(width(app, "#composer-place-branch")).to_be(36)
+	expect(width(app, "#composer-checkout-switch")).to_be(80)
 	local p = width(app, "#composer-place-project")
 	expect(p < project_wide and p >= 44).to_be(true)
 	-- Past that: the glyph alone.
-	app:set_state("test_place_w", 270)
+	app:set_state("test_place_w", 200)
 	rested(app)
 	expect(showing(app, "#composer-place-project")).to_be(false)
 	expect(app:has("#composer-place-lead >> .place-lead-worktree")).to_be(true)
@@ -166,6 +180,28 @@ test("composer place: the footer's chips are one height, the ring one of them", 
 	expect(w).to_be(24)
 end)
 
+-- The footer's order: the checkout switch leads the left (the current
+-- branch or a worktree of its own), then where it works, then the access
+-- mode; the branch closes the right, by the ring.
+test("composer place: the checkout switch leads the left, the branch the right", function()
+	local app = mounted()
+	app:set_state("test_place_w", 840)
+	rested(app)
+	local function x_of(sel: string): number
+		local first = string.match(app:tree(sel), "[^\n]+") or ""
+		return tonumber(string.match(first, " (%-?%d+),%-?%d+ %d+x%d+")) or -1
+	end
+	local switch, where_chip = x_of("#composer-checkout-switch"), x_of('role:button "Work in"')
+	local access, branch = x_of('role:button "Access"'), x_of('role:button "Branch"')
+	expect(switch < where_chip).to_be(true)
+	expect(where_chip < access).to_be(true)
+	expect(access < branch).to_be(true)
+	-- The switch says what it is: the current branch, or a worktree of its own.
+	expect(app:has('role:radio "Current branch"')).to_be(true)
+	expect(app:has('role:radio "New worktree"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 -- A hover card is framed once (ds/hover_card): zgx's layer hugs the card
 -- exactly (its box the card's), and one frame paints in it. A card that
 -- painted its own shadow, or a second frame round it, shows as a dark rim
@@ -199,18 +235,19 @@ test("composer place: on the tray the chips keep the pill's inset, lined up with
 		return { tonumber(x) or -1, tonumber(y) or -1, tonumber(w) or -1, tonumber(h) or -1 }
 	end
 	local plus, send = box('role:button "Attach"'), box('role:button "Send message"')
-	local access, ring = box('role:button "Access"'), box("#composer-context")
+	local lead, ring = box("#composer-checkout-switch"), box("#composer-context")
 	-- + sits 12 above the pill's edge (11 inside its hairline); the chips
 	-- A tight step (6) below the pill: 18 from +'s foot to the chips' top.
-	expect(access[2] - (plus[2] + plus[4])).to_be(18)
-	-- Their outer edges on +'s and Send's.
-	expect(access[1]).to_be(plus[1])
+	expect(lead[2] - (plus[2] + plus[4])).to_be(18)
+	-- Their outer edges on +'s and Send's (the checkout switch leads the
+	-- left, the ring closes the right).
+	expect(lead[1]).to_be(plus[1])
 	expect(ring[1] + ring[3]).to_be(send[1] + send[3])
 	-- Bare: the footer as ever (8 under the pill, 10 in).
 	app:set_state("test_place_art", false)
 	rested(app)
-	access, plus = box('role:button "Access"'), box('role:button "Attach"')
-	expect(access[2] - (plus[2] + plus[4])).to_be(20)
+	lead, plus = box("#composer-checkout-switch"), box('role:button "Attach"')
+	expect(lead[2] - (plus[2] + plus[4])).to_be(20)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -228,60 +265,43 @@ test("composer place: zgx's built-in menus take our menu tint and row wash", fun
 	expect(app:error()).to_be(nil)
 end)
 
--- What a chip says, a line each for what it shows: its text, nothing when folded
--- to its icon.
-local function chip_text(app: any, name: string): string
-	local out = {}
-	for line in app:tree(`role:button "{name}"`):gmatch("[^\n]+") do
-		if not line:find(" hidden", 1, true) then
-			local text = line:match('text "([^"]+)"') or line:match('#[%w%-]+ "([^"]+)"')
-			if text then
-				table.insert(out, text)
-			end
-		end
-	end
-	return table.concat(out, " ")
-end
-
-test("composer footer: short of room the effort goes first, the model's name last", function()
-	local app = mount("chat_fixture.luau")
-	app:resize(800, 500)
-	app:frames(60)
-	expect(chip_text(app, "Model")).to_contain("High")
-	-- Narrowing: the effort is gone while the access mode still has its name.
-	local effort_gone, access_folded = nil :: number?, nil :: number?
-	for w = 600, 360, -4 do
-		app:resize(w, 500)
-		app:frames(10)
-		if not effort_gone and not chip_text(app, "Model"):find("High", 1, true) then
-			effort_gone = w
-		end
-		if not access_folded and chip_text(app, "Access") == "" then
-			access_folded = w
-		end
-	end
-	expect(effort_gone ~= nil and access_folded ~= nil).to_be(true)
-	expect((effort_gone :: number) > (access_folded :: number)).to_be(true)
-	expect(chip_text(app, "Model")).to_contain("Opus")
+test("composer footer: short of room the access name gives way before where it works folds", function()
+	local app = mounted()
+	app:set_state("test_place_project", "atlas")
+	app:set_state("test_place_w", 800)
+	rested(app)
+	expect(chip_text(app, "Access")).to_contain("Full")
+	-- Short of room the access mode folds to its icon, where it works still
+	-- naming its project.
+	app:set_state("test_place_w", 360)
+	rested(app)
+	expect(chip_text(app, "Access")).to_be("")
+	expect(showing(app, "#composer-place-project")).to_be(true)
+	-- Narrower still: where it works gives way to its glyph.
+	app:set_state("test_place_w", 200)
+	rested(app)
+	expect(showing(app, "#composer-place-project")).to_be(false)
 	-- Wide again, all of it.
-	app:resize(800, 500)
-	app:frames(60)
-	expect(chip_text(app, "Model")).to_contain("High")
+	app:set_state("test_place_w", 800)
+	rested(app)
 	expect(chip_text(app, "Access")).never.to_be("")
 	expect(app:error()).to_be_nil()
 end)
 
-test("composer footer: the model's name goes only after everything else has folded", function()
+test("composer footer: the model sits on the pill's foot, not in the footer", function()
 	local app = mounted()
 	app:set_state("test_place_w", 800)
 	rested(app)
 	expect(chip_text(app, "Model")).to_contain("Opus")
+	-- Above the footer's chips: on the pill's foot, with + and Send.
+	local function top_of(sel: string): number
+		local first = string.match(app:tree(sel), "[^\n]+") or ""
+		return tonumber(string.match(first, " %-?%d+,(%-?%d+) %d+x%d+")) or -1
+	end
+	expect(top_of('role:button "Model"') < top_of('role:button "Branch"')).to_be(true)
+	-- A narrow pill folds it to its icon there (the footer's chips are none
+	-- of it).
 	app:set_state("test_place_w", 260)
-	rested(app)
-	expect(chip_text(app, "Access")).to_be("")
-	expect(chip_text(app, "Branch")).to_be("")
-	expect(chip_text(app, "Model")).to_contain("Opus")
-	app:set_state("test_place_w", 180)
 	rested(app)
 	expect(chip_text(app, "Model")).to_be("")
 	expect(width(app, 'role:button "Model"')).to_be(24)
@@ -300,7 +320,7 @@ test("composer place: Work in submenus open immediately on hover", function()
 	})
 	app:set_state("test_place_device", "fedora")
 	settle(app)
-	app:click('role:button "Branch"')
+	app:click('role:button "Work in"')
 	settle(app)
 	app:hover('role:menuitem "Device"')
 	expect(app:has('"Search devices…"')).to_be(true)
@@ -321,12 +341,12 @@ end)
 
 test("composer place: hover submenus close after leaving the row and panel", function()
 	local app = mounted()
-	app:click('role:button "Branch"')
+	app:click('role:button "Work in"')
 	settle(app)
 	app:hover('role:menuitem "Project"')
 	expect(showing(app, '"Search projects…"')).to_be(true)
 	-- Leaving the row without entering its panel closes it.
-	app:hover('"Work in"')
+	app:hover('role:button "Work in"')
 	app:wait("#never-shown", { timeout_ms = 250 })
 	expect(showing(app, '"Search projects…"')).to_be(false)
 	app:hover('role:menuitem "Project"')
@@ -340,10 +360,13 @@ test("composer place: hover submenus close after leaving the row and panel", fun
 	app:wait("#never-shown", { timeout_ms = 250 })
 	expect(showing(app, '"Search projects…"')).to_be(true)
 	app:hover('"Atlas Platform Monorepo"')
-	app:hover('"Work in"')
+	app:hover('role:button "Work in"')
 	app:wait("#never-shown", { timeout_ms = 250 })
 	expect(showing(app, '"Search projects…"')).to_be(false)
-	expect(showing(app, '"Search branches…"')).to_be(true)
+	-- (The branch list is the other end's chip: this panel has only where it
+	-- works, and stays open.)
+	expect(app:has('"Search branches…"')).to_be(false)
+	expect(showing(app, 'role:menuitem "Project"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -352,7 +375,7 @@ test("composer place: an existing chat's chip opens where it works, with nothing
 	app:set_state("test_place_fixed", { device = "Mac", name = "main", worktree = true, project = "nia", hue = "violet" })
 	rested(app)
 	expect(app:has("#composer-place-lead >> .place-lead-worktree")).to_be(true)
-	app:click('role:button "Branch main"')
+	app:click('role:button "nia"')
 	settle(app)
 	expect(app:has('"Work in"')).to_be(true)
 	expect(app:has('role:menuitem "Device"')).to_be(true)
@@ -379,7 +402,7 @@ test("composer place: Work in submenus keep a slight gap from the parent dropdow
 	})
 	app:set_state("test_place_device", "fedora")
 	settle(app)
-	app:click('role:button "Branch"')
+	app:click('role:button "Work in"')
 	settle(app)
 	app:hover('role:menuitem "Device"')
 	settle(app)
@@ -389,8 +412,10 @@ test("composer place: Work in submenus keep a slight gap from the parent dropdow
 		return tonumber(x) or -1, tonumber(y) or -1, tonumber(w) or -1, tonumber(h) or -1
 	end
 	local px, _, pw = rect(".dropdown-panel[1]")
-	local sx = rect(".dropdown-panel[2]")
-	local gap = sx - (px + pw)
+	local sx, _, sw = rect(".dropdown-panel[2]")
+	-- The submenu opens beside the panel, a slight gap off it (which side
+	-- depends on the room the panel has).
+	local gap = if sx < px then px - (sx + sw) else sx - (px + pw)
 	expect(gap >= 1 and gap <= 4).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

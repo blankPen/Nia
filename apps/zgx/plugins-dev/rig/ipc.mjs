@@ -10,7 +10,7 @@
 // The port picks the rig engine (A1 27891, A2 27892, B 27893) and so its
 // data dir's ipc-token; --data names another engine's data dir. Stream
 // methods print one JSON line per item and exit after N (or when the stream
-// ends). Never the production engine (27654).
+// ends). Never the production engine (28654).
 
 import { Ipc, engineByPort } from "./lib.mjs";
 

@@ -334,7 +334,7 @@ pub fn install(host: &ScriptHost) {
     }
 
     let m = mcp.clone();
-    host.async_action("mcp.refresh", move |_| {
+    crate::plugins::app_async_action(&host, "mcp.refresh", move |_| {
         let m = m.clone();
         async move {
             let reply = engine::get().call("RefreshMcpServers", json!({})).await?;
@@ -346,7 +346,7 @@ pub fn install(host: &ScriptHost) {
     });
 
     let m = mcp.clone();
-    host.async_action("mcp.upsert", move |args| {
+    crate::plugins::app_async_action(&host, "mcp.upsert", move |args| {
         let m = m.clone();
         let params = normalize_upsert_body(value_json(&args));
         { let allowed = crate::plugins::preview::refuse("mcp.upsert"); async move {
@@ -360,7 +360,7 @@ pub fn install(host: &ScriptHost) {
     });
 
     let m = mcp.clone();
-    host.async_action("mcp.set_enabled", move |args| {
+    crate::plugins::app_async_action(&host, "mcp.set_enabled", move |args| {
         let m = m.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let enabled = matches!(args.field("enabled"), Some(Value::Bool(true)));
@@ -380,7 +380,7 @@ pub fn install(host: &ScriptHost) {
     });
 
     let m = mcp.clone();
-    host.async_action("mcp.delete", move |args| {
+    crate::plugins::app_async_action(&host, "mcp.delete", move |args| {
         let m = m.clone();
         let id = match args.field("id") {
             Some(v) => text(&v),
@@ -402,7 +402,7 @@ pub fn install(host: &ScriptHost) {
     // The person's answer to what an agent asked (only this app can give
     // it: the engine refuses it from an agent's token or another device).
     let m = mcp.clone();
-    host.async_action("mcp.resolve_request", move |args| {
+    crate::plugins::app_async_action(&host, "mcp.resolve_request", move |args| {
         let m = m.clone();
         let id = args.field("id").map(|v| text(&v)).unwrap_or_default();
         let approve = matches!(args.field("approve"), Some(Value::Bool(true)));
@@ -422,7 +422,7 @@ pub fn install(host: &ScriptHost) {
     });
 
     let m = mcp.clone();
-    host.async_action("mcp.disconnect_auth", move |args| {
+    crate::plugins::app_async_action(&host, "mcp.disconnect_auth", move |args| {
         let m = m.clone();
         let id = match args.field("id") {
             Some(v) => text(&v),
@@ -442,7 +442,7 @@ pub fn install(host: &ScriptHost) {
     });
 
     let m = mcp.clone();
-    host.async_action("mcp.cancel_auth", move |args| {
+    crate::plugins::app_async_action(&host, "mcp.cancel_auth", move |args| {
         let m = m.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let flow_id = args
@@ -468,7 +468,7 @@ pub fn install(host: &ScriptHost) {
     });
 
     let m = mcp;
-    host.async_action("mcp.start_auth", move |args| {
+    crate::plugins::app_async_action(&host, "mcp.start_auth", move |args| {
         let m = m.clone();
         let id = match args.field("id") {
             Some(v) => text(&v),
@@ -763,7 +763,7 @@ mod tests {
                 "mcp.disconnect_auth",
                 "mcp.resolve_request",
             ] {
-                host.async_action(name, |_| async { Ok(Value::Nil) });
+                crate::plugins::app_async_action(&host, name, |_| async { Ok(Value::Nil) });
             }
             host
         });

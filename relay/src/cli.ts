@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const DEFAULT_HOST = "127.0.0.1";
-export const DEFAULT_PORT = 27641;
+export const DEFAULT_PORT = 28641;
 /// Where a foreground `nia-relay` keeps its database, next to the app's data.
 export const DEFAULT_DATA_DIR = join(homedir(), ".nia");
 /// The systemd unit's data directory (`DEPLOY.md`'s production layout).

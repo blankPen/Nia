@@ -260,6 +260,54 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A room's answer to an HTTPS pull (`GET /registry/{group}/rows?since=`).
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullBody {
+    seq: u64,
+    /// Whether the rows are the WHOLE state or a delta from the cursor.
+    ///
+    /// Optional on purpose: a relay that does not say it (an older one — the
+    /// Node relay's `/rows` answer left the field out for a long time) still
+    /// gives a readable body, and the answer is derivable from the cursor and
+    /// the room's head. Requiring it made every pull of such a relay
+    /// unparseable, so the HTTPS fallback — the only way a device learns
+    /// about another's rows while its socket is down — did nothing at all.
+    full: Option<bool>,
+    #[serde(default)]
+    gc_floor: u64,
+    rows: Vec<RegistryRow>,
+    #[serde(default)]
+    presence: HashMap<String, i64>,
+}
+
+/// A pull, read and settled: `full` decided.
+struct Pull {
+    seq: u64,
+    full: bool,
+    gc_floor: u64,
+    rows: Vec<RegistryRow>,
+    presence: HashMap<String, i64>,
+}
+
+/// Read a pull body, deciding `full` the way the WS hello does when the
+/// room does not say it: the cursor is behind the room's GC horizon, or
+/// ahead of its head — the room lost state, and the answer is a whole one,
+/// not a delta.
+fn parse_pull(body: &str, since: u64) -> Result<Pull, serde_json::Error> {
+    let pull = serde_json::from_str::<PullBody>(body)?;
+    let full = pull
+        .full
+        .unwrap_or(since < pull.gc_floor || since > pull.seq);
+    Ok(Pull {
+        seq: pull.seq,
+        full,
+        gc_floor: pull.gc_floor,
+        rows: pull.rows,
+        presence: pull.presence,
+    })
+}
+
 // ── the client ──────────────────────────────────────────────────────────────
 
 /// A live registry-room membership for one [`RegistryDoc`].
@@ -954,37 +1002,25 @@ impl Actor {
             }
             let since = lock(&doc).cursor();
             match transport.fetch(since).await {
-                Ok(body) => {
-                    #[derive(serde::Deserialize)]
-                    #[serde(rename_all = "camelCase")]
-                    struct PullBody {
-                        seq: u64,
-                        full: bool,
-                        gc_floor: u64,
-                        rows: Vec<RegistryRow>,
-                        #[serde(default)]
-                        presence: HashMap<String, i64>,
-                    }
-                    match serde_json::from_str::<PullBody>(&body) {
-                        Ok(pull) => {
-                            let mut d = lock(&doc);
-                            d.apply_state(pull.seq, pull.full, pull.gc_floor, pull.rows);
-                            drop(d);
-                            let now = tokio::time::Instant::now();
-                            let mut map = lock(&presence);
-                            for (device, at) in pull.presence {
-                                map.insert(device, (at, now));
-                            }
-                            drop(map);
-                            stats.synced.store(true, Relaxed);
-                            stats.last_pushed_ms.store(epoch_ms(), Relaxed);
-                            let _ = events.send(RegistryEvent::Applied);
+                Ok(body) => match parse_pull(&body, since) {
+                    Ok(pull) => {
+                        let mut d = lock(&doc);
+                        d.apply_state(pull.seq, pull.full, pull.gc_floor, pull.rows);
+                        drop(d);
+                        let now = tokio::time::Instant::now();
+                        let mut map = lock(&presence);
+                        for (device, at) in pull.presence {
+                            map.insert(device, (at, now));
                         }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "registry: http pull body unparseable");
-                        }
+                        drop(map);
+                        stats.synced.store(true, Relaxed);
+                        stats.last_pushed_ms.store(epoch_ms(), Relaxed);
+                        let _ = events.send(RegistryEvent::Applied);
                     }
-                }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "registry: http pull body unparseable");
+                    }
+                },
                 Err(err) => {
                     tracing::warn!(error = %err, "registry: http pull failed; will retry");
                 }
@@ -1074,3 +1110,74 @@ impl Actor {
 
 #[cfg(any(test, feature = "mock-server"))]
 pub mod mock_server;
+
+#[cfg(test)]
+mod pull_tests {
+    use super::*;
+
+    fn row(id: &str) -> RegistryRow {
+        serde_json::from_value(serde_json::json!({
+            "kind": "chats",
+            "id": id,
+            "seq": 1,
+            "deleted": false,
+            "fields": { "title": "One" },
+            "clocks": { "title": "0000000170000000000-000000-dev" },
+        }))
+        .expect("row deserializes")
+    }
+
+    /// A room that says whether its rows are the whole state: the pull is
+    /// read as it is given.
+    #[test]
+    fn a_room_that_says_is_taken_at_its_word() {
+        let body = serde_json::json!({
+            "seq": 7,
+            "full": true,
+            "gcFloor": 0,
+            "rows": [row("c1")],
+        })
+        .to_string();
+        let pull = parse_pull(&body, 3).expect("pull parses");
+        assert_eq!(pull.seq, 7);
+        assert!(pull.full);
+        assert_eq!(pull.rows.len(), 1);
+    }
+
+    /// A room that does NOT say (the Node relay's `/rows` answer left the
+    /// field out): the pull still reads, and the answer is derived — the
+    /// cursor behind the room's head is a delta, ahead of it (the room lost
+    /// state) is the whole state.
+    #[test]
+    fn a_room_that_does_not_say_is_still_read() {
+        let body = serde_json::json!({
+            "seq": 7,
+            "gcFloor": 0,
+            "rows": [row("c1")],
+        })
+        .to_string();
+        let pull = parse_pull(&body, 3).expect("pull parses");
+        assert_eq!(pull.seq, 7);
+        assert!(!pull.full, "a cursor behind the room's head is a delta");
+        assert_eq!(pull.rows.len(), 1);
+
+        let pull = parse_pull(&body, 9).expect("pull parses");
+        assert!(pull.full, "a cursor ahead of the room's head is the whole state");
+    }
+
+    /// A room that GC'd past the cursor: the pull is the whole state, or the
+    /// rows between the horizon and the cursor are gone for good.
+    #[test]
+    fn a_cursor_behind_the_horizon_is_the_whole_state() {
+        let body = serde_json::json!({
+            "seq": 7,
+            "gcFloor": 5,
+            "rows": [],
+        })
+        .to_string();
+        let pull = parse_pull(&body, 2).expect("pull parses");
+        assert!(pull.full);
+        assert_eq!(pull.gc_floor, 5);
+    }
+}
+

@@ -245,10 +245,21 @@ export function createRelay(options: RelayOptions = {}): Relay {
         const since = Number(url.searchParams.get("since") ?? "0");
         const cursor = Number.isFinite(since) && since >= 0 ? since : 0;
         if (request.method === "GET" && wantsRows) {
+          // The WS hello's exact delta answer, as JSON: `full` says the rows
+          // are the whole state (the client's cursor is behind the room's, or
+          // ahead of it — the room lost state), not a delta from it. Without
+          // it the client's pull body cannot be read at all (it requires the
+          // field), and the HTTPS fallback — the only way a device learns
+          // about another's rows while its socket is down — was dead.
+          const seq = store.seq();
+          const gcFloor = store.gcFloor();
+          const full = cursor < gcFloor || cursor > seq;
           send(response, 200, {
-            seq: store.seq(),
-            gcFloor: store.gcFloor(),
+            seq,
+            gcFloor,
+            full,
             rows: store.rowsSince(cursor),
+            presence: Object.fromEntries(hub.presenceOf(rowsGroup)),
           });
           return;
         }
@@ -546,7 +557,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
 
 /** `node src/server.ts` — the self-hosted default. */
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const port = Number(process.env.NIA_RELAY_PORT ?? 27641);
+  const port = Number(process.env.NIA_RELAY_PORT ?? 28641);
   const host = process.env.NIA_RELAY_HOST ?? "127.0.0.1";
   const database = process.env.NIA_RELAY_DB ?? "nia-relay.sqlite";
   const relay = createRelay({ database });

@@ -135,12 +135,12 @@ pub fn install(host: &ScriptHost) {
         });
     }
     let a = updates.clone();
-    host.async_action("updates.run", move |args| {
+    crate::plugins::app_async_action(&host, "updates.run", move |args| {
         let a = a.clone();
         async move { a.run(args).await }
     });
     let a = updates;
-    host.async_action("updates.apply_nia", move |args| {
+    crate::plugins::app_async_action(&host, "updates.apply_nia", move |args| {
         let a = a.clone();
         async move { a.apply_nia(args).await }
     });

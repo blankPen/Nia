@@ -23,7 +23,7 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<!-- The self-hosted relay this app talks to. Empty means the relay on
-	     the device itself (http://127.0.0.1:27641). -->
+	     the device itself (http://127.0.0.1:28641). -->
 	<key>NIARelayURL</key>
 	<string></string>
 	<!-- The WorkOS client id to sign in with, when the deployment has one.

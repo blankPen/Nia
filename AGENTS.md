@@ -9,7 +9,7 @@ Nia —— 本地优先的多设备编码代理控制器。你在这台机器上
 ## 两个 Cargo workspace
 
 - **根 workspace**（`Cargo.toml`）：33 个 crate + `apps/nia`。`apps/nia` 产出两个二进制：`nia`（CLI/引擎内联，headless 用）与 `nia-engine`（后台引擎助手）。
-- **`apps/zgx`**：桌面应用，**独立的 workspace，有自己的 `Cargo.lock`**。它依赖 zgx 框架的固定 rev（`apps/zgx/Cargo.toml` 里 `zgx = { git = "https://github.com/zeronsh/zgx", rev = "95e8d09…" }`），zgx 带 `[patch.crates-io]`，所以两个 workspace 不能合。编译出的二进制叫 `nia-zgx`，打包成 `Nia.app` 后里面的可执行文件才叫 `nia`。
+- **`apps/zgx`**：桌面应用，**独立的 workspace，有自己的 `Cargo.lock`**。它依赖 zgx 框架的固定 rev（`apps/zgx/Cargo.toml` 里 `zgx = { git = "https://github.com/blankPen/zgx", rev = "8f1ef9a…" }`，是我们自己维护的 fork，从上游同步后手动 bump rev），zgx 带 `[patch.crates-io]`，所以两个 workspace 不能合。编译出的二进制叫 `nia-zgx`，打包成 `Nia.app` 后里面的可执行文件才叫 `nia`。
 
 ## 常用命令
 
@@ -37,7 +37,7 @@ Luau 界面测试需要 zgx 的 CLI（`zgx test ui`）：
 
 ```bash
 REV=$(sed -n 's/^zgx = .*rev = "\([0-9a-f]*\)".*/\1/p' apps/zgx/Cargo.toml)
-cargo install --locked --git https://github.com/zeronsh/zgx --rev "$REV" \
+cargo install --locked --git https://github.com/blankPen/zgx --rev "$REV" \
   zgx-script --bin zgx --features inspect --root ~/zgx-cli
 scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx   # 全部 Luau 用例
 scripts/ci/test-zgx.sh rust                   # 桌面端单测，已知失败自动跳过
@@ -66,7 +66,7 @@ diff -u apps/ios/Nia/Core/Generated/nia_core.swift <dir>/nia_core.swift
 
 ## 架构要点
 
-- **进程模型**：桌面 app **不链接引擎**，通过 localhost IPC（发布版 27654 / 开发版 27871）连一个 detached 的后台引擎。关掉 app 不停引擎，引擎空闲后自己退出。`crates/launch`、`apps/zgx/src/engine/manager.rs`。
+- **进程模型**：桌面 app **不链接引擎**，通过 localhost IPC（发布版 28654 / 开发版 28871）连一个 detached 的后台引擎。关掉 app 不停引擎，引擎空闲后自己退出。`crates/launch`、`apps/zgx/src/engine/manager.rs`。
 - **认证与工作区是两个状态机**：`AuthState`（`SignedOut`/`NeedsOrganization`/`SignedIn`，会变）与 `WorkspaceScope`（`Local`/`Synced`/`Development`，引擎启动时定下，不再变）。引擎不会因为登录状态变化就换存储库或挂上在线传输。
 - **存储**：`~/.nia`（Windows `%LOCALAPPDATA%\Nia`）。`Local` scope 用 `profiles/local/`，`Synced` 用 `orgs/{org_id}/{user_id}/`。会话文档是 Loro CRDT（`crates/doc`）+ SQLite，跨设备同步在 `crates/sync`。
 - **协议与文档**：`crates/proto` 是线上类型（引擎与客户端共享）；`crates/doc` 是会话文档与命令载荷。设备间经 relay 传密文。

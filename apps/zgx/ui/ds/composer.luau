@@ -1,23 +1,24 @@
 -- Nia's composer, from the design system's parts: a pill holding the
--- draft, + on the left to attach, the microphone and Send on the right;
--- under it a footer of chips the same size: the access mode (with plan
--- mode's switch in its panel) and where it works (a folder or worktree,
--- the project › the branch, its panel choosing the device and checkout too)
--- on the left; on the right the model, and a ring for how much of its
--- context is used (hovered, a card of the numbers). Over a wallpaper (a new
--- chat's art) the pill's glass continues under the footer as a tray, so
--- the chips sit on the composer rather than on the art. The
+-- draft, + on the left to attach, the model, the microphone and Send on the
+-- right (as T3Code's foot has them); under it a footer of chips the same
+-- size: where it works (a folder or worktree, the project › the branch, its
+-- panel choosing the device and checkout too) on the left; on the right the
+-- access mode (with plan mode's switch in its panel), and a ring for how
+-- much of its context is used (hovered, a card of the numbers). Over a
+-- wallpaper (a new chat's art) the pill's glass continues under the footer
+-- as a tray, so the chips sit on the composer rather than on the art. The
 -- footer keeps to one line: short of room, it folds a step at a time:
 -- "Plan" goes, then the access mode's name (leaving its icon, in the accent
--- while plan mode is on), then the branch's, leaving its icon at the left. Its geometry is Nia's
--- (crates/ui/src/composer.rs): 26-point corners, 28-point round controls,
--- one 49-point line while the draft fits beside the controls.
+-- while plan mode is on), then the branch's, leaving its icon at the left.
+-- Its geometry is Nia's (crates/ui/src/composer.rs): 26-point corners,
+-- 28-point round controls, one 49-point line while the draft fits beside
+-- the controls.
 --
--- Past that (or always, with `expanded`, as a new chat's is) it opens out:
--- the text on top, growing with it from 76 to 260 points and scrolling past
--- that, the controls in a row beneath. The pill grows from its bottom edge
--- (it sits at the foot of a column), the controls stay put, and only the
--- text moves.
+-- Past that (or always, with `expanded`, as every chat's is now) it opens
+-- out: the text on top, growing with it from 76 to 260 points and scrolling
+-- past that, the controls in a row beneath. The pill grows from its bottom
+-- edge (it sits at the foot of a column), the controls stay put, and only
+-- the text moves.
 --
 -- Everything else is in the pill or behind it. In it, over the draft: the
 -- cargo (ds/composer_cargo: what the message carries, as chips), or what
@@ -39,6 +40,7 @@ local FadeText = require("@self/fade_text")
 local Tile = require("@self/tile")
 local Dropdown = require("@self/dropdown")
 local ModelPicker = require("@self/model_picker")
+local Segmented = require("@self/segmented")
 local Switch = require("@self/switch")
 local Menu = require("@self/menu")
 local IconButton = require("@self/icon_button").IconButton
@@ -329,18 +331,18 @@ export type Props = {
 }
 
 -- How wide where-it-works stays before the access mode folds: its project's
--- name (to PROJECT_MAX) and BRANCH_KEEP of the branch's, with the chip's
--- own room (its padding, the glyph, the gaps, the chevron); until
--- the name is measured, BRANCH_MIN. And the footer's side padding and gap
--- (snug, space.1).
-local BRANCH_MIN = 156
-local BRANCH_KEEP, PLACE_CHROME = 72, 50
+-- name (to PROJECT_MAX) and the device's, with the chip's own room (its
+-- padding, the glyph, the gaps, the chevron); until the name is measured,
+-- PLACE_MIN.
+local PLACE_MIN = 156
+local PLACE_CHROME = 50
+-- The place chip with nothing but its glyph, as the last fold counts it.
+local PLACE_ALONE = 28
 -- The project's name in that chip: at least this much of it stays, and it
--- grows to at most this. The branch's at most, and the sliver of it that
--- stays (fading) once the access mode has folded: the branch gives way
--- first, to that, then the name to its least, then the chip folds to its
--- glyph. (Never a bare "›" with nothing after it.)
-local PROJECT_MIN, PROJECT_MAX, BRANCH_MAX, BRANCH_FLOOR = 44, 140, 180, 36
+-- grows to at most this. Short of room, the name gives way to its least,
+-- then the chip folds to its glyph. (Never a bare "›" with nothing after
+-- it.)
+local PROJECT_MIN, PROJECT_MAX = 44, 140
 -- The device's name before them: how wide at most, kept before the access
 -- mode folds, and least.
 local DEVICE_MAX, DEVICE_KEEP, DEVICE_MIN = 120, 72, 36
@@ -353,7 +355,12 @@ local CHIP_H, CHIP_RADIUS = 24, "$radius.lg"
 -- chip): centred by their capitals, lowercase reads low beside a glyph. (A
 -- margin under them of twice that: their box stays centred, a point up.)
 local LIFT = "$nia.space.hair"
-type Folded = { level: number, access_at: { [string]: number }, where_icon: number?, model_at: { [string]: number }? }
+type Folded = {
+	level: number,
+	access_at: { [string]: number },
+	branch_at: { [string]: number },
+	switch_at: { [string]: number },
+}
 local FOOTER_SIDES, FOOTER_GAP = 20, 4
 -- With cargo or a question over the draft, the draft keeps the strip's
 -- `below` over it (the theme's; read as the composer is built) rather than
@@ -817,25 +824,22 @@ local function ring(used: number | () -> number, usage: (() -> Usage?)?, side: (
 end
 
 -- Where it works, as a line: where it runs (a worktree's glyph, or a
--- folder: a local checkout's, or no project's), the project's name ›
--- the branch. No project: the folder and "No project". The branch gives
--- way first as room runs short, to a sliver, then the name, to
--- PROJECT_MIN; folded, the glyph alone. Its ink is the chip's own (the
--- chevron a step quieter), so the chip's hover lifts all of it.
+-- folder: a local checkout's, or no project's), then the project's name.
+-- No project: the folder and "No project". As room runs short the name
+-- gives way, to PROJECT_MIN; folded, the glyph alone. Its ink is the
+-- chip's own, so the chip's hover lifts all of it.
 type Place = {
 	-- The device it runs on, by name (nil: none to say).
 	device: (() -> string?)?,
 	-- The project (nil: none named), and whether it works in one at all.
 	project: () -> Project?,
 	in_project: () -> boolean,
-	branch: () -> string,
 	-- Where it runs off the branch: "worktree", or nil (a local checkout).
 	glyph: () -> Icon.Name?,
 	folded: () -> boolean,
-	-- Told the name's own width as it's laid out (the footer's fold reads it).
-	-- What the line takes of the name and the branch: their own widths, or 0
-	-- for one it doesn't show.
-	on_measures: ((name: number, branch: number, device: number) -> ())?,
+	-- Told the name's own width as it's laid out (the footer's fold reads it):
+	-- the width it takes of it, or 0 when it doesn't show it.
+	on_measures: ((name: number, device: number) -> ())?,
 }
 local function place_line(p: Place): { Child }
 	local function has_project(): boolean
@@ -848,26 +852,22 @@ local function place_line(p: Place): { Child }
 	local function unfolded(): boolean
 		return not p.folded()
 	end
-	-- The name's and the branch's own widths, measured unseen: each keeps
-	-- its least of itself, or all of a shorter one (never padded out).
-	local natural, branch_natural, device_natural = ui.ref(), ui.ref(), ui.ref()
+	-- The name's own width, measured unseen: it keeps its least of itself,
+	-- or all of a shorter one (never padded out).
+	local natural, device_natural = ui.ref(), ui.ref()
 	local function device_name(): string
 		return if p.device then p.device() or "" else ""
 	end
 	local function has_device(): boolean
 		return device_name() ~= ""
 	end
-	local function branch_min(): number
-		return math.min(BRANCH_FLOOR, math.ceil(branch_natural.width or BRANCH_FLOOR))
-	end
 	if p.on_measures then
 		local on_measures = p.on_measures
 		ui.effect(function()
-			local name_w, branch_w = natural.width, branch_natural.width
-			if name_w and branch_w then
+			local name_w = natural.width
+			if name_w then
 				on_measures(
 					if has_project() or not p.in_project() then name_w else 0,
-					if p.in_project() then branch_w else 0,
 					if has_device() then (device_natural.width or 0) + PLACE_CHEVRON else 0
 				)
 			end
@@ -882,16 +882,6 @@ local function place_line(p: Place): { Child }
 		ui.text {
 			name,
 			ref = natural,
-			absolute = true,
-			left = 0,
-			top = 0,
-			opacity = 0,
-			pointer_events = "none",
-			aria_hidden = true,
-		},
-		ui.text {
-			p.branch,
-			ref = branch_natural,
 			absolute = true,
 			left = 0,
 			top = 0,
@@ -951,36 +941,6 @@ local function place_line(p: Place): { Child }
 			max_w = PROJECT_MAX,
 			shrink = 1,
 			fade = 16,
-		}),
-		ui.show(function(): boolean
-			return unfolded() and p.in_project()
-		end, ui.row {
-			shrink = 1000,
-			-- (Its chevron, its glyph and the branch's sliver: under that it
-			-- doesn't go, the name giving way instead.)
-			min_w = function(): number
-				return (if has_project() then 14 else 0) + branch_min()
-			end :: any,
-			overflow = "hidden",
-			gap = "$space.1",
-			items = "center",
-			ui.show(has_project, ui.div {
-				shrink = 0,
-				color = "$text.disabled",
-				aria_hidden = true,
-				-- (A heavier stroke: at 10 pt the plain one read as a typed "›".)
-				Icon { name = "alt-arrow-right-bold", size = 10 },
-			}),
-			FadeText {
-				p.branch,
-				roll = true,
-				id = "composer-place-branch",
-				mb = LIFT,
-				min_w = branch_min :: any,
-				max_w = BRANCH_MAX,
-				shrink = 1,
-				fade = 16,
-			},
 		}),
 	}
 end
@@ -1064,16 +1024,19 @@ return ui.component(function(props: Props): Node
 	local head_h_seen = kept("head_h", 0)
 	local trailing_seen = kept("trailing_w", 0)
 	local footer_w = kept("footer_w", 0)
-	local right_w = kept("right_w", 0)
-	local model_w = kept("model_w", 0)
+	local ring_w = kept("ring_w", 0)
 	local access_w = kept("access_w", 0)
-	local where_w = kept("where_w", 0)
+	-- The branch chip (the footer's right end): its own width, at the fold
+	-- it is at.
+	local branch_chip_w = kept("branch_chip_w", 0)
+	-- The checkout switch (the footer's left end): its own width, at the
+	-- fold it is at.
+	local switch_w = kept("switch_w", 0)
 	local name_w = kept("name_w", 0)
-	local branch_w = kept("branch_w", 0)
 	local device_w = kept("device_w", 0)
-	-- (The line has said what it takes: until then, BRANCH_MIN.)
+	-- (The line has said what it takes: until then, PLACE_MIN.)
 	local place_known = kept("place_known", false)
-	local folded = kept("fold", { level = 0, access_at = {} } :: Folded)
+	local folded = kept("fold", { level = 0, access_at = {}, branch_at = {}, switch_at = {} } :: Folded)
 	local function measure(into: State<number>, axis: "w" | "h"): (size: Size, _el: Element) -> ()
 		return function(size: Size, _el: Element)
 			local v = if axis == "w" then size.w else size.h
@@ -1083,15 +1046,12 @@ return ui.component(function(props: Props): Node
 		end
 	end
 
-	local function place_measures(name: number, branch: number, device: number)
+	local function place_measures(name: number, device: number)
 		if math.abs(name_w:peek() - name) >= 0.5 then
 			name_w:set(name)
 		end
 		if math.abs(device_w:peek() - device) >= 0.5 then
 			device_w:set(device)
-		end
-		if math.abs(branch_w:peek() - branch) >= 0.5 then
-			branch_w:set(branch)
 		end
 		if not place_known:peek() then
 			place_known:set(true)
@@ -1357,107 +1317,177 @@ return ui.component(function(props: Props): Node
 		local on = if type(below) == "function" then below() else below == true
 		return if on then "bottom" else "top"
 	end
+	-- In a project, its refs: the branch chip's list. With none, no refs to
+	-- pick: the chip says so (a folder, "No project"), and opens on where to
+	-- work alone.
+	local project = props.project
+	local function in_project(): boolean
+		return project == nil or project:get() ~= NO_PROJECT
+	end
+	-- The project chosen, as the projects list it (nil: none, or none named:
+	-- a caller with no projects).
+	local function chosen_project(): Project?
+		if not project or not props.projects or not in_project() then
+			return nil
+		end
+		local v = project:get()
+		for _, pr in list_of(props.projects) :: { Project } do
+			if pr.value == v then
+				return pr
+			end
+		end
+		return nil
+	end
+	-- Where it runs off the branch: a worktree, or (nil) the project's own
+	-- checkout.
+	local function runs_in(): Icon.Name?
+		local chosen = chosen_project()
+		if chosen and chosen.plain then
+			return nil
+		end
+		local checkout = props.checkout
+		return if checkout and checkout:get() == "local" then nil else "worktree"
+	end
+	-- The checkout switch (the footer's left end): the current branch or a
+	-- worktree of its own, as a switch between the two. (The panel's checkout
+	-- row says the same, with the project's own reasons.)
+	-- An existing chat's place is fixed: there is nothing to switch. A folder
+	-- with no git has only itself to work in: no switch.
+	local function switch_shown(): boolean
+		if not props.checkout or (props.branch_fixed and props.branch_fixed() ~= nil) then
+			return false
+		end
+		local chosen = chosen_project()
+		if chosen and chosen.plain then
+			return false
+		end
+		return in_project()
+	end
 	-- The footer folds a step at a time as it runs short of room, the
-	-- fullest that fits: 0, all of it; 1, the model without its effort; 2,
-	-- the access mode without "Plan" too; 3, the access mode's icon alone; 4,
-	-- where it works as its icon too; 5, the model's icon alone. Until 4 where
-	-- it works keeps the project's name and BRANCH_KEEP of the branch's
-	-- (`where_min`, fading past it).
+	-- fullest that fits: 0, all of it; 1, the access mode without "Plan"; 2,
+	-- the access mode's icon alone; 3, the branch to its icon and where it
+	-- works down to its least (the project's name to PROJECT_MIN); 4, the
+	-- checkout switch to its icons alone; 5, where it works as its glyph too.
+	-- The model is not in the footer (it sits on the pill's foot, folding on
+	-- its own), so it takes no step of this ladder.
 	--
-	-- Its measures: the footer's width, the right group's, and each chip's.
-	-- A chip's width at each of its folds is kept from when it was last at
-	-- that fold; a fold not yet measured is tried, and measured.
+	-- Its measures: the footer's width, the ring's, and each chip's. A chip's
+	-- width at each of its folds is kept from when it was last at that fold;
+	-- a fold not yet measured is tried, and measured. A folded chip's width
+	-- is read untracked, and looked at again a frame on when it changes: a
+	-- fold that read its own shaping back would run on inside the layout,
+	-- which then cannot settle. Where it works is not measured laid out at
+	-- all: its width (its name's and device's, measured unseen, with the
+	-- chip's own room) is computed.
 	--
 	-- Kept (`folded`), so one made again (a reload) starts at the fold it
 	-- was at, its measures known, rather than unfolded until its chips are
 	-- measured again.
 	-- What where-it-works keeps before the access mode folds: the project's
-	-- name (to its most) and some of the branch (none without a project).
-	-- Folded to the access mode's icon (2), it may go further: the branch
-	-- to its sliver, the name to its least.
-	-- What a footer's fold makes of the chips on the left, and of the model.
-	local function left_fold(lv: number): number
-		return math.clamp(lv - 1, 0, 3)
+	-- name (to its most). Folded to the access mode's icon (2), it may go
+	-- further: the name to its least.
+	-- What a footer's fold makes of the access mode, of where it works, and
+	-- of the branch chip at the other end.
+	local function access_fold(lv: number): number
+		return math.min(lv, 2)
 	end
-	local function model_fold(lv: number): number
-		return if lv == 0 then 0 elseif lv >= 5 then 2 else 1
+	-- The branch chip (the footer's right end): its name, then its icon
+	-- alone, as the access mode's folds.
+	local function branch_fold(lv: number): number
+		return if lv >= 3 then 2 else 0
+	end
+	-- The checkout switch (the footer's left end): its two labels, then its
+	-- two icons alone.
+	local function switch_fold(lv: number): number
+		return if lv >= 4 then 2 else 0
+	end
+	local function where_folded(lv: number): boolean
+		return lv >= 5
 	end
 	local function where_min(lv: number): number
+		if where_folded(lv) then
+			return PLACE_ALONE
+		end
 		if not place_known:get() then
-			return BRANCH_MIN
+			return PLACE_MIN
 		end
-		local n, b, d = name_w:get(), branch_w:get(), device_w:get()
-		if lv >= 2 then
-			return PLACE_CHROME + math.min(n, PROJECT_MIN) + math.min(b, BRANCH_FLOOR) + math.min(d, DEVICE_MIN + PLACE_CHEVRON)
+		local n, d = name_w:get(), device_w:get()
+		if lv >= 3 then
+			return PLACE_CHROME + math.min(n, PROJECT_MIN) + math.min(d, DEVICE_MIN + PLACE_CHEVRON)
 		end
-		return PLACE_CHROME + math.min(n, PROJECT_MAX) + math.min(b, BRANCH_KEEP) + math.min(d, DEVICE_KEEP + PLACE_CHEVRON)
+		return PLACE_CHROME + math.min(n, PROJECT_MAX) + math.min(d, DEVICE_KEEP + PLACE_CHEVRON)
 	end
 	local was = folded:peek()
 	local access_at: { [number]: number } = {}
 	for k, v in was.access_at do
 		access_at[tonumber(k) :: number] = v
 	end
-	local where_icon: number? = was.where_icon
-	local model_at: { [number]: number } = {}
-	for k, v in was.model_at or {} do
-		model_at[tonumber(k) :: number] = v
+	local branch_at: { [number]: number } = {}
+	for k, v in was.branch_at do
+		branch_at[tonumber(k) :: number] = v
 	end
-	-- (What the model's chip says: another pick, its other folds measure again.)
-	local model_says: string? = nil
+	local switch_at: { [number]: number } = {}
+	for k, v in was.switch_at do
+		switch_at[tonumber(k) :: number] = v
+	end
 	local level = was.level
 	-- Bumped a frame after trying a fold not yet measured: its chip may lay
 	-- out no wider or narrower (the access mode without "Plan" when plan
 	-- mode is off), so no measure changes to look again by.
 	local tried = ui.use_state(0)
+	-- Bumped as a folded chip's width changes (the fold reads those
+	-- untracked): it looks at the widths it now has a frame on, never in
+	-- the layout that measured them.
+	local recheck = ui.use_state(0)
 	-- (Asked by the fold, started by the effect after it: a timer made in a
 	-- computed lasts only until its next run.)
 	local retry = false
 	local fold = ui.computed(function(): number
 		tried:get()
-		local f, r, m = footer_w:get(), right_w:get(), model_w:get()
-		-- (Not laid out yet: as it was.)
-		if f <= 0 or r <= 0 or m <= 0 then
+		recheck:get()
+		local f, ring_now = footer_w:get(), ring_w:get()
+		-- (Not laid out yet: as it was. A footer with no context ring
+		-- measures 0 there, and folds on the chips alone.)
+		if f <= 0 then
 			return level
 		end
-		local a = if props.access then access_w:get() else 0
-		local w = if props.branch then where_w:get() else 0
-		if (props.access and a <= 0) or (props.branch and w <= 0) then
+		-- (The folded chips' widths are read untracked: they change when the
+		-- fold shapes them, and a fold that read its own shaping back would
+		-- run on inside a layout that cannot settle. The room they must fit
+		-- in is what is tracked.)
+		local a = if props.access then access_w:peek() else 0
+		local b = if props.branch then branch_chip_w:peek() else 0
+		-- (The switch, where it is shown at all: an existing chat's place is
+		-- fixed, and there is nothing to switch.)
+		local s = if switch_shown() then switch_w:peek() else 0
+		if (props.access and a <= 0) or (props.branch and b <= 0) or (switch_shown() and s <= 0) then
 			return level
 		end
-		local says = `{props.model:get()}/{props.effort:get()}`
-		if says ~= model_says then
-			if model_says ~= nil then
-				table.clear(model_at)
-			end
-			model_says = says
-		end
-		access_at[math.min(left_fold(level), 2)] = a
-		-- (Its widest: with no room at all it's squeezed under the icon's width.)
-		if left_fold(level) >= 3 then
-			where_icon = math.max(where_icon or 0, w)
-		end
-		model_at[model_fold(level)] = m
-		-- The footer's room: less its sides, what's on the right but the model,
-		-- and the gaps.
-		local chips = (if props.branch then 1 else 0) + (if props.access then 1 else 0)
-		local room = f - FOOTER_SIDES - FOOTER_GAP * math.max(chips, 1) - (r - m)
+		access_at[access_fold(level)] = a
+		branch_at[branch_fold(level)] = b
+		-- (The width as the fold just laid it out: a frame on, the recheck
+		-- above reads it again under the fold the chips are then at.)
+		switch_at[switch_fold(level)] = s
 		-- What fold `lv` takes; nil, not yet measured.
 		local function needs(lv: number): number?
-			local left = left_fold(lv)
-			local access_w = access_at[math.min(left, 2)]
-			local where_w = if not props.branch then 0 elseif left >= 3 then where_icon else where_min(left)
-			local chip_w = model_at[model_fold(lv)]
-			if access_w == nil or where_w == nil or chip_w == nil then
+			local access_now = if props.access then access_at[access_fold(lv)] else 0
+			local branch_now = if not props.branch then 0 else branch_at[branch_fold(lv)]
+			local where_now = if not props.branch then 0 else where_min(lv)
+			local switch_now = if not switch_shown() then 0 else switch_at[switch_fold(lv)]
+			if access_now == nil or where_now == nil or branch_now == nil or switch_now == nil then
 				return nil
 			end
-			return access_w + where_w + chip_w
+			-- Its gaps: between the footer's two groups, and within them (the
+			-- left's switch, place and access; the right's branch and ring).
+			local gaps = 1 + (if switch_shown() then 2 else 1) + (if props.branch then 1 else 0)
+			return switch_now + where_now + access_now + branch_now + ring_now + FOOTER_SIDES + FOOTER_GAP * gaps
 		end
 		-- Unfolding needs a little more than folding took, so a width at
 		-- the edge cannot flicker.
 		local next = 5
-		for lv = 0, 4 do
+		for lv = 0, 5 do
 			local need = needs(lv)
-			if need == nil or need + (if lv < level then 8 else 0) <= room then
+			if need == nil or need + (if lv < level then 8 else 0) <= f then
 				next = lv
 				break
 			end
@@ -1480,11 +1510,24 @@ return ui.component(function(props: Props): Node
 		for k, v in access_at do
 			at[tostring(k)] = v
 		end
-		local chip_at: { [string]: number } = {}
-		for k, v in model_at do
-			chip_at[tostring(k)] = v
+		local bat: { [string]: number } = {}
+		for k, v in branch_at do
+			bat[tostring(k)] = v
 		end
-		folded:set { level = now, access_at = at, where_icon = where_icon, model_at = chip_at }
+		local sat: { [string]: number } = {}
+		for k, v in switch_at do
+			sat[tostring(k)] = v
+		end
+		folded:set { level = now, access_at = at, branch_at = bat, switch_at = sat }
+	end)
+	ui.effect(function()
+		-- (Written so the widths are what it depends on.)
+		local _ = access_w:get() + branch_chip_w:get() + switch_w:get()
+		-- (A frame on, never in this one: the layout that measured them is
+		-- the one that would not settle.)
+		ui.after(16, function()
+			recheck:set(recheck:peek() + 1)
+		end)
 	end)
 
 	local model = ui.presence(side, function(at: string): Node
@@ -1505,8 +1548,10 @@ return ui.component(function(props: Props): Node
 			placement = { side = at, align = "end", offset = 6 },
 			open_with = props.open_model,
 			showing = props.model_open,
+			-- (The pill's foot: short of room, its name (and then its
+			-- effort) gives way to the icon, as the footer's chips did.)
 			fold = function(): number
-				return model_fold(fold:get())
+				return if narrow() then 2 else 0
 			end,
 		}
 	end)
@@ -1518,7 +1563,7 @@ return ui.component(function(props: Props): Node
 		local plan = props.plan
 		access = Dropdown {
 			fold = function()
-				return math.min(left_fold(fold:get()), 2)
+				return access_fold(fold:get())
 			end,
 			accent = if plan
 				then function()
@@ -1540,7 +1585,10 @@ return ui.component(function(props: Props): Node
 				end
 				else nil,
 			extra = if plan then plan_row(plan) else nil,
-			placement = { side = "bottom", align = "start", offset = 6 },
+			-- (At the footer's left end: its panel opens up from a session's
+			-- foot, and down over a new chat's art, its left edge on the
+			-- chip's so it stays in the window.)
+			placement = { side = side(), align = "start", offset = 6 },
 		}
 	end
 	local mic = ui.show(dictating, Button {
@@ -1640,7 +1688,6 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				-- What an agent may do is the person's to say: no plugin
 				-- reaches these.
-				hook = false,
 				gap = "$space.2",
 				items = "center",
 				Button { locale.t("ds.composer.deny"), size = "sm", tone = "ghost", on_click = props.on_deny },
@@ -2295,6 +2342,9 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",
+				-- The model, on the pill's foot as T3Code has it, before the
+				-- microphone and Send (where it is picked for this message).
+				model,
 				if spoken then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
 				ui.show(function()
@@ -2321,17 +2371,18 @@ return ui.component(function(props: Props): Node
 	local footer_on_tray: (() -> boolean)? = nil
 	do
 		local left: { Child } = {}
+		-- (The branch chip, at the footer's right end.)
+		local right_branch: Node? = nil
+		-- (The checkout switch, at the footer's left end.)
+		local switch: Node? = nil
 		local over_art = props.over_art
 		-- Over art, the footer sits on a tray (the pill's glass under it).
 		local function on_tray(): boolean
 			return over_art ~= nil and over_art()
 		end
 		footer_on_tray = on_tray
-		-- The access mode first, then where it works.
-		if access then
-			-- (Out of plugins' reach: it says what the agent may do unasked.)
-			table.insert(left, ui.div { on_resize = measure(access_w, "w"), shrink = 0, hook = false, access })
-		end
+		-- The checkout switch leads the left, then where it works and the
+		-- access mode; the branch closes the right, by the ring.
 		if props.branch then
 			local checkout = props.checkout
 			local picker_corridor = if checkout or props.device or props.project then Menu.corridor() else nil
@@ -2349,51 +2400,8 @@ return ui.component(function(props: Props): Node
 					)
 					else nil
 			end
-			-- In a project, its refs: the branch chip, its search and its
-			-- branches. With none, no refs to pick: the chip says so (a folder,
-			-- "No project"), and opens on where to work alone. One dropdown
-			-- either way, so its panel stays open as the project changes.
-			local project = props.project
-			local function in_project(): boolean
-				return project == nil or project:get() ~= NO_PROJECT
-			end
-			-- The project chosen, as the projects list it (nil: none, or
-			-- none named: a caller with no projects).
-			local function chosen_project(): Project?
-				if not project or not props.projects or not in_project() then
-					return nil
-				end
-				local v = project:get()
-				for _, pr in list_of(props.projects) :: { Project } do
-					if pr.value == v then
-						return pr
-					end
-				end
-				return nil
-			end
-			-- The branch's name as its row has it, else as it is (its list
-			-- still coming), else "No ref".
-			local branch_state = props.branch :: State<string?>
-			local function branch_name(): string
-				local v = branch_state:get()
-				for _, item in list_of(props.branches) :: { Dropdown.Item } do
-					if item.value == v then
-						return item.label
-					end
-				end
-				return v or locale.s("ds.composer.branch.no_ref")
-			end
-			-- Where it runs off the branch: a worktree, or (nil) the project's
-			-- own checkout.
-			local function runs_in(): Icon.Name?
-				local chosen = chosen_project()
-				if chosen and chosen.plain then
-					return nil
-				end
-				return if checkout and checkout:get() == "local" then nil else "worktree"
-			end
 			local function folded(): boolean
-				return left_fold(fold:get()) >= 3
+				return where_folded(fold:get())
 			end
 			-- The device chosen, by name, leading the chip.
 			local function chosen_device(): string?
@@ -2408,8 +2416,8 @@ return ui.component(function(props: Props): Node
 				end
 				return nil
 			end
-			-- The chip: [glyph] device › project › branch, washed under the
-			-- pointer and while its panel is open, as a chip is.
+			-- The chip: [glyph] device › project, washed under the pointer
+			-- and while its panel is open, as a chip is.
 			local function chip(menu: Dropdown.Menu, label: Message | () -> string, place: Place): Node
 				return ui.button {
 					label = label :: any,
@@ -2431,7 +2439,59 @@ return ui.component(function(props: Props): Node
 					table.unpack(place_line(place)),
 				}
 			end
+			-- The checkout, at the footer's left end: the current branch or a
+			-- worktree of its own, as a switch between the two. (The panel's
+			-- checkout row says the same, with the project's own reasons.)
+			-- Short of room, it folds to its two icons alone.
+			switch = if checkout
+				then ui.show(switch_shown, Segmented {
+					value = checkout,
+					h = CHIP_H,
+					id = "composer-checkout-switch",
+					icon_only = function(): boolean
+						return switch_fold(fold:get()) >= 2
+					end,
+					options = {
+						{
+							value = "local",
+							label = locale.t("ds.composer.checkout.switch_local") :: any,
+							icon = "git-branch",
+						},
+						{
+							value = "worktree",
+							label = locale.t("ds.composer.checkout.switch_worktree") :: any,
+							icon = "worktree",
+						},
+					},
+				})
+				else nil
+			-- Where it works: the device and the project, its panel choosing
+			-- them (and the checkout) too. The branch has a chip of its own,
+			-- at the footer's other end.
 			local picker = Dropdown {
+				value = props.branch,
+				label = locale.t("ds.composer.work_in") :: any,
+				search = false,
+				items = {},
+				list_when = function(): boolean
+					return false
+				end,
+				width = 280,
+				corridor = picker_corridor,
+				head = head_node(),
+				trigger = function(menu: Dropdown.Menu): Node
+					return chip(menu, locale.t("ds.composer.work_in"), {
+						device = chosen_device,
+						project = chosen_project,
+						in_project = in_project,
+						glyph = runs_in,
+						folded = folded,
+						on_measures = place_measures,
+					})
+				end,
+			}
+			-- The branch, at the footer's right end: the ref it runs on.
+			local branch_picker = Dropdown {
 				value = props.branch,
 				label = locale.t("ds.composer.branch.label") :: any,
 				-- (A string: Dropdown names its field by it only so.)
@@ -2439,29 +2499,32 @@ return ui.component(function(props: Props): Node
 				items = (props.branches or {}) :: any,
 				empty = props.branches_empty,
 				list_when = in_project,
-				width = 280,
-				corridor = picker_corridor,
-				head = head_node(),
-				trigger = function(menu: Dropdown.Menu): Node
-					return chip(menu, locale.t("ds.composer.branch.label"), {
-						device = chosen_device,
-						project = chosen_project,
-						in_project = in_project,
-						branch = branch_name,
-						glyph = runs_in,
-						folded = folded,
-						on_measures = place_measures,
-					})
+				-- (No project to run it on: no refs to pick, and the chip says
+				-- so, as the place chip does.)
+				say = function(): string?
+					if in_project() then
+						return nil
+					end
+					return locale.s("ds.composer.project.none")
 				end,
+				width = 280,
+				tone = "chip",
+				icon = "git-branch",
+				fold = function(): number
+					return branch_fold(fold:get())
+				end,
+				placement = { side = side(), align = "end", offset = 6 },
 			}
 			-- An existing chat's: where it works, said; its panel says so too
 			-- (nothing there to change, as a chat can't move).
 			local fixed = props.branch_fixed
 			local static_corridor = if fixed then Menu.corridor() else nil
+			local fixed_value = ui.use_state(nil :: string?)
+			local fixed_branch_value = ui.use_state(nil :: string?)
 			local static: Node? = if fixed and static_corridor
 				then Dropdown {
-					value = ui.use_state(nil :: string?),
-					label = locale.t("ds.composer.branch.label") :: any,
+					value = fixed_value,
+					label = locale.t("ds.composer.work_in") :: any,
 					items = {},
 					search = false,
 					list_when = function(): boolean
@@ -2473,7 +2536,7 @@ return ui.component(function(props: Props): Node
 					trigger = function(menu: Dropdown.Menu): Node
 						return chip(menu, function(): string
 							local f = fixed()
-							return locale.s("ds.composer.branch.fixed", { name = if f and f.name then f.name else "" })
+							return if f and f.project then f.project else locale.s("ds.composer.project.none")
 						end, {
 							device = function(): string?
 								local f = fixed()
@@ -2489,10 +2552,6 @@ return ui.component(function(props: Props): Node
 							in_project = function(): boolean
 								return true
 							end,
-							branch = function(): string
-								local f = fixed()
-								return if f and f.name then f.name else locale.s("ds.composer.branch.no_ref")
-							end,
 							-- Where it runs off the branch: a worktree, or the
 							-- project's own folder.
 							glyph = function(): Icon.Name?
@@ -2505,10 +2564,35 @@ return ui.component(function(props: Props): Node
 					end,
 				}
 				else nil
+			-- The branch, said (an existing chat can't change it).
+			local static_branch: Node? = if fixed
+				then Dropdown {
+					value = fixed_branch_value,
+					label = locale.t("ds.composer.branch.label") :: any,
+					items = {},
+					search = false,
+					list_when = function(): boolean
+						return false
+					end,
+					width = 280,
+					tone = "chip",
+					icon = "git-branch",
+					say = function(): string
+						local f = fixed()
+						return locale.s("ds.composer.branch.fixed", { name = if f and f.name then f.name else "" })
+					end,
+					fold = function(): number
+						return branch_fold(fold:get())
+					end,
+					placement = { side = side(), align = "end", offset = 6 },
+				}
+				else nil
 			table.insert(
 				left,
 				ui.row {
-					on_resize = measure(where_w, "w"),
+					-- (Squeezed, never a floor of its own: a floor would reach
+					-- up to the pane's least width, which decides the room the
+					-- fold reads.)
 					min_w = 0,
 					if static
 						then ui.show(function(): boolean
@@ -2517,6 +2601,14 @@ return ui.component(function(props: Props): Node
 						else picker,
 				}
 			)
+			-- The branch chip, at the footer's right end: the ref a new chat
+			-- runs on (its own chip, listing the project's refs), or the one
+			-- an existing chat runs on (said; it can't change).
+			right_branch = if fixed
+				then ui.show(function(): boolean
+					return (fixed :: any)() ~= nil
+				end, static_branch, branch_picker)
+				else branch_picker
 		end
 		footer = ui.row {
 			id = props.toolbar_id,
@@ -2561,22 +2653,35 @@ return ui.component(function(props: Props): Node
 				min_w = 0,
 				grow = 1,
 				overflow = "hidden",
+				-- (The checkout, at the left end: the current branch or a
+				-- worktree of its own.)
+				if switch then ui.div { on_resize = measure(switch_w, "w"), shrink = 0, hook = false, switch } else nil,
 				table.unpack(left),
+				-- (What an agent may do unasked is the person's to say.)
+				if access then ui.div { on_resize = measure(access_w, "w"), shrink = 0, access } else nil,
 			},
 			ui.row {
 				hook = "chat.composer.toolbar.end",
 				pointer_events = "none",
-				on_resize = measure(right_w, "w"),
 				items = "center",
 				shrink = 0,
-				ui.row { on_resize = measure(model_w, "w"), items = "center", shrink = 0, model },
-				if props.usage
-					then ui.show(function(): boolean
-						local u = (props.usage :: () -> Usage?)()
-						return u ~= nil and u.window ~= nil and u.window > 0
-					end, ring(0, props.usage, side))
-					elseif props.context then ring(props.context, nil, side)
+				gap = "$space.1",
+				-- (The branch, at the right end: the ref it runs on.)
+				if right_branch
+					then ui.div { on_resize = measure(branch_chip_w, "w"), shrink = 0, hook = false, right_branch }
 					else nil,
+				ui.row {
+					on_resize = measure(ring_w, "w"),
+					items = "center",
+					shrink = 0,
+					if props.usage
+						then ui.show(function(): boolean
+							local u = (props.usage :: () -> Usage?)()
+							return u ~= nil and u.window ~= nil and u.window > 0
+						end, ring(0, props.usage, side))
+						elseif props.context then ring(props.context, nil, side)
+						else nil,
+				},
 			},
 		}
 	end

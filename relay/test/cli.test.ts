@@ -65,7 +65,7 @@ test("help and version short-circuit before any socket work", () => {
 });
 
 test("systemd-unit prints the service DEPLOY.md describes, with the data dir writable", () => {
-  const command = parseArgs(["systemd-unit", "--data-dir", "/var/lib/nia", "--port", "27641"], {});
+  const command = parseArgs(["systemd-unit", "--data-dir", "/var/lib/nia", "--port", "28641"], {});
   assert.equal(command.kind, "systemd-unit");
   if (command.kind !== "systemd-unit") return;
   const unit = systemdUnit({ ...command, node: "/usr/bin/node", entry: "/opt/nia-relay/bin/nia-relay.ts" });

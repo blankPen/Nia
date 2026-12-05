@@ -847,6 +847,12 @@ return function(nia: any, pulls: any): (props: { tab: any }) -> Node
 	-- Who you are on GitHub, as its answers to what you send say, kept for
 	-- a pull request that doesn't (the engine's `viewerLogin` comes first).
 	local me_login = ui.persist("github_me", "")
+	-- How you last had a pull request go in, and whether its branch went
+	-- after: kept across pull requests and launches, so each one opens as
+	-- the last did. (The way is only offered by repositories whose settings
+	-- allow it; one that doesn't shows its own without forgetting this.)
+	local preferred_method = ui.persist("github_merge_method", "squash")
+	local delete_after = ui.persist("github_delete_branch", true)
 
 	return ui.component(function(props: { tab: any }): Node
 		local data = props.tab.data or {}
@@ -885,11 +891,11 @@ return function(nia: any, pulls: any): (props: { tab: any }) -> Node
 		local composing = ui.use_state("")
 		local new_draft = ui.use_state("")
 		local said = ui.use_state(nil :: string?)
-		-- The merge section's: how it goes in, whether its branch goes after,
-		-- what's on its way to GitHub (merging, closing, a verdict…) and what
+		-- The merge section's: how it goes in (as the last one did, kept here
+		-- for this pull request too), whether its branch goes after, what's
+		-- on its way to GitHub (merging, closing, a verdict…) and what
 		-- GitHub said no to.
-		local method = ui.use_state("squash")
-		local delete_after = ui.use_state(true)
+		local method = ui.use_state(preferred_method:peek())
 		local acting = ui.use_state(nil :: string?)
 		local act_failed = ui.use_state(nil :: { what: string, why: string }?)
 		local after_note = ui.use_state(nil :: string?)
@@ -1652,6 +1658,9 @@ return function(nia: any, pulls: any): (props: { tab: any }) -> Node
 				for _, o in options do
 					allowed = allowed or o.value == method:peek()
 				end
+				-- (This repository doesn't allow the way you last chose: it
+				-- shows its first, and you may pick another of its own. What
+				-- you chose is still kept for the next that allows it.)
 				if not allowed and options[1] then
 					method:set(options[1].value)
 				end
@@ -1661,7 +1670,15 @@ return function(nia: any, pulls: any): (props: { tab: any }) -> Node
 						px = "$space.4",
 						py = "$space.4",
 						-- (Chosen ahead, while it can't go in yet: the button alone waits.)
-						RadioGroup { value = method, label = T.s("viewer.merge.how"), options = options },
+						RadioGroup {
+							value = method,
+							label = T.s("viewer.merge.how"),
+							options = options,
+							-- (The way you pick is the way the next one opens.)
+							on_change = function(value: any)
+								preferred_method:set(value)
+							end,
+						},
 					},
 				}
 				-- (A fork's branch is the fork's to delete.)

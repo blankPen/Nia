@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Nia (apps/zgx) against the staging edge: a development build, which signs
 # in through staging (https://staging.nia.sh, WorkOS's test environment)
-# and starts its own engine for it, on port 27871 with its data in
+# and starts its own engine for it, on port 28871 with its data in
 # ~/.nia-staging (apps/zgx/src/engine/manager.rs). It runs beside an
-# installed Nia, whose engine (port 27654, ~/.nia) it never uses.
+# installed Nia, whose engine (port 28654, ~/.nia) it never uses.
 #
 #   scripts/staging-app.sh            # build the engine and the app, then open it
 #   scripts/staging-app.sh gallery    # any of the app's launch words (apps/zgx/README.md)

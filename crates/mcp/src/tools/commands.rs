@@ -131,7 +131,7 @@ impl Tools {
     }
 
     /// The device to send to (`None`: this engine's), and how a reply names it.
-    async fn command_device(&self, key: Option<&str>) -> anyhow::Result<(Option<String>, Value)> {
+    pub(super) async fn command_device(&self, key: Option<&str>) -> anyhow::Result<(Option<String>, Value)> {
         let (devices, local) =
             tokio::try_join!(self.nia.devices(), self.nia.local_device_id())?;
         let id = self.nia.resolve_device_id(key).await?;

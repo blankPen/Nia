@@ -176,10 +176,10 @@ impl Window {
 }
 
 /// The shell (ui/shell_fixture.luau) in a window that has the menu bar.
-pub(crate) fn shell(bar: &Rc<MenuBar>, plugins: Vec<zgx_script::Plugin>) -> Window {
+pub(crate) fn shell(bar: &Rc<MenuBar>, plugins: Vec<zgx_script::Script>) -> Window {
     let w = Window::open(bar, "shell_fixture.luau", Role::Bar, move |host| {
         if !plugins.is_empty() {
-            host.set_plugins(plugins);
+            host.set_scripts(plugins);
         }
         host
     });
@@ -204,12 +204,14 @@ pub(crate) fn unreached(w: &mut Window, desktop: &Desktop, expected: &[(String, 
     wrong
 }
 
-/// A plugin `name` whose init.luau is `body`, written under `dir`.
-pub(crate) fn plugin(dir: &Path, name: &str, body: &str) -> zgx_script::Plugin {
+/// A plugin `name` whose init.luau is `body`, written under `dir`. (Its
+/// commands name it in their ids, `<name>/<id>`: zgx 0.2 knows no plugin and
+/// tells no script's commands apart, so the prefix in the id is the name.)
+pub(crate) fn plugin(dir: &Path, name: &str, body: &str) -> zgx_script::Script {
     let d = dir.join(name);
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("init.luau"), body).unwrap();
-    zgx_script::Plugin { name: name.into(), entry: d.join("init.luau"), grants: vec![] }
+    zgx_script::Script::file(name, d.join("init.luau"))
 }
 
 /// A scratch folder for this test's plugins.
@@ -282,12 +284,12 @@ fn alias(key: &str) -> String {
 fn a_plugin_s_key_nia_has_stays_nia_s_and_its_row_says_so() {
     let dir = scratch("nias");
     let body = r#"
-ui.command { id = "mine", title = "Mine", menu = "Keys", key = "cmd+k", run = function() end }
-ui.command { id = "alias", title = "Also new", menu = "Keys", key = "ALIAS", run = function() end }
-ui.command { id = "free", title = "Free", menu = "Keys", key = "cmd+shift+y", run = function() end }
-ui.command { id = "odd", title = "Odd", menu = "Keys", key = "cmd+shift+?", run = function() end }
-ui.command { id = "accent", title = "Accent", menu = "Keys", key = "cmd+é", run = function() end }
-ui.command { id = "nameless", title = "Nameless", menu = "", key = "cmd+shift+u", run = function() end }
+ui.command { id = "keys/mine", title = "Mine", menu = "Keys", key = "cmd+k", run = function() end }
+ui.command { id = "keys/alias", title = "Also new", menu = "Keys", key = "ALIAS", run = function() end }
+ui.command { id = "keys/free", title = "Free", menu = "Keys", key = "cmd+shift+y", run = function() end }
+ui.command { id = "keys/odd", title = "Odd", menu = "Keys", key = "cmd+shift+?", run = function() end }
+ui.command { id = "keys/accent", title = "Accent", menu = "Keys", key = "cmd+é", run = function() end }
+ui.command { id = "keys/nameless", title = "Nameless", menu = "", key = "cmd+shift+u", run = function() end }
 "#
     .replace("ALIAS", &alias("cmd+n"));
     let desktop = Desktop::new();
@@ -328,10 +330,10 @@ fn two_plugins_with_one_key_the_first_keeps_it() {
     let dir = scratch("rivals");
     let desktop = Desktop::new();
     let bar = desktop.bar();
-    let first = plugin(&dir, "first", r#"ui.command { id = "go", title = "Go", menu = "First", key = "cmd+shift+y", run = function() end }"#);
+    let first = plugin(&dir, "first", r#"ui.command { id = "first/go", title = "Go", menu = "First", key = "cmd+shift+y", run = function() end }"#);
     // (The same key spelled the platform's other way: `meta` on a Mac, `ctrl` elsewhere.)
     let theirs = alias("cmd+shift+y");
-    let second = plugin(&dir, "second", &format!(r#"ui.command {{ id = "go", title = "Go too", menu = "Second", key = "{theirs}", run = function() end }}"#));
+    let second = plugin(&dir, "second", &format!(r#"ui.command {{ id = "second/go", title = "Go too", menu = "Second", key = "{theirs}", run = function() end }}"#));
     let mut w = shell(&bar, vec![first, second]);
     let expected = nias(&w);
     assert!(desktop.refusals.borrow().is_empty(), "refused: {:?}", desktop.refusals.borrow());
@@ -346,18 +348,19 @@ fn two_plugins_with_one_key_the_first_keeps_it() {
     assert!(notice.starts_with(&format!("Its {words} for “Go too” is already First's")), "{notice}");
 }
 
-/// R27: a shortcut that's a key alone, from a function: the command stays,
-/// without it, and its row says why (written plainly, it fails as it loads:
-/// `loading_tests`).
+/// R27: a shortcut that's a key alone. zgx 0.1 dropped it as it read it (a
+/// key alone would be taken from everything typed in); zgx 0.2 keeps no
+/// such rule between scripts, so Nia holds it in `Bar::of` and says why,
+/// as before.
 #[test]
-fn a_key_alone_from_a_function_is_dropped_and_said() {
+fn a_key_alone_is_left_off_and_said() {
     let dir = scratch("bare");
     let desktop = Desktop::new();
     let bar = desktop.bar();
-    let keys = plugin(&dir, "keys", r#"ui.command { id = "go", title = "Go", menu = "Keys", key = function() return "k" end, run = function() end }"#);
+    let keys = plugin(&dir, "keys", r#"ui.command { id = "keys/go", title = "Go", menu = "Keys", key = function() return "k" end, run = function() end }"#);
     let mut w = shell(&bar, vec![keys]);
-    assert_eq!(w.reach(&desktop, "k"), None);
-    assert!(w.app.host.run_command("keys/go"), "it still runs (from the menu bar)");
+    assert_eq!(w.reach(&desktop, "k"), None, "a key alone is left off");
+    assert!(w.app.host.run_command("keys/go"), "it's in the menu bar, and runs from there");
     let lost = dropped(&w);
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert_eq!(lost[0].why, crate::menu_bar::Why::NoModifier);
@@ -371,8 +374,8 @@ fn a_key_alone_from_a_function_is_dropped_and_said() {
 fn a_plugin_s_commands_come_and_go_with_it() {
     let dir = scratch("comes-and-goes");
     let entry = plugin(&dir, "keys", r#"
-ui.command { id = "mine", title = "Mine", menu = "Keys", key = "cmd+n", run = function() end }
-ui.command { id = "free", title = "Free", menu = "Keys", key = "cmd+shift+y", run = function() end }
+ui.command { id = "keys/mine", title = "Mine", menu = "Keys", key = "cmd+n", run = function() end }
+ui.command { id = "keys/free", title = "Free", menu = "Keys", key = "cmd+shift+y", run = function() end }
 "#);
     let desktop = Desktop::new();
     let bar = desktop.bar();
@@ -388,7 +391,7 @@ ui.command { id = "free", title = "Free", menu = "Keys", key = "cmd+shift+y", ru
     w.app.host.reload().unwrap();
     w.app.frames(10);
     check(&mut w, "reloaded", true);
-    w.app.host.set_plugins(vec![]);
+    w.app.host.set_scripts(vec![]);
     w.app.host.reload().unwrap();
     w.app.frames(10);
     check(&mut w, "unloaded", false);
@@ -403,7 +406,7 @@ fn a_bar_refused_anyway_leaves_nia_s_own() {
     let desktop = Desktop::new();
     desktop.refuse_plugins.set(true);
     let bar = desktop.bar();
-    let mut w = shell(&bar, vec![plugin(&dir, "keys", r#"ui.command { id = "free", title = "Free", menu = "Keys", key = "cmd+shift+y", run = function() end }"#)]);
+    let mut w = shell(&bar, vec![plugin(&dir, "keys", r#"ui.command { id = "keys/free", title = "Free", menu = "Keys", key = "cmd+shift+y", run = function() end }"#)]);
     let expected = nias(&w);
     assert!(!desktop.refusals.borrow().is_empty(), "the test's platform refused it");
     let wrong = unreached(&mut w, &desktop, &expected);

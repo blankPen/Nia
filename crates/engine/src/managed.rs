@@ -38,6 +38,12 @@ pub use nia_launch::{
 /// data directory.
 const HANDOFF: Duration = Duration::from_secs(60);
 
+/// How long this engine waits for its own port to free up before it takes
+/// the next free one instead. Short: this engine holds the data dir, so a
+/// predecessor's listener closes at once when it lets go — and an app left
+/// waiting on a port somebody else holds is an app that does nothing.
+const PORT_HANDOFF: Duration = Duration::from_secs(2);
+
 /// Start the background engine for `config`, detached from the app
 /// ([`nia_launch::launch`]).
 pub fn launch(config: &EngineConfig, app_exe: &Path) -> std::io::Result<Child> {
@@ -1483,13 +1489,31 @@ impl Engine {
             quit: quit.clone(),
         });
         // The app is waiting on this port; bind as soon as the data dir is
-        // ours, retrying while a predecessor's listener closes.
-        let server = {
-            let deadline = std::time::Instant::now() + HANDOFF;
+        // ours, retrying while a predecessor's listener closes. A port
+        // something else holds (another Nia install, an unrelated program)
+        // must not leave the app mute: once the handoff window has passed,
+        // the engine serves on the next free one and says which
+        // ({data_dir}/ipc-port). The window is short: this engine holds the
+        // data dir already, so a predecessor's listener closes at once when
+        // it lets go.
+        let (served_port, server) = {
+            let deadline = std::time::Instant::now() + PORT_HANDOFF;
             loop {
                 match crate::serve_ipc(config.ipc_port, &config.data_dir, service.clone()).await {
-                    Ok(server) => break server,
-                    Err(err) if std::time::Instant::now() >= deadline => return Err(err.into()),
+                    Ok((port, server)) => break (port, server),
+                    Err(_) if std::time::Instant::now() >= deadline => {
+                        // Its own port stayed taken: take the next free one.
+                        match crate::serve_ipc_or_next(
+                            config.ipc_port,
+                            &config.data_dir,
+                            service.clone(),
+                        )
+                        .await
+                        {
+                            Ok((port, server)) => break (port, server),
+                            Err(err) => return Err(err.into()),
+                        }
+                    }
                     Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
                 }
             }
@@ -1519,7 +1543,7 @@ impl Engine {
         let boot = engine.spawn_boot(
             config.clone(),
             lock,
-            Some(config.ipc_port),
+            Some(served_port),
             move |runtime| {
                 if let Some(updater) = runtime.core().updater() {
                     updater.restart_when_superseded();

@@ -1,10 +1,11 @@
 # Two fixes that belong to zgx, not to Nia
 
-Nia's interface is zgx (https://github.com/zeronsh/zgx), pinned by revision
-in `apps/zgx/Cargo.toml` (every `zgx*` and `winit` dependency sits on the same
+Nia's interface is zgx (our fork: https://github.com/blankPen/zgx, of upstream
+https://github.com/zeronsh/zgx), pinned by revision in
+`apps/zgx/Cargo.toml` (every `zgx*` and `winit` dependency sits on the same
 rev). Two of the problems a Chinese input method brings live in zgx (and in the
-winit it vendors), not in Nia: the patches here are what zgx needs, to be
-applied in the zgx repository, and the rev bumped here afterwards.
+winit it vendors), not in Nia: the patches here are what zgx needs, applied in
+our fork's repository, and the rev bumped here afterwards.
 
 Both patches were made against the pinned rev
 `b9e744dddf5f05affba571f0c69aa579c34e1e3a` and compile against it
@@ -70,10 +71,10 @@ composition moves.
 
 ## Landing them
 
-1. A copy of zgx at the pinned rev:
+1. A copy of our fork at the pinned rev:
 
    ```sh
-   git clone https://github.com/zeronsh/zgx
+   git clone https://github.com/blankPen/zgx
    git -C zgx checkout b9e744dddf5f05affba571f0c69aa579c34e1e3a
    ```
 
@@ -84,8 +85,8 @@ composition moves.
    git -C zgx apply /path/to/nia/docs/zgx-atom-preedit-spans.patch
    ```
 
-3. Build and test zgx, then push a branch and open a pull request. The two
-   changes are independent: either may land on its own.
+3. Build and test zgx, then commit to our fork (no pull request needed: it is
+   ours now). The two changes are independent: either may land on its own.
 
 4. When the rev is bumped here, every `zgx*` and `winit` dependency in
    `apps/zgx/Cargo.toml` moves to it together (they share one rev), and

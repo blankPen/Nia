@@ -766,6 +766,48 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "fixture.sessions_loading",
+	title = "Fixture: an engine that hasn't answered, no chats heard",
+	run = function()
+		unheard = true
+		model.chats = {}
+		model.projects = {}
+		model.places.pinned = {}
+		publish()
+	end,
+}
+-- No session at all, so nothing works and nothing breathes: a chat's ring
+-- would keep the window asking for frames for as long as it was open.
+ui.command {
+	id = "fixture.no_sessions",
+	title = "Fixture: no session at all, nothing working",
+	run = function()
+		unheard = false
+		model.chats = {}
+		model.archived = {}
+		model.projects = {}
+		model.places.pinned = {}
+		publish()
+	end,
+}
+-- The sidebar's density: its compact rows (a line a session) or its cards
+-- (the regular ones). A card's title is its headline, in the primary ink;
+-- a compact row's title at rest is the quieter one.
+ui.command {
+	id = "fixture.compact",
+	title = "Fixture: the sidebar in its compact rows",
+	run = function()
+		sidebar_options.compact:set(true)
+	end,
+}
+ui.command {
+	id = "fixture.cards",
+	title = "Fixture: the sidebar in its cards",
+	run = function()
+		sidebar_options.compact:set(false)
+	end,
+}
+ui.command {
 	id = "fixture.no_devices",
 	title = "Fixture: an engine that answered, with no devices",
 	run = function()

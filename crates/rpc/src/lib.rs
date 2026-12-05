@@ -366,6 +366,15 @@ pub mod methods {
     pub const CLOSE_TERMINAL: &str = "CloseTerminal";
     /// Whether closing a terminal would end a program running in it.
     pub const TERMINAL_STATUS: &str = "TerminalStatus";
+    /// `{}` or `{chatId}` → `[TerminalInfo]`: the terminals open on this
+    /// device (all of them, or the ones opened for that chat), newest use
+    /// first. Relay-forwardable. Read-only: an agent reads them, never
+    /// opens, types into or closes one.
+    pub const LIST_TERMINALS: &str = "ListTerminals";
+    /// `{terminalId, lines?}` → `TerminalLog`: a terminal's newest output as
+    /// plain text, its control sequences resolved. Relay-forwardable to the
+    /// device that owns it; full access only (the engine's agent gate).
+    pub const READ_TERMINAL: &str = "ReadTerminal";
     /// `{command, cwd?, chatId?, timeoutMs?, background?}` → `RunOutcome`:
     /// one shell command run to its end on the target device (no PTY, no
     /// session), its output capped and its process group killed at the
@@ -807,11 +816,13 @@ pub fn app_forward_only(method: &str, params: &serde_json::Value) -> bool {
 /// `Review*`), signing (`SignPlugin`, `PluginSigningKey`), updating
 /// (`UpdatePlugin`, `UpdateTemplate`, the engine's and harnesses'),
 /// credentials (`AccessToken`, sign-in, `StepUp`, `DeleteAccount`),
-/// terminals, files and agent logins, and a command's whole output
+/// terminals it could drive (`OpenTerminal`, `WriteTerminal`,
+/// `CloseTerminal`), files and agent logins, and a command's whole output
 /// (`ReadToolOutput`: an agent reads a chat as its doc keeps it).
 /// Running a command (`RunCommand`, on any of the person's devices) is
 /// here, and the engine allows it only to an agent whose chat runs with
-/// full access (its agent gate).
+/// full access (its agent gate); reading a terminal the person already
+/// opened is here on the same terms.
 pub fn agent_allowed(method: &str) -> bool {
     matches!(
         method,
@@ -847,6 +858,12 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::READ_COMMAND_OUTPUT
             | methods::STOP_COMMAND
             | methods::LIST_BACKGROUND_COMMANDS
+            // Reading terminals open on any of the person's devices (Nia
+            // MCP's list_terminals & read_terminal): read-only, and full
+            // access only (the engine's agent gate). Opening, typing into or
+            // closing one stays the app's.
+            | methods::LIST_TERMINALS
+            | methods::READ_TERMINAL
             // Plugins: authoring, installing (lands waiting for the person),
             // checking for updates, exporting (to Nia's plugin-exports
             // folder only: the engine refuses an agent's `to`), and their

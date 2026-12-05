@@ -57,7 +57,9 @@ ui.command {
 -- standing in for the composer's chips.
 local composed = ui.state("git_fixture.composed", {} :: any)
 ui.effect(function()
-	ui.shared("plugin.git.composed", {} :: any):set(composed:get())
+	-- Told into the plugin's own state, as screens/plugins does (zgx 0.2:
+	-- a script's state is its own; the shared store is every script's).
+	pcall(ui.invoke, "nia.plugin_tell", { id = "git", name = "composed", value = composed:get() })
 end)
 -- For pictures: a comment on lanes.rs's new lines 19–21 carried, quiet
 -- (`fixture.comment_marks`) or its chip pointed at (`fixture.comment_lit`).

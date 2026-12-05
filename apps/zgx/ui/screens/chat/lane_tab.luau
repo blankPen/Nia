@@ -194,8 +194,9 @@ function M.open_model(tab: any): boolean
 end
 
 -- A side chat's composer: the chat page's (ds.Composer), its footer the
--- same row: the access mode, where it works, the model. Its draft is its
--- own. Its picks start as its chat has them (the engine's `harness/model`,
+-- same row: where it works, then the access mode and the ring; the model
+-- on the pill's foot. Its draft is its own. Its picks start as its chat has
+-- them (the engine's `harness/model`,
 -- its access, its place), or, before its first message makes it, as its
 -- parent's are (the shipping app's `create_child_chat` copies the parent's
 -- config and place): the parent's agent and model (an agent with no model
@@ -677,6 +678,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			else nil,
 		value = draft,
 		atoms = atoms,
+		-- Two lines tall, as the chat page's (and a new chat's) is.
+		expanded = true,
 		snap = if split then snap else nil,
 		-- (Its transcript's "Jump to latest", while it shows: its trays'
 		-- pill moves aside, the two a centred pair. By the lane's name, its
@@ -1145,6 +1148,20 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		local other = string.match(target, "^nia%-chat:([%w%-_]+)$")
 		if other then
 			route.open_session(other)
+			return
+		end
+		local terminal = string.match(target, "^nia%-terminal:([%w%-_]+)$")
+		if terminal then
+			local panel: any = boundary.load("@app/screens/panel")
+			local home = home_session()
+			-- (A split's pane: focused, so its panel, where the terminal opens, shows.)
+			if split then
+				route.open_session(chat)
+			end
+			local s = route.session:peek()
+			if panel and panel.open_terminal and home then
+				(panel.open_terminal :: any)(home, terminal, if s then s.device else nil, route.project:peek())
+			end
 			return
 		end
 		local s = view.session:peek()

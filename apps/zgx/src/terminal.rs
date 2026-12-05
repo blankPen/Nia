@@ -34,6 +34,11 @@
 //!   terminal.write { id, device?, text }     typed into it, as if from the
 //!                                            keyboard (an agent's sign-in
 //!                                            command, run for you)
+//!   terminal.list { chat?, device? }         the terminals open there, for
+//!                                            the composer's `@` menu:
+//!                                            [{ id, chatId?, cwd, shell,
+//!                                            cols, rows, busy, exited,
+//!                                            idleSeconds }]
 //! (`target` as src/files.rs's: { chat?, space?, device?, root? }).
 
 use std::{
@@ -52,39 +57,26 @@ use zgx_script::{ScriptHost, Value};
 
 use crate::engine::{self, rpc};
 
-/// The bridge commands the host itself made (`terminal.start`,
-/// `terminal.command`): a terminal Nia started shows while a template is a
-/// preview, which can't start one (preview.rs `guard`).
-static ISSUED: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-pub(crate) fn note_issued(line: &str) {
-    ISSUED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(line.to_string());
-}
-
-pub(crate) fn issued(line: &str) -> bool {
-    ISSUED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(line)
-}
-
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     engine::install(cx);
-    host.async_action("terminal.start", |arg| { let allowed = crate::plugins::preview::refuse("terminal.start"); async move { allowed?; start(arg).await } });
-    host.async_action("terminal.claimed", |arg| async move { claimed(arg).await });
-    host.async_action("terminal.command", |arg| { let allowed = crate::plugins::preview::refuse("terminal.command"); async move { allowed?;
+    crate::plugins::app_async_action(&host, "terminal.start", |arg| { let allowed = crate::plugins::preview::refuse("terminal.start"); async move { allowed?; start(arg).await } });
+    crate::plugins::app_async_action(&host, "terminal.claimed", |arg| async move { claimed(arg).await });
+    crate::plugins::app_async_action(&host, "terminal.command", |arg| { let allowed = crate::plugins::preview::refuse("terminal.command"); async move { allowed?;
         let device = crate::files::route_to(opt_text(arg.field("device"))).await;
         command(arg, device)
     } });
-    host.async_action("terminal.status", |arg| async move {
+    crate::plugins::app_async_action(&host, "terminal.status", |arg| async move {
         let reply = call_for("TerminalStatus", &arg, Map::new()).await?;
         Ok(Value::record([
             ("busy", Value::Bool(reply["busy"].as_bool().unwrap_or(false))),
             ("exited", Value::Bool(reply["exited"].as_bool().unwrap_or(false))),
         ]))
     });
-    host.async_action("terminal.close", |arg| async move {
+    crate::plugins::app_async_action(&host, "terminal.close", |arg| async move {
         call_for("CloseTerminal", &arg, Map::new()).await?;
         Ok(Value::Nil)
     });
-    host.async_action("terminal.write", |arg| { let allowed = crate::plugins::preview::refuse("terminal.write"); async move { allowed?;
+    crate::plugins::app_async_action(&host, "terminal.write", |arg| { let allowed = crate::plugins::preview::refuse("terminal.write"); async move { allowed?;
         use base64::Engine as _;
         let data = base64::engine::general_purpose::STANDARD.encode(text(arg.field("text")));
         let mut params = Map::new();
@@ -92,6 +84,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         call_for("WriteTerminal", &arg, params).await?;
         Ok(Value::Nil)
     } });
+    // Read-only: the composer's `@` menu names the terminals already open.
+    // (The app's own, as the rest are: a plugin opens no `@` menu.)
+    crate::plugins::app_async_action(&host, "terminal.list", |arg| async move {
+        let mut params = Map::new();
+        if let Some(chat) = opt_text(arg.field("chat")) {
+            params.insert("chatId".into(), Json::String(chat));
+        }
+        if let Some(device) = crate::files::route_to(opt_text(arg.field("device"))).await {
+            params.insert("targetDeviceId".into(), Json::String(device));
+        }
+        let reply = engine::get().call("ListTerminals", Json::Object(params)).await.map_err(said)?;
+        Ok(crate::plugins::json_value(&reply))
+    });
 }
 
 fn text(value: Option<&Value>) -> String {
@@ -170,7 +175,6 @@ async fn start(arg: Value) -> Result<Value, String> {
         quote(&open),
         quote(&claim.to_string_lossy()),
     ));
-    note_issued(&line);
     Ok(Value::record([("command", Value::from(line.as_str())), ("claim", Value::from(claim.to_string_lossy().as_ref()))]))
 }
 
@@ -298,7 +302,6 @@ fn command(arg: Value, device: Option<String>) -> Result<Value, String> {
         line.push_str(&format!(" --device {}", quote(&device)));
     }
     let line = runnable(line);
-    note_issued(&line);
     Ok(Value::from(line.as_str()))
 }
 
@@ -999,14 +1002,14 @@ mod tests {
         let open = r#"{"chatId":"c 1","root":"C:\\work\\a \"b\""}"#;
         let claim = r"C:\Temp\nia-zgx-terminals\12-34";
         let line = format!(
-            "{} terminal-bridge --port 27654 --data {} --open {} --claim {}",
+            "{} terminal-bridge --port 28654 --data {} --open {} --claim {}",
             quote(exe),
             quote(data),
             quote(open),
             quote(claim)
         );
         let words = split(&line);
-        assert_eq!(words, [exe, "terminal-bridge", "--port", "27654", "--data", data, "--open", open, "--claim", claim]);
+        assert_eq!(words, [exe, "terminal-bridge", "--port", "28654", "--data", data, "--open", open, "--claim", claim]);
         let parsed = parse(&words[2..]).unwrap();
         assert_eq!(parsed.data, PathBuf::from(data));
         assert_eq!(parsed.open.unwrap()["root"], r#"C:\work\a "b""#);

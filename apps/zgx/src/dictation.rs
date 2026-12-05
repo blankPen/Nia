@@ -524,7 +524,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         wake,
     });
     let weak = Rc::downgrade(&me);
-    host.async_action("dictation.call", move |asked: Value| {
+    crate::plugins::app_async_action(&host, "dictation.call", move |asked: Value| {
         let weak = weak.clone();
         async move {
             let me = weak.upgrade().ok_or("The window closed")?;
@@ -578,7 +578,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     let weak = Rc::downgrade(&me);
     let ui = cx.ui.downgrade();
-    host.action("dictation.guard", move |asked: Value| {
+    crate::plugins::app_action(&host, "dictation.guard", move |asked: Value| {
         let Some(me) = weak.upgrade() else { return };
         let lease = ui
             .upgrade()
@@ -595,7 +595,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         me.publish();
     });
     let weak = Rc::downgrade(&me);
-    host.function("dictation.composing", move |_| {
+    crate::plugins::app_function(&host, "dictation.composing", move |_| {
         let me = weak.upgrade();
         let lease = me.as_ref().map(|me| me.lease.borrow());
         composing(lease.as_ref().and_then(|l| l.as_ref()).map(|l| &l.editor))
@@ -957,7 +957,7 @@ mod tests {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/dictation_fixture.luau"),
             );
             let shared = host.shared("dictation", json_value(&json!({"phase":"idle"})));
-            host.async_action("dictation.call", move |args: Value| {
+            crate::plugins::app_async_action(&host, "dictation.call", move |args: Value| {
                 let args = value_json(&args);
                 let op = args["op"].as_str().unwrap_or("").to_owned();
                 if op != "keep" && op != "use" {
@@ -971,8 +971,8 @@ mod tests {
                 shared.set(json_value(&state));
                 async move { Ok::<_, String>(json_value(&state)) }
             });
-            host.action("dictation.guard", |_: Value| {});
-            host.function("dictation.composing", move |_| {
+            crate::plugins::app_action(&host, "dictation.guard", |_: Value| {});
+            crate::plugins::app_function(&host, "dictation.composing", move |_| {
                 composing(leased.borrow().as_ref())
             });
             host

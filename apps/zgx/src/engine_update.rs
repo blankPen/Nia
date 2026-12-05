@@ -116,6 +116,35 @@ thread_local! {
     /// Every window's `engine.interface`, and what it says now.
     static INTERFACES: RefCell<Vec<Shared>> = const { RefCell::new(Vec::new()) };
     static SUPPORTED: Cell<bool> = const { Cell::new(true) };
+    /// Every window's `engine.problem`, and what it says now: why this app
+    /// has no engine and can't get one by waiting (an app that can't reach
+    /// its engine says so, rather than being a mute window).
+    static PROBLEMS: RefCell<Vec<Shared>> = const { RefCell::new(Vec::new()) };
+    static PROBLEM: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Whether the problem is already being watched.
+    static WATCHING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `engine.problem`: `{ problem = "…" }`, or nothing when there is none.
+fn problem_record(problem: Option<String>) -> Value {
+    match problem {
+        Some(problem) => Value::record([("problem", Value::from(problem.as_str()))]),
+        None => Value::record([("problem", Value::Nil)]),
+    }
+}
+
+/// Say why this app has no engine (or that it does): the reason reaches
+/// the scripts, so the window can say it.
+fn tell_problem(problem: Option<String>) {
+    let same = PROBLEM.with(|p| p.replace(problem.clone())) == problem;
+    if same {
+        return;
+    }
+    PROBLEMS.with(|w| {
+        for shared in w.borrow().iter() {
+            shared.set(problem_record(problem.clone()));
+        }
+    });
 }
 
 fn interface_record(supported: bool) -> Value {
@@ -151,7 +180,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     WINDOWS.with(|w| w.borrow_mut().push(host.shared("engine.update", record(stale, ours))));
     let supported = SUPPORTED.with(Cell::get);
     INTERFACES.with(|w| w.borrow_mut().push(host.shared("engine.interface", interface_record(supported))));
+    let problem = PROBLEM.with(|p| p.borrow().clone());
+    PROBLEMS.with(|w| w.borrow_mut().push(host.shared("engine.problem", problem_record(problem))));
     install_restart(host);
+    watch_problem();
     if CHECKING.with(|c| c.replace(true)) {
         return;
     }
@@ -203,8 +235,37 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
 }
 
+/// Watch why this app has no engine, and say it when it changes: the
+/// window shows the reason, so an app that can't reach its engine says so
+/// rather than being a mute window.
+fn watch_problem() {
+    if WATCHING.with(|w| w.replace(true)) {
+        return;
+    }
+    /// Gives up the watch however the task ends (its window closing), so
+    /// the next window starts it again.
+    struct Watching;
+    impl Drop for Watching {
+        fn drop(&mut self) {
+            WATCHING.with(|w| w.set(false));
+        }
+    }
+    let engine = engine::get();
+    let watched = engine.clone();
+    engine.spawn(async move {
+        let _watching = Watching;
+        loop {
+            tell_problem(watched.problem().map(|problem| problem.kind().to_owned()));
+            zgx::timer::sleep(PROBLEM_EVERY).await;
+        }
+    });
+}
+
+/// How often the engine's problem is looked at.
+const PROBLEM_EVERY: Duration = Duration::from_secs(2);
+
 fn install_restart(host: &ScriptHost) {
-    host.async_action("engine.restart", |_| { let allowed = crate::plugins::preview::refuse("engine.restart"); async move { allowed?;
+    crate::plugins::app_async_action(&host, "engine.restart", |_| { let allowed = crate::plugins::preview::refuse("engine.restart"); async move { allowed?;
         let engine = engine::get();
         let Some(config) = engine.config() else {
             return Err("Nia isn't available here".into());

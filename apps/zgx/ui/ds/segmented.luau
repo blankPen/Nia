@@ -6,13 +6,20 @@
 -- `Segmented { value = state, options = { { value = false, label = "Light" }, { value = true, label = "Dark" } } }`.
 
 -- (A label may be a message, `ui.t`, drawn as it is.)
-export type Option = { value: any, label: string | Message | () -> string }
+export type Option = { value: any, label: string | Message | () -> string, icon: Icon.Name? }
 export type Props = {
 	value: State<any>,
 	options: { Option },
 	-- Each segment's width, if they should all be one (equal, so the thumb's
 	-- travel is even); else each as wide as its label.
 	segment: number?,
+	-- The track's height (26 by default; the composer's footer keeps its
+	-- chips one height, and this is one of them).
+	h: number?,
+	-- The segments show their icons alone, their labels foregone: for a
+	-- control short of room, whose options are told apart by their marks
+	-- (the composer's checkout switch, one word or the other).
+	icon_only: boolean | (() -> boolean)?,
 	-- The whole width it's given, shared equally by its segments (a
 	-- dialog's choice across its column). Otherwise the track is exactly as
 	-- wide as its segments, wherever it stands: a column that stretches its
@@ -27,14 +34,13 @@ export type Props = {
 
 local H = 26
 -- The track's corner (the thumb's is this less its inset).
-local TRACK_RADIUS = "$radius.md"
-
--- A segment's ink: the chosen one's full; the others quieter, coming up
+local TRACK_RADIUS = "$radius.md"-- A segment's ink: the chosen one's full; the others quieter, coming up
 -- under the pointer. On the segment, so its label takes it (a hover there
 -- can restyle it; a colour on the label itself couldn't). Focused from the
 -- keys, zgx's control ring, inset.
 local motion = require("@self/motion")
 local control = require("@self/control")
+local Icon = require("@self/icon")
 
 local recipe = ui.variants {
 	base = {
@@ -54,6 +60,18 @@ local recipe = ui.variants {
 return function(props: Props): Node
 	local value = props.value
 	local fixed = props.segment
+	-- The track's height (26 unless the caller says otherwise: the
+	-- composer's footer keeps every one of its chips the same height).
+	local h = props.h or H
+	-- Whether the segments show their icons alone (a caller may say so as
+	-- it changes: a control short of room).
+	local function icon_only(): boolean
+		local v = props.icon_only
+		if type(v) == "function" then
+			return (v :: () -> boolean)()
+		end
+		return v == true
+	end
 	-- The thumb's inset in its track.
 	local PAD = ui.theme.get("nia.space.hair") :: number
 	local index = ui.computed(function(): number
@@ -65,6 +83,19 @@ return function(props: Props): Node
 		end
 		return 0
 	end)
+	-- What a segment says: its label, or (a control short of room) its
+	-- icon alone, the label foregone.
+	local function label_of(option: Option): Node
+		local text = ui.text {
+			option.label,
+			text_size = "$font.size.sm",
+			weight = "$font.weight.medium",
+		}
+		if not option.icon then
+			return text
+		end
+		return ui.show(icon_only, Icon { name = option.icon, size = 14 }, text)
+	end
 	local segments: { Node } = {}
 	local refs: { any } = {}
 	for _, option in props.options do
@@ -101,11 +132,7 @@ return function(props: Props): Node
 					end
 					return false
 				end,
-				ui.text {
-					option.label,
-					text_size = "$font.size.sm",
-					weight = "$font.weight.medium",
-				},
+				label_of(option),
 			}
 		)
 	end
@@ -128,7 +155,7 @@ return function(props: Props): Node
 		role = "radiogroup",
 		id = props.id,
 		label = props.label,
-		h = H,
+		h = h,
 		shrink = 0,
 		-- Its width: the column's (filling), else its segments' and its
 		-- inset each side, so nothing stretches it past them.
@@ -156,25 +183,43 @@ return function(props: Props): Node
 		-- the inset).
 		ui.show(
 			measured,
-			ui.div {
-				id = if props.id then `{props.id}-thumb` else nil,
-				absolute = true,
-				left = PAD,
-				top = PAD,
-				h = H - PAD * 2,
-				rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
-				bg = "$nia.segmented.thumb",
-				w = motion.spring(ui.computed(function(): number
+			function(): Node
+				-- Built once the segments have their widths: the thumb's
+				-- springs then start where they land (its width, its
+				-- place), so it doesn't grow in from nothing as the control
+				-- opens (nor again when a reload rebuilds it).
+				--
+				-- Its width is the chosen segment's. Where the segments share
+				-- the track's width (filling) or have one of their own (a
+				-- fixed width), that width is the layout's, and the thumb
+				-- takes it as it is: a spring there would make it lag the
+				-- segment it stands on (and play that lag again after a
+				-- reload rebuilds the control). Where the segments are as
+				-- wide as their labels, the width changes with the choice,
+				-- and the thumb glides to it.
+				local function thumb_w(): number
 					return width(index:get() + 1)
-				end), SPRING),
-				x = motion.spring(ui.computed(function(): number
-					local x = 0
-					for i = 1, index:get() do
-						x += width(i)
-					end
-					return x
-				end), SPRING),
-			}
+				end
+				return ui.div {
+					id = if props.id then `{props.id}-thumb` else nil,
+					absolute = true,
+					left = PAD,
+					top = PAD,
+					h = h - PAD * 2,
+					rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
+					bg = "$nia.segmented.thumb",
+					w = if fixed or props.fill
+						then ui.computed(thumb_w)
+						else motion.spring(ui.computed(thumb_w), SPRING),
+					x = motion.spring(ui.computed(function(): number
+						local x = 0
+						for i = 1, index:get() do
+							x += width(i)
+						end
+						return x
+					end), SPRING),
+				}
+			end
 		),
 		table.unpack(segments),
 	}

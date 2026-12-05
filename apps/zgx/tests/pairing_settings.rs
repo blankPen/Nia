@@ -15,11 +15,26 @@ fn ui_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"))
 }
 
+fn json(text: &str) -> Value {
+    Value::from_json(text).unwrap()
+}
+
 /// Settings → Devices on its own (the shell fixture loads only Archived), with
 /// a stub engine that answers nothing unless the test installs one.
 fn devices() -> TestApp {
     let mut app = TestApp::new(|runtime| {
         let host = ScriptHost::new(runtime, ui_dir().join("devices_fixture.luau"));
+        // The engine's own answers (src/settings.rs), absent in a test host:
+        // the page asks for the relay's address and for the pairing status as
+        // it opens. An engine that doesn't pair refuses the pairing as
+        // "outdated", so the page shows no pairing section until the test
+        // sets one.
+        host.async_action("settings.engine", |_| async { Err("outdated".to_string()) });
+        host.async_action("settings.relay.get", |_| async {
+            Ok(json(
+                r#"{"url":"http://127.0.0.1:27641","source":"default","reach":"relay"}"#,
+            ))
+        });
         host.window_size(runtime.signal((1200., 900.)));
         host
     });
@@ -29,10 +44,8 @@ fn devices() -> TestApp {
     app
 }
 
-fn set(app: &mut TestApp, name: &str, json: &str) {
-    app.host
-        .set_state(name, Value::from_json(json).unwrap())
-        .unwrap();
+fn set(app: &mut TestApp, name: &str, text: &str) {
+    app.host.set_state(name, json(text)).unwrap();
     app.frames(10);
 }
 
@@ -58,7 +71,7 @@ fn a_pairing_status_opens_the_section() {
         &mut app,
         "settings_pairing",
         r#"{"deviceId":"ab12ab12ab12ab12ab12ab12ab12ab12","groupId":null,"paired":false,
-            "name":"Test Mac","relayUrl":"http://127.0.0.1:27641"}"#,
+            "name":"Test Mac","relayUrl":"http://127.0.0.1:28641"}"#,
     );
     set(&mut app, "settings_pairing_enabled", r#"true"#);
     assert_eq!(app.error(), None, "the pairing section failed to build");

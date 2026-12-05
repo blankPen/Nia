@@ -99,7 +99,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         WATCH.with(|w| *w.borrow_mut() = Some(watch));
         publish();
     });
-    host.async_action("themes.import", move |arg| async move {
+    crate::plugins::app_async_action(&host, "themes.import", move |arg| async move {
         let dir = data_dir().ok_or("Themes aren't available right now")?;
         let path = PathBuf::from(text(&arg));
         if path.as_os_str().is_empty() {
@@ -109,14 +109,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         publish();
         Ok(json_value(&json!({ "entry": imported.entry, "variants": imported.variants, "skipped": imported.skipped })))
     });
-    host.action("themes.remove", move |arg| {
+    crate::plugins::app_action(&host, "themes.remove", move |arg| {
         let Some(dir) = data_dir() else { return };
         if let Err(error) = catalog::remove(&dir, &text(&arg)) {
             eprintln!("nia-zgx: themes: {error}");
         }
         publish();
     });
-    host.async_action("themes.rename", move |arg| async move {
+    crate::plugins::app_async_action(&host, "themes.rename", move |arg| async move {
         let dir = data_dir().ok_or("Themes aren't available right now")?;
         let id = arg.field("id").map(text).unwrap_or_default();
         let name = arg.field("name").map(text).unwrap_or_default();
@@ -124,7 +124,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         publish();
         Ok(Value::Nil)
     });
-    host.async_action("themes.choose", move |arg| async move {
+    crate::plugins::app_async_action(&host, "themes.choose", move |arg| async move {
         let dir = data_dir().ok_or("Themes aren't available right now")?;
         catalog::choose(&dir, &crate::plugins::value_json(&arg)).map_err(said)?;
         publish();

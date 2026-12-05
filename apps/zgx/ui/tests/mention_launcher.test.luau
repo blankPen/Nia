@@ -1,6 +1,7 @@
 -- The composer's `@` list as a launcher (ds/mention_launcher,
--- screens/chat/completions): the chat's files, its other chats and what the
--- draft carries, in sections under scopes (All, Files, Chats, Attachments)
+-- screens/chat/completions): the chat's files, its other chats, the terminals
+-- it has open and what the draft carries, in sections under scopes (All,
+-- Files, Chats, Terminals, Attachments)
 -- that Tab and Shift+Tab go through; what's typed narrows every section;
 -- each scope says when it has nothing. A pick inserts a file's mention, a
 -- chat's, or a reference to what's attached, which goes out as
@@ -60,7 +61,7 @@ test("`@` opens the launcher: what's typed and how many match, the scopes, the s
 	app:type(BOX, "@")
 	settle(app)
 	local tree = app:tree("#mention-launcher")
-	for _, tab in { "All", "Files", "Chats", "Attachments" } do
+	for _, tab in { "All", "Files", "Chats", "Terminals", "Attachments" } do
 		expect(tree).to_contain(`tab "{tab}"`)
 	end
 	local shown = rows(app)
@@ -93,6 +94,11 @@ test("Tab and Shift+Tab go through the scopes, each listing its own kind; the ar
 	expect(chats).never.to_contain("chat.rs")
 	app:key("Tab")
 	settle(app)
+	local terminals = rows(app)
+	expect(terminals).to_contain("zsh · atlas")
+	expect(terminals).never.to_contain("Long chat")
+	app:key("Tab")
+	settle(app)
 	local attached = rows(app)
 	expect(attached).to_contain("zgx.png")
 	expect(attached).never.to_contain("Long chat")
@@ -108,7 +114,8 @@ test("Tab and Shift+Tab go through the scopes, each listing its own kind; the ar
 	app:key("ArrowDown")
 	app:key("Enter")
 	settle(app)
-	expect(app:text(BOX)).to_contain("@photo.heic")
+	-- (A chip in the draft, named as the attachment's chip names it.)
+	expect(app:text(BOX)).to_be("photo.heic ")
 end)
 
 test("an `@` before what's written, the caret back past it, lists the other chats too; a draft with none lists them once one is typed", function()
@@ -147,7 +154,7 @@ test("each scope says when it has nothing, and when nothing matches", function()
 	local app = chat()
 	app:type(BOX, "@")
 	settle(app)
-	for _ = 1, 3 do
+	for _ = 1, 4 do
 		app:key("Tab")
 	end
 	settle(app)
@@ -155,6 +162,9 @@ test("each scope says when it has nothing, and when nothing matches", function()
 	app:type(BOX, "zzzz")
 	settle(app)
 	expect(app:tree("#mention-launcher")).to_contain("No attachments match “zzzz”")
+	app:key("shift+Tab")
+	settle(app)
+	expect(app:tree("#mention-launcher")).to_contain("No terminals match “zzzz”")
 	app:key("shift+Tab")
 	settle(app)
 	expect(app:tree("#mention-launcher")).to_contain("No chats match “zzzz”")
@@ -177,6 +187,21 @@ test("a file picked goes as its mention, a chat as Nia's chat link", function()
 	local calls = app:state("calls")
 	expect(calls).to_contain("nia-file:")
 	expect(calls).to_contain("[Long chat](nia-chat:s1)")
+end)
+
+test("an open terminal picked goes as Nia's terminal link", function()
+	local app = chat()
+	app:type(BOX, "@zsh")
+	settle(app)
+	expect(rows(app)).to_contain("zsh · atlas")
+	app:key("Enter")
+	settle(app)
+	expect(app:text(BOX)).to_contain("zsh-atlas")
+	app:key("Enter")
+	settle(app)
+	expect(app:wait('~"zsh"', { timeout_ms = 2000 })).to_be(true)
+	expect(app:state("calls")).to_contain("[zsh · atlas](nia-terminal:t1)")
+	expect(app:error()).to_be(nil)
 end)
 
 test("what's attached, picked, goes as its mention by name; removing it deletes its inline chip", function()
@@ -306,7 +331,8 @@ test("a click on the launcher's blank room keeps it; a click on a row inserts it
 	end
 	app:click('role:option "Long chat"')
 	settle(app)
-	expect(app:text(BOX)).to_contain("@Long-chat")
+	-- (A chip in the draft: the chat's title as the chip names it.)
+	expect(app:text(BOX)).to_be("Long chat ")
 	expect(field_has_keys(app)).to_be(true)
 end)
 
@@ -339,9 +365,11 @@ test("every row is one line, what's at its end ending at the same place on each,
 	settle(app)
 	local before = place_ends(app)
 	local edge: number? = nil
+	-- (A point either way: the row's end is fractional and a right-aligned
+	-- text's x rounds.)
 	for name, ends in before do
 		edge = edge or ends
-		expect(`{name} ends at {ends}`).to_be(`{name} ends at {edge}`)
+		expect(math.abs(ends - (edge :: number)) <= 1).to_be(true)
 	end
 	expect(edge ~= nil).to_be(true)
 	app:key("ArrowDown")
@@ -355,5 +383,5 @@ test("every row is one line, what's at its end ending at the same place on each,
 	local tree = app:tree("#mention-launcher")
 	local key = tree:match(`img "{key_label(tree, "↵", "Enter")}" (%-?%d+,%-?%d+ %d+x%d+)`)
 	local x, w = (key or ""):match("^(%-?%d+),%-?%d+ (%d+)x")
-	expect(`↵ ends at {(tonumber(x) or 0) + (tonumber(w) or 0)}`).to_be(`↵ ends at {edge}`)
+	expect(math.abs((tonumber(x) or 0) + (tonumber(w) or 0) - (edge :: number)) <= 1).to_be(true)
 end)

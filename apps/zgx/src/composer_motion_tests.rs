@@ -256,7 +256,7 @@ fn removing_last_attachment_to_skinny_avoids_transcript_repaint_storm() {
         }
         app.host
             .shared("chat.messages", Value::Nil)
-            .set(Value::List(Rc::from(rows)));
+            .set(Value::List((rows).into()));
         app.frames(30);
         app
     };

@@ -13,7 +13,6 @@
 use std::path::Path;
 
 use serde_json::{Map, Value as Json};
-use zgx_script::ScriptHost;
 
 /// The most a plugin's locale files may hold, all together: words, not
 /// data.
@@ -68,12 +67,6 @@ fn flatten(prefix: &str, v: &Json, out: &mut Map<String, Json>) {
         }
         _ => {}
     }
-}
-
-/// Publishes plugin `id`'s words, read from its folder `dir`, to it.
-pub fn publish(host: &ScriptHost, id: &str, dir: &Path) {
-    let words = super::json_value(&read(dir));
-    host.shared(&format!("plugin.{id}.locales"), words.clone()).set(words);
 }
 
 #[cfg(test)]

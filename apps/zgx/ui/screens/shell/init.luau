@@ -428,7 +428,6 @@ return function(): Node
 					-- Nia's Settings are no plugin's to change or add to: what you
 					-- allow plugins and templates is decided here (Settings →
 					-- Plugins and Templates). Sealed, with all it holds.
-					hook = false,
 					w_full = true,
 					h_full = true,
 					focusable = true,

@@ -207,7 +207,6 @@ M.Question = ui.component(function(props: QuestionProps): Node
 	-- answer typed under them. (Out of plugins' reach: the agent's question
 	-- is the person's to answer.)
 	return ui.column {
-		hook = false,
 		w_full = true,
 		px = "$space.4",
 		pt = "$space.2",
@@ -242,7 +241,6 @@ M.Approval = ui.component(function(props: ApprovalProps): Node
 	local a = props.approval
 	-- (Out of plugins' reach: what the agent may do is the person's to say.)
 	return ui.column {
-		hook = false,
 		w_full = true,
 		px = "$space.4",
 		pt = "$space.2",

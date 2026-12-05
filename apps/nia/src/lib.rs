@@ -51,6 +51,16 @@ pub fn engine_config_from_env() -> nia_engine::EngineConfig {
     }
 }
 
+/// The engine's configuration as a *client* sees it: the port the engine
+/// in that data dir actually serves on (it may have moved to the next free
+/// one when something else held the one it asked for), not the one it
+/// asked for.
+pub fn client_config_from_env() -> nia_engine::EngineConfig {
+    let mut config = engine_config_from_env();
+    config.ipc_port = nia_cli::served_ipc_port(&config.data_dir, config.ipc_port);
+    config
+}
+
 /// `NIA_HARNESS` (kebab-case id) picks the default harness for chats without a
 /// config row — `mock` powers the e2e smoke; default `claude-code`.
 pub fn harness_from_env() -> nia_engine::HarnessId {
@@ -81,5 +91,11 @@ pub fn run_mcp() -> anyhow::Result<()> {
     // The engine's IPC bearer lives in its data dir (the injected
     // NIA_IPC_TOKEN_FILE wins when present).
     config.data_dir.get_or_insert_with(paths::data_dir);
+    // The port the engine serves on: it may have moved to the next free
+    // one when something else held the one it asked for, and says which
+    // in its data dir.
+    if let Some(dir) = &config.data_dir {
+        config.ipc_port = nia_cli::served_ipc_port(dir, config.ipc_port);
+    }
     runtime.block_on(nia_mcp::run(config))
 }

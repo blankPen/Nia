@@ -16,7 +16,7 @@ enum Endpoints {
            let url = URL(string: configured), !configured.isEmpty {
             return url
         }
-        return URL(string: "http://127.0.0.1:27641")!
+        return URL(string: "http://127.0.0.1:28641")!
     }
     static var workosClientId: String {
         #if DEBUG

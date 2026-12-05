@@ -126,9 +126,11 @@ M.Terminal = ui.component(function(props: Props): Node
 				end, fail)
 			elseif known then
 				-- (Its engine terminal known, its bridge not running: one
-				-- that attaches.)
-				api.command(known, target.device):after(function(command: string)
-					state.set_terminal(key, id, known, target.device, command)
+				-- that attaches. Where it lives, when the tab was opened from
+				-- a mention of it; else where this panel's session works.)
+				local device = t0.device or target.device
+				api.command(known, device):after(function(command: string)
+					state.set_terminal(key, id, known, device, command)
 				end, fail)
 			else
 				-- A new one: its bridge opens it at the size zgx gives it

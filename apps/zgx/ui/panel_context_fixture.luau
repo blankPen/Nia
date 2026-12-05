@@ -1,5 +1,10 @@
 -- Real shell, panel tabs and composers over the in-memory files host.
-require("@app/files_stub")
+local stub = require("@app/files_stub")
+-- The terminals `@` asks for: none open here (screens/panel/terminal_api).
+local tapi = require("@app/screens/panel/terminal_api") :: any
+tapi.list = function(_target: any): any
+	return stub.settle({})
+end
 local shell = require("@app/shell_fixture")
 local Panel = require("@app/screens/panel")
 local lanes = require("@app/screens/chat/lanes")
