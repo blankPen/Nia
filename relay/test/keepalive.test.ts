@@ -15,14 +15,16 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { addMember, ensureGroup, openDatabase, upsertDevice } from "../src/db.ts";
+import { openDatabase } from "../src/db.ts";
 import { handlePairRequest, resetClaimLimiter, type PairContext } from "../src/pair-routes.ts";
 import { createRelay, type Relay } from "../src/server.ts";
-import { mintCode, newDevice, relayJwt, type TestDevice } from "./device.ts";
+import { joinBody, newDevice, registerBody, relayJwt, type TestDevice } from "./device.ts";
 
 const RELAY = "relay";
+const REGISTER = "relay-register";
 const GROUP = "ab".repeat(16);
 const NOW = 1_700_000_000;
+const CODE = "472913";
 
 interface Ctx {
   relay: Relay;
@@ -41,19 +43,21 @@ before(async () => {
   const ctx: PairContext = { db, now: () => now.value };
   const a = newDevice();
   const b = newDevice();
-  const code = mintCode(a, { groupId: GROUP, now: now.value });
-  const claimed = handlePairRequest(ctx, {
+  // A opens the group with a match code; B types it and joins.
+  const registered = handlePairRequest(ctx, {
     method: "POST",
-    path: "/pair/claim",
-    headers: {},
-    body: { code, device_id: b.deviceId, sign_pub: b.signPub, kex_pub: b.kexPub },
-  }) as { body: { claimId: string } };
-  handlePairRequest(ctx, {
-    method: "POST",
-    path: "/pair/approve",
-    headers: { authorization: `Bearer ${relayJwt(a, RELAY, now.value)}` },
-    body: { claim_id: claimed.body.claimId, group_id: GROUP },
+    path: "/pair/register",
+    headers: { authorization: `Bearer ${relayJwt(a, REGISTER, now.value)}` },
+    body: registerBody(a, { groupId: GROUP, now: now.value, code: CODE }),
   });
+  assert.equal(registered.status, 204, JSON.stringify(registered.body));
+  const joined = handlePairRequest(ctx, {
+    method: "POST",
+    path: "/pair/join",
+    headers: {},
+    body: joinBody(b, CODE),
+  });
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
 
   const relay = createRelay({ db, now: () => now.value });
   const base = await relay.listen();
