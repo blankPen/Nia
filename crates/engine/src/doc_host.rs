@@ -7104,10 +7104,19 @@ impl DocHost {
                 // and steer→new-turn fallbacks reuse the created path instead of
                 // minting another checkout.
                 let worktree_spec = request.worktree.take();
+                let mut plan = None;
                 let fresh_worktree = match &worktree_spec {
                     Some(spec) => {
-                        let (cwd, fresh) = self.materialize_worktree(chat_id, &spec).await?;
+                        let (cwd, fresh, named) = self
+                            .materialize_worktree(
+                                chat_id,
+                                &spec,
+                                request.harness,
+                                &request.prompt,
+                            )
+                            .await?;
                         request.cwd = cwd;
+                        plan = named;
                         fresh
                     }
                     None => None,
@@ -7116,6 +7125,15 @@ impl DocHost {
                 // creates the row under our device id (we are about to host it).
                 if let Some(ws) = self.workspace() {
                     ws.claim_chat(chat_id, Some(&request.cwd))?;
+                    // The name the checkout was built from is the chat's title — unless
+                    // the user named the chat first.
+                    if let Some(plan) = &plan
+                        && !plan.title.trim().is_empty()
+                        && let Ok(Some(chat)) = ws.chat(chat_id)
+                        && chat.title.as_deref().is_none_or(|t| t.trim().is_empty())
+                    {
+                        let _ = ws.rename_chat(chat_id, &plan.title);
+                    }
                     // Older clients send `~` for a projectless run; a chat
                     // created with a scratch folder runs there instead.
                     if nia_proto::projectless::is_home_cwd(&request.cwd)
@@ -7580,7 +7598,9 @@ impl DocHost {
         &self,
         chat_id: &str,
         spec: &nia_proto::WorktreeSpec,
-    ) -> Result<(String, Option<nia_proto::Worktree>), EngineError> {
+        harness_id: Option<nia_proto::HarnessId>,
+        prompt: &str,
+    ) -> Result<(String, Option<nia_proto::Worktree>, Option<crate::titles::WorktreePlan>), EngineError> {
         if let Some(ws) = self.workspace()
             && let Ok(Some(chat)) = ws.chat(chat_id)
             && let Some(cwd) = chat.cwd
@@ -7589,23 +7609,57 @@ impl DocHost {
             )
         {
             tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
-            return Ok((cwd, None));
+            return Ok((cwd, None, None));
         }
+        // A chat that gets its own checkout is named before the checkout
+        // exists: the titling model decides the title and the branch, and the
+        // folder follows the branch. A run with no name to give (no title
+        // could be generated) keeps a generated folder name, and the usual
+        // post-run titling names the chat later.
+        let plan = self.plan_worktree_name(harness_id, prompt).await;
+        let name = plan.as_ref().and_then(|plan| {
+            let name = crate::repos::parse_branch_hint(&plan.branch);
+            (name.slug != "update").then_some(name)
+        });
         let repos = self
             .inner
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
-        let worktree = repos
-            .create_worktree(std::path::Path::new(&spec.repo_path), &spec.base)
-            .await?;
+        let worktree = match &name {
+            Some(name) => {
+                repos
+                    .create_worktree_named(std::path::Path::new(&spec.repo_path), &spec.base, name)
+                    .await?
+            }
+            None => {
+                repos
+                    .create_worktree(std::path::Path::new(&spec.repo_path), &spec.base)
+                    .await?
+            }
+        };
         tracing::info!(
             chat = %chat_id,
             path = %worktree.path,
             branch = %worktree.branch,
             "worktree materialized for run"
         );
-        Ok((worktree.path.clone(), Some(worktree)))
+        Ok((worktree.path.clone(), Some(worktree), plan))
+    }
+
+    /// The name a chat and its worktree get, decided before either exists.
+    /// The titling model is asked once, here; the post-run titling then finds
+    /// the chat already named and does nothing.
+    async fn plan_worktree_name(
+        &self,
+        harness_id: Option<nia_proto::HarnessId>,
+        prompt: &str,
+    ) -> Option<crate::titles::WorktreePlan> {
+        if prompt.trim().is_empty() {
+            return None;
+        }
+        let titles = self.sessions()?.titles()?;
+        titles.plan_name(harness_id, prompt).await
     }
 
     fn complete_worktree_setup_handoff(

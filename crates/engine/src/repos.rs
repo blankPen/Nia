@@ -55,6 +55,16 @@ const GITHUB_AVATAR_TIMEOUT: Duration = Duration::from_secs(6);
 pub const GIT_HISTORY_DEFAULT_LIMIT: usize = 100;
 pub const GIT_HISTORY_MAX_LIMIT: usize = 200;
 
+/// The namespace a branch lives under when nothing else names one.
+pub const DEFAULT_BRANCH_NAMESPACE: &str = "nia";
+
+/// Namespaces a branch may live under besides [`DEFAULT_BRANCH_NAMESPACE`].
+/// A titling model picks one of these (`feat/…`, `fix/…`) so a worktree reads
+/// like the change it carries. `feature` is folded into `feat`.
+pub const BRANCH_NAMESPACES: &[&str] = &[
+    "feat", "fix", "docs", "chore", "refactor", "test", "perf",
+];
+
 const ADJECTIVES: &[&str] = &[
     "swift", "calm", "bright", "bold", "keen", "brave", "clever", "lucky", "quiet", "warm", "cool",
     "sharp", "gentle", "vivid", "amber", "cobalt",
@@ -1421,6 +1431,28 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<Worktree, EngineError> {
+        self.create_worktree_inner(repo_path, branch, None).await
+    }
+
+    /// `git worktree add` an isolated checkout named after the work itself: the
+    /// folder is the branch's slug and the branch is `<namespace>/<slug>`, so a
+    /// session's checkout reads like the change it carries. The name is
+    /// numbered (`add-search-2`) when the folder or the branch is taken.
+    pub async fn create_worktree_named(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+        name: &BranchName,
+    ) -> Result<Worktree, EngineError> {
+        self.create_worktree_inner(repo_path, branch, Some(name)).await
+    }
+
+    async fn create_worktree_inner(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+        hint: Option<&BranchName>,
+    ) -> Result<Worktree, EngineError> {
         let repo_name = repo_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1442,38 +1474,68 @@ impl Repos {
                 repo_path.display()
             )));
         }
-        // Auto-generate a name colliding with neither an existing dir nor branch.
+        // A name colliding with neither an existing dir nor branch.
         let existing: HashSet<String> = self
             .branches(repo_path)
             .await
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let mut name = None;
-        for attempt in 0..50u64 {
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos() as u64)
-                .unwrap_or(attempt)
-                .wrapping_add(attempt.wrapping_mul(0x9E37_79B9));
-            let candidate = format!(
-                "{}-{}",
-                ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
-                NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
-            );
-            if !base.join(&candidate).exists() && !existing.contains(&format!("nia/{candidate}"))
-            {
-                name = Some(candidate);
-                break;
+        let (name, namespace) = match hint {
+            // The name the work carries: its slug, numbered when taken.
+            Some(hint) => {
+                let mut chosen = None;
+                for attempt in 0..50 {
+                    let candidate = if attempt == 0 {
+                        hint.slug.clone()
+                    } else {
+                        format!("{}-{}", hint.slug, attempt + 1)
+                    };
+                    if !base.join(&candidate).exists()
+                        && !existing.contains(&format!("{}/{}", hint.namespace, candidate))
+                    {
+                        chosen = Some(candidate);
+                        break;
+                    }
+                }
+                let name = chosen.ok_or_else(|| {
+                    EngineError::Other("Could not allocate a worktree name".into())
+                })?;
+                (name, hint.namespace.clone())
             }
-        }
-        let name =
-            name.ok_or_else(|| EngineError::Other("Could not allocate a worktree name".into()))?;
+            // No name yet: a generated one, under the default namespace.
+            None => {
+                let mut name = None;
+                for attempt in 0..50u64 {
+                    let seed = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.subsec_nanos() as u64)
+                        .unwrap_or(attempt)
+                        .wrapping_add(attempt.wrapping_mul(0x9E37_79B9));
+                    let candidate = format!(
+                        "{}-{}",
+                        ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
+                        NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
+                    );
+                    if !base.join(&candidate).exists()
+                        && !existing
+                            .contains(&format!("{DEFAULT_BRANCH_NAMESPACE}/{candidate}"))
+                    {
+                        name = Some(candidate);
+                        break;
+                    }
+                }
+                let name = name.ok_or_else(|| {
+                    EngineError::Other("Could not allocate a worktree name".into())
+                })?;
+                (name, DEFAULT_BRANCH_NAMESPACE.to_string())
+            }
+        };
         let path = base.join(&name);
         #[cfg(windows)]
         validate_windows_worktree_path(&path.to_string_lossy())?;
         std::fs::create_dir_all(&base)?;
-        let branch_name = format!("nia/{name}");
+        let branch_name = format!("{namespace}/{name}");
         #[cfg(windows)]
         self.add_worktree_in_two_steps(repo_path, &path, &branch_name, branch)
             .await?;
@@ -1632,7 +1694,7 @@ impl Repos {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        if current != expected_branch || expected_branch != format!("nia/{folder}") {
+        if current != expected_branch || !is_nia_branch(expected_branch, &folder) {
             return Ok(current);
         }
         let preferred = worktree_branch_from_hint(hint);
@@ -1691,7 +1753,13 @@ impl Repos {
             }
         }
         let _ = self.git(&["worktree", "prune"], Some(repo_path)).await;
-        if branch.starts_with("nia/") {
+        // Only a branch Nia made for this very folder goes with it: the user
+        // may have checked out their own branch inside the worktree.
+        let folder = worktree_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if is_nia_branch(&branch, &folder) {
             let _ = self.git(&["branch", "-D", &branch], Some(repo_path)).await;
         }
         Ok(())
@@ -2463,16 +2531,85 @@ pub fn worktree_branch_from_title(title: &str) -> String {
     worktree_branch_from_hint(title)
 }
 
-/// The branch for a chat, under `nia/`.
+/// The branch for a chat: a namespace and a semantic slug.
 ///
-/// `hint` is normally the titling model's own `branch` slug (an English
-/// kebab-case fragment, which passes through untouched), and the chat title
-/// only when the model gave no slug. Han characters are transliterated to
-/// plain pinyin instead of being dropped, so a Chinese title still names its
-/// branch instead of collapsing every chat to `nia/update`.
+/// `hint` is normally the titling model's own `branch` (an English kebab-case
+/// slug, optionally prefixed with a namespace — `feat/add-search`), and the
+/// chat title only when the model gave no slug. Han characters are
+/// transliterated to plain pinyin instead of being dropped, so a Chinese title
+/// still names its branch instead of collapsing every chat to `nia/update`.
 pub fn worktree_branch_from_hint(hint: &str) -> String {
-    let slug = slug_fragment(hint);
-    format!("nia/{}", if slug.is_empty() { "update" } else { &slug })
+    parse_branch_hint(hint).branch()
+}
+
+/// A branch's namespace and its semantic part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchName {
+    /// `nia` unless the titling model named another namespace.
+    pub namespace: String,
+    /// The semantic slug: lower-case ASCII words joined by `-`.
+    pub slug: String,
+}
+
+impl BranchName {
+    /// The full branch name: `<namespace>/<slug>`.
+    pub fn branch(&self) -> String {
+        format!("{}/{}", self.namespace, self.slug)
+    }
+}
+
+/// Parse the titling model's branch hint into a namespace and a slug.
+/// `feat/add-search` → `feat` + `add-search`; `feature/add-search` → `feat` +
+/// `add-search`; a hint with no namespace → the default one. Han characters
+/// become plain pinyin, as they always have.
+pub fn parse_branch_hint(hint: &str) -> BranchName {
+    let trimmed = hint.trim();
+    let (namespace, rest) = match trimmed.split_once('/') {
+        Some((head, tail)) => match normalize_namespace(head) {
+            Some(namespace) => (namespace.to_string(), tail),
+            // Not a namespace Nia knows: the whole hint is the slug.
+            None => (DEFAULT_BRANCH_NAMESPACE.to_string(), trimmed),
+        },
+        None => (DEFAULT_BRANCH_NAMESPACE.to_string(), trimmed),
+    };
+    let slug = slug_fragment(rest);
+    let slug = if slug.is_empty() {
+        "update".to_string()
+    } else {
+        slug
+    };
+    BranchName { namespace, slug }
+}
+
+/// The namespace a hint's first segment names, if it names one Nia uses.
+fn normalize_namespace(head: &str) -> Option<&'static str> {
+    let head = head.trim().to_ascii_lowercase();
+    let head = match head.as_str() {
+        "feature" => "feat",
+        other => other,
+    };
+    if head == DEFAULT_BRANCH_NAMESPACE {
+        return Some(DEFAULT_BRANCH_NAMESPACE);
+    }
+    BRANCH_NAMESPACES.iter().copied().find(|ns| *ns == head)
+}
+
+/// The last segment of a branch name: `feat/add-search` → `add-search`.
+pub fn branch_leaf(branch: &str) -> &str {
+    branch.rsplit('/').next().unwrap_or(branch)
+}
+
+/// Whether a branch is one Nia created, and may therefore be renamed or
+/// deleted with its worktree.
+///
+/// Two things have to hold: the namespace is one of Nia's, and the branch's
+/// leaf is the worktree folder's own name. Nia names a folder after the
+/// branch it made, so a user's own `feat/…` branch — checked out inside a Nia
+/// worktree — does not match and is left alone.
+pub fn is_nia_branch(branch: &str, folder: &str) -> bool {
+    let namespace = branch.split_once('/').map(|(ns, _)| ns).unwrap_or("");
+    (namespace == DEFAULT_BRANCH_NAMESPACE || BRANCH_NAMESPACES.contains(&namespace))
+        && branch_leaf(branch) == folder
 }
 
 /// Lower-case `[a-z0-9]` words joined by single `-`, at most 48 characters.
@@ -2729,6 +2866,50 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_branch_hint_keeps_the_namespace_the_model_chose() {
+        // A namespace Nia uses: kept, and the slug is cleaned.
+        assert_eq!(
+            parse_branch_hint("feat/add search"),
+            BranchName {
+                namespace: "feat".into(),
+                slug: "add-search".into(),
+            }
+        );
+        assert_eq!(parse_branch_hint("fix/crash-on-empty-input").branch(), "fix/crash-on-empty-input");
+        // `feature` is how a model spells `feat`.
+        assert_eq!(parse_branch_hint("feature/add-search").namespace, "feat");
+        // No namespace: the default one.
+        assert_eq!(parse_branch_hint("add-dark-mode").namespace, "nia");
+        assert_eq!(parse_branch_hint("add-dark-mode").slug, "add-dark-mode");
+        // A namespace Nia does not use is part of the slug, not a namespace.
+        assert_eq!(parse_branch_hint("wip/add-search").branch(), "nia/wip-add-search");
+        // Han characters transliterate, as they always have.
+        assert_eq!(
+            parse_branch_hint("添加深色模式").branch(),
+            "nia/tian-jia-shen-se-mo-shi"
+        );
+        // An empty hint still names something.
+        assert_eq!(parse_branch_hint("").branch(), "nia/update");
+    }
+
+    #[test]
+    fn only_a_branch_nia_made_for_this_folder_is_nias() {
+        // The branch Nia made for the folder `add-search`.
+        assert!(is_nia_branch("nia/add-search", "add-search"));
+        assert!(is_nia_branch("feat/add-search", "add-search"));
+        // The user's own branch, checked out inside the worktree.
+        assert!(!is_nia_branch("feat/their-work", "add-search"));
+        assert!(!is_nia_branch("main", "add-search"));
+        assert!(!is_nia_branch("feat/add-search", "other-folder"));
+    }
+
+    #[test]
+    fn a_branch_leaf_is_its_last_segment() {
+        assert_eq!(branch_leaf("feat/add-search"), "add-search");
+        assert_eq!(branch_leaf("add-search"), "add-search");
+    }
 
     #[test]
     fn windows_worktree_limit_counts_utf16_without_verbatim_prefix() {
