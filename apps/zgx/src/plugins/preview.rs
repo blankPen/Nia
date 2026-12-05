@@ -87,6 +87,7 @@ pub const BLOCKED: &[&str] = &[
     "agents.install",
     "agents.add_key",
     "agents.set_key",
+    "agents.add_key",
     "agents.rename",
     "agents.sign_in",
     "agents.sign_out",
@@ -107,6 +108,7 @@ pub const BLOCKED: &[&str] = &[
     "projects.scan",
     "projects.clone",
     "projects.delete",
+    "projects.scan",
     "engine.restart",
     // Managed MCP servers and their OAuth/credential flows.
     "mcp.upsert",
