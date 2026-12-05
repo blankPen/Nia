@@ -33,7 +33,7 @@ end
 
 local function panel(app: any)
 	if not showing(app, 'role:menuitem "Device"') then
-		app:click('role:button "Branch"')
+		app:click('role:button "Work in"')
 		settle(app)
 	end
 end
@@ -60,15 +60,26 @@ local function chosen(app: any, row: string): string
 	return table.concat(words, " ")
 end
 
--- What the chip names, once it has rolled to it: the branch, in a
--- project ([tile] project › branch); else what stands in its place, "No
--- project".
+-- What the chip at the footer's right end names, once it has rolled to it:
+-- the branch it runs on, or "No project" when there is none to run on.
 local function chip(app: any): string
 	rested(app)
-	if app:has('role:button "Branch" >> #composer-place-branch') then
-		return app:text('role:button "Branch" >> #composer-place-branch[1]')
+	local said = {}
+	for line in app:tree('role:button "Branch"'):gmatch("[^\n]+") do
+		local t = line:match('text "([^"]*)"')
+		if t then
+			table.insert(said, t)
+		end
 	end
-	return app:text('role:button "Branch" >> #composer-place-project[1]')
+	return table.concat(said, " ")
+end
+
+-- The branches' list, opened from the chip at the footer's right end.
+local function branches(app: any)
+	if not showing(app, 'role:textbox "Search branches…"') then
+		app:click('role:button "Branch"')
+		settle(app)
+	end
 end
 
 local function send(app: any, words: string)
@@ -85,7 +96,7 @@ test("a new chat names the project's current branch, read from git where it is",
 	home(app)
 	expect(app:state("calls")).to_contain("refs:/tmp/atlas:here")
 	expect(chip(app)).to_be("main")
-	panel(app)
+	branches(app)
 	-- Its branches, the current first, tagged.
 	expect(app:has('role:option "main Current"')).to_be(true)
 	expect(app:has('role:option "fix/render-loop Worktree"')).to_be(true)
@@ -134,7 +145,7 @@ end)
 test("the branch search filters the branches", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
-	panel(app)
+	branches(app)
 	app:type('role:textbox "Search branches…"', "rel")
 	settle(app)
 	expect(app:has('role:option "release/2.4"')).to_be(true)
@@ -147,7 +158,7 @@ end)
 test("a send in a new worktree goes off the chosen ref", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
-	panel(app)
+	branches(app)
 	app:click('role:option "release/2.4"')
 	settle(app)
 	pick_in(app, "Checkout", "Worktree An isolated")
@@ -189,7 +200,7 @@ test("a local checkout of a ref with its own worktree runs there", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
 	pick_in(app, "Checkout", "Local checkout Work in")
-	panel(app)
+	branches(app)
 	app:click('role:option "fix/render-loop Worktree"')
 	settle(app)
 	send(app, "Look at the loop")

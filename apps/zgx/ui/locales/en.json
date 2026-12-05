@@ -574,6 +574,8 @@
       },
       "checkout": {
         "label": "Checkout",
+        "switch_local": "Current branch",
+        "switch_worktree": "New worktree",
         "local": "Local checkout",
         "local_hint": "Work in the project's own folder.",
         "worktree": "Worktree",
@@ -2408,6 +2410,7 @@
     "remove": "Remove",
     "copy": "Copy",
     "archive": "Archive",
+    "unarchive": "Unarchive",
     "dismiss": "Dismiss",
     "save": "Save",
     "discard": "Discard",

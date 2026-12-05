@@ -872,11 +872,23 @@ test("a chat's footer shows its own branch, fixed, not the new chat's picker", f
 	-- A worktree's glyph, its project's name before it.
 	expect(app:has("#composer-place-lead >> .place-lead-worktree")).to_be(true)
 	expect(app:text("#composer-place-project[1]")).to_be("Atlas")
-	-- No picker: nothing called Branch to open.
-	expect(app:has('role:button "Branch"')).to_be(false)
-	-- A new chat still has it.
+	-- Its branch, said: a chat can't move, so its chip offers nothing.
+	local said = {}
+	for line in app:tree('role:button "Branch"'):gmatch("[^\n]+") do
+		local t = line:match('text "([^"]*)"')
+		if t then
+			table.insert(said, t)
+		end
+	end
+	expect(table.concat(said, " ")).to_contain("nia/readme-pr")
+	app:click('role:button "Branch"')
+	settle(app)
+	expect(app:has('"Search branches…"')).to_be(false)
+	-- A new chat still picks one.
 	app:command("go_home")
-	app:frames(30)
-	expect(app:has('role:button "Branch"')).to_be(true)
+	settle(app)
+	app:click('role:button "Branch"')
+	settle(app)
+	expect(app:has('"Search branches…"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

@@ -1,8 +1,9 @@
--- An archived session on the Archived shelf reads as it did in the list:
--- its project's icon, where it runs (its card's first line), its card. A row
--- is its session's wherever it's listed, so archived and brought back (by
--- its own button, again and again) it follows: the button it offers, its
--- icon. On ui/shell_fixture.luau ("Old experiment", Atlas's, archived).
+-- An archived session on the Archived shelf wears one line, as T3Code's
+-- archived ones do: its project's tile, its title, its time. A row is its
+-- session's wherever it's listed, so archived and brought back (by its own
+-- button, again and again) it follows: the button it offers, its icon. Its
+-- menu is a listed one's, so the shelf's rows can be deleted too. On
+-- ui/shell_fixture.luau ("Old experiment", Atlas's, archived).
 
 local SIDE = "#shell-sidebar"
 local ACTIVITY = "screens/shell/activity.luau::shell_sidebar_activity"
@@ -65,11 +66,30 @@ test("on the shelf it has its project's icon, and keeps it brought back", functi
 	expect(app:has(`{OLD} >> "A"`)).to_be(false)
 end)
 
-test("on the shelf its card says its project", function()
+test("on the shelf its row is one line", function()
 	local app = open(true)
 	app:set_state(COMPACT, false)
 	app:frames(60)
-	expect(app:has(`{OLD} >> ~"Atlas"`)).to_be(true)
+	-- One line: the row's own height (a session slot), as T3Code's archived
+	-- ones are. Its project is in its tile and in the card that follows the
+	-- pointer, not in the row.
+	local tree = app:tree(OLD)
+	local _, _, h = tree:match(" (%-?%d+),%-?%d+ (%d+)x(%d+)")
+	expect(tonumber(h)).to_be(30)
+	expect(app:has(`{OLD} >> ~"Atlas"`)).to_be(false)
+end)
+
+test("on the shelf its menu offers to delete it", function()
+	local app = open(true)
+	app:right_click(OLD)
+	app:frames(20)
+	-- (It is archived, so it says "Unarchive" where a listed one's says
+	-- "Archive" — and it can be deleted, as any other session can.)
+	expect(app:has('role:menuitem "Unarchive"')).to_be(true)
+	expect(app:has('role:menuitem "Delete…"')).to_be(true)
+	app:click('role:menuitem "Delete…"')
+	app:frames(30)
+	expect(app:has('role:dialog "Delete session?"')).to_be(true)
 end)
 
 test("its card is its own: its title, when it moved, its project", function()

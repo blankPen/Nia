@@ -205,6 +205,11 @@ export class RegistryHub {
     return this.sockets.get(groupId)?.size ?? 0;
   }
 
+  /** Who is in a group, and when they were last heard from. */
+  presenceOf(groupId: string): Map<string, number> {
+    return this.presence.get(groupId) ?? new Map();
+  }
+
   attach(groupId: string, socket: WebSocket): void {
     const set = this.sockets.get(groupId) ?? new Set<Attached>();
     set.add({ socket, state: { ready: false, device: socket.device } });

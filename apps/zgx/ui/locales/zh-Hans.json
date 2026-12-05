@@ -574,6 +574,8 @@
       },
       "checkout": {
         "label": "检出",
+        "switch_local": "使用当前分支",
+        "switch_worktree": "新建工作树",
         "local": "本地检出",
         "local_hint": "在项目自己的文件夹中工作。",
         "worktree": "工作树",
@@ -2408,6 +2410,7 @@
     "remove": "移除",
     "copy": "拷贝",
     "archive": "归档",
+    "unarchive": "取消归档",
     "dismiss": "关闭",
     "save": "保存",
     "discard": "舍弃",
