@@ -97,7 +97,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         }
         reload()
         wallpaperObserver = NotificationCenter.default.addObserver(forName: WallpaperStore.didChange, object: nil, queue: .main) { [weak self] _ in self?.reload() }
-        // Devices go on/offline and the org name backfills after opening.
+        // Devices go on/offline: the list follows the app's state.
         appToken = app.observe { [weak self] in self?.reload() }
         // Back from iOS Settings (notifications may have been allowed there).
         foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in

@@ -10,14 +10,14 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
-import uniffi.nia_core.AuthTokens
 import uniffi.nia_core.Credentials
 
 /**
- * Credentials and the signed-in account's display identity, in app-private
- * storage (the client itself only knows ids). Tokens are sealed with an
- * Android Keystore key (the iOS Keychain's counterpart): the key never
- * leaves the keystore, so a copied preferences file can't be replayed.
+ * A development identity, in app-private storage (the client itself only
+ * knows ids). A paired device stores nothing here: its key pair and group live
+ * on disk in the identity directory. What is stored is sealed with an Android
+ * Keystore key (the iOS Keychain's counterpart): the key never leaves the
+ * keystore, so a copied preferences file can't be replayed.
  */
 class CredentialStore(context: Context) {
     private val prefs = context.getSharedPreferences("credentials", Context.MODE_PRIVATE)
@@ -59,11 +59,6 @@ class CredentialStore(context: Context) {
     fun stored(): Credentials? {
         val json = storedJson()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
         return when (json.optString("kind")) {
-            "workos" -> Credentials.WorkOs(
-                json.getString("userId"),
-                json.getString("orgId"),
-                AuthTokens(json.getString("access"), json.getString("refresh")),
-            )
             "dev" -> Credentials.Dev(json.getString("userId"), json.getString("orgId"))
             else -> null
         }
@@ -71,34 +66,18 @@ class CredentialStore(context: Context) {
 
     fun store(credentials: Credentials) {
         val json = when (credentials) {
-            is Credentials.WorkOs -> JSONObject()
-                .put("kind", "workos")
-                .put("userId", credentials.userId)
-                .put("orgId", credentials.orgId)
-                .put("access", credentials.tokens.accessToken)
-                .put("refresh", credentials.tokens.refreshToken)
             is Credentials.Dev -> JSONObject().put("kind", "dev").put("userId", credentials.userId).put("orgId", credentials.orgId)
+            // A paired device has no account to store: its identity and the
+            // group's key live in the identity directory, on disk.
+            is Credentials.Paired -> return
             is Credentials.Demo -> return
         }
         prefs.edit().putString("sealed", seal(json.toString())).remove("credentials").apply()
     }
 
-    fun updateTokens(tokens: AuthTokens) {
-        val current = stored() as? Credentials.WorkOs ?: return
-        store(Credentials.WorkOs(current.userId, current.orgId, tokens))
-    }
-
     fun clear() {
         prefs.edit().clear().apply()
     }
-
-    data class Profile(val name: String? = null, val email: String? = null, val orgName: String? = null)
-
-    var profile: Profile
-        get() = Profile(prefs.getString("name", null), prefs.getString("email", null), prefs.getString("orgName", null))
-        set(value) {
-            prefs.edit().putString("name", value.name).putString("email", value.email).putString("orgName", value.orgName).apply()
-        }
 
     private companion object {
         const val KEY_ALIAS = "nia-credentials"

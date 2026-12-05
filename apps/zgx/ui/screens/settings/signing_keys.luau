@@ -1,4 +1,4 @@
--- Settings → Account's signing keys: the keys your devices sign the plugins
+-- Settings → Devices' signing keys: the keys your devices sign the plugins
 -- and templates you make with (the engine's `PluginSigningKey`, through
 -- src/settings.rs). A card of them, this Mac's first: the device's name, the
 -- key's short fingerprint and the day it was added, and Revoke behind a
@@ -6,7 +6,7 @@
 -- another device since this one last looked is "New" for the visit that
 -- first shows it. None yet: the card says how one is made.
 --
---   keys.section()     the section, for the Account page
+--   keys.section()     the section, for the Devices page
 --   keys.load(visit)   asks for them (`visit`: a visit's first, which lets
 --                      the last visit's "New" go)
 
@@ -14,7 +14,6 @@ local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
-local store = require("@app/screens/settings/store")
 
 local M = {}
 
@@ -63,7 +62,7 @@ function M.load(visit: boolean?)
 	if #M.keys:peek() == 0 then
 		M.status:set("loading")
 	end
-	host.call("account.signing_keys"):after(function(answer: any)
+	host.call("devices.signing_keys"):after(function(answer: any)
 		if mine ~= asked then
 			return
 		end
@@ -96,13 +95,22 @@ local asking = ui.state("settings_signing_key_revoke", "")
 local confirming = ui.state("settings_signing_key_confirm", false)
 local revoking = ui.state("settings_signing_key_revoking", false)
 
+-- Why a revoke didn't go, as a line.
+local function said(err: any): string
+	local word = if type(err) == "table" or type(err) == "userdata" then err.message else tostring(err)
+	if word == "offline" then
+		return ui.t("settings.engine.offline"):get()
+	end
+	return tostring(word)
+end
+
 local function revoke()
 	local key = asking:peek()
 	if key == "" or revoking:peek() then
 		return
 	end
 	revoking:set(true)
-	host.call("account.revoke_key", key):after(function()
+	host.call("devices.revoke_key", key):after(function()
 		ui.batch(function()
 			revoking:set(false)
 			confirming:set(false)
@@ -125,7 +133,7 @@ local function revoke()
 		asking:set("")
 		toast.show {
 			title = ui.t("settings.profile.keys.revoke_failed"):get(),
-			body = store.says(if type(err) == "table" or type(err) == "userdata" then err.message else tostring(err)),
+			body = said(err),
 			tone = "danger",
 		}
 	end)

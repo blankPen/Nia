@@ -380,16 +380,15 @@ private fun AppearancePage(model: AppModel) {
 
 @Composable
 private fun SyncPage(model: AppModel) {
-    Heading("Sync your work", "Log in to keep your chats, projects and settings in step everywhere you use Nia.")
+    Heading("Sync your work", "Pair a device to keep your chats, projects and settings in step everywhere you use Nia.")
     InfoRows(
         listOf(
             Triple(NIcons.Phone, "On every device", "Pick up a chat on your phone or another computer, right where you left it."),
             Triple(NIcons.Laptop, "Run agents anywhere", "Start work on any of your machines from whichever one you're at."),
         ),
     )
-    val email = model.credentials.profile.email
     Text(
-        email?.let { "Signed in as $it" } ?: "You're signed in",
+        if (model.pairingStatus()?.paired == true) "This device is in a group." else "This device is not in a group yet.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -486,7 +485,7 @@ private fun DonePage(model: AppModel, finish: (Boolean) -> Unit) {
     }
     val lines = buildList {
         add("Appearance" to if (wallpaper.set) "$style · Wallpaper" else style)
-        add("Sync" to (model.credentials.profile.email?.let { "Signed in as $it" } ?: "Signed in"))
+        add("Sync" to if (model.pairingStatus()?.paired == true) "This device is in a group" else "Not paired")
     }
     Surface(shape = RoundedCornerShape(24.dp), color = cardColor(), modifier = Modifier.fillMaxWidth()) {
         Column {

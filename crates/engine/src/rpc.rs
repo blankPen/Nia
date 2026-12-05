@@ -15,9 +15,8 @@
 //! - `EngineInfo` → `{deviceId, workspaceScope}` — this runtime's fixed identity
 //!   and data boundary (never forwarded)
 //! - `LocalDevice` → `{deviceId}` — legacy engine identity (never forwarded)
-//! - AuthRpc (feature-inventory §2): `AuthStatus` (stream), `SignIn`/`SignInHeadless` →
-//!   `{url}`, `CompleteSignIn {code}`, `SignOut`, `ListOrgs`, `CreateOrg {name}`,
-//!   `SelectOrg {organizationId}`
+//! - AuthRpc (feature-inventory §2): `AuthStatus` (stream) and `SignOut` —
+//!   the device's own pairing identity, no account and no provider
 //! - Repos (§3.5): `ListRepos`, `AddRepo {path}`, `CloneRepo {url}`,
 //!   `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
 //!   `ListFolders {path?}`, `CreateWorktree {repoPath, branch}`, `DeleteWorktree
@@ -3045,10 +3044,9 @@ async fn opening_doc_messages_stream(
         .boxed())
 }
 
-/// Authentication-only RPC surface used while the headed app is waiting for a
-/// production WorkOS session. Keeping this independent from [`EngineRpc`] lets
-/// the UI show its sign-in and organization gates before identity-scoped Loro
-/// stores are opened.
+/// Authentication-only RPC surface used while the headed app is waiting for
+/// this device's identity. Keeping this independent from [`EngineRpc`] lets the
+/// UI show pairing before identity-scoped Loro stores are opened.
 #[derive(Clone)]
 pub struct AuthRpc {
     auth: Auth,
@@ -3067,10 +3065,7 @@ impl AuthRpc {
                 | methods::ACCESS_TOKEN
                 | methods::PAIRING_STATUS
                 | methods::PAIRING_CODE
-                | methods::PAIRING_CLAIM
-                | methods::PAIRING_PENDING
-                | methods::PAIRING_APPROVE
-                | methods::PAIRING_REJECT
+                | methods::PAIRING_JOIN
                 | methods::PAIRING_PEERS
                 | methods::PAIRING_REVOKE
                 | methods::PAIRING_UNPAIR
@@ -3109,6 +3104,7 @@ impl RpcService for AuthRpc {
                 let code = self
                     .auth
                     .pairing_new_code()
+                    .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::to_value(code).unwrap_or_default())
             }
@@ -3125,53 +3121,18 @@ impl RpcService for AuthRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "name": name }))
             }
-            methods::PAIRING_CLAIM => {
+            methods::PAIRING_JOIN => {
                 #[derive(Deserialize)]
                 struct P {
                     code: String,
                 }
                 let p: P = parse_params(params)?;
-                let claim = self
+                let join = self
                     .auth
-                    .pairing_claim(&p.code)
+                    .pairing_join(&p.code)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::to_value(claim).unwrap_or_default())
-            }
-            methods::PAIRING_PENDING => {
-                let claims = self
-                    .auth
-                    .pairing_pending()
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "claims": claims }))
-            }
-            methods::PAIRING_APPROVE => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct P {
-                    claim_id: String,
-                }
-                let p: P = parse_params(params)?;
-                let approval = self
-                    .auth
-                    .pairing_approve(&p.claim_id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::to_value(approval).unwrap_or_default())
-            }
-            methods::PAIRING_REJECT => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct P {
-                    claim_id: String,
-                }
-                let p: P = parse_params(params)?;
-                self.auth
-                    .pairing_reject(&p.claim_id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ok": true }))
+                RpcReply::value(&serde_json::to_value(join).unwrap_or_default())
             }
             methods::PAIRING_PEERS => {
                 let peers = self
@@ -3410,7 +3371,6 @@ impl RpcService for EngineRpc {
         if matches!(
             method,
             methods::SIGN_OUT
-                | methods::SELECT_ORG
                 | methods::COMPLETE_AGENT_LOGIN
                 | methods::ACTIVATE_AGENT_ACCOUNT
                 | methods::FORGET_AGENT_ACCOUNT

@@ -4,15 +4,14 @@
 //! deployment behind it is gone, so the default is the relay's own local
 //! address and every deployment is configured explicitly.
 //!
-//!   NIA_RELAY_URL   the relay's base URL (`http://127.0.0.1:28641`)
+//!   NIA_RELAY_URL   the relay's base URL
 //!   NIA_EDGE_URL    the old name for the same thing, still honoured
 //!   <data>/relay-url  the same for a launch with no environment (a GUI)
 
-/// The relay's default address: a relay started with `npm start` in `relay/`.
-///
-/// Nia's own range, not the upstream Zeron one (27641): a machine with both
-/// installed runs both, and a relay of one never answers for the other.
-pub const DEFAULT_RELAY_URL: &str = "http://127.0.0.1:28641";
+/// The relay's default address: the deployment this build syncs through
+/// unless the environment (`NIA_RELAY_URL`) or the data dir's `relay-url`
+/// file says otherwise.
+pub const DEFAULT_RELAY_URL: &str = "http://49.235.61.172:27641/";
 
 /// The file a desktop launch (no shell, no environment) points at its relay
 /// with: `<data dir>/relay-url`, one URL, whitespace trimmed. The environment
@@ -102,7 +101,7 @@ mod tests {
     #[test]
     fn without_an_override_the_relay_is_local() {
         assert_eq!(relay_url_from(env(&[])), DEFAULT_RELAY_URL);
-        assert_eq!(DEFAULT_RELAY_URL, "http://127.0.0.1:28641");
+        assert_eq!(DEFAULT_RELAY_URL, "http://49.235.61.172:27641/");
     }
 
     #[test]

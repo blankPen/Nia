@@ -43,19 +43,19 @@ not built yet).
 | LocalDevice | done | `{deviceId}`; IPC-only (never forwarded). |
 | DataRpc watches + QueueCommand | done | — |
 | Mutate ops | partial | createChat/renameChat/setChatArchived/deleteChat/renameDevice done; markChatSeen accepted as a no-op (unseen markers UI-local); `SetChatConfig` exists on the doc layer but is not yet exposed as a Mutate op. |
-| AuthRpc | done | AuthStatus emits the canonical proto shape (`{"state": "signedIn", …}`); SignIn/SignInHeadless/CompleteSignIn/SignOut/ListOrgs/CreateOrg/SelectOrg. |
+| AuthRpc | partial (by design) | `AuthStatus` emits the canonical proto shape (`{"state": "signedIn", …}`); `SignOut`. The account surface (SignIn/SignInHeadless/CompleteSignIn/ListOrgs/CreateOrg/SelectOrg) is gone: identity is device pairing. |
 | Wire types | done | `nia-proto`: AgentEvent, ToolCall kinds, models/options, entities, AuthState. |
 
 ## §3 Backend engine
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| 3.1 Lifecycle | partial | Device registration, presence heartbeat (ephemeral, 15s), stale-session recovery, host-only doc executor with steer→new-turn fallback, single-instance data-dir lock. CLI auth decoupled from the daemon: `nia login`/`logout`/`status` work on the persisted session and exit; headless TTY sign-in remains, and off-TTY (systemd/launchd) headless fails fast with "run `nia login` first"; `nia daemon install/start/stop/restart/status/uninstall` manages launchd / systemd `--user` units (install-time PATH captured into the unit for harness CLIs). Gaps: login-shell PATH capture for the headed app, crash shield, parent-PID watchdog. |
+| 3.1 Lifecycle | partial | Device registration, presence heartbeat (ephemeral, 15s), stale-session recovery, host-only doc executor with steer→new-turn fallback, single-instance data-dir lock. CLI pairing decoupled from the daemon: `nia login` (type another device's six-digit match code) / `logout` / `status` work on the persisted identity and exit, and off-TTY fails fast with "needs an interactive terminal"; `nia daemon install/start/stop/restart/status/uninstall` manages launchd / systemd `--user` units (install-time PATH captured into the unit for harness CLIs). Gaps: login-shell PATH capture for the headed app, crash shield, parent-PID watchdog. |
 | 3.2 Sessions engine | partial | Run journal on disk with crash recovery (aborted stamps), steering mailbox at step boundaries, doc hooks at boundaries, streamed part folding at STREAM_COMMIT_MS. Gaps: idle reaper + 10-min stall watchdog for persistent harness sessions. |
 | 3.3 Session-docs host | done | docs.sqlite snapshots + processed-command ledger, mark-BEFORE-execute, room join per open chat, diff sidecar publish, cold-chat delivery both directions (nudge POST on queue for remote-hosted chats + warm-open on nudge receipt). Gap (minor): no boot-time warm-open of recent chats (14d/30) — cold chats rely on nudges. |
 | 3.4 Terminals | done | PTYs, 1MB bounded replay + `afterSeq` resume, 32 max, exited 30-min TTL, live shells survive detach. |
 | 3.5 Repos/diffs | done | list/add/clone/create, branches, worktrees, checkout identity; CheckoutDiffSync (fs watchers + repair pass, name-status+numstat+patch incl. untracked, 3MiB cap, sha256, sidecar publish); chat.branch upkeep from HEAD watch; folder listing with timeout. |
-| 3.7 Auth / uploads / accounts / device-room | done | WorkOS code+loopback and paste-code flows, refresh persistence (0600), org gate, dev mode; chunked uploads; claude/codex credential swap with usage probes and OAuth flows; host relay (virtual sockets over `{s,k,to,from}` frames) + peer link cache. |
+| 3.7 Auth / uploads / accounts / device-room | done | Device pairing: Ed25519/X25519 identity on disk, six-digit match codes (relay keeps only `PBKDF2(code, salt)`), group key wrapped X25519+HKDF and handed over member-to-member; dev mode (`NIA_PAIRING=0`) keeps a bearer identity for tests; chunked uploads; claude/codex credential swap with usage probes and OAuth flows; host relay (virtual sockets over `{s,k,to,from}` frames) + peer link cache. |
 
 ## §4 Harness
 
@@ -80,20 +80,20 @@ not built yet).
 | Render-parts privacy policy | done | WriteFile content / Edit bodies / etc. stripped; full inputs only in the host journal. |
 | Sidecars (tail, diff) + constants | done | — |
 
-## §6 Edge
+## §6 Relay
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| Worker routes | done | health, session ws/tail/stats/diff/snapshot/append, workspace rooms, device ws/sidecar/status/nudge. |
-| Auth at edge | done | WorkOS JWKS verify; dev mode `user@org` bearers; DOs see Worker-stamped identity; claim-on-first-join ownership. |
-| SessionRoom DO | done | Hibernatable WS, update log + snapshot, lazy tail, two-level compaction, daily alarm checkpoint/trim/R2 backup, VV backfill, fragment reassembly. |
+| Relay routes | done | health, `/pair/*`, registry rows (push/rows), device room (frames, status, sidecar, nudge), chat2 room (log, checkpoint, tail, diff). |
+| Auth at relay | done | Self-signed EdDSA device JWT, verified against the device's stored `sign_pub`; every room checks group membership; dev-mode `user@org` bearers. |
+| Chat room | done | `relay/src/chat-room.ts`: append-only seq-ordered log of opaque blobs, checkpoint, lazy tail, daily checkpoint/trim, fragment reassembly. |
 | DeviceRoom DO | done | Byte-pipe frames, single host socket + supersede, relay control frames, durable nudges (replay on join, cap), sidecar slots. |
 
 ## §7 Server → edge
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| WorkOS exchange/refresh, org list/create at edge | done | `/auth/*` routes; API key stays edge-side. |
+| WorkOS exchange/refresh, org list/create | removed | The account surface is gone from every binary; identity is device pairing. |
 | Postgres/signaling dropped | done | Nothing depends on them. |
 
 ## §8 Exclusions
@@ -105,8 +105,9 @@ not built yet).
 ## Deferred (cross-cutting)
 
 - **Mobile app** — out of scope for the native rewrite so far.
-- **E2EE** — transport is TLS + WorkOS bearers; end-to-end encryption of doc
-  contents not designed.
+- **E2EE** — transport is TLS plus a per-request relay JWT; payloads between
+  devices are ciphertext under the group key (AES-256-GCM), and the relay stores
+  and forwards only those bytes.
 - **macOS packaging execution** — config + steps in `dist/` only (needs a Mac).
 - **Engine hardening**: single-instance lock, parent-PID watchdog, crash
   shield, idle reaper / stall watchdog, boot warm-open of recent chats.

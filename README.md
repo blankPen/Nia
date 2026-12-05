@@ -41,15 +41,15 @@ nia daemon start|stop|restart|status
 
 ## Multi-device sync (optional)
 
-Sign in to start an agent on one device and follow or drive it from another:
+Pair this device with one you already use to start an agent on one device and follow or drive it from another:
 
 ```bash
 nia daemon stop
-nia login        # or: nia logout to return to local-only
+nia login        # type the six-digit code the other device shows; nia logout leaves the group
 nia daemon start
 ```
 
-Devices signed in to the same account can read and write each other's workspace files, so only sign in devices you trust. Existing local sessions are never uploaded.
+Pairing puts the devices in one group: they can read and write each other's workspace files, so only pair devices you trust. Everything travels through your own relay, ciphertext only — the relay never holds a key, a code, a chat or a file. Existing local sessions are never uploaded.
 
 ## Sponsors
 

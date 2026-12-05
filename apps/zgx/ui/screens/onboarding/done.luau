@@ -1,6 +1,6 @@
--- Setup's ending. Signed in: what was set up in a line (where the chats
--- live), and the way in. Without an account: the chats stay on this Mac,
--- and the way into Nia. Not a numbered step, so no dots. The gallery's
+-- Setup's ending. In a group: what was set up in a line (where the chats
+-- live), and the way in. Without one: the chats stay on this computer, and
+-- the way into Nia. Not a numbered step, so no dots. The gallery's
 -- All set is the design.
 --
 -- Not wired yet: the shell doesn't exist in this app, so the way in

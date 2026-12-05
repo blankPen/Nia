@@ -4,20 +4,21 @@ Nia's desktop app, built on [zgx](https://zgx.zeron.sh). The interface is
 Luau (`ui/`): it hot-reloads as it is saved, keeping its state, so most work
 never rebuilds Rust. The Rust host (`src/main.rs`) makes windows, registers
 fonts, answers the scripts' actions, and speaks to a Nia engine
-(`src/engine/`), which owns the account, this machine's agents, and plugins.
+(`src/engine/`), which owns this device's pairing identity, this machine's
+agents, and plugins.
 
 Subsystem guides: [Composer](docs/composer.md) · [Plugins](docs/plugins.md) ·
 [Templates](docs/templates.md) · [Themes](docs/themes.md) · [i18n](docs/i18n.md).
 
 ## Running it
 
-**Dev builds talk to Nia's staging servers, not production.** Signing in
-uses staging's edge (`https://staging.nia.sh`) and sign-in client, and
-the engine zgx starts keeps its data in `~/.nia-staging`: your production
-account, chats and devices aren't there. `NIA_ZGX_ENV=production` points a
-build at production instead (`src/auth.rs` lists the other overrides). Release
-packages build with `--features beta`, which targets production only and uses
-the installed `~/.nia` data dir and port `28654` (see `dist/README.md`).
+**Every build talks to the relay; the development build only keeps its own
+data.** Dev builds start an engine of their own, in `~/.nia-staging` on port
+`28871`, so the installed app's chats and devices aren't there. Both use the
+same default relay (`crates/cli` `DEFAULT_RELAY_URL`) unless
+`NIA_RELAY_URL` or `<data dir>/relay-url` names another (`src/auth.rs` lists
+the aliases). Release packages build with `--features beta`, which uses the
+installed `~/.nia` data dir and port `28654` (see `dist/README.md`).
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).
@@ -64,20 +65,20 @@ NIA_ZGX_STEP=agents cargo run --release -- onboarding
 cargo run --release -- gallery --inspect   # devtools for `zgx inspect` / its MCP
 ```
 
-A launch signed in goes straight to setup, and once setup has been finished
-on this machine (its "Open Nia"), to the main window; finishing setup opens it
-too. Signed out, or new, it's the intro and setup again.
+A launch already set up on this machine (its "Open Nia") goes straight to the
+main window; finishing setup opens it too. New, it's the intro and setup, with
+pairing as the first step.
 
 ### The engine
 
-Sign-in, Your agents and Connect GitHub are the engine's, over its local
-IPC: the engine keeps the session (zgx keeps none of its own), finds the
-agents and runs their sign-ins, and runs GitHub's device flow. Dev builds use
-the staging engine, port 28871 with its data in `~/.nia-staging`
-(`scripts/staging-app.sh`'s): one already running is used as it is,
-otherwise zgx starts `target/debug/nia-engine` from this checkout's root
-(`cargo build -p nia --bin nia-engine` there first), detached, against
-zgx's edge and sign-in client. Signing in restarts it once, to sync. Dev builds
+Pairing, Your agents and Connect GitHub are the engine's, over its local
+IPC: the engine keeps this device's pairing identity and the group's key
+(zgx keeps neither), finds the agents and runs their sign-ins, and runs
+GitHub's device flow. Dev builds use an engine of their own, port 28871 with
+its data in `~/.nia-staging` (`scripts/staging-app.sh`'s): one already
+running is used as it is, otherwise zgx starts `target/debug/nia-engine` from
+this checkout's root (`cargo build -p nia --bin nia-engine` there first),
+detached, against the default relay. Pairing restarts it once, to sync. Dev builds
 never touch the production engine unless explicitly requested
 (`NIA_ZGX_ENGINE_PRODUCTION=1`): ports 28654/28655, `~/.nia`,
 `~/.comet-native`, and `%LOCALAPPDATA%\Nia` are refused by default.
@@ -153,7 +154,7 @@ ui/
                      Archived, About & updates, …)
   assets/            art, icons (paths resolve from ui/)
 plugins-builtin/     built-in plugins shipped with the app (git, github, parallax-scenes)
-plugins-dev/         example plugins and staging rig
+plugins-dev/         example plugins
 fonts/               Instrument Serif (Geist comes from apps/ios/Nia/Fonts)
 ```
 
@@ -348,7 +349,7 @@ it opened on. From a fullscreen app it is covered and waits; zgx's
 
 **When a plugin fails** (at load, at build, or later), Nia goes on without it, with the window's state kept (`src/plugins/recovery.rs`).
 
-**Examples and how to write one:** `plugins-dev/README.md`. A staging rig of three engines is in `plugins-dev/rig/`.
+**Examples and how to write one:** `plugins-dev/README.md`.
 
 ```sh
 nia plugin new my-plugin          # yours, signed; edit init.luau and it reloads

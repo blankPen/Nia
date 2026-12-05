@@ -60,7 +60,7 @@ local THINGS = {
 	"terminal resize",
 	"plan mode approvals",
 	"iOS fold layout",
-	"WorkOS webhook",
+	"relay heartbeat",
 	"markdown tables",
 	"voice stage",
 	"Tailscale MTU",

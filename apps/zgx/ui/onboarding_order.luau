@@ -5,14 +5,6 @@
 
 local state = require("@screens/onboarding/state")
 local actions = require("@screens/onboarding/actions")
-local api = require("@account/api")
-
--- Nia isn't here (a test host has no `account.*`): what setup tells it
--- goes nowhere.
-local function nowhere(): any
-	return { after = function() end }
-end
-api.onboarded = nowhere :: any
 
 local failures: { string } = {}
 local current = ""
@@ -58,18 +50,19 @@ end
 
 type Run = {
 	path: string,
-	name_done: boolean?,
 	passed: { string }?,
 }
 
--- A run, as `signed_in` (or `skip_sign_in`) leaves it once Nia answered.
+-- A run, as `paired` (or `skip_sign_in`) leaves it.
 local function run(r: Run): string
 	state.path:set(r.path :: any)
-	state.name_done:set(r.name_done == true)
-	state.claimed:set(false)
-	state.device_done:set({})
+	local done: { [string]: boolean } = {}
+	for _, id in r.passed or {} do
+		done[id] = true
+	end
+	state.device_done:set(done)
 	state.step:set("signin")
-	actions.start_run(r.passed or {})
+	actions.start_run()
 	return state.step:peek()
 end
 
@@ -102,33 +95,25 @@ local function backward(from: string): { string }
 	return seen
 end
 
-test("a new account opens on the look and goes through every step", function()
+test("a new device opens on the look and goes through every step", function()
 	expect(run { path = "signed_in" }).to_be("appearance")
-	expect(forward("appearance")).to_equal({ "appearance", "username", "projects", "providers", "done" })
-end)
-
-test("a new account goes back past its username, never to Sign in", function()
-	run { path = "signed_in" }
-	expect(backward("done")).to_equal({ "done", "providers", "projects", "appearance" })
-end)
-
-test("claiming a username goes on to the projects", function()
-	run { path = "signed_in" }
-	state.step:set("username")
-	actions.claimed_username({ username = "ada" })
-	expect(state.step:peek()).to_be("projects")
-end)
-
-test("an account with a username passes over claiming one", function()
-	expect(run { path = "signed_in", name_done = true }).to_be("appearance")
 	expect(forward("appearance")).to_equal({ "appearance", "projects", "providers", "done" })
+end)
+
+test("a device in a group goes back to the look, never to Pair", function()
+	run { path = "signed_in" }
 	expect(backward("done")).to_equal({ "done", "providers", "projects", "appearance" })
 end)
 
-test("a returning account opens on its first page left, and Continue goes through every step from there", function()
+test("without a group goes back to Pair as well", function()
+	run { path = "skipped" }
+	expect(forward("appearance")).to_equal({ "appearance", "projects", "providers", "done" })
+	expect(backward("done")).to_equal({ "done", "providers", "projects", "appearance", "signin" })
+end)
+
+test("a returning device opens on its first page left, and Continue goes through every step from there", function()
 	local first = run {
 		path = "signed_in",
-		name_done = true,
 		passed = { "appearance" },
 	}
 	expect(first).to_be("projects")
@@ -138,69 +123,30 @@ end)
 
 test("a page finished on this computer counts at the start too", function()
 	state.path:set("signed_in")
-	state.name_done:set(true)
 	state.device_done:set({ appearance = true })
 	state.step:set("signin")
-	actions.start_run({})
+	actions.start_run()
 	expect(state.step:peek()).to_be("projects")
 end)
 
-test("the username turning out to be had moves on to the projects", function()
-	run { path = "signed_in" }
-	state.step:set("username")
-	actions.has_username()
-	expect(state.step:peek()).to_be("projects")
-end)
-
-test("without an account: the look, the projects, the agents, done, and back to Sign in", function()
-	expect(run { path = "skipped" }).to_be("appearance")
-	expect(forward("appearance")).to_equal({ "appearance", "projects", "providers", "done" })
-	expect(backward("done")).to_equal({ "done", "providers", "projects", "appearance", "signin" })
-end)
-
-test("an account that finished every page opens on done, and Back still works", function()
-	local first = run {
-		path = "signed_in",
-		name_done = true,
-		passed = { "appearance", "projects", "providers" },
-	}
-	expect(first).to_be("done")
+test("a device that finished every page opens on done, and Back still works", function()
+	state.path:set("signed_in")
+	state.device_done:set({ appearance = true, projects = true, providers = true })
+	state.step:set("signin")
+	actions.start_run()
+	expect(state.step:peek()).to_be("done")
 	expect(backward("done")).to_equal({ "done", "providers", "projects", "appearance" })
 end)
 
 test("the dots count every step and never move", function()
 	run { path = "signed_in" }
 	local _, all = state.position("appearance")
-	expect(all).to_be(5)
-	run { path = "signed_in", name_done = true, passed = { "appearance" } }
+	expect(all).to_be(4)
 	local n, count = state.position("providers")
-	expect(count).to_be(5)
-	expect(n).to_be(4)
-	run { path = "skipped" }
-	local _, few = state.position("providers")
-	expect(few).to_be(4)
+	expect(count).to_be(4)
+	expect(n).to_be(3)
 	local last = state.position("done")
 	expect(last).to_be(4)
-end)
-
-test("someone who already had Nia is welcomed with only their username", function()
-	state.welcome = true
-	-- No username yet, whatever else their account had finished.
-	expect(run { path = "signed_in", passed = { "appearance", "providers" } }).to_be("username")
-	expect(forward("username")).to_equal({ "username", "done" })
-	-- (Back doesn't return to claiming a username, as in every run, nor to Sign in.)
-	expect(backward("done")).to_equal({ "done" })
-	local _, count = state.position("username")
-	expect(count).to_be(2)
-	-- Claiming one goes to done.
-	state.step:set("username")
-	actions.claimed_username({ username = "ada" })
-	expect(state.step:peek()).to_be("done")
-	-- A username had: straight to the end.
-	expect(run { path = "signed_in", name_done = true }).to_be("done")
-	-- Not signed in after all (a session gone): the usual way, for them.
-	expect(run { path = "skipped" }).to_be("appearance")
-	state.welcome = false
 end)
 
 return ui.text {

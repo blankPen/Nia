@@ -164,8 +164,9 @@ pub struct EngineConfig {
     pub data_dir: PathBuf,
     /// Edge base URL.
     pub edge_url: String,
-    /// Explicit development bearer for edge room joins. Synced WorkOS runtimes
-    /// obtain their bearer from [`Auth`]; development stays offline when this is absent.
+    /// Explicit development bearer for edge room joins. A paired device's
+    /// bearer comes from [`Auth`]; development stays offline when this is
+    /// absent.
     pub edge_token: Option<String>,
     /// Localhost IPC port for the UI.
     pub ipc_port: u16,
@@ -563,8 +564,8 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(auth);
     }
 
-    /// The attached auth service, or a lazily-created dev-mode one (in-process embeds
-    /// that never wired WorkOS still answer AuthStatus honestly).
+    /// The attached auth service, or a lazily-created dev-mode one (in-process
+    /// embeds that never attached one still answer AuthStatus honestly).
     pub fn auth(&self) -> Auth {
         let mut slot = self
             .auth
@@ -1057,12 +1058,10 @@ impl Engine {
         let edge_enabled = match profile.scope() {
             WorkspaceScope::Local => false,
             WorkspaceScope::Synced => {
-                // Validate the persisted session in the BACKGROUND: the probe
-                // still transitions auth to SignedOut on definitive revocation
-                // (and warms the single-flight refresh every first dial waits
-                // on), but assembly — and the viewport blocked on it — no
-                // longer stalls on a WorkOS round trip that can take seconds
-                // on a bad link. Everything shown at boot is local anyway.
+                // Warm the bearer in the BACKGROUND (a paired device mints
+                // its relay JWT locally), so assembly — and the viewport
+                // blocked on it — never waits on the identity. Everything
+                // shown at boot is local anyway.
                 let auth_probe = auth.clone();
                 tokio::spawn(async move {
                     let _ = auth_probe.access_token().await;
@@ -1070,9 +1069,8 @@ impl Engine {
                 true
             }
             // Dev Auth always exposes `dev_user_id` as its synthetic access
-            // token, including when WorkOS was merely disabled with
-            // NIA_WORKOS_CLIENT_ID="". Only an explicitly configured,
-            // non-empty bearer opts this runtime into Edge rooms and relays.
+            // token. Only an explicitly configured, non-empty bearer opts
+            // this runtime into Edge rooms and relays.
             WorkspaceScope::Development => config
                 .edge_token
                 .as_deref()
@@ -1276,7 +1274,7 @@ impl Engine {
         })
     }
 
-    /// Run until ctrl-c: auth (dev or WorkOS), sessions engine + doc host + command
+    /// Run until ctrl-c: auth (pairing or dev), sessions engine + doc host + command
     /// executor, IPC server, and — when edge+auth are ready — the device-room host
     /// relay + peer link cache (targetDeviceId routing).
     pub async fn run(self) -> anyhow::Result<()> {

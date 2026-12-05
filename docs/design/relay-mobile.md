@@ -329,4 +329,4 @@ with the real `Client` and real workerd, but not on a simulator.
 
 - A real agent. A fresh engine data dir with a real `HOME` snapshots real logins, so everything here used the mock harness.
 - An actual TestFlight binary. The old phone here is the app built from `main`.
-- `nia-edge-p2p-test`: it needs an interactive WorkOS sign-in, so the rig used a local edge, tunnelled to the second machine.
+- `nia-edge-p2p-test`: the rig used a local edge, tunnelled to the second machine. (Written when sign-in was WorkOS; the account path is gone — a device pairs with a six-digit match code and talks to the relay directly.)

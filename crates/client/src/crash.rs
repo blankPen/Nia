@@ -8,7 +8,9 @@
 //!   immediately with **zero tasks, zero HTTP clients, and zero idle memory**
 //!   when no crashes are pending.
 //!
-//! Opt out with `NIA_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
+//! Reports go to the collector `NIA_TELEMETRY_URL` names; unset (the default)
+//! means nothing is uploaded. Opt out locally with
+//! `NIA_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
 
 use std::{
     backtrace::Backtrace,
@@ -100,22 +102,26 @@ pub(crate) fn install_panic_hook(data_dir: &Path, device_id: &str) {
 
 /// One-shot startup drain for `<data_dir>/crash-reports/*.json`.
 /// Returns immediately with zero tasks or allocations if no crash files exist.
-pub(crate) fn maybe_spawn_startup_upload(
-    data_dir: PathBuf,
-    edge_base: String,
-    bearer: Option<String>,
-) {
+pub(crate) fn maybe_spawn_startup_upload(data_dir: PathBuf) {
     if reporting_disabled() {
         return;
     }
+    let Some(url) = telemetry_url() else {
+        return;
+    };
     let crash_dir = data_dir.join("crash-reports");
     if !has_spooled_json(&crash_dir) {
         return;
     }
     crate::runtime::shared().spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        drain_spool_async(&crash_dir, &edge_base, bearer.as_deref()).await;
+        drain_spool_async(&crash_dir, &url).await;
     });
+}
+
+/// Where reports go: `NIA_TELEMETRY_URL`. Unset means none are collected.
+fn telemetry_url() -> Option<String> {
+    nia_env::var("TELEMETRY_URL").filter(|url| !url.trim().is_empty())
 }
 
 fn has_spooled_json(crash_dir: &Path) -> bool {
@@ -127,7 +133,7 @@ fn has_spooled_json(crash_dir: &Path) -> bool {
         .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
 }
 
-async fn drain_spool_async(crash_dir: &Path, edge_base: &str, bearer: Option<&str>) {
+async fn drain_spool_async(crash_dir: &Path, url: &str) {
     let Ok(entries) = std::fs::read_dir(crash_dir) else {
         return;
     };
@@ -173,7 +179,7 @@ async fn drain_spool_async(crash_dir: &Path, edge_base: &str, bearer: Option<&st
     else {
         return;
     };
-    let url = format!("{}/telemetry/errors", edge_base.trim_end_matches('/'));
+    let url = url.trim_end_matches('/').to_string();
 
     for chunk in fresh.chunks(MAX_BATCH) {
         let mut events = Vec::with_capacity(chunk.len());
@@ -200,10 +206,7 @@ async fn drain_spool_async(crash_dir: &Path, edge_base: &str, bearer: Option<&st
         } else {
             json!({ "events": events })
         };
-        let mut req = client.post(&url).json(&payload);
-        if let Some(token) = bearer {
-            req = req.bearer_auth(token);
-        }
+        let req = client.post(&url).json(&payload);
         match req.send().await {
             Ok(resp) => {
                 let code = resp.status().as_u16();

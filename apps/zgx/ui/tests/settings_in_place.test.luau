@@ -1,7 +1,7 @@
--- Settings' pages follow their data in place: your name saved leaves every
--- other row (and the page) the same node; a change the edge refuses goes
+-- Settings' pages follow their data in place: a switch flipped leaves every
+-- other row (and the page) the same node; a change the engine refuses goes
 -- back where it was. The search finds pages and single settings and opens
--- them; signing out ends at setup.
+-- them.
 -- On the shell in ui/shell_fixture.luau, Settings' host calls answered by
 -- ui/settings_stub.luau.
 
@@ -52,10 +52,11 @@ end
 
 test("the pages list under Personal, Browser and Devices", function()
 	local app = open()
-	for _, label in { "Personal", "Browser", "Devices", "General", "Appearance", "Notifications", "Account", "Providers" } do
+	for _, label in { "Personal", "Browser", "Devices", "General", "Appearance", "Notifications", "Providers" } do
 		expect(app:has(`{NAV} >> "{label}"`)).to_be(true)
 	end
-	-- The account's page is "Account" (its id still `profile`): no "Profile".
+	-- There is no account: no Account or Profile page.
+	expect(app:has(`{NAV} >> "Account"`)).to_be(false)
 	expect(app:has(`{NAV} >> "Profile"`)).to_be(false)
 	expect(app:state("shell_route_path")).to_be("/settings/general")
 	expect(shows(app, PAGE, "Send messages with")).to_be(true)
@@ -87,27 +88,6 @@ test("the search finds a page and a setting, and opens the setting's page at it"
 	expect(app:has(`{NAV} >> "General"`)).to_be(true)
 end)
 
-test("your name saves in place, the field and the page staying the same nodes", function()
-	local app = open("Account")
-	expect(app:text(`{PAGE} >> role:textbox "Name"`)).to_be("Ada Lovelace")
-	local field = node(app, PAGE, "textbox", "Name")
-	app:fill(`{PAGE} >> role:textbox "Name"`, "Ada King")
-	app:frames(5)
-	app:click(`{PAGE} >> role:button "Save changes"`)
-	app:frames(20)
-	expect(asked(app, "account.rename:Ada King")).to_be(true)
-	expect(node(app, PAGE, "textbox", "Name")).to_be(field)
-	expect(app:text(`{PAGE} >> role:textbox "Name"`)).to_be("Ada King")
-	-- Refused: back to what it was.
-	app:command("settings_stub.refuse_next")
-	app:fill(`{PAGE} >> role:textbox "Name"`, "Countess")
-	app:frames(5)
-	app:click(`{PAGE} >> role:button "Save changes"`)
-	app:frames(20)
-	expect(app:has('"Couldn\'t save your name"')).to_be(true)
-	expect(node(app, PAGE, "textbox", "Name")).to_be(field)
-end)
-
 test("an engine switch flips at once, and back if refused", function()
 	local app = open()
 	local credit = `{PAGE} >> role:switch "Credit Nia in commits"`
@@ -126,18 +106,6 @@ test("an engine switch flips at once, and back if refused", function()
 	expect(app:tree(credit)).never.to_contain("unchecked")
 end)
 
-test("signing out asks first, then ends at setup", function()
-	local app = open("Account")
-	app:scroll(PAGE, 3000)
-	app:frames(4)
-	app:click(`{PAGE} >> role:button "Sign out"`)
-	app:frames(20)
-	app:click('role:dialog "Sign out of Nia?" >> role:button "Sign out"')
-	app:frames(20)
-	expect(asked(app, "account.sign_out")).to_be(true)
-	expect(asked(app, "app.onboard")).to_be(true)
-end)
-
 test("each heading shows once, its pages under it, ahead of Archived", function()
 	local app = open()
 	local tree = app:tree(NAV)
@@ -147,7 +115,7 @@ test("each heading shows once, its pages under it, ahead of Archived", function(
 	local _, headings = tree:gsub('"Personal"', "")
 	expect(headings).to_be(1)
 	expect(at("Personal") < at("General")).to_be(true)
-	expect(at("Account") < at("Devices")).to_be(true)
+	expect(at("Notifications") < at("Devices")).to_be(true)
 	expect(at("Providers") < at("Archived")).to_be(true)
 end)
 
@@ -178,40 +146,6 @@ local function box(app: any, target: string): (number, number, number, number)
 	local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
 	return tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0
 end
-
-test("Profile, too narrow for two columns, centres the card over groups at the page's measure", function()
-	local app = open("Account")
-	-- The narrowest main window (760 wide).
-	app:resize(760, 900)
-	app:frames(30)
-	local cx, cy, cw = box(app, "#setting-card")
-	local gx, gy, gw = box(app, "#setting-photo")
-	local tx = box(app, `{PAGE} >> role:heading "Account"`)
-	expect(cw > 0 and gw > 0).to_be(true)
-	-- Over the groups, and on their middle.
-	expect(cy < gy).to_be(true)
-	expect(math.abs((cx + cw / 2) - (gx + gw / 2)) <= 1).to_be(true)
-	-- The groups take the page's measure: the title sits on the rows' text,
-	-- 17 in from the card's edge (16 from a row's box, inside the card's 1).
-	expect(tx - gx).to_be(16)
-	expect(gw > 400).to_be(true)
-	-- Wide again, the card stands beside them.
-	app:resize(1200, 900)
-	app:frames(30)
-	local cx2, cy2 = box(app, "#setting-card")
-	local gx2, gy2, gw2 = box(app, "#setting-photo")
-	expect(cx2 > gx2 + gw2).to_be(true)
-	expect(math.abs(cy2 - gy2) <= 1).to_be(true)
-end)
-
-test("a way in to the old Account page lands on Profile, at the account's rows", function()
-	local app = open("General")
-	app:command("settings_stub.open_account")
-	app:frames(30)
-	expect(app:state("shell_route_path")).to_be("/settings/profile")
-	expect(app:state("settings_search_lit")).to_be("email")
-	expect(shows(app, PAGE, "ada@example.net")).to_be(true)
-end)
 
 test("an accent chosen in Appearance is the one the window wears, kept as chosen", function()
 	local app = open("Appearance")
@@ -258,33 +192,6 @@ test("Files: the autosave delay shows while Autosave is on, each kept as set", f
 	app:click(`{PAGE} >> role:switch "Word wrap"`)
 	app:frames(10)
 	expect(app:state("settings_files_word_wrap")).to_be(true)
-end)
-
-test("Profile asks whether a username is free only while you're choosing one", function()
-	local app = open("Account")
-	app:wait('"never shown, only waited past"', { timeout_ms = 500 })
-	app:frames(10)
-	for _, c in calls(app) do
-		expect(string.find(c, "account.check_username", 1, true)).to_be_nil()
-	end
-	app:click(`{PAGE} >> role:button "Claim a username"`)
-	app:frames(10)
-	app:type('role:textbox "Username"', "ada")
-	app:wait('"never shown, only waited past"', { timeout_ms = 500 })
-	app:frames(10)
-	expect(asked(app, "account.check_username:ada")).to_be(true)
-end)
-
-test("Profile's fields stay the same nodes as the card moves over and beside them", function()
-	local app = open("Account")
-	local field = node(app, PAGE, "textbox", "Name")
-	expect(field).never.to_be_nil()
-	app:resize(760, 900)
-	app:frames(30)
-	expect(node(app, PAGE, "textbox", "Name")).to_be(field)
-	app:resize(1200, 900)
-	app:frames(30)
-	expect(node(app, PAGE, "textbox", "Name")).to_be(field)
 end)
 
 test("Notifications says when this computer's banner settings can't be read, and holds its switches", function()
@@ -575,108 +482,6 @@ test("Reduce motion in Appearance is the one setting every move asks", function(
 	expect(app:state("motion_reduce")).to_be(false)
 end)
 
-test("signed out, Account shows no forms: what an account gives, and the way to sign in", function()
-	local app = mount("shell_fixture.luau")
-	app:resize(1200, 900)
-	app:frames(30)
-	app:command("shell.settings")
-	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
-	app:frames(30)
-	expect(app:has(`{PAGE} >> role:heading "Account"`)).to_be(true)
-	expect(shows(app, PAGE, "Sign in to show up as yourself across Nia.")).to_be(true)
-	-- What an account gives.
-	expect(shows(app, PAGE, "Yours when you sign in")).to_be(true)
-	for _, field in { 'role:textbox "Name"', 'role:textbox "Title"', 'role:button "Save changes"', 'role:button "Change"' } do
-		expect(app:has(`{PAGE} >> {field}`)).to_be(false)
-	end
-	for _, words in { "Username", "Sign out", "Delete account", "Photo" } do
-		expect(app:has(`{PAGE} >> "{words}"`)).to_be(false)
-	end
-	-- One Sign in, the page's primary (not the danger row's ink), and it
-	-- starts signing in.
-	expect(app:has(`{PAGE} >> role:button "Sign in"`)).to_be(true)
-	app:click(`{PAGE} >> role:button "Sign in"`)
-	app:frames(10)
-	expect(asked(app, "app.onboard")).to_be(true)
-	-- Signed in: the forms, and Sign out in its place.
-	app:command("settings_stub.sign_in")
-	app:frames(30)
-	expect(app:has(`{PAGE} >> role:textbox "Name"`)).to_be(true)
-	expect(shows(app, PAGE, "Yours when you sign in")).to_be(false)
-	app:scroll(PAGE, 3000)
-	app:frames(4)
-	expect(app:has(`{PAGE} >> role:button "Sign out"`)).to_be(true)
-	expect(app:has(`{PAGE} >> role:button "Sign in"`)).to_be(false)
-end)
-
--- Profile: your title, your photo and deleting your account.
-test("a title is saved with the name's Save, and comes back from the edge", function()
-	local app = open("Account")
-	app:type('role:textbox "Title"', "Analyst")
-	app:frames(6)
-	app:click(`{PAGE} >> role:button "Save changes"`)
-	app:frames(10)
-	expect(asked(app, "account.set_title:Analyst")).to_be(true)
-	-- Only what changed: the name wasn't.
-	for _, c in calls(app) do
-		expect(string.find(c, "account.rename", 1, true)).to_be_nil()
-	end
-	expect(((app:state("settings_me") :: any) or {}).title).to_be("Analyst")
-	expect(app:tree(`{PAGE} >> role:button "Save changes"`)).to_contain("disabled")
-	-- Too long: said, and not saved.
-	app:type('role:textbox "Title"', string.rep("x", 81))
-	app:frames(6)
-	expect(shows(app, PAGE, "longer than a title needs to be")).to_be(true)
-	expect(app:tree(`{PAGE} >> role:button "Save changes"`)).to_contain("disabled")
-end)
-
-test("a photo is placed in a circle, cut from the middle at first, and can be removed", function()
-	local app = open("Account")
-	expect(app:has(`{PAGE} >> role:button "Remove"`)).to_be(false)
-	app:click(`{PAGE} >> role:button "Change"`)
-	app:frames(10)
-	expect(app:has('role:dialog "Your photo"')).to_be(true)
-	expect(app:has('role:dialog "Your photo" >> #photo-crop')).to_be(true)
-	app:click('role:dialog "Your photo" >> role:button "Use photo"')
-	app:frames(10)
-	-- 1200 × 800 at first: the middle 800 square.
-	local crop = app:state("settings_stub_last_crop") :: any
-	expect(crop.side).to_be(800)
-	expect(crop.x).to_be(200)
-	expect(crop.y).to_be(0)
-	-- (Closed: it eases out.)
-	expect(app:state("settings_photo_cropping")).to_be(false)
-	-- Yours now: said, removable, and the sidebar's too.
-	expect(shows(app, PAGE, "Shows beside your name across Nia")).to_be(true)
-	-- Its buttons at the row's end, beside the words, not wrapped under them.
-	local rx, ry = box(app, `{PAGE} >> role:button "Remove"`)
-	local _, py, _, ph = box(app, "#setting-photo")
-	local lx = box(app, `#setting-photo >> "Photo"`)
-	expect(rx > lx + 200).to_be(true)
-	expect(ry < py + ph / 2).to_be(true)
-	expect(string.find(tostring(app:state("account_photo").avatar), "/auth/avatars/", 1, true)).never.to_be_nil()
-	app:click(`{PAGE} >> role:button "Remove"`)
-	app:frames(10)
-	expect(asked(app, "account.remove_photo")).to_be(true)
-	expect(app:has(`{PAGE} >> role:button "Remove"`)).to_be(false)
-end)
-
-test("zooming the photo cuts a smaller square, kept inside the picture", function()
-	local app = open("Account")
-	app:click(`{PAGE} >> role:button "Change"`)
-	app:frames(10)
-	app:set_state("settings_photo_zoom", 2)
-	app:set_state("settings_photo_centre", { x = 0.95, y = 0.05 })
-	app:frames(4)
-	-- (Dragging past the edge settles it back; set here directly, the cut
-	-- is what the edge's host is asked for.)
-	app:click('role:dialog "Your photo" >> role:button "Use photo"')
-	app:frames(10)
-	local crop = app:state("settings_stub_last_crop") :: any
-	expect(crop.side).to_be(400)
-end)
-
 -- Signing keys: the keys your devices sign what you make with.
 -- How many shown lines under `scope` hold `text` (a closing dialog's
 -- hidden buttons aside).
@@ -691,7 +496,7 @@ local function count(app: any, scope: string, text: string): number
 end
 
 test("signing keys list this computer first, then the others; a revoked one stays quietly", function()
-	local app = open("Account")
+	local app = open("Devices")
 	app:scroll(PAGE, 2000)
 	app:frames(10)
 	expect(app:has(`{PAGE} >> "Signing keys"`)).to_be(true)
@@ -710,7 +515,7 @@ test("signing keys list this computer first, then the others; a revoked one stay
 end)
 
 test("revoking a signing key asks first, then the engine revokes it and it shows Revoked", function()
-	local app = open("Account")
+	local app = open("Devices")
 	app:scroll(PAGE, 2000)
 	app:frames(10)
 	-- Asked, then let go: nothing revoked.
@@ -720,26 +525,26 @@ test("revoking a signing key asks first, then the engine revokes it and it shows
 	expect(app:has(`{dialog} >> "Plugins and templates it signed will stop counting as yours."`)).to_be(true)
 	app:click(`{dialog} >> role:button "Cancel"`)
 	app:frames(20)
-	expect(asked(app, "account.revoke_key:k_dev")).to_be(false)
+	expect(asked(app, "devices.revoke_key:k_dev")).to_be(false)
 	-- Asked, and confirmed: the engine revokes it; the row says so.
 	app:click(`{PAGE} >> role:button "Revoke"[2]`)
 	app:frames(10)
 	app:click(`{dialog} >> role:button "Revoke"`)
 	app:frames(20)
-	expect(asked(app, "account.revoke_key:k_dev")).to_be(true)
+	expect(asked(app, "devices.revoke_key:k_dev")).to_be(true)
 	expect(count(app, PAGE, 'button "Revoke"')).to_be(1)
 	expect(count(app, PAGE, "Revoked ")).to_be(2)
 end)
 
 test("a signing key added on another device is New for one visit", function()
-	local app = open("Account")
+	local app = open("Devices")
 	app:scroll(PAGE, 2000)
 	app:frames(10)
 	expect(app:has(`{PAGE} >> "New"`)).to_be(true)
 	-- The next visit: seen.
 	app:click(`{NAV} >> role:tab "General"`)
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Devices"`)
 	app:frames(30)
 	app:scroll(PAGE, 2000)
 	app:frames(10)
@@ -755,7 +560,7 @@ test("no signing keys yet: the card says how one is made", function()
 	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Devices"`)
 	app:frames(30)
 	app:scroll(PAGE, 2000)
 	app:frames(10)
@@ -764,49 +569,8 @@ test("no signing keys yet: the card says how one is made", function()
 	expect(count(app, PAGE, 'button "Revoke"')).to_be(0)
 end)
 
-test("your photo shows at both sidebars' feet once chosen, and goes when removed", function()
-	local app = open("Account")
-	local foot = `{NAV} >> role:button "Ada"`
-	expect(app:has(foot)).to_be(true)
-	local before = app:tree(foot)
-	expect(before).never.to_contain("img")
-	app:click(`{PAGE} >> role:button "Change"`)
-	app:frames(10)
-	app:click('role:dialog "Your photo" >> role:button "Use photo"')
-	app:frames(20)
-	-- The file shown is the photo's (the stub's: the app's own PNG).
-	local photo = app:state("account_photo") :: any
-	expect(string.find(photo.avatar, "/auth/avatars/", 1, true)).never.to_be_nil()
-	expect((app:state("account_photo_files") :: any)[photo.avatar]).to_be("assets/favicons/nia.png")
-	expect(app:tree(foot)).to_contain("img")
-	-- The chats' sidebar too.
-	app:click(`{NAV} >> role:button "Back to chats"`)
-	app:frames(30)
-	expect(app:tree('#shell-sidebar >> role:button "Ada"')).to_contain("img")
-	app:command("shell.settings")
-	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
-	app:frames(20)
-	app:click(`{PAGE} >> role:button "Remove"`)
-	app:frames(20)
-	expect(app:tree(foot)).never.to_contain("img")
-end)
-
-test("a photo the edge won't take says why, and the dialog stays to try another", function()
-	local app = open("Account")
-	app:click(`{PAGE} >> role:button "Change"`)
-	app:frames(10)
-	app:set_state("settings_stub_photo_word", "too_large")
-	app:click('role:dialog "Your photo" >> role:button "Use photo"')
-	app:frames(20)
-	expect(app:has('"Couldn\'t change your photo"')).to_be(true)
-	expect(app:has('"That picture is too large. Try a smaller one."')).to_be(true)
-	expect(app:state("settings_photo_cropping")).to_be(true)
-	expect(app:has(`{PAGE} >> role:button "Remove"`)).to_be(false)
-end)
-
 test("the pages are one tab list: the open one selected, the arrows between them; the search's hint reads as one", function()
-	local app = open("Account")
+	local app = open("Devices")
 	expect(app:has(`{NAV} >> role:tablist "Settings pages"`)).to_be(true)
 	-- "Back to chats" is a way out, not a page.
 	expect(app:has(`{NAV} >> role:button "Back to chats"`)).to_be(true)
@@ -815,12 +579,12 @@ test("the pages are one tab list: the open one selected, the arrows between them
 	app:click(`{NAV} >> role:textbox "Search settings"`)
 	app:key("Tab")
 	app:frames(4)
-	expect(app:tree(`{NAV} >> role:tab "Account"`)).to_contain("focused")
+	expect(app:tree(`{NAV} >> role:tab "Devices"`)).to_contain("focused")
 	expect(app:tree(`{NAV} >> role:tab "General"`)).never.to_contain("focused")
 	-- ↓: the next page has the focus, still in the list.
 	app:key("ArrowDown")
 	app:frames(4)
-	expect(app:tree(`{NAV} >> role:tab "Account"`)).never.to_contain("focused")
+	expect(app:tree(`{NAV} >> role:tab "Devices"`)).never.to_contain("focused")
 	expect(app:tree(`{NAV} >> role:tablist "Settings pages"`)).to_contain("focused")
 	app:key("Tab")
 	app:frames(4)

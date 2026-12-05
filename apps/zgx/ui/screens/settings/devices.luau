@@ -23,6 +23,7 @@ local sessions = require("@account/sessions")
 local host = require("@app/screens/settings/host")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
+local signing_keys = require("@app/screens/settings/signing_keys")
 
 local M = {}
 
@@ -33,6 +34,7 @@ search.index(M.ID, ui.t("settings.devices.title"), ui.t("settings.devices.terms"
 	{ key = "devices", title = ui.t("settings.devices.yours.label"), terms = ui.t("settings.devices.yours.terms") },
 	{ key = "devices", title = ui.t("settings.devices.rename_one.label"), terms = ui.t("settings.devices.rename_one.terms") },
 	{ key = "devices", title = ui.t("settings.devices.remove_one.label"), terms = ui.t("settings.devices.remove_one.terms") },
+	{ key = "signing_keys", title = ui.t("settings.profile.keys.label"), terms = ui.t("settings.profile.keys.terms") },
 })
 
 local PLATFORMS: { [string]: string } = {
@@ -352,9 +354,9 @@ end
 -- ── Pairing (docs/plans/2026-12-02-device-pairing.md) ─────────────────────
 --
 -- With no accounts, a device joins this device's **group** by showing a
--- pairing code here and entering it there. The engine's `Pairing*` methods
--- (local IPC only) mint the code, carry the claim, and hold the group key;
--- a script only shows the code and asks to approve, reject or revoke.
+-- six-digit match code here and entering it there. The engine's `Pairing*`
+-- methods (local IPC only) mint the code, join the group, and hold the group
+-- key; a script only shows the code, enters one, and revokes a device.
 --
 -- The section appears only on engines that run pairing (`NIA_PAIRING=1`);
 -- everywhere else `PairingStatus` fails and the section stays hidden, so
@@ -362,8 +364,7 @@ end
 local pairing = ui.state("settings_pairing", nil :: any)
 local pairing_shown = ui.state("settings_pairing_enabled", false)
 local pairing_code = ui.state("settings_pairing_code", nil :: any)
-local pairing_claim = ui.state("settings_pairing_claim", nil :: any)
-local pairing_pending = ui.state("settings_pairing_pending", {} :: { any })
+local pairing_joined = ui.state("settings_pairing_joined", nil :: any)
 local pairing_peers = ui.state("settings_pairing_peers", {} :: { any })
 local pairing_error = ui.state("settings_pairing_error", "")
 local pairing_busy = ui.state("settings_pairing_busy", false)
@@ -398,11 +399,6 @@ local function pairing_refresh()
 			pairing_error:set("")
 			pairing_tick:set(os.time())
 		end)
-		pairing_call("PairingPending"):after(function(reply: any)
-			if mine == pairing_asked then
-				pairing_pending:set((reply or {}).claims or {})
-			end
-		end, function() end)
 		pairing_call("PairingPeers"):after(function(reply: any)
 			if mine == pairing_asked then
 				pairing_peers:set((reply or {}).peers or {})
@@ -414,7 +410,7 @@ local function pairing_refresh()
 		end
 		-- Not a pairing engine ("outdated" is settings.engine's word for a
 		-- method an older engine doesn't know; "pairing_disabled" for one
-		-- that runs WorkOS accounts): no section, no error shown.
+		-- that runs the dev identity): no section, no error shown.
 		if not pairing_shown:peek() then
 			local word = if type(err) == "table" or type(err) == "userdata" then err.message else err
 			if word == "outdated" or word == "pairing_disabled" then
@@ -450,40 +446,12 @@ local function pairing_join_code()
 		return
 	end
 	pairing_busy:set(true)
-	pairing_call("PairingClaim", { code = text }):after(function(answer: any)
+	pairing_call("PairingJoin", { code = text }):after(function(answer: any)
 		ui.batch(function()
 			pairing_busy:set(false)
 			pairing_join:set("")
-			pairing_claim:set(answer)
+			pairing_joined:set(answer)
 			pairing_error:set("")
-		end)
-		pairing_refresh()
-	end, function(err: any)
-		pairing_busy:set(false)
-		pairing_fail(err)
-	end)
-end
-
-local function pairing_resolve(claim_id: string, approve: boolean)
-	if pairing_busy:peek() then
-		return
-	end
-	pairing_busy:set(true)
-	local method = if approve then "PairingApprove" else "PairingReject"
-	-- `PairingApprove` carries the claim; the reply names the group and its
-	-- members.
-	pairing_call(method, { claimId = claim_id }):after(function()
-		ui.batch(function()
-			pairing_busy:set(false)
-			pairing_error:set("")
-			local list = table.clone(pairing_pending:peek())
-			for i, c in list do
-				if c.claimId == claim_id then
-					table.remove(list, i)
-					break
-				end
-			end
-			pairing_pending:set(list)
 		end)
 		pairing_refresh()
 	end, function(err: any)
@@ -586,27 +554,6 @@ local function pairing_code_line(code: () -> string): Node
 	}
 end
 
--- The code as a picture to scan: a pairing code is far too long to read
--- out or to type, so it is drawn; the words stay beside it, to copy.
-local function pairing_code_picture(): Node
-	return ui.div {
-		w_full = true,
-		items = "center",
-		justify = "center",
-		py = "$space.2",
-		ui.svg {
-			src = function(): string
-				local svg = (pairing_code:get() or {}).qrSvg or ""
-				return if svg ~= "" then "code:" .. svg else ""
-			end,
-			w = 176,
-			h = 176,
-			shrink = 0,
-			label = ui.t("settings.pairing.qr_label"),
-		},
-	}
-end
-
 local function pairing_status_row(): Node
 	-- Renaming this device: the name the group's other devices see. It goes
 	-- to the relay, which is where they read it from.
@@ -654,46 +601,6 @@ local function pairing_status_row(): Node
 	}
 end
 
-local function pairing_pending_row(_c: any, _i: number, claim: State<any>): Node
-	local c = claim:get()
-	return ds.Settings.Row {
-		icon = "smartphone",
-		label = function(): string
-			return c.name or short_id(c.deviceId)
-		end,
-		description = function(): string
-			return ui.t("settings.pairing.asks_to_pair", { device = c.name or short_id(c.deviceId) }):get()
-		end,
-		truncate = true,
-		control = ui.row {
-			gap = "$space.2",
-			items = "center",
-			ds.Button {
-				ui.t("settings.pairing.approve"),
-				size = "sm",
-				tone = "primary",
-				disabled = function(): boolean
-					return pairing_busy:get()
-				end,
-				on_click = function()
-					pairing_resolve(c.claimId, true)
-				end,
-			},
-			ds.Button {
-				ui.t("settings.pairing.reject"),
-				size = "sm",
-				tone = "ghost",
-				disabled = function(): boolean
-					return pairing_busy:get()
-				end,
-				on_click = function()
-					pairing_resolve(c.claimId, false)
-				end,
-			},
-		},
-	}
-end
-
 local function pairing_peer_row(_p: any, _i: number, peer: State<any>): Node
 	local p = peer:get()
 	return ds.Settings.Row {
@@ -719,14 +626,14 @@ local function pairing_peer_row(_p: any, _i: number, peer: State<any>): Node
 	}
 end
 
--- What the section shows under the status: the code (once minted), the claim
--- waiting for the other device, or the two ways to pair.
+-- What the section shows under the status: the code (once minted), the join
+-- this device made, or the two ways to pair.
 local function pairing_controls(): Node
 	local busy = function(): boolean
 		return pairing_busy:get()
 	end
 	local function idle(): boolean
-		return pairing_code:get() == nil and pairing_claim:get() == nil
+		return pairing_code:get() == nil and pairing_joined:get() == nil
 	end
 	return ui.column {
 		w_full = true,
@@ -735,16 +642,7 @@ local function pairing_controls(): Node
 		end, ui.column {
 			w_full = true,
 				ds.Settings.Rule(),
-				-- The picture to scan, and the words to copy.
-				pairing_code_picture(),
-				ui.text {
-					ui.t("settings.pairing.qr_hint"),
-					w_full = true,
-					text_size = "$font.size.xs",
-					line_height = "$font.line.sm",
-					color = "$text.secondary",
-					wrap = true,
-				},
+				-- Six digits, read out or typed in: there is nothing to scan.
 				ui.row {
 					w_full = true,
 					items = "center",
@@ -776,21 +674,21 @@ local function pairing_controls(): Node
 				},
 		}),
 		ui.show(function(): boolean
-			return pairing_claim:get() ~= nil
+			return pairing_joined:get() ~= nil
 		end, ds.Settings.Group {
 			ds.Settings.Row {
 				icon = "clock",
 				label = ui.t("settings.pairing.waiting_label"),
 				description = function(): string
-					local claim = pairing_claim:get() or {}
-					return ui.t("settings.pairing.waiting_hint", { left = left(claim.expiresAt) }):get()
+					local joined = pairing_joined:get() or {}
+					return ui.t("settings.pairing.waiting_hint", { left = left(joined.expiresAt) }):get()
 				end,
 				control = ds.Button {
 					ui.t("settings.pairing.cancel_wait"),
 					size = "sm",
 					tone = "ghost",
 					on_click = function()
-						pairing_claim:set(nil)
+						pairing_joined:set(nil)
 					end,
 				},
 			},
@@ -819,7 +717,7 @@ local function pairing_controls(): Node
 					ds.TextField {
 						value = pairing_join,
 						name = ui.t("settings.pairing.enter_label"),
-						placeholder = "ABCD-EFGH-…",
+						placeholder = "000000",
 						w_full = true,
 						disabled = busy,
 						on_commit = function(text: string)
@@ -846,13 +744,6 @@ function M.pairing_section(): Node
 		title = ui.t("settings.pairing.title"),
 		description = ui.t("settings.pairing.description"),
 		pairing_status_row(),
-		ui.show(function(): boolean
-			return #pairing_pending:get() > 0
-		end, ds.Settings.Each(pairing_pending, pairing_pending_row, {
-			key = function(c: any): string
-				return c.claimId
-			end,
-		})),
 		ui.column {
 			w_full = true,
 			pairing_controls(),
@@ -1103,9 +994,9 @@ function M.view(): Node
 		clock:set(os.time())
 		return true
 	end)
-	-- Pairing: a countdown while a code or claim shows, and a periodic
-	-- refresh (cheap once paired: the engine answers from local state, and
-	-- only an unpaired device asks the relay).
+	-- Pairing: a countdown while a code shows, and a periodic refresh (cheap
+	-- once paired: the engine answers from local state, and only an unpaired
+	-- device asks the relay).
 	ui.every(1000, function()
 		pairing_tick:set(os.time())
 		local code = pairing_code:get()
@@ -1122,6 +1013,9 @@ function M.view(): Node
 	-- the page shows as soon as it knows whether this engine pairs at all.
 	ui.on_mount(relay_read)
 	ui.on_mount(pairing_refresh)
+	ui.on_mount(function()
+		signing_keys.load(true)
+	end)
 	return ui.column {
 		w_full = true,
 		items = "center",
@@ -1171,6 +1065,11 @@ function M.view(): Node
 					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 				}
 			),
+			-- The keys plugins and templates are signed with: per device, so
+			-- they sit with the device list.
+			-- The keys plugins and templates are signed with: per device, so
+			-- they sit with the device list.
+			search.anchor("signing_keys", signing_keys.section()),
 			-- The relay's address, last: it is the advanced one, and the
 			-- page is about the devices.
 			M.relay_section(),

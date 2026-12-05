@@ -46,9 +46,10 @@ NIA_RELAY_URL=http://127.0.0.1:28641 nia        # CLI / headless
 NIA_RELAY_URL=http://127.0.0.1:28641 nia-zgx    # desktop app
 ```
 
-The pairing code is generated **on the device**, never by the relay: open
-Settings → Devices on one device, show its code, and enter it on the other. Both
-devices must use the same relay URL.
+The match code is generated **on the device**, never by the relay: open
+Settings → Devices on one device, show its six-digit code, and type it on the
+other. There is no approval step — the code is the permission. Both devices
+must use the same relay URL.
 
 ## Production (systemd + reverse proxy)
 
@@ -235,5 +236,6 @@ has its own version, independent of the app's.
   covers").
 
 One relay can serve several groups and devices; there is no per-user account.
-Anyone who can reach it can *ask* to pair, but a claim only becomes membership
-when a device already in the group approves it.
+Anyone who can reach it can *try* a match code, but only a device holding the
+right six digits joins the group — and the code is rate-limited, one-shot and
+short-lived.

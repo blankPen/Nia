@@ -1,10 +1,8 @@
 -- Onboarding: a step at a time in setup's window (ds.Onboarding.Frame),
 -- each step its own module with its footer, the numbered ones with their
--- dots. Two ways through (state.PATHS): signed in, the look, the account's
--- name, the projects its agents have worked in and the agents; without an
--- account, the look, the projects and the agents. Sign-in opens both, and
--- You're all set ends them. A session that was kept starts on the look, and
--- an account that already has its username passes over claiming one.
+-- dots. The way in is another device's pairing code (or none at all): the
+-- look, the projects this Mac's agents have worked in, and the agents. You're
+-- all set ends it. A device already in a group starts on the look.
 
 local ds = require("@ds")
 local Onboarding = ds.Onboarding
@@ -12,7 +10,6 @@ local state = require("@self/state")
 local actions = require("@self/actions")
 local signin = require("@self/signin")
 local auth = require("@account/auth")
-local username = require("@self/username")
 local appearance = require("@self/appearance")
 local projects = require("@self/projects")
 local providers = require("@self/providers")
@@ -28,65 +25,42 @@ end
 -- window holds opaque: the intro's copy of it, drawn over it, has no glass
 -- under it, and the two must match until the copy goes.
 local arrived = ui.shared("onboarding.arrived", true)
--- Sign in has been shown in this launch (signed out, or handed over).
+-- Pairing has been shown in this launch (signed out, or handed over).
 local signin_seen = ui.state("signin_seen", false)
 
 local STEPS: { [state.Step]: () -> Node } = {
 	signin = function()
-		-- A launch with a kept session goes straight to the look: Sign in
-		-- (its scene) isn't drawn while the Keychain is read, nor once
-		-- it turns out signed in, until the step moves on. Once shown
-		-- (signed out, or the intro's hand-off, whose copy shows it), it
-		-- stays as a sign-in from it moves on.
-		-- (Kept as state: a hot reload in the moment after a sign-in, Sign in
+		-- A launch already in a group goes straight to the look: Pairing
+		-- (its scene) isn't drawn while the engine is read, nor once it
+		-- turns out paired, until the step moves on. Once shown (signed
+		-- out, or the intro's hand-off, whose copy shows it), it stays as
+		-- a pairing screen from it moves on.
+		-- (Kept as state: a hot reload in the moment after a pairing, Pairing
 		-- still standing, keeps it standing.)
 		ui.effect(function()
 			local s = auth.state:get()
-			if s == "signed_out" or s == "waiting" or not arrived:get() then
+			if s == "signed_out" or not arrived:get() then
 				signin_seen:set(true)
 			end
 		end)
 		local hidden = ui.computed(function(): boolean
 			-- A pairing installation is signed in as itself from its first
-			-- run; its Sign in stands until it is in a group (or skipped).
+			-- run; its Pairing stands until it is in a group (or skipped).
 			if auth.pairing:get() then
 				return arrived:get() and auth.paired:get()
 			end
 			local s = auth.state:get()
-			local shown_once = signin_seen:get() or s == "signed_out" or s == "waiting" or not arrived:get()
-			return not shown_once and (s == "restoring" or s == "signed_in")
+			local shown_once = signin_seen:get() or s == "signed_out" or not arrived:get()
+			return not shown_once and s == "signed_in"
 		end)
 		return ui.show(function()
 			return not hidden:get()
 		end, signin.screen {
-			status = state.signin,
-			on_create = function()
-				actions.start_sign_in("create")
-			end,
-			on_existing = function()
-				actions.start_sign_in("existing")
-			end,
-			on_cancel = actions.cancel_sign_in,
-			says = function()
-				return auth.says(auth.failure:get())
-			end,
 			on_skip = actions.skip_sign_in,
 		})
 	end,
 	appearance = function()
 		return appearance(nav("appearance") :: any)
-	end,
-	username = function()
-		local n = nav("username")
-		return username {
-			step = n.step,
-			count = n.count,
-			on_back = actions.back,
-			on_not_now = actions.finish,
-			on_claimed = actions.claimed_username,
-			on_has_one = actions.has_username,
-			on_signed_out = actions.signed_out,
-		}
 	end,
 	projects = function()
 		return projects(nav("projects") :: any)
@@ -101,16 +75,11 @@ local STEPS: { [state.Step]: () -> Node } = {
 
 
 return function(): Node
-	-- A launch that finds you signed in (the session restored from the
-	-- Keychain) has no Sign in to show: on past it, as a sign-in would go.
-	-- Not while the intro hands over: its copy of this window, which has no
-	-- account, shows Sign in, and the two must match until it's gone; the
-	-- step moves on as the window becomes yours.
-	-- Once, and outside the effect: what it starts (a call to Nia) is no
-	-- dependency of it. The same after a hot reload in the middle of a
-	-- sign-in (Sign in still waiting on the browser, or on Nia's
-	-- answers): the load that asked is gone, and with it what it would
-	-- have done with the answers, so this load asks again.
+	-- A launch that finds this device in a group (the engine says so) has no
+	-- Pairing to show: on past it, as a pairing would go. Not while the intro
+	-- hands over: its copy of this window, which has no engine, shows Pairing,
+	-- and the two must match until it's gone; the step moves on as the window
+	-- becomes yours.
 	local skipped = false
 	ui.effect(function()
 		if skipped or auth.state:get() ~= "signed_in" or not arrived:get() then
@@ -126,14 +95,7 @@ return function(): Node
 			if state.step:peek() ~= "signin" then
 				return
 			end
-			if auth.pairing:get() then
-				actions.paired()
-				return
-			end
-			local s = state.signin:peek()
-			if s == "ready" or (s == "waiting" and not actions.asking()) then
-				actions.signed_in()
-			end
+			actions.paired()
 		end)
 	end)
 	-- The scheme chosen, from the start and as it's picked (Make it yours

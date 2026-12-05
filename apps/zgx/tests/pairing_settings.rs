@@ -2,8 +2,7 @@
 //!
 //! The section is built even when hidden (an engine without pairing hides it,
 //! and a pairing one opens it), so mounting the page exercises every node it
-//! makes: the status row, the code line, the join field, the claim and peer
-//! rows.
+//! makes: the status row, the match code, the join field and the peer rows.
 
 use std::path::PathBuf;
 
@@ -77,43 +76,38 @@ fn a_pairing_status_opens_the_section() {
     assert_eq!(app.error(), None, "the pairing section failed to build");
     let tree = app.tree();
     assert!(tree.contains("This device"), "the status row rendered:\n{tree}");
-    assert!(tree.contains("Show a pairing code"), "the code action rendered");
-    assert!(tree.contains("Enter another device's code"), "the join action rendered");
+    assert!(tree.contains("Show a match code"), "the code action rendered");
+    assert!(
+        tree.contains("Type another device's match code"),
+        "the join action rendered"
+    );
 }
 
-/// A code being shown carries its countdown, and a claim waiting shows what is
-/// waiting and when it lapses.
+/// A match code being shown carries its countdown, and a peer of the group
+/// has its revoke.
 #[test]
-fn a_code_and_a_waiting_claim_render() {
+fn a_match_code_and_a_peer_render() {
     let mut app = devices();
     set(
         &mut app,
         "settings_pairing",
-        r#"{"deviceId":"ab12","groupId":"cd34","paired":true,"name":"Test Mac","relayUrl":"http://x"}"#,
+        r#"{"deviceId":"ab12","groupId":"cd34","paired":true,"awaitingKey":false,
+            "name":"Test Mac","relayUrl":"http://x"}"#,
     );
     set(&mut app, "settings_pairing_enabled", r#"true"#);
     set(
         &mut app,
         "settings_pairing_code",
-        r#"{"code":"AAAAA-BBBBB-CCCCC","codeId":"ab12","groupId":"cd34","expiresAt":9999999999}"#,
+        r#"{"code":"472913","groupId":"cd34","expiresAt":9999999999}"#,
     );
-    assert!(app.tree().contains("AAAAA-BBBBB-CCCCC"), "the code line rendered");
-    // A claim for this device to decide on.
-    set(
-        &mut app,
-        "settings_pairing_pending",
-        r#"[{"claimId":"c1","deviceId":"ef56ef56","name":"Test Phone","groupId":"cd34",
-            "createdAt":1,"expiresAt":9999999999,"hasWrappedKey":false}]"#,
-    );
-    let tree = app.tree();
-    assert!(tree.contains("Test Phone"), "the claim row rendered:\n{tree}");
-    assert!(tree.contains("Approve") && tree.contains("Reject"), "the decision buttons rendered");
-    // And a peer, with its revoke.
+    assert!(app.tree().contains("472913"), "the code line rendered");
+    // A peer of the group, with its revoke.
     set(
         &mut app,
         "settings_pairing_peers",
         r#"[{"deviceId":"ef56ef56","name":"Test Phone","lastSeen":1}]"#,
     );
     let tree = app.tree();
+    assert!(tree.contains("Test Phone"), "the peer row rendered:\n{tree}");
     assert!(tree.contains("Revoke"), "the peer row's revoke rendered:\n{tree}");
 }

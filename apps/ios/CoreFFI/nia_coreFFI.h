@@ -753,11 +753,6 @@ void uniffi_nia_mobile_fn_method_coreclient_unpin_session(uint64_t ptr, RustBuff
 uint64_t uniffi_nia_mobile_fn_method_coreclient_unregister_push_target(uint64_t ptr
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_METHOD_CORECLIENT_UPDATE_TOKENS
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_METHOD_CORECLIENT_UPDATE_TOKENS
-void uniffi_nia_mobile_fn_method_coreclient_update_tokens(uint64_t ptr, RustBuffer tokens, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_METHOD_CORECLIENT_UPLOAD_ATTACHMENT
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_METHOD_CORECLIENT_UPLOAD_ATTACHMENT
 uint64_t uniffi_nia_mobile_fn_method_coreclient_upload_attachment(uint64_t ptr, RustBuffer device_id, RustBuffer name, RustBuffer data, RustBuffer progress
@@ -1529,31 +1524,10 @@ RustBuffer uniffi_nia_mobile_fn_func_core_version(RustCallStatus *_Nonnull out_s
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_CALLBACK_SCHEME
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_CALLBACK_SCHEME
-RustBuffer uniffi_nia_mobile_fn_func_auth_callback_scheme(RustCallStatus *_Nonnull out_status
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_EXCHANGE_CODE
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_EXCHANGE_CODE
-uint64_t uniffi_nia_mobile_fn_func_auth_exchange_code(RustBuffer edge_url, RustBuffer code
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_LIST_ORGS
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_LIST_ORGS
-uint64_t uniffi_nia_mobile_fn_func_auth_list_orgs(RustBuffer edge_url, RustBuffer access_token
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_PRODUCTION_EDGE_URL
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_PRODUCTION_EDGE_URL
 RustBuffer uniffi_nia_mobile_fn_func_auth_production_edge_url(RustCallStatus *_Nonnull out_status
     
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_REFRESH
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AUTH_REFRESH
-uint64_t uniffi_nia_mobile_fn_func_auth_refresh(RustBuffer edge_url, RustBuffer refresh_token, RustBuffer organization_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_FALLBACK_HARNESSES
@@ -1572,11 +1546,6 @@ RustBuffer uniffi_nia_mobile_fn_func_fallback_models(RustBuffer harness, RustCal
 RustBuffer uniffi_nia_mobile_fn_func_harness_label(RustBuffer harness, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_JWT_EXPIRY
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_JWT_EXPIRY
-RustBuffer uniffi_nia_mobile_fn_func_jwt_expiry(RustBuffer jwt, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_MAX_ATTACHMENT_BYTES
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_MAX_ATTACHMENT_BYTES
 uint64_t uniffi_nia_mobile_fn_func_max_attachment_bytes(RustCallStatus *_Nonnull out_status
@@ -1586,11 +1555,6 @@ uint64_t uniffi_nia_mobile_fn_func_max_attachment_bytes(RustCallStatus *_Nonnull
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_MODEL_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_MODEL_LABEL
 RustBuffer uniffi_nia_mobile_fn_func_model_label(RustBuffer harness, RustBuffer model, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PARSE_AUTH_CALLBACK
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PARSE_AUTH_CALLBACK
-RustBuffer uniffi_nia_mobile_fn_func_parse_auth_callback(RustBuffer url, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PARSE_USER_MESSAGE
@@ -1619,59 +1583,39 @@ RustBuffer uniffi_nia_mobile_fn_func_reasoning_label(RustBuffer level, RustCallS
 RustBuffer uniffi_nia_mobile_fn_func_relative_time_label(int64_t at_ms, int64_t now_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_WORKOS_AUTHORIZE_URL
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_WORKOS_AUTHORIZE_URL
-RustBuffer uniffi_nia_mobile_fn_func_workos_authorize_url(RustBuffer state, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_APPROVE
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_APPROVE
-uint64_t uniffi_nia_mobile_fn_func_pairing_approve(RustBuffer data_dir, RustBuffer relay_url, RustBuffer claim_id
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_CLAIM
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_CLAIM
-uint64_t uniffi_nia_mobile_fn_func_pairing_claim(RustBuffer data_dir, RustBuffer relay_url, RustBuffer code
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_COLLECT
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_COLLECT
-uint64_t uniffi_nia_mobile_fn_func_pairing_collect(RustBuffer data_dir, RustBuffer relay_url
+uint64_t uniffi_nia_mobile_fn_func_pairing_collect(RustBuffer identity_dir, RustBuffer relay_url
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_DEVICE
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_DEVICE
-RustBuffer uniffi_nia_mobile_fn_func_pairing_device(RustBuffer data_dir, RustBuffer _relay_url, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_nia_mobile_fn_func_pairing_device(RustBuffer identity_dir, RustBuffer _relay_url, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_JOIN
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_JOIN
+uint64_t uniffi_nia_mobile_fn_func_pairing_join(RustBuffer identity_dir, RustBuffer relay_url, RustBuffer code
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_NEW_CODE
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_NEW_CODE
-RustBuffer uniffi_nia_mobile_fn_func_pairing_new_code(RustBuffer data_dir, RustBuffer _relay_url, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_nia_mobile_fn_func_pairing_new_code(RustBuffer identity_dir, RustBuffer relay_url
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_PEERS
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_PEERS
-uint64_t uniffi_nia_mobile_fn_func_pairing_peers(RustBuffer data_dir, RustBuffer relay_url
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_PENDING
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_PENDING
-uint64_t uniffi_nia_mobile_fn_func_pairing_pending(RustBuffer data_dir, RustBuffer relay_url
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_REJECT
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_REJECT
-uint64_t uniffi_nia_mobile_fn_func_pairing_reject(RustBuffer data_dir, RustBuffer relay_url, RustBuffer claim_id
+uint64_t uniffi_nia_mobile_fn_func_pairing_peers(RustBuffer identity_dir, RustBuffer relay_url
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_REVOKE
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_REVOKE
-uint64_t uniffi_nia_mobile_fn_func_pairing_revoke(RustBuffer data_dir, RustBuffer relay_url, RustBuffer device_id
+uint64_t uniffi_nia_mobile_fn_func_pairing_revoke(RustBuffer identity_dir, RustBuffer relay_url, RustBuffer device_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_UNPAIR
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_UNPAIR
-void uniffi_nia_mobile_fn_func_pairing_unpair(RustBuffer data_dir, RustCallStatus *_Nonnull out_status
+void uniffi_nia_mobile_fn_func_pairing_unpair(RustBuffer identity_dir, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_AGENT_LOGIN_RULES
@@ -1988,33 +1932,9 @@ uint16_t uniffi_nia_mobile_checksum_func_core_version(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_CALLBACK_SCHEME
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_CALLBACK_SCHEME
-uint16_t uniffi_nia_mobile_checksum_func_auth_callback_scheme(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_EXCHANGE_CODE
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_EXCHANGE_CODE
-uint16_t uniffi_nia_mobile_checksum_func_auth_exchange_code(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_LIST_ORGS
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_LIST_ORGS
-uint16_t uniffi_nia_mobile_checksum_func_auth_list_orgs(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_PRODUCTION_EDGE_URL
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_PRODUCTION_EDGE_URL
 uint16_t uniffi_nia_mobile_checksum_func_auth_production_edge_url(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_REFRESH
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_AUTH_REFRESH
-uint16_t uniffi_nia_mobile_checksum_func_auth_refresh(void
     
 );
 #endif
@@ -2036,12 +1956,6 @@ uint16_t uniffi_nia_mobile_checksum_func_harness_label(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_JWT_EXPIRY
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_JWT_EXPIRY
-uint16_t uniffi_nia_mobile_checksum_func_jwt_expiry(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_MAX_ATTACHMENT_BYTES
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_MAX_ATTACHMENT_BYTES
 uint16_t uniffi_nia_mobile_checksum_func_max_attachment_bytes(void
@@ -2051,12 +1965,6 @@ uint16_t uniffi_nia_mobile_checksum_func_max_attachment_bytes(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_MODEL_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_MODEL_LABEL
 uint16_t uniffi_nia_mobile_checksum_func_model_label(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PARSE_AUTH_CALLBACK
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PARSE_AUTH_CALLBACK
-uint16_t uniffi_nia_mobile_checksum_func_parse_auth_callback(void
     
 );
 #endif
@@ -2090,24 +1998,6 @@ uint16_t uniffi_nia_mobile_checksum_func_relative_time_label(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_WORKOS_AUTHORIZE_URL
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_WORKOS_AUTHORIZE_URL
-uint16_t uniffi_nia_mobile_checksum_func_workos_authorize_url(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_APPROVE
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_APPROVE
-uint16_t uniffi_nia_mobile_checksum_func_pairing_approve(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_CLAIM
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_CLAIM
-uint16_t uniffi_nia_mobile_checksum_func_pairing_claim(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_COLLECT
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_COLLECT
 uint16_t uniffi_nia_mobile_checksum_func_pairing_collect(void
@@ -2120,6 +2010,12 @@ uint16_t uniffi_nia_mobile_checksum_func_pairing_device(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_JOIN
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_JOIN
+uint16_t uniffi_nia_mobile_checksum_func_pairing_join(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_NEW_CODE
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_NEW_CODE
 uint16_t uniffi_nia_mobile_checksum_func_pairing_new_code(void
@@ -2129,18 +2025,6 @@ uint16_t uniffi_nia_mobile_checksum_func_pairing_new_code(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_PEERS
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_PEERS
 uint16_t uniffi_nia_mobile_checksum_func_pairing_peers(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_PENDING
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_PENDING
-uint16_t uniffi_nia_mobile_checksum_func_pairing_pending(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_REJECT
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_REJECT
-uint16_t uniffi_nia_mobile_checksum_func_pairing_reject(void
     
 );
 #endif
@@ -2573,12 +2457,6 @@ uint16_t uniffi_nia_mobile_checksum_method_coreclient_unpin_session(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_METHOD_CORECLIENT_UNREGISTER_PUSH_TARGET
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_METHOD_CORECLIENT_UNREGISTER_PUSH_TARGET
 uint16_t uniffi_nia_mobile_checksum_method_coreclient_unregister_push_target(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_METHOD_CORECLIENT_UPDATE_TOKENS
-#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_METHOD_CORECLIENT_UPDATE_TOKENS
-uint16_t uniffi_nia_mobile_checksum_method_coreclient_update_tokens(void
     
 );
 #endif

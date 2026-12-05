@@ -1719,30 +1719,25 @@
     },
     "pairing": {
       "title": "Pairing",
-      "description": "Pair devices without an account: show a code here and enter it on the other device. Paired devices share one group, and its key never leaves them.",
+      "description": "Pair devices without an account: show a six-digit match code here and type it on the other device. Whoever types the right code is let in; the group's key is agreed between the two devices and never leaves them.",
       "this_device": "This device",
       "rename": "Rename",
       "name_of": "Name for this device",
       "paired_as": "{name} is paired · group {group}",
       "unpaired": "{name} isn't paired yet",
-      "asks_to_pair": "{device} asks to pair with this device",
-      "approve": "Approve",
-      "reject": "Reject",
       "revoke": "Revoke",
       "peer_id": "Device {id}",
       "copy": "Copy code",
-      "qr_label": "Pairing code to scan",
-      "qr_hint": "Scan this picture with the other device, or copy the code below.",
-      "code_hint": "Show this code on the other device. It works once, for ten minutes.",
+      "code_hint": "Type this code on the other device. It works once, for ten minutes.",
       "hide_code": "Hide code",
-      "waiting_label": "Waiting for the other device to approve",
-      "waiting_hint": "The other device has ten minutes from its claim; {left} left.",
+      "waiting_label": "Waiting for the group key",
+      "waiting_hint": "That group already had a key; a member hands it over. {left} left.",
       "cancel_wait": "Stop waiting",
-      "show_label": "Show a pairing code",
-      "show_hint": "A code this device mints locally: nothing is recorded on the relay until it's used.",
+      "show_label": "Show a match code",
+      "show_hint": "Six digits, made by this device. The relay keeps only a stretched copy, so it cannot read the code back.",
       "show": "Show code",
-      "enter_label": "Enter another device's code",
-      "enter_hint": "Paste the code the other device shows (dashes and spaces don't matter).",
+      "enter_label": "Type another device's match code",
+      "enter_hint": "Type the six digits the other device shows (dashes and spaces don't matter).",
       "pair": "Pair",
       "failed": "Pairing didn't work",
       "try_later": "Try again in a moment."
@@ -1971,90 +1966,6 @@
       "couldnt_remove_photo": "Couldn't remove your photo"
     },
     "profile": {
-      "title": "Account",
-      "description": "Your account, and how you show up in Nia.",
-      "terms": "account profile you me sign in",
-      "photo": {
-        "label": "Photo",
-        "terms": "avatar picture image",
-        "own": "Shows beside your name across Nia.",
-        "from_sign_in": "From the account you signed in with.",
-        "avatar": "Your photo",
-        "change": "Change",
-        "choose": "Choose a photo",
-        "images": "Images",
-        "open_failed": "Couldn't open that picture",
-        "open_failed_body": "Nia couldn't read it as a PNG or JPEG.",
-        "preview": "Your photo, as it will show",
-        "zoom": "Zoom"
-      },
-      "crop": {
-        "title": "Your photo",
-        "body": "Drag to place it; zoom to fill the circle.",
-        "confirm": "Use photo"
-      },
-      "name": {
-        "label": "Name",
-        "terms": "display name first last rename",
-        "description": "What you're called in Nia.",
-        "empty": "You need something to be called.",
-        "too_long": "That's longer than a name needs to be."
-      },
-      "job_title": {
-        "label": "Title",
-        "terms": "job role position what you do",
-        "description": "Under your name, wherever it shows.",
-        "placeholder": "What you do",
-        "too_long": "That's longer than a title needs to be."
-      },
-      "username": {
-        "label": "Username",
-        "terms": "handle address claim",
-        "not_chosen": "Not chosen yet."
-      },
-      "email": {
-        "label": "Signed in as",
-        "terms": "email address mail account sync",
-        "not_signed_in": "Not signed in",
-        "local": "Sessions stay on this computer.",
-        "sync": "Your sessions sync across your devices."
-      },
-      "devices": {
-        "label": "Signed in on",
-        "terms": "devices machines computers",
-        "this": "This device"
-      },
-      "sign_out": {
-        "label": "Sign out",
-        "terms": "log out logout leave account session",
-        "busy": "Signing out…",
-        "description": "This computer stops syncing until you sign in again.",
-        "confirm_title": "Sign out of Nia?",
-        "confirm_body": "Your sessions stay in your account. On this computer, setup opens again."
-      },
-      "delete": {
-        "label": "Delete account",
-        "terms": "remove close account erase forever",
-        "busy": "Deleting your account…",
-        "description": "Your account, and everything in it, for good.",
-        "failed": "Couldn't delete your account",
-        "confirm_title": "Delete your account?",
-        "confirm_body": "You'll be signed out everywhere. This can't be undone. You'll sign in again to confirm it's you.",
-        "step_up": {
-          "title": "To delete your account, sign in again",
-          "body": "Finish signing in in your browser. Your account is deleted as soon as you have."
-        }
-      },
-      "save": "Save changes",
-      "signed_out": {
-        "description": "Sign in to show up as yourself across Nia.",
-        "yours": "Yours when you sign in",
-        "name": "Your name and photo",
-        "name_description": "How you're shown beside each chat.",
-        "sessions": "Your sessions, everywhere",
-        "sessions_description": "Pick up any chat on your phone or another computer.",
-        "sign_in": "Sign in"
-      },
       "keys": {
         "label": "Signing keys",
         "terms": "keys signing plugins templates security revoke fingerprint devices",
@@ -2774,20 +2685,8 @@
   "onboarding": {
     "skip_for_now": "Skip for now",
     "not_now": "Not now",
-    "signin": {
-      "title": "Welcome\nto Nia",
-      "lines": {
-        "phone": "Pick up any chat on your phone.",
-        "machines": "Run agents on any of your machines."
-      },
-      "waiting": "Finish signing in in your browser.",
-      "failed": "Couldn't sign in. Nothing was changed.",
-      "have_account": "I already have an account",
-      "waiting_browser": "Waiting for the browser",
-      "create": "Create an account"
-    },
     "appearance": {
-      "sign_out": "Sign out",
+      "sign_out": "Leave group",
       "title": "Make it yours",
       "body": "Pick a look. You can change it any time in Settings."
     },
@@ -2802,17 +2701,13 @@
     "pairing": {
       "title": "Pair this device",
       "line": "Pair with a device you already use. Your chats and agents then stay in step across your devices.",
-      "show": "Show a pairing code",
+      "show": "Show a match code",
       "hide_code": "Hide code",
       "working": "Working…",
-      "code_hint": "Enter this code on the other device. It works once, for ten minutes.",
-      "qr_label": "Pairing code to scan",
-      "qr_hint": "Scan this picture on the other device, or enter the code below.",
-      "waiting": "Waiting for the other device to approve ({left} left).",
-      "enter": "The other device's code",
+      "code_hint": "Type this code on the other device. It works once, for ten minutes.",
+      "waiting": "Waiting for the group key ({left} left).",
+      "enter": "The other device's match code",
       "pair": "Pair",
-      "approve": "Approve",
-      "reject": "Reject",
       "offline": "Couldn't reach the relay. Try again in a moment.",
       "failed": "Pairing didn't work. Try again."
     },
@@ -2824,30 +2719,11 @@
       },
       "local": {
         "label": "Chats stay on this computer",
-        "description": "Sign in any time to sync them to your other devices."
+        "description": "Pair this device with another any time to sync them."
       },
       "open_nia": "Open Nia",
       "title": "You're all set",
       "body": "Here's what was set up."
-    },
-    "username": {
-      "checking_label": "Checking the username",
-      "checking": "Checking",
-      "available": "Available",
-      "taken": "Taken",
-      "reserved": "Reserved",
-      "invalid": "Letters, digits, _ and - only",
-      "start": "Start with a letter or digit",
-      "short": "At least {n} characters",
-      "long": "At most {n} characters",
-      "unknown": "Couldn't check",
-      "saving": "Saving",
-      "title": "Claim your username",
-      "failed": "Couldn't save @{name}. {says} Nothing was changed.",
-      "body": "It's your address, and it's yours for good.",
-      "field": "Username",
-      "placeholder": "username",
-      "not_chosen": "Not chosen yet."
     },
     "providers": {
       "title_install": "Install an agent",
@@ -3325,31 +3201,6 @@
       "detail": "Keep running in the background until they finish, or stop them now?",
       "keep": "Keep Running",
       "stop": "Stop Them Now"
-    }
-  },
-  "account": {
-    "api": {
-      "says": {
-        "offline": "Nia can't be reached right now.",
-        "signed_out": "You've been signed out.",
-        "taken": "That username is taken.",
-        "reserved": "That username is reserved.",
-        "invalid": "That isn't a username yet.",
-        "already_claimed": "You already have a username.",
-        "not_ready": "Your account is still being set up. Try again in a moment.",
-        "rate_limited": "Too many tries. Wait a minute, then try again.",
-        "failed": "Something went wrong."
-      }
-    },
-    "auth": {
-      "says": {
-        "cancelled": "Sign-in was cancelled.",
-        "denied": "Sign-in was turned down in the browser. Try again when you're ready.",
-        "timed_out": "The browser didn't finish signing you in. Try again.",
-        "offline": "Nia can't be reached. Check your connection and try again.",
-        "expired": "You were signed out. Sign in again to carry on.",
-        "failed": "Sign-in didn't finish. Try again."
-      }
     }
   },
   "plugins": {

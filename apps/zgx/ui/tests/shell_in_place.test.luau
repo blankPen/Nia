@@ -176,10 +176,10 @@ test("choosing a session moves the route; back and forward move the choice", fun
 	app:command("shell.settings")
 	app:frames(20)
 	expect(app:state("shell_route_path")).to_be("/settings/general")
-	expect(app:has('#settings-nav >> "Account"')).to_be(true)
-	app:click('#settings-nav >> "Account"')
+	expect(app:has('#settings-nav >> role:tab "Devices"')).to_be(true)
+	app:click('#settings-nav >> role:tab "Devices"')
 	app:frames(20)
-	expect(app:state("shell_route_path")).to_be("/settings/profile")
+	expect(app:state("shell_route_path")).to_be("/settings/devices")
 end)
 
 test("the files toggle shows on a session's page and a new chat's", function()
@@ -308,9 +308,9 @@ test("settings pages list under their groups' headings, a search over them", fun
 	expect(tree).never.to_contain('text "Settings"')
 	expect(app:has("#settings-nav >> #settings-search")).to_be(true)
 	-- In order: a group's heading over its pages.
-	local personal, profile = top_of(app, "#settings-nav", "Personal"), top_of(app, "#settings-nav", "Profile")
+	local personal, appearance = top_of(app, "#settings-nav", "Personal"), top_of(app, "#settings-nav", "Appearance")
 	local devices, mac = top_of(app, "#settings-nav", "Devices"), top_of(app, "#settings-nav", "This computer")
-	expect(personal < profile and profile < devices and devices < mac).to_be(true)
+	expect(personal < appearance and appearance < devices and devices < mac).to_be(true)
 	-- The field under Back, over the pages.
 	expect(top_of(app, "#settings-nav", "Back to chats") < top_of(app, "#settings-nav", "Search settings")).to_be(true)
 	expect(top_of(app, "#settings-nav", "Search settings") < personal).to_be(true)
@@ -472,7 +472,7 @@ test("settings is a page of its own, and the chats come back as they were", func
 	expect(app:state("shell_route_path")).to_be("/settings/archived")
 end)
 
-test("settings open again on the page shown last, your profile aside", function()
+test("settings open again on the page shown last", function()
 	local app = open()
 	app:command("shell.settings")
 	app:frames(20)
@@ -484,15 +484,6 @@ test("settings open again on the page shown last, your profile aside", function(
 	app:click('#settings-nav >> "Back to chats"')
 	app:frames(20)
 	expect(app:state("shell_route_path")).to_be("/")
-	app:command("shell.settings")
-	app:frames(20)
-	expect(app:state("shell_route_path")).to_be("/settings/archived")
-
-	app:click('#settings-nav >> "Account"')
-	app:frames(20)
-	expect(app:state("shell_route_path")).to_be("/settings/profile")
-	app:key("Escape")
-	app:frames(20)
 	app:command("shell.settings")
 	app:frames(20)
 	expect(app:state("shell_route_path")).to_be("/settings/archived")
@@ -1064,10 +1055,11 @@ test("the palette's In Files lists lines found in the session's files, with thei
 	expect(list:find('"Files"', 1, true) < list:find('"In Files"', 1, true)).to_be(true)
 end)
 
--- At the sidebar's foot: you open your profile, chosen while it's open;
--- settings' own button beside you opens them, on while they're open, and a
--- press again leaves them. The settings window has the same foot.
-test("the foot's you opens your profile, and its settings button toggles settings", function()
+-- At the sidebar's foot: you open this device's page among the settings,
+-- chosen while it's open; settings' own button beside you opens them, on
+-- while they're open, and a press again leaves them. The settings window has
+-- the same foot.
+test("the foot's you opens this device's page, and its settings button toggles settings", function()
 	local app = open()
 	app:frames(20)
 	-- Settings' button (a toggle): open, on, then off again.
@@ -1081,15 +1073,13 @@ test("the foot's you opens your profile, and its settings button toggles setting
 	app:click('#settings-nav >> role:checkbox "Settings"')
 	app:frames(20)
 	expect(app:has("#settings-nav")).to_be(false)
-	-- You: your profile.
+	-- You: this device's page among the settings.
 	app:click('#shell-sidebar >> role:button "Local"')
 	app:frames(20)
 	expect(app:has("#settings-nav")).to_be(true)
-	expect(app:tree()).to_contain('heading "Account"')
-	-- (Signed out, the page shows the card yours will be: a headless host
-	-- draws no WebP art, and says so. Nothing else may go wrong.)
-	local err = app:error()
-	expect(err == nil or string.find(err, "WebP is not supported", 1, true) ~= nil).to_be(true)
+	expect(app:state("shell_route_path")).to_be("/settings/devices")
+	expect(app:tree()).to_contain('heading "Devices"')
+	expect(app:error()).to_be_nil()
 end)
 
 -- Searching settings puts its results where the pages were; you and

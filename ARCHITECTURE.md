@@ -37,33 +37,33 @@ Packaged releases ship the ZGX app binary (`nia`) alongside the engine helper (`
 
 Authentication and workspace selection are deliberately separate state machines:
 
-- `AuthState` is live credential state: `SignedOut`, `NeedsOrganization`, or `SignedIn`. It may change after login, refresh, revocation, or logout.
+- `AuthState` is live identity state: `SignedOut` or `SignedIn`. In pairing builds the identity is this device's own Ed25519/X25519 key pair, and `SignedIn.org_id` carries the pairing group once its key has arrived (a device that typed a code into a keyed group stays out of `org_id` until a member hands the key over).
 - `WorkspaceScope` is the immutable storage and transport boundary captured once at engine startup: `Local`, `Synced`, or explicit `Development`.
 
-The engine never re-resolves an open store because `AuthState` changed. This prevents a sign-in, token refresh, or revocation from silently swapping databases or attaching online transports to a runtime that started local-only.
+The engine never re-resolves an open store because `AuthState` changed. This prevents a pairing, revocation, or sign-out from silently swapping databases or attaching online transports to a runtime that started local-only.
 
 | Startup condition | `WorkspaceScope` | Online transports |
 | --- | --- | --- |
-| WorkOS enabled, no parseable saved `session.json` | `Local` | Disabled |
-| Parseable saved WorkOS session | `Synced` | Enabled when a bearer is available; organization onboarding completes before opening the store when needed |
-| WorkOS disabled without a dev bearer | `Development` | Disabled |
+| Pairing identity, not in a group | `Local` | Disabled |
+| Pairing identity in a group (its key delivered) | `Synced` | Enabled, through the relay |
+| `NIA_PAIRING=0` without a dev bearer | `Development` | Disabled |
 | Explicit non-empty dev bearer | `Development` | Enabled |
 
-`nia login` and `nia logout` operate on `session.json` while the engine is stopped. Login selects `Synced` for the next start; logout selects `Local` for the next start. The UI may update live authentication status, and restarts the managed engine once to transition between local and synced scopes.
+`nia login` and `nia logout` are the pairing commands: login joins a group with another device's six-digit match code (`pairing.json`), logout leaves it while keeping the device identity, so re-pairing reopens the same local data. The scope is chosen for the next start, and the UI restarts the managed engine once to switch between local and synced.
 
 The resolved profile selects the session snapshots, registry snapshot, run journals, and attachment cache that may contain workspace data:
 
 | Scope | Store and journals | Uploads |
 | --- | --- | --- |
 | `Local` | `{data_dir}/profiles/local/` | `{data_dir}/profiles/local/uploads/` |
-| `Synced` | `{data_dir}/orgs/{org_id}/{user_id}/` | `{data_dir}/orgs/{org_id}/{user_id}/uploads/` |
+| `Synced` | `{data_dir}/groups/{group_id}/{device_id}/` | `{data_dir}/groups/{group_id}/{device_id}/uploads/` |
 | `Development` | `{data_dir}/orgs/{org_id}/{user_id}/` | `{data_dir}/orgs/{org_id}/{user_id}/uploads/` |
 
-The synced and development store roots preserve the historical cloud layout while their attachment caches are account-scoped. Local identity lives in `{data_dir}/local-profile.json`; its UUID is stable across restarts and is not an account or development identity.
+A one-time migration moves `orgs/<org>/<user>/` trees into `groups/<legacy group>/<device>/` (`orgs-to-groups.json` marks it). Local identity lives in `{data_dir}/local-profile.json`; its UUID is stable across restarts and is not a group or development identity.
 
-Older releases wrote every synced and development attachment to `{data_dir}/uploads/`, and persisted those absolute paths in transcripts. On upgrade, the first synced or development account that opens this legacy cache claims it in `{data_dir}/legacy-uploads-owner.json`. That account may read the cache as a compatibility fallback, but all new staging and commits use its account-scoped uploads root; other accounts cannot read or write the legacy cache.
+Older releases wrote every synced and development attachment to `{data_dir}/uploads/`, and persisted those absolute paths in transcripts. On upgrade, the first synced or development profile that opens this legacy cache claims it in `{data_dir}/legacy-uploads-owner.json`. That profile may read the cache as a compatibility fallback, but all new staging and commits use its profile-scoped uploads root; other profiles cannot read or write the legacy cache.
 
-Device identity and machine resources remain device-scoped under the common data directory: `device-id`, repository registration, managed worktrees, agent credentials/accounts, plugins/templates/themes, and UI settings. They are available across profiles, but they do not contain or expose another profile's transcripts or attachments.
+Device identity and machine resources remain device-scoped under the common data directory: `device.json`, `device-id`, repository registration, managed worktrees, agent credentials/accounts, plugins/templates/themes, and UI settings. They are available across profiles, but they do not contain or expose another profile's transcripts or attachments.
 
 #### Privacy boundary and follow-ups
 
@@ -195,14 +195,14 @@ Engine async runtime is **tokio** throughout:
 - **Repos, worktrees & diffs:** `git` subprocess operations, managed worktrees under `~/.nia/worktrees`, filesystem watchers (`notify`) + periodic repair, bounded checkout diffs (3 MiB cap, sha256) published to workspace registry summaries and diff sidecars, workspace search via `fff-search`.
 - **Terminals (`crates/engine/src/terminals/`):** `portable-pty` sessions (1 MB replay buffer, detach ≠ close, Job Objects on Windows), plus direct WebRTC peer-to-peer links (`nia-term-link`) for remote terminals with seamless relay fallback and numbered/acknowledged input.
 - **Plugin host & MCP server:** Ed25519 signature verification, snapshot staging, headless plugin services (`service.luau`), guardrails (`nia-plugin-guard`), and Nia's MCP server (`crates/mcp`) exposing chat, device, plugin, template, theme, visual, and command tools to agents.
-- **Agent accounts & auth:** multi-account credential-slot management, usage/rate-limit probes, OAuth flows. Nia's own identity is device pairing (`docs/plans/2026-12-02-device-pairing.md`); the WorkOS account path it replaced is still compiled in for the not-yet-ported mobile UI but has no server behind it.
+- **Agent accounts & auth:** multi-account credential-slot management, usage/rate-limit probes, OAuth flows. Nia's own identity is device pairing (`docs/plans/2026-12-02-device-pairing.md`): the WorkOS account path (exchange, refresh, organizations) is gone from the engine, the client, the desktop app and the mobile apps; a dev bearer (`NIA_PAIRING=0`) remains for tests.
 - **Local previews (`crates/preview`):** automatic discovery of local dev servers and tunnelled preview sharing via `PreviewRoom` DO.
 
 ## 7. Relay (`relay/`)
 
 Self-hosted Node process (`relay/README.md` has the API and `relay/DEPLOY.md` the deployment):
 
-- **Pairing:** device identity is an Ed25519 + X25519 key pair made on the device (`device.json`, mode 0600); a self-signed, self-describing pairing code joins a device to a group. The relay verifies the code's signature but can never mint one, and it stores wrapped group keys as opaque ciphertext — it never holds a key.
+- **Pairing:** device identity is an Ed25519 + X25519 key pair made on the device (`device.json`, mode 0600); a six-digit **match code** joins a device to a group, and holding the right code is the permission (no approval step). The code never reaches the relay — it stores `PBKDF2(code, salt)` and checks a typed code against it. The group key is agreed over X25519 between the two devices (HKDF, domain `nia/pair-group/v1`); a later joiner receives it wrapped (AES-256-GCM) from a member. The relay carries wrapped keys as opaque ciphertext — it never holds a key.
 - **Chat room** (per chat): `chat2` append-only Loro update log + checkpoints, tails and diffs, WebSocket push plus HTTP rows/pull.
 - **Device room** (per device): the byte pipe (`{s,k,to,from}` frames) for relay-forwarded RPCs and terminal fallback, with host liveness, supersede, durable nudges and sidecars.
 - **Registry room** (per group): last-writer-wins row sync (the merge runs on the relay) plus ephemeral device presence.

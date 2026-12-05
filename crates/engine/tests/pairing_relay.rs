@@ -121,36 +121,21 @@ async fn two_devices_pair_through_the_real_relay() {
     let a = Pairing::load(a_dir.path(), &relay.url).expect("device A pairing");
     let b = Pairing::load(b_dir.path(), &relay.url).expect("device B pairing");
 
-    // A shows a code; B types it.
-    let code = a.new_code().expect("A mints a code");
-    assert!(code.code.starts_with(char::is_alphanumeric));
+    // A shows a match code; B types it. Nobody approves anything.
+    let code = a.new_code().await.expect("A mints a code");
+    assert_eq!(code.code.len(), 6, "a match code is six digits");
     assert!(!b.status().paired);
-    let claim = b.claim(&code.code).await.expect("B claims the code");
-    assert_eq!(claim.group_id.as_deref(), Some(code.group_id.as_str()));
-    assert!(
-        !b.status().paired,
-        "a claim is not membership until approval"
-    );
+    let join = b.join(&code.code).await.expect("B types the code");
+    assert_eq!(join.group_id, code.group_id);
+    assert!(!join.needs_key, "the group had no key yet: the two agree one");
+    assert!(b.status().paired, "B is in the group with its key");
 
-    // A sees the claim and approves it.
-    let pending = a.pending().await.expect("A lists claims");
-    let waiting = pending
-        .iter()
-        .find(|claim| claim.device_id == b.device_id())
-        .unwrap_or_else(|| panic!("B's claim is not pending: {pending:?}"));
-    assert_eq!(waiting.group_id.as_deref(), Some(code.group_id.as_str()));
-    assert!(!waiting.has_wrapped_key, "B had no group key to bring");
-
-    let approval = a.approve(&waiting.claim_id).await.expect("A approves");
-    assert_eq!(approval.group_id, code.group_id);
-    assert_eq!(approval.delivered, 1, "the new key is wrapped to B");
-    let a_key = a.group_key().expect("A adopted a group key");
-
-    // B collects the wrapped key and derives the same group key.
-    let status = b.sync().await.expect("B collects its key");
+    // A agrees the same key with B, on its own, from the relay's view.
+    let status = a.sync().await.expect("A collects the key");
     assert!(status.paired);
     assert_eq!(status.group_id.as_deref(), Some(code.group_id.as_str()));
-    let b_key = b.group_key().expect("B unwrapped the group key");
+    let a_key = a.group_key().expect("A agreed the group key");
+    let b_key = b.group_key().expect("B agreed the group key");
     assert_eq!(
         a_key.as_bytes(),
         b_key.as_bytes(),
@@ -260,14 +245,9 @@ async fn watch_until(
 async fn pair_devices(relay_url: &str, a_dir: &Path, b_dir: &Path) -> (Pairing, Pairing) {
     let a = Pairing::load(a_dir, relay_url).expect("device A pairing");
     let b = Pairing::load(b_dir, relay_url).expect("device B pairing");
-    let code = a.new_code().expect("A mints a code");
-    b.claim(&code.code).await.expect("B claims the code");
-    let pending = a.pending().await.expect("A lists claims");
-    let waiting = pending
-        .iter()
-        .find(|claim| claim.device_id == b.device_id())
-        .expect("B's claim is pending");
-    a.approve(&waiting.claim_id).await.expect("A approves");
+    let code = a.new_code().await.expect("A mints a code");
+    b.join(&code.code).await.expect("B types the code");
+    a.sync().await.expect("A collects the key");
     b.sync().await.expect("B collects its key");
     assert_eq!(
         a.group_key().expect("A key").as_bytes(),

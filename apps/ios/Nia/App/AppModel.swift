@@ -183,6 +183,9 @@ final class AppModel {
         // against a local dev stack.
         if args.contains("-signedout") {
             Credentials.clearStored()
+            // For a paired device the way in *is* the identity on disk: a
+            // fresh start means forgetting it too.
+            try? FileManager.default.removeItem(at: Self.identityDir)
         }
         if let i = args.firstIndex(of: "-dev"), i + 2 < args.count {
             start(.dev(userId: args[i + 1], orgId: args[i + 2]))
@@ -206,6 +209,9 @@ final class AppModel {
             start(.demo(options: Self.demoOptions()))
         } else if let stored = Credentials.stored() {
             start(stored)
+        } else if let pairing = pairingStatus(), pairing.paired {
+            // A paired device keeps its own identity: no account, no keychain.
+            start(.paired)
         }
     }
 
@@ -226,12 +232,20 @@ final class AppModel {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("core", isDirectory: true)
     }
 
-    /// Local docs belong to one identity: another account/org starts from an
+    /// This device's own identity (`device.json`) and its group membership
+    /// (`pairing.json`). It belongs to the *device*, not to an account: it
+    /// outlives a sign-in, and it is kept out of the account store.
+    static var identityDir: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("identity", isDirectory: true)
+    }
+
+    /// Local docs belong to one identity: another identity starts from an
     /// empty store (it must never see — or sync — the last one's cache).
     private static func claimCoreDir(for credentials: Credentials) {
         let owner: String
         switch credentials {
-        case let .workOs(userId, orgId, _), let .dev(userId, orgId): owner = "\(userId)/\(orgId)"
+        case let .dev(userId, orgId): owner = "\(userId)/\(orgId)"
+        case .paired: owner = "paired"
         case .demo: return
         }
         let marker = coreDir.appendingPathComponent(".owner")
@@ -256,6 +270,7 @@ final class AppModel {
         let config = CoreConfig(
             edgeUrl: Self.edgeURL,
             dataDir: dir.path,
+            identityDir: Self.identityDir.path,
             deviceId: Self.deviceId,
             deviceName: UIDevice.current.name,
             platform: "ios",
@@ -264,12 +279,8 @@ final class AppModel {
         )
         do {
             client = try CoreClient(config: config, credentials: credentials, listener: bridge)
-            // Only real accounts persist; dev bearers come from launch args
-            // (and would be rejected by the production edge next launch).
-            if case .workOs = credentials { Credentials.store(credentials) }
             refreshWorkspace()
             client?.preloadSessions()
-            backfillProfile()
             clock?.invalidate()
             // Relative times ("4m") and 45s staleness age without events.
             clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshWorkspace() }
@@ -293,8 +304,8 @@ final class AppModel {
     }
 
     /// The relay this app talks to: the `-edge <url>` override in debug
-    /// builds, else the `NIARelayURL` Info.plist key, else the relay on the
-    /// device itself.
+    /// builds, else the `NIARelayURL` Info.plist key, else the deployment's
+    /// own relay.
     static var edgeURL: String {
         Endpoints.edgeURL.absoluteString
     }
@@ -306,20 +317,47 @@ final class AppModel {
         return id
     }
 
-    /// WorkOS code → tokens → org (the first, or the only one) → client.
-    func signIn(code: String, chooseOrg: @escaping ([AuthOrg]) async -> AuthOrg?) async throws {
-        let edge = Self.edgeURL
-        let exchange = try await authExchangeCode(edgeUrl: edge, code: code)
-        let orgs = try await authListOrgs(edgeUrl: edge, accessToken: exchange.tokens.accessToken)
-        guard !orgs.isEmpty else { throw CoreError.Auth(message: "This account isn't in an organization yet.") }
-        guard let org = orgs.count == 1 ? orgs[0] : await chooseOrg(orgs) else { return }
-        let tokens = try await authRefresh(edgeUrl: edge, refreshToken: exchange.tokens.refreshToken, organizationId: org.organizationId)
-        let user = exchange.user
-        let name = [user.firstName, user.lastName].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-        AccountProfile(name: name.nonEmpty, email: user.email, orgName: org.name).save()
-        let started = await MainActor.run { start(.workOs(userId: exchange.user.id, orgId: org.organizationId, tokens: tokens)) }
-        guard started else { throw CoreError.Auth(message: "Couldn't open your workspace. Try signing in again.") }
-        await MainActor.run { onSignedIn?() }
+    // MARK: Pairing
+
+    /// This device's pairing state: its id, its name, and the group it is in.
+    /// Read from the identity directory: no network, no account.
+    func pairingStatus() -> PairingDevice? {
+        try? pairingDevice(identityDir: Self.identityDir.path, relayUrl: Self.edgeURL)
+    }
+
+    /// Open a group with a six-digit match code, to read out or type in.
+    ///
+    /// The code is registered with the relay, which keeps only its stretched
+    /// verifier: whoever types the code is let in, and the relay still cannot
+    /// read the code back out of its own database.
+    func newPairingCode() async throws -> PairingCodeView {
+        try await pairingNewCode(identityDir: Self.identityDir.path, relayUrl: Self.edgeURL)
+    }
+
+    /// Type another device's match code and join the group it opens.
+    ///
+    /// Nobody approves it: the code is the permission. The two devices agree
+    /// the group key with X25519, so the joiner is in the group and can
+    /// decrypt it — but the relay never held the key.
+    func joinPairingCode(code: String) async throws -> PairingJoinView {
+        try await pairingJoin(identityDir: Self.identityDir.path, relayUrl: Self.edgeURL, code: code)
+    }
+
+    /// Collect what the relay knows: a key a member handed over, the group it
+    /// is in, and the key agreed with the device that opened it.
+    func collectPairing() async -> PairingDevice? {
+        try? await pairingCollect(identityDir: Self.identityDir.path, relayUrl: Self.edgeURL)
+    }
+
+    /// Start as a paired device: the identity and the group's key stay in the
+    /// identity directory, and the platform never sees them.
+    @MainActor
+    @discardableResult
+    func startPaired() -> Bool {
+        if client != nil { return true }
+        let started = start(.paired)
+        if started { onSignedIn?() }
+        return started
     }
 
     /// The user signing out: this device forgets the account's local docs.
@@ -342,7 +380,6 @@ final class AppModel {
         client?.shutdown()
         client = nil
         Credentials.clearStored()
-        AccountProfile.clear()
         clock?.invalidate()
         if forgetOnSignOut { try? FileManager.default.removeItem(at: Self.coreDir) }
         forgetOnSignOut = false
@@ -461,10 +498,6 @@ final class AppModel {
         case let .connectivityChanged(c):
             connectivity = c
             observers.values.forEach { $0() }
-        case let .authRefreshed(tokens):
-            Credentials.updateTokens(tokens)
-        case .authExpired:
-            onSignOut?()
         }
     }
 
@@ -817,34 +850,17 @@ final class AppModel {
 
     // MARK: New session
 
-    /// Who's signed in, by name (never the WorkOS user / org ids).
+    /// This device's name. Pairing has no account: the identity is the
+    /// device, and what other devices see is its name.
     var accountName: String {
         if isDemo { return "Demo" }
         guard client != nil else { return "Signed out" }
-        let p = AccountProfile.load()
-        return p.name ?? p.email ?? "Signed in"
+        return pairingStatus()?.name ?? "This device"
     }
 
     var accountDetail: String {
         if isDemo { return "Offline demo workspace" }
-        let p = AccountProfile.load()
-        return [p.name != nil ? p.email : nil, p.orgName].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Nia account"
-    }
-
-    /// Logins from before profiles were saved: recover the org name (the
-    /// user's name comes back at the next sign-in).
-    private func backfillProfile() {
-        guard case let .workOs(_, orgId, tokens)? = Credentials.stored(), AccountProfile.load().orgName == nil else { return }
-        let edge = Self.edgeURL
-        Task { @MainActor [weak self] in
-            guard let orgs = try? await authListOrgs(edgeUrl: edge, accessToken: tokens.accessToken),
-                  let org = orgs.first(where: { $0.organizationId == orgId })
-            else { return }
-            var p = AccountProfile.load()
-            p.orgName = org.name
-            p.save()
-            self?.observers.values.forEach { $0() }
-        }
+        return pairingStatus()?.paired == true ? "In a group with other devices" : "This device only"
     }
 
     @MainActor var projectOptions: [ProjectOption] {
@@ -972,9 +988,6 @@ extension Credentials {
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String]
         else { return nil }
         switch dict["kind"] {
-        case "workos":
-            guard let u = dict["userId"], let o = dict["orgId"], let a = dict["access"], let r = dict["refresh"] else { return nil }
-            return .workOs(userId: u, orgId: o, tokens: AuthTokens(accessToken: a, refreshToken: r))
         case "dev":
             guard let u = dict["userId"], let o = dict["orgId"] else { return nil }
             return .dev(userId: u, orgId: o)
@@ -986,21 +999,16 @@ extension Credentials {
     static func store(_ c: Credentials) {
         var dict: [String: String] = [:]
         switch c {
-        case let .workOs(userId, orgId, tokens):
-            dict = ["kind": "workos", "userId": userId, "orgId": orgId, "access": tokens.accessToken, "refresh": tokens.refreshToken]
         case let .dev(userId, orgId):
             dict = ["kind": "dev", "userId": userId, "orgId": orgId]
-        case .demo:
+        // A paired device, and the demo, keep nothing in the account store:
+        // the pairing identity and its group live on disk.
+        case .paired, .demo:
             return
         }
         if let data = try? JSONSerialization.data(withJSONObject: dict) {
             Keychain.save(data, service: service, account: account)
         }
-    }
-
-    static func updateTokens(_ tokens: AuthTokens) {
-        guard case let .workOs(userId, orgId, _) = stored() else { return }
-        store(.workOs(userId: userId, orgId: orgId, tokens: tokens))
     }
 
     static func clearStored() {
@@ -1040,29 +1048,6 @@ enum Keychain {
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(q as CFDictionary)
-    }
-}
-
-/// Display identity of the signed-in account (Keychain, next to the
-/// credentials): the client itself only knows ids.
-struct AccountProfile: Codable {
-    var name: String?
-    var email: String?
-    var orgName: String?
-
-    private static let service = "sh.nia.ios"
-    private static let account = "profile"
-
-    static func load() -> AccountProfile {
-        Keychain.load(service: service, account: account).flatMap { try? JSONDecoder().decode(AccountProfile.self, from: $0) } ?? AccountProfile()
-    }
-
-    func save() {
-        if let data = try? JSONEncoder().encode(self) { Keychain.save(data, service: Self.service, account: Self.account) }
-    }
-
-    static func clear() {
-        Keychain.delete(service: service, account: account)
     }
 }
 

@@ -1,7 +1,5 @@
-//! Construction inputs: where the edge is, who this device is, and how it
-//! authenticates. Token *persistence* stays on the platform (Keychain /
-//! Keystore): the client takes tokens in and reports rotations through
-//! [`crate::ClientEvent::AuthRefreshed`].
+//! Construction inputs: where the relay is, who this device is, and how it
+//! authenticates.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,16 +48,6 @@ impl ClientConfig {
     }
 }
 
-/// WorkOS access/refresh pair. Refresh tokens are SINGLE-USE (rotated per
-/// refresh) — the client single-flights every refresh and hands the rotated
-/// pair back through [`crate::ClientEvent::AuthRefreshed`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthTokens {
-    pub access_token: String,
-    pub refresh_token: String,
-}
-
 /// How this client authenticates against the relay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Credentials {
@@ -76,14 +64,7 @@ pub enum Credentials {
         /// device collects its key from the relay.
         group_key: Option<crate::pairing::GroupKey>,
     },
-    /// WorkOS session scoped to `org_id` (the token carries the `org_id`
-    /// claim the registry room requires).
-    WorkOs {
-        user_id: String,
-        org_id: String,
-        tokens: AuthTokens,
-    },
-    /// `AUTH_MODE=dev` edge: the bearer is `userId@orgId`.
+    /// `AUTH_MODE=dev` relay: the bearer is `userId@orgId`.
     Dev { user_id: String, org_id: String },
     /// Fully offline, deterministic dataset with a simulated host.
     Demo(DemoOptions),
@@ -95,11 +76,11 @@ impl Credentials {
     }
 
     /// The namespace every room URL carries: the group for a paired device,
-    /// the organization for the legacy account modes.
+    /// the dev workspace's id for the dev bearer.
     pub fn group_id(&self) -> &str {
         match self {
             Credentials::Paired { group_id, .. } => group_id,
-            Credentials::WorkOs { org_id, .. } | Credentials::Dev { org_id, .. } => org_id,
+            Credentials::Dev { org_id, .. } => org_id,
             Credentials::Demo(_) => "demo",
         }
     }
@@ -119,7 +100,7 @@ impl Credentials {
     pub fn user_id(&self) -> &str {
         match self {
             Credentials::Paired { device, .. } => device.device_id(),
-            Credentials::WorkOs { user_id, .. } | Credentials::Dev { user_id, .. } => user_id,
+            Credentials::Dev { user_id, .. } => user_id,
             Credentials::Demo(_) => "demo",
         }
     }

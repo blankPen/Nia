@@ -7,11 +7,13 @@
 //!   engine errors (`kind: "engine_error"`) with a strict fixed-cap ring buffer
 //!   and per-process cap.
 //! - Provides a one-shot startup uploader (`maybe_spawn_startup_upload`) for
-//!   headless / Cloud engines that runs **only** if spooled `.json` files
-//!   already exist on disk (zero tasks, zero HTTP clients, zero idle memory
-//!   when the spool directory is empty).
+//!   headless engines that runs **only** if spooled `.json` files already
+//!   exist on disk (zero tasks, zero HTTP clients, zero idle memory when the
+//!   spool directory is empty).
 //!
-//! Opt out with `NIA_DISABLE_ERROR_REPORTING=1`.
+//! Reports go to the collector `NIA_TELEMETRY_URL` names; unset (the default)
+//! means nothing is uploaded. Opt out locally with
+//! `NIA_DISABLE_ERROR_REPORTING=1`.
 
 use std::{
     backtrace::Backtrace,
@@ -95,7 +97,7 @@ fn reporting_disabled() -> bool {
     if cfg!(test) {
         return true;
     }
-    // The collector the hosted edge used to be is gone: reporting is opt-in.
+    // Nothing collects unless the deployment names a collector.
     if telemetry_url().is_none() {
         return true;
     }
@@ -113,17 +115,6 @@ fn telemetry_url() -> Option<String> {
     nia_env::var("TELEMETRY_URL")
 }
 
-/// Where this crash came from: an engine, or a Cloud machine (a machine the
-/// old installer provisioned — it wrote `runner.json`; nothing writes it now,
-/// so only such a machine's data dir still has one).
-fn detect_engine_source(data_dir: &Path) -> &'static str {
-    if data_dir.join("runner.json").is_file() {
-        "cloud"
-    } else {
-        "engine"
-    }
-}
-
 /// Install the process-wide engine panic spool hook and `tracing::error!` sink
 /// (idempotent). Spawns zero threads and allocates zero buffers at idle.
 pub fn install_panic_hook() {
@@ -134,10 +125,9 @@ pub fn install_panic_hook() {
         return;
     }
     let data_dir = crate::paths::data_dir();
-    let source = detect_engine_source(&data_dir);
     let crash_dir = data_dir.join("crash-reports");
     let _ = CRASH_DIR.set(crash_dir.clone());
-    let _ = ENGINE_SOURCE.set(source);
+    let _ = ENGINE_SOURCE.set("engine");
 
     nia_cli::set_error_log_sink(on_tracing_error);
 
@@ -156,7 +146,7 @@ pub fn install_panic_hook() {
                     .unwrap_or_else(|| "unnamed".into());
                 let backtrace = Backtrace::force_capture().to_string();
                 let event = build_engine_panic_event(
-                    source,
+                    "engine",
                     &message,
                     location.as_deref(),
                     Some(&backtrace),
@@ -235,11 +225,11 @@ fn hash_error_signature(target: &str, location: Option<&str>, message: &str) -> 
     h
 }
 
-/// One-shot startup crash spool drain for headless / Cloud engines.
+/// One-shot startup crash spool drain for headless engines.
 /// Checks synchronously whether `<data_dir>/crash-reports/` contains any `.json`
 /// files; if empty (the 99.99% case), returns immediately with zero tasks,
 /// zero HTTP clients, and zero memory overhead.
-pub fn maybe_spawn_startup_upload(data_dir: PathBuf, edge_url: String) {
+pub fn maybe_spawn_startup_upload(data_dir: PathBuf) {
     if reporting_disabled() {
         return;
     }
@@ -248,9 +238,9 @@ pub fn maybe_spawn_startup_upload(data_dir: PathBuf, edge_url: String) {
         return;
     }
     tokio::spawn(async move {
-        // Brief settle delay so Cloud sandbox networking/DNS is ready after wake.
+        // Brief settle delay so networking/DNS is ready after wake.
         tokio::time::sleep(Duration::from_secs(3)).await;
-        drain_spool_async(&data_dir, &crash_dir, &edge_url).await;
+        drain_spool_async(&data_dir, &crash_dir).await;
     });
 }
 
@@ -263,36 +253,10 @@ fn has_spooled_json(crash_dir: &Path) -> bool {
         .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
 }
 
-fn resolve_upload_edge_url(data_dir: &Path, default_edge_url: &str) -> String {
-    // A Cloud machine stores its enrolled edge URL in `runner.json` (written
-    // by the old installer; nothing writes it now).
-    if let Ok(raw) = std::fs::read_to_string(data_dir.join("runner.json"))
-        && let Ok(parsed) = serde_json::from_str::<Json>(&raw)
-        && let Some(url) = parsed
-            .get("edge_url")
-            .or_else(|| parsed.get("edgeUrl"))
-            .and_then(|v| v.as_str())
-        && !url.trim().is_empty()
-    {
-        return url.trim().to_string();
-    }
-    default_edge_url.to_string()
-}
-
-fn read_optional_session_bearer(data_dir: &Path) -> Option<String> {
-    // Read-only best-effort bearer for user attribution; never rotates tokens.
-    let raw = std::fs::read_to_string(data_dir.join("session.json")).ok()?;
-    let parsed: Json = serde_json::from_str(&raw).ok()?;
-    parsed
-        .get("access_token")
-        .or_else(|| parsed.get("accessToken"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-}
-
-async fn drain_spool_async(data_dir: &Path, crash_dir: &Path, default_edge_url: &str) {
+async fn drain_spool_async(data_dir: &Path, crash_dir: &Path) {
+    let Some(url) = telemetry_url() else {
+        return;
+    };
     let Ok(entries) = std::fs::read_dir(crash_dir) else {
         return;
     };
@@ -338,9 +302,7 @@ async fn drain_spool_async(data_dir: &Path, crash_dir: &Path, default_edge_url: 
     else {
         return;
     };
-    let edge_url = resolve_upload_edge_url(data_dir, default_edge_url);
-    let url = format!("{}/telemetry/errors", edge_url.trim_end_matches('/'));
-    let bearer = read_optional_session_bearer(data_dir);
+    let url = url.trim_end_matches('/').to_string();
 
     for chunk in fresh.chunks(MAX_BATCH) {
         let mut events = Vec::with_capacity(chunk.len());
@@ -367,10 +329,7 @@ async fn drain_spool_async(data_dir: &Path, crash_dir: &Path, default_edge_url: 
         } else {
             json!({ "events": events })
         };
-        let mut req = client.post(&url).json(&payload);
-        if let Some(token) = &bearer {
-            req = req.bearer_auth(token);
-        }
+        let req = client.post(&url).json(&payload);
         match req.send().await {
             Ok(resp) => {
                 let code = resp.status().as_u16();
@@ -631,21 +590,4 @@ mod tests {
         assert!(ring.entries.len() <= ERROR_DEDUP_SLOTS);
     }
 
-    #[test]
-    fn detects_cloud_runner_source_and_edge_url() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(detect_engine_source(dir.path()), "engine");
-        assert!(!has_spooled_json(dir.path()));
-
-        std::fs::write(
-            dir.path().join("runner.json"),
-            r#"{"edge_url":"https://edge-staging.nia.sh"}"#,
-        )
-        .unwrap();
-        assert_eq!(detect_engine_source(dir.path()), "cloud");
-        assert_eq!(
-            resolve_upload_edge_url(dir.path(), "https://edge.nia.sh"),
-            "https://edge-staging.nia.sh"
-        );
-    }
 }

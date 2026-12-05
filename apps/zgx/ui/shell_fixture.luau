@@ -1615,9 +1615,6 @@ ui.command {
 		end, { replaces = function(): boolean
 			return typed:get() ~= ""
 		end })
-		settings.add { id = "profile", title = "Profile", group = "Personal", before = "general", view = function(): Node
-			return ui.text { "Your profile" }
-		end }
 		settings.add { id = "devices", title = "This computer", group = "Devices", before = "archived", view = function(): Node
 			return ui.text { "This computer" }
 		end }

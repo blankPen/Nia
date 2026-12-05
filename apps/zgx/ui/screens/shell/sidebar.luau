@@ -21,7 +21,6 @@ local function project_editor(): any
 	return require("@app/screens/shell/project_editor")
 end
 local auth = require("@account/auth")
-local PrivateText = require("@ds/private_text")
 local status = require("@ds/status")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
@@ -715,20 +714,16 @@ local function filter_notice(): Node
 	)
 end
 
--- You, at the foot: your name, else your email; signed out, the
--- workspace's ("Local", as Nia's: kept on this device); nothing until the
--- engine has said which.
+-- You, at the foot: this device's name (what other devices see); signed
+-- out, the workspace's ("Local", as Nia's: kept on this device); nothing
+-- until the engine has said which.
 type User = { id: string?, name: string }
 local function user(): User
 	local u = auth.user:get()
 	if u then
-		local name = if u.first_name then (u.first_name :: string):match("^%s*(.-)%s*$") else nil
-		-- (No first name: the email, unless addresses are hidden on screen.)
-		local fallback = if PrivateText.hidden:get() then locale.s("shell.sidebar.you") else u.email
-		-- (Your photo: Settings → Profile's, kept from the last time it was heard.)
-		local settings_store: any = boundary.load("@app/screens/settings/store")
-		local avatar = if settings_store then settings_store.photo_file(settings_store.photo()) else ""
-		return { id = u.id, name = if name and name ~= "" then name else fallback, avatar = if avatar ~= "" then avatar else nil }
+		local name = if u.name then (u.name :: string):match("^%s*(.-)%s*$") else nil
+		local fallback = locale.s("shell.sidebar.you")
+		return { id = u.id, name = if name and name ~= "" then name else fallback }
 	end
 	if auth.state:get() == "restoring" then
 		return { name = "" }
@@ -985,29 +980,28 @@ end
 local M = {}
 
 -- You and settings at a sidebar's foot (this one's, and the settings
--- window's: screens/shell/settings): you open your profile, chosen while
--- it's open; settings' own button is a toggle, on while a page of theirs
--- other than your profile is open, a click again leaving them.
+-- window's: screens/shell/settings): you open this device's page among the
+-- settings (its name, its group); settings' own button is a toggle, on while
+-- settings are open, a click again leaving them.
 M.user = user
 M.account = {
 	on_user = function()
-		route.settings("profile")
+		route.settings("devices")
 	end,
 	user_open = function(): boolean
 		local c = route.current:get()
-		return c.name == "settings" and c.page == "profile"
+		return c.name == "settings" and c.page == "devices"
 	end,
 	on_settings = function()
 		local c = route.current:peek()
-		if c.name == "settings" and c.page ~= "profile" then
+		if c.name == "settings" then
 			route.leave_settings()
 		else
-			route.settings(if c.name == "settings" then "general" else nil)
+			route.settings(nil)
 		end
 	end,
 	settings_open = function(): boolean
-		local c = route.current:get()
-		return c.name == "settings" and c.page ~= "profile"
+		return route.current:get().name == "settings"
 	end,
 }
 

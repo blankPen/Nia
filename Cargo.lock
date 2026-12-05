@@ -3796,6 +3796,7 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "hkdf",
+ "hmac",
  "loro",
  "nia-doc",
  "nia-env",
@@ -3806,7 +3807,6 @@ dependencies = [
  "nia-term-link",
  "nia-visual",
  "nia-voice-session",
- "qrcode",
  "rand_core 0.6.4",
  "reqwest",
  "serde",
@@ -5262,12 +5262,6 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
-
-[[package]]
-name = "qrcode"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"

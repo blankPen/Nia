@@ -67,14 +67,16 @@ self-hosted feed.
 is gone. Releases are GitHub Releases, and the manifest, the per-version
 manifest and `latest.txt` are published beside the artifacts.
 
-**The relay address.** The engine's default relay is `http://127.0.0.1:28641`
-(a relay on the machine itself), configurable with `NIA_RELAY_URL`. The iOS
+**The relay address.** The engine's default relay is the self-hosted
+`http://49.235.61.172:27641/`, configurable with `NIA_RELAY_URL`. The iOS
 app reads its relay from the `NIARelayURL` Info.plist key.
 
-**Account sign-in.** The upstream WorkOS client id is gone. `crates/client`
-reads `NIA_WORKOS_CLIENT_ID` and the iOS app reads `NIAWorkOSClientId`; with
-neither set, account sign-in is off. Device pairing — the identity this build
-actually uses — needs no provider.
+**Account sign-in.** There is none. The upstream WorkOS client (and every
+exchange, refresh and organization call behind it) is gone from the engine,
+the client, the desktop app and both mobile apps. A Nia device's identity is
+device pairing — it needs no provider and no account: an Ed25519/X25519 key
+on disk, a six-digit match code to join a group, and the group's key handed
+over by a member.
 
 **The hosted model list.** `crates/engine/src/hosted_models.rs` serves it only
 from a host the deployment names in `NIA_HOSTED_MODELS_HOST`. Unset means off.
@@ -83,22 +85,20 @@ from a host the deployment names in `NIA_HOSTED_MODELS_HOST`. Unset means off.
 
 | Variable | Effect |
 | --- | --- |
-| `NIA_RELAY_URL` | The relay's base URL (default `http://127.0.0.1:28641`). |
+| `NIA_RELAY_URL` | The relay's base URL (default `http://49.235.61.172:27641/`). |
 | `NIA_RELEASES_URL` | The release feed's base URL, for a deployment that hosts its own releases. |
 | `NIA_BETA_RELEASES_URL` | The beta feed's base URL, when it is not the stable feed's `beta/`. |
-| `NIA_WORKOS_CLIENT_ID` | The WorkOS client id, for a deployment with one. |
-| `NIA_HOSTED_MODELS_HOST` | Hosts allowed to serve the hosted model list. |
+| `NIA_HOSTED_MODELS_HOST` | Hosts allowed to serve the hosted model list. Unset means off. |
 | `NIA_DATA_DIR` | Where the engine keeps its data (default `~/.nia`, `%LOCALAPPDATA%\Nia`). |
 | `NIA_IPC_PORT` | The engine's local IPC port (default `28654`). |
 | `NIA_HARNESS` | The harness chats start on when nothing else says (default `claude-code`). |
 | `NIA_DEVICE_NAME` | The name this device is known by. |
-| `NIA_EDGE_TOKEN` | The token the engine's own services are given. |
-| `NIA_ORG_ID` | The organization the engine's sign-in belongs to. |
+| `NIA_EDGE_TOKEN` | The dev bearer: a test-only identity, in place of a pairing (`NIA_PAIRING=0`). |
+| `NIA_ORG_ID` | The dev workspace's group name, with `NIA_EDGE_TOKEN` (default `dev-org`). |
 | `NIA_AUTO_UPDATE` | `1`/`true`/`yes` lets a headless daemon update itself; `0`/`false`/`no` doesn't. |
 | `NIA_SERVICE_UNIT` | The systemd unit the engine runs as (`nia.service` by default). |
 | `NIA_TELEMETRY_URL` | Where crash reports go. Unset means none. |
 | `NIARelayURL` (Info.plist) | The relay the iOS app talks to. |
-| `NIAWorkOSClientId` (Info.plist) | The WorkOS client id the iOS app uses. |
 
 ### The old names still work
 
@@ -119,10 +119,11 @@ Two renames are not free:
   new `sh.nia.android` is a different app to Google Play: an existing install
   is not upgraded by the new one, it sits beside it, and its Keychain entries
   (the iOS app's credentials) are not carried over.
-- **Pairing codes.** The code's signing domain became `nia/pair-code/v1`, so
-  its wire version went from 1 to 2 (`crates/client/src/pairing.rs`). A code
-  an upstream app produced is not accepted by this one, and this one's is not
-  accepted by an upstream relay: pair the devices again.
+- **Pairing codes.** The signed, self-describing code is gone: pairing is a
+  six-digit match code the relay holds only as a PBKDF2 verifier, and the
+  group key is agreed over X25519 (domain `nia/pair-group/v1`,
+  `crates/client/src/pairing.rs`). An upstream app's pairing — and any group
+  key it held — is not compatible: pair the devices again.
 
 ## What still needs a decision
 

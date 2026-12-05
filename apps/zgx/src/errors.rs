@@ -296,7 +296,8 @@ pub fn attach_host(host: &ScriptHost, entry: &str) {
     });
 }
 
-/// Update the cached WorkOS bearer token used to attribute telemetry uploads.
+/// Update the cached relay bearer (this device's relay JWT) used to
+/// attribute telemetry uploads.
 pub fn set_bearer(token: Option<String>) {
     let Some(reporter) = REPORTER.get() else {
         return;

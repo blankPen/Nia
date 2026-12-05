@@ -1,39 +1,17 @@
-//! Settings' calls (ui/screens/settings): the account's profile on the edge,
-//! as the account (src/auth.rs's bearer), and this Mac's settings the engine
-//! keeps (commit credit, where worktrees go, which model names threads). Each rejects with an outcome word as its `message`
-//! (offline, signed_out, refused, invalid, self, not_found, rate_limited,
-//! failed).
+//! Settings' calls (ui/screens/settings): this Mac's settings the engine
+//! keeps (commit credit, where worktrees go, which model names threads, the
+//! relay's address), plugin signing keys, and the device pairing calls.
+//! Each rejects with an outcome word as its `message` (offline, refused,
+//! invalid, failed).
 //!
-//!   account.me                          { first_name, last_name, name, email,
-//!                                         title?, avatar? }
-//!   account.rename(name)                the same, renamed
-//!   account.set_title(title)            the same, its title set ("" clears it)
-//!   account.photo_size({ path })        { w, h }: a picture's size, to crop it
-//!   account.set_photo({ path, x, y, side }) the square at x, y (pixels) cut
-//!                                       from the picture, made 512 at most,
-//!                                       as your photo: the profile
-//!   account.remove_photo                the profile, without one
-//!   account.upload_image({ path, x, y, side })
-//!                                       an image of yours for something of
-//!                                       yours (a project's icon): the square
-//!                                       cut as a photo's, 256 at most, kept
-//!                                       by the edge; its https URL
-//!   account.delete_image({ url })       one of those, gone (true), when it
-//!                                       is the edge's and yours
-//!   account.photo_file({ url })         a photo's local copy (a script's
-//!                                       `ui.image` takes files only): fetched
-//!                                       once, kept by the URL's hash; nil if
-//!                                       it can't be had
-//!   account.signing_keys                { keys = { { key, fingerprint,
+//!   devices.signing_keys                { keys = { { key, fingerprint,
 //!                                         device_name, this_device,
 //!                                         created_at, revoked_at? } },
-//!                                         new_keys = { key } }: the keys the
-//!                                         account's devices sign plugins and
-//!                                         templates with (the engine's
-//!                                         `PluginSigningKey`; times in seconds),
-//!                                         and those added on other devices
-//!                                         since this one last looked
-//!   account.revoke_key(key)             one of them revoked
+//!                                         new_keys = { key } }: the keys this
+//!                                         installation's devices sign plugins
+//!                                         and templates with (the engine's
+//!                                         `PluginSigningKey`; times in seconds)
+//!   devices.revoke_key(key)             one of them revoked
 //!   settings.engine({ method, params })  one of the engine's settings
 //!                                         methods (ENGINE_METHODS), its answer
 //!   notifications.get / .set({ desktop?, background_only?, agent_updates? })
@@ -46,16 +24,16 @@
 //!                                       decode first: { path, name, w, h }
 //!   wallpaper.forget({ path })          a copy `keep` made, removed (nothing
 //!                                       outside that folder is touched)
+//!   settings.relay.get / .set({url})    the relay this installation syncs
+//!                                       through, and whether one answers there
 
 use serde_json::{Value as Json, json};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Value};
 
-use crate::auth::{self, edge, edge_bytes, text};
+use crate::auth::{self, text};
 use crate::engine;
 use crate::plugins::{json_value, value_json};
-
-type Outcome = &'static str;
 
 /// The engine's methods Settings may call: this Mac's own settings.
 const ENGINE_METHODS: &[&str] = &[
@@ -85,10 +63,7 @@ const ENGINE_METHODS: &[&str] = &[
     // peers. The engine refuses them from other devices (`local_only`).
     "PairingStatus",
     "PairingCode",
-    "PairingClaim",
-    "PairingPending",
-    "PairingApprove",
-    "PairingReject",
+    "PairingJoin",
     "PairingPeers",
     "PairingRevoke",
     "PairingUnpair",
@@ -97,88 +72,7 @@ const ENGINE_METHODS: &[&str] = &[
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
-    crate::plugins::app_async_action(&host, "account.me", |_| { let allowed = crate::plugins::preview::refuse("account.me"); async move { allowed?; me("GET", None).await } });
-    crate::plugins::app_async_action(&host, "account.rename", |name| {
-        let body = json!({ "name": text(&name) });
-        { let allowed = crate::plugins::preview::refuse("account.rename"); async move { allowed?; me("PATCH", Some(body)).await } }
-    });
-    crate::plugins::app_async_action(&host, "account.set_title", |title| {
-        let body = json!({ "title": text(&title) });
-        { let allowed = crate::plugins::preview::refuse("account.set_title"); async move { allowed?; me("PATCH", Some(body)).await } }
-    });
-    crate::plugins::app_async_action(&host, "account.photo_size", |args| {
-        let path = args.field("path").map(text).unwrap_or_default();
-        { let allowed = crate::plugins::preview::refuse("account.photo_size"); async move { allowed?;
-            let (w, h) = off_thread(move || picture(&path).map(|(w, h, _)| (w, h))).await.ok_or("failed")??;
-            Ok(Value::record([("w", Value::from(w as f64)), ("h", Value::from(h as f64))]))
-        } }
-    });
-    crate::plugins::app_async_action(&host, "account.set_photo", |args| {
-        let path = args.field("path").map(text).unwrap_or_default();
-        let num = |key: &str| args.field(key).and_then(Value::as_f64).unwrap_or(0.0);
-        let (x, y, side) = (num("x"), num("y"), num("side"));
-        { let allowed = crate::plugins::preview::refuse("account.set_photo"); async move { allowed?;
-            let png = off_thread(move || square_png(&path, x, y, side)).await.ok_or("failed")??;
-            match edge_bytes("PUT", "/auth/me/photo".into(), png, "image/png").await? {
-                (200, body) => Ok(me_value(&body)),
-                (413, _) => Err("too_large".into()),
-                (status, body) => Err(outcome(status, &body).into()),
-            }
-        } }
-    });
-    crate::plugins::app_async_action(&host, "account.photo_file", |args| {
-        let url = args.field("url").map(text).unwrap_or_default();
-        { let allowed = crate::plugins::preview::refuse("account.photo_file"); async move { allowed?;
-            let Some(dir) = engine::data_dir().map(|d| d.join("photos")) else {
-                return Ok(Value::Nil);
-            };
-            let fetched = off_thread(move || photo_file(&dir, &url)).await;
-            Ok(match fetched {
-                Some(Ok(path)) => Value::from(path.to_string_lossy().as_ref()),
-                _ => Value::Nil,
-            })
-        } }
-    });
-    // An image for something of yours (a project's icon): the square cut
-    // as a photo's is, smaller (a tile is never past 128 points), kept by
-    // the edge beside the photos; its public URL.
-    crate::plugins::app_async_action(&host, "account.upload_image", |args| {
-        let path = args.field("path").map(text).unwrap_or_default();
-        let num = |key: &str| args.field(key).and_then(Value::as_f64).unwrap_or(0.0);
-        let (x, y, side) = (num("x"), num("y"), num("side"));
-        { let allowed = crate::plugins::preview::refuse("account.upload_image"); async move { allowed?;
-            let png = off_thread(move || square_png_at(&path, x, y, side, &[IMAGE_SIDE, 192])).await.ok_or("failed")??;
-            match edge_bytes("PUT", "/auth/me/images".into(), png, "image/png").await? {
-                (200, body) => body["url"].as_str().map(Value::from).ok_or_else(|| "failed".to_string()),
-                (413, _) => Err("too_large".into()),
-                // An edge without images of yours yet (production, before
-                // its deploy): said plainly, so an emoji or a color is chosen.
-                (404 | 405, _) => Err("unavailable".into()),
-                (status, body) => Err(outcome(status, &body).into()),
-            }
-        } }
-    });
-    // One of those let go of (replaced): only an image of the edge's own,
-    // by its key; anything else is left alone.
-    crate::plugins::app_async_action(&host, "account.delete_image", |args| {
-        let url = args.field("url").map(text).unwrap_or_default();
-        { let allowed = crate::plugins::preview::refuse("account.delete_image"); async move { allowed?;
-            let Some(key) = image_key(&url) else {
-                return Ok(Value::Bool(false));
-            };
-            match edge("DELETE", format!("/auth/me/images/{key}"), None).await? {
-                (200, _) => Ok(Value::Bool(true)),
-                _ => Ok(Value::Bool(false)),
-            }
-        } }
-    });
-    crate::plugins::app_async_action(&host, "account.remove_photo", |_| { let allowed = crate::plugins::preview::refuse("account.remove_photo"); async move { allowed?;
-        match edge("DELETE", "/auth/me/photo".into(), None).await? {
-            (200, body) => Ok(me_value(&body)),
-            (status, body) => Err(outcome(status, &body).into()),
-        }
-    } });
-    crate::plugins::app_async_action(&host, "account.signing_keys", |_| { let allowed = crate::plugins::preview::refuse("account.signing_keys"); async move {
+    crate::plugins::app_async_action(&host, "devices.signing_keys", |_| { let allowed = crate::plugins::preview::refuse("devices.signing_keys"); async move {
         allowed?;
         let answer = engine::get()
             .call("PluginSigningKey", json!({ "keys": true }))
@@ -186,9 +80,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             .map_err(|error| engine::outcome(&error))?;
         Ok(json_value(&signing_keys(&answer)))
     } });
-    crate::plugins::app_async_action(&host, "account.revoke_key", |key| {
+    crate::plugins::app_async_action(&host, "devices.revoke_key", |key| {
         let key = text(&key);
-        { let allowed = crate::plugins::preview::refuse("account.revoke_key"); async move {
+        { let allowed = crate::plugins::preview::refuse("devices.revoke_key"); async move {
             allowed?;
             if key.trim().is_empty() {
                 return Err("invalid".into());
@@ -320,9 +214,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                     } else if error.contains("without device pairing")
                         || error.contains("pairing identity could not be loaded")
                     {
-                        // An engine that runs WorkOS accounts rather than
-                        // pairing (or lost its key): Settings hides the
-                        // pairing section instead of showing a failure.
+                        // An engine without device pairing (or one that lost
+                        // its key): Settings hides the pairing section
+                        // instead of showing a failure.
                         "pairing_disabled".into()
                     } else {
                         refusal(&error).into()
@@ -554,152 +448,6 @@ fn sound_file(data: &[u8]) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-/// What a refusal says, by its status and the edge's word.
-fn outcome(status: u16, body: &Json) -> Outcome {
-    match (status, body["error"].as_str()) {
-        (400, Some("self")) => "self",
-        (400, _) => "invalid",
-        (409, Some("exists")) => "exists",
-        (409, _) => "not_found",
-        (403, _) => "refused",
-        (404, _) => "not_found",
-        (429, _) => "rate_limited",
-        _ => "failed",
-    }
-}
-
-/// The account's profile, read or changed.
-async fn me(method: &'static str, body: Option<Json>) -> Result<Value, String> {
-    match edge(method, "/auth/me".into(), body).await? {
-        (200, me) => Ok(me_value(&me)),
-        (status, body) => Err(outcome(status, &body).into()),
-    }
-}
-
-/// The edge's `Me` as the scripts read it.
-fn me_value(me: &Json) -> Value {
-    let str = |key: &str| me[key].as_str().map_or(Value::Nil, Value::from);
-    Value::record([
-        ("first_name", str("firstName")),
-        ("last_name", str("lastName")),
-        ("name", str("name")),
-        ("email", str("email")),
-        ("title", str("title")),
-        ("avatar", str("avatar")),
-    ])
-}
-
-/// The largest picture read for a photo.
-const PHOTO_MAX_BYTES: u64 = 64 * 1024 * 1024;
-/// A photo's side, at most, in pixels; and the edge's largest.
-const PHOTO_SIDE: u32 = 512;
-const PHOTO_MAX_UPLOAD: usize = 1_000_000;
-
-/// A picture's size and straight RGBA pixels.
-fn picture(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
-    if !std::path::Path::new(path).is_absolute() {
-        return Err("invalid".into());
-    }
-    let meta = std::fs::metadata(path).map_err(|_| "not_found".to_string())?;
-    if meta.len() > PHOTO_MAX_BYTES {
-        return Err("too_large".into());
-    }
-    let bytes = std::fs::read(path).map_err(|_| "failed".to_string())?;
-    let image = zgx_gpu::assets::decode_image(&bytes).map_err(|_| "invalid".to_string())?;
-    Ok((image.width(), image.height(), image.pixels().to_vec()))
-}
-
-/// An uploaded image's side, at most (a tile's largest, 64 points, at 2x
-/// and some).
-const IMAGE_SIDE: u32 = 256;
-
-/// The edge's key in one of its image URLs (`…/auth/avatars/<32 hex>`).
-fn image_key(url: &str) -> Option<&str> {
-    let key = url.strip_prefix("https://")?.split_once("/auth/avatars/")?.1;
-    (key.len() == 32 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(key)
-}
-
-/// The largest photo fetched.
-const PHOTO_FETCH_MAX: u64 = 4 * 1024 * 1024;
-
-/// `url`'s photo as a file under `dir`: kept by the URL's hash (a photo's URL
-/// never changes what it shows), fetched the first time. https only.
-fn photo_file(dir: &std::path::Path, url: &str) -> Result<std::path::PathBuf, String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    if !url.starts_with("https://") || url.chars().any(char::is_control) {
-        return Err("invalid".into());
-    }
-    let name: String = Sha256::digest(url.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
-    let path = dir.join(format!("{name}.img"));
-    if path.is_file() {
-        return Ok(path);
-    }
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).user_agent("nia-zgx").build();
-    let response = agent.get(url).call().map_err(|_| "failed".to_string())?;
-    if !response.content_type().to_ascii_lowercase().starts_with("image/") {
-        return Err("invalid".into());
-    }
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(PHOTO_FETCH_MAX + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "failed".to_string())?;
-    if bytes.is_empty() || bytes.len() as u64 > PHOTO_FETCH_MAX {
-        return Err("too_large".into());
-    }
-    std::fs::create_dir_all(dir).map_err(|_| "failed".to_string())?;
-    // (Whole or not at all: written beside, then moved into place.)
-    let part = path.with_extension("part");
-    std::fs::write(&part, &bytes).map_err(|_| "failed".to_string())?;
-    std::fs::rename(&part, &path).map_err(|_| "failed".to_string())?;
-    Ok(path)
-}
-
-/// The square at `x`, `y` (`side` pixels, kept inside the picture) cut from
-/// the picture, made `PHOTO_SIDE` at most, as a PNG; smaller again if that's
-/// past what the edge takes.
-fn square_png(path: &str, x: f64, y: f64, side: f64) -> Result<Vec<u8>, String> {
-    square_png_at(path, x, y, side, &[PHOTO_SIDE, 384, 256])
-}
-
-/// The same, made the first of `sides` (pixels) it fits the edge at.
-fn square_png_at(path: &str, x: f64, y: f64, side: f64, sides: &[u32]) -> Result<Vec<u8>, String> {
-    let (w, h, pixels) = picture(path)?;
-    let rgba = image::RgbaImage::from_raw(w, h, pixels).ok_or("invalid")?;
-    let short = w.min(h).max(1);
-    let side = (side.round() as u32).clamp(1, short);
-    let x = (x.round().max(0.0) as u32).min(w - side);
-    let y = (y.round().max(0.0) as u32).min(h - side);
-    let square = image::imageops::crop_imm(&rgba, x, y, side, side).to_image();
-    for &target in sides {
-        let out = if side > target {
-            image::imageops::resize(&square, target, target, image::imageops::FilterType::Lanczos3)
-        } else {
-            square.clone()
-        };
-        let mut png = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut png, out.width(), out.height());
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_compression(png::Compression::High);
-            encoder
-                .write_header()
-                .and_then(|mut w| w.write_image_data(out.as_raw()))
-                .map_err(|_| "failed".to_string())?;
-        }
-        if png.len() <= PHOTO_MAX_UPLOAD {
-            return Ok(png);
-        }
-    }
-    Err("too_large".into())
-}
-
-/// A list the edge answers under `key`, its fields as the scripts read them
-/// (snake_case).
-
 /// `PluginSigningKey {keys: true}`'s answer as the scripts read it: each
 /// key's row in snake_case with its times in seconds (the engine's are ms),
 /// and `new_keys` as the keys alone.
@@ -878,72 +626,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn an_image_key_is_only_the_edge_s() {
-        let key = "0123456789abcdef0123456789abcdef";
-        assert_eq!(image_key(&format!("https://edge.nia.sh/auth/avatars/{key}")), Some(key));
-        assert_eq!(image_key(&format!("http://edge.nia.sh/auth/avatars/{key}")), None);
-        assert_eq!(image_key("https://edge.nia.sh/auth/avatars/../me"), None);
-        assert_eq!(image_key(&format!("https://edge.nia.sh/auth/avatars/{key}x")), None);
-        assert_eq!(image_key("https://example.net/icon.png"), None);
-    }
 
-    #[test]
-    fn a_photo_is_the_square_asked_for_made_512_at_most() {
-        let dir = std::env::temp_dir().join(format!("zgx-photo-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("wide.png");
-        // 1200 × 700: left half red, right half blue.
-        let (w, h) = (1200u32, 700u32);
-        let mut raw = Vec::with_capacity((w * h * 4) as usize);
-        for _ in 0..h {
-            for x in 0..w {
-                raw.extend_from_slice(if x < w / 2 { &[220, 30, 30, 255] } else { &[30, 30, 220, 255] });
-            }
-        }
-        let mut file = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut file, w, h);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.write_header().unwrap().write_image_data(&raw).unwrap();
-        }
-        std::fs::write(&path, file).unwrap();
-        let path = path.to_str().unwrap();
-        assert_eq!(picture(path).map(|(w, h, _)| (w, h)), Ok((1200, 700)));
-        // Asked past the right and top edges: moved back inside (x 500,
-        // y 0), so it starts in the red and ends in the blue; made 512.
-        let png = square_png(path, 900.0, -40.0, 700.0).unwrap();
-        let image = zgx_gpu::assets::decode_image(&png).unwrap();
-        assert_eq!((image.width(), image.height()), (512, 512));
-        assert_eq!(&image.pixels()[..4], &[220, 30, 30, 255]);
-        let last = image.pixels().len() - 4;
-        assert_eq!(&image.pixels()[last..], &[30, 30, 220, 255]);
-        // A small square stays its size.
-        let small = zgx_gpu::assets::decode_image(&square_png(path, 0.0, 0.0, 100.0).unwrap()).unwrap();
-        assert_eq!((small.width(), small.height()), (100, 100));
-        assert_eq!(&small.pixels()[..4], &[220, 30, 30, 255]);
-        assert_eq!(square_png("relative.png", 0.0, 0.0, 10.0), Err("invalid".into()));
-        // Only https photos are fetched; one already kept is the file.
-        assert_eq!(photo_file(&dir, "http://example.net/a.png"), Err("invalid".into()));
-        assert_eq!(photo_file(&dir, "file:///etc/passwd"), Err("invalid".into()));
-        let kept_url = "https://example.net/kept.png";
-        let kept: String = {
-            use sha2::{Digest, Sha256};
-            Sha256::digest(kept_url.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
-        };
-        std::fs::write(dir.join(format!("{kept}.img")), b"x").unwrap();
-        assert_eq!(photo_file(&dir, kept_url), Ok(dir.join(format!("{kept}.img"))));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
-    #[test]
-    fn refusals_say_what_happened() {
-        assert_eq!(outcome(400, &json!({ "error": "self" })), "self");
-        assert_eq!(outcome(400, &json!({ "error": "invalid" })), "invalid");
-        assert_eq!(outcome(403, &json!({})), "refused");
-        assert_eq!(outcome(404, &json!({})), "not_found");
-        assert_eq!(outcome(429, &json!({})), "rate_limited");
-        assert_eq!(outcome(502, &json!({})), "failed");
-    }
 }
