@@ -106,7 +106,10 @@ pub use mcp_servers::McpServers;
 pub use profile::EngineProfile;
 pub use project_actions::ProjectActionsStore;
 pub use registry::{HarnessDescriptor, HarnessRegistry, default_registry};
-pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_hint, worktree_branch_from_title};
+pub use repos::{
+    BranchName, CheckoutIdentity, Repos, branch_leaf, is_nia_branch, parse_branch_hint,
+    worktree_branch_from_hint, worktree_branch_from_title,
+};
 pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};

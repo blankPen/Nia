@@ -18,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 use nia_engine::agent_accounts::SignInInstaller;
 use nia_engine::{
     AgentAccounts, AgentAccountsConfig, EngineCore, HarnessRegistry, Repos, Uploads,
-    worktree_branch_from_hint, worktree_branch_from_title,
+    parse_branch_hint, worktree_branch_from_hint, worktree_branch_from_title,
 };
 use nia_harness::mock::MockHarness;
 use nia_proto::{
@@ -916,6 +916,36 @@ async fn uploads_chunk_commit_readback_and_jail() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn a_named_worktree_is_the_folder_and_the_branch_the_work_carries() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo_dir = tmp.path().join("repo");
+    init_repo(&repo_dir).await;
+    let repos = Repos::with_worktrees_root(
+        &tmp.path().join("data"),
+        "device-test",
+        tmp.path().join("worktrees"),
+    );
+    let name = parse_branch_hint("feat/add search");
+    let worktree = repos
+        .create_worktree_named(&repo_dir, "main", &name)
+        .await
+        .expect("worktree");
+    // The folder is the work's own name, and the branch carries it too.
+    assert_eq!(worktree.name, "add-search");
+    assert_eq!(worktree.branch, "feat/add-search");
+    assert!(worktree.path.ends_with("add-search"));
+
+    // The same name twice: folder and branch are numbered apart, so the two
+    // keep agreeing with each other.
+    let again = repos
+        .create_worktree_named(&repo_dir, "main", &name)
+        .await
+        .expect("second worktree");
+    assert_eq!(again.name, "add-search-2");
+    assert_eq!(again.branch, "feat/add-search-2");
+}
+
+#[tokio::test]
 async fn titling_e2e_names_chat_and_renames_worktree_branch() {
     let tmp = tempfile::tempdir().expect("tempdir");
     // Worktree root must be inside the tempdir (EngineCore reads the env-less
@@ -1236,7 +1266,22 @@ async fn rename_worktree_branch_guards_and_collisions() {
     );
     assert_eq!(
         worktree_branch_from_hint("feat/add search"),
-        "nia/feat-add-search"
+        "feat/add-search"
+    );
+    // A namespace the model chose is kept: the branch reads like the change.
+    assert_eq!(
+        worktree_branch_from_hint("fix/crash-on-empty-input"),
+        "fix/crash-on-empty-input"
+    );
+    // `feature` is the model's spelling of `feat`.
+    assert_eq!(
+        worktree_branch_from_hint("feature/add-search"),
+        "feat/add-search"
+    );
+    // A namespace Nia does not use is part of the slug, not a namespace.
+    assert_eq!(
+        worktree_branch_from_hint("wip/add-search"),
+        "nia/wip-add-search"
     );
 
     // A Chinese hint transliterates instead of collapsing to `nia/update`.
