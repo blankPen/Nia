@@ -3,6 +3,11 @@
 //! The same reply carries an ASCII branch slug for the chat's worktree (a
 //! Chinese title is transliterated rather than dropped). Failures fall back to
 //! the prompt's first words. A user rename always wins.
+//!
+//! The titling run reaches the same gateway the chat's own run does: the
+//! user's Claude Code carries its credentials in the `env` block of its own
+//! settings, and the throwaway run reads them even though it reads no
+//! settings file of its own.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
