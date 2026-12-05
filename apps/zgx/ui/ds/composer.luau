@@ -2655,7 +2655,7 @@ return ui.component(function(props: Props): Node
 				overflow = "hidden",
 				-- (The checkout, at the left end: the current branch or a
 				-- worktree of its own.)
-				if switch then ui.div { on_resize = measure(switch_w, "w"), shrink = 0, hook = false, switch } else nil,
+				if switch then ui.div { on_resize = measure(switch_w, "w"), shrink = 0, switch } else nil,
 				table.unpack(left),
 				-- (What an agent may do unasked is the person's to say.)
 				if access then ui.div { on_resize = measure(access_w, "w"), shrink = 0, access } else nil,
@@ -2668,7 +2668,7 @@ return ui.component(function(props: Props): Node
 				gap = "$space.1",
 				-- (The branch, at the right end: the ref it runs on.)
 				if right_branch
-					then ui.div { on_resize = measure(branch_chip_w, "w"), shrink = 0, hook = false, right_branch }
+					then ui.div { on_resize = measure(branch_chip_w, "w"), shrink = 0, right_branch }
 					else nil,
 				ui.row {
 					on_resize = measure(ring_w, "w"),
