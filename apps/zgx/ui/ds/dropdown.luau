@@ -92,6 +92,10 @@ export type Empty = { title: string | Message, hint: (string | Message)? }
 -- `ghost` (a chip among a bar's controls: no fill until touched), `chip` (a
 -- footer's small quiet label). Only `filled` shows a chevron.
 export type Tone = "filled" | "ghost" | "chip"
+-- How a panel's rows are drawn, as T3Code draws them: a radio row (a bare
+-- glyph, a name at 14, the chosen one filled), a combobox row (a tile, a
+-- name at 14) or a plain one (a name at 14 alone, as a list of refs is).
+export type RowStyle = "radio" | "combobox" | "plain"
 export type Props = {
 	value: State<string?>,
 	-- The items: a list, or a state or function of one (items that come
@@ -115,6 +119,14 @@ export type Props = {
 	-- The search field's placeholder (a function follows what it names);
 	-- `false`, no search.
 	search: (string | Message | boolean | () -> string)?,
+	-- A title over the list (a group's own, as T3Code's menus have): small,
+	-- quiet, in the muted ink, over the rows it names.
+	heading: (string | Message)?,
+	-- How the rows are drawn: "radio" (a bare glyph at 12, a name at 14,
+	-- the chosen one filled, not checked), "combobox" (a tile at 16, a
+	-- name at 14) or "plain" (a name at 14 alone), as T3Code draws them. By
+	-- default, a tile and a name at the design system's size.
+	row_style: RowStyle?,
 	-- Which items show at all (a tab's), before the search narrows them.
 	filter: ((item: Item) -> boolean)?,
 	-- Called as the panel opens.
@@ -193,7 +205,7 @@ export type Props = {
 -- (ROW is the menus' row, `nia.menu.row`, here as a number: the list's
 -- geometry is worked out from it.)
 local ROW = 28
-local function row(props: Merge<ContainerProps, { tall: boolean? }>, hover: boolean?): Node
+local function row(props: Merge<ContainerProps, { tall: boolean? }>, hover: boolean?, style: RowStyle?): Node
 	local p = table.clone(props)
 	-- A row with a description grows to hold it, its tile on its title's
 	-- line (the tile is a line high) and its check centred.
@@ -203,6 +215,13 @@ local function row(props: Merge<ContainerProps, { tall: boolean? }>, hover: bool
 		p.hover = {}
 	end
 	Menu.look(p, tall)
+	if style == "radio" then
+		-- (A radio row's gap: 6, as T3Code's radio rows have.)
+		p.gap = ui.raw(6, "the gap between a radio row's glyph and its name")
+	elseif style == "combobox" then
+		-- (A combobox row's gap: 4, as T3Code's combobox rows have.)
+		p.gap = ui.raw(4, "the gap between a combobox row's tile and its name")
+	end
 	return ui.row(p)
 end
 
@@ -211,17 +230,10 @@ end
 -- the keys move it (a row: what comes next always shows).
 local VIEW, INSET, GUTTER = 220, 4, ROW
 -- Between rows: the theme's list gap (`nia.list.gap`, read as the list
--- lays out: the themes load after this module); and a row's step down the
--- list.
+-- lays out: the themes load after this module). The step down the list and
+-- the list's height follow from it, per list (a styled one has no gap).
 local function gap(): number
 	return (ui.theme.get("nia.list.gap") :: number?) or 2
-end
-local function step(): number
-	return ROW + gap()
-end
--- The list's height for `n` rows: its insets, the rows, the gaps between.
-local function list_h(n: number): number
-	return INSET * 2 + math.max(n * step() - gap(), 0)
 end
 -- A row with a description, before it has laid out: its inset above and
 -- below, its name's line, the hair between, a line of its description.
@@ -235,24 +247,65 @@ end
 -- An empty list's height: room for its glyph, title and a two-line hint.
 local EMPTY_H = 128
 
-local function text(label: string | Message | () -> string, tone: string?): Node
+local function text(label: string | Message | () -> string, tone: string?, size: any?): Node
 	return FadeText {
 		label,
-		text_size = "$font.size.md",
+		text_size = size or "$font.size.md",
 		color = tone or "$text.primary",
 		grow = 1,
 	}
 end
 
+-- A group's own title over the rows it names: small, quiet, in the muted
+-- ink, as T3Code's group labels are (12, medium, muted, 8 of inset at its
+-- sides, 6 above and 6 under).
+local function heading(title: string | Message): Node
+	return ui.row {
+		w_full = true,
+		px = "$space.2",
+		pt = ui.raw(6, "the room over a group's title"),
+		pb = ui.raw(6, "the room under a group's title"),
+		items = "center",
+		shrink = 0,
+		aria_hidden = true,
+		ui.text {
+			title,
+			text_size = ui.raw(12, "a group's title, as T3Code writes it"),
+			weight = "$font.weight.medium",
+			color = "$text.secondary",
+		},
+	}
+end
+
 -- An item's tile: the first letter of its name, or its mark or icon.
-local function tile(item: Item): Node
+-- (A radio or a combobox row's glyph stands bare, at 12, in the muted ink:
+-- T3Code draws it so, with no box about it. A plain row has no glyph at
+-- all, its name alone, as T3Code's list of refs is.)
+local function tile(item: Item, style: RowStyle?): Node?
+	if style == "plain" then
+		return nil
+	end
 	if item.private then
 		return Avatar { seed = item.label, size = 18, label = locale.t("ds.provider_card.account") }
 	end
 	if item.hue or item.src or item.emoji then
-		return Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = 18, project = item.project }
+		return Tile {
+			label = item.label,
+			hue = item.hue,
+			src = item.src,
+			emoji = item.emoji,
+			size = if style then 16 else 18,
+			project = item.project,
+		}
 	end
 	if item.icon then
+		if style then
+			return ui.div {
+				shrink = 0,
+				color = "$text.secondary",
+				Icon { name = item.icon, size = 12 },
+			}
+		end
 		return Menu.glyph(item.icon)
 	end
 	if item.svg then
@@ -270,8 +323,8 @@ local function tile(item: Item): Node
 	end
 	local label = item.label
 	return ui.div {
-		w = 18,
-		h = 18,
+		w = if style then 16 else 18,
+		h = if style then 16 else 18,
 		shrink = 0,
 		rounded = "$radius.sm",
 		bg = "$nia.secondary.bg",
@@ -393,6 +446,22 @@ return ui.component(function(props: Props): Node
 	end
 	local open = ui.use_state(false)
 	local query = ui.use_state("")
+	-- (How the rows are drawn, when they are drawn as T3Code draws them: a
+	-- name at 14, where the design system's own is at 16.)
+	local style = props.row_style
+	local row_size: any = if style then ui.raw(14, "a row's name, as T3Code writes it") else nil
+	local row_hint_size: any = if style then ui.raw(12, "a row's hint, as T3Code writes it") else nil
+	-- (T3Code's rows sit edge to edge, with no gap between them; Nia's own
+	-- lists keep the theme's.)
+	local row_gap: number = if style then 0 else gap()
+	-- A row's step down the list; and the list's height for `n` rows: its
+	-- insets, the rows, the gaps between.
+	local function step(): number
+		return ROW + row_gap
+	end
+	local function list_h(n: number): number
+		return INSET * 2 + math.max(n * step() - row_gap, 0)
+	end
 	local value = props.value
 	-- Opening upward (above its trigger): its far edge, the top, is the one
 	-- that moves as it folds and opens.
@@ -472,7 +541,7 @@ return ui.component(function(props: Props): Node
 	-- left until its end shows, rests, and glides back, over and over. With
 	-- motion reduced it stays put, faded.
 	local NAMED_FADE = 24
-	local function named(item: Item, lit: () -> boolean): Node
+	local function named(item: Item, lit: () -> boolean, size: any?): Node
 		local clip, line = ui.ref(), ui.ref()
 		local el: any = nil
 		local run: any = nil
@@ -535,7 +604,7 @@ return ui.component(function(props: Props): Node
 				ui.text {
 					item.label,
 					shrink = 0,
-					text_size = "$font.size.md",
+					text_size = size or "$font.size.md",
 					color = "$text.primary",
 				},
 				ui.show(function(): boolean
@@ -543,7 +612,7 @@ return ui.component(function(props: Props): Node
 				end, ui.text {
 					item.hint :: string,
 					shrink = 0,
-					text_size = "$font.size.md",
+					text_size = size or "$font.size.md",
 					color = "$text.tertiary",
 				}),
 			},
@@ -1402,7 +1471,7 @@ return ui.component(function(props: Props): Node
 							else nil,
 						opacity = if item.disabled then ui.raw(0.45, "a choice out of reach, dimmed") else nil,
 						cursor = if item.disabled then "default" else nil,
-						tile(item),
+						tile(item, style),
 						if item.description
 							then ui.column {
 								grow = 1,
@@ -1413,21 +1482,21 @@ return ui.component(function(props: Props): Node
 										item.label,
 										reveal = false,
 										truncate = true,
-										text_size = "$font.size.md",
+										text_size = row_size or "$font.size.md",
 										line_height = "$font.line.md",
 										weight = "$font.weight.medium",
 										color = "$text.primary",
 									}
 									else ui.text {
 										item.label,
-										text_size = "$font.size.md",
+										text_size = row_size or "$font.size.md",
 										line_height = "$font.line.md",
 										weight = "$font.weight.medium",
 										color = "$text.primary",
 									},
 								ui.text {
 									item.description,
-									text_size = "$font.size.sm",
+									text_size = row_hint_size or "$font.size.sm",
 									line_height = "$font.line.sm",
 									color = "$text.tertiary",
 									wrap = true,
@@ -1435,8 +1504,8 @@ return ui.component(function(props: Props): Node
 							}
 							elseif item.hint then named(item, function(): boolean
 								return hi:get() == item.value
-							end)
-							else text(item.label),
+							end, row_size)
+							else text(item.label, nil, row_size),
 						if item.tag
 							then ui.text {
 								item.tag,
@@ -1462,7 +1531,7 @@ return ui.component(function(props: Props): Node
 								Icon { name = "alt-arrow-down", size = 14 },
 							})
 							else nil,
-					}, false)
+					}, false, style)
 					if props.wrap_item then
 						r = props.wrap_item(item, r)
 					end
@@ -1569,20 +1638,37 @@ return ui.component(function(props: Props): Node
 				if listless then
 					-- (Nothing to list.)
 				elseif props.search == false then
-					local items: { Node } = {
+					local items: { Node } = {}
+					-- (The group's title, over its rows, as the list's own first
+					-- line: no rule between them, as T3Code's menus have none.)
+					if props.heading then
+						table.insert(items, heading(props.heading))
+					end
+					table.insert(items,
 						ui.show(
 							function(): boolean
 								return #shown:get() > 0
 							end,
 							ui.each(shown, function(item: Item)
 								return item_row(item, false)
-							end, { key = key_of, w_full = true, gap = "$nia.list.gap" })
-						),
-					}
+							end, {
+								key = key_of,
+								w_full = true,
+								-- (T3Code's rows sit edge to edge; Nia's own lists
+								-- keep the theme's gap between them.)
+								gap = if style then ui.raw(0, "T3Code's rows sit edge to edge") else "$nia.list.gap",
+							})
+						)
+					)
 					for _, node in nothing() do
 						table.insert(items, node)
 					end
-					table.insert(rows, gated(ui.column { w_full = true, p = "$space.1", gap = "$nia.list.gap", table.unpack(items) }))
+					table.insert(rows, gated(ui.column {
+						w_full = true,
+						p = "$space.1",
+						gap = if style then ui.raw(0, "T3Code's rows sit edge to edge") else "$nia.list.gap",
+						table.unpack(items),
+					}))
 				else
 					-- As tall as its rows, up to the view: a short list leaves
 					-- no empty space under it.
@@ -1601,7 +1687,7 @@ return ui.component(function(props: Props): Node
 							-- (Its inset; above and below, less the half gap each row
 							-- has about it.)
 							px = "$space.1",
-							py = ui.raw(INSET - gap() / 2, "the list's inset, less a row's half gap"),
+							py = ui.raw(INSET - row_gap / 2, "the list's inset, less a row's half gap"),
 							data = shown,
 							key = key_of,
 							measured = true,
@@ -1629,7 +1715,7 @@ return ui.component(function(props: Props): Node
 							row = function(item: Item): Node
 								return ui.column {
 									w_full = true,
-									py = ui.raw(gap() / 2, "half the list's gap, either side of a row"),
+									py = ui.raw(row_gap / 2, "half the list's gap, either side of a row"),
 									item_row(item, true),
 								}
 							end,
@@ -1730,7 +1816,7 @@ return ui.component(function(props: Props): Node
 							end,
 							Menu.glyph(action.icon),
 							text(action.label),
-						}, false)
+						}, false, style)
 						table.insert(acts, if action.shown then ui.show(action.shown, made) else made)
 					end
 					table.insert(
