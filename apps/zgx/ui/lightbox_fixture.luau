@@ -2,6 +2,7 @@
 -- tests/lightbox.test.luau. `test.lightbox_view` copies the open stage's
 -- view (its scale and middle) into `test_lightbox_view`. Here, beside
 -- app.luau, as a mounted script loads modules from its own directory down.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

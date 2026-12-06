@@ -5,6 +5,7 @@
 -- asked to draw; `test.append` adds the next piece of the reply.
 -- (`nia-zgx fixture=mermaid_fixture.luau --inspect` shows the same reply
 -- drawn by the real host: the stand-in is only put in where there's none.)
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

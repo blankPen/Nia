@@ -6,6 +6,7 @@
 -- scheme wears, every token the mapping set as the window resolves it, what
 -- the mapping wrote for each, the inks it moved to stay legible, and the
 -- resolved value of each of `theme_check.keys`.
+require("@app/test_english")
 
 local ds = require("@ds")
 ds.setup()

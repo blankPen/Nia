@@ -4,6 +4,7 @@
 -- makes the panel again as a reload of the scripts does (its modules' own
 -- tables gone, their states kept). Here, beside app.luau, as a mounted
 -- script loads modules from its own directory down.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

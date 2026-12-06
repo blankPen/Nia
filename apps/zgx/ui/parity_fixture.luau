@@ -5,6 +5,7 @@
 -- pill). Each sits under a 38-point band: the chat page under the window's
 -- title bar, the side chat under the panel's tab strip. No engine: a send
 -- adds the prompt and a working reply to whichever it went to.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

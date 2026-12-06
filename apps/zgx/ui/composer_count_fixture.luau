@@ -2,6 +2,8 @@
 -- chat_actions.test.luau): two overlapping as a page that swaps its composer
 -- has them, the new one mounted before the old one's cleanup, and a
 -- template's composer from before the count, which sets true or false.
+require("@app/test_english")
+
 local shared = require("@app/screens/chat/shared")
 
 local said: { string } = {}

@@ -5,6 +5,7 @@
 -- `plugins.remote` for the device shown); what the page asks of it is
 -- stubbed to note which device each call names (`calls`), and to change
 -- the device's list as its engine would.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

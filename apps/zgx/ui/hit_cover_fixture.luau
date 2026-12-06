@@ -2,6 +2,7 @@
 -- hit sweep (src/hit_sweep_tests.rs) is for, on command: an invisible layer
 -- over the whole window that takes the pointer ("hit.cover"), or one that
 -- lets it through ("hit.cover_through"); "hit.uncover" takes it away.
+require("@app/test_english")
 
 local node = require("./hit_fixture")
 

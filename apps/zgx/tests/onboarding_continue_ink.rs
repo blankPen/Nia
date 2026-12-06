@@ -16,6 +16,8 @@ use zgx::scene::{Color, NodeId, NodeKind};
 use zgx::theme::tok;
 use zgx_script::{ScriptHost, testing::TestApp};
 
+mod common;
+
 fn ui_dir() -> PathBuf {
     std::env::var_os("NIA_ZGX_TEST_UI")
         .map(PathBuf::from)
@@ -47,6 +49,8 @@ fn words(app: &mut TestApp, name: &str) -> Option<Color> {
 fn the_footer_wears_each_schemes_ink() {
     // Setup's window, opened on Make it yours, signed out (Back, not Sign
     // out, at the bottom left).
+    // The words this test reads are English, whatever the Mac's language.
+    common::english();
     let mut app = TestApp::new(|runtime| {
         let host = ScriptHost::new(runtime, ui_dir().join("app.luau"));
         host.shared("onboarding.start", "appearance");

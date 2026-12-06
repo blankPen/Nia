@@ -17,6 +17,7 @@
 --   test_place_picture   "plate-1-night" | "plate-3-sunrise"
 --   test_place_radii     "default" | "hot" (the Hot Pink template's radii; reload)
 --   test_place_fixed     an existing chat's place (Composer.Fixed), or nil
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

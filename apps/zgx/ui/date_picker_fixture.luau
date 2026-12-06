@@ -4,6 +4,7 @@
 -- tests/date_picker.test.luau presses on. (The moments are this Mac's
 -- clock's, as the picker reads them.) `dp_demo` shows the gallery's page
 -- instead (demos/date_picker.luau), to see that it builds.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

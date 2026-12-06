@@ -2,6 +2,7 @@
 -- (`test_composer_notice`) and its project (`test_composer_project`), set
 -- as an app would as they change. Here, beside app.luau, as a mounted
 -- script loads modules from its own directory down.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

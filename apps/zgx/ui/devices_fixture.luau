@@ -3,6 +3,8 @@
 -- mounted here. The test drives the page's own states with `set_state`; the
 -- engine's answers stay on their way (a promise that never settles) instead of
 -- failing as unknown host actions in a test host.
+require("@app/test_english")
+
 local host = require("@app/screens/settings/host")
 host.call = function(_name: string, _arg: any?): any
 	return { after = function() end }

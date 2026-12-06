@@ -6,6 +6,7 @@
 -- the theme's ink; one whose icon didn't come (the registry's glyph); and
 -- one of your own (its initial). For captures and tests
 -- (`fixture=agent_marks_fixture.luau`).
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

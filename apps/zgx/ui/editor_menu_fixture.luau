@@ -3,6 +3,7 @@
 -- editor at the click can do, and doing it) is stubbed here: the editor's
 -- state is what the test sets in `test_editor_state`, and each action asked
 -- for is noted in `test_editor_calls`.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

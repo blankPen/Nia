@@ -18,13 +18,13 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use zgx::{inspect::Inspector, reactive::Runtime};
 use zgx_script::{ScriptHost, Value, testing::TestApp};
 
+mod common;
+
 /// What scripts call with `ui.call` (answered with nothing).
 const CALLS: &[&str] = &[
     "about.apply",
     "about.check",
     "account.sign_out",
-    "devices.signing_keys",
-    "devices.revoke_key",
     "account.keeps_chats_local",
     "account.keep_chats_local",
     "agents.complete",
@@ -138,7 +138,6 @@ fn fetches(name: &str) -> bool {
                 | "notifications.get"
                 | "settings.engine"
                 | "about.check"
-                | "devices.signing_keys"
                 | "mcp.refresh"
         ))
 }
@@ -192,6 +191,8 @@ fn mount(window: &'static str, step: &'static str, log: &Log) -> TestApp {
 /// `mount`, with the window's layout inspector as a desktop window has it
 /// (`inspector`), else none.
 fn mount_with(window: &'static str, step: &'static str, log: &Log, inspector: Option<&Inspector>) -> TestApp {
+    // The words these tests read are English, whatever the Mac's language.
+    common::english();
     let log = log.clone();
     let build = move |runtime: &Runtime| {
         let host = ScriptHost::new(runtime, ui_dir().join("app.luau"));

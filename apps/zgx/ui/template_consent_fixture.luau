@@ -3,6 +3,7 @@
 -- drives. The host's `template_consent` is set here; its one action is
 -- answered as the engine would (the package installed or dropped), and
 -- `ui.command`s show another package, or who signed it once looked up.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

@@ -1,6 +1,7 @@
 -- The composer's chip strip alone, for tests/annotation_flow.test.luau:
 -- what it carries is `test_cargo` (ds/composer_cargo items), as the chat
 -- page hands it the draft's.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

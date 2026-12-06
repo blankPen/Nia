@@ -2,6 +2,7 @@
 -- as the shared `transcript_messages`), drawn by ds/transcript: for
 -- src/visuals_tests.rs's check that display tools (`show_visual`,
 -- `show_image`) show as their output alone, with no tool row.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

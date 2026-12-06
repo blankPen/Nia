@@ -2,6 +2,7 @@
 -- the four shapes that matter, each in the reply's own column, in a page that
 -- scrolls as a transcript does. `only_<name>` shows one alone; `width_<n>`
 -- narrows the column; `theme_*`, `opaque` and `frosted` wear the others.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

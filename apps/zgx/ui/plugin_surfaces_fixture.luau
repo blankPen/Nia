@@ -3,6 +3,7 @@
 -- standing in for a plugin listing a page ("pages.add") and opening a tab
 -- in the open session's panel ("panel.tabs"). What tests/plugin_surfaces
 -- drives.
+require("@app/test_english")
 
 local node = require("./shell_fixture")
 local route = require("@app/screens/shell/route")

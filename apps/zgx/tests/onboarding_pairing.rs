@@ -10,6 +10,8 @@ use std::path::PathBuf;
 
 use zgx_script::{ScriptHost, Value, testing::TestApp};
 
+mod common;
+
 fn ui_dir() -> PathBuf {
     std::env::var_os("NIA_ZGX_TEST_UI")
         .map(PathBuf::from)
@@ -23,6 +25,8 @@ fn json(text: &str) -> Value {
 /// Setup opened on sign-in with the engine's `account` as given, and the
 /// engine answering pairing as this installation would.
 fn setup_account(account: &'static str) -> TestApp {
+    // The words this test reads are English, whatever the Mac's language.
+    common::english();
     let mut app = TestApp::new(move |runtime| {
         let host = ScriptHost::new(runtime, ui_dir().join("app.luau"));
         host.shared("onboarding.start", "signin");

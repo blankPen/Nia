@@ -6,6 +6,7 @@
 -- conversation is made again, as a reload makes it, when
 -- `test_sent_generation` moves. Here, beside app.luau, as a mounted script
 -- loads modules from its own directory down.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

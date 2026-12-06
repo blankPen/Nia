@@ -4,6 +4,7 @@
 -- own examples, and two that fail. For src/visuals_tests.rs and a look in
 -- a window: `nia-zgx fixture=visuals_fixture.luau --inspect`. Commands
 -- switch the theme. `only=<name>` (an arg) shows one of them alone.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

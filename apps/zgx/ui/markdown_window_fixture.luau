@@ -1,6 +1,7 @@
 -- A reply's windowed words, for tests/markdown_window: a run judged away from
 -- the view in the moment between its row's `on_resize` and its own, as a
 -- frame that writes the offset from a row's `on_resize` can do.
+require("@app/test_english")
 
 local Markdown = require("@ds/markdown")
 

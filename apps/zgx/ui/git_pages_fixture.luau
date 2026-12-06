@@ -2,6 +2,7 @@
 -- tests/git_pages.test.luau: the page named by `test_git_page` (the review,
 -- to begin with). Here, beside app.luau, as a mounted script loads modules
 -- from its own directory down.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

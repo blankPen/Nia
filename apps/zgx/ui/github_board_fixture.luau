@@ -3,6 +3,7 @@
 -- as the app sets it up: for the board's tests (src/plugins/examples_tests.rs)
 -- and its pictures (src/audit_shots.rs, `AUDIT_PLUGINS`). The host plays
 -- GitHub, the records and storage.
+require("@app/test_english")
 
 local ds = require("@ds")
 ds.setup()

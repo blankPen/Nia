@@ -3,6 +3,7 @@
 -- (src/math.rs), so a box of the formula's size stands in for each layout:
 -- what's under test is the page's side (which formulas, where, their size,
 -- copy and the fallbacks), not zatex's.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

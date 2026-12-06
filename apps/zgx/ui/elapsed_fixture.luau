@@ -1,4 +1,6 @@
 -- Running timers at a few lengths (ds/locale `elapsed`), in the app's words.
+require("@app/test_english")
+
 local locale = require("@ds/locale")
 
 return ui.column {

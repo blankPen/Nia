@@ -8,6 +8,7 @@
 -- window's); `github_fixture.light` draws it light; `github_fixture.template`
 -- ("pink") lays a template's few tokens over Nia's (a hot pink, as
 -- people's own do: only some tokens set).
+require("@app/test_english")
 
 local ds = require("@ds")
 ds.setup()

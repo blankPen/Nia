@@ -2,6 +2,7 @@
 -- rows and one in a line of text, what tests/private_text.test.luau drives.
 -- Each address's stand-in is in state (`private_stand_ins`), so a test can
 -- hold it to the rules (the same each time, separators kept).
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

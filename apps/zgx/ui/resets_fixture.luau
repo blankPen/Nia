@@ -13,6 +13,7 @@
 --   resets.one         one reset banked
 --   resets.none        none banked
 --   resets.fresh       a fresh usage probe after a reset: the real numbers
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")
