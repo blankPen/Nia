@@ -350,3 +350,34 @@ describe("registry room protocol", () => {
     second.close();
   });
 });
+
+describe("registry push body size", () => {
+  // The socket accepts frames up to 1 MiB; the plain-HTTPS `/push` seam used
+  // to stop at the 64 KiB pairing cap and kill the connection. A batch only
+  // one transport can carry is a write that never syncs wherever only the
+  // other works, so both caps now agree.
+  it("takes a batch larger than the pairing body cap", async () => {
+    const ops = Array.from({ length: 20 }, (_, i) => ({
+      kind: "chats",
+      id: `bulk-${i}`,
+      op: "upsert",
+      hlc: hlc(NOW * 1000, 300 + i, current!.a.deviceId),
+      set: { title: "x".repeat(4000), deviceId: current!.a.deviceId },
+    }));
+    const body = JSON.stringify({ batch: "bulk-batch", ops });
+    assert.ok(Buffer.byteLength(body) > 64 * 1024, "over the pairing cap");
+    assert.ok(Buffer.byteLength(body) <= 1024 * 1024, "under the push cap");
+
+    const response = await fetch(`${current!.base}/registry/${GROUP}/push`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token(current!.a)}`,
+      },
+      body,
+    });
+    assert.equal(response.status, 200);
+    const ack = (await response.json()) as { applied: number };
+    assert.equal(ack.applied, 20);
+  });
+});

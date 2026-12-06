@@ -40,14 +40,19 @@ export interface Relay {
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
+/** One registry push batch. The socket accepts frames up to 1 MiB
+ * (`MAX_FRAME_BYTES` in ws.ts), and a batch the plain-HTTPS seam refuses is
+ * a write that can never sync wherever only HTTPS works — so this route
+ * takes the same 1 MiB the socket does. */
+const MAX_PUSH_BODY_BYTES = 1024 * 1024;
 
-function readBody(request: IncomingMessage): Promise<unknown> {
+function readBody(request: IncomingMessage, limit = MAX_BODY_BYTES): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     request.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > limit) {
         reject(new Error("request body too large"));
         request.destroy();
         return;
@@ -266,7 +271,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
         if (request.method === "POST") {
           let body: unknown;
           try {
-            body = await readBody(request);
+            body = await readBody(request, MAX_PUSH_BODY_BYTES);
           } catch (error) {
             send(response, 400, { error: (error as Error).message });
             return;

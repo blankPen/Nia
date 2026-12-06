@@ -830,6 +830,16 @@ impl Actor {
         let _ = self.events.send(RegistryEvent::Applied);
 
         // Anything pending (offline writes, reseeds, migration) pushes now.
+        //
+        // The HTTPS fallback is spawned at the end of a session, just before
+        // the backoff and redial, and it marks every batch it takes "in
+        // flight" up front. If its POST is still outstanding — or dies on a
+        // batch it cannot carry — the join below would find an empty
+        // take_pushable() and send nothing, and the queue would then sit
+        // until an explicit nudge (which an idle workspace never makes).
+        // This is a fresh connection: whatever is marked in flight belongs to
+        // that other attempt, so take it all. Replays are LWW no-ops.
+        lock(&self.doc).mark_disconnected();
         if !self.push_pending(&mut pipe).await {
             return SessionEnd::Reconnect;
         }

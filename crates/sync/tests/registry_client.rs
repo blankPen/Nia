@@ -584,3 +584,32 @@ async fn unreadable_http_ack_retries_instead_of_stranding_the_batch() {
 
     client.shutdown().await;
 }
+
+/// The plain-HTTPS fallback takes every pending batch and marks it "in
+/// flight" before its POST, and it runs at the end of a session, before the
+/// backoff and redial. A socket join right after used to find an empty
+/// take_pushable() and send nothing; an idle workspace makes no further
+/// nudge, so the queue sat for hours and writes behind it (archive included)
+/// never reached the relay. The join must take the queue from that other
+/// attempt.
+#[tokio::test]
+async fn a_queue_held_by_the_https_fallback_still_goes_out_on_join() {
+    let server = MockRegistryServer::start().await;
+    let doc = new_doc("dev-a");
+    {
+        let mut d = doc.lock().unwrap();
+        d.upsert_device(&device("dev-a")).unwrap();
+        d.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+        // Exactly what `spawn_offline_sync` does the moment it starts: take
+        // every batch (in flight) and then block on a POST that never acks.
+        assert_eq!(d.take_pushable().len(), 2);
+    }
+
+    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
+        .await
+        .expect("connects");
+    // No nudge: the join itself must push the queue.
+    wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
+    assert_eq!(server.row_count(), 2);
+    client.shutdown().await;
+}

@@ -568,11 +568,30 @@ class AppModel(private val app: Application) {
 
     /** Archive from anywhere, with an Undo snackbar. */
     fun archive(id: String) {
-        attempt("archive") { _client.value?.archiveSession(id) }
+        val c = _client.value
+        if (c == null) {
+            toast("Couldn't archive this chat")
+            return
+        }
+        try {
+            c.archiveSession(id)
+        } catch (e: Exception) {
+            Log.w("Nia", "archive failed", e)
+            toast("Couldn't archive this chat")
+            return
+        }
         toast("Archived", "Undo") { unarchive(id) }
     }
 
-    fun unarchive(id: String) = attempt("unarchive") { _client.value?.unarchiveSession(id) }
+    fun unarchive(id: String) {
+        val c = _client.value ?: return
+        try {
+            c.unarchiveSession(id)
+        } catch (e: Exception) {
+            Log.w("Nia", "unarchive failed", e)
+            toast("Couldn't restore this chat")
+        }
+    }
     fun rename(id: String, title: String) = attempt("rename") { _client.value?.renameSession(id, title) }
     fun markSeen(id: String) = attempt("seen") { _client.value?.markSeen(id) }
     fun setSectionCollapsed(id: String, collapsed: Boolean) = attempt("collapse") { _client.value?.setSectionCollapsed(id, collapsed) }

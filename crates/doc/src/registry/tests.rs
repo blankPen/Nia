@@ -459,6 +459,39 @@ fn rows_round_trip_and_upsert_refreshes() {
 }
 
 #[test]
+fn push_batches_stay_within_both_transport_limits() {
+    // The relay kills a plain-HTTPS `/push` body over 64 KiB and rejects a
+    // batch over its op cap; a batch either transport refuses strands every
+    // write behind it. One large cascade (a space delete, a migration seed)
+    // must therefore queue as several batches that both can carry.
+    let mut ws = RegistryDoc::new("dev-a");
+    let ops: Vec<RowOp> = (0..60)
+        .map(|i| RowOp {
+            kind: "chats".into(),
+            id: format!("chat-{i}"),
+            op: OpKind::Upsert,
+            set: Some(fields([("title", json!("x".repeat(4000)))])),
+            hlc: hlc(1_700_000_000_000 + i),
+            clocks: None,
+        })
+        .collect();
+    ws.enqueue_ops(ops);
+
+    let batches = ws.take_pushable();
+    assert!(batches.len() > 1, "the cascade was kept as separate batches");
+    for batch in &batches {
+        let body = serde_json::to_vec(&json!({ "batch": &batch.batch, "ops": &batch.ops }))
+            .expect("batch serializes");
+        assert!(
+            body.len() <= 64 * 1024,
+            "a batch of {} bytes would be destroyed by the HTTPS body cap",
+            body.len()
+        );
+        assert!(batch.ops.len() <= 1000, "under the room's op cap");
+    }
+}
+
+#[test]
 fn own_push_ack_never_advances_the_cursor() {
     // Field incident: on the HTTPS transport, push ran before pull in one
     // cycle — the ack jumped the cursor to OUR batch's seq, and the pull

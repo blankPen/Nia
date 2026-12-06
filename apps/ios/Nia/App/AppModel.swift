@@ -708,11 +708,20 @@ final class AppModel {
     }
 
     func archive(_ id: String) {
-        attempt("archive") { try client?.archiveSession(chatId: id) }
+        guard let client else { return Self.toast("Couldn't archive this chat") }
+        do { try client.archiveSession(chatId: id) } catch {
+            NSLog("archive failed: \(error)")
+            return Self.toast("Couldn't archive this chat")
+        }
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         Toast.show("Archived", action: "Undo", in: window) { [weak self] in self?.unarchive(id) }
     }
-    func unarchive(_ id: String) { attempt("unarchive") { try client?.unarchiveSession(chatId: id) } }
+    func unarchive(_ id: String) {
+        do { try client?.unarchiveSession(chatId: id) } catch {
+            NSLog("unarchive failed: \(error)")
+            Self.toast("Couldn't restore this chat")
+        }
+    }
 
     /// Activity's Sleep: asleep until `until`, on every device.
     func sleep(_ id: String, until: Date) {

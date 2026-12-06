@@ -372,6 +372,15 @@ pub fn coalesce_ops(a: &RowOp, b: &RowOp) -> Option<RowOp> {
 /// batch) any op whose `JSON.stringify` is longer.
 pub const MAX_OP_BYTES: usize = 16 * 1024;
 
+/// Serialized budget for one push batch (its ops, not the envelope). Every
+/// batch has to fit BOTH transports: the socket's 1 MiB frame cap and the
+/// relay's plain-HTTPS `/push` body cap (64 KiB, `MAX_BODY_BYTES` in
+/// `relay/src/server.ts`). A batch the HTTPS seam cannot carry is a write
+/// that never syncs on a socket-hostile network — the relay kills the
+/// connection and the client retries the same batch forever. Well under the
+/// smaller cap leaves room for the `{"batch":…,"ops":[…]}` envelope.
+pub const MAX_BATCH_BYTES: usize = 48 * 1024;
+
 /// Whether `op` passes the room's size check. serde_json's UTF-8 byte count
 /// is never below `JSON.stringify`'s UTF-16 length for the same value, so
 /// this errs toward "too large".
@@ -1001,14 +1010,32 @@ impl RegistryDoc {
         // ≥250-chat space minted exactly such a batch. Chunk here so no
         // writer can ever produce one; chunks apply in order, each
         // atomically (only cross-chunk atomicity is given up).
+        //
+        // The same wedge exists by SIZE on the plain-HTTPS transport: the
+        // relay's `/registry/{group}/push` route refuses bodies over its cap
+        // (64 KiB) by killing the connection, and the client retries that
+        // same batch forever. A batch one transport cannot carry therefore
+        // strands the whole queue wherever only that transport works, so
+        // every batch is kept under both caps.
         const MAX_OPS_PER_BATCH: usize = 400;
         self.generation += 1;
         while !ops.is_empty() {
-            let tail = if ops.len() > MAX_OPS_PER_BATCH {
-                ops.split_off(MAX_OPS_PER_BATCH)
-            } else {
-                Vec::new()
-            };
+            let mut take = 0;
+            let mut bytes = 0usize;
+            for op in &ops {
+                if take == MAX_OPS_PER_BATCH {
+                    break;
+                }
+                let size = serde_json::to_vec(op).map_or(usize::MAX, |b| b.len());
+                // Always take at least one op: one op over the budget still
+                // has to go out somewhere.
+                if take > 0 && bytes.saturating_add(size) > MAX_BATCH_BYTES {
+                    break;
+                }
+                bytes = bytes.saturating_add(size);
+                take += 1;
+            }
+            let tail = ops.split_off(take);
             // Batch ids only need device-lifetime uniqueness; the HLC of a
             // fresh tick provides exactly that without a rng dependency.
             let batch = format!("b-{}", self.next_hlc());
