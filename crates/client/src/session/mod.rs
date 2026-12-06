@@ -382,11 +382,9 @@ impl SessionCore {
                 path: client.path_gate(),
                 // A paired device seals its room payloads with the group's
                 // key; an account or dev client has none and keeps the
-                // pre-pairing behaviour.
-                group_key: client.credentials.group_key().map(|key| {
-                    Arc::new(nia_sync::cipher::StaticGroupKey(Some(key)))
-                        as Arc<dyn nia_sync::cipher::GroupKeySource>
-                }),
+                // pre-pairing behaviour. The source reads the key fresh, so
+                // a key handed over later takes effect at once.
+                group_key: client.credentials.group_key_source(),
             },
         );
         let mut slot = lock(&self.room);
@@ -973,7 +971,11 @@ fn derive_pending(st: &mut CoreState, device_id: &str, degraded: bool, now: i64)
         // No path, or no host: this send is saved and goes when one's back, so that
         // doesn't count against it. "Not delivered" is for a path that's up and failing.
         if degraded && attempt.live {
-            st.grace_started.insert(message_id.clone(), now);
+            // The clock starts when the send first finds a degraded path, and
+            // keeps running from there: overwriting it on every recompute
+            // restarted the grace period every time, so a send that never
+            // reached the host stayed "sending" forever instead of failing.
+            st.grace_started.entry(message_id.clone()).or_insert(now);
         }
         let started = st
             .grace_started
@@ -1904,3 +1906,67 @@ impl SessionHandle {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_with_a_pending_run(message_id: &str, issued_at: i64) -> CoreState {
+        CoreState {
+            tracker: Tracker::new(),
+            queue: Vec::new(),
+            commands: vec![SessionCommandEntry {
+                id: format!("{message_id}-command"),
+                payload: SessionCommandPayload::Steer {
+                    prompt: "hello".into(),
+                    message_id: Some(message_id.to_owned()),
+                },
+                issued_by: "dev-a".into(),
+                issued_at,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+            }],
+            held: Vec::new(),
+            kept: HashMap::new(),
+            context_usage: None,
+            echoes: HashMap::new(),
+            pending: Vec::new(),
+            grace_started: HashMap::new(),
+            queue_actions_pending: HashSet::new(),
+            queue_error: None,
+            last_submitted: None,
+            transfer_progress: None,
+            hydrated: false,
+            transcript_revision: 0,
+            composer_revision: 0,
+        }
+    }
+
+    #[test]
+    fn a_send_that_never_reaches_a_host_fails_instead_of_spinning_forever() {
+        // The delivery clock starts when the send first finds a degraded
+        // path and keeps running from there. It used to be rewritten on
+        // every recompute, so the grace period never elapsed and the send
+        // stayed "sending" forever — the phone's "Sending to host…" that
+        // never became "failed".
+        let mut st = state_with_a_pending_run("m1", 1_000);
+        derive_pending(&mut st, "dev-a", true, 1_000);
+        assert_eq!(st.pending[0].state, SendState::Queued);
+
+        // A recompute later does not restart the clock.
+        derive_pending(&mut st, "dev-a", true, 31_000);
+        assert_eq!(st.pending[0].state, SendState::Queued);
+        assert_eq!(st.grace_started.get("m1"), Some(&1_000));
+
+        // After the grace period it fails.
+        derive_pending(
+            &mut st,
+            "dev-a",
+            true,
+            1_000 + crate::connectivity::UNDELIVERED_GRACE_MS + 1,
+        );
+        assert_eq!(st.pending[0].state, SendState::Failed);
+    }
+}

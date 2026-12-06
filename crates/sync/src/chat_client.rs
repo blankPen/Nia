@@ -61,6 +61,16 @@ const QUOTA_RETRY: Duration = Duration::from_secs(5);
 /// queue.
 pub const MAX_PUSH_BYTES: usize = 1024 * 1024 - 4096;
 
+/// How many unreadable rows in a row count as "this device's key does not
+/// match the room's" rather than "one odd row".
+///
+/// One row can be unreadable on its own (a device that sealed it under a key
+/// it should not have had — a device that joined the group late and derived
+/// the wrong key). A run of them means the whole room is unreadable, and the
+/// room is not worth keeping open: say so, loudly, and stop pretending the
+/// session is healthy.
+const UNREADABLE_RUN_LIMIT: u64 = 3;
+
 /// Per-client tuning.
 #[derive(Clone, Copy, Debug)]
 pub struct ChatTuning {
@@ -378,6 +388,12 @@ struct Shared {
     park_wait: Option<Duration>,
     /// The room's checkpoint isn't in this doc, and the sink chose to wait.
     checkpoint_deferred: bool,
+    /// Rows this device could not open: sealed under a key it does not hold.
+    /// Counted, not fatal — see [`Actor::skip_unreadable_row`].
+    unreadable_rows: u64,
+    /// Unreadable rows in a row (no readable one since). A run of them means
+    /// this device's key and the room's key disagree.
+    unreadable_run: u64,
 }
 
 // Retry failed writes before network admission. Do not reinsert already-ACKed
@@ -469,6 +485,8 @@ fn apply_remote_row(
     match outcome {
         RowImportOutcome::Applied => {
             shared.cursor = shared.cursor.max(cursor);
+            // A readable row ends any run of unreadable ones.
+            shared.unreadable_run = 0;
             if !shared.relay_parked {
                 shared.park_wait = None;
             }
@@ -519,11 +537,49 @@ pub struct ChatStatsSnapshot {
     /// Times a hello found the server behind our cursor (room reset/wiped).
     /// Nonzero means the host owes the room a re-seed checkpoint.
     pub server_resets: u64,
+    /// Rows this device could not open: sealed under a key it does not hold.
+    /// They are skipped (the room keeps running), but a rising count says
+    /// this device's key does not match the group's.
+    pub unreadable_rows: u64,
 }
 
 fn retry_jitter(max: Duration) -> Duration {
     let random = u64::from_le_bytes(uuid::Uuid::new_v4().as_bytes()[..8].try_into().unwrap());
     Duration::from_millis(random % (max.as_millis() as u64 + 1))
+}
+
+/// A row this device cannot open: counted, and the cursor walks past it.
+///
+/// The row is sealed under a key this device does not hold (a device that
+/// joined the group late and derived the wrong key). It will never open, so
+/// it is skipped rather than fatal — but the contiguity rule still holds:
+/// the cursor claims "every row ≤ cursor is in the doc", and this row is
+/// not in the doc, so the claim is narrowed to "in the doc or known
+/// unreadable" by walking past it.
+fn note_unreadable_row(shared: &Mutex<Shared>, seq: u64) {
+    let (run, total) = {
+        let mut shared = lock(shared);
+        shared.unreadable_rows = shared.unreadable_rows.wrapping_add(1);
+        shared.unreadable_run = shared.unreadable_run.wrapping_add(1);
+        // Walk the cursor over the row ONLY when it is the next one: the
+        // cursor claims "every row ≤ cursor is in the doc", and a row that
+        // was never received must stay behind it (a backfill fetches it).
+        // The unreadable row is the one exception the claim makes room for.
+        if seq == shared.cursor.saturating_add(1) {
+            shared.cursor = seq;
+        }
+        (shared.unreadable_run, shared.unreadable_rows)
+    };
+    if run == 1 {
+        tracing::warn!(seq, total, "chat2: a row arrived that this device cannot open; skipped");
+    } else if run >= UNREADABLE_RUN_LIMIT {
+        tracing::error!(
+            seq,
+            total,
+            run,
+            "chat2: this device cannot open the room's rows; its key does not match the group's"
+        );
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1056,6 +1112,7 @@ impl ChatClient {
             row_count: server.row_count,
             row_bytes: server.row_bytes,
             pending_pushes: shared.pending.len() as u64,
+            unreadable_rows: shared.unreadable_rows,
             rejoins: self.flags.rejoins.load(Relaxed),
             disconnects: self.flags.disconnects.load(Relaxed),
             rejected: self.flags.rejected.load(Relaxed),
@@ -1173,6 +1230,24 @@ impl Actor {
             .map_err(|err| SyncError::Protocol(format!("chat2: open failed: {err}")))
     }
 
+    /// A row this device cannot open.
+    ///
+    /// Tearing the session down over one was the worst possible answer: the
+    /// row is unreadable whatever we do, the session died before the room's
+    /// real content could be read, and the redial that followed came back
+    /// at 250 ms, found the same row, and died again — a loop that never
+    /// healed and never let the cursor move, so the room's content never
+    /// arrived either.
+    ///
+    /// So the row is skipped: it is counted, and the cursor walks past it
+    /// (the contiguity rule then reads "every row ≤ cursor is in the doc or
+    /// is known unreadable"). A run of them means this device's key and the
+    /// room's key disagree — worth saying out loud, but not worth losing the
+    /// room over.
+    fn skip_unreadable_row(&self, seq: u64) {
+        note_unreadable_row(&self.shared, seq);
+    }
+
     async fn run(mut self, ready: oneshot::Sender<Result<(), SyncError>>) {
         let mut ready = Some(ready);
         let mut backoff = BACKOFF_BASE;
@@ -1190,6 +1265,7 @@ impl Actor {
         // network still waited out the full accumulated delay.
         let mut wake = crate::wake::subscribe();
         let mut online = crate::wake::subscribe_online();
+        let mut path = crate::wake::subscribe_path();
         loop {
             if *self.shutdown.borrow() {
                 return;
@@ -1227,7 +1303,10 @@ impl Actor {
                     tracing::warn!(error = %err, attempt, "chat2 dial failed; backing off");
                     self.flags.failed_dials.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
+                    match self
+                        .wait_backoff(&mut wake, &mut online, &mut path, backoff, true)
+                        .await
+                    {
                         Waited::Shutdown => return,
                         Waited::Woke => backoff = BACKOFF_BASE,
                         Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
@@ -1242,7 +1321,10 @@ impl Actor {
                     tracing::warn!(attempt, "chat2 dial timed out; backing off");
                     self.flags.failed_dials.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
+                    match self
+                        .wait_backoff(&mut wake, &mut online, &mut path, backoff, true)
+                        .await
+                    {
                         Waited::Shutdown => return,
                         Waited::Woke => backoff = BACKOFF_BASE,
                         Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
@@ -1298,9 +1380,24 @@ impl Actor {
                     }
                     tracing::info!(joined, backoff_ms = backoff.as_millis() as u64, "chat2 session ended; reconnecting");
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
+                    // A session that joined and then broke is not a network
+                    // problem: a sibling's successful dial says nothing
+                    // about it, so it neither cuts the wait nor clears the
+                    // penalty. (Letting it did: the room redialed at 250 ms
+                    // for as long as any sibling kept dialling.)
+                    let forgive_on_wake = !joined;
+                    match self
+                        .wait_backoff(&mut wake, &mut online, &mut path, backoff, forgive_on_wake)
+                        .await
+                    {
                         Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
+                        Waited::Woke => {
+                            if forgive_on_wake {
+                                backoff = BACKOFF_BASE;
+                            } else {
+                                backoff = (backoff * 2).min(BACKOFF_CAP);
+                            }
+                        }
                         Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
                     }
                 }
@@ -1312,16 +1409,28 @@ impl Actor {
     /// success, or shutdown. While the OS reports no network path, the wait
     /// parks on the event buses (with a coarse safety timer) instead of
     /// burning dial attempts that cannot succeed.
+    ///
+    /// `forgive_on_wake` says whether the last failure was a NETWORK one
+    /// (a dial that never got through). Only then does a sibling's
+    /// successful dial — which says the network is fine, not that our
+    /// failure was a fluke — cut the wait short and clear the penalty.
+    /// A session that JOINED and then broke is not a network problem, and
+    /// letting every sibling's dial clear its penalty is what let a
+    /// connect-and-die room hot-loop at 250 ms for as long as any sibling
+    /// kept dialling.
     async fn wait_backoff(
         &mut self,
         wake: &mut tokio::sync::broadcast::Receiver<()>,
         online: &mut tokio::sync::broadcast::Receiver<()>,
+        path: &mut tokio::sync::broadcast::Receiver<()>,
         wait: Duration,
+        forgive_on_wake: bool,
     ) -> Waited {
         // Drain stale events: only wakes/successes DURING this wait count,
         // or our own last dial would cut every wait to zero.
         while wake.try_recv().is_ok() {}
         while online.try_recv().is_ok() {}
+        while path.try_recv().is_ok() {}
         let offline = crate::wake::path_is_offline();
         let wait = if offline {
             wait.max(OFFLINE_PARK_RECHECK)
@@ -1329,15 +1438,54 @@ impl Actor {
             wait
         };
         tracing::debug!(wait_ms = wait.as_millis() as u64, offline, "chat2 backing off");
-        let waited = tokio::select! {
-            _ = tokio::time::sleep(wait + retry_jitter(wait / 4)) => Waited::Elapsed,
-            _ = wake.recv() => { tokio::time::sleep(retry_jitter(BACKOFF_BASE)).await; Waited::Woke },
-            _ = online.recv() => { tokio::time::sleep(retry_jitter(BACKOFF_BASE)).await; Waited::Woke },
-            _ = self.shutdown.changed() => {
-                if *self.shutdown.borrow() {
-                    Waited::Shutdown
-                } else {
-                    Waited::Elapsed
+        // One deadline for the whole wait: a wake that is ignored must not
+        // restart the clock.
+        let deadline = tokio::time::Instant::now() + wait + retry_jitter(wait / 4);
+        let waited = loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => break Waited::Elapsed,
+                res = wake.recv() => {
+                    if res.is_err() {
+                        // The bus is gone: nothing will wake us again, and a
+                        // closed channel would spin this loop.
+                        break if forgive_on_wake { Waited::Woke } else { Waited::Elapsed };
+                    }
+                    // The system woke: the network really did move, so try
+                    // now — but the penalty for the failure that just
+                    // happened still stands (the caller decides).
+                    tokio::time::sleep(retry_jitter(BACKOFF_BASE)).await;
+                    break Waited::Woke;
+                }
+                res = path.recv() => {
+                    if res.is_err() {
+                        break if forgive_on_wake { Waited::Woke } else { Waited::Elapsed };
+                    }
+                    // The OS path came back: the network really did move, so
+                    // retry now and forgive the penalty.
+                    tokio::time::sleep(retry_jitter(BACKOFF_BASE)).await;
+                    break Waited::Woke;
+                }
+                res = online.recv() => {
+                    if res.is_err() {
+                        break if forgive_on_wake { Waited::Woke } else { Waited::Elapsed };
+                    }
+                    if !forgive_on_wake {
+                        // A sibling's successful dial says the NETWORK is
+                        // fine — not that this client's last failure was a
+                        // fluke. A session that joined and broke is not a
+                        // network problem, so this event must not turn it
+                        // into a retry-every-250ms loop.
+                        continue;
+                    }
+                    tokio::time::sleep(retry_jitter(BACKOFF_BASE)).await;
+                    break Waited::Woke;
+                }
+                _ = self.shutdown.changed() => {
+                    if *self.shutdown.borrow() {
+                        break Waited::Shutdown;
+                    } else {
+                        break Waited::Elapsed;
+                    }
                 }
             }
         };
@@ -1601,19 +1749,34 @@ impl Actor {
             };
             // The checkpoint is the whole chat's bytes: it arrives sealed,
             // and a checkpoint this device cannot open is not imported.
+            // It is also not fatal: the checkpoint is sealed under the same
+            // key as the rows, so a device that cannot open it cannot open
+            // them either, and ending the session here is the 250 ms
+            // reconnect loop (the one an unreadable row used to cause). Skip
+            // it and let the rows carry the catch-up — but do NOT advance
+            // the cursor over content this device never read.
+            let mut checkpoint_imported = true;
             if let Some(bytes) = bytes {
-                let Ok(bytes) = self.open(&bytes) else {
-                    tracing::warn!("chat2: a checkpoint arrived that this device cannot open");
-                    return SessionEnd::Reconnect;
-                };
-                if let Err(err) = self.sink.apply_checkpoint(&bytes, state.checkpoint_seq) {
-                    tracing::warn!(error = %err, "chat2: checkpoint import failed");
-                    return SessionEnd::Reconnect;
+                match self.open(&bytes) {
+                    Ok(bytes) => {
+                        if let Err(err) = self.sink.apply_checkpoint(&bytes, state.checkpoint_seq) {
+                            tracing::warn!(error = %err, "chat2: checkpoint import failed");
+                            return SessionEnd::Reconnect;
+                        }
+                    }
+                    Err(_) => {
+                        tracing::error!(
+                            "chat2: a checkpoint arrived that this device cannot open; skipped"
+                        );
+                        checkpoint_imported = false;
+                    }
                 }
             }
             drop(gate);
             let mut shared = lock(&self.shared);
-            shared.cursor = shared.cursor.max(state.checkpoint_seq);
+            if checkpoint_imported {
+                shared.cursor = shared.cursor.max(state.checkpoint_seq);
+            }
             // A row still parked after this can't be helped by reading it again.
             if self.relay.is_some() {
                 shared.parked_checkpoint_tried = true;
@@ -2150,18 +2313,24 @@ impl Actor {
                         match fetched {
                             Ok(Ok((_gate, bytes))) => {
                                 // The checkpoint arrives sealed; open it
-                                // before the doc sees it.
+                                // before the doc sees it. One this device
+                                // cannot open is skipped, not fatal: the rows
+                                // below carry the catch-up.
                                 if let Some(bytes) = bytes {
-                                    let Ok(bytes) =
-                                        crate::cipher::open_with(group_key.as_deref(), &bytes)
-                                    else {
-                                        tracing::warn!("chat2: a checkpoint arrived that this device cannot open");
-                                        busy.store(false, Relaxed);
-                                        return;
-                                    };
-                                    if sink.apply_checkpoint(&bytes, state.checkpoint_seq).is_err() {
-                                        busy.store(false, Relaxed);
-                                        return;
+                                    match crate::cipher::open_with(group_key.as_deref(), &bytes) {
+                                        Ok(bytes) => {
+                                            if sink.apply_checkpoint(&bytes, state.checkpoint_seq)
+                                                .is_err()
+                                            {
+                                                busy.store(false, Relaxed);
+                                                return;
+                                            }
+                                        }
+                                        Err(_) => {
+                                            tracing::error!(
+                                                "chat2: a checkpoint arrived that this device cannot open; skipped"
+                                            );
+                                        }
                                     }
                                 }
                                 if relay_client {
@@ -2212,12 +2381,14 @@ impl Actor {
                             !was_live || sh.http_replay_epoch != replay_epoch || sh.needs_checkpoint
                         };
                         // Rows arrive sealed; open them before the doc sees
-                        // them.
+                        // them. A row this device cannot open is skipped
+                        // (it will never open), not fatal: aborting the
+                        // whole pull over one row left the room's content
+                        // unread and the pull re-running on every tick.
                         let Ok(bytes) = crate::cipher::open_with(group_key.as_deref(), &frame.payload)
                         else {
-                            tracing::warn!("chat2: a row arrived that this device cannot open");
-                            busy.store(false, Relaxed);
-                            return;
+                            note_unreadable_row(&shared, row.seq);
+                            continue;
                         };
                         apply_remote_row(&shared, sink.as_ref(), &bytes, row.seq, replay);
                         applied = true;
@@ -2361,8 +2532,9 @@ impl Actor {
                 // doc, and refuse a row that isn't sealed rather than
                 // importing content the relay could read.
                 let Ok(bytes) = self.open(&frame.payload) else {
-                    tracing::warn!("chat2: a row arrived that this device cannot open");
-                    return false;
+                    // Unreadable, not fatal: skip it and keep the room.
+                    self.skip_unreadable_row(row.seq);
+                    return true;
                 };
                 // Own-device rows can still arrive (live relay of a racing
                 // second socket, or a server that ignored excludeOwn) — Loro

@@ -4212,6 +4212,7 @@ impl RpcService for EngineRpc {
                         "disconnects": s.disconnects,
                         "rejected": s.rejected,
                         "serverResets": s.server_resets,
+                        "unreadableRows": s.unreadable_rows,
                     })
                 }
                 let workspace = self.workspace.sync_status();

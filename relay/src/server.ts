@@ -40,21 +40,60 @@ export interface Relay {
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
+/**
+ * The registry's push body gets its own cap: it carries a batch of rows
+ * (a full re-seed of a busy workspace is ~100 KB), and the 64 KB cap made
+ * every such push fail — which wedged the client's queue, because it
+ * retried the same oversized batch forever.
+ */
+const MAX_REGISTRY_BODY_BYTES = 8 * 1024 * 1024;
 
-function readBody(request: IncomingMessage): Promise<unknown> {
+/** A body over the cap: the client can see this and split its payload. */
+class BodyTooLargeError extends Error {
+  constructor() {
+    super("request body too large");
+    this.name = "BodyTooLargeError";
+  }
+}
+
+/**
+ * Read a JSON request body under a byte cap.
+ *
+ * The cap is a memory guard, not a protocol rule, so a body over it is
+ * refused with 413 — the client can see why, and split what it sends. It
+ * used to be refused by killing the socket, which the client cannot tell
+ * from a network failure: it retried the same payload forever, and the
+ * queue behind it never moved.
+ */
+function readBody(
+  request: IncomingMessage,
+  limit: number = MAX_BODY_BYTES,
+): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let tooLarge = false;
     request.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        reject(new Error("request body too large"));
-        request.destroy();
+      if (size > limit) {
+        // Keep draining (the socket has to be read to answer cleanly) but
+        // stop keeping the bytes.
+        tooLarge = true;
+        chunks.length = 0;
+        if (size > limit * 8) {
+          // Far past the cap: this is not a client that stops on its own.
+          // Drop the connection instead of draining it.
+          request.destroy();
+        }
         return;
       }
       chunks.push(chunk);
     });
     request.on("end", () => {
+      if (tooLarge) {
+        reject(new BodyTooLargeError());
+        return;
+      }
       const text = Buffer.concat(chunks).toString("utf8");
       if (text.trim().length === 0) {
         resolve(undefined);
@@ -68,6 +107,15 @@ function readBody(request: IncomingMessage): Promise<unknown> {
     });
     request.on("error", reject);
   });
+}
+
+/** Answer a body that could not be read: 413 for "too large", 400 else. */
+function sendBodyError(response: ServerResponse, error: unknown): void {
+  if (error instanceof BodyTooLargeError) {
+    send(response, 413, { error: error.message });
+    return;
+  }
+  send(response, 400, { error: (error as Error).message });
 }
 
 function send(response: ServerResponse, status: number, body: unknown): void {
@@ -214,7 +262,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
         try {
           body = await readBody(request);
         } catch (error) {
-          send(response, 400, { error: (error as Error).message });
+          sendBodyError(response, error);
           return;
         }
         const result: Response = handlePairRequest(ctx, {
@@ -223,6 +271,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
           headers: headersOf(request),
           body,
           remote: request.socket.remoteAddress ?? undefined,
+          query: url.search,
         });
         send(response, result.status, result.body);
         return;
@@ -266,9 +315,9 @@ export function createRelay(options: RelayOptions = {}): Relay {
         if (request.method === "POST") {
           let body: unknown;
           try {
-            body = await readBody(request);
+            body = await readBody(request, MAX_REGISTRY_BODY_BYTES);
           } catch (error) {
-            send(response, 400, { error: (error as Error).message });
+            sendBodyError(response, error);
             return;
           }
           const outcome = store.applyPushBatch(
@@ -336,7 +385,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
             try {
               body = await readBody(request);
             } catch (error) {
-              send(response, 400, { error: (error as Error).message });
+              sendBodyError(response, error);
               return;
             }
             if (body === undefined) {
@@ -380,7 +429,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
           try {
             body = await readBody(request);
           } catch (error) {
-            send(response, 400, { error: (error as Error).message });
+            sendBodyError(response, error);
             return;
           }
           const chatId = (body as { chatId?: unknown } | undefined)?.chatId;

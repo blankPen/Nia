@@ -136,6 +136,12 @@ struct PairingFile {
     /// the same key again and again.
     #[serde(default)]
     key_delivered: Vec<String>,
+    /// The current key came from a member that handed it over — not from
+    /// this device agreeing one with the pair that opened the group. A
+    /// device outside that pair can only get the key this way, so a key
+    /// this device agreed itself is the wrong one (see [`Pairing::sync`]).
+    #[serde(default)]
+    key_from_delivery: bool,
 }
 
 /// The engine's pairing service. One per [`crate::Auth`]; cheap to clone by `Arc`.
@@ -289,6 +295,17 @@ impl Pairing {
         lock(&self.state).group_id.clone()
     }
 
+    /// Whether this device has any reason to look at the relay's pairing
+    /// state: it is in a group, or it opened one and is waiting for somebody
+    /// to type the code.
+    ///
+    /// A device that has never paired has nothing to collect and nothing to
+    /// hand over, so the periodic check skips it entirely.
+    pub fn looks_for_a_group(&self) -> bool {
+        let state = lock(&self.state);
+        state.group_id.is_some() || state.opening_group.is_some()
+    }
+
     /// The group key, for the sync encryption layer. Never leaves this process.
     pub fn group_key(&self) -> Option<GroupKey> {
         lock(&self.state)
@@ -395,7 +412,10 @@ impl Pairing {
 
     /// Every device sharing a group with this one.
     pub async fn peers(&self) -> Result<Vec<PeerView>, PairingError> {
-        let view = match nia_client::pairing::peers(&self.relay_url, &self.device).await {
+        let group = self.group_id();
+        let view = match nia_client::pairing::peers(&self.relay_url, &self.device, group.as_deref())
+            .await
+        {
             Ok(view) => view,
             Err(error) if relay_forgets(&error) => return Ok(Vec::new()),
             Err(error) => return Err(error),
@@ -454,11 +474,14 @@ impl Pairing {
         };
         for delivery in deliveries {
             if let Some(key) = self.unwrap_delivery(&delivery) {
-                self.adopt(&delivery.group_id, &key)?;
+                self.adopt_from(&delivery.group_id, &key, true)?;
             }
         }
 
-        let view = match nia_client::pairing::peers(&self.relay_url, &self.device).await {
+        let group = self.group_id();
+        let view = match nia_client::pairing::peers(&self.relay_url, &self.device, group.as_deref())
+            .await
+        {
             Ok(view) => view,
             Err(error) if relay_forgets(&error) => return Ok(self.status()),
             Err(error) => return Err(error),
@@ -484,6 +507,39 @@ impl Pairing {
                         self.adopt(&group, &key)?;
                     }
                 }
+            }
+        }
+
+        // A key this device agreed ITSELF, on a group it is not part of the
+        // pair of, is the wrong key: it opens nothing, and every row this
+        // device seals under it is unreadable to the rest of the group.
+        // (This is what an earlier version of the agreement did to a device
+        // that joined a group which already had one.) Throw it away and
+        // wait for a member to hand the real one over.
+        if self.holds_a_self_derived_key_for_another_pair(&view) {
+            tracing::warn!(
+                "pairing: the key this device agreed is not the group's; waiting for a member to hand the right one over"
+            );
+            {
+                let mut state = lock(&self.state);
+                state.group_key = None;
+                state.awaiting_key = true;
+            }
+            self.persist()?;
+        }
+
+        // A device that joined a group which already had a key cannot derive
+        // one: a member has to hand it over. Say so, rather than leaving the
+        // device merely unpaired (which reads as "not in a group").
+        if self.group_key().is_none()
+            && self.group_id().is_some()
+            && !self.is_pair_member(&view)
+        {
+            let mut state = lock(&self.state);
+            if !state.awaiting_key {
+                state.awaiting_key = true;
+                drop(state);
+                self.persist()?;
             }
         }
 
@@ -524,15 +580,40 @@ impl Pairing {
     /// The device this one agreed the group key with.
     ///
     /// The relay names both ends of the pair: the device that opened the group
-    /// and the device that typed the code. Whichever of the two this device
-    /// is not, that is the one.
+    /// (the seed) and the device that typed the code (the peer). The group key
+    /// is X25519 over THAT pair, so only those two can derive it.
+    ///
+    /// A device that joined the group later is neither of them, and has to be
+    /// handed the key by a member. Deriving against the peer anyway (which is
+    /// what this used to do for any device that was not the peer) produces a
+    /// key that opens nothing: the device then seals its rows under a key no
+    /// other device has, and every row it sends is unopenable to the rest of
+    /// the group.
     fn partner(&self, view: &Peers) -> Option<String> {
         let me = self.device_id();
-        match (view.key_peer.as_deref(), view.key_seed.as_deref()) {
-            (Some(peer), _) if peer != me => Some(peer.to_owned()),
-            (_, Some(seed)) if seed != me => Some(seed.to_owned()),
+        let seed = view.key_seed.as_deref();
+        let peer = view.key_peer.as_deref();
+        match (seed, peer) {
+            (Some(seed), Some(peer)) if seed == me && peer != me => Some(peer.to_owned()),
+            (Some(seed), Some(peer)) if peer == me && seed != me => Some(seed.to_owned()),
             _ => None,
         }
+    }
+
+    /// Whether this device is one of the two that opened the group.
+    ///
+    /// The group key is X25519 over that pair, so a device outside it can
+    /// only get the key from a member.
+    fn is_pair_member(&self, view: &Peers) -> bool {
+        let me = self.device_id();
+        view.key_seed.as_deref() == Some(me) || view.key_peer.as_deref() == Some(me)
+    }
+
+    /// Whether the key this device holds is one it agreed ITSELF, on a group
+    /// it is not part of the pair of — which means the key is wrong.
+    fn holds_a_self_derived_key_for_another_pair(&self, view: &Peers) -> bool {
+        let state = lock(&self.state);
+        state.group_key.is_some() && !state.key_from_delivery && !self.is_pair_member(view)
     }
 
     /// The group key agreed with `partner`, if that device's key-agreement
@@ -553,13 +634,18 @@ impl Pairing {
     /// the key is X25519 over the two devices that opened the group. A member
     /// wraps it to the joiner's public key and the relay carries it over,
     /// still encrypted.
+    ///
+    /// The hand-over repeats: the relay keeps the newest delivery per
+    /// addressee, so a device that was offline when the key was first handed
+    /// over still gets it on the next round. A device that never collects it
+    /// would wait for ever, and would seal its rows under a key the rest of
+    /// the group cannot open.
     async fn hand_over(
         &self,
         group_id: &str,
         key: &GroupKey,
         view: &Peers,
     ) -> Result<usize, PairingError> {
-        let already: Vec<String> = lock(&self.state).key_delivered.clone();
         let mut targets = Vec::new();
         for peer in &view.peers {
             if peer.device_id == self.device_id() {
@@ -569,9 +655,6 @@ impl Pairing {
             if Some(peer.device_id.as_str()) == view.key_peer.as_deref()
                 || Some(peer.device_id.as_str()) == view.key_seed.as_deref()
             {
-                continue;
-            }
-            if already.iter().any(|device| device == &peer.device_id) {
                 continue;
             }
             let Some(kex) = peer.kex_pub.as_deref().and_then(|text| hex32(text).ok()) else {
@@ -596,11 +679,24 @@ impl Pairing {
     }
 
     fn adopt(&self, group_id: &str, key: &GroupKey) -> Result<(), PairingError> {
+        self.adopt_from(group_id, key, false)
+    }
+
+    /// Take the group's key. `from_delivery` says a member handed it over
+    /// (the only way a device outside the pair that opened the group can
+    /// get it) — as opposed to this device agreeing one itself.
+    fn adopt_from(
+        &self,
+        group_id: &str,
+        key: &GroupKey,
+        from_delivery: bool,
+    ) -> Result<(), PairingError> {
         {
             let mut state = lock(&self.state);
             state.group_id = Some(group_id.to_owned());
             state.group_key = Some(hex_encode(key.as_bytes()));
             state.awaiting_key = false;
+            state.key_from_delivery = from_delivery;
         }
         self.persist()
     }
@@ -863,9 +959,13 @@ mod tests {
                         path: path.clone(),
                         body,
                     });
+                    // Routes are matched on the path alone: a query string
+                    // (the group a caller asks about) is part of the
+                    // request, not of the route.
+                    let route_path = path.split('?').next().unwrap_or(path.as_str());
                     let (status, reply) = routes
                         .iter()
-                        .find(|(route, _, _)| route == &path)
+                        .find(|(route, _, _)| route == route_path)
                         .map(|(_, status, body)| (*status, body.clone()))
                         .unwrap_or((404, r#"{"error":"no route"}"#.to_owned()));
                     let response = format!(
@@ -984,14 +1084,21 @@ mod tests {
     async fn a_device_that_opened_the_group_agrees_the_key_with_the_joiner() {
         let dir = tempfile::tempdir().unwrap();
         let joiner = DeviceIdentity::generate();
+        // The relay names the pair that opened the group, and this device is
+        // the seed of it — so the relay names THIS device as the seed. (A
+        // device that joined later is named as neither, and has to be handed
+        // the key by a member instead.)
+        let probe = pairing(dir.path(), "http://127.0.0.1:1", 1_700_000_000);
+        let me = probe.device_id().to_owned();
         let (relay, _recorded) = mock_relay(vec![
             ("/pair/keys".into(), 200, r#"{"deliveries":[]}"#.to_owned()),
             (
                 "/pair/peers".into(),
                 200,
                 format!(
-                    r#"{{"deviceId":"me","groups":["2222"],"keySeed":"me","keyPeer":"{other}",
+                    r#"{{"deviceId":"{me}","groups":["2222"],"keySeed":"{me}","keyPeer":"{other}",
                          "peers":[{{"deviceId":"{other}","kexPub":"{kex}","groups":["2222"]}}]}}"#,
+                    me = me,
                     other = joiner.device_id(),
                     kex = hex_encode(&joiner.kex_pub()),
                 ),
@@ -1007,6 +1114,46 @@ mod tests {
             joiner.agree_group_key(&pairing.device().kex_pub()).unwrap().as_bytes(),
             "both sides derive the same key"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_that_joined_later_waits_for_the_key_instead_of_agreeing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = DeviceIdentity::generate();
+        let peer = DeviceIdentity::generate();
+        // The relay names the pair that opened the group. This device is
+        // neither of them: it joined later, so the key has to be handed to
+        // it by a member.
+        let probe = pairing(dir.path(), "http://127.0.0.1:1", 1_700_000_000);
+        let me = probe.device_id().to_owned();
+        let (relay, _recorded) = mock_relay(vec![
+            ("/pair/keys".into(), 200, r#"{"deliveries":[]}"#.to_owned()),
+            (
+                "/pair/peers".into(),
+                200,
+                format!(
+                    r#"{{"deviceId":"{me}","groups":["2222"],"keySeed":"{seed}","keyPeer":"{peer}",
+                         "peers":[{{"deviceId":"{seed}","kexPub":"{kex}","groups":["2222"]}}]}}"#,
+                    me = me,
+                    seed = seed.device_id(),
+                    peer = peer.device_id(),
+                    kex = hex_encode(&seed.kex_pub()),
+                ),
+            ),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+
+        let status = pairing.sync().await.unwrap();
+        assert!(
+            pairing.group_key().is_none(),
+            "a late joiner must not agree a key: the one it agreed opens nothing"
+        );
+        assert!(
+            status.awaiting_key,
+            "it waits for a member to hand the key over"
+        );
+        assert!(!status.paired, "and it is not usable until the key arrives");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1037,6 +1184,64 @@ mod tests {
             key.as_bytes(),
             "the delivered key opens the group"
         );
+    }
+
+    /// A member that holds the group's key hands it over to the devices that
+    /// cannot agree it themselves — and it keeps handing it over, because a
+    /// device that was offline when the key was first offered has to be able
+    /// to pick it up on a later round. The relay keeps the newest delivery
+    /// per device, so the repeat costs one row, not a pile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_member_hands_the_key_over_again_so_a_late_joiner_still_gets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = DeviceIdentity::generate();
+        let joiner = DeviceIdentity::generate();
+        let probe = pairing(dir.path(), "http://127.0.0.1:1", 1_700_000_000);
+        let me = probe.device_id().to_owned();
+        let (relay, recorded) = mock_relay(vec![
+            ("/pair/keys".into(), 200, r#"{"deliveries":[]}"#.to_owned()),
+            ("/pair/key".into(), 204, String::new()),
+            (
+                "/pair/peers".into(),
+                200,
+                format!(
+                    r#"{{"deviceId":"{me}","groups":["2222"],"keySeed":"{me}","keyPeer":"{peer}",
+                         "peers":[{{"deviceId":"{peer}","kexPub":"{kex}","groups":["2222"]}},
+                                  {{"deviceId":"{joiner}","kexPub":"{jkex}","groups":["2222"]}}]}}"#,
+                    me = me,
+                    peer = peer.device_id(),
+                    kex = hex_encode(&peer.kex_pub()),
+                    joiner = joiner.device_id(),
+                    jkex = hex_encode(&joiner.kex_pub()),
+                ),
+            ),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+
+        assert!(pairing.sync().await.unwrap().paired);
+        let handovers = |log: &Arc<Mutex<Vec<Recorded>>>| {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry.path == "/pair/key")
+                .count()
+        };
+        assert_eq!(handovers(&recorded), 1, "the joiner is handed the key");
+        assert!(
+            recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry.path == "/pair/key")
+                .all(|entry| entry.body.contains(&joiner.device_id())),
+            "and it is the joiner that gets it, not the pair"
+        );
+
+        // The next round hands it over again: the joiner may have been
+        // offline the first time.
+        assert!(pairing.sync().await.unwrap().paired);
+        assert_eq!(handovers(&recorded), 2, "the hand-over repeats");
     }
 
     /// A device that typed a code into a group that already had a key is in

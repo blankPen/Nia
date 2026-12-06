@@ -58,16 +58,71 @@ pub enum Credentials {
     Paired {
         device: Arc<DeviceIdentity>,
         group_id: String,
-        /// The group's symmetric key, when this device holds it: the sync
-        /// payloads are sealed with it, so the relay stores ciphertext only
-        /// (`docs/plans/2026-12-02-device-pairing.md`). `None` before the
-        /// device collects its key from the relay.
-        group_key: Option<crate::pairing::GroupKey>,
+        /// The group's symmetric key: the sync payloads are sealed with it,
+        /// so the relay stores ciphertext only
+        /// (`docs/plans/2026-12-02-device-pairing.md`). A source, not a
+        /// value: a member can hand the key over later, and a revocation
+        /// re-keys the survivors — both have to take effect without a
+        /// restart.
+        group_key: GroupKeyHolder,
     },
     /// `AUTH_MODE=dev` relay: the bearer is `userId@orgId`.
     Dev { user_id: String, org_id: String },
     /// Fully offline, deterministic dataset with a simulated host.
     Demo(DemoOptions),
+}
+
+/// The group's key, and where it is read from.
+///
+/// A fixed key is enough for a caller that already holds one. A paired
+/// device reads it from its pairing file at every use instead: the file is
+/// what the pairing service updates when a member hands the key over, and a
+/// client that snapshotted the key would keep sealing rows under a key the
+/// group no longer has.
+#[derive(Debug, Clone)]
+pub enum GroupKeyHolder {
+    /// A fixed key: the device holds it and nothing changes it.
+    Fixed(Option<crate::pairing::GroupKey>),
+    /// The pairing file, read fresh at every use.
+    File(PathBuf),
+}
+
+impl PartialEq for GroupKeyHolder {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (GroupKeyHolder::Fixed(left), GroupKeyHolder::Fixed(right)) => left == right,
+            (GroupKeyHolder::File(left), GroupKeyHolder::File(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for GroupKeyHolder {}
+
+impl GroupKeyHolder {
+    /// The key right now, or `None` while this device holds none.
+    pub fn key(&self) -> Option<[u8; 32]> {
+        match self {
+            GroupKeyHolder::Fixed(key) => key.as_ref().map(|key| *key.as_bytes()),
+            GroupKeyHolder::File(path) => {
+                let source = crate::pairing::PairingFileKeySource::new(path.clone());
+                nia_sync::cipher::GroupKeySource::group_key(&source)
+            }
+        }
+    }
+
+    /// A source the sync layer seals with: it reads the key at every use, so
+    /// a key that changes takes effect at once.
+    pub fn source(&self) -> Arc<dyn nia_sync::cipher::GroupKeySource> {
+        match self {
+            GroupKeyHolder::Fixed(key) => Arc::new(nia_sync::cipher::StaticGroupKey(
+                key.as_ref().map(|key| *key.as_bytes()),
+            )),
+            GroupKeyHolder::File(path) => {
+                Arc::new(crate::pairing::PairingFileKeySource::new(path.clone()))
+            }
+        }
+    }
 }
 
 impl Credentials {
@@ -89,9 +144,16 @@ impl Credentials {
     /// payloads with it, so the relay stores ciphertext only.
     pub fn group_key(&self) -> Option<[u8; 32]> {
         match self {
-            Credentials::Paired { group_key, .. } => {
-                group_key.as_ref().map(|key| *key.as_bytes())
-            }
+            Credentials::Paired { group_key, .. } => group_key.key(),
+            _ => None,
+        }
+    }
+
+    /// The group's key as a source: read fresh at every use, so a key that
+    /// changes while this client runs takes effect at once.
+    pub fn group_key_source(&self) -> Option<Arc<dyn nia_sync::cipher::GroupKeySource>> {
+        match self {
+            Credentials::Paired { group_key, .. } => Some(group_key.source()),
             _ => None,
         }
     }
@@ -167,4 +229,47 @@ pub enum StreamSpeed {
     Realistic,
     /// A word every ~4ms: stresses the per-update path (benchmarks).
     Fast,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A paired device's key comes from its pairing file, and the file is
+    /// what the pairing service updates: a key handed over later has to
+    /// reach a running client.
+    #[test]
+    fn a_paired_device_reads_its_key_from_the_pairing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pairing.json");
+        let write = |path: &std::path::Path, key: &[u8; 32]| {
+            std::fs::write(
+                path,
+                format!(
+                    r#"{{"groupId":"{}","groupKey":"{}"}}"#,
+                    "ab".repeat(16),
+                    crate::pairing::hex_encode(key)
+                ),
+            )
+            .unwrap();
+        };
+        write(&path, &[5u8; 32]);
+
+        let credentials = Credentials::Paired {
+            device: Arc::new(crate::pairing::DeviceIdentity::generate()),
+            group_id: "ab".repeat(16),
+            group_key: GroupKeyHolder::File(path.clone()),
+        };
+        assert_eq!(credentials.group_key(), Some([5u8; 32]));
+
+        // The key changes under the running client (a hand-over, a re-key
+        // after a revocation): both the value and the source follow it.
+        write(&path, &[6u8; 32]);
+        assert_eq!(credentials.group_key(), Some([6u8; 32]));
+        let source = credentials.group_key_source().expect("a paired device seals");
+        assert_eq!(
+            nia_sync::cipher::GroupKeySource::group_key(source.as_ref()),
+            Some([6u8; 32])
+        );
+    }
 }

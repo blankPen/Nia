@@ -385,7 +385,7 @@ describe("revocation", () => {
 });
 
 describe("key delivery", () => {
-  it("hands a wrapped group key to its addressee exactly once", () => {
+  it("keeps a wrapped group key collectable until it is replaced or expires", () => {
     const f = fixture();
     const a = newDevice();
     const b = newDevice();
@@ -407,15 +407,44 @@ describe("key delivery", () => {
     assert.equal(deliveries[0].groupId, G1);
     assert.deepEqual(deliveries[0].wrappedKey, wrapped);
 
-    // Consumed: the second fetch is empty, and the sender gets nothing.
+    // Still there: the key is the group's, not a one-off ticket. A device
+    // that was offline when it was handed over has to be able to pick it up
+    // later — and a device that collected it can collect it again.
+    const again = f.call("GET", "/pair/keys", { token: f.token(b) });
     assert.deepEqual(
-      (f.call("GET", "/pair/keys", { token: f.token(b) }).body as { deliveries: unknown[] }).deliveries,
-      [],
+      (again.body as { deliveries: unknown[] }).deliveries.map((d) => (d as { wrappedKey: unknown }).wrappedKey),
+      [wrapped],
     );
+    // Another device's deliveries are not this one's.
     assert.deepEqual(
       (f.call("GET", "/pair/keys", { token: f.token(a) }).body as { deliveries: unknown[] }).deliveries,
       [],
     );
+  });
+
+  it("replaces an older delivery with the newer one", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    pair(f, a, b, G1);
+    const old = { epk: "aa".repeat(32), nonce: "bb".repeat(6), ciphertext: "cc".repeat(16) };
+    const fresh = { epk: "dd".repeat(32), nonce: "ee".repeat(6), ciphertext: "ff".repeat(16) };
+    f.call("POST", "/pair/key", {
+      token: f.token(a),
+      body: { group_id: G1, deliveries: [{ device_id: b.deviceId, wrapped_key: old }] },
+    });
+    f.now.value += 1_000;
+    f.call("POST", "/pair/key", {
+      token: f.token(a),
+      body: { group_id: G1, deliveries: [{ device_id: b.deviceId, wrapped_key: fresh }] },
+    });
+    const collected = f.call("GET", "/pair/keys", { token: f.token(b) });
+    const deliveries = (collected.body as {
+      deliveries: { wrappedKey: unknown }[];
+    }).deliveries;
+    // One key, and it is the new one: the addressee must not have to choose.
+    assert.equal(deliveries.length, 1);
+    assert.deepEqual(deliveries[0].wrappedKey, fresh);
   });
 
   it("only lets members send keys, to members, and never to themselves", () => {
@@ -548,5 +577,18 @@ describe("http adapter", () => {
       body: "not json",
     });
     assert.equal(response.status, 400);
+  });
+
+  it("answers an oversized body with 413 rather than dropping the socket", async () => {
+    // The client has to be able to see this: a dropped socket looks like a
+    // network failure, and the client retries the same body forever.
+    const response = await fetch(`${base}/pair/join`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: "z".repeat(200 * 1024) }),
+    });
+    assert.equal(response.status, 413);
+    const body = (await response.json()) as { error: string };
+    assert.match(body.error, /too large/);
   });
 });
