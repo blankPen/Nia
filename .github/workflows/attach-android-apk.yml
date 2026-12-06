@@ -43,8 +43,10 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           ls -la apk
-          sha256sum -c apk/*.sha256
-          gh release upload "$TAG" apk/*.apk apk/*.apk.sha256 --clobber
+          cd apk
+          # The sidecar names the file bare, so check it where it lies.
+          sha256sum -c *.sha256
+          gh release upload "$TAG" *.apk *.apk.sha256 --clobber
       - name: the release carries it now
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
