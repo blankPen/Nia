@@ -447,7 +447,14 @@ mod versioned {
         fn install_old(&self, versions: &[&str]) {
             for version in versions {
                 std::fs::create_dir_all(self.app.join(version)).unwrap();
-                std::fs::write(self.app.join(version).join("nia"), version).unwrap();
+                let path = self.app.join(version).join("nia");
+                // A version that is still there is still installed, and its file
+                // may be the binary a watchdog is running from: writing over it
+                // in place is refused (ETXTBSY on Linux), and it needs no
+                // writing — it is there, and that is what this is about.
+                if !path.exists() {
+                    std::fs::write(&path, version).unwrap();
+                }
             }
         }
 

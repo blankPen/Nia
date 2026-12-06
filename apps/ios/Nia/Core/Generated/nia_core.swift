@@ -1188,6 +1188,19 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func readAttachment(deviceId: String, path: String) async throws  -> Data
     
     /**
+     * Keep this device's pairing state fresh while the client runs.
+     *
+     * The group's key can arrive after the client started: a member hands
+     * it over to a device that joined a group which already had one, and
+     * until that device has the key its rows are sealed under a key the
+     * group cannot open — every message it sends goes nowhere. The client
+     * reads the key from the identity directory at every use, so all it
+     * takes is a collect: the same one the pairing screen does, run here
+     * in the background so a device that is already paired keeps up.
+     */
+    func refreshPairing(identityDir: String, relayUrl: String) 
+    
+    /**
      * Ask for session notifications on this device (APNs token as hex,
      * "production" | "sandbox", and which kinds).
      */
@@ -1905,6 +1918,27 @@ open func readAttachment(deviceId: String, path: String)async throws  -> Data  {
             liftFunc: FfiConverterData.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+    
+    /**
+     * Keep this device's pairing state fresh while the client runs.
+     *
+     * The group's key can arrive after the client started: a member hands
+     * it over to a device that joined a group which already had one, and
+     * until that device has the key its rows are sealed under a key the
+     * group cannot open — every message it sends goes nowhere. The client
+     * reads the key from the identity directory at every use, so all it
+     * takes is a collect: the same one the pairing screen does, run here
+     * in the background so a device that is already paired keeps up.
+     */
+open func refreshPairing(identityDir: String, relayUrl: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nia_mobile_fn_method_coreclient_refresh_pairing(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(identityDir),
+        FfiConverterString.lower(relayUrl),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -20788,6 +20822,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_method_coreclient_read_attachment() != 11009) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nia_mobile_checksum_method_coreclient_refresh_pairing() != 19238) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_method_coreclient_register_push_target() != 55186) {
