@@ -39,26 +39,33 @@ and pushes to `main` publish the bundle to Google Play, with a copy per build
 (`nia-<version>-<build>-android-arm64.apk`) and `.sha256`s kept as the
 workflow's artifact.
 
-The tag release (`release.yml`) ships the desktop app only. To put the phone
-build on the release page too, run the **Attach Android APK to a release**
-workflow by hand: give it the release tag and the CI run that holds the
-`android-apk` artifact, and it copies the APK and its checksum onto that
-release. The bytes never leave GitHub — a runner moves them, which is far
-steadier than pushing tens of megabytes out of a home network.
+The tag release (`release.yml`) ships the desktop app and the phone build: it
+calls `android.yml` itself, signs the APK with the release key and puts it on
+the release page beside the desktop downloads, with its `.sha256` beside it.
+The bytes never leave GitHub — a runner moves them, which is far steadier than
+pushing tens of megabytes out of a home network. If a release was published
+without its APK, the **Attach Android APK to a release** workflow can still
+put one on: give it the release tag and the run that holds the `android-apk`
+artifact, and it copies the APK and its checksum onto that release.
 
 The version is the workspace's (`Cargo.toml`); the build number grows with each
-run. Publishing needs the upload key in repository secrets
-(`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
-`ANDROID_KEY_PASSWORD`) so each build installs over the last; without them the
-APK is debug-signed and not published. Locally, `NIA_ANDROID_KEYSTORE` (and
-the three variables beside it) signs `assembleRelease` the same way.
+run. The upload key in repository secrets (`ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`)
+signs the build so each one installs over the last; without them the APK is
+debug-signed — it installs and runs, which is all a development build needs,
+but Google Play never takes it. Locally, `NIA_ANDROID_KEYSTORE` (and the three
+variables beside it) signs `assembleRelease` the same way.
 
 ### Google Play testing
 
 Every Android workflow run also saves an `android-aab` artifact (bundle and
 SHA-256 checksum, retained for 90 days). Builds from `main` or a manual run use
 the release key; pull requests use a debug key and cannot upload to Play.
-The APK and bundle share the same version code, `1000 + GITHUB_RUN_NUMBER`.
+The APK and bundle share the same version code: `2000 + GITHUB_RUN_NUMBER` for
+a CI run, and one derived from the version (`10000000` plus the version's
+numbers) for a release build — so a phone that took a Play testing build can
+still take the released APK over it, and a released APK always installs over
+the one before it.
 Start a **new run**, rather than rerunning an uploaded build, to get a new code.
 
 For the first release, download `android-aab` from Actions and upload the `.aab`

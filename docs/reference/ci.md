@@ -77,7 +77,9 @@ tests), `scripts/ci/test-zgx.sh tests` (integration tests in `apps/zgx/tests/`),
 and `scripts/ci/test-zgx.sh ui` (`zgx test ui` Luau UI tests) on macOS and
 Linux, plus the engine's plugin tests on macOS. Release and beta packaging of
 `apps/zgx` across macOS, Linux, and Windows runs in `zgx-build.yml` (called by
-`release.yml` and `zgx-beta.yml`).
+`release.yml` and `zgx-beta.yml`). A tag release builds the Android APK too
+(`android.yml`), signed with the release key, and puts it on the release page
+beside the desktop downloads.
 
 `Cargo.toml`, `Cargo.lock` and `rust-toolchain.toml` changes run everything
 except a version bump: one that only changes `version = "..."` lines (the
