@@ -653,6 +653,11 @@ RustBuffer uniffi_nia_mobile_fn_method_coreclient_pull_requests(uint64_t ptr, Ru
 uint64_t uniffi_nia_mobile_fn_method_coreclient_read_attachment(uint64_t ptr, RustBuffer device_id, RustBuffer path
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_METHOD_CORECLIENT_REFRESH_PAIRING
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_METHOD_CORECLIENT_REFRESH_PAIRING
+void uniffi_nia_mobile_fn_method_coreclient_refresh_pairing(uint64_t ptr, RustBuffer identity_dir, RustBuffer relay_url, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
 uint64_t uniffi_nia_mobile_fn_method_coreclient_register_push_target(uint64_t ptr, RustBuffer token, RustBuffer environment, RustBuffer prefs
@@ -2337,6 +2342,12 @@ uint16_t uniffi_nia_mobile_checksum_method_coreclient_pull_requests(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_ATTACHMENT
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_ATTACHMENT
 uint16_t uniffi_nia_mobile_checksum_method_coreclient_read_attachment(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_METHOD_CORECLIENT_REFRESH_PAIRING
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_METHOD_CORECLIENT_REFRESH_PAIRING
+uint16_t uniffi_nia_mobile_checksum_method_coreclient_refresh_pairing(void
     
 );
 #endif
