@@ -63,6 +63,8 @@ export interface Request {
   body: unknown;
   /** Peer address, when the adapter knows it — a second throttle dimension. */
   remote?: string;
+  /** The query string, when the adapter has one. */
+  query?: string;
 }
 
 export interface Response {
@@ -440,8 +442,16 @@ function peers(ctx: PairContext, request: Request): Response {
   // The group the key hangs off: the device that opened the group, and the
   // one it was agreed with. Between them the two devices derive the key
   // themselves, so the relay never holds it.
+  //
+  // A device in more than one group asks for the one it means: answering
+  // with the first group alphabetically named the wrong pair for everyone
+  // else, and a device that derived a key from the wrong pair ends up
+  // holding a key that opens nothing.
   const groups = groupsOf(ctx.db, deviceId).sort();
-  const first = groups[0];
+  const asked = new URLSearchParams(request.query ?? "").get("group");
+  const askedGroup = asked === null ? undefined : asked.toLowerCase();
+  const first =
+    askedGroup !== undefined && groups.includes(askedGroup) ? askedGroup : groups[0];
 
   return {
     status: 200,
@@ -506,7 +516,12 @@ function revoke(ctx: PairContext, request: Request): Response {
  *
  * The body is `{group_id, deliveries: [{device_id, wrapped_key}]}`. The caller
  * must be a live member; each addressee must be one too. The relay stores the
- * ciphertext and hands it over once (`GET /pair/keys`); it never holds a key.
+ * ciphertext and hands it over (`GET /pair/keys`); it never holds a key.
+ *
+ * Only the newest delivery per (device, group) is kept: a member that hands
+ * the key over again — because the addressee has not collected it yet, or
+ * because the group was re-keyed — replaces the older one instead of piling
+ * up rows the addressee would have to choose between.
  */
 function deliverKeys(ctx: PairContext, request: Request): Response {
   const deviceId = authenticate(ctx, request);
@@ -524,6 +539,11 @@ function deliverKeys(ctx: PairContext, request: Request): Response {
     `INSERT INTO key_delivery(id, device_id, group_id, wrapped_key, created_at)
      VALUES (?, ?, ?, ?, ?)`,
   );
+  // The newer delivery replaces the older one: the addressee is meant to end
+  // up with the key the group has NOW, not with a choice between two.
+  const replace = ctx.db.prepare(
+    "DELETE FROM key_delivery WHERE device_id = ? AND group_id = ?",
+  );
   const seen = new Set<string>();
   for (const entry of raw) {
     const delivery = requireRecord(entry);
@@ -538,6 +558,7 @@ function deliverKeys(ctx: PairContext, request: Request): Response {
     if (typeof wrappedKey !== "object" || wrappedKey === null || Array.isArray(wrappedKey)) {
       throw new HttpError(400, "wrapped_key must be an object");
     }
+    replace.run(target, groupId);
     insert.run(randomUUID(), target, groupId, JSON.stringify(wrappedKey), now);
     seen.add(target);
   }
@@ -545,10 +566,13 @@ function deliverKeys(ctx: PairContext, request: Request): Response {
 }
 
 /**
- * `GET /pair/keys` — wrapped keys this device hasn't collected yet.
+ * `GET /pair/keys` — the wrapped keys this device may collect.
  *
- * Each delivery is handed out once; the relay marks it consumed. Expired keys
- * (an hour old) are pruned rather than delivered.
+ * A delivery stays available until it is replaced by a newer one or expires
+ * (an hour old): it is the group's key, not a one-off ticket, and a device
+ * that was offline when it was handed over has to be able to pick it up
+ * later. The relay still holds only ciphertext — the addressee alone can
+ * unwrap it.
  */
 const KEY_DELIVERY_TTL_SECS = 60 * 60;
 
@@ -559,7 +583,7 @@ function fetchKeys(ctx: PairContext, request: Request): Response {
     .prepare(
       `SELECT id, group_id, wrapped_key, created_at
          FROM key_delivery
-        WHERE device_id = ? AND consumed_at IS NULL AND created_at > ?
+        WHERE device_id = ? AND created_at > ?
         ORDER BY created_at ASC`,
     )
     .all(deviceId, now - KEY_DELIVERY_TTL_SECS) as {
@@ -568,10 +592,11 @@ function fetchKeys(ctx: PairContext, request: Request): Response {
     wrapped_key: string;
     created_at: number;
   }[];
+  // When the device last collected it: bookkeeping, not a one-shot ticket.
   const consume = ctx.db.prepare("UPDATE key_delivery SET consumed_at = ? WHERE id = ?");
   for (const row of rows) consume.run(now, row.id);
   ctx.db
-    .prepare("DELETE FROM key_delivery WHERE consumed_at IS NOT NULL AND consumed_at <= ?")
+    .prepare("DELETE FROM key_delivery WHERE created_at <= ?")
     .run(now - KEY_DELIVERY_TTL_SECS);
   return {
     status: 200,

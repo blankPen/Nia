@@ -104,6 +104,12 @@ struct PairingFile {
     /// The peers this device has already handed the group key to.
     #[serde(default)]
     key_delivered: Vec<String>,
+    /// The current key came from a member that handed it over — not from
+    /// this device agreeing one with the pair that opened the group. A
+    /// device outside that pair can only get the key this way, so a key
+    /// this device agreed itself is the wrong one.
+    #[serde(default)]
+    key_from_delivery: bool,
 }
 
 fn state_path(identity_dir: &Path) -> PathBuf {
@@ -129,6 +135,12 @@ fn write_state(identity_dir: &Path, state: &PairingFile) -> Result<(), CoreError
         .map_err(|err| CoreError::Internal {
             message: format!("could not serialize the pairing state: {err}"),
         })?;
+    // The client reads this file (the group's key) while it runs, so writing
+    // the same bytes again would only churn it: leave it alone when nothing
+    // changed.
+    if std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
+        return Ok(());
+    }
     std::fs::write(&path, bytes).map_err(|err| CoreError::Storage {
         message: format!("could not write the pairing state: {err}"),
     })?;
@@ -195,7 +207,7 @@ pub(crate) fn client_credentials(identity_dir: &Path) -> CoreResult<zc::Credenti
     })?;
     // The group's key seals every sync payload. Without it the client would
     // hold ciphertext it cannot open, so this is an error, not a warning.
-    let group_key = state
+    state
         .group_key
         .as_deref()
         .and_then(hex32)
@@ -206,7 +218,11 @@ pub(crate) fn client_credentials(identity_dir: &Path) -> CoreResult<zc::Credenti
     Ok(zc::Credentials::Paired {
         device: Arc::new(device),
         group_id,
-        group_key: Some(group_key),
+        // The client reads the key from the file at every use, not from this
+        // snapshot: a member can hand the key over later, and a device that
+        // sealed rows under the old one would send rows the group cannot
+        // open.
+        group_key: zc::GroupKeyHolder::File(state_path(identity_dir)),
     })
 }
 
@@ -340,13 +356,18 @@ pub async fn pairing_collect(
     let dir = PathBuf::from(identity_dir);
     let device = device(&dir)?;
 
+    // The group this device is in, if it knows one: the relay answers with
+    // the key pair of the group asked for (the first one otherwise, which is
+    // the wrong pair for a device in more than one).
+    let known_group = read_state(&dir).group_id;
+
     let (deliveries, peers) = on_runtime({
         let device = device.clone();
         async move {
         let deliveries = zc::pairing::fetch_keys(&relay_url, &device)
             .await
             .map_err(|err| zc::ClientError::Auth(format!("could not collect keys: {err}")))?;
-        let peers = zc::pairing::peers(&relay_url, &device)
+        let peers = zc::pairing::peers(&relay_url, &device, known_group.as_deref())
             .await
             .map_err(|err| zc::ClientError::Auth(format!("could not read peers: {err}")))?;
         Ok((deliveries, peers))
@@ -362,6 +383,7 @@ pub async fn pairing_collect(
         state.group_id = Some(delivery.group_id.clone());
         state.group_key = Some(hex_encode(key.as_bytes()));
         state.awaiting_key = false;
+        state.key_from_delivery = true;
     }
     if state.group_id.is_none() {
         // Membership without a key: the device is in the group but has not
@@ -377,8 +399,33 @@ pub async fn pairing_collect(
         if let Some(partner) = partner_of(&peers, &device) {
             if let Some(key) = agreed_key(&device, &peers, &partner) {
                 state.group_key = Some(hex_encode(key.as_bytes()));
+                state.awaiting_key = false;
+                state.key_from_delivery = false;
             }
         }
+    }
+
+    // A key this device agreed ITSELF, on a group it is not part of the pair
+    // of, is the wrong key: it opens nothing, and every row this device
+    // seals under it is unreadable to the rest of the group. (This is what
+    // an earlier version of the agreement did to a device that joined a
+    // group which already had one — and to the device it left that way.)
+    // Throw it away and wait for a member to hand the real one over.
+    if state.group_key.is_some()
+        && !state.key_from_delivery
+        && !is_pair_member(&peers, &device)
+    {
+        state.group_key = None;
+        state.awaiting_key = true;
+    }
+    // A device that joined a group which already had a key cannot derive
+    // one: a member has to hand it over. Say so, rather than leaving the
+    // device merely unpaired (which reads as "not in a group").
+    if state.group_key.is_none()
+        && state.group_id.is_some()
+        && !is_pair_member(&peers, &device)
+    {
+        state.awaiting_key = true;
     }
     if state.group_id.is_some() {
         write_state(&dir, &state)?;
@@ -402,7 +449,7 @@ pub async fn pairing_peers(
     let peers = on_runtime({
         let device = device.clone();
         async move {
-        zc::pairing::peers(&relay_url, &device)
+        zc::pairing::peers(&relay_url, &device, read_state(&dir).group_id.as_deref())
             .await
             .map_err(|err| zc::ClientError::Auth(format!("could not read peers: {err}")))
         }
@@ -498,15 +545,33 @@ pub fn pairing_unpair(identity_dir: String) -> CoreResult<()> {
 /// The device this one agreed the group key with.
 ///
 /// The relay names both ends of the pair: the device that opened the group
-/// and the device that typed the code. Whichever of the two this device is
-/// not, that is the one.
+/// (the seed) and the device that typed the code (the peer). The group key
+/// is X25519 over THAT pair, so only those two can derive it.
+///
+/// A device that joined the group later is neither of them, and must be
+/// handed the key by a member. Deriving against the peer anyway (which is
+/// what this used to do for any device that was not the peer) produces a
+/// key that opens nothing: the device then seals its rows under a key no
+/// other device has, and every row it sends is unopenable to the rest of
+/// the group.
 fn partner_of(peers: &zc::pairing::Peers, device: &zc::pairing::DeviceIdentity) -> Option<String> {
     let me = device.device_id();
-    match (peers.key_peer.as_deref(), peers.key_seed.as_deref()) {
-        (Some(peer), _) if peer != me => Some(peer.to_owned()),
-        (_, Some(seed)) if seed != me => Some(seed.to_owned()),
+    let seed = peers.key_seed.as_deref();
+    let peer = peers.key_peer.as_deref();
+    match (seed, peer) {
+        (Some(seed), Some(peer)) if seed == me && peer != me => Some(peer.to_owned()),
+        (Some(seed), Some(peer)) if peer == me && seed != me => Some(seed.to_owned()),
         _ => None,
     }
+}
+
+/// Whether this device is one of the two that opened the group.
+///
+/// The group key is X25519 over that pair, so a device outside it can only
+/// get the key from a member.
+fn is_pair_member(peers: &zc::pairing::Peers, device: &zc::pairing::DeviceIdentity) -> bool {
+    let me = device.device_id();
+    peers.key_seed.as_deref() == Some(me) || peers.key_peer.as_deref() == Some(me)
 }
 
 /// The group key agreed with `partner`, if that device's key-agreement
@@ -545,6 +610,80 @@ mod tests {
         );
     }
 
+    /// The client reads the group's key from the identity directory, not
+    /// from a snapshot taken when it started: a member can hand the key over
+    /// later, and a client that kept the old one would seal its rows under a
+    /// key the group cannot open.
+    #[test]
+    fn the_client_credentials_follow_the_key_in_the_identity_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [7u8; 32];
+        let state = PairingFile {
+            group_id: Some("ab".repeat(16)),
+            group_key: Some(hex_encode(&key)),
+            opening_group: None,
+            awaiting_key: false,
+            key_delivered: Vec::new(),
+            key_from_delivery: true,
+        };
+        write_state(dir.path(), &state).expect("write the state");
+
+        let credentials = client_credentials(dir.path()).expect("the credentials");
+        assert_eq!(credentials.group_key(), Some(key));
+
+        // The key is replaced (a hand-over, a re-key after a revocation).
+        let fresh = [8u8; 32];
+        let mut next = state.clone();
+        next.group_key = Some(hex_encode(&fresh));
+        write_state(dir.path(), &next).expect("write the state");
+        assert_eq!(
+            credentials.group_key(),
+            Some(fresh),
+            "the running client seals under the key the group has now"
+        );
+    }
+
+    #[test]
+    fn only_the_pair_that_opened_the_group_can_agree_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = device(dir.path()).expect("the device");
+        let me = device.device_id().to_owned();
+        let peers = |seed: &str, peer: &str| zc::pairing::Peers {
+            device_id: me.clone(),
+            groups: vec!["ab".repeat(16)],
+            peers: Vec::new(),
+            key_peer: Some(peer.to_owned()),
+            key_seed: Some(seed.to_owned()),
+        };
+
+        // The device that opened the group agrees the key with the one that
+        // typed the code.
+        assert_eq!(
+            partner_of(&peers(&me, "peer"), &device).as_deref(),
+            Some("peer"),
+            "the seed's partner is the peer"
+        );
+        // The device that typed the code agrees it with the one that opened
+        // the group.
+        assert_eq!(
+            partner_of(&peers("seed", &me), &device).as_deref(),
+            Some("seed"),
+            "the peer's partner is the seed"
+        );
+        // A device that joined LATER is neither: the key is X25519 over the
+        // pair that opened the group, so it has to be handed the key by a
+        // member. Agreeing one against the peer anyway produced a key that
+        // opens nothing — and a device that sealed rows under it was
+        // unreadable to the whole group.
+        assert_eq!(
+            partner_of(&peers("seed", "peer"), &device),
+            None,
+            "a late joiner must not agree a key"
+        );
+        assert!(!is_pair_member(&peers("seed", "peer"), &device));
+        assert!(is_pair_member(&peers(&me, "peer"), &device));
+    }
+
     #[test]
     fn the_pairing_state_holds_the_group_and_its_key() {
         let dir = tempfile::tempdir().unwrap();
@@ -554,6 +693,7 @@ mod tests {
             opening_group: None,
             awaiting_key: false,
             key_delivered: Vec::new(),
+            key_from_delivery: true,
         };
         write_state(dir.path(), &state).expect("write the state");
         assert_eq!(read_state(dir.path()).group_id, state.group_id);

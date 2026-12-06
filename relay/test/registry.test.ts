@@ -350,3 +350,56 @@ describe("registry room protocol", () => {
     second.close();
   });
 });
+
+describe("registry push bodies", () => {
+  it("takes a batch bigger than the plain body cap", async () => {
+    // A full re-seed of a busy workspace is ~100 KB of rows in one batch.
+    // The plain 64 KB body cap used to refuse it — by killing the socket,
+    // which the client cannot tell from a network failure, so it retried
+    // the same oversized batch forever and nothing behind it moved.
+    const ops = Array.from({ length: 400 }, (_, index) => ({
+      kind: "chats",
+      id: `big-${index}`,
+      op: "upsert",
+      hlc: hlc(NOW * 1000 + index, 0, current!.b.deviceId),
+      set: { title: `chat ${index} ${"x".repeat(400)}` },
+    }));
+    const body = JSON.stringify({ batch: "b-big", ops });
+    assert.ok(body.length > 64 * 1024, "the body must be over the plain cap");
+
+    const response = await fetch(`${current!.base}/registry/${GROUP}/push`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token(current!.b)}`,
+      },
+      body,
+    });
+    assert.equal(response.status, 200);
+    const ack = (await response.json()) as { applied: number };
+    assert.equal(ack.applied, ops.length);
+  });
+
+  it("refuses a body over the registry cap with 413, not a dropped socket", async () => {
+    const ops = Array.from({ length: 400 }, (_, index) => ({
+      kind: "chats",
+      id: `huge-${index}`,
+      op: "upsert",
+      hlc: hlc(NOW * 1000 + index, 0, current!.b.deviceId),
+      set: { title: "y".repeat(64 * 1024) },
+    }));
+    const response = await fetch(`${current!.base}/registry/${GROUP}/push`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token(current!.b)}`,
+      },
+      body: JSON.stringify({ batch: "b-huge", ops }),
+    });
+    // The client has to be able to SEE this: a dropped socket looks like a
+    // network failure, and the client retries the same body forever.
+    assert.equal(response.status, 413);
+    const body = (await response.json()) as { error: string };
+    assert.match(body.error, /too large/);
+  });
+});

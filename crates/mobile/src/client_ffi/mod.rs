@@ -63,7 +63,12 @@ where
 #[derive(uniffi::Object)]
 pub struct CoreClient {
     pub(crate) client: zc::Client,
+    /// Stops the background pairing refresh when the client shuts down.
+    pairing_refresh: tokio_util::sync::CancellationToken,
 }
+
+/// How often a paired device refreshes its pairing state.
+const PAIRING_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[allow(dead_code)] // consumed in Rust by the layout engine
 impl CoreClient {
@@ -93,13 +98,22 @@ impl CoreClient {
         // The paired credentials come from the identity directory, not from
         // the platform: the private keys never cross the FFI boundary.
         let identity_dir = config.identity_dir.clone();
+        let relay_url = config.edge_url.clone();
+        let paired = matches!(credentials, Credentials::Paired);
         let credentials = credentials.into_client(Path::new(&identity_dir))?;
         let client = zc::Client::new(
             config.into(),
             credentials,
             Arc::new(ListenerBridge(listener)),
         )?;
-        Ok(Arc::new(Self { client }))
+        let client = Arc::new(Self {
+            client,
+            pairing_refresh: tokio_util::sync::CancellationToken::new(),
+        });
+        if paired {
+            client.refresh_pairing(identity_dir, relay_url);
+        }
+        Ok(client)
     }
 
     pub fn is_demo(&self) -> bool {
@@ -120,7 +134,30 @@ impl CoreClient {
 
     /// Stop all background work (sign-out). Snapshots stay readable.
     pub fn shutdown(&self) {
+        self.pairing_refresh.cancel();
         self.client.shutdown();
+    }
+
+    /// Keep this device's pairing state fresh while the client runs.
+    ///
+    /// The group's key can arrive after the client started: a member hands
+    /// it over to a device that joined a group which already had one, and
+    /// until that device has the key its rows are sealed under a key the
+    /// group cannot open — every message it sends goes nowhere. The client
+    /// reads the key from the identity directory at every use, so all it
+    /// takes is a collect: the same one the pairing screen does, run here
+    /// in the background so a device that is already paired keeps up.
+    fn refresh_pairing(self: &Arc<Self>, identity_dir: String, relay_url: String) {
+        let cancel = self.pairing_refresh.clone();
+        zc::runtime::handle().spawn(async move {
+            loop {
+                let _ = pairing::pairing_collect(identity_dir.clone(), relay_url.clone()).await;
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(PAIRING_REFRESH_INTERVAL) => {}
+                }
+            }
+        });
     }
 
     // ── workspace reads ────────────────────────────────────────────────────

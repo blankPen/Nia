@@ -206,18 +206,33 @@ impl ChatTransport for NoHttp {
 /// A host relaying a chat: stores nothing, reads and confirms the queue.
 struct Host {
     doc: LoroDoc,
-    relay: RelayHandle,
+    /// The relay layer, when this host is on it.
+    relay: Option<RelayHandle>,
     client: ChatClient,
     sent: Mutex<VersionVector>,
 }
 
 impl Host {
     async fn join(edge: &MockEdge, chat: &str, doc: LoroDoc) -> Self {
+        Self::join_with_key(edge, chat, doc, None).await
+    }
+
+    /// A host that holds the group's key: it opens what the phone sealed.
+    async fn join_with_key(
+        edge: &MockEdge,
+        chat: &str,
+        doc: LoroDoc,
+        key: Option<nia_client::pairing::GroupKey>,
+    ) -> Self {
         let sink = Arc::new(HostSink { doc: doc.clone() });
         let relay = RelayHandle::spawn(HOST, sink.clone(), RelayPolicy { confirm_queue: true });
         relay.set_hello(true, true);
         relay.set_host(Some(HOST.into()));
         let url = format!("{}/chat2/{chat}/ws?device={HOST}", edge.edge_url().replacen("http", "ws", 1));
+        let group_key = key.map(|key| {
+            Arc::new(nia_sync::cipher::StaticGroupKey(Some(*key.as_bytes())))
+                as Arc<dyn nia_sync::cipher::GroupKeySource>
+        });
         let client = ChatClient::connect_via_relay(
             Arc::new(StaticUrl(url)),
             sink,
@@ -225,11 +240,41 @@ impl Host {
             HOST,
             0,
             Arc::new(NoHttp),
-            Some(relay.clone()), None,)
+            Some(relay.clone()), group_key,)
         .await
         .expect("host joins");
         let sent = Mutex::new(doc.oplog_vv());
-        Self { doc, relay, client, sent }
+        Self { doc, relay: Some(relay), client, sent }
+    }
+
+    /// A host on the socketless path: it reads the room's STORED rows — the
+    /// ones the relay holds as ciphertext — and opens them with the group's
+    /// key. This is the path a device that joined a group late was broken on:
+    /// its rows went out sealed under a key nobody else held.
+    async fn join_stored_rows(
+        edge: &MockEdge,
+        chat: &str,
+        doc: LoroDoc,
+        key: Option<nia_client::pairing::GroupKey>,
+    ) -> Self {
+        let sink = Arc::new(HostSink { doc: doc.clone() });
+        let url = format!("{}/chat2/{chat}/ws?device={HOST}", edge.edge_url().replacen("http", "ws", 1));
+        let group_key = key.map(|key| {
+            Arc::new(nia_sync::cipher::StaticGroupKey(Some(*key.as_bytes())))
+                as Arc<dyn nia_sync::cipher::GroupKeySource>
+        });
+        let client = ChatClient::connect_via_relay(
+            Arc::new(StaticUrl(url)),
+            sink,
+            Arc::new(NoHttp),
+            HOST,
+            0,
+            Arc::new(NoHttp),
+            None, group_key,)
+        .await
+        .expect("host joins");
+        let sent = Mutex::new(doc.oplog_vv());
+        Self { doc, relay: None, client, sent }
     }
 
     /// One reply, relayed: down the room and not stored.
@@ -241,7 +286,9 @@ impl Host {
         let mut sent = self.sent.lock().unwrap();
         let bytes = self.doc.export(ExportMode::updates(&sent)).unwrap();
         *sent = self.doc.oplog_vv();
-        self.relay.local_update(bytes, true);
+        if let Some(relay) = &self.relay {
+            relay.local_update(bytes, true);
+        }
     }
 
     /// This host's doc holds a message with this text, however it was written: a
@@ -303,6 +350,64 @@ fn phone_at(edge: &str, dir: &Path, relay_layer: bool) -> Client {
 
 fn phone(edge: &MockEdge, dir: &Path) -> Client {
     phone_at(&edge.edge_url(), dir, true)
+}
+
+/// A phone that is paired: it holds the group's key, so what it sends is
+/// sealed with it — and only a device holding the same key can open it.
+fn paired_phone(edge: &MockEdge, dir: &Path, key: nia_client::pairing::GroupKey) -> Client {
+    let mut config = ClientConfig::new(edge.edge_url(), dir);
+    config.device_id = PHONE.into();
+    config.device_name = "Paired iPhone".into();
+    config.relay_layer = true;
+    Client::new(
+        config,
+        Credentials::Paired {
+            device: Arc::new(nia_client::pairing::DeviceIdentity::generate()),
+            group_id: "org-1".into(),
+            group_key: nia_client::GroupKeyHolder::Fixed(Some(key)),
+        },
+        Arc::new(NullListener),
+    )
+    .unwrap()
+}
+
+/// The phone's identity directory, with the group's key in it. This is what
+/// the pairing service writes, and what the client reads the key from.
+fn write_pairing_file(path: &Path, key: &nia_client::pairing::GroupKey) {
+    let hex: String = key
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::write(
+        path,
+        format!(r#"{{"groupId":"org-1","groupKey":"{hex}"}}"#),
+    )
+    .unwrap();
+}
+
+/// A paired phone that reads its key from the identity directory, the way a
+/// phone does: a key handed over later takes effect without a restart.
+fn paired_phone_from_file(
+    edge: &MockEdge,
+    dir: &Path,
+    pairing: &Path,
+    relay_layer: bool,
+) -> Client {
+    let mut config = ClientConfig::new(edge.edge_url(), dir);
+    config.device_id = PHONE.into();
+    config.device_name = "Paired iPhone".into();
+    config.relay_layer = relay_layer;
+    Client::new(
+        config,
+        Credentials::Paired {
+            device: Arc::new(nia_client::pairing::DeviceIdentity::generate()),
+            group_id: "org-1".into(),
+            group_key: nia_client::GroupKeyHolder::File(pairing.to_path_buf()),
+        },
+        Arc::new(NullListener),
+    )
+    .unwrap()
 }
 
 fn texts(session: &SessionHandle) -> Vec<String> {
@@ -454,6 +559,122 @@ async fn a_phone_with_the_layer_says_so_and_one_without_sends_what_shipped_phone
     assert!(hello.get("relay").is_none() && hello.get("gen").is_none() && hello.get("relaying").is_none(), "{hello}");
     eventually("its pull", 10, || !edge.pulls("legacy").is_empty()).await;
     assert!(!edge.pulls("legacy")[0].contains("relay="), "{:?}", edge.pulls("legacy"));
+    leave(client);
+}
+
+// ── a paired phone and a paired host ─────────────────────────────────────────
+
+/// A paired phone and a paired host: the cross-device message path with
+/// pairing switched on. The phone's message reaches the host, and what the
+/// host writes comes back — the whole way a phone and a desktop talk to each
+/// other, over the relay, with the group's key in play.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paired_phone_and_a_paired_host_exchange_sealed_messages() {
+    let _serial = SERIAL.lock().await;
+    let chat = "paired";
+    let edge = MockEdge::start_relay().await;
+    let _registry = Registry::start(&edge, &[chat_row(chat, 3, false)], true).await;
+    let key = nia_client::pairing::GroupKey::random();
+    let host = Host::join_with_key(&edge, chat, LoroDoc::new(), Some(key.clone())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = paired_phone(&edge, dir.path(), key);
+    registered(&client, chat).await;
+    let session = client.open_session(chat).unwrap();
+    session.set_view_attached(true);
+    eventually("the phone in the room", 10, || {
+        !edge.hellos(chat).is_empty() && session.composer().room.connected
+    })
+    .await;
+
+    // The phone's message reaches the host: it went out sealed, and the
+    // host opened it.
+    session
+        .send(SendRequest::text("hello from the phone"))
+        .unwrap();
+    eventually("the host to read the message", 15, || {
+        host.received("hello from the phone")
+    })
+    .await;
+
+    // And what the host writes comes back, sealed the same way.
+    host.say("r1", "hello from the host");
+    eventually("the reply", 10, || shows(&session, "hello from the host")).await;
+    host.leave().await;
+    leave(client);
+}
+
+/// A phone whose key does not match the group's is not a phone with a slow
+/// connection: its rows are sealed under a key nobody else holds, and the
+/// host cannot open them. The room must not tear itself down over it (that
+/// is what had the desktop reconnecting every 250 ms), and once the member
+/// hands the group's key over — the phone reads its key from the identity
+/// directory, so the new one takes effect at once — its messages arrive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_that_is_handed_the_right_key_later_starts_being_read() {
+    let _serial = SERIAL.lock().await;
+    let broken = "wrong-key";
+    let fresh = "right-key";
+    let edge = MockEdge::start_relay().await;
+    // The socketless path: what the phone sends is stored by the room, and
+    // the host reads it back from there.
+    edge.set_relay_layer(false);
+    let _registry = Registry::start(
+        &edge,
+        &[chat_row(broken, 3, false), chat_row(fresh, 3, false)],
+        false,
+    )
+    .await;
+    let key = nia_client::pairing::GroupKey::random();
+    let other = nia_client::pairing::GroupKey::random();
+    let host = Host::join_stored_rows(&edge, broken, LoroDoc::new(), Some(key.clone())).await;
+    let fresh_host = Host::join_stored_rows(&edge, fresh, LoroDoc::new(), Some(key.clone())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pairing.json");
+    write_pairing_file(&path, &other);
+    let client = paired_phone_from_file(&edge, dir.path(), &path, false);
+    registered(&client, broken).await;
+    let session = client.open_session(broken).unwrap();
+    session.set_view_attached(true);
+    eventually("the phone in the room", 10, || {
+        !edge.hellos(broken).is_empty() && session.composer().room.connected
+    })
+    .await;
+
+    session
+        .send(SendRequest::text("sealed for another group"))
+        .unwrap();
+    eventually("the host to count the unreadable row", 15, || {
+        host.client.stats().unreadable_rows >= 1
+    })
+    .await;
+    assert!(
+        !host.received("sealed for another group"),
+        "a row sealed under another key is never applied"
+    );
+    assert!(
+        host.client.stats().connected,
+        "the room is still standing after a row it cannot open"
+    );
+
+    // The member hands the group's key over: the phone's identity directory
+    // changes, and the client reads the key from it at every use. The next
+    // message goes out sealed with the group's key, and the host opens it.
+    write_pairing_file(&path, &key);
+    let session = client.open_session(fresh).unwrap();
+    session.set_view_attached(true);
+    eventually("the phone in the second room", 10, || {
+        session.composer().room.connected
+    })
+    .await;
+    session
+        .send(SendRequest::text("sealed for the group"))
+        .unwrap();
+    eventually("the host to read it", 15, || {
+        fresh_host.received("sealed for the group")
+    })
+    .await;
+    fresh_host.leave().await;
+    host.leave().await;
     leave(client);
 }
 

@@ -47,7 +47,8 @@ pub mod workspace;
 
 pub use client::{Client, NewSession, PRELOAD_CAP, PushPrefs, SessionTarget, WARM_SESSION_CAP};
 pub use config::{
-    ClientConfig, Credentials, DemoFixture, DemoOptions, StreamSpeed, TranscriptScale,
+    ClientConfig, Credentials, DemoFixture, DemoOptions, GroupKeyHolder, StreamSpeed,
+    TranscriptScale,
 };
 pub use connectivity::{Connectivity, ConnectivityState, SendState};
 pub use error::ClientError;

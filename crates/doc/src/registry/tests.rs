@@ -3272,3 +3272,75 @@ fn a_cloud_agent_choice_made_elsewhere_keeps_the_others() {
     assert_eq!(choices.nia_mcp_only, Some(true));
     assert_eq!(choices.code_mode, Some(false));
 }
+
+#[test]
+fn a_big_batch_is_chunked_by_bytes_not_only_by_op_count() {
+    // The relay's push route reads the body under a byte cap, and a body
+    // over it is refused — a refused batch is a PERMANENT wedge (error
+    // frames carry no batch id), so the client has to keep every batch
+    // small enough to be accepted. The op cap alone did not: 400 chat and
+    // session rows are ~96 KB, over the cap the relay read bodies under.
+    let mut doc = RegistryDoc::new("a");
+    let ops: Vec<RowOp> = (0..400)
+        .map(|index| RowOp {
+            kind: "chats".into(),
+            id: format!("chat-{index}"),
+            op: OpKind::Upsert,
+            set: Some(
+                [(
+                    "title".to_string(),
+                    Value::String("x".repeat(200)),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            hlc: hlc(1_000 + index),
+            clocks: None,
+        })
+        .collect();
+    doc.enqueue_ops(ops);
+
+    let batches = doc.take_pushable();
+    assert!(batches.len() > 1, "400 rows must not ride in one batch");
+    let mut total = 0usize;
+    for batch in &batches {
+        let body = serde_json::json!({ "batch": batch.batch, "ops": batch.ops }).to_string();
+        assert!(
+            body.len() <= MAX_BATCH_BYTES + 1024,
+            "a batch body of {} bytes is over the cap",
+            body.len()
+        );
+        total += batch.ops.len();
+    }
+    assert_eq!(total, 400, "chunking must not lose an op");
+}
+
+#[test]
+fn an_op_over_the_rooms_per_op_cap_is_dropped_on_its_own() {
+    // The room rejects a batch that holds an oversized op, and with it the
+    // WHOLE batch — the same permanent wedge. One op that does not fit is
+    // dropped instead, so the queue behind it keeps moving.
+    let mut doc = RegistryDoc::new("a");
+    let huge = RowOp {
+        kind: "chats".into(),
+        id: "chat-huge".into(),
+        op: OpKind::Upsert,
+        set: Some(
+            [(
+                "title".to_string(),
+                Value::String("x".repeat(MAX_OP_BYTES + 1)),
+            )]
+            .into_iter()
+            .collect(),
+        ),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let small = upsert(&[("title", Value::String("small".into()))], 1_001);
+    doc.enqueue_ops(vec![huge, small]);
+
+    let batches = doc.take_pushable();
+    assert_eq!(batches.len(), 1, "the small op keeps its own batch");
+    assert_eq!(batches[0].ops.len(), 1, "only the oversized op is dropped");
+    assert_eq!(batches[0].ops[0].id, "chat-1");
+}

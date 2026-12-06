@@ -599,6 +599,7 @@ impl Actor {
         // network still waited out the full accumulated delay.
         let mut wake = crate::wake::subscribe();
         let mut online = crate::wake::subscribe_online();
+        let mut path = crate::wake::subscribe_path();
         loop {
             if *self.shutdown.borrow() {
                 return;
@@ -626,7 +627,10 @@ impl Actor {
                     tracing::warn!(error = %err, attempt, "registry dial failed; backing off");
                     self.note_failure(format!("dial failed: {err}"));
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
+                    match self
+                        .wait_backoff(&mut wake, &mut online, &mut path, backoff, true)
+                        .await
+                    {
                         Waited::Shutdown => return,
                         Waited::Woke => backoff = BACKOFF_BASE,
                         Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
@@ -641,7 +645,10 @@ impl Actor {
                     tracing::warn!(attempt, "registry dial timed out; backing off");
                     self.note_failure("dial timed out".into());
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
+                    match self
+                        .wait_backoff(&mut wake, &mut online, &mut path, backoff, true)
+                        .await
+                    {
                         Waited::Shutdown => return,
                         Waited::Woke => backoff = BACKOFF_BASE,
                         Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
@@ -690,7 +697,14 @@ impl Actor {
                     // (≤16s), so a WS-hostile network degrades to polling
                     // instead of silence.
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
+                    // A session that joined and then broke is not a network
+                    // problem: a sibling's successful dial neither cuts the
+                    // wait nor clears the penalty.
+                    let forgive_on_wake = !joined;
+                    match self
+                        .wait_backoff(&mut wake, &mut online, &mut path, backoff, forgive_on_wake)
+                        .await
+                    {
                         Waited::Shutdown => return,
                         Waited::Woke => backoff = BACKOFF_BASE,
                         Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
@@ -711,16 +725,27 @@ impl Actor {
     /// success, or shutdown. While the OS reports no network path, the wait
     /// parks on the event buses (with a coarse safety timer) instead of
     /// burning dial attempts that cannot succeed.
+    ///
+    /// `forgive_on_wake` says whether the last failure was a NETWORK one
+    /// (a dial that never got through). Only then does a sibling's
+    /// successful dial — which says the network is fine, not that this
+    /// failure was a fluke — cut the wait short and clear the penalty. A
+    /// session that JOINED and then broke is not a network problem, and
+    /// letting every sibling's dial clear its penalty is what let a
+    /// connect-and-die room hot-loop at 250 ms.
     async fn wait_backoff(
         &mut self,
         wake: &mut tokio::sync::broadcast::Receiver<()>,
         online: &mut tokio::sync::broadcast::Receiver<()>,
+        path: &mut tokio::sync::broadcast::Receiver<()>,
         wait: Duration,
+        forgive_on_wake: bool,
     ) -> Waited {
         // Drain stale events: only wakes/successes DURING this wait count,
         // or our own last dial would cut every wait to zero.
         while wake.try_recv().is_ok() {}
         while online.try_recv().is_ok() {}
+        while path.try_recv().is_ok() {}
         use std::sync::atomic::Ordering::Relaxed;
         let wait = if crate::wake::path_is_offline() {
             wait.max(OFFLINE_PARK_RECHECK)
@@ -730,15 +755,42 @@ impl Actor {
         self.stats
             .retry_at_ms
             .store(epoch_ms() + wait.as_millis() as i64, Relaxed);
-        let waited = tokio::select! {
-            _ = tokio::time::sleep(wait) => Waited::Elapsed,
-            _ = wake.recv() => Waited::Woke,
-            _ = online.recv() => Waited::Woke,
-            _ = self.shutdown.changed() => {
-                if *self.shutdown.borrow() {
-                    Waited::Shutdown
-                } else {
-                    Waited::Elapsed
+        // One deadline for the whole wait: an event that is ignored must not
+        // restart the clock.
+        let deadline = tokio::time::Instant::now() + wait;
+        let waited = loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => break Waited::Elapsed,
+                res = wake.recv() => {
+                    if res.is_err() {
+                        break Waited::Elapsed;
+                    }
+                    break Waited::Woke;
+                }
+                // The OS path came back: the network really did move.
+                res = path.recv() => {
+                    if res.is_err() {
+                        break Waited::Elapsed;
+                    }
+                    break Waited::Woke;
+                }
+                res = online.recv() => {
+                    if res.is_err() {
+                        break Waited::Elapsed;
+                    }
+                    if forgive_on_wake {
+                        break Waited::Woke;
+                    }
+                    // A sibling's successful dial says nothing about a
+                    // session that joined and broke: keep waiting.
+                    continue;
+                }
+                _ = self.shutdown.changed() => {
+                    if *self.shutdown.borrow() {
+                        break Waited::Shutdown;
+                    } else {
+                        break Waited::Elapsed;
+                    }
                 }
             }
         };

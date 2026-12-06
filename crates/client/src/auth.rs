@@ -95,7 +95,7 @@ mod tests {
         let credentials = crate::config::Credentials::Paired {
             device: device.clone(),
             group_id: "11".repeat(16),
-            group_key: None,
+            group_key: crate::config::GroupKeyHolder::Fixed(None),
         };
         let tokens = TokenProvider::new(&credentials);
         let bearer = tokens.bearer().await.unwrap();
