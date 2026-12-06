@@ -39,6 +39,13 @@ and pushes to `main` publish the bundle to Google Play, with a copy per build
 (`nia-<version>-<build>-android-arm64.apk`) and `.sha256`s kept as the
 workflow's artifact.
 
+The tag release (`release.yml`) ships the desktop app only. To put the phone
+build on the release page too, run the **Attach Android APK to a release**
+workflow by hand: give it the release tag and the CI run that holds the
+`android-apk` artifact, and it copies the APK and its checksum onto that
+release. The bytes never leave GitHub — a runner moves them, which is far
+steadier than pushing tens of megabytes out of a home network.
+
 The version is the workspace's (`Cargo.toml`); the build number grows with each
 run. Publishing needs the upload key in repository secrets
 (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
