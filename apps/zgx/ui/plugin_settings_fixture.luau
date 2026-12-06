@@ -5,6 +5,7 @@
 -- kept in `stored` (the plugin's `.settings.json`, which outlives it being
 -- turned off) and published back with the defaults filled in, as
 -- src/plugins/settings.rs does. What tests/plugin_settings.test.luau drives.
+require("@app/test_english")
 
 local node = require("./shell_fixture")
 require("@app/screens/plugins")

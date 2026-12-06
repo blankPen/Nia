@@ -1,6 +1,7 @@
 -- The shell's screen boundary on its own, for tests/shell_in_place.test.luau:
 -- a module that isn't there and a screen that throws as it's built each
 -- show what failed in their place, and what stands beside them goes on.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

@@ -2,6 +2,7 @@
 -- plugin adds (a "Focus" button), for src/shell_tests.rs and a look: their
 -- island of glass shows while they stand on art and hold anything. The
 -- command `art` takes the picture away (a session's page).
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

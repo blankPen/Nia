@@ -3,6 +3,7 @@
 -- screens/plugins loaded, the host's lists made up here and the host's
 -- windows stubbed. `ui.command`s change the lists as the engine would. What
 -- tests/waiting_toasts.test.luau and src/waiting_toast_tests.rs drive.
+require("@app/test_english")
 
 local node = require("./shell_fixture")
 local plugins = require("@app/screens/plugins/state")

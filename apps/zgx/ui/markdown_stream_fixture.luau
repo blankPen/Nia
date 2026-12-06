@@ -3,6 +3,7 @@
 -- checks against the whole text's parse, and tests/streaming_cost.rs times
 -- a chunk at a time. Each check leaves "ok" or what went wrong in
 -- `check.result`.
+require("@app/test_english")
 
 local Source = require("@ds/math_source")
 local MarkdownFind = require("@ds/markdown_find")

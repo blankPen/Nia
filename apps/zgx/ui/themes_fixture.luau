@@ -6,6 +6,7 @@
 -- stubbed to change this data as the host does (its Rust tests run the real
 -- thing). Settings' route picks the page: Themes, or Appearance for any
 -- other.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

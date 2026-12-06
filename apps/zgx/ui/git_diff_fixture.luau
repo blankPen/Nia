@@ -2,6 +2,7 @@
 -- tests/git_diff.test.luau: its colours (ds/syntax's highlighters), its
 -- lines side by side, a hunk's header. What they came to is said as text
 -- (`#hl`, `#pairs`), the header drawn as it is.
+require("@app/test_english")
 
 local ds = require("@ds")
 ds.setup()

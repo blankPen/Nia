@@ -3,6 +3,7 @@
 -- "collapsed" in a zero-width clipped column (the sidebar folded);
 -- "scrolled" in a list, scrolled out of view; "outside" past the window's
 -- edge; "none" with no ring at all.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

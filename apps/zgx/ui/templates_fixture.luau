@@ -3,6 +3,7 @@
 -- drives. What the host would publish is set here; what the page asks is
 -- stubbed to change this data as the host would, and `ui.command`s change it
 -- as an agent's work would (a template made, one breaking).
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

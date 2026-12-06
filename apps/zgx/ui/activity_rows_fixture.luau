@@ -1,6 +1,7 @@
 -- An open group of tool calls alone, for what a row costs to build
 -- (src/activity_cost_tests.rs `activity_row_cost`): `bench.rows` calls,
 -- closed, of the kinds a reply's are, in a window tall enough to show them.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

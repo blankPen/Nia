@@ -9,6 +9,7 @@
 -- switch the theme and stream a reply that shows a picture.
 --
 --   ./target/release/nia-zgx fixture=reply_pictures_fixture.luau --inspect
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

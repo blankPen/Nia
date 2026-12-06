@@ -1,4 +1,6 @@
 -- Real shell, panel tabs and composers over the in-memory files host.
+require("@app/test_english")
+
 local stub = require("@app/files_stub")
 -- The terminals `@` asks for: none open here (screens/panel/terminal_api).
 local tapi = require("@app/screens/panel/terminal_api") :: any

@@ -1,5 +1,6 @@
 -- A visual whose script is still being read (src/visuals_tests.rs): a test
 -- has no engine, so the read waits, as a slow device's does.
+require("@app/test_english")
 
 local ds = require("@ds")
 ds.setup()

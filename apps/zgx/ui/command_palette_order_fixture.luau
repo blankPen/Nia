@@ -2,6 +2,7 @@
 -- call (as the app's are: sessions come and go), for
 -- tests/command_palette_order.test.luau. Narrowing a search keeps the
 -- previous hits, which then are not in the new list.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

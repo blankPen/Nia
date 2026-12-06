@@ -1,4 +1,6 @@
 -- Settings → Voice alone, the host played by the test (tests/dictation.rs).
+require("@app/test_english")
+
 local ds = require("@ds")
 ds.setup()
 local prefs = require("@app/screens/settings/prefs")
