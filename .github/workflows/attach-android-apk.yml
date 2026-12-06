@@ -41,14 +41,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
           ls -la apk
           cd apk
           # The sidecar names the file bare, so check it where it lies.
           sha256sum -c *.sha256
-          gh release upload "$TAG" *.apk *.apk.sha256 --clobber
+          # No checkout here, so name the repo instead of letting gh read git.
+          gh release upload "$TAG" *.apk *.apk.sha256 --clobber --repo "$REPO"
       - name: the release carries it now
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
-        run: gh release view "$TAG" --json assets --jq '.assets[] | "\(.name)  \(.size)"'
+          REPO: ${{ github.repository }}
+        run: gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | "\(.name)  \(.size)"'
