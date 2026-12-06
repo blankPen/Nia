@@ -22,14 +22,6 @@ local refuse = ui.state("settings_stub_refuse", false)
 -- the engine's own words, said as words the page knows).
 local refuse_word = ui.state("settings_stub_refuse_word", "refused")
 local about_next = ui.state("settings_stub_about_next", "ok")
--- The group's signing keys: "some" (this computer's, one new on another
--- device, one revoked; listed out of order) or "none".
-local keys_mode = ui.state("settings_stub_keys", "some")
-local signing_keys = {
-	{ key = "k_dev", fingerprint = "9f3a 21c0 77be 04d1 aa10 bb20 cc30 dd40", device_name = "dev", device_id = "d_dev", this_device = false, created_at = 1793600000 },
-	{ key = "k_old", fingerprint = "0b0b 1c1c 2d2d 3e3e 4f4f 5a5a 6b6b 7c7c", device_name = "old-laptop", device_id = "d_old", this_device = false, created_at = 1780000000, revoked_at = 1785000000 },
-	{ key = "k_mac", fingerprint = "a1b2 c3d4 e5f6 0718 2930 4a5b 6c7d 8e9f", device_name = "Ada's MacBook Pro", device_id = "d_mac", this_device = true, created_at = 1790000000 },
-}
 -- The relay's address, as Settings keeps it, and what it answers: "relay",
 -- "no_relay" or "offline" (a host named "offline.example" answers nothing,
 -- "notrelay.example" something that isn't a relay).
@@ -112,24 +104,6 @@ local answers: { [string]: (arg: any) -> any } = {
 			elseif arg.op == "inputs" then {}
 			else nil)
 	end,
-	["devices.signing_keys"] = function()
-		if keys_mode:peek() == "none" then
-			return settled({ keys = {}, new_keys = {} })
-		end
-		local out = {}
-		for _, k in signing_keys do
-			table.insert(out, table.clone(k))
-		end
-		return settled({ keys = out, new_keys = { "k_dev" } })
-	end,
-	["devices.revoke_key"] = function(key: string)
-		for _, k in signing_keys do
-			if k.key == key then
-				k.revoked_at = 1793700000
-			end
-		end
-		return settled(true)
-	end,
 	-- The relay's address (Settings → Devices): the stub keeps it in a
 	-- variable, the way the app keeps it in the engine's data dir.
 	["settings.relay.get"] = function()
@@ -159,15 +133,35 @@ local answers: { [string]: (arg: any) -> any } = {
 		-- The name this device goes by: the relay keeps it, so the group's
 		-- other devices see it.
 		if m == "PairingSetName" then
+			local name = tostring(arg.params.name or "")
+			log(`settings.engine:PairingSetName:{name}`)
 			local r = change(nil)
 			if r.error then
 				return r
 			end
-			local name = tostring(arg.params.name or "")
-			log(`settings.engine:PairingSetName:{name}`)
 			engine.PairingStatus = table.clone(engine.PairingStatus)
 			engine.PairingStatus.name = name
 			return settled({ name = name })
+		end
+		-- Another device's match code: the group it opens.
+		if m == "PairingJoin" then
+			local code = tostring(arg.params.code or "")
+			log(`settings.engine:PairingJoin:{code}`)
+			local r = change(nil)
+			if r.error then
+				return r
+			end
+			return settled({ groupId = "0123456789abcdef", expiresAt = os.time() + 600, needsKey = false })
+		end
+		-- A device taken out of the group.
+		if m == "PairingRevoke" then
+			local id = tostring(arg.params.deviceId or "")
+			log(`settings.engine:PairingRevoke:{id}`)
+			local r = change(nil)
+			if r.error then
+				return r
+			end
+			return settled({ revoked = id, groupIds = { "0123456789abcdef" }, delivered = 0 })
 		end
 		if string.sub(m, 1, 3) == "Set" then
 			local r = change(nil)

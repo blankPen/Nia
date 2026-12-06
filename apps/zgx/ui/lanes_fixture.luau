@@ -4,6 +4,7 @@
 -- with two side chats), the open chat's transcript (two spawn chips), and
 -- what's asked (create, fork, send, watch) are made up here, each call
 -- noted in `calls`.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

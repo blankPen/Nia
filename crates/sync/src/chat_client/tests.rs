@@ -3489,3 +3489,79 @@ async fn an_unpaired_device_pushes_in_the_clear() {
 
     client.shutdown().await;
 }
+
+// ── a row this device cannot open ──────────────────────────────────────────
+
+#[tokio::test(start_paused = true)]
+async fn a_row_sealed_under_another_key_is_skipped_and_the_room_keeps_running() {
+    // A device that joined the group late used to derive the wrong key and
+    // seal its rows under it. Every other device in the group then found a
+    // row it could not open — and tore the session down over it, which was
+    // a 250 ms reconnect loop that never healed: the cursor never moved, so
+    // the room's real content never arrived either.
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _fetch_calls) = fetcher(b"");
+    let ours = [7u8; 32];
+    let theirs = [9u8; 32];
+
+    let server = tokio::spawn(async move {
+        let unreadable = crate::cipher::seal(&theirs, b"sealed elsewhere").unwrap();
+        let readable = crate::cipher::seal(&ours, b"sealed for us").unwrap();
+        serve_join(
+            &mut end,
+            serde_json::json!({"headSeq": 2, "seqFloor": 0, "checkpointSeq": 0,
+                "checkpointSize": 0, "rowCount": 2, "rowBytes": 64}),
+            &[],
+            vec![(1, "dev-b", unreadable), (2, "dev-b", readable)],
+            false,
+        )
+        .await;
+        end
+    });
+
+    let client = ChatClient::connect_with_transport_and_key(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+        None,
+        Some(Arc::new(crate::cipher::StaticGroupKey(Some(ours)))),
+    )
+    .await
+    .expect("join succeeds");
+    let end = server.await.unwrap();
+
+    let mut events = client.events();
+    while client.stats().cursor != 2 {
+        events.recv().await.unwrap();
+    }
+    assert_eq!(
+        *lock(&sink.rows),
+        vec![(b"sealed for us".to_vec(), 2)],
+        "the unreadable row is skipped, the readable one is applied"
+    );
+    let stats = client.stats();
+    assert_eq!(stats.unreadable_rows, 1, "the skipped row is counted");
+    assert!(stats.connected, "the room stays up");
+
+    // The room keeps working: the next live row arrives and lands.
+    send(
+        &end,
+        frame_type::ROW,
+        serde_json::json!({"seq": 3, "device": "dev-b", "batchId": "live"}),
+        &crate::cipher::seal(&ours, b"live").unwrap(),
+    )
+    .await;
+    while client.stats().cursor != 3 {
+        events.recv().await.unwrap();
+    }
+    assert_eq!(
+        *lock(&sink.rows),
+        vec![(b"sealed for us".to_vec(), 2), (b"live".to_vec(), 3)],
+        "the room did not die over the unreadable row"
+    );
+    client.shutdown().await;
+}

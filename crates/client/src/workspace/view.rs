@@ -679,16 +679,19 @@ pub(crate) fn derive(
         .map(|chat| (chat.id.clone(), build_row(chat, &rc, cx)))
         .collect();
 
-    // Active = not archived, top-level, project alive (or projectless).
+    // Active = not archived, top-level.
+    //
+    // A chat whose project row is missing is NOT hidden: the project's row
+    // travels in the same registry as the chat's, and the two arrive
+    // independently — so a chat whose space row has not landed yet (or was
+    // dropped by a registry that fell behind) used to vanish from the
+    // sidebar entirely, and the chat list looked short on one device and
+    // complete on another. The chat shows on its own until its project's
+    // row arrives and it moves into the project.
     let mut active: Vec<&Chat> = state
         .chats
         .iter()
         .filter(|c| !c.archived && c.is_top_level())
-        .filter(|c| {
-            c.space_id
-                .as_deref()
-                .is_none_or(|id| rc.spaces.contains_key(id))
-        })
         .collect();
     sort_recency(&mut active);
     let row = |chat: &Chat| rows[&chat.id].clone();
@@ -774,9 +777,16 @@ pub(crate) fn derive(
             }
         })
         .collect();
+    // Chats with no project, and chats whose project row has not arrived
+    // yet: they belong in the projectless list until their project's row
+    // lands and they move over.
     let projectless: Vec<Arc<SessionRow>> = active
         .iter()
-        .filter(|c| c.space_id.is_none())
+        .filter(|c| {
+            c.space_id
+                .as_deref()
+                .is_none_or(|id| !rc.spaces.contains_key(id))
+        })
         .map(|c| row(c))
         .collect();
 
@@ -938,6 +948,46 @@ mod tests {
         assert_eq!(relative_time_label(now - 34 * 60_000, now), "34m");
         assert_eq!(relative_time_label(now - 4 * 3_600_000 - 1, now), "4h");
         assert_eq!(relative_time_label(now - 2 * 86_400_000, now), "2d");
+    }
+
+    #[test]
+    fn a_chat_whose_project_row_has_not_arrived_is_still_listed() {
+        // The chat row and its project's row travel in the same registry and
+        // arrive independently. A chat whose project row had not landed yet
+        // used to vanish from the sidebar entirely, so the chat list looked
+        // short on one device and complete on another.
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [{"id": "mac", "name": "MacBook", "platform": "macos"}],
+            "spaces": [],
+            "chats": [
+                {"id": "c1", "deviceId": "mac", "spaceId": "web", "archived": false,
+                 "createdAt": "2026-10-19T12:00:00Z"}
+            ],
+            "sessions": []
+        }))
+        .unwrap();
+        let presence = HashMap::new();
+        let snapshot = derive(
+            &state,
+            None,
+            &DeriveContext {
+                self_device_id: "mac",
+                now: Utc::now(),
+                presence: &presence,
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        assert!(
+            snapshot.projectless.iter().any(|row| row.id == "c1"),
+            "the chat is listed until its project's row arrives"
+        );
+        assert!(
+            snapshot.front.recent.iter().any(|row| row.id == "c1"),
+            "and it is on the front page"
+        );
     }
 
     #[test]

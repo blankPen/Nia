@@ -1,5 +1,6 @@
 -- The gallery's Reply pictures page on its own, for
 -- tests/reply_pictures.test.luau's mount check.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

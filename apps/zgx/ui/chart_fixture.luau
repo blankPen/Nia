@@ -2,6 +2,7 @@
 -- gives them), a heading over each and the reply's words under it, for
 -- ds/chart's tests and pictures. `only_<name>` shows one alone; `width_<n>`
 -- narrows the column; `theme_dark` and `theme_light` wear either.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

@@ -3,6 +3,7 @@
 -- thumbnail, an avatar, and a bare `ui.image` cropped with a `fallback` and
 -- without (the dock's thumbnail's shape). Each is cropped, never squeezed:
 -- a circle stays round. For src/picture_aspect_tests.rs.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

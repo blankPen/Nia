@@ -836,8 +836,26 @@ pub async fn set_name(relay_url: &str, device: &DeviceIdentity, name: &str) -> R
 }
 
 /// Every device sharing a group with this one.
-pub async fn peers(relay_url: &str, device: &DeviceIdentity) -> Result<Peers> {
-    let url = relay_endpoint(relay_url, "pair/peers");
+///
+/// `group` names the group whose key pair the answer carries — the relay
+/// answers for the first group otherwise, which is the wrong one for a
+/// device that is in more than one.
+pub async fn peers(
+    relay_url: &str,
+    device: &DeviceIdentity,
+    group: Option<&str>,
+) -> Result<Peers> {
+    let mut url = relay_endpoint(relay_url, "pair/peers");
+    if let Some(group) = group {
+        // A group id is hex; anything else is not one, and the relay only
+        // answers for a group the caller is in.
+        let group = group.trim().to_ascii_lowercase();
+        if !group.is_empty() && group.chars().all(|c| c.is_ascii_hexdigit()) {
+            url.push('?');
+            url.push_str("group=");
+            url.push_str(&group);
+        }
+    }
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     run_pairing(async move {
         let response = crate::auth::http()
@@ -924,7 +942,12 @@ pub async fn deliver_keys(
     .await
 }
 
-/// Wrapped keys waiting for this device (each handed over once).
+/// Wrapped keys waiting for this device.
+///
+/// The relay keeps the newest delivery per group until it is replaced or
+/// expires, so this can answer with a key the device already collected: a
+/// device that was offline when the key was handed over has to be able to
+/// pick it up later.
 pub async fn fetch_keys(relay_url: &str, device: &DeviceIdentity) -> Result<Vec<KeyDelivery>> {
     let url = relay_endpoint(relay_url, "pair/keys");
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
@@ -1045,6 +1068,71 @@ pub(crate) fn base64url_decode(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The group's key, read from a device's pairing file at every use.
+///
+/// A key is not something a client holds for ever: a member hands it over
+/// (a device that joined a group which already had one), and a revocation
+/// re-keys the survivors. Both write the new key to the pairing file, and
+/// both have to take effect in a running client — a snapshot would keep
+/// sealing rows under a key the group no longer has, and every one of them
+/// would be unreadable to the rest of the group.
+///
+/// The file is written by whoever owns the device's identity (the engine on a
+/// desktop, the mobile facade on a phone); only the two fields the sync layer
+/// needs are read here.
+#[derive(Debug, Clone)]
+pub struct PairingFileKeySource {
+    path: std::path::PathBuf,
+}
+
+impl PairingFileKeySource {
+    /// The source for a pairing file at `path`.
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// The file's path.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// The pairing state on disk, if it is there and readable.
+    fn state(&self) -> Option<PairingFileState> {
+        let bytes = std::fs::read(&self.path).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
+/// The two fields of a pairing file the sync layer reads.
+///
+/// The pairing file is written in camel case (the engine and the mobile
+/// facade agree on that); the snake case names are accepted too, so a file
+/// written by an older build still reads.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairingFileState {
+    #[serde(default, alias = "group_id")]
+    group_id: Option<String>,
+    #[serde(default, alias = "group_key")]
+    group_key: Option<String>,
+}
+
+impl nia_sync::cipher::GroupKeySource for PairingFileKeySource {
+    fn group_key(&self) -> Option<[u8; 32]> {
+        let hex = self.state()?.group_key?;
+        let bytes = hex_decode(&hex).ok()?;
+        <[u8; 32]>::try_from(bytes).ok()
+    }
+
+    /// A device that is in a group but holds no key yet must fail loudly
+    /// rather than send in the clear.
+    fn in_group(&self) -> bool {
+        self.state()
+            .and_then(|state| state.group_id)
+            .is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1067,6 +1155,66 @@ mod tests {
         assert_eq!(hex_decode("00FF1A").unwrap(), vec![0x00, 0xff, 0x1a]);
         assert!(hex_decode("abc").is_err());
         assert!(hex_decode("zz").is_err());
+    }
+
+    // --- the key source ---------------------------------------------------
+
+    /// The group's key is read from the pairing file at every use: a key
+    /// that changes while the client runs (a hand-over, a re-key after a
+    /// revocation) has to take effect at once, or the client seals rows the
+    /// group cannot open.
+    #[test]
+    fn the_group_key_source_follows_the_pairing_file() {
+        use nia_sync::cipher::GroupKeySource as _;
+
+        let dir = temp_dir();
+        let path = dir.path().join("pairing.json");
+        let source = PairingFileKeySource::new(path.clone());
+
+        assert!(source.group_key().is_none(), "no file, no key");
+        assert!(!source.in_group());
+
+        let key = [9u8; 32];
+        let write = |key: &[u8; 32]| {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{"groupId":"{}","groupKey":"{}"}}"#,
+                    "ab".repeat(16),
+                    hex_encode(key)
+                ),
+            )
+            .unwrap();
+        };
+        write(&key);
+        assert_eq!(source.group_key(), Some(key));
+        assert!(source.in_group(), "it is in a group");
+
+        let fresh = [3u8; 32];
+        write(&fresh);
+        assert_eq!(
+            source.group_key(),
+            Some(fresh),
+            "a new key takes effect without a restart"
+        );
+    }
+
+    /// The pairing file is written in camel case; an older file in snake
+    /// case still reads.
+    #[test]
+    fn the_group_key_source_reads_both_field_spellings() {
+        use nia_sync::cipher::GroupKeySource as _;
+
+        let dir = temp_dir();
+        let path = dir.path().join("pairing.json");
+        std::fs::write(
+            &path,
+            format!(r#"{{"group_id":"{}","group_key":"{}"}}"#, "ab".repeat(16), hex_encode(&[1u8; 32])),
+        )
+        .unwrap();
+        let source = PairingFileKeySource::new(path);
+        assert_eq!(source.group_key(), Some([1u8; 32]));
+        assert!(source.in_group());
     }
 
     // --- device identity -------------------------------------------------
@@ -1486,7 +1634,7 @@ mod tests {
         )])
         .await;
         let device = identity();
-        let view = peers(&relay, &device).await.unwrap();
+        let view = peers(&relay, &device, None).await.unwrap();
         assert_eq!(view.key_peer.as_deref(), Some("you"));
         assert_eq!(view.key_seed.as_deref(), Some("me"));
         assert_eq!(view.peers[0].kex_pub.as_deref(), Some("aabb"));
@@ -1530,7 +1678,7 @@ mod tests {
         )])
         .await;
         let device = identity();
-        let view = peers(&relay, &device).await.unwrap();
+        let view = peers(&relay, &device, None).await.unwrap();
         assert_eq!(view.device_id, "me");
         assert_eq!(view.groups, vec!["2222".to_owned()]);
         assert_eq!(view.peers.len(), 1);

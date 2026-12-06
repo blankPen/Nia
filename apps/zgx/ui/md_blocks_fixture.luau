@@ -4,6 +4,8 @@
 -- plugins-dev/md-hello loaded or not. `stream` writes more of the last
 -- block, as a reply streaming in does.
 
+require("@app/test_english")
+
 ui.theme.strict("warn")
 local ds = require("@ds")
 ds.setup()

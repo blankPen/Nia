@@ -2,6 +2,7 @@
 -- a short prompt and a single reply made of a collapsed tool group and a
 -- long markdown report with three wide wrapping tables and lists. Used to
 -- verify scrolling up from the end when earlier blocks remount.
+require("@app/test_english")
 
 local PROMPT = "Audit the runtime dependency tree for the worker service and estimate how much memory a native rewrite would save."
 

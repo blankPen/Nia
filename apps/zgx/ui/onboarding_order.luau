@@ -2,6 +2,7 @@
 -- there): the scenarios of tests/onboarding_order.test.luau, and what
 -- failed, one line each, in #result ("ok" when nothing did). Here, beside
 -- app.luau, as a mounted script loads modules from its own directory down.
+require("@app/test_english")
 
 local state = require("@screens/onboarding/state")
 local actions = require("@screens/onboarding/actions")

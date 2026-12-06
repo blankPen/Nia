@@ -10,6 +10,8 @@
 -- pane's width (0: the window's); `git_fixture.light` draws it light;
 -- `git_fixture.scope` opens it to a scope (`data.scope`).
 
+require("@app/test_english")
+
 local ds = require("@ds")
 ds.setup()
 

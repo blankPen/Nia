@@ -29,6 +29,8 @@ const JUMP_THRESHOLD: Duration = Duration::from_secs(5);
 
 static CHANNEL: OnceLock<broadcast::Sender<()>> = OnceLock::new();
 static ONLINE: OnceLock<broadcast::Sender<()>> = OnceLock::new();
+/// The OS network path came back — its own bus, apart from the online one.
+static PATH: OnceLock<broadcast::Sender<()>> = OnceLock::new();
 /// OS-reported network path status. `false` (the default, and the permanent
 /// value on platforms without a path monitor) means "assume a path exists" —
 /// backoff loops behave exactly as before. Only an explicit
@@ -155,6 +157,28 @@ pub fn notify_online() {
     let _ = online_channel().send(());
 }
 
+fn path_channel() -> &'static broadcast::Sender<()> {
+    PATH.get_or_init(|| broadcast::channel(4).0)
+}
+
+/// Subscribe to "the network path came back" events.
+///
+/// The online bus carries two different things: a dial that succeeded
+/// (any socket in this process) and the OS path returning. They are not the
+/// same. A sibling's successful dial says the NETWORK is fine — which is
+/// not the same as saying this client's last failure was a fluke — so a
+/// client whose failure was not a network problem must not take every
+/// sibling's dial as an excuse to retry at once. The path event is the one
+/// that means "the network moved".
+pub fn subscribe_path() -> broadcast::Receiver<()> {
+    path_channel().subscribe()
+}
+
+/// Broadcast that the OS network path returned.
+pub fn notify_path() {
+    let _ = path_channel().send(());
+}
+
 /// Report the OS network-path status (macOS `NWPathMonitor`; other platforms
 /// simply never call this). Two effects:
 ///
@@ -166,6 +190,7 @@ pub fn set_path_online(online: bool) {
     let was_offline = PATH_OFFLINE.swap(!online, Ordering::Relaxed);
     if online && was_offline {
         tracing::info!("wake: network path restored");
+        notify_path();
         notify_online();
     } else if !online && !was_offline {
         tracing::info!("wake: network path lost; parking reconnect backoffs");

@@ -13,6 +13,7 @@
 --
 --   groups.copilot_lands   the Copilot sign-in under way lands: its account
 --   groups.remote          the page shows another device's agents
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

@@ -2,6 +2,7 @@
 -- transcript in it: the chat page's host stood in for (as
 -- ui/chat_fixture.luau does), each session opening on a long conversation.
 -- What src/hit_sweep_tests.rs moves the pointer over.
+require("@app/test_english")
 
 local store = require("@app/screens/chat/store")
 

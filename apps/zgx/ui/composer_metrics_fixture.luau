@@ -1,3 +1,5 @@
+require("@app/test_english")
+
 local ds = require("@ds")
 local Metrics = require("@ds/composer_metrics")
 ds.setup()

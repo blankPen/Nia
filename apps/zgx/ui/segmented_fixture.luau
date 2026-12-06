@@ -2,6 +2,7 @@
 -- widths: filling (a dialog's three equal choices), fixed segments, and
 -- segments as wide as their labels. What tests/segmented.test.luau measures:
 -- the thumb's inset from its track, the same on every side.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

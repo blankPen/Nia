@@ -7,6 +7,7 @@
 -- for, each noted in `calls`. Commands: `many` (300 side chats and 200
 -- subagents), `away` (the device can't be reached), `actions_fail`,
 -- `actions_ok`, `fixture.light` / `fixture.dark`.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

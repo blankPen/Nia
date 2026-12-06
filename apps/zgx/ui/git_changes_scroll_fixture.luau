@@ -1,4 +1,6 @@
 -- Long lines outside the mounted slice must still set the horizontal range.
+require("@app/test_english")
+
 local ds = require("@ds")
 ds.setup()
 local Changes = require("@ds/git_changes")

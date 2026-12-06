@@ -3,6 +3,7 @@
 -- leads, lists, a table) cut by its work (a thought, a group of commands),
 -- far taller than the transcript's estimate for a row not yet measured.
 -- What a reader scrolls up through from its end.
+require("@app/test_english")
 
 local function tool(id: string, verb: string, target: string): any
 	return { id = id, kind = "exec", verb = verb, target = target }

@@ -3,6 +3,7 @@
 -- host's `consent` is set here; its two actions are answered as the engine
 -- would (the decision taken, or "It's mine" making the author you), and
 -- `ui.command`s show another plugin, or this one changed.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

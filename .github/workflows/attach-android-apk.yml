@@ -5,6 +5,10 @@ name: Attach Android APK to a release
 # build next to the desktop ones. The bytes never leave GitHub: a runner
 # reads the artifact and writes the asset, which is far quicker and steadier
 # than pushing tens of megabytes out of a home network.
+#
+# A tag release builds the APK itself and puts it on the release page, so this
+# is for the release that missed it: one published before the release workflow
+# built the phone build, or one whose upload failed.
 
 on:
   workflow_dispatch:

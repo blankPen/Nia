@@ -1,4 +1,6 @@
 -- Composer fixture for capability changes while Auto remains selected.
+require("@app/test_english")
+
 ui.theme.strict("warn")
 local ds = require("@ds")
 local Composer = require("@ds/composer")

@@ -5,6 +5,7 @@
 -- change it as the engine would on its own (a plugin dropped in, a new
 -- version, one edited after it was allowed). Here, beside app.luau, as a
 -- mounted script loads modules from its own directory down.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

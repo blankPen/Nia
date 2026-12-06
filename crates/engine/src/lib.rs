@@ -1285,6 +1285,7 @@ impl Engine {
         std::fs::create_dir_all(&config.data_dir)?;
         update_trial::boot(&config.data_dir)?;
         let auth = Self::build_auth(&config).await;
+        let pairing_watch = watch_pairing_handover(auth.clone());
         let mut auth_state = auth.watch_state();
         let workspace_scope = Self::initial_workspace_scope(&auth);
         let profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
@@ -1355,10 +1356,43 @@ impl Engine {
         }
         tracing::info!("shutting down");
         corruption_watch.abort();
+        pairing_watch.abort();
         server.abort();
         runtime.shutdown().await;
         Ok(())
     }
+}
+
+/// How often a member looks for a device waiting for the group key.
+const PAIRING_HANDOVER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Keep handing the group key to the devices that joined later.
+///
+/// The key of a group that already had one is not derived by the joiner: a
+/// member wraps it to the joiner's key and the relay carries it. Nothing
+/// pushes it — the joiner asks, and a member answers. So a member has to
+/// look, and it has to look on its own: the hand-over rode along with the
+/// pairing panel (an RPC the UI calls), which left a joiner waiting for a
+/// key that only arrived when a human opened the settings on another
+/// device. The engine looks every half minute instead.
+fn watch_pairing_handover(auth: Auth) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if !auth.pairing_enabled() {
+            return;
+        }
+        loop {
+            tokio::time::sleep(PAIRING_HANDOVER_INTERVAL).await;
+            // A device that has never paired has nothing to collect and
+            // nothing to hand over: don't ask the relay on its behalf.
+            let Some(pairing) = auth.pairing() else { continue };
+            if !pairing.looks_for_a_group() {
+                continue;
+            }
+            if let Err(err) = auth.pairing_status().await {
+                tracing::debug!(error = %err, "pairing: the relay did not answer");
+            }
+        }
+    })
 }
 
 /// A docs store that reports corruption while running can't be trusted with

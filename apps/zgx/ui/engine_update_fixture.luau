@@ -2,6 +2,7 @@
 -- `engine.update` as the test sets it, the restart noted in
 -- `test_engine_restarts`, the sessions' chats as `test_engine_chats` says.
 -- Driven by tests/engine_update.test.luau.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

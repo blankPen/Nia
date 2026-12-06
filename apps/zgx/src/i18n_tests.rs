@@ -318,6 +318,9 @@ fn no_this_mac_remains_in_locale_catalogs() {
 fn file_manager_labels_follow_the_host_platform() {
     use zgx_script::{ScriptHost, testing::TestApp};
 
+    // The words read here are English, whatever the Mac's language.
+    zgx::i18n::set_system_languages(|| vec!["en".to_string()]);
+
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("probe.luau");
     std::fs::write(
@@ -381,6 +384,9 @@ return ui.column {
 #[test]
 fn plugins_read_host_platform_for_file_manager_labels() {
     use zgx_script::{Script, ScriptHost, testing::TestApp};
+
+    // The words read here are English, whatever the Mac's language.
+    zgx::i18n::set_system_languages(|| vec!["en".to_string()]);
 
     let dir = tempfile::tempdir().unwrap();
     let app_script = dir.path().join("app.luau");

@@ -1,4 +1,6 @@
 -- Real composer/editor with deterministic host events; never opens a microphone.
+require("@app/test_english")
+
 local ds = require("@ds")
 ds.setup()
 local D = require("@app/screens/chat/dictation")

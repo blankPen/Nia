@@ -113,7 +113,7 @@ Two devices on one machine — the second one needs no interface at all:
 ```bash
 # A: the app, in development mode (the script builds the engine itself)
 NIA_RELAY_URL=http://<relay> scripts/staging-app.sh
-# Then Settings → Devices → "Show a match code", or Settings → Pair.
+# Then Settings → Devices → "View match code", or Settings → Pair.
 
 # B: an engine of its own, with its own data dir
 export NIA_DATA_DIR=/tmp/nia-b NIA_IPC_PORT=27655

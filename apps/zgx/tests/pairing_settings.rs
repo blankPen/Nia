@@ -62,7 +62,7 @@ fn a_non_pairing_engine_shows_no_pairing_section() {
 }
 
 /// A pairing status opens the section: this device's name, the code action and
-/// the join field.
+/// the way to link another device.
 #[test]
 fn a_pairing_status_opens_the_section() {
     let mut app = devices();
@@ -76,15 +76,12 @@ fn a_pairing_status_opens_the_section() {
     assert_eq!(app.error(), None, "the pairing section failed to build");
     let tree = app.tree();
     assert!(tree.contains("This device"), "the status row rendered:\n{tree}");
-    assert!(tree.contains("Show a match code"), "the code action rendered");
-    assert!(
-        tree.contains("Type another device's match code"),
-        "the join action rendered"
-    );
+    assert!(tree.contains("View match code"), "the code action rendered");
+    assert!(tree.contains("Link a device"), "the link action rendered");
 }
 
 /// A match code being shown carries its countdown, and a peer of the group
-/// has its revoke.
+/// stands in the same list as the devices.
 #[test]
 fn a_match_code_and_a_peer_render() {
     let mut app = devices();
@@ -98,16 +95,30 @@ fn a_match_code_and_a_peer_render() {
     set(
         &mut app,
         "settings_pairing_code",
-        r#"{"code":"472913","groupId":"cd34","expiresAt":9999999999}"#,
+        &format!(
+            r#"{{"code":"472913","groupId":"cd34","expiresAt":{}}}"#,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 600
+        ),
     );
-    assert!(app.tree().contains("472913"), "the code line rendered");
-    // A peer of the group, with its revoke.
+    // The code is read out in a dialog of six boxes.
+    set(&mut app, "settings_pairing_code_open", r#"true"#);
+    let tree = app.tree();
+    assert!(tree.contains("Copy the code"), "the code dialog rendered:\n{tree}");
+    assert!(tree.contains("left"), "the code's countdown rendered:\n{tree}");
+    // A peer of the group, in the one list of devices.
     set(
         &mut app,
         "settings_pairing_peers",
-        r#"[{"deviceId":"ef56ef56","name":"Test Phone","lastSeen":1}]"#,
+        r#"[{"deviceId":"ef56ef56","name":"Test Peer","lastSeen":1}]"#,
     );
     let tree = app.tree();
-    assert!(tree.contains("Test Phone"), "the peer row rendered:\n{tree}");
-    assert!(tree.contains("Revoke"), "the peer row's revoke rendered:\n{tree}");
+    assert!(tree.contains("Test Peer"), "the peer row rendered:\n{tree}");
+    assert!(
+        tree.contains("More for Test Peer"),
+        "the peer row's own menu rendered:\n{tree}"
+    );
 }

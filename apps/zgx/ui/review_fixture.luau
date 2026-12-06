@@ -3,6 +3,7 @@
 -- list, a comment opened (`ex_gr_composing`) and made under its lines.
 -- Here, beside app.luau, as a mounted script loads modules from its own
 -- directory down.
+require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")

@@ -1,17 +1,9 @@
 //! Settings' calls (ui/screens/settings): this Mac's settings the engine
 //! keeps (commit credit, where worktrees go, which model names threads, the
-//! relay's address), plugin signing keys, and the device pairing calls.
+//! relay's address), and the device pairing calls.
 //! Each rejects with an outcome word as its `message` (offline, refused,
 //! invalid, failed).
 //!
-//!   devices.signing_keys                { keys = { { key, fingerprint,
-//!                                         device_name, this_device,
-//!                                         created_at, revoked_at? } },
-//!                                         new_keys = { key } }: the keys this
-//!                                         installation's devices sign plugins
-//!                                         and templates with (the engine's
-//!                                         `PluginSigningKey`; times in seconds)
-//!   devices.revoke_key(key)             one of them revoked
 //!   settings.engine({ method, params })  one of the engine's settings
 //!                                         methods (ENGINE_METHODS), its answer
 //!   notifications.get / .set({ desktop?, background_only?, agent_updates? })
@@ -72,28 +64,6 @@ const ENGINE_METHODS: &[&str] = &[
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
-    crate::plugins::app_async_action(&host, "devices.signing_keys", |_| { let allowed = crate::plugins::preview::refuse("devices.signing_keys"); async move {
-        allowed?;
-        let answer = engine::get()
-            .call("PluginSigningKey", json!({ "keys": true }))
-            .await
-            .map_err(|error| engine::outcome(&error))?;
-        Ok(json_value(&signing_keys(&answer)))
-    } });
-    crate::plugins::app_async_action(&host, "devices.revoke_key", |key| {
-        let key = text(&key);
-        { let allowed = crate::plugins::preview::refuse("devices.revoke_key"); async move {
-            allowed?;
-            if key.trim().is_empty() {
-                return Err("invalid".into());
-            }
-            engine::get()
-                .call("PluginSigningKey", json!({ "revoke": key }))
-                .await
-                .map(|_| Value::Bool(true))
-                .map_err(|error| engine::outcome(&error).into())
-        } }
-    });
     // Banners are the engine's (crates/engine desktop_notify): it reads
     // these three from `ui-settings.json` in its data folder whenever one
     // is due, so a change here applies to the next.
@@ -448,52 +418,6 @@ fn sound_file(data: &[u8]) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-/// `PluginSigningKey {keys: true}`'s answer as the scripts read it: each
-/// key's row in snake_case with its times in seconds (the engine's are ms),
-/// and `new_keys` as the keys alone.
-fn signing_keys(answer: &Json) -> Json {
-    let seconds = |ms: &Json| ms.as_f64().map_or(Json::Null, |ms| json!(ms / 1000.0));
-    let keys: Vec<Json> = answer["keys"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .map(|row| {
-                    let mut row = snake(row);
-                    row["created_at"] = seconds(&row["created_at"]);
-                    row["revoked_at"] = seconds(&row["revoked_at"]);
-                    row
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let new_keys: Vec<Json> = answer["new_keys"]
-        .as_array()
-        .map(|rows| rows.iter().filter_map(|row| row["key"].as_str().map(|key| json!(key))).collect())
-        .unwrap_or_default();
-    json!({ "keys": keys, "new_keys": new_keys })
-}
-
-/// An object's keys in snake_case (`joinedAt` → `joined_at`), one level.
-fn snake(item: &Json) -> Json {
-    let Some(map) = item.as_object() else {
-        return item.clone();
-    };
-    let mut out = serde_json::Map::new();
-    for (key, value) in map {
-        let mut name = String::with_capacity(key.len() + 2);
-        for c in key.chars() {
-            if c.is_ascii_uppercase() {
-                name.push('_');
-                name.push(c.to_ascii_lowercase());
-            } else {
-                name.push(c);
-            }
-        }
-        out.insert(name, value.clone());
-    }
-    Json::Object(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,33 +455,6 @@ mod tests {
                 .any(|entry| entry.file_name().to_string_lossy().starts_with(&prefix));
             assert!(!left, "the chime's file should be gone");
         }
-    }
-
-    #[test]
-    fn signing_keys_read_as_the_scripts_do() {
-        let answer = json!({
-            "key": "k1",
-            "registered": true,
-            "new_keys": [{ "key": "k2", "fingerprint": "bbbb", "deviceId": "d2", "createdAt": 2000 }],
-            "keys": [
-                { "key": "k1", "fingerprint": "aaaa", "deviceId": "d1", "createdAt": 1000, "revokedAt": null, "this_device": true, "device_name": "Mac" },
-                { "key": "k3", "fingerprint": "cccc", "deviceId": "d3", "createdAt": 3000, "revokedAt": 4000, "this_device": false, "device_name": "dev" },
-            ],
-        });
-        let read = signing_keys(&answer);
-        assert_eq!(read["new_keys"], json!(["k2"]));
-        assert_eq!(read["keys"][0]["this_device"], true);
-        assert_eq!(read["keys"][0]["created_at"], 1.0);
-        assert_eq!(read["keys"][0]["revoked_at"], Json::Null);
-        assert_eq!(read["keys"][1]["revoked_at"], 4.0);
-        assert_eq!(read["keys"][1]["device_name"], "dev");
-        assert_eq!(read["keys"][1]["device_id"], "d3");
-    }
-
-    #[test]
-    fn keys_read_as_the_scripts_do() {
-        let item = snake(&json!({ "joinedAt": "2026-10-31", "id": "om_1", "expiresAt": 1 }));
-        assert_eq!(item, json!({ "joined_at": "2026-10-31", "id": "om_1", "expires_at": 1 }));
     }
 
     #[test]

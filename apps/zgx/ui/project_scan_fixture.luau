@@ -13,6 +13,7 @@
 --   project_scan.refuse     the next create fails (the old folder's)
 --   project_scan.import     import the ticks, publishing { imported, failed }
 --                           as `project_scan_result`
+require("@app/test_english")
 
 local sessions = require("@account/sessions")
 local projects = require("@account/projects") :: any
