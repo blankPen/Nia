@@ -68,7 +68,7 @@ use base64::Engine as _;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -108,6 +108,24 @@ struct ChatParams {
 #[serde(rename_all = "camelCase")]
 struct ListModelsParams {
     harness: HarnessId,
+    #[serde(default)]
+    force: bool,
+}
+
+/// Where a composer catalog is read: a chat's folder, a project's, or a path,
+/// on this device.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ComposerCatalogParams {
+    harness: HarnessId,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    space_id: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    /// Ask the provider again even when a kept catalog is fresh (a plugin or
+    /// account just changed).
     #[serde(default)]
     force: bool,
 }
@@ -970,6 +988,12 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    /// The composer's kept command/skill lists, by agent and workspace.
+    composer_catalogs: std::sync::Arc<crate::composer_catalogs::ComposerCatalogs>,
+    /// Workspace roots resolved for a composer catalog, briefly: a chat's
+    /// project folder changes rarely, and resolving one runs git.
+    catalog_roots:
+        std::sync::Arc<std::sync::Mutex<HashMap<String, (std::time::Instant, std::path::PathBuf)>>>,
     engine_info: EngineInfo,
 }
 
@@ -1006,6 +1030,38 @@ impl EngineRpc {
             build: Some(crate::build_id().to_owned()),
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
+        let composer_catalogs = std::sync::Arc::new({
+            let data = repos.data_dir().to_path_buf();
+            let registry = registry.clone();
+            crate::composer_catalogs::ComposerCatalogs::new(
+                data,
+                std::sync::Arc::new(
+                    move |harness, root| -> std::pin::Pin<
+                        Box<
+                            dyn std::future::Future<
+                                    Output = crate::composer_catalogs::ComposerCatalog,
+                                > + Send,
+                        >,
+                    > {
+                        let registry = registry.clone();
+                        Box::pin(async move {
+                            match registry.discover_composer_catalog(harness, &root).await {
+                                Ok((commands, skills)) => {
+                                    crate::composer_catalogs::ComposerCatalog {
+                                        commands: commands.map_err(|error| error.to_string()),
+                                        skills: skills.map_err(|error| error.to_string()),
+                                    }
+                                }
+                                Err(error) => crate::composer_catalogs::ComposerCatalog {
+                                    commands: Err(error.to_string()),
+                                    skills: Err(error.to_string()),
+                                },
+                            }
+                        })
+                    },
+                ),
+            )
+        });
         Self {
             voice: sessions.voice_manager(),
             sessions,
@@ -1032,6 +1088,8 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            composer_catalogs,
+            catalog_roots: Default::default(),
             engine_info,
         }
     }
@@ -1216,6 +1274,74 @@ impl EngineRpc {
             }
         }
         self.file_search_root(p).await
+    }
+
+    /// [`Self::catalog_root`], kept briefly: resolving a project chat's folder
+    /// runs git (`worktree list`, `rev-parse`) and canonicalizes paths. The
+    /// composer asks on every open; the folder changes far less often than
+    /// that. `force` (an explicit refresh) reads it again.
+    async fn catalog_root_kept(
+        &self,
+        p: &FileSearchParams,
+        force: bool,
+    ) -> Result<std::path::PathBuf, RpcError> {
+        const KEPT: Duration = Duration::from_secs(15);
+        let mut key = format!(
+            "{}|{}|{}",
+            p.chat_id.as_deref().unwrap_or(""),
+            p.space_id.as_deref().unwrap_or(""),
+            p.path.as_deref().unwrap_or(""),
+        );
+        // A chat's persisted folder is what the resolution reads it from; a
+        // chat moved to another worktree must not get the old one's root back.
+        if let Some(chat_id) = &p.chat_id
+            && let Ok(Some(chat)) = self.workspace.chat(chat_id)
+        {
+            key.push_str("|cwd:");
+            key.push_str(chat.cwd.as_deref().unwrap_or(""));
+        }
+        if !force {
+            let kept = self
+                .catalog_roots
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&key)
+                .filter(|(at, _)| at.elapsed() < KEPT)
+                .map(|(_, root)| root.clone());
+            if let Some(root) = kept {
+                return Ok(root);
+            }
+        }
+        let root = self.catalog_root(p).await?;
+        self.catalog_roots
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key, (std::time::Instant::now(), root.clone()));
+        Ok(root)
+    }
+
+    /// The workspace root and the kept composer catalog for it. One root
+    /// resolution serves commands and skills alike.
+    async fn composer_catalog(
+        &self,
+        p: &ComposerCatalogParams,
+    ) -> Result<(std::path::PathBuf, crate::composer_catalogs::ComposerCatalog), RpcError> {
+        let root = self
+            .catalog_root_kept(
+                &FileSearchParams {
+                    query: String::new(),
+                    chat_id: p.chat_id.clone(),
+                    space_id: p.space_id.clone(),
+                    path: p.path.clone(),
+                },
+                p.force,
+            )
+            .await?;
+        let catalog = self
+            .composer_catalogs
+            .get(p.harness, &root, self.registry.generation(), p.force)
+            .await;
+        Ok((root, catalog))
     }
 
     /// The one folder a chat's reply images (`![alt](path)`) may come from:
@@ -2403,7 +2529,9 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         // The longest a command may run there, and the reply's way back.
         methods::RUN_COMMAND => crate::commands::MAX_TIMEOUT + Duration::from_secs(30),
         // Allow the adapter discovery budget plus relay and shutdown overhead.
-        methods::LIST_MODELS | methods::LIST_COMMANDS => Duration::from_secs(100),
+        methods::LIST_MODELS | methods::LIST_COMMANDS | methods::COMPOSER_CATALOG => {
+            Duration::from_secs(100)
+        }
         _ => Duration::from_secs(30),
     }
 }
@@ -2484,6 +2612,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_MODELS
             | methods::LIST_SKILLS
             | methods::LIST_COMMANDS
+            | methods::COMPOSER_CATALOG
             | methods::QUEUE_COMMAND
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
@@ -3579,6 +3708,34 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&commands)
+            }
+            methods::COMPOSER_CATALOG => {
+                let p: ComposerCatalogParams = parse_params(params)?;
+                let (root, catalog) = self.composer_catalog(&p).await?;
+                let mut value = serde_json::Map::new();
+                value.insert(
+                    "root".into(),
+                    serde_json::Value::String(root.to_string_lossy().into_owned()),
+                );
+                match catalog.commands {
+                    Ok(commands) => {
+                        value.insert("commands".into(), serde_json::json!(commands));
+                    }
+                    Err(error) => {
+                        value.insert("commands".into(), serde_json::Value::Null);
+                        value.insert("commandError".into(), serde_json::Value::String(error));
+                    }
+                }
+                match catalog.skills {
+                    Ok(skills) => {
+                        value.insert("skills".into(), serde_json::json!(skills));
+                    }
+                    Err(error) => {
+                        value.insert("skills".into(), serde_json::Value::Null);
+                        value.insert("skillError".into(), serde_json::Value::String(error));
+                    }
+                }
+                RpcReply::value(&serde_json::Value::Object(value))
             }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
@@ -6921,7 +7078,11 @@ mod tests {
     /// long leash, and nothing awaits forever (the "Sending…" wedge).
     #[test]
     fn forward_deadlines_are_tiered_and_bounded() {
-        for method in [methods::LIST_MODELS, methods::LIST_COMMANDS] {
+        for method in [
+            methods::LIST_MODELS,
+            methods::LIST_COMMANDS,
+            methods::COMPOSER_CATALOG,
+        ] {
             assert_eq!(
                 forward_deadline(method),
                 std::time::Duration::from_secs(100)

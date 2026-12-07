@@ -451,6 +451,24 @@ impl OpencodeHarness {
             .await
     }
 
+    /// One project server handshake: the slash commands, and the raw catalog
+    /// two callers need (`commands_for`, `skills`, `composer_catalog`). The
+    /// composer's two lists share this so a `$` open is one server, not two.
+    async fn project_commands(
+        &self,
+        cwd: &std::path::Path,
+    ) -> Result<(Vec<SlashCommand>, Value), HarnessError> {
+        let _guard = self.probe_lock.lock().await;
+        let directory = cwd
+            .to_str()
+            .ok_or_else(|| HarnessError::Protocol("Project path is not UTF-8".into()))?;
+        let mut server = self.server(Some(directory), None).await?;
+        let result = server.commands_wire(Some(directory)).await;
+        server.shutdown(self.kill_grace).await;
+        let wire = result?;
+        Ok((commands_from_wire(&wire), wire))
+    }
+
     /// [`Self::server`] for a run: the host-resolved run environment
     /// ([`RunRequest::env`]) rides the spawned `opencode serve`, with the
     /// permission rules of its access mode.
@@ -640,16 +658,13 @@ impl Harness for OpencodeHarness {
         &self,
         cwd: &std::path::Path,
     ) -> Result<Option<Vec<nia_proto::invocation::Skill>>, HarnessError> {
-        let mut skills = crate::skills::discover(self.id(), cwd).await?;
-        let _guard = self.probe_lock.lock().await;
-        let directory = cwd
-            .to_str()
-            .ok_or_else(|| HarnessError::Protocol("Project path is not UTF-8".into()))?;
-        let mut server = self.server(Some(directory), None).await?;
-        let result = server.commands_wire(Some(directory)).await;
-        server.shutdown(self.kill_grace).await;
-        let commands = result?;
-        merge_skill_commands(&mut skills, &commands);
+        let (skills, commands) = tokio::join!(
+            crate::skills::discover(self.id(), cwd),
+            self.project_commands(cwd),
+        );
+        let mut skills = skills?;
+        let (_, wire) = commands?;
+        merge_skill_commands(&mut skills, &wire);
         Ok(Some(skills))
     }
 
@@ -661,17 +676,31 @@ impl Harness for OpencodeHarness {
     }
 
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
-        let _guard = self.probe_lock.lock().await;
-        let directory = cwd
-            .to_str()
-            .ok_or_else(|| HarnessError::Protocol("Project path is not UTF-8".into()))?;
-        let mut server = self.server(Some(directory), None).await?;
-        let result = server
-            .commands_wire(Some(directory))
-            .await
-            .map(|v| commands_from_wire(&v));
-        server.shutdown(self.kill_grace).await;
-        result
+        self.project_commands(cwd).await.map(|(commands, _)| commands)
+    }
+
+    async fn composer_catalog(
+        &self,
+        cwd: &std::path::Path,
+    ) -> (
+        Result<Vec<SlashCommand>, HarnessError>,
+        Result<Option<Vec<nia_proto::invocation::Skill>>, HarnessError>,
+    ) {
+        // One server handshake feeds both lists: OpenCode's advertised
+        // commands, and the skills those commands bind to.
+        let (skills, commands) = tokio::join!(
+            crate::skills::discover(self.id(), cwd),
+            self.project_commands(cwd),
+        );
+        match (commands, skills) {
+            (Ok((commands, wire)), Ok(mut skills)) => {
+                merge_skill_commands(&mut skills, &wire);
+                (Ok(commands), Ok(Some(skills)))
+            }
+            (Ok((commands, _)), Err(error)) => (Ok(commands), Err(error)),
+            (Err(error), Ok(skills)) => (Err(error), Ok(Some(skills))),
+            (Err(commands), Err(skills)) => (Err(commands), Err(skills)),
+        }
     }
 
     async fn run(

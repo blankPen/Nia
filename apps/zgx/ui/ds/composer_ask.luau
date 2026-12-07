@@ -2,8 +2,10 @@
 -- or an approval. Either takes the place of the cargo strip, over the
 -- draft, which becomes the answer ("Type your own answer, or pick an option
 -- above"); the pill's controls become the way through (Back, Submit; Deny,
--- Allow). The surface, its corners and the caret stay where they were, so
--- answering reads as writing, not as a dialog.
+-- Allow). A pick that is the whole answer goes on by itself (the composer
+-- answers it: the next page, or the last one sent), so Submit is left for
+-- several options or a typed answer. The surface, its corners and the caret
+-- stay where they were, so answering reads as writing, not as a dialog.
 --
 -- A question (Nia's question panel, crates/ui/src/composer.rs
 -- render_question_panel): its header small and tracked, its page among its

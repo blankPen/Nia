@@ -1747,7 +1747,8 @@
       "waiting_label": "Waiting for the group key",
       "waiting_hint": "That group already had a key; a member hands it over. {left} left.",
       "failed": "Pairing didn't work",
-      "relay_unreachable": "Nia is running, but it can't reach the relay right now. Check the relay address under Relay, then try again.",
+      "relay_unreachable": "Nia is running, but it can't reach the relay at {relay}. Check the address under Relay, then try again.",
+      "relay_answer_lost": "Nia reached the relay at {relay}, but its answer didn't come back. The change may already have gone through — check the device list in a moment before trying again.",
       "try_later": "Try again in a moment."
     },
     "relay": {
@@ -1756,6 +1757,9 @@
       "current": "Relay in use",
       "address": "Relay address",
       "save": "Use this address",
+      "change": "Change address",
+      "change_title": "Change the relay address",
+      "change_body": "The address this device syncs through. The engine keeps it and reconnects to it.",
       "failed": "That address cannot be used",
       "invalid": "It must be an http or https address, with a host.",
       "plaintext": "Plain http",
@@ -2676,7 +2680,6 @@
     "skip_for_now": "Skip for now",
     "not_now": "Not now",
     "appearance": {
-      "sign_out": "Leave group",
       "title": "Make it yours",
       "body": "Pick a look. You can change it any time in Settings."
     },
@@ -2687,19 +2690,6 @@
       "import": "{n, plural, one {Import # project} other {Import # projects}}",
       "importing": "Importing…",
       "couldnt_add_some": "{n, plural, one {# project couldn't be added.} other {# projects couldn't be added.}}"
-    },
-    "pairing": {
-      "title": "Pair this device",
-      "line": "Pair with a device you already use. Your chats and agents then stay in step across your devices.",
-      "show": "Show a match code",
-      "hide_code": "Hide code",
-      "working": "Working…",
-      "code_hint": "Type this code on the other device. It works once, for ten minutes.",
-      "waiting": "Waiting for the group key ({left} left).",
-      "enter": "The other device's match code",
-      "pair": "Pair",
-      "offline": "Couldn't reach the relay. Try again in a moment.",
-      "failed": "Pairing didn't work. Try again."
     },
     "done": {
       "owner": "Owner",

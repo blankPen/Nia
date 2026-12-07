@@ -55,6 +55,7 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
       group_id   TEXT NOT NULL,
       expires_at INTEGER NOT NULL,
       used_at    INTEGER,
+      used_by    TEXT,                      -- the device that spent it
       created_at INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS pair_code_device ON pair_code(device_id);
@@ -168,6 +169,12 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
   const deviceColumns = db.prepare("PRAGMA table_info(device)").all() as { name: string }[];
   if (!deviceColumns.some((column) => column.name === "kex_sig")) {
     db.exec("ALTER TABLE device ADD COLUMN kex_sig TEXT");
+  }
+  // Codes spent before `used_by` existed cannot be matched to the device that
+  // spent them, so a lost-answer retry of one still answers 409 (once).
+  const codeColumns = db.prepare("PRAGMA table_info(pair_code)").all() as { name: string }[];
+  if (!codeColumns.some((column) => column.name === "used_by")) {
+    db.exec("ALTER TABLE pair_code ADD COLUMN used_by TEXT");
   }
   return db;
 }

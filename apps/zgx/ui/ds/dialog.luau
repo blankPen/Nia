@@ -51,6 +51,9 @@ export type DialogProps = {
 	-- A glyph over the title, for a dialog that wants one.
 	icon: Icon.Name?,
 	size: ("sm" | "md" | "lg")?,
+	-- Its width, where a size's own doesn't fit (a list made wider than a
+	-- line's measure).
+	w: number?,
 	confirm: Action?,
 	cancel: (string | Message | false)?,
 	-- A third way out, set apart at the foot's start ("Skip these updates").
@@ -383,7 +386,7 @@ M.Dialog = ui.component(function(props: DialogProps): Node
 		label = props.title,
 		dismissable = props.dismissable ~= false,
 		hold = props.hold,
-		w = `$nia.dialog.{props.size or "sm"}`,
+		w = props.w or `$nia.dialog.{props.size or "sm"}`,
 		panel = function(phase: State<number>): Node
 			return DialogBody { props = props, close = close, phase = phase }
 		end,

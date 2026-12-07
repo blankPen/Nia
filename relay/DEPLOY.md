@@ -251,9 +251,18 @@ npm publish         # prepublishOnly runs the tests, prepack builds dist/
 `package.json`, `README.md`, `DEPLOY.md`. `npm start` and `npm test` in a
 checkout still run the TypeScript sources directly.
 
-To automate it, add a `publish` job to the release workflow with an `NPM_TOKEN`
-secret and `npm publish --provenance --access public` in `relay/`; the package
-has its own version, independent of the app's.
+In CI, the `relay` job in `.github/workflows/release.yml` publishes with npm
+**Trusted Publishing**: GitHub's OIDC token authenticates the publish, so no
+`NPM_TOKEN` secret exists. It rides the app's `v<version>` release tag, but the
+package keeps its own version: the job publishes only when
+`relay/package.json`'s version is not on npm yet, and skips otherwise. Bump it
+in the same commit as the app version when the relay changed. Provenance is
+attached automatically.
+
+The trust is configured once on npmjs.com: the package's **Settings → Trusted
+Publisher** names `blankPen` / `Nia` / `release.yml`, with the `npm publish`
+action allowed. If `repository.url` in `package.json` stops matching the GitHub
+repo, every publish fails with `ENEEDAUTH` — npm checks it, case-sensitively.
 
 ## What the relay can and cannot see
 

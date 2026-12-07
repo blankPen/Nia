@@ -1,15 +1,13 @@
 -- Onboarding: a step at a time in setup's window (ds.Onboarding.Frame),
 -- each step its own module with its footer, the numbered ones with their
--- dots. The way in is another device's pairing code (or none at all): the
--- look, the projects this Mac's agents have worked in, and the agents. You're
--- all set ends it. A device already in a group starts on the look.
+-- dots. The way through is the look, the projects this Mac's agents have
+-- worked in, and the agents. You're all set ends it. Pairing with other
+-- devices is in Settings → Devices.
 
 local ds = require("@ds")
 local Onboarding = ds.Onboarding
 local state = require("@self/state")
 local actions = require("@self/actions")
-local signin = require("@self/signin")
-local auth = require("@account/auth")
 local appearance = require("@self/appearance")
 local projects = require("@self/projects")
 local providers = require("@self/providers")
@@ -25,40 +23,10 @@ end
 -- window holds opaque: the intro's copy of it, drawn over it, has no glass
 -- under it, and the two must match until the copy goes.
 local arrived = ui.shared("onboarding.arrived", true)
--- Pairing has been shown in this launch (signed out, or handed over).
-local signin_seen = ui.state("signin_seen", false)
+-- A run opened once (a hot reload keeps the step it was on).
+local begun = ui.state("onboarding_run_begun", false)
 
 local STEPS: { [state.Step]: () -> Node } = {
-	signin = function()
-		-- A launch already in a group goes straight to the look: Pairing
-		-- (its scene) isn't drawn while the engine is read, nor once it
-		-- turns out paired, until the step moves on. Once shown (signed
-		-- out, or the intro's hand-off, whose copy shows it), it stays as
-		-- a pairing screen from it moves on.
-		-- (Kept as state: a hot reload in the moment after a pairing, Pairing
-		-- still standing, keeps it standing.)
-		ui.effect(function()
-			local s = auth.state:get()
-			if s == "signed_out" or not arrived:get() then
-				signin_seen:set(true)
-			end
-		end)
-		local hidden = ui.computed(function(): boolean
-			-- A pairing installation is signed in as itself from its first
-			-- run; its Pairing stands until it is in a group (or skipped).
-			if auth.pairing:get() then
-				return arrived:get() and auth.paired:get()
-			end
-			local s = auth.state:get()
-			local shown_once = signin_seen:get() or s == "signed_out" or not arrived:get()
-			return not shown_once and s == "signed_in"
-		end)
-		return ui.show(function()
-			return not hidden:get()
-		end, signin.screen {
-			on_skip = actions.skip_sign_in,
-		})
-	end,
 	appearance = function()
 		return appearance(nav("appearance") :: any)
 	end,
@@ -75,28 +43,14 @@ local STEPS: { [state.Step]: () -> Node } = {
 
 
 return function(): Node
-	-- A launch that finds this device in a group (the engine says so) has no
-	-- Pairing to show: on past it, as a pairing would go. Not while the intro
-	-- hands over: its copy of this window, which has no engine, shows Pairing,
-	-- and the two must match until it's gone; the step moves on as the window
-	-- becomes yours.
-	local skipped = false
+	-- A launch opens on the first page not finished here (unless the host
+	-- named one).
 	ui.effect(function()
-		if skipped or auth.state:get() ~= "signed_in" or not arrived:get() then
+		if begun:get() or state.fixed_start then
 			return
 		end
-		-- A pairing installation is signed in as itself before it pairs;
-		-- setup waits for the group.
-		if auth.pairing:get() and not auth.paired:get() then
-			return
-		end
-		skipped = true
-		ui.after(0, function()
-			if state.step:peek() ~= "signin" then
-				return
-			end
-			actions.paired()
-		end)
+		begun:set(true)
+		actions.start_run()
 	end)
 	-- The scheme chosen, from the start and as it's picked (Make it yours
 	-- sets it; every step is seen in it).
@@ -118,7 +72,7 @@ return function(): Node
 			end,
 		},
 		ui.presence(state.step, function(s: state.Step)
-			local build = STEPS[s] or STEPS.signin
+			local build = STEPS[s] or STEPS.appearance
 			return build()
 		end, {
 			w_full = true,

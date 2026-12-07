@@ -84,8 +84,24 @@ pub enum PairingError {
     Rejected(String),
     /// The relay answered with a non-success status.
     Relay { status: u16, body: String },
+    /// The request to the relay died on the wire. `kind` says whether it can
+    /// have reached the relay at all: the two cases point at very different
+    /// things (the address vs. an answer that was lost after the relay acted).
+    Transport { kind: Transport, detail: String },
     /// Local storage of the device identity failed.
     Io(String),
+}
+
+/// Where a request to the relay failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// The connection never came up (DNS, refused, connect timeout). The relay
+    /// address is the thing to check.
+    Unreachable,
+    /// The connection came up, so the request may have been delivered: the
+    /// answer was lost, the connection broke mid-flight, or the answer was not
+    /// readable. The relay may well have applied the call.
+    Lost,
 }
 
 impl std::fmt::Display for PairingError {
@@ -97,8 +113,31 @@ impl std::fmt::Display for PairingError {
             Self::IdMismatch => write!(f, "pairing code device id does not match its key"),
             Self::Rejected(why) => write!(f, "pairing rejected: {why}"),
             Self::Relay { status, body } => write!(f, "relay error {status}: {body}"),
+            Self::Transport {
+                kind: Transport::Unreachable,
+                detail,
+            } => write!(f, "relay unreachable: {detail}"),
+            Self::Transport {
+                kind: Transport::Lost,
+                detail,
+            } => write!(f, "relay answer lost: {detail}"),
             Self::Io(err) => write!(f, "device identity storage: {err}"),
         }
+    }
+}
+
+impl PairingError {
+    /// Whether the request behind this failure may have reached the relay:
+    /// only the answer was lost. Such a call may have taken effect anyway, so
+    /// the caller should ask the relay what it knows before reporting failure.
+    pub fn answer_may_be_lost(&self) -> bool {
+        matches!(
+            self,
+            Self::Transport {
+                kind: Transport::Lost,
+                ..
+            }
+        )
     }
 }
 
@@ -727,8 +766,52 @@ async fn relay_check(response: reqwest::Response) -> Result<reqwest::Response> {
     })
 }
 
-fn relay_net(err: reqwest::Error) -> PairingError {
-    PairingError::Rejected(format!("relay unreachable: {err}"))
+/// Classify a failed relay request.
+///
+/// A failure to connect is about the relay address; anything else happened
+/// after the connection came up, so the request may have been delivered and
+/// the relay may have acted on it. The URL and the transport cause ride along
+/// in the message: the old single "relay unreachable" hid both.
+fn relay_net(url: &str, err: reqwest::Error) -> PairingError {
+    let kind = if err.is_connect() {
+        Transport::Unreachable
+    } else {
+        Transport::Lost
+    };
+    PairingError::Transport {
+        kind,
+        detail: format!("{err} (url {url})"),
+    }
+}
+
+/// Send a pairing request, retrying once when the first attempt died after it
+/// may have been written.
+///
+/// Every repeatable pairing call is safe to send twice: register upserts its
+/// verifier, join answers the same device the same way (see
+/// `relay/src/pair-routes.ts`), and the rest are reads or upserts. A revoke is
+/// not repeatable (asking twice for a device that is already gone is an
+/// error), so it says so. The retry closes the window where a pooled
+/// keep-alive connection had already been closed by the relay (Node closes
+/// idle sockets after `keepAliveTimeout`) and the reuse failed before the
+/// request left the client.
+async fn send_pairing(
+    request: reqwest::RequestBuilder,
+    url: &str,
+    repeatable: bool,
+) -> Result<reqwest::Response> {
+    // (A body built from JSON bytes clones fine; a stream would not retry.)
+    let retry = if repeatable { request.try_clone() } else { None };
+    match request.send().await {
+        Ok(response) => Ok(response),
+        // A connect failure means the request never left; repeating it just
+        // doubles the wait before `relay unreachable` is reported.
+        Err(error) if !error.is_connect() => match retry {
+            Some(retry) => retry.send().await.map_err(|error| relay_net(url, error)),
+            None => Err(relay_net(url, error)),
+        },
+        Err(error) => Err(relay_net(url, error)),
+    }
 }
 
 async fn run_pairing<F, T>(fut: F) -> Result<T>
@@ -950,13 +1033,15 @@ pub async fn register_code(
         "expires_at": relay_now() + CODE_TTL_SECS,
     });
     run_pairing(async move {
-        let response = crate::auth::http()
-            .post(url)
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(relay_net)?;
+        let response = send_pairing(
+            crate::auth::http()
+                .post(url.as_str())
+                .bearer_auth(token)
+                .json(&body),
+            &url,
+            true,
+        )
+        .await?;
         relay_check(response).await?;
         Ok(())
     })
@@ -982,13 +1067,15 @@ pub async fn attest(relay_url: &str, device: &DeviceIdentity) -> Result<()> {
         "kex_sig": device.kex_attestation_hex(),
     });
     run_pairing(async move {
-        let response = crate::auth::http()
-            .post(url)
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(relay_net)?;
+        let response = send_pairing(
+            crate::auth::http()
+                .post(url.as_str())
+                .bearer_auth(token)
+                .json(&body),
+            &url,
+            true,
+        )
+        .await?;
         relay_check(response).await?;
         Ok(())
     })
@@ -1016,14 +1103,17 @@ pub async fn join_group(
         "name": name,
     });
     run_pairing(async move {
-        let response = crate::auth::http()
-            .post(url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(relay_net)?;
+        let response = send_pairing(
+            crate::auth::http().post(url.as_str()).json(&body),
+            &url,
+            true,
+        )
+        .await?;
         let response = relay_check(response).await?;
-        response.json().await.map_err(relay_net)
+        response
+            .json()
+            .await
+            .map_err(|error| relay_net(&url, error))
     })
     .await
 }
@@ -1037,13 +1127,15 @@ pub async fn set_name(relay_url: &str, device: &DeviceIdentity, name: &str) -> R
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     let body = serde_json::json!({ "name": name });
     run_pairing(async move {
-        let response = crate::auth::http()
-            .post(url)
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(relay_net)?;
+        let response = send_pairing(
+            crate::auth::http()
+                .post(url.as_str())
+                .bearer_auth(token)
+                .json(&body),
+            &url,
+            true,
+        )
+        .await?;
         relay_check(response).await?;
         Ok(())
     })
@@ -1073,13 +1165,17 @@ pub async fn peers(
     }
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     run_pairing(async move {
-        let response = crate::auth::http()
-            .get(url)
-            .bearer_auth(token)
-            .send()
+        let response = send_pairing(
+            crate::auth::http().get(url.as_str()).bearer_auth(token),
+            &url,
+            true,
+        )
+        .await?;
+        relay_check(response)
+            .await?
+            .json()
             .await
-            .map_err(relay_net)?;
-        relay_check(response).await?.json().await.map_err(relay_net)
+            .map_err(|error| relay_net(&url, error))
     })
     .await
 }
@@ -1097,14 +1193,22 @@ pub async fn revoke(
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     let body = serde_json::json!({ "device_id": target });
     run_pairing(async move {
-        let response = crate::auth::http()
-            .post(url)
-            .bearer_auth(token)
-            .json(&body)
-            .send()
+        let response = send_pairing(
+            crate::auth::http()
+                .post(url.as_str())
+                .bearer_auth(token)
+                .json(&body),
+            &url,
+            // A revoke is not repeatable: asking again about a device that is
+            // already out of the group is an error, not the same answer.
+            false,
+        )
+        .await?;
+        relay_check(response)
+            .await?
+            .json()
             .await
-            .map_err(relay_net)?;
-        relay_check(response).await?.json().await.map_err(relay_net)
+            .map_err(|error| relay_net(&url, error))
     })
     .await
 }
@@ -1144,13 +1248,15 @@ pub async fn deliver_keys(
         .collect();
     let body = serde_json::json!({ "group_id": group_id, "deliveries": entries });
     run_pairing(async move {
-        let response = crate::auth::http()
-            .post(url)
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(relay_net)?;
+        let response = send_pairing(
+            crate::auth::http()
+                .post(url.as_str())
+                .bearer_auth(token)
+                .json(&body),
+            &url,
+            true,
+        )
+        .await?;
         relay_check(response).await?;
         Ok(())
     })
@@ -1167,17 +1273,17 @@ pub async fn fetch_keys(relay_url: &str, device: &DeviceIdentity) -> Result<Vec<
     let url = relay_endpoint(relay_url, "pair/keys")?;
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     run_pairing(async move {
-        let response = crate::auth::http()
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(relay_net)?;
+        let response = send_pairing(
+            crate::auth::http().get(url.as_str()).bearer_auth(token),
+            &url,
+            true,
+        )
+        .await?;
         let reply: DeliveriesReply = relay_check(response)
             .await?
             .json()
             .await
-            .map_err(relay_net)?;
+            .map_err(|error| relay_net(&url, error))?;
         Ok(reply.deliveries)
     })
     .await
@@ -1362,6 +1468,26 @@ mod tests {
     }
 
     // --- encodings -------------------------------------------------------
+
+    // A transport failure has two very different meanings, and the engine
+    // acts on which one it is: a lost answer may have been applied by the
+    // relay, so it must not read as "the relay address is wrong".
+    #[test]
+    fn a_transport_failure_says_which_side_it_is_on() {
+        let unreachable = PairingError::Transport {
+            kind: Transport::Unreachable,
+            detail: "connection refused (url http://relay.invalid/pair/join)".into(),
+        };
+        assert!(unreachable.to_string().starts_with("relay unreachable"));
+        assert!(!unreachable.answer_may_be_lost());
+
+        let lost = PairingError::Transport {
+            kind: Transport::Lost,
+            detail: "connection closed before message completed".into(),
+        };
+        assert!(lost.to_string().starts_with("relay answer lost"));
+        assert!(lost.answer_may_be_lost());
+    }
 
     #[test]
     fn hex_round_trips_and_rejects_odd_input() {
@@ -1773,6 +1899,12 @@ mod tests {
                         .find(|(route, _, _)| *route == path)
                         .map(|(_, status, body)| (*status, body.clone()))
                         .unwrap_or((404, r#"{"error":"no route"}"#.to_owned()));
+                    if status == 0 {
+                        // The server read the request and died before the
+                        // answer: the call may have been applied.
+                        let _ = socket.shutdown().await;
+                        return;
+                    }
                     let response = format!(
                         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
                         reply.len()
@@ -1782,6 +1914,24 @@ mod tests {
             }
         });
         (url, recorded)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lost_answer_is_retried_once_and_said_as_lost() {
+        let (relay, recorded) = mock_relay(vec![("/pair/join", 0, "")]).await;
+        let joiner = identity();
+        let code = MatchCode::parse("472913").unwrap();
+
+        let error = join_group(&relay, &code, &joiner, None).await.unwrap_err();
+
+        // (Not "unreachable": the relay was there and may have taken it.)
+        assert!(error.answer_may_be_lost(), "{error}");
+        assert!(error.to_string().starts_with("relay answer lost"));
+        let tries = crate::lock(&recorded)
+            .iter()
+            .filter(|sent| sent.path == "/pair/join")
+            .count();
+        assert_eq!(tries, 2, "the request is sent once more");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -53,13 +53,44 @@ export interface WebSocket {
   onClose: () => void;
 }
 
-interface Parsed {
-  frames: { opcode: number; payload: Buffer }[];
-  rest: Buffer;
+/** A message being reassembled from fragments (RFC 6455 §5.4). */
+interface OpenMessage {
+  /** `OP_TEXT` or `OP_BINARY`: the opening fragment's. */
+  opcode: number;
+  chunks: Buffer[];
+  size: number;
 }
 
-function parseFrames(buffer: Buffer): Parsed {
+interface Parsed {
+  /** Whole messages, and control frames as they came. */
+  frames: { opcode: number; payload: Buffer }[];
+  rest: Buffer;
+  /** The message still being reassembled when the buffer ran out. */
+  open: OpenMessage | null;
+  /** A reassembled message has already run past `MAX_FRAME_BYTES`. */
+  oversize: boolean;
+}
+
+/**
+ * Cut the buffer into frames, reassembling fragmented ones.
+ *
+ * Nia's clients fragment every message over 16 KiB into 4 KiB pieces and slip
+ * a ping between them (crates/sync/src/socket.rs `send_message`: the pings let
+ * the peer answer while a slow uplink is still draining the message). RFC 6455
+ * lets a receiver treat those pieces as one message; this relay must, because
+ * every attachment chunk (680 KiB), every large tool output and every chat2
+ * row past 16 KiB arrives that way. Reading an opening fragment as a message
+ * of its own tore them: the frame reached the room truncated, the continuation
+ * frames looked like an unknown opcode, and the socket was closed — so images
+ * could never cross the relay.
+ *
+ * Control frames (close/ping/pong) interleave with fragments and are never
+ * fragmented themselves, so they pass through untouched.
+ */
+function parseFrames(buffer: Buffer, previous: OpenMessage | null): Parsed {
   const frames: { opcode: number; payload: Buffer }[] = [];
+  let open = previous;
+  let oversize = open !== null && open.size > MAX_FRAME_BYTES;
   let offset = 0;
   while (offset + 2 <= buffer.length) {
     const first = buffer[offset]!;
@@ -91,14 +122,43 @@ function parseFrames(buffer: Buffer): Parsed {
         payload[i] = payload[i]! ^ mask[i % 4]!;
       }
     }
-    frames.push({ opcode, payload });
     offset = at + length;
-    if (!fin) {
-      // The protocol only sends whole text frames; a fragmented one is torn.
-      return { frames: [], rest: buffer.subarray(offset) };
+    // Control frames (close, ping, pong) may sit between fragments.
+    if (opcode >= OP_CLOSE) {
+      frames.push({ opcode, payload });
+      continue;
+    }
+    if (opcode === OP_CONT) {
+      // A continuation with no opening fragment is torn: drop it rather than
+      // hand a room half a message.
+      if (open === null) continue;
+      open.size += payload.length;
+      // Past the cap the pieces are only counted, never kept: a runaway
+      // sender must not buy memory here (the caller closes on `oversize`).
+      if (open.size <= MAX_FRAME_BYTES) open.chunks.push(payload);
+      else oversize = true;
+      if (!fin) continue;
+      const whole = open;
+      open = null;
+      if (whole.size > MAX_FRAME_BYTES) continue;
+      frames.push({ opcode: whole.opcode, payload: Buffer.concat(whole.chunks, whole.size) });
+      continue;
+    }
+    // A new data frame inside an unfinished message: the message was torn.
+    // Drop the partial and deliver this frame on its own.
+    open = null;
+    if (fin) {
+      frames.push({ opcode, payload });
+    } else {
+      open = { opcode, chunks: [payload], size: payload.length };
     }
   }
-  return { frames, rest: buffer.subarray(offset) };
+  return {
+    frames,
+    rest: buffer.subarray(offset),
+    open,
+    oversize: oversize || (open !== null && open.size > MAX_FRAME_BYTES),
+  };
 }
 
 function encodeFrame(opcode: number, payload: Buffer): Buffer {
@@ -191,10 +251,16 @@ export function acceptWebSocket(
   };
 
   let buffer: Buffer = Buffer.alloc(0);
+  let open: OpenMessage | null = null;
   socket.on("data", (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
-    const parsed = parseFrames(buffer);
+    const parsed = parseFrames(buffer, open);
     buffer = parsed.rest;
+    open = parsed.open;
+    if (parsed.oversize) {
+      connection.close(1009, "frame too large");
+      return;
+    }
     for (const frame of parsed.frames) {
       switch (frame.opcode) {
         case OP_TEXT: {
@@ -239,8 +305,8 @@ export function acceptWebSocket(
           return;
         }
         default:
-          // Binary frames are not part of the protocol.
-          connection.close(1003, "text frames only");
+          // A reserved opcode (0x3–0x7, 0xB–0xF): not part of the protocol.
+          connection.close(1002, "protocol error");
           return;
       }
     }

@@ -1,8 +1,9 @@
 -- The composer's `/` commands and `$` skills (screens/chat/invocations),
 -- on the chat page (ui/chat_fixture.luau, the host's list stubbed): each
--- list comes from the agent's, read as a `/` or `$` opens; it narrows as
--- the name is typed; the agent's settings gate `$` and fold the skills
--- into `/`; a pick lands as its token and goes out as its reference.
+-- list comes from the agent's, read as the composer takes the keys and kept
+-- for the next open (a fresh copy answers a `/` or `$` without a read); it
+-- narrows as the name is typed; the agent's settings gate `$` and fold the
+-- skills into `/`; a pick lands as its token and goes out as its reference.
 
 local function settle(app: any)
 	app:frames(30)
@@ -26,11 +27,12 @@ end
 
 local PREFS = "screens/settings/prefs.luau::settings_skill_completion"
 
-test("`/` lists the agent's commands, read as it opens, narrowing as the name is typed", function()
+test("`/` lists the agent's commands, read once as the composer takes the keys, narrowing as the name is typed", function()
 	local app = chat()
-	expect(reads(app)).to_be(0)
 	app:type("role:textbox", "/")
 	settle(app)
+	local opened = reads(app)
+	expect(opened > 0).to_be(true)
 	expect(app:state("calls")).to_contain("invocations:claude-code:s2")
 	expect(app:has('role:option "/review"')).to_be(true)
 	expect(app:has('role:option "/compact"')).to_be(true)
@@ -41,8 +43,26 @@ test("`/` lists the agent's commands, read as it opens, narrowing as the name is
 	settle(app)
 	expect(app:has('role:option "/review"')).to_be(true)
 	expect(app:has('role:option "/compact"')).to_be(false)
-	-- Typed further at, no new read: one per opening.
-	expect(reads(app)).to_be(1)
+	-- Typed further at, no new read.
+	expect(reads(app)).to_be(opened)
+end)
+
+test("a `/` closed and opened again inside the kept minute paints at once, without another read", function()
+	local app = chat()
+	app:type("role:textbox", "/")
+	settle(app)
+	local opened = reads(app)
+	expect(app:has('role:option "/review"')).to_be(true)
+	-- (Escape puts the list away; the trigger deleted and typed again opens
+	-- it again.)
+	app:key("Escape")
+	settle(app)
+	app:key("Backspace")
+	settle(app)
+	app:type("role:textbox", "/")
+	settle(app)
+	expect(app:has('role:option "/review"')).to_be(true)
+	expect(reads(app)).to_be(opened)
 end)
 
 test("/btw opens a clean side chat and sends its prompt there", function()

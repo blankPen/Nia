@@ -35,6 +35,7 @@ import {
   revokeDevice,
   setGroupKeyPeer,
   setGroupKeySeed,
+  sharedGroup,
   touchDevice,
   upsertDevice,
 } from "./db.ts";
@@ -232,6 +233,7 @@ interface PairCodeRow {
   group_id: string;
   expires_at: number;
   used_at: number | null;
+  used_by: string | null;
 }
 
 /**
@@ -371,7 +373,8 @@ function register(ctx: PairContext, request: Request): Response {
        ON CONFLICT(verifier) DO UPDATE SET
          salt = excluded.salt, device_id = excluded.device_id, sign_pub = excluded.sign_pub,
          kex_pub = excluded.kex_pub, group_id = excluded.group_id,
-         expires_at = excluded.expires_at, used_at = NULL, created_at = excluded.created_at`,
+         expires_at = excluded.expires_at, used_at = NULL, used_by = NULL,
+         created_at = excluded.created_at`,
     )
     .run(
       verifier,
@@ -385,6 +388,51 @@ function register(ctx: PairContext, request: Request): Response {
     );
 
   return { status: 204, body: null };
+}
+
+/**
+ * The answer an earlier join by this same device got, rebuilt.
+ *
+ * The code was spent on a join that took effect; only the answer was lost.
+ * Whether this device was the key's peer still hangs off the group, so the
+ * receipt can be rebuilt without having stored it.
+ */
+function replayJoin(ctx: PairContext, row: PairCodeRow, claimerId: string): Response {
+  // The group the first join merged into. If there is none, the pairing was
+  // since broken (the device was revoked): replaying must not put it back.
+  const groupId = sharedGroup(ctx.db, claimerId, row.device_id);
+  if (groupId === undefined) {
+    throw new HttpError(409, "that match code has already been used");
+  }
+  if (groupKeyPeer(ctx.db, groupId) === claimerId) {
+    const seedRow = deviceRow(ctx.db, row.device_id);
+    return {
+      status: 200,
+      body: {
+        groupId,
+        peerKexPub: seedRow?.kex_pub ?? row.kex_pub,
+        // The key is only usable when the opener's signature checks out: a
+        // replayed receipt carries it too, or a lost answer would turn into
+        // a key this device cannot verify.
+        peerSignPub: seedRow?.sign_pub ?? row.sign_pub,
+        peerKexSig: seedRow?.kex_sig ?? null,
+        peerDeviceId: row.device_id,
+        needsKey: false,
+        expiresAt: row.expires_at,
+      },
+    };
+  }
+  // A later joiner: the group already had a key, and it is handed over.
+  return {
+    status: 200,
+    body: {
+      groupId,
+      peerKexPub: null,
+      peerDeviceId: null,
+      needsKey: true,
+      expiresAt: row.expires_at,
+    },
+  };
 }
 
 /**
@@ -437,6 +485,13 @@ function join(ctx: PairContext, request: Request): Response {
 
   const row = findPairCode(ctx, code);
   if (row.used_at !== null) {
+    // The same device asking again with the same code: its first answer was
+    // lost on the way back (a connection the relay had closed, a timeout).
+    // The join already took effect and the code is spent, so answer as the
+    // first call did instead of refusing a code that was right.
+    if (row.used_by !== null && row.used_by === claimerId) {
+      return replayJoin(ctx, row, claimerId);
+    }
     throw new HttpError(409, "that match code has already been used");
   }
   if (row.device_id === claimerId) {
@@ -450,7 +505,9 @@ function join(ctx: PairContext, request: Request): Response {
     kexSig: hex(claimerKexSig),
     name,
   }, now);
-  ctx.db.prepare("UPDATE pair_code SET used_at = ? WHERE verifier = ?").run(now, row.verifier);
+  ctx.db
+    .prepare("UPDATE pair_code SET used_at = ?, used_by = ? WHERE verifier = ?")
+    .run(now, claimerId, row.verifier);
 
   // Star membership: the joiner's own groups collapse into the one the code
   // names, so both sides end up in one group.

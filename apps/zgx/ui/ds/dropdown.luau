@@ -68,6 +68,13 @@ export type Item = {
 	-- Shown but not to be picked (a device out of reach): dimmed, passed
 	-- over by the keys, its `description` saying why.
 	disabled: boolean?,
+	-- The group this row belongs to: a quiet title stands over the first of
+	-- its rows (a project's device, say). The rows of a group must be
+	-- together.
+	group: string?,
+	-- (The list's own: a group's title, added as the rows are shown. Not a
+	-- row to pick, and no caller sets it.)
+	group_title: boolean?,
 }
 -- What a caller's own trigger is given: whether the panel is open, and how
 -- to open or close it. A submenu trigger forwards its hover, pointer-move,
@@ -261,6 +268,7 @@ end
 -- sides, 6 above and 6 under).
 local function heading(title: string | Message): Node
 	return ui.row {
+		class = "dropdown-group",
 		w_full = true,
 		px = "$space.2",
 		pt = ui.raw(6, "the room over a group's title"),
@@ -629,6 +637,26 @@ return ui.component(function(props: Props): Node
 		end
 		return out
 	end)
+	-- The rows as the list shows them: a group's title before its first row
+	-- (only while the group has rows the search found), then its rows.
+	local list_rows = ui.computed(function(): { Item }
+		local out: { Item } = {}
+		local group: string? = nil
+		for _, item in shown:get() do
+			if item.group and item.group ~= group then
+				group = item.group
+				table.insert(out, {
+					value = `\0group:{item.group}\0{#out}`,
+					label = item.group,
+					group = item.group,
+					group_title = true,
+					disabled = true,
+				})
+			end
+			table.insert(out, item)
+		end
+		return out
+	end)
 
 	-- The highlighted row: an item (by value), or an action ("action:<n>");
 	-- the keys run through the items, then on into the actions, and round. And the
@@ -640,6 +668,15 @@ return ui.component(function(props: Props): Node
 	local under = ui.use_state(nil :: string?)
 	local function index_of(v: string?): number?
 		for i, item in shown:peek() do
+			if item.value == v then
+				return i
+			end
+		end
+		return nil
+	end
+	-- The same, among the list's rows (a group's title is a row too).
+	local function row_index_of(v: string?): number?
+		for i, item in list_rows:peek() do
 			if item.value == v then
 				return i
 			end
@@ -683,7 +720,7 @@ return ui.component(function(props: Props): Node
 	end
 	local whole = ui.computed(function(): number
 		remeasured:get()
-		return extent(shown:get())
+		return extent(list_rows:get())
 	end)
 	-- The list's height: its rows up to the view (a short list leaves no
 	-- space under it), or an empty one's message.
@@ -698,7 +735,7 @@ return ui.component(function(props: Props): Node
 	-- Scroll so row `i` keeps a gutter from either edge.
 	-- (A row with a description where it really is, as tall as it is.)
 	local function reveal(i: number)
-		local list = shown:peek()
+		local list = list_rows:peek()
 		local top, h = row_at(list, i)
 		local o = offset:peek()
 		local most = math.max(0, extent(list) - VIEW)
@@ -741,9 +778,8 @@ return ui.component(function(props: Props): Node
 		-- Round the ends: past the last, the first; before the first, the last.
 		local i = (at + by - 1) % #list + 1
 		hi:set(list[i])
-		local n = #shown:peek()
-		-- Into the actions: the list at its end, so the order reads on.
-		reveal(math.min(i, math.max(n, 1)))
+		-- (An action has no row: the list at its end, so the order reads on.)
+		reveal(row_index_of(list[i]) or #list_rows:peek())
 	end
 	local function run(n: number)
 		open:set(false)
@@ -783,7 +819,7 @@ return ui.component(function(props: Props): Node
 		offset:set(0)
 		if chosen_at then
 			hi:set(list[chosen_at].value)
-			reveal(chosen_at)
+			reveal(row_index_of(list[chosen_at].value) or chosen_at)
 		else
 			hi:set(if list[1] then list[1].value else nil)
 		end
@@ -1152,6 +1188,10 @@ return ui.component(function(props: Props): Node
 		if corridor then
 			local item = corridor:register(open, show_panel, function()
 				open:set(false)
+			end, function(): boolean
+				-- A filtered list stays while it is narrowed: the panel moves
+				-- as its rows shorten, out from under the pointer that typed.
+				return props.search ~= false and query:peek() ~= ""
 			end)
 			corridor_item = item
 			ui.on_cleanup(function()
@@ -1413,6 +1453,10 @@ return ui.component(function(props: Props): Node
 				-- An item's row. `measure`: one with a description says how
 				-- tall it laid out (the list's whole height counts it).
 				local function item_row(item: Item, measure: boolean): Node
+					-- A group's title: a line over its rows, not a row to pick.
+					if item.group_title then
+						return heading(item.label)
+					end
 					local r = row({
 						role = "option",
 						-- A row with a hint is heard as it reads: its name,
@@ -1649,7 +1693,7 @@ return ui.component(function(props: Props): Node
 							function(): boolean
 								return #shown:get() > 0
 							end,
-							ui.each(shown, function(item: Item)
+							ui.each(list_rows, function(item: Item)
 								return item_row(item, false)
 							end, {
 								key = key_of,
@@ -1688,7 +1732,7 @@ return ui.component(function(props: Props): Node
 							-- has about it.)
 							px = "$space.1",
 							py = ui.raw(INSET - row_gap / 2, "the list's inset, less a row's half gap"),
-							data = shown,
+							data = list_rows,
 							key = key_of,
 							measured = true,
 							-- (A row and the gap about it; one with a description

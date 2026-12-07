@@ -43,6 +43,7 @@ pub mod chat2_host;
 mod chat_persistence;
 pub mod commands;
 pub mod commit_credit;
+mod composer_catalogs;
 pub mod delegation;
 pub mod orchestration;
 pub mod pairing;
