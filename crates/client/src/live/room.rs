@@ -939,6 +939,7 @@ impl Room {
                 let Some(room) = weak.upgrade() else { return };
                 let cursor = room.persister.cursor();
                 let status = room.status.clone();
+                let room_id = room.chat_id.clone();
                 drop(room);
                 let attempt = ChatClient::connect_via_relay(
                     url.clone(),
@@ -949,6 +950,9 @@ impl Room {
                     http.clone(),
                     relay.clone(),
                     deps.group_key.clone(),
+                    // Bound to the chat: a row the relay moves into another
+                    // room does not open there.
+                    &room_id,
                 );
                 let result = tokio::select! {
                     _ = cancel.cancelled() => return,

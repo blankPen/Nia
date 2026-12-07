@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use nia_sync::cipher::{GroupKeySource, open_with, seal_with};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -248,6 +249,29 @@ pub fn relay_error_code(payload: &[u8]) -> Option<String> {
         .map(|e| e.error)
 }
 
+// ---------------------------------------------------------------------------
+// Payload sealing
+// ---------------------------------------------------------------------------
+//
+// The relay routes device frames but must not read them: peer RPC carries
+// workspace files, terminal output and agent sign-in exchanges, and the relay
+// used to be a plain byte pipe. Both ends seal the payload under the group
+// key, so the relay sees ciphertext. Frame HEADERS stay clear — the relay
+// routes on `s`/`k`/`to`/`from` and writes the ` relay`, `nudge`, `nudgeAck`
+// and `echo` frames itself. A device without a key (unpaired) sends and
+// accepts plaintext, as the sync layer does; a device with a key refuses
+// anything but an envelope. (`GET_ACP_AGENT_ENV` returns `KEY=VALUE`
+// unredacted and is therefore not forwardable at all: credentials stay on
+// the device that holds them.)
+
+fn seal_payload(key: Option<&dyn GroupKeySource>, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
+    seal_with(key, payload).map_err(|e| RpcError::Transport(format!("device frame seal: {e}")))
+}
+
+fn open_payload(key: Option<&dyn GroupKeySource>, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
+    open_with(key, payload).map_err(|e| RpcError::Transport(format!("device frame open: {e}")))
+}
+
 /// Build the device-room WebSocket URL from the http(s) edge base URL.
 pub fn device_room_ws_url(
     edge_url: &str,
@@ -335,6 +359,8 @@ pub struct HostRelayConfig {
     pub max_jitter: Duration,
     /// Called each time the relay joins the room.
     pub on_connected: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The group key peer RPC is sealed with. `None` (unpaired) sends plaintext.
+    pub group_key: Option<Arc<dyn GroupKeySource>>,
 }
 
 impl HostRelayConfig {
@@ -350,6 +376,7 @@ impl HostRelayConfig {
             retry: Duration::from_secs(5),
             max_jitter: Duration::from_secs(2),
             on_connected: None,
+            group_key: None,
         }
     }
 }
@@ -424,8 +451,13 @@ impl HostRelay {
                         let url = format!("{url}&nudgeAck=1");
                         let started = tokio::time::Instant::now();
                         let outcome = {
-                            let session =
-                                host_session(&url, &service, &on_nudge, config.on_connected.as_ref());
+                            let session = host_session(
+                                &url,
+                                &service,
+                                &on_nudge,
+                                config.on_connected.as_ref(),
+                                config.group_key.clone(),
+                            );
                             tokio::pin!(session);
                             loop {
                                 tokio::select! {
@@ -528,9 +560,23 @@ struct VirtualConn {
 }
 
 /// The relay frames that carry one RPC reply to `conn_id`.
-fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>>, RpcError> {
+///
+/// The payload is sealed under the group key (`text` is the plaintext reply,
+/// `chunks` splits the plaintext): each piece is sealed on its own, so the
+/// relay carries ciphertext throughout.
+fn reply_frames(
+    conn_id: &str,
+    chunks: bool,
+    text: String,
+    key: Option<&Arc<dyn GroupKeySource>>,
+) -> Result<Vec<Vec<u8>>, RpcError> {
+    let key = key.map(|k| k.as_ref());
     let frame = |s: &str, k: &str, payload: &[u8]| {
-        encode_device_frame(&DeviceFrameHeader::new(s, k).with_to(conn_id), payload)
+        let sealed = seal_payload(key, payload)?;
+        encode_device_frame(
+            &DeviceFrameHeader::new(s, k).with_to(conn_id),
+            &sealed,
+        )
     };
     if text.len() > RPC_CHUNK_BYTES && chunks {
         let count = text.len().div_ceil(RPC_CHUNK_BYTES);
@@ -576,6 +622,7 @@ fn make_virtual_conn(
     device: Option<String>,
     chunks: bool,
     host_out: mpsc::Sender<Vec<u8>>,
+    key: Option<Arc<dyn GroupKeySource>>,
 ) -> VirtualConn {
     // Peers never reach what only a local client may call.
     let service: Arc<dyn RpcService> = Arc::new(RelayGuard { inner: service, device: device.clone() });
@@ -584,7 +631,7 @@ fn make_virtual_conn(
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
     tokio::spawn(async move {
         while let Some(text) = srv_out_rx.recv().await {
-            match reply_frames(&conn_id, chunks, text) {
+            match reply_frames(&conn_id, chunks, text, key.as_ref()) {
                 Ok(frames) => {
                     for frame in frames {
                         if host_out.send(frame).await.is_err() {
@@ -605,6 +652,7 @@ async fn host_session(
     service: &Arc<dyn RpcService>,
     on_nudge: &NudgeHandler,
     on_connected: Option<&Arc<dyn Fn() + Send + Sync>>,
+    group_key: Option<Arc<dyn GroupKeySource>>,
 ) -> Result<(), RpcError> {
     let ws = nia_sync::dial::connect_ws(url)
         .await
@@ -625,9 +673,11 @@ async fn host_session(
         SILENCE_LEASE,
     );
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
+    let key = group_key;
     let dispatch = async {
         while let Some(bytes) = in_rx.recv().await {
-            handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge).await;
+            handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge, key.as_ref())
+                .await;
         }
     };
     // Poll the transport even when a virtual RPC connection is backpressured.
@@ -652,6 +702,7 @@ async fn handle_host_frame(
     service: &Arc<dyn RpcService>,
     out_tx: &mpsc::Sender<Vec<u8>>,
     on_nudge: &NudgeHandler,
+    key: Option<&Arc<dyn GroupKeySource>>,
 ) {
     let (header, payload) = match decode_device_frame(bytes) {
         Ok(frame) => frame,
@@ -725,12 +776,20 @@ async fn handle_host_frame(
             device.clone(),
             chunks,
             out_tx.clone(),
+            key.cloned(),
         )
     });
     if conn.device != device {
         tracing::warn!("device-room: a conn's verified device changed; dropping the frame");
         return;
     }
+    let payload = match open_payload(key.map(|k| k.as_ref()), &payload) {
+        Ok(opened) => opened,
+        Err(err) => {
+            tracing::warn!(error = %err, "device-room: unopenable rpc frame — skipping");
+            return;
+        }
+    };
     let text = String::from_utf8_lossy(&payload).into_owned();
     if conn.in_tx.send(text).await.is_err() {
         tracing::warn!("device-room: virtual conn dispatch loop gone");
@@ -755,12 +814,17 @@ pub struct DeviceLink {
 
 impl DeviceLink {
     pub async fn connect(url: &str) -> Result<Self, RpcError> {
-        Self::connect_seen(url).await.map(|(link, _)| link)
+        Self::connect_seen(url, None)
+            .await
+            .map(|(link, _)| link)
     }
 
     /// [`Self::connect`], and the device the room verified this dial as
     /// (its 101's `x-nia-caller-device`), if it did.
-    async fn connect_seen(url: &str) -> Result<(Self, Option<String>), RpcError> {
+    async fn connect_seen(
+        url: &str,
+        key: Option<Arc<dyn GroupKeySource>>,
+    ) -> Result<(Self, Option<String>), RpcError> {
         let (ws, headers) = nia_sync::dial::connect_ws_with_headers(url)
             .await
             .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
@@ -768,10 +832,10 @@ impl DeviceLink {
             .get("x-nia-caller-device")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        Ok((Self::from_socket(ws), stamped))
+        Ok((Self::from_socket(ws, key), stamped))
     }
 
-    fn from_socket<S>(ws: nia_sync::socket::Connection<S>) -> Self
+    fn from_socket<S>(ws: nia_sync::socket::Connection<S>, key: Option<Arc<dyn GroupKeySource>>) -> Self
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -816,7 +880,9 @@ impl DeviceLink {
                             Some(text) => {
                                 *lock(&used) = tokio::time::Instant::now();
                                 let header = DeviceFrameHeader::new(RPC_CHUNKS_STREAM, RPC_KIND);
-                                let encoded = match encode_device_frame(&header, text.as_bytes()) {
+                                let encoded = seal_payload(key.as_deref(), text.as_bytes())
+                                    .and_then(|sealed| encode_device_frame(&header, &sealed));
+                                let encoded = match encoded {
                                     Ok(bytes) => bytes,
                                     Err(err) => {
                                         tracing::error!(error = %err, "device-room: frame encode failed");
@@ -846,6 +912,13 @@ impl DeviceLink {
                                         // whole path just as well as an echo.
                                         last_echo = tokio::time::Instant::now();
                                         *lock(&used) = last_echo;
+                                        let payload = match open_payload(key.as_deref(), &payload) {
+                                            Ok(opened) => opened,
+                                            Err(err) => {
+                                                tracing::warn!(error = %err, "device-room: unopenable rpc frame — dropping");
+                                                continue;
+                                            }
+                                        };
                                         let text = String::from_utf8_lossy(&payload).into_owned();
                                         if in_tx.send(text).await.is_err() {
                                             break "client dropped".to_string();
@@ -853,6 +926,13 @@ impl DeviceLink {
                                     }
                                     Ok((header, payload)) if header.k == RPC_CHUNK_KIND => {
                                         last_echo = tokio::time::Instant::now();
+                                        let payload = match open_payload(key.as_deref(), &payload) {
+                                            Ok(opened) => opened,
+                                            Err(err) => {
+                                                tracing::warn!(error = %err, "device-room: unopenable rpc chunk — dropping");
+                                                continue;
+                                            }
+                                        };
                                         if reassembling.len() + payload.len() > MAX_REASSEMBLED_BYTES {
                                             break "reply too large".to_string();
                                         }
@@ -973,6 +1053,9 @@ pub struct LinkCacheConfig {
     /// (`fromDevice`) and the peer serves it as `Caller::Peer{device}`.
     /// `None`, or no proof (no registered key yet): dials unstamped.
     pub caller_proof: Option<CallerProofFn>,
+    /// The group key RPC payloads are sealed with. `None` (unpaired) sends
+    /// plaintext; a device holding a key refuses anything but an envelope.
+    pub group_key: Option<Arc<dyn GroupKeySource>>,
 }
 
 /// What proves the dialing device to the edge: this device's id, its
@@ -1023,6 +1106,7 @@ impl LinkCacheConfig {
             probe_timeout: Duration::from_secs(10),
             liveness: None,
             caller_proof: None,
+            group_key: None,
         }
     }
 }
@@ -1349,8 +1433,11 @@ impl LinkCache {
         // under `forward()` — a wedged edge socket hung callers indefinitely
         // and only the UI's own per-call timers saved them (silently).
         const DIAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-        let link = tokio::time::timeout(DIAL_CONNECT_TIMEOUT, DeviceLink::connect_seen(&url))
-            .await
+        let link = tokio::time::timeout(
+            DIAL_CONNECT_TIMEOUT,
+            DeviceLink::connect_seen(&url, self.config.group_key.clone()),
+        )
+        .await
             .map_err(|_| RpcError::Transport(format!("peer {device_id}: connect timed out")))?;
         let (link, stamped) = link?;
         // Whether the room verified who dials: unstamped with a proof sent
@@ -1536,7 +1623,7 @@ mod tests {
             socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
             progress,
         };
-        let link = DeviceLink::from_socket(socket);
+        let link = DeviceLink::from_socket(socket, None);
         let client = link.client();
         let request = client.call(
             "test.upload",
@@ -1559,7 +1646,7 @@ mod tests {
             socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
             progress,
         };
-        let link = DeviceLink::from_socket(socket);
+        let link = DeviceLink::from_socket(socket, None);
         tokio::task::yield_now().await; // initial echo fills the uplink
         drop(link);
         let mut received = Vec::new();
@@ -1680,10 +1767,10 @@ mod tests {
             let call = serde_json::json!({"id": id, "method": "ListPlugins", "params": {}}).to_string();
             encode_device_frame(&header, call.as_bytes()).unwrap()
         };
-        handle_host_frame(&frame("c1", Some("device-a"), 1), &mut conns, &service, &out_tx, &on_nudge).await;
-        handle_host_frame(&frame("c2", None, 1), &mut conns, &service, &out_tx, &on_nudge).await;
+        handle_host_frame(&frame("c1", Some("device-a"), 1), &mut conns, &service, &out_tx, &on_nudge, None).await;
+        handle_host_frame(&frame("c2", None, 1), &mut conns, &service, &out_tx, &on_nudge, None).await;
         // Same conn, another device: dropped.
-        handle_host_frame(&frame("c1", Some("device-b"), 2), &mut conns, &service, &out_tx, &on_nudge).await;
+        handle_host_frame(&frame("c1", Some("device-b"), 2), &mut conns, &service, &out_tx, &on_nudge, None).await;
         for _ in 0..50 {
             if seen.lock().unwrap().len() >= 2 {
                 break;

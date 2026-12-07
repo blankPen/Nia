@@ -57,6 +57,58 @@ pub async fn connect_ws_with_headers(
         })?
 }
 
+/// Whether a relay URL (`http`/`https` base, or `ws`/`wss` dial URL) is
+/// encrypted: TLS everywhere, or plaintext only to this machine.
+///
+/// The relay's address is the deployment's own to choose — a self-hosted
+/// relay behind a tunnel, or on a private network, may well be plaintext, and
+/// the client has to work with it. What it must not do is stay quiet about it:
+/// pairing ships the match code, and every relay call ships a bearer JWT, so
+/// over plaintext to another host anyone on the path reads both and can act
+/// as the device. Callers say so ([`crate::dial::warn_if_plaintext`]) where a
+/// person will see it — the engine's log, the app's settings page.
+///
+/// Loopback does not leave the machine, so it counts as secure.
+pub fn relay_url_is_secure(url: &str) -> bool {
+    let uri: tokio_tungstenite::tungstenite::http::Uri = match url.parse() {
+        Ok(uri) => uri,
+        Err(_) => return false,
+    };
+    match uri.scheme_str() {
+        Some("https") | Some("wss") => true,
+        Some("http") | Some("ws") => {
+            let host = uri
+                .host()
+                .unwrap_or_default()
+                .trim_start_matches('[')
+                .trim_end_matches(']');
+            host == "localhost"
+                || host == "::1"
+                || host == "0:0:0:0:0:0:0:1"
+                || host.starts_with("127.")
+        }
+        _ => false,
+    }
+}
+
+/// Say it out loud when the relay is reached in the clear, and say whether
+/// that is the case.
+///
+/// A relay URL the deployment chose is used as it is — plain `http` included.
+/// This is where the client admits what that costs, once per configuration
+/// (constructing the client, starting the engine), rather than per dial.
+pub fn warn_if_plaintext(url: &str) -> bool {
+    let secure = relay_url_is_secure(url);
+    if !secure {
+        tracing::warn!(
+            relay = %url,
+            "talking to a plaintext relay: the match code and the device \
+             tokens cross the network in the clear"
+        );
+    }
+    secure
+}
+
 /// tungstenite's default refuses any frame over 16 MiB, and a Durable Object
 /// sends each message as one frame however the sender fragmented it: a host's
 /// large reply then ended the whole link in the reader. The cap only stops
@@ -173,6 +225,28 @@ fn interleave_families(addrs: Vec<SocketAddr>) -> VecDeque<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plaintext_to_another_host_is_recognised_as_unencrypted() {
+        for url in [
+            "ws://relay.example.com/ws",
+            "ws://49.235.61.172:27641/ws",
+            "http://relay.example.com/ws",
+            "ws://[2001:db8::1]:80/ws",
+        ] {
+            assert!(!relay_url_is_secure(url), "{url}");
+        }
+        for url in [
+            "wss://relay.example.com/ws",
+            "https://relay.example.com",
+            "ws://127.0.0.1:8080/ws",
+            "ws://127.0.0.2:8080/ws",
+            "ws://localhost:8080/ws",
+            "ws://[::1]:8080/ws",
+        ] {
+            assert!(relay_url_is_secure(url), "{url}");
+        }
+    }
 
     fn addr(s: &str) -> SocketAddr {
         s.parse().unwrap()

@@ -3302,6 +3302,9 @@ impl DocHost {
                         // The group's key: every row, push and checkpoint
                         // this room carries is sealed with it.
                         edge.group_key_source(),
+                        // Bound to the chat: a row the relay moves into
+                        // another room does not open there.
+                        &chat,
                     ),
                 )
                 .await;
@@ -3605,6 +3608,20 @@ impl DocHost {
                 "chat2 seed: sidecar parked; outputs stay local");
         }
         let snapshot = rebuilt.doc.export_snapshot().map_err(|e| e.to_string())?;
+        // The seed is a whole chat's history. Regular checkpoints go up
+        // sealed; this migration path posted the snapshot in the clear, so
+        // every chat moved off the old store handed its history to the
+        // relay. Same envelope as the steady-state path, bound to the same
+        // context: this chat, covering up to row 0.
+        let group_key = edge.group_key_source();
+        let to_seal = snapshot.clone();
+        let context = nia_sync::cipher::chat2_checkpoint_context(&chat_id, 0);
+        let sealed = tokio::task::spawn_blocking(move || {
+            nia_sync::cipher::seal_with_context(group_key.as_deref(), &context, &to_seal)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
         let frontier = rebuilt.doc.doc().oplog_vv().encode();
         let bearer = edge.bearer().await.map_err(|e| e.to_string())?;
         let url = format!(
@@ -3625,7 +3642,7 @@ impl DocHost {
                 "x-chat2-frontier",
                 base64::engine::general_purpose::STANDARD.encode(&frontier),
             )
-            .body(snapshot.clone())
+            .body(sealed)
             .send()
             .await
             .map_err(|e| format!("seed checkpoint POST: {}", describe_http_error(e)))?;
@@ -3899,7 +3916,8 @@ impl DocHost {
     ///   rows, post a full checkpoint so cold readers load one compact blob
     ///   instead of replaying the log (the alert-shaped growth bound);
     /// - tail sidecar: publish the last-64 transcript JSON for thin/instant
-    ///   readers (the iOS fallback path).
+    ///   readers (the iOS fallback path), sealed with the group key like
+    ///   every other payload the relay stores.
     async fn chat2_maintenance(&self, handle: &Arc<ChatDocHandle>) {
         if handle.retired.load(Ordering::Relaxed) {
             return;
@@ -3919,11 +3937,18 @@ impl DocHost {
         let chat_id = handle.chat_id.clone();
         // A whale's last 64 joined messages can still contain its entire
         // history. Materialization/encoding must not occupy a network worker.
+        //
+        // The sidecar is the last-64 transcript — message text — so it is
+        // sealed with the group key exactly like a row or a checkpoint is.
+        // It used to be published as raw JSON, which handed the relay (and
+        // anything that could read its database) the tail of every chat.
         let doc = handle.doc.clone();
+        let group_key = self.inner.config.edge.as_ref().and_then(|edge| edge.group_key_source());
         let body = tokio::task::spawn_blocking(move || {
             let tail =
                 nia_doc::materialize_tail(&doc, now_ms(), nia_doc::TAIL_MESSAGE_COUNT).ok()?;
-            serde_json::to_vec(&tail).ok()
+            let json = serde_json::to_vec(&tail).ok()?;
+            nia_sync::cipher::seal_with(group_key.as_deref(), &json).ok()
         })
         .await
         .ok()

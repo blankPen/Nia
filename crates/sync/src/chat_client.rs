@@ -233,7 +233,9 @@ pub trait ChatTransport: Send + Sync + 'static {
         batch_id: String,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<String, SyncError>>;
-    /// The room's `/tail` sidecar (latest transcript JSON), if it has one.
+    /// The room's `/tail` sidecar, if it has one. The body is a sealed
+    /// envelope (`crate::cipher`): the relay stores transcript text, so the
+    /// bytes must be opened with the group key before they are parsed.
     /// Best-effort: missing/unsupported is `Ok(None)`, never a sync failure.
     fn fetch_tail(&self) -> BoxFuture<'static, Result<Option<Vec<u8>>, SyncError>> {
         Box::pin(async { Ok(None) })
@@ -629,8 +631,7 @@ pub struct ChatClient {
 }
 
 #[derive(Default)]
-struct Flags {
-    connected: std::sync::atomic::AtomicBool,
+struct Flags {    connected: std::sync::atomic::AtomicBool,
     rejoins: std::sync::atomic::AtomicU64,
     disconnects: std::sync::atomic::AtomicU64,
     rejected: std::sync::atomic::AtomicU64,
@@ -673,8 +674,22 @@ const RELAY_PARK_RECHECK_MAX: Duration = Duration::from_secs(300);
 /// its checkpoint has changed.
 const PARKED_REHELLO: Duration = Duration::from_secs(20);
 
+/// The chat id a chat2 room URL names (`…/chat2/{id}/ws`), or `""` when the
+/// URL names none (a connector that doesn't speak the room URL shape).
+fn room_from_url(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let mut parts = path.split('/');
+    while let Some(part) = parts.next() {
+        if part == "chat2" {
+            return parts.next().unwrap_or("").to_owned();
+        }
+    }
+    String::new()
+}
+
 impl ChatClient {
-    /// Connect (fixed URL — dev/tests).
+    /// Connect (fixed URL — dev/tests). The chat's id is read from the URL
+    /// (`…/chat2/{id}/ws`), so its payloads are bound to it.
     pub async fn connect(
         url: &str,
         sink: Arc<dyn ChatDocSink>,
@@ -682,12 +697,17 @@ impl ChatClient {
         device_id: &str,
         initial_cursor: u64,
     ) -> Result<Self, SyncError> {
-        Self::connect_via(
-            Arc::new(StaticUrl(url.to_string())),
+        let connector = Arc::new(WsBinConnector {
+            url: Arc::new(StaticUrl(url.to_string())),
+        });
+        Self::connect_with_tuned_room(
+            connector,
             sink,
             fetcher,
             device_id,
             initial_cursor,
+            ChatTuning::default(),
+            room_from_url(url),
         )
         .await
     }
@@ -729,7 +749,18 @@ impl ChatClient {
         initial_cursor: u64,
         transport: Arc<dyn ChatTransport>,
     ) -> Result<Self, SyncError> {
-        Self::connect_via_relay(provider, sink, fetcher, device_id, initial_cursor, transport, None, None).await
+        Self::connect_via_relay(
+            provider,
+            sink,
+            fetcher,
+            device_id,
+            initial_cursor,
+            transport,
+            None,
+            None,
+            "",
+        )
+        .await
     }
 
     /// [`Self::connect_via_transport`], asking the room for the relay layer when
@@ -737,7 +768,9 @@ impl ChatClient {
     ///
     /// `group_key` seals every payload that leaves this device and opens the
     /// ones that arrive; `None` (an unpaired device, dev mode) keeps the
-    /// pre-pairing behaviour of plain payloads.
+    /// pre-pairing behaviour of plain payloads. `room` is the chat's id: sealed
+    /// rows and checkpoints are bound to it.
+    #[allow(clippy::too_many_arguments)]
     pub async fn connect_via_relay(
         provider: Arc<dyn UrlProvider>,
         sink: Arc<dyn ChatDocSink>,
@@ -747,9 +780,10 @@ impl ChatClient {
         transport: Arc<dyn ChatTransport>,
         relay: Option<crate::chat_relay::RelayHandle>,
         group_key: Option<Arc<dyn GroupKeySource>>,
+        room: &str,
     ) -> Result<Self, SyncError> {
         let connector = Arc::new(WsBinConnector { url: provider });
-        Self::connect_full(
+        Self::connect_full_room(
             connector,
             sink,
             fetcher,
@@ -759,6 +793,7 @@ impl ChatClient {
             Some(transport),
             relay,
             group_key,
+            room.to_owned(),
         )
         .await
     }
@@ -771,7 +806,29 @@ impl ChatClient {
         initial_cursor: u64,
         tuning: ChatTuning,
     ) -> Result<Self, SyncError> {
-        Self::connect_with_transport(
+        Self::connect_with_tuned_room(
+            connector,
+            sink,
+            fetcher,
+            device_id,
+            initial_cursor,
+            tuning,
+            String::new(),
+        )
+        .await
+    }
+
+    /// [`Self::connect_with_tuned`], with the chat its payloads are bound to.
+    pub(crate) async fn connect_with_tuned_room(
+        connector: Arc<dyn BinConnector>,
+        sink: Arc<dyn ChatDocSink>,
+        fetcher: Arc<dyn CheckpointFetcher>,
+        device_id: &str,
+        initial_cursor: u64,
+        tuning: ChatTuning,
+        room: String,
+    ) -> Result<Self, SyncError> {
+        Self::connect_with_transport_room(
             connector,
             sink,
             fetcher,
@@ -779,6 +836,7 @@ impl ChatClient {
             initial_cursor,
             tuning,
             None,
+            room,
         )
         .await
     }
@@ -792,7 +850,30 @@ impl ChatClient {
         tuning: ChatTuning,
         transport: Option<Arc<dyn ChatTransport>>,
     ) -> Result<Self, SyncError> {
-        Self::connect_with_transport_and_key(
+        Self::connect_with_transport_room(
+            connector,
+            sink,
+            fetcher,
+            device_id,
+            initial_cursor,
+            tuning,
+            transport,
+            String::new(),
+        )
+        .await
+    }
+
+    async fn connect_with_transport_room(
+        connector: Arc<dyn BinConnector>,
+        sink: Arc<dyn ChatDocSink>,
+        fetcher: Arc<dyn CheckpointFetcher>,
+        device_id: &str,
+        initial_cursor: u64,
+        tuning: ChatTuning,
+        transport: Option<Arc<dyn ChatTransport>>,
+        room: String,
+    ) -> Result<Self, SyncError> {
+        Self::connect_with_transport_and_key_room(
             connector,
             sink,
             fetcher,
@@ -801,6 +882,7 @@ impl ChatClient {
             tuning,
             transport,
             None,
+            room,
         )
         .await
     }
@@ -818,7 +900,32 @@ impl ChatClient {
         transport: Option<Arc<dyn ChatTransport>>,
         group_key: Option<Arc<dyn GroupKeySource>>,
     ) -> Result<Self, SyncError> {
-        Self::connect_full(
+        Self::connect_with_transport_and_key_room(
+            connector,
+            sink,
+            fetcher,
+            device_id,
+            initial_cursor,
+            tuning,
+            transport,
+            group_key,
+            String::new(),
+        )
+        .await
+    }
+
+    async fn connect_with_transport_and_key_room(
+        connector: Arc<dyn BinConnector>,
+        sink: Arc<dyn ChatDocSink>,
+        fetcher: Arc<dyn CheckpointFetcher>,
+        device_id: &str,
+        initial_cursor: u64,
+        tuning: ChatTuning,
+        transport: Option<Arc<dyn ChatTransport>>,
+        group_key: Option<Arc<dyn GroupKeySource>>,
+        room: String,
+    ) -> Result<Self, SyncError> {
+        Self::connect_full_room(
             connector,
             sink,
             fetcher,
@@ -828,10 +935,14 @@ impl ChatClient {
             transport,
             None,
             group_key,
+            room,
         )
         .await
     }
 
+    /// [`Self::connect_full_room`], for a client whose payloads carry no
+    /// context (in-crate tests; every production caller names its chat).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn connect_full(
         connector: Arc<dyn BinConnector>,
@@ -843,6 +954,35 @@ impl ChatClient {
         transport: Option<Arc<dyn ChatTransport>>,
         relay: Option<crate::chat_relay::RelayHandle>,
         group_key: Option<Arc<dyn GroupKeySource>>,
+    ) -> Result<Self, SyncError> {
+        Self::connect_full_room(
+            connector,
+            sink,
+            fetcher,
+            device_id,
+            initial_cursor,
+            tuning,
+            transport,
+            relay,
+            group_key,
+            String::new(),
+        )
+        .await
+    }
+
+    /// [`Self::connect_full`], with the chat its payloads are bound to.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn connect_full_room(
+        connector: Arc<dyn BinConnector>,
+        sink: Arc<dyn ChatDocSink>,
+        fetcher: Arc<dyn CheckpointFetcher>,
+        device_id: &str,
+        initial_cursor: u64,
+        tuning: ChatTuning,
+        transport: Option<Arc<dyn ChatTransport>>,
+        relay: Option<crate::chat_relay::RelayHandle>,
+        group_key: Option<Arc<dyn GroupKeySource>>,
+        room: String,
     ) -> Result<Self, SyncError> {
         let (events, _) = broadcast::channel(256);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -891,6 +1031,7 @@ impl ChatClient {
             checkpoint_gate: Arc::new(tokio::sync::Mutex::new(())),
             relay: relay.clone(),
             group_key,
+            room,
             tail: tail.clone(),
         };
         let task = tokio::spawn(actor.run(ready_tx));
@@ -1115,8 +1256,9 @@ impl ChatClient {
     }
 
     /// The room's last-64-messages sidecar, when this session fetched one
-    /// because its checkpoint was large. Raw `SessionTail` JSON; it is a
-    /// preview only and never replaces the doc.
+    /// because its checkpoint was large. A sealed envelope, not JSON: open it
+    /// with the group key before parsing. It is a preview only and never
+    /// replaces the doc.
     pub fn tail(&self) -> Option<Arc<Vec<u8>>> {
         lock(&self.tail).clone()
     }
@@ -1218,6 +1360,10 @@ struct Actor {
     /// `None` (an unpaired device, dev mode) means the payloads travel in the
     /// clear, as they did before pairing existed.
     group_key: Option<Arc<dyn GroupKeySource>>,
+    /// The chat this room carries. Sealed rows carry it in their AAD, so the
+    /// relay cannot move a row into another chat (empty: a test client, or a
+    /// URL that names no chat — such a client seals unbound, as before).
+    room: String,
     /// False until the first backfill of THIS client instance completes.
     /// (Continuity is instance-scoped: a host that restores an older doc
     /// snapshot must construct a fresh `ChatClient` — C3 wiring contract.)
@@ -1247,22 +1393,68 @@ enum Waited {
     Shutdown,
 }
 
+/// Open a room's row, bound to the chat it came from, with the version-1
+/// fallback for rows written before contexts existed.
+fn open_row_payload(
+    source: Option<&dyn GroupKeySource>,
+    room: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, crate::cipher::CipherError> {
+    let context = crate::cipher::chat2_row_context(room);
+    match crate::cipher::open_with_context(source, &context, bytes) {
+        Err(crate::cipher::CipherError::Malformed) if crate::cipher::is_sealed(bytes) => {
+            crate::cipher::open_with(source, bytes)
+        }
+        other => other,
+    }
+}
+
+/// [`open_row_payload`] for the room's checkpoint: bound to the chat and the
+/// sequence it covers, so an older checkpoint cannot be served as a newer one.
+fn open_checkpoint_payload(
+    source: Option<&dyn GroupKeySource>,
+    room: &str,
+    seq_covered: u64,
+    bytes: &[u8],
+) -> Result<Vec<u8>, crate::cipher::CipherError> {
+    let context = crate::cipher::chat2_checkpoint_context(room, seq_covered);
+    match crate::cipher::open_with_context(source, &context, bytes) {
+        Err(crate::cipher::CipherError::Malformed) if crate::cipher::is_sealed(bytes) => {
+            crate::cipher::open_with(source, bytes)
+        }
+        other => other,
+    }
+}
+
 impl Actor {
-    /// Seal a payload for the wire. Without a group key it passes through
-    /// unchanged (an unpaired device, dev mode).
+    /// Seal a payload for the wire, bound to this room. Without a group key
+    /// it passes through unchanged (an unpaired device, dev mode).
     fn seal(&self, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
-        crate::cipher::seal_with(self.group_key.as_deref(), bytes)
+        let context = crate::cipher::chat2_row_context(&self.room);
+        crate::cipher::seal_with_context(self.group_key.as_deref(), &context, bytes)
             .map_err(|err| SyncError::Protocol(format!("chat2: seal failed: {err}")))
     }
 
-    /// Open a payload that arrived.
+    /// Open a row that arrived.
     ///
     /// A payload that isn't a sealed envelope is a protocol error, never a
     /// fallback: in a paired group every payload is sealed, so accepting a
     /// plain one would put content on the wire in the clear — and a device
     /// that cannot read what the room holds would silently diverge.
+    ///
+    /// Rows sealed before contexts existed (version 1) still open: the
+    /// upgrade must not orphan a room's history. New rows are version 2 and
+    /// bound to this room.
     fn open(&self, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
-        crate::cipher::open_with(self.group_key.as_deref(), bytes)
+        open_row_payload(self.group_key.as_deref(), &self.room, bytes)
+            .map_err(|err| SyncError::Protocol(format!("chat2: open failed: {err}")))
+    }
+
+    /// Open the room's checkpoint: bound to this chat and the sequence it
+    /// covers, so an older checkpoint cannot be served as a newer one.
+    /// (Version-1 checkpoints still open, as rows do.)
+    fn open_checkpoint(&self, bytes: &[u8], seq_covered: u64) -> Result<Vec<u8>, SyncError> {
+        open_checkpoint_payload(self.group_key.as_deref(), &self.room, seq_covered, bytes)
             .map_err(|err| SyncError::Protocol(format!("chat2: open failed: {err}")))
     }
 
@@ -1814,7 +2006,7 @@ impl Actor {
             // the cursor over content this device never read.
             let mut checkpoint_imported = true;
             if let Some(bytes) = bytes {
-                match self.open(&bytes) {
+                match self.open_checkpoint(&bytes, state.checkpoint_seq) {
                     Ok(bytes) => {
                         if let Err(err) = self.sink.apply_checkpoint(&bytes, state.checkpoint_seq) {
                             tracing::warn!(error = %err, "chat2: checkpoint import failed");
@@ -2256,6 +2448,8 @@ impl Actor {
             && self.relay.as_ref().is_some_and(|relay| relay.queue_pushes());
         let flags = self.flags.clone();
         let group_key = self.group_key.clone();
+        let room = self.room.clone();
+        let room_context = crate::cipher::chat2_row_context(&room);
         let task = tokio::spawn(async move {
             let batches: Vec<PendingPush> = if hold_for_queue {
                 Vec::new()
@@ -2267,8 +2461,10 @@ impl Actor {
                     break;
                 }
                 // The room stores what it is given: the payload leaves
-                // sealed, or it leaves readable by the relay.
-                let Ok(bytes) = crate::cipher::seal_with(group_key.as_deref(), &push.bytes)
+                // sealed, or it leaves readable by the relay. Bound to this
+                // chat like the socket path (`Actor::seal`).
+                let Ok(bytes) =
+                    crate::cipher::seal_with_context(group_key.as_deref(), &room_context, &push.bytes)
                 else {
                     break;
                 };
@@ -2410,7 +2606,12 @@ impl Actor {
                                 // cannot open is skipped, not fatal: the rows
                                 // below carry the catch-up.
                                 if let Some(bytes) = bytes {
-                                    match crate::cipher::open_with(group_key.as_deref(), &bytes) {
+                                    match open_checkpoint_payload(
+                                        group_key.as_deref(),
+                                        &room,
+                                        state.checkpoint_seq,
+                                        &bytes,
+                                    ) {
                                         Ok(bytes) => {
                                             if sink.apply_checkpoint(&bytes, state.checkpoint_seq)
                                                 .is_err()
@@ -2478,7 +2679,8 @@ impl Actor {
                         // (it will never open), not fatal: aborting the
                         // whole pull over one row left the room's content
                         // unread and the pull re-running on every tick.
-                        let Ok(bytes) = crate::cipher::open_with(group_key.as_deref(), &frame.payload)
+                        let Ok(bytes) =
+                            open_row_payload(group_key.as_deref(), &room, &frame.payload)
                         else {
                             note_unreadable_row(&shared, row.seq);
                             continue;

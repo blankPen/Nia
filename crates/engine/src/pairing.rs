@@ -5,8 +5,8 @@
 //! symmetric key is agreed between the two devices with X25519, and carried
 //! by the relay as ciphertext only.
 //!
-//! Pairing is two steps and no approval: device A shows a six-digit **match
-//! code**, device B types it, and the two are in the same group. The code is
+//! Pairing is two steps and no approval: device A shows an eighteen-digit
+//! **match code**, device B types it, and the two are in the same group. The code is
 //! the permission — whoever types it is let in — but it is not a key: the
 //! group key is X25519 over the two devices' key-agreement keys, so the
 //! relay never holds it and a code that leaks buys a seat, never the contents.
@@ -22,6 +22,7 @@
 //!   way a revocation hands the survivors a fresh one.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -75,7 +76,7 @@ pub struct PairingStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingCodeView {
-    /// The six digits.
+    /// The eighteen digits (six, for a code minted before the width changed).
     pub code: String,
     /// The group the code opens.
     pub group_id: String,
@@ -159,6 +160,10 @@ pub struct Pairing {
     legacy_group: Option<String>,
     /// Injectable for tests; wall clock otherwise.
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Whether the relay took this device's key attestation this run. The
+    /// key does not change, so once is enough; a failure is retried on the
+    /// next sync (an older relay answers 404).
+    attested: AtomicBool,
 }
 
 impl std::fmt::Debug for Pairing {
@@ -234,6 +239,7 @@ impl Pairing {
             state: Mutex::new(state),
             legacy_group,
             now: Arc::new(now_secs),
+            attested: AtomicBool::new(false),
         })
     }
 
@@ -349,7 +355,7 @@ impl Pairing {
 
     // -- pairing operations ------------------------------------------------
 
-    /// Open a group with a six-digit match code.
+    /// Open a group with an eighteen-digit match code.
     ///
     /// The code is registered with the relay, which keeps only its stretched
     /// verifier: whoever types the code is let in, and the relay still cannot
@@ -409,7 +415,10 @@ impl Pairing {
             }
             self.persist()?;
         } else {
-            let peer = hex32(&receipt.peer_kex_pub)?;
+            // The opener's key is only accepted with its attestation: the
+            // relay hands it over, so an unverified key is a key the relay
+            // could have chosen — and it would then know the group key.
+            let peer = receipt.verified_peer_kex()?;
             let key = self.device.agree_group_key(&peer)?;
             self.adopt(&receipt.group_id, &key)?;
         }
@@ -477,6 +486,13 @@ impl Pairing {
     /// - nothing yet: the device opened the group and is waiting for somebody
     ///   to type the code.
     pub async fn sync(&self) -> Result<PairingStatus, PairingError> {
+        // Publish the signature that binds this device's key-agreement key to
+        // its identity. A device that paired before attestations existed
+        // carries none on the relay, and a peer that cannot verify a key
+        // skips it whenever a group key is handed out (a joiner's first key,
+        // a revocation's re-key). Say it once per run, before anyone asks.
+        self.attest_key().await;
+
         let deliveries = match nia_client::pairing::fetch_keys(&self.relay_url, &self.device).await {
             Ok(deliveries) => deliveries,
             Err(error) if relay_forgets(&error) => Vec::new(),
@@ -497,13 +513,33 @@ impl Pairing {
             Err(error) => return Err(error),
         };
 
-        if self.group_id().is_none() {
-            if let Some(group) = view.groups.first() {
-                let mut state = lock(&self.state);
-                state.group_id = Some(group.clone());
-                drop(state);
-                self.persist()?;
+        // The group this device is in. A merge renames it: the relay folds
+        // the groups together and the old id stops existing, so a device that
+        // keeps the id it had would keep pushing its registry into a room
+        // that is no longer there — and would never learn the group's key
+        // from the peers it is now listed under. Follow the relay: it is
+        // the one that says which group this device is in.
+        match self.group_id() {
+            None => {
+                if let Some(group) = view.groups.first() {
+                    let mut state = lock(&self.state);
+                    state.group_id = Some(group.clone());
+                    drop(state);
+                    self.persist()?;
+                }
             }
+            Some(current) if !view.groups.contains(&current) => {
+                tracing::warn!(
+                    "pairing: the group this device was in no longer exists; it was merged into another"
+                );
+                if let Some(group) = view.groups.first() {
+                    let mut state = lock(&self.state);
+                    state.group_id = Some(group.clone());
+                    drop(state);
+                    self.persist()?;
+                }
+            }
+            Some(_) => {}
         }
 
         // The key of a group opened with a match code is X25519 over the two
@@ -559,6 +595,26 @@ impl Pairing {
             self.hand_over(&group, &key, &view).await?;
         }
         Ok(self.status())
+    }
+
+    /// Publish this device's key attestation, once per run.
+    ///
+    /// Best-effort: an older relay has no `/pair/attest` route (404), and
+    /// sync must not fail over that — the device keeps working, it just
+    /// cannot be verified by a peer that insists on the attestation.
+    async fn attest_key(&self) {
+        // A device that is in no group has no row worth refreshing (and a
+        // relay that never saw it would only answer 404).
+        if self.group_id().is_none() || self.attested.load(Ordering::Relaxed) {
+            return;
+        }
+        match nia_client::pairing::attest(&self.relay_url, &self.device).await {
+            Ok(()) => self.attested.store(true, Ordering::Relaxed),
+            Err(error) => tracing::debug!(
+                error = %error,
+                "pairing: the relay did not take this device's key attestation"
+            ),
+        }
     }
 
     /// Leave the group on this device: forget the key and the membership.
@@ -627,14 +683,10 @@ impl Pairing {
     }
 
     /// The group key agreed with `partner`, if that device's key-agreement
-    /// public key is known.
+    /// public key is known and attested.
     fn agreed_key(&self, view: &Peers, partner: &str) -> Option<GroupKey> {
-        let kex = view
-            .peers
-            .iter()
-            .find(|peer| peer.device_id == partner)
-            .and_then(|peer| peer.kex_pub.as_deref())?;
-        let kex = hex32(kex).ok()?;
+        let peer = view.peers.iter().find(|peer| peer.device_id == partner)?;
+        let kex = peer.verified_kex().ok()?;
         self.device.agree_group_key(&kex).ok()
     }
 
@@ -667,7 +719,7 @@ impl Pairing {
             {
                 continue;
             }
-            let Some(kex) = peer.kex_pub.as_deref().and_then(|text| hex32(text).ok()) else {
+            let Ok(kex) = peer.verified_kex() else {
                 continue;
             };
             targets.push((peer.device_id.clone(), key.wrap_to(&kex)?));
@@ -726,7 +778,7 @@ impl Pairing {
             if member.device_id == self.device_id() {
                 continue;
             }
-            let Ok(kex_pub) = hex32(&member.kex_pub) else {
+            let Ok(kex_pub) = member.verified_kex() else {
                 continue;
             };
             deliveries.push((member.device_id.clone(), key.wrap_to(&kex_pub)?));
@@ -1013,13 +1065,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_match_code_is_six_digits_and_the_relay_keeps_only_its_verifier() {
+    async fn a_match_code_is_eighteen_digits_and_the_relay_keeps_only_its_verifier() {
         let dir = tempfile::tempdir().unwrap();
         let (relay, recorded) = mock_relay(vec![("/pair/register".into(), 204, String::new())]).await;
         let pairing = pairing(dir.path(), &relay, 1_700_000_000);
 
         let view = pairing.new_code().await.unwrap();
-        assert_eq!(view.code.len(), 6, "a match code is six digits");
+        assert_eq!(view.code.len(), 18, "a match code is eighteen digits");
         assert!(view.code.bytes().all(|byte| byte.is_ascii_digit()));
         assert_eq!(view.group_id.len(), 32, "the group id is hex");
         assert_eq!(view.expires_at, 1_700_000_600);
@@ -1070,8 +1122,10 @@ mod tests {
             "/pair/join".into(),
             200,
             format!(
-                r#"{{"groupId":"2222","peerKexPub":"{}","peerDeviceId":"{}","needsKey":false,"expiresAt":1700000600}}"#,
+                r#"{{"groupId":"2222","peerKexPub":"{}","peerSignPub":"{}","peerKexSig":"{}","peerDeviceId":"{}","needsKey":false,"expiresAt":1700000600}}"#,
                 hex_encode(&owner.kex_pub()),
+                hex_encode(&owner.sign_pub()),
+                owner.kex_attestation_hex(),
                 owner.device_id(),
             ),
         )])
@@ -1107,10 +1161,12 @@ mod tests {
                 200,
                 format!(
                     r#"{{"deviceId":"{me}","groups":["2222"],"keySeed":"{me}","keyPeer":"{other}",
-                         "peers":[{{"deviceId":"{other}","kexPub":"{kex}","groups":["2222"]}}]}}"#,
+                         "peers":[{{"deviceId":"{other}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}","groups":["2222"]}}]}}"#,
                     me = me,
                     other = joiner.device_id(),
                     kex = hex_encode(&joiner.kex_pub()),
+                    sign = hex_encode(&joiner.sign_pub()),
+                    sig = joiner.kex_attestation_hex(),
                 ),
             ),
         ])
@@ -1143,11 +1199,13 @@ mod tests {
                 200,
                 format!(
                     r#"{{"deviceId":"{me}","groups":["2222"],"keySeed":"{seed}","keyPeer":"{peer}",
-                         "peers":[{{"deviceId":"{seed}","kexPub":"{kex}","groups":["2222"]}}]}}"#,
+                         "peers":[{{"deviceId":"{seed}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}","groups":["2222"]}}]}}"#,
                     me = me,
                     seed = seed.device_id(),
                     peer = peer.device_id(),
                     kex = hex_encode(&seed.kex_pub()),
+                    sign = hex_encode(&seed.sign_pub()),
+                    sig = seed.kex_attestation_hex(),
                 ),
             ),
         ])
@@ -1196,6 +1254,39 @@ mod tests {
         );
     }
 
+    /// A device publishes the signature that binds its key-agreement key to
+    /// its identity, once per run: a peer cannot verify a device that never
+    /// published one, and skips it when the group's key is handed out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sync_publishes_this_devices_key_attestation_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, recorded) = mock_relay(vec![
+            ("/pair/attest".into(), 200, r#"{"kexPub":"00"}"#.to_owned()),
+            ("/pair/keys".into(), 200, r#"{"deliveries":[]}"#.to_owned()),
+            (
+                "/pair/peers".into(),
+                200,
+                r#"{"deviceId":"me","groups":[],"peers":[]}"#.to_owned(),
+            ),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+        // A paired device (the attestation is only worth publishing in a group).
+        pairing
+            .adopt(&"dd".repeat(16), &GroupKey::random())
+            .unwrap();
+
+        pairing.sync().await.unwrap();
+        pairing.sync().await.unwrap();
+        let attestations = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.path == "/pair/attest")
+            .count();
+        assert_eq!(attestations, 1, "the key does not change: one per run");
+    }
+
     /// A member that holds the group's key hands it over to the devices that
     /// cannot agree it themselves — and it keeps handing it over, because a
     /// device that was offline when the key was first offered has to be able
@@ -1216,13 +1307,17 @@ mod tests {
                 200,
                 format!(
                     r#"{{"deviceId":"{me}","groups":["2222"],"keySeed":"{me}","keyPeer":"{peer}",
-                         "peers":[{{"deviceId":"{peer}","kexPub":"{kex}","groups":["2222"]}},
-                                  {{"deviceId":"{joiner}","kexPub":"{jkex}","groups":["2222"]}}]}}"#,
+                         "peers":[{{"deviceId":"{peer}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}","groups":["2222"]}},
+                                  {{"deviceId":"{joiner}","kexPub":"{jkex}","signPub":"{jsign}","kexSig":"{jsig}","groups":["2222"]}}]}}"#,
                     me = me,
                     peer = peer.device_id(),
                     kex = hex_encode(&peer.kex_pub()),
+                    sign = hex_encode(&peer.sign_pub()),
+                    sig = peer.kex_attestation_hex(),
                     joiner = joiner.device_id(),
                     jkex = hex_encode(&joiner.kex_pub()),
+                    jsign = hex_encode(&joiner.sign_pub()),
+                    jsig = joiner.kex_attestation_hex(),
                 ),
             ),
         ])
@@ -1325,9 +1420,11 @@ mod tests {
                 200,
                 format!(
                     r#"{{"revoked":"gone","groupIds":["{group}"],"members":[
-                        {{"deviceId":"{left}","kexPub":"{kex}"}}]}}"#,
+                        {{"deviceId":"{left}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}"}}]}}"#,
                     left = remaining.device_id(),
                     kex = hex_encode(&remaining.kex_pub()),
+                    sign = hex_encode(&remaining.sign_pub()),
+                    sig = remaining.kex_attestation_hex(),
                 ),
             ),
             ("/pair/key".into(), 204, String::new()),

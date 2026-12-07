@@ -3519,7 +3519,7 @@ async fn relay_frames_go_out_before_the_backfill_finishes() {
 /// A paired device seals what it sends and opens what the room holds.
 #[tokio::test(start_paused = true)]
 async fn a_paired_device_seals_its_pushes_and_opens_the_rooms_rows() {
-    use crate::cipher::{open, seal, StaticGroupKey};
+    use crate::cipher::{seal, StaticGroupKey};
 
     let key = [9u8; 32];
     let (pipe, mut end) = pipe_pair();
@@ -3567,14 +3567,61 @@ async fn a_paired_device_seals_its_pushes_and_opens_the_rooms_rows() {
         vec![0xd1, 0xd2],
         "the push went out in the clear"
     );
-    // …and it is the plaintext, sealed with the group's key.
-    assert_eq!(open(&key, &push.payload).expect("open the push"), vec![0xd1, 0xd2]);
+    // …and it is the plaintext, sealed with the group's key, bound to this
+    // client's (empty) room context.
+    assert_eq!(
+        crate::cipher::open_for(&key, &crate::cipher::chat2_row_context(""), &push.payload)
+            .expect("open the push"),
+        vec![0xd1, 0xd2]
+    );
 
     // The row the room held arrived sealed and was opened before the doc saw it.
     let rows = lock(&sink.rows).clone();
     assert_eq!(rows.len(), 1, "the row landed");
     assert_eq!(rows[0].0, b"rowbytes", "the row arrived in the clear");
 
+    client.shutdown().await;
+}
+
+/// The room serves a row sealed for another chat (the relay moved it): the
+/// row does not open here and does not land in this doc.
+#[tokio::test(start_paused = true)]
+async fn a_row_sealed_for_another_chat_does_not_open_in_this_one() {
+    use crate::cipher::{chat2_row_context, seal_for, StaticGroupKey};
+
+    let key = [5u8; 32];
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"");
+
+    let state = serde_json::json!({"headSeq": 1, "seqFloor": 0,
+        "checkpointSeq": 0, "checkpointSize": 0, "rowCount": 1, "rowBytes": 4});
+
+    let server = tokio::spawn(async move {
+        let row = seal_for(&key, &chat2_row_context("chat-a"), b"rowbytes").expect("seal");
+        serve_join(&mut end, state, &[], vec![(1, "dev-b", row)], false).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+
+    let client = ChatClient::connect_with_transport_and_key_room(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+        None,
+        Some(Arc::new(StaticGroupKey(Some(key)))),
+        "chat-b".to_owned(),
+    )
+    .await
+    .expect("join succeeds");
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        lock(&sink.rows).is_empty(),
+        "a row sealed for chat-a must not land in chat-b"
+    );
     client.shutdown().await;
 }
 

@@ -1013,6 +1013,19 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
                 published_at: chrono::Utc::now().timestamp_millis(),
             };
             let url = format!("{}/diff/{}", edge.url.trim_end_matches('/'), chat.id);
+            // The sidecar carries the full patch and the checkout's absolute
+            // path, so it is sealed like every other chat2 payload: the relay
+            // has no business reading a user's diffs, and no peer reads this
+            // slot today — it is pure relay-side exposure otherwise.
+            let Ok(json) = serde_json::to_vec(&sidecar) else {
+                tracing::debug!(chat = %chat.id, "diff-sync: sidecar skipped (unserialisable)");
+                continue;
+            };
+            let group_key = edge.group_key_source();
+            let Ok(sealed) = nia_sync::cipher::seal_with(group_key.as_deref(), &json) else {
+                tracing::debug!(chat = %chat.id, "diff-sync: sidecar skipped (seal failed)");
+                continue;
+            };
             // Fresh bearer per request — never the boot-time snapshot.
             let Ok(bearer) = edge.bearer().await else {
                 tracing::debug!(chat = %chat.id, "diff-sync: sidecar skipped (token unavailable)");
@@ -1022,7 +1035,8 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
                 .http
                 .post(&url)
                 .bearer_auth(&bearer)
-                .json(&sidecar)
+                .header("content-type", "application/octet-stream")
+                .body(sealed)
                 .send()
                 .await;
             match result {

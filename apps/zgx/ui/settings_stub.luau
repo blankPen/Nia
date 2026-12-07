@@ -81,9 +81,9 @@ local engine: { [string]: any } = {
 	},
 	-- The group's other devices.
 	PairingPeers = { peers = {} },
-	-- A match code this device minted: six digits, to read out or type in.
+	-- A match code this device minted: eighteen digits, to read out or type in.
 	PairingCode = {
-		code = "472913",
+		code = "472913284105736291",
 		groupId = "0123456789abcdef",
 		expiresAt = os.time() + 600,
 	},

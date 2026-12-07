@@ -12,6 +12,7 @@ import {
   hex,
   matchCodeVerifier,
   parseMatchCode,
+  verifyKexAttestation,
 } from "./pair-code.ts";
 import {
   DeviceAuthError,
@@ -24,6 +25,7 @@ import {
   deviceRow,
   deviceSignPub,
   ensureGroup,
+  groupExists,
   groupKeyPeer,
   groupKeySeed,
   groupMembers,
@@ -40,6 +42,18 @@ import { randomUUID } from "node:crypto";
 
 /** The relay's audience claim; clients sign `aud = "relay"`. */
 export const RELAY_AUDIENCE = "relay";
+/**
+ * How many match codes may be open (registered, unused, unexpired) at once.
+ *
+ * Recognising a typed code costs one PBKDF2 per open row — the relay stores
+ * the stretched code, not the code, so it can only try each open row's salt.
+ * That cost is what makes sweeping the code space expensive, and it is also
+ * work an unauthenticated caller can ask the relay to do on its single
+ * thread. Capping the open rows bounds what one request can cost. A
+ * self-hosted relay serves a handful of pairings at a time; sixty-four
+ * simultaneous ten-minute windows is far more than that.
+ */
+export const MAX_OPEN_CODES = 64;
 /**
  * The audience a device signs when it opens a group. A device that has never
  * spoken to the relay has no row yet, so it cannot be looked up; it proves
@@ -162,6 +176,18 @@ function requireDeviceKey(body: Record<string, unknown>, key: string): Buffer {
   }
 }
 
+/** The Ed25519 signature a device vouches its X25519 key with. */
+function requireKeyAttestation(body: Record<string, unknown>, key: string): Buffer {
+  const value = requireString(body, key);
+  try {
+    const bytes = fromHex(value);
+    if (bytes.length !== 64) throw new Error("length");
+    return bytes;
+  } catch {
+    throw new HttpError(400, `${key} must be 128 hex characters`);
+  }
+}
+
 /** Resolve the caller from its relay JWT; 401 when anything is off. */
 export function authenticate(ctx: PairContext, request: Request): string {
   const token = bearerToken(request.headers);
@@ -209,6 +235,26 @@ interface PairCodeRow {
 }
 
 /**
+ * Drop code rows that can no longer be joined.
+ *
+ * A spent code is kept until it expires so a replay is told "already used"
+ * rather than "not one of ours", but an EXPIRED row is dead weight: it would
+ * grow the table without bound and make every join scan (and every leaked
+ * copy's sweep) larger than it needs to be.
+ */
+function purgeExpiredCodes(ctx: PairContext, now: number): void {
+  ctx.db.prepare("DELETE FROM pair_code WHERE expires_at <= ?").run(now);
+}
+
+/** How many codes a typed code could still match (unused, unexpired). */
+function openCodeCount(ctx: PairContext, now: number): number {
+  const row = ctx.db
+    .prepare("SELECT COUNT(*) AS n FROM pair_code WHERE expires_at > ? AND used_at IS NULL")
+    .get(now) as { n: number } | undefined;
+  return row?.n ?? 0;
+}
+
+/**
  * Find the code a typed one names.
  *
  * The relay stores the stretched code, not the code, so the only way to
@@ -248,8 +294,19 @@ function register(ctx: PairContext, request: Request): Response {
   const groupId = requireGroupId(body, "group_id");
   const signPub = requireDeviceKey(body, "sign_pub");
   const kexPub = requireDeviceKey(body, "kex_pub");
+  const kexSig = requireKeyAttestation(body, "kex_sig");
   const name = typeof body.name === "string" ? body.name : null;
   const now = ctx.now();
+
+  purgeExpiredCodes(ctx, now);
+  // A re-registration replaces the device's own open code (the ON CONFLICT
+  // below), so only a code that is new to the table counts against the cap.
+  const alreadyOpen = ctx.db
+    .prepare("SELECT 1 AS ok FROM pair_code WHERE verifier = ?")
+    .get(verifier);
+  if (alreadyOpen === undefined && openCodeCount(ctx, now) >= MAX_OPEN_CODES) {
+    throw new HttpError(503, "too many pairings are open; try again shortly");
+  }
 
   // A device opening a group has never spoken to the relay, so it has no
   // row to look up. It proves itself instead: a token over the key it
@@ -272,13 +329,40 @@ function register(ctx: PairContext, request: Request): Response {
   if (hex(fingerprint(signPub)) !== deviceId.toLowerCase()) {
     throw new HttpError(400, "device_id does not match sign_pub");
   }
+  // And the key-agreement key must be the one that identity vouches for: a
+  // device that will be handed this key later has no other way to tell it
+  // from a key the relay made up.
+  if (!verifyKexAttestation(signPub, kexPub, kexSig)) {
+    throw new HttpError(400, "kex_sig does not attest kex_pub");
+  }
 
-  upsertDevice(ctx.db, { id: deviceId.toLowerCase(), signPub: hex(signPub), kexPub: hex(kexPub), name }, now);
+  // A group is opened by exactly one device, before that device has a code.
+  // Once a group exists, only a live member may register against it (a
+  // paired device minting a fresh code). Without this check anyone who
+  // learns a group id — a revoked device still has it, and it appears in
+  // room URLs that access logs record — could write itself into the group.
+  // Members would then wrap the group key to it, and `addMember` would even
+  // clear a revocation: the attacker becomes a peer and reads every chat.
+  const existed = groupExists(ctx.db, groupId);
+  if (existed && !isMember(ctx.db, groupId, deviceId.toLowerCase())) {
+    throw new HttpError(403, "that group belongs to another device");
+  }
+
+  upsertDevice(ctx.db, {
+    id: deviceId.toLowerCase(),
+    signPub: hex(signPub),
+    kexPub: hex(kexPub),
+    kexSig: hex(kexSig),
+    name,
+  }, now);
   ensureGroup(ctx.db, groupId, now);
   addMember(ctx.db, groupId, deviceId.toLowerCase(), now);
   // The group's key hangs off this device: it is the one the first joiner
-  // agrees it with.
-  setGroupKeySeed(ctx.db, groupId, deviceId.toLowerCase());
+  // agrees it with. Only the device that opens the group may claim it; a
+  // member minting a later code must not redirect the seed.
+  if (!existed) {
+    setGroupKeySeed(ctx.db, groupId, deviceId.toLowerCase());
+  }
 
   ctx.db
     .prepare(
@@ -316,8 +400,22 @@ function join(ctx: PairContext, request: Request): Response {
   const claimerId = requireString(body, "device_id").toLowerCase();
   const claimerSign = requireDeviceKey(body, "sign_pub");
   const claimerKex = requireDeviceKey(body, "kex_pub");
+  const claimerKexSig = requireKeyAttestation(body, "kex_sig");
   const name = typeof body.name === "string" ? body.name : null;
   const now = ctx.now();
+  purgeExpiredCodes(ctx, now);
+
+  // The throttle comes BEFORE the code lookup, and a wrong guess spends
+  // budget like a right one. The lookup costs a PBKDF2 per open code — that
+  // is the point of it — so a caller that never guesses right must not be
+  // able to make the relay do that work at will. Counting only accepted
+  // joins left an unauthenticated caller free to try code after code for
+  // the cost of one connection. The device bucket is free to mint, so
+  // the peer address is the budget that actually binds.
+  limiterFor(ctx).check(`device:${claimerId}`, now);
+  if (request.remote !== undefined) {
+    limiterFor(ctx).check(`ip:${request.remote}`, now);
+  }
 
   let code: string;
   try {
@@ -333,6 +431,9 @@ function join(ctx: PairContext, request: Request): Response {
   if (hex(fingerprint(claimerSign)) !== claimerId) {
     throw new HttpError(400, "device_id does not match sign_pub");
   }
+  if (!verifyKexAttestation(claimerSign, claimerKex, claimerKexSig)) {
+    throw new HttpError(400, "kex_sig does not attest kex_pub");
+  }
 
   const row = findPairCode(ctx, code);
   if (row.used_at !== null) {
@@ -342,14 +443,13 @@ function join(ctx: PairContext, request: Request): Response {
     throw new HttpError(409, "a device cannot pair with itself");
   }
 
-  limiterFor(ctx).check(`device:${claimerId}`, now);
-  // Device ids are free to mint, so the peer address is a second budget: one
-  // host cannot spray codes by inventing identities.
-  if (request.remote !== undefined) {
-    limiterFor(ctx).check(`ip:${request.remote}`, now);
-  }
-
-  upsertDevice(ctx.db, { id: claimerId, signPub: hex(claimerSign), kexPub: hex(claimerKex), name }, now);
+  upsertDevice(ctx.db, {
+    id: claimerId,
+    signPub: hex(claimerSign),
+    kexPub: hex(claimerKex),
+    kexSig: hex(claimerKexSig),
+    name,
+  }, now);
   ctx.db.prepare("UPDATE pair_code SET used_at = ? WHERE verifier = ?").run(now, row.verifier);
 
   // Star membership: the joiner's own groups collapse into the one the code
@@ -375,6 +475,8 @@ function join(ctx: PairContext, request: Request): Response {
       body: {
         groupId,
         peerKexPub: seedRow?.kex_pub ?? row.kex_pub,
+        peerSignPub: seedRow?.sign_pub ?? row.sign_pub,
+        peerKexSig: seedRow?.kex_sig ?? null,
         peerDeviceId: row.device_id,
         needsKey: false,
         expiresAt: row.expires_at,
@@ -418,6 +520,40 @@ function setName(ctx: PairContext, request: Request): Response {
   return { status: 200, body: { name } };
 }
 
+/**
+ * `POST /pair/attest` — publish the attestation of this device's
+ * key-agreement key.
+ *
+ * A device's row carries `kex_sig` so a peer can tell the `kex_pub` it will
+ * agree a group key with from one the relay made up. The signature is written
+ * when a device registers or joins; a device that paired before attestations
+ * existed has none, and a peer that cannot verify a key skips that device
+ * when a group key is handed out. Minting a match code to refresh it would
+ * open a ten-minute way into the group for no reason, so this route exists:
+ * the device names itself with its own JWT, the relay checks the signature
+ * against the signing key it already holds, and updates the row. No code is
+ * opened and no membership changes.
+ */
+function attest(ctx: PairContext, request: Request): Response {
+  const deviceId = authenticate(ctx, request);
+  const body = requireRecord(request.body);
+  const kexPub = requireDeviceKey(body, "kex_pub");
+  const kexSig = requireKeyAttestation(body, "kex_sig");
+  const signPub = deviceSignPub(ctx.db, deviceId);
+  if (signPub === undefined) {
+    throw new HttpError(404, "unknown device");
+  }
+  if (!verifyKexAttestation(fromHex(signPub), kexPub, kexSig)) {
+    throw new HttpError(400, "kex_sig does not attest kex_pub");
+  }
+  upsertDevice(
+    ctx.db,
+    { id: deviceId, signPub, kexPub: hex(kexPub), kexSig: hex(kexSig) },
+    ctx.now(),
+  );
+  return { status: 200, body: { kexPub: hex(kexPub) } };
+}
+
 /** `GET /pair/peers` — every device sharing a group with the caller. */
 function peers(ctx: PairContext, request: Request): Response {
   const deviceId = authenticate(ctx, request);
@@ -425,7 +561,7 @@ function peers(ctx: PairContext, request: Request): Response {
   const rows = ctx.db
     .prepare(
       `SELECT DISTINCT m2.device_id AS device_id, d.name AS name, d.last_seen AS last_seen,
-              d.kex_pub AS kex_pub
+              d.sign_pub AS sign_pub, d.kex_pub AS kex_pub, d.kex_sig AS kex_sig
          FROM member m1
          JOIN member m2 ON m1.group_id = m2.group_id
          JOIN device d ON d.id = m2.device_id
@@ -437,7 +573,9 @@ function peers(ctx: PairContext, request: Request): Response {
     device_id: string;
     name: string | null;
     last_seen: number | null;
+    sign_pub: string;
     kex_pub: string;
+    kex_sig: string | null;
   }[];
 
   // The group the key hangs off: the device that opened the group, and the
@@ -465,7 +603,9 @@ function peers(ctx: PairContext, request: Request): Response {
         deviceId: row.device_id,
         name: row.name,
         lastSeen: row.last_seen,
+        signPub: row.sign_pub,
         kexPub: row.kex_pub,
+        kexSig: row.kex_sig,
         groups: groupsOf(ctx.db, row.device_id).sort(),
       })),
     },
@@ -502,11 +642,19 @@ function revoke(ctx: PairContext, request: Request): Response {
     clearStaleGroupKeyPointers(ctx.db, groupId);
   }
 
-  const remaining = new Map<string, { deviceId: string; kexPub: string }>();
+  const remaining = new Map<
+    string,
+    { deviceId: string; signPub: string; kexPub: string; kexSig: string | null }
+  >();
   for (const groupId of groupIds) {
     for (const member of groupMembers(ctx.db, groupId)) {
       if (member.device_id === target) continue;
-      remaining.set(member.device_id, { deviceId: member.device_id, kexPub: member.kex_pub });
+      remaining.set(member.device_id, {
+        deviceId: member.device_id,
+        signPub: member.sign_pub,
+        kexPub: member.kex_pub,
+        kexSig: member.kex_sig,
+      });
     }
   }
 
@@ -601,16 +749,27 @@ function fetchKeys(ctx: PairContext, request: Request): Response {
     wrapped_key: string;
     created_at: number;
   }[];
+  // Only a live member may collect a group's key. A revoked device is
+  // removed from every room, but its pending deliveries would otherwise sit
+  // here for the rest of the hour — and a revoked device that can still
+  // fetch one keeps the key it was revoked from. Members that left are
+  // swept instead of served.
+  const live = rows.filter((row) => isMember(ctx.db, row.group_id, deviceId));
+  const liveIds = new Set(live.map((row) => row.id));
+  const drop = ctx.db.prepare("DELETE FROM key_delivery WHERE id = ?");
+  for (const row of rows) {
+    if (!liveIds.has(row.id)) drop.run(row.id);
+  }
   // When the device last collected it: bookkeeping, not a one-shot ticket.
   const consume = ctx.db.prepare("UPDATE key_delivery SET consumed_at = ? WHERE id = ?");
-  for (const row of rows) consume.run(now, row.id);
+  for (const row of live) consume.run(now, row.id);
   ctx.db
     .prepare("DELETE FROM key_delivery WHERE created_at <= ?")
     .run(now - KEY_DELIVERY_TTL_SECS);
   return {
     status: 200,
     body: {
-      deliveries: rows.map((row) => ({
+      deliveries: live.map((row) => ({
         groupId: row.group_id,
         wrappedKey: JSON.parse(row.wrapped_key),
         createdAt: row.created_at,
@@ -624,6 +783,7 @@ const ROUTES: Record<string, (ctx: PairContext, request: Request) => Response> =
   "POST /pair/join": join,
   "GET /pair/peers": peers,
   "POST /pair/name": setName,
+  "POST /pair/attest": attest,
   "POST /pair/revoke": revoke,
   "POST /pair/key": deliverKeys,
   "GET /pair/keys": fetchKeys,

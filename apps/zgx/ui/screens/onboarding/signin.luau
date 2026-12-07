@@ -1,7 +1,7 @@
 -- Setup's first screen: the way into a group, or on without one. Two ways,
--- either way round: show this device's six-digit match code, or type another
--- device's. There is nobody to approve: the code is the permission. Paired,
--- the engine's session arrives and setup moves on.
+-- either way round: show this device's eighteen-digit match code, or type
+-- another device's. There is nobody to approve: the code is the permission.
+-- Paired, the engine's session arrives and setup moves on.
 --
 -- While the intro hands over (`onboarding.arrived`, the host's, false), the
 -- intro draws a copy of this screen over the window, and both must show the
@@ -176,8 +176,8 @@ local function pairing_screen(p: Props): Node
 				end, ui.column {
 					w_full = true,
 					gap = "$space.2",
-					-- Six digits, read out or typed in: there is nothing to
-					-- scan, so there is no picture either.
+					-- Eighteen digits, read out or typed in: there is nothing
+					-- to scan, so there is no picture either.
 					ui.text {
 						code_line,
 						font = "$font.mono",
@@ -221,7 +221,7 @@ local function pairing_screen(p: Props): Node
 						id = "pairing-join",
 						value = join,
 						name = ui.t("onboarding.pairing.enter"),
-						placeholder = "000000",
+						placeholder = "000000 000000 000000",
 						w_full = true,
 						disabled = busy,
 						on_commit = function(text: string)

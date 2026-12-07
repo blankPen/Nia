@@ -10,7 +10,7 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Duplex } from "node:stream";
 import type { DatabaseSync } from "node:sqlite";
 import { deviceRow, isMember, openDatabase, sharedGroup, touchDevice } from "./db.ts";
@@ -20,6 +20,7 @@ import { bearerToken, verifyDeviceJwt } from "./device-auth.ts";
 import { handlePairRequest, RELAY_AUDIENCE, type PairContext, type Request, type Response } from "./pair-routes.ts";
 import { RegistryHub, RegistryStore } from "./registry-room.ts";
 import { acceptWebSocket } from "./ws.ts";
+import { packageVersion } from "./version.ts";
 
 export interface RelayOptions {
   /** SQLite path, or ":memory:" (tests). */
@@ -29,6 +30,26 @@ export interface RelayOptions {
   /** Clock override for tests. */
   now?: () => number;
   claimRateLimit?: { max: number; windowSecs: number };
+  /**
+   * Read the client address from `X-Forwarded-For` instead of the socket.
+   *
+   * The pairing throttle is per client address, and behind the reverse
+   * proxy DEPLOY.md recommends every client shares localhost: without this
+   * the whole relay gets one bucket. Off by default because a direct
+   * caller can forge the header (the env var `NIA_RELAY_TRUST_PROXY=1`
+   * turns it on for a proxied deployment).
+   */
+  trustProxy?: boolean;
+  /**
+   * Bearer token that /metrics requires, when set.
+   *
+   * The counters themselves are content-free — how many devices, chats and
+   * rows — but they are still the size of a deployment, and a public relay
+   * hands that to anyone who asks. Setting `NIA_RELAY_METRICS_TOKEN` puts a
+   * token in front of them; leaving it unset keeps the route open, which is
+   * what a relay on a private network wants.
+   */
+  metricsToken?: string;
 }
 
 export interface Relay {
@@ -140,6 +161,29 @@ function headersOf(request: IncomingMessage): Record<string, string | undefined>
   return headers;
 }
 
+/**
+ * Compare two secrets without letting the answer leak through timing.
+ *
+ * Both sides are hashed first, so a secret of a different length is compared
+ * in the same time as one of the same length.
+ */
+function sameSecret(a: string, b: string): boolean {
+  const left = createHash("sha256").update(a).digest();
+  const right = createHash("sha256").update(b).digest();
+  return timingSafeEqual(left, right);
+}
+
+/** The address the pairing throttle keys on; see `RelayOptions.trustProxy`. */
+function clientAddress(request: IncomingMessage, trustProxy: boolean): string | undefined {
+  const socket = request.socket.remoteAddress ?? undefined;
+  if (!trustProxy) return socket;
+  const forwarded = request.headers["x-forwarded-for"];
+  const value = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  if (typeof value !== "string") return socket;
+  const first = value.split(",")[0]?.trim();
+  return first !== undefined && first.length > 0 ? first : socket;
+}
+
 /** A `{group}` path segment, or null when it is not a group id. */
 function groupFromPath(path: string, prefix: string, suffix: string): string | null {
   if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null;
@@ -213,6 +257,9 @@ function reply(response: ServerResponse, result: ChatReply): void {
 export function createRelay(options: RelayOptions = {}): Relay {
   const db = options.db ?? openDatabase(options.database ?? ":memory:");
   const nowFn = options.now ?? (() => Math.floor(Date.now() / 1000));
+  const trustProxy = options.trustProxy ?? process.env.NIA_RELAY_TRUST_PROXY === "1";
+  const metricsToken =
+    options.metricsToken ?? process.env.NIA_RELAY_METRICS_TOKEN ?? undefined;
   const ctx: PairContext = {
     db,
     now: nowFn,
@@ -222,10 +269,22 @@ export function createRelay(options: RelayOptions = {}): Relay {
   const devices = new DeviceHub(db);
   const chats = new ChatHub(db);
 
-  /** Authenticate a device from a bearer header or a `?token=` query. */
-  function authenticate(request: IncomingMessage, url: URL): string | null {
+  /**
+   * Authenticate a device from a bearer header or a `?token=` query.
+   *
+   * The query form exists for the socket upgrade, which a browser cannot
+   * give headers to. An ordinary HTTP request has no such excuse, and a
+   * token in a URL lands in reverse-proxy access logs, so HTTP routes take
+   * the header only.
+   */
+  function authenticate(
+    request: IncomingMessage,
+    url: URL,
+    allowQueryToken = false,
+  ): string | null {
     const headers = headersOf(request);
-    const token = bearerToken(headers) ?? url.searchParams.get("token");
+    const token =
+      bearerToken(headers) ?? (allowQueryToken ? url.searchParams.get("token") : null);
     if (token === null) return null;
     try {
       return verifyDeviceJwt(
@@ -250,12 +309,24 @@ export function createRelay(options: RelayOptions = {}): Relay {
 
     try {
       if (path === "/health") {
-        send(response, 200, { ok: true, service: "nia-relay" });
+        // The version says which build answers, so an upgrade (or a failed
+        // one) can be seen from outside — the pairing protocol's rules
+        // changed across releases, and a stale relay is the likely cause
+        // when a new client cannot pair.
+        send(response, 200, { ok: true, service: "nia-relay", version: packageVersion() });
         return;
       }
       if (path === "/metrics") {
         // Aggregate, content-free operational counters. Same trust level as
-        // /health: no ids, no payloads, no tokens.
+        // /health: no ids, no payloads, no tokens — unless the operator put
+        // a token in front of them.
+        if (metricsToken !== undefined && metricsToken !== "") {
+          const presented = bearerToken(headersOf(request));
+          if (presented === null || !sameSecret(presented, metricsToken)) {
+            send(response, 401, { error: "missing or invalid metrics token" });
+            return;
+          }
+        }
         const count = (sql: string): number => {
           const row = db.prepare(sql).get() as { n: number } | undefined;
           return row?.n ?? 0;
@@ -294,7 +365,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
           path,
           headers: headersOf(request),
           body,
-          remote: request.socket.remoteAddress ?? undefined,
+          remote: clientAddress(request, trustProxy),
           query: url.search,
         });
         send(response, result.status, result.body);
@@ -386,49 +457,11 @@ export function createRelay(options: RelayOptions = {}): Relay {
         touchDevice(db, caller, nowFn());
 
         // Host-published JSON slots (repos/branches snapshot; capability
-        // metadata). Any paired device may read the last-known snapshot; only
-        // the room's own device may write it.
-        const sidecar = device.rest.match(/^sidecar\/([a-z0-9-]{1,64})$/);
-        if (sidecar !== null) {
-          const name = sidecar[1]!;
-          if (request.method === "GET") {
-            const row = db
-              .prepare("SELECT value FROM sidecar WHERE device_id = ? AND name = ?")
-              .get(target, name) as { value: string } | undefined;
-            if (row === undefined) {
-              send(response, 404, { error: "not_found" });
-              return;
-            }
-            send(response, 200, JSON.parse(row.value) as unknown);
-            return;
-          }
-          if (request.method === "POST") {
-            if (!isSelf) {
-              send(response, 403, { error: "only this device may publish its sidecars" });
-              return;
-            }
-            let body: unknown;
-            try {
-              body = await readBody(request);
-            } catch (error) {
-              sendBodyError(response, error);
-              return;
-            }
-            if (body === undefined) {
-              send(response, 400, { error: "sidecar body is required" });
-              return;
-            }
-            db.prepare(
-              `INSERT INTO sidecar (device_id, name, value, updated_at) VALUES (?, ?, ?, ?)
-               ON CONFLICT(device_id, name) DO UPDATE SET
-                 value = excluded.value, updated_at = excluded.updated_at`,
-            ).run(target, name, JSON.stringify(body), nowFn());
-            send(response, 200, { ok: true });
-            return;
-          }
-          send(response, 405, { error: "method not allowed" });
-          return;
-        }
+        // metadata) used to live here: a device POSTed them and every paired
+        // device read them back. Nothing writes them, and the relay would
+        // have kept them in the clear — a plaintext copy of a machine's
+        // repositories, sitting on the relay. The route is gone: a device
+        // room says what it has over its socket, sealed with the group key.
 
         if (device.rest === "status" && request.method === "GET") {
           send(response, 200, devices.status(target));
@@ -524,7 +557,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
 
     const groupId = groupFromPath(url.pathname, "/registry/", "/ws");
     if (groupId !== null) {
-      const deviceId = authenticate(request, url);
+      const deviceId = authenticate(request, url, true);
       if (deviceId === null) {
         socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
         return;
@@ -543,7 +576,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
 
     const device = deviceFromPath(url.pathname);
     if (device !== null && device.rest === "ws") {
-      const caller = authenticate(request, url);
+      const caller = authenticate(request, url, true);
       if (caller === null) {
         socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
         return;
@@ -583,7 +616,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
 
     const chat = chatFromPath(url.pathname);
     if (chat !== null && chat.route === "/ws") {
-      const caller = authenticate(request, url);
+      const caller = authenticate(request, url, true);
       if (caller === null) {
         socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
         return;

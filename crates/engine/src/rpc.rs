@@ -2458,8 +2458,10 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
             | methods::REMOVE_ACP_AGENT
-            | methods::GET_ACP_AGENT_ENV
-            | methods::SET_ACP_AGENT_ENV
+            // Not forwardable: these carry an agent's environment verbatim
+            // (`KEY=VALUE`, usually credentials). A paired device must not be
+            // able to read another device's agent secrets, and the host must
+            // not write them on a peer's say-so; both stay local.
             | methods::GET_ACP_AGENT_SIGN_IN
             | methods::SIGN_OUT_ACP_AGENT
             | methods::SET_ACP_AGENT_KEY

@@ -49,8 +49,12 @@ pub(crate) async fn post_chat2_checkpoint(
     // The room stores what it is given, and a checkpoint is the whole chat's
     // bytes: seal it before it leaves. The parts are cut from the SEALED
     // bytes, so the staged size the room counts is the sealed one — the
-    // room never sees a plaintext snapshot, not even in pieces.
-    let snapshot = match nia_sync::cipher::seal_with(group_key, &snapshot) {
+    // room never sees a plaintext snapshot, not even in pieces. The chat and
+    // the sequence it covers are in the AAD: an old checkpoint served in
+    // place of a newer one, or a snapshot moved to another chat, does not
+    // open.
+    let context = nia_sync::cipher::chat2_checkpoint_context(chat_id, seq_covered);
+    let snapshot = match nia_sync::cipher::seal_with_context(group_key, &context, &snapshot) {
         Ok(snapshot) => snapshot,
         Err(err) => {
             return Err(CheckpointPost::Failed(format!(
@@ -266,9 +270,14 @@ mod tests {
         let (_, body) = &heard[0];
         assert_ne!(body, &snapshot, "the checkpoint went out in the clear");
         assert_eq!(
-            nia_sync::cipher::open(&key, body).expect("open the checkpoint"),
+            nia_sync::cipher::open_for(
+                &key,
+                &nia_sync::cipher::chat2_checkpoint_context("c", 3),
+                body
+            )
+            .expect("open the checkpoint"),
             snapshot,
-            "what the room holds is the chat, sealed"
+            "what the room holds is the chat, sealed and bound to chat + seq"
         );
     }
 

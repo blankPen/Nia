@@ -45,6 +45,8 @@ test("the relay in use is said, where it came from, and that it answers", functi
 	expect(shows(app, "No address is set: the local relay's default is used.")).to_be(true)
 	-- The address is only half of it: a relay answers there.
 	expect(shows(app, "Connected — pairing and syncing work.")).to_be(true)
+	-- Loopback never leaves the machine, so it is not marked as plaintext.
+	expect(shows(app, "Plain http")).to_be(false)
 end)
 
 test("a new relay address is checked, kept, and said so", function()
@@ -106,4 +108,30 @@ test("a relay check again asks the address it is using", function()
 	-- (One more question: `settings.relay.get`.)
 	expect(#after).to_be(before + 1)
 	expect(after[#after]).to_be("settings.relay.get")
+end)
+
+test("a plain http relay is used, and warned about", function()
+	local app = open()
+	app:fill(FIELD, "http://relay.example.com")
+	app:key("Enter")
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Use this address"`)
+	app:frames(20)
+	-- The address is the deployment's own: kept and used as it is.
+	expect(shows(app, "http://relay.example.com")).to_be(true)
+	expect(shows(app, "Connected — pairing and syncing work.")).to_be(true)
+	-- What it costs is said beside it.
+	expect(shows(app, "Plain http")).to_be(true)
+	expect(shows(app, "This address is not encrypted")).to_be(true)
+end)
+
+test("an https relay is not warned about", function()
+	local app = open()
+	app:fill(FIELD, "https://relay.example.com")
+	app:key("Enter")
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Use this address"`)
+	app:frames(20)
+	expect(shows(app, "https://relay.example.com")).to_be(true)
+	expect(shows(app, "Plain http")).to_be(false)
 end)

@@ -232,7 +232,7 @@ pub mod methods {
     /// Local state (and, while unpaired, the relay's view of this device).
     pub const PAIRING_STATUS: &str = "PairingStatus";
     /// Open a group with a match code: `{}` → `{code, groupId, expiresAt}`.
-    /// The code is six digits; there is nothing to approve.
+    /// The code is eighteen digits; there is nothing to approve.
     pub const PAIRING_CODE: &str = "PairingCode";
     /// Type another device's match code: `{code}` → `{groupId, expiresAt,
     /// needsKey}`.

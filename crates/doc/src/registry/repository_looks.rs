@@ -144,7 +144,8 @@ impl RegistryDoc {
         let mut spaces: Vec<(Space, &RegistryRow)> = rows
             .iter()
             .filter_map(|row| {
-                let raw = row_to::<crate::workspace::RawSpace>(row)?;
+                let raw: crate::workspace::RawSpace =
+                    serde_json::from_value(self.row_value(KIND_SPACES, row)).ok()?;
                 Some((Space::from(raw), row))
             })
             .collect();
@@ -180,7 +181,8 @@ impl RegistryDoc {
     /// One Space as it reads. (Its own row alone when it shares nothing.)
     pub(super) fn space_with_look(&self, space_id: &str) -> Option<Space> {
         let row = self.overlay_row(KIND_SPACES, space_id)?;
-        let space = Space::from(row_to::<crate::workspace::RawSpace>(&row)?);
+        let raw: crate::workspace::RawSpace = serde_json::from_value(self.row_value(KIND_SPACES, &row)).ok()?;
+        let space = Space::from(raw);
         if shared_identity(space.repository_id.as_deref()).is_none() {
             return Some(space);
         }
@@ -205,6 +207,14 @@ impl RegistryDoc {
             clocks: None,
         };
         let mut ops = vec![op(KIND_SPACES, space_id, OpKind::Update)];
+        // A Space's name is user content: seal the copy on its own row, like
+        // every other write (`write` does this for the plain setters).
+        if private_field(KIND_SPACES, field)
+            && let Some(set) = ops[0].set.as_mut()
+            && let Some(value) = set.get_mut(field)
+        {
+            *value = self.codec.seal(field, value);
+        }
         let identity = row.fields.get("repositoryId").and_then(Value::as_str);
         if let Some(identity) = shared_identity(identity) {
             // (An upsert: the first choice for a repository creates its row.)

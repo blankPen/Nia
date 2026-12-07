@@ -35,8 +35,8 @@ import androidx.compose.ui.unit.dp
 import sh.nia.android.R
 import sh.nia.android.core.AppModel
 
-/// Signed out: the welcome page. The way in is pairing a device — a
-/// six-digit match code, and nobody approves it — or the offline demo.
+/// Signed out: the welcome page. The way in is pairing a device — an
+/// eighteen-digit match code, and nobody approves it — or the offline demo.
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SignInScreen(model: AppModel) {

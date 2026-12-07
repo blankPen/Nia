@@ -22,6 +22,11 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
       id         TEXT PRIMARY KEY,          -- hex fingerprint of sign_pub
       sign_pub   TEXT NOT NULL,
       kex_pub    TEXT NOT NULL,
+      -- Ed25519 signature by sign_pub over the kex key. Binding the two is
+      -- what stops a relay from substituting its own key-agreement key when
+      -- it hands a peer's key over — the substitution is the one way a
+      -- "transport only" relay could sit in the middle of the group key.
+      kex_sig    TEXT,
       name       TEXT,
       created_at INTEGER NOT NULL,
       last_seen  INTEGER
@@ -133,16 +138,6 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
       PRIMARY KEY (chat_id, name)
     );
 
-    -- Device-room sidecars: host-published JSON slots (repos/branches
-    -- snapshots), last write wins.
-    CREATE TABLE IF NOT EXISTS sidecar (
-      device_id  TEXT NOT NULL,
-      name       TEXT NOT NULL,
-      value      TEXT NOT NULL,
-      updated_at INTEGER NOT NULL,
-      PRIMARY KEY (device_id, name)
-    );
-
     -- Durable command nudges: one row per chat whose doc has pending work.
     -- The host replays them on join; a nudgeAck host retires its own copies.
     CREATE TABLE IF NOT EXISTS nudge (
@@ -170,6 +165,10 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
   if (!groupColumns.some((column) => column.name === "key_seed")) {
     db.exec("ALTER TABLE grp ADD COLUMN key_seed TEXT");
   }
+  const deviceColumns = db.prepare("PRAGMA table_info(device)").all() as { name: string }[];
+  if (!deviceColumns.some((column) => column.name === "kex_sig")) {
+    db.exec("ALTER TABLE device ADD COLUMN kex_sig TEXT");
+  }
   return db;
 }
 
@@ -177,6 +176,7 @@ export interface DeviceRow {
   id: string;
   sign_pub: string;
   kex_pub: string;
+  kex_sig: string | null;
   name: string | null;
   created_at: number;
   last_seen: number | null;
@@ -200,18 +200,19 @@ export interface PendingRow {
 /** Insert a device on first sight; refresh its keys and presence after. */
 export function upsertDevice(
   db: DatabaseSync,
-  device: { id: string; signPub: string; kexPub: string; name?: string | null },
+  device: { id: string; signPub: string; kexPub: string; kexSig?: string | null; name?: string | null },
   now: number,
 ): void {
   db.prepare(
-    `INSERT INTO device (id, sign_pub, kex_pub, name, created_at, last_seen)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO device (id, sign_pub, kex_pub, kex_sig, name, created_at, last_seen)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        sign_pub = excluded.sign_pub,
        kex_pub = excluded.kex_pub,
+       kex_sig = COALESCE(excluded.kex_sig, device.kex_sig),
        name = COALESCE(excluded.name, device.name),
        last_seen = excluded.last_seen`,
-  ).run(device.id, device.signPub, device.kexPub, device.name ?? null, now, now);
+  ).run(device.id, device.signPub, device.kexPub, device.kexSig ?? null, device.name ?? null, now, now);
 }
 
 export function deviceSignPub(db: DatabaseSync, deviceId: string): string | undefined {
@@ -270,6 +271,15 @@ export function sharedGroup(
 
 export function ensureGroup(db: DatabaseSync, groupId: string, now: number): void {
   db.prepare("INSERT OR IGNORE INTO grp (id, created_at) VALUES (?, ?)").run(groupId, now);
+}
+
+/** Whether a group has ever been opened (member rows may all be revoked). */
+export function groupExists(db: DatabaseSync, groupId: string): boolean {
+  if (!/^[0-9a-f]{32}$/.test(groupId)) return false;
+  const row = db.prepare("SELECT 1 AS ok FROM grp WHERE id = ?").get(groupId) as
+    | { ok: number }
+    | undefined;
+  return row !== undefined;
 }
 
 /** The device this group's key was agreed with, when it was opened by a code. */
@@ -359,7 +369,9 @@ export function addMember(
 
 export interface MemberRow {
   device_id: string;
+  sign_pub: string;
   kex_pub: string;
+  kex_sig: string | null;
   name: string | null;
   joined_at: number;
   last_seen: number | null;
@@ -369,7 +381,8 @@ export interface MemberRow {
 export function groupMembers(db: DatabaseSync, groupId: string): MemberRow[] {
   return db
     .prepare(
-      `SELECT m.device_id AS device_id, d.kex_pub AS kex_pub, d.name AS name,
+      `SELECT m.device_id AS device_id, d.sign_pub AS sign_pub, d.kex_pub AS kex_pub,
+              d.kex_sig AS kex_sig, d.name AS name,
               m.joined_at AS joined_at, d.last_seen AS last_seen
          FROM member m JOIN device d ON d.id = m.device_id
         WHERE m.group_id = ? AND m.revoked_at IS NULL
@@ -396,6 +409,7 @@ export function mergeGroups(
   const survivor = [...candidates].sort()[0]!;
 
   ensureGroup(db, survivor, now);
+  carryTheGroupKey(db, survivor, candidates);
   for (const groupId of candidates) {
     if (groupId === survivor) continue;
     db.prepare(
@@ -406,6 +420,45 @@ export function mergeGroups(
     db.prepare("DELETE FROM grp WHERE id = ?").run(groupId);
   }
   return survivor;
+}
+
+/**
+ * Keep a merged group's key instead of losing it with the group it came from.
+ *
+ * A group's key is X25519 over the pair that opened it, so the members that
+ * hold it are the only ones that can read what they wrote under it. Merging
+ * two groups used to drop that key: the surviving group had none of its own,
+ * a fresh key was agreed over the new pair, and every row the old members
+ * had written became unreadable — to them, on their own devices.
+ *
+ * So the merged group keeps the key of the group that had one. The devices
+ * that already read and write under it go on doing so, and a newcomer is
+ * handed that same key by a member, exactly like any other joiner.
+ *
+ * A group has a key once the pair that agreed it is known — `key_peer`. The
+ * seed alone does not say so: a group that was opened but never joined has
+ * a seed and no key yet.
+ *
+ * Two groups with two different keys cannot both be kept: one key is the
+ * group's key, and the rows written under the other stay where they are. The
+ * survivor's own key wins, since it is the one the group is addressed by.
+ */
+function carryTheGroupKey(
+  db: DatabaseSync,
+  survivor: string,
+  candidates: Set<string>,
+): void {
+  if (groupKeyPeer(db, survivor) !== undefined) return;
+  const keyed = [...candidates]
+    .filter((groupId) => groupId !== survivor)
+    .filter((groupId) => groupKeyPeer(db, groupId) !== undefined)
+    .sort();
+  const from = keyed[0];
+  if (from === undefined) return;
+  const seed = groupKeySeed(db, from);
+  const peer = groupKeyPeer(db, from);
+  if (seed !== undefined) setGroupKeySeed(db, survivor, seed);
+  if (peer !== undefined) setGroupKeyPeer(db, survivor, peer);
 }
 
 /** Remove a device from every group it shares with `byDeviceId`. */

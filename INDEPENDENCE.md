@@ -68,15 +68,16 @@ is gone. Releases are GitHub Releases, and the manifest, the per-version
 manifest and `latest.txt` are published beside the artifacts.
 
 **The relay address.** The engine's default relay is the self-hosted
-`http://49.235.61.172:27641/`, configurable with `NIA_RELAY_URL`. The iOS
+`http://49.235.61.172:27641/`, configurable with `NIA_RELAY_URL`. A plaintext
+relay is used as configured and warned about, not refused. The iOS
 app reads its relay from the `NIARelayURL` Info.plist key.
 
 **Account sign-in.** There is none. The upstream WorkOS client (and every
 exchange, refresh and organization call behind it) is gone from the engine,
 the client, the desktop app and both mobile apps. A Nia device's identity is
 device pairing — it needs no provider and no account: an Ed25519/X25519 key
-on disk, a six-digit match code to join a group, and the group's key handed
-over by a member.
+on disk, an eighteen-digit match code to join a group, and the group's key
+handed over by a member.
 
 **The hosted model list.** `crates/engine/src/hosted_models.rs` serves it only
 from a host the deployment names in `NIA_HOSTED_MODELS_HOST`. Unset means off.

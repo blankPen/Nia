@@ -44,6 +44,8 @@ Environment (flags win over these):
 | `NIA_RELAY_PORT` | `28641` | Listen port |
 | `NIA_RELAY_HOST` | `127.0.0.1` | Listen host |
 | `NIA_RELAY_DB` | `~/.nia/relay.sqlite` (`nia-relay` CLI) / `nia-relay.sqlite` (`npm start`) | SQLite path |
+| `NIA_RELAY_TRUST_PROXY` | unset | `1` reads the client address from `X-Forwarded-For` (behind a reverse proxy) |
+| `NIA_RELAY_METRICS_TOKEN` | unset | When set, `/metrics` requires `Authorization: Bearer <token>` |
 
 Requires Node ≥ 22.18 (native TypeScript type stripping and `node:sqlite`). No
 npm dependencies.
@@ -126,6 +128,18 @@ coordinator, and it is retry-safe.
 `{ "name": "…" }` — the name the group's other devices see this device by.
 `200` with `{ "name": "…" }`; 1–64 characters.
 
+### `POST /pair/attest` *(auth)*
+
+`{ "kex_pub": "…hex…", "kex_sig": "…hex…" }` — the Ed25519 signature that
+binds this device's key-agreement key to its identity, published again without
+minting a match code. `200` with `{ "kexPub": "…" }`.
+
+A device's row carries this signature from the moment it registers or joins;
+a device that paired before attestations existed (or rotated its key) has none,
+and a peer that cannot verify a key skips it whenever a group key is handed
+over. Engines publish theirs once per run, so this is a repair, not a step
+users take. Nothing about the group, its key or its membership changes.
+
 ### `POST /pair/key` *(auth)*
 
 Deliver wrapped group keys to the other members of a group:
@@ -165,7 +179,10 @@ members so the caller wraps a new key to each:
 
 ### `GET /health`
 
-`{ "ok": true, "service": "nia-relay" }`
+`{ "ok": true, "service": "nia-relay", "version": "0.3.0" }` — the version is
+the build that answered, from its `package.json`. It is how an upgrade (or a
+failed one) is seen from outside; a stale relay is the first thing to rule out
+when a new client cannot pair.
 
 ## Rooms (phase 2, registry first)
 
@@ -245,10 +262,11 @@ ciphertext only.
 
 Device identity, device auth, `/pair/*`, key delivery, the group-scoped registry
 room, the device room (frames, liveness, supersede, control errors, durable
-nudges, sidecars) and the chat2 room (log relay, checkpoints, tails, diffs) are
+nudges) and the chat2 room (log relay, checkpoints, tails, diffs) are
 implemented and tested. The hosted Workers edge is gone: this relay is the only
 server, and the engine/CLI/desktop app default to
-`http://49.235.61.172:27641/` (`NIA_RELAY_URL` overrides it). One surface the edge used to carry has no
+`http://49.235.61.172:27641/` (`NIA_RELAY_URL` overrides it; a plaintext address
+is used as configured and warned about, not refused). One surface the edge used to carry has no
 relay route yet — `/plugin-keys` (so plugin authorship reads as unknown). Error telemetry is not the
 relay's: a deployment that wants it points `NIA_TELEMETRY_URL` at its own collector, and unset (the
 default) means reports stay on the device.

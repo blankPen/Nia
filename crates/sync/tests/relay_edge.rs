@@ -173,7 +173,10 @@ impl Peer {
             name,
             0,
             http,
-            Some(relay.clone()), None,)
+            Some(relay.clone()),
+            None,
+            chat,
+        )
         .await
         .expect("connect");
         client.set_queue_pushes(!host);

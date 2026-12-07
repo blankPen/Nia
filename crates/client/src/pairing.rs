@@ -9,7 +9,8 @@
 //!
 //! - [`DeviceIdentity`] — the local key pair, its persistence, and the
 //!   short-lived EdDSA relay JWT that authenticates it at the relay.
-//! - [`MatchCode`] — the six-digit code device A shows and device B types.
+//! - [`MatchCode`] — the eighteen-digit code device A shows and device B
+//!   types.
 //!   It is a *ticket into a group*, not a key: the group key is agreed with
 //!   X25519, so a code that leaks buys a membership, never the contents.
 //! - [`GroupKey`] / [`WrappedKey`] — the symmetric end-to-end group key and its
@@ -41,12 +42,23 @@ pub const RELAY_JWT_TTL_SECS: i64 = 240;
 pub const REGISTER_AUDIENCE: &str = "relay-register";
 
 /// Digits in a match code.
-pub const MATCH_CODE_LEN: usize = 6;
-/// How many times the relay's verifier stretches a match code. A six-digit
-/// code has a million possibilities, so the relay must not be able to read it
-/// back out of its own database: PBKDF2 makes each guess cost real time.
-/// The relay checks a code against this value and never sees the code itself
-/// in a form it can store.
+///
+/// Six digits were a million possibilities: the relay stores only a PBKDF2
+/// verifier, but a relay operator (or a leaked database) can enumerate a
+/// million guesses in minutes and then join as a new device — it needs no
+/// key, it just becomes a member and is handed the group key. Eighteen
+/// digits are 10^18 guesses, which no practical machine enumerates, so
+/// knowing the verifier no longer means knowing the code. The display
+/// groups them three by six; a six-digit code minted before this change is
+/// still accepted until it expires.
+pub const MATCH_CODE_DIGITS: usize = 18;
+/// The old width, still accepted when a device types a code it was shown
+/// before the upgrade.
+pub const LEGACY_MATCH_CODE_DIGITS: usize = 6;
+/// How many times the relay's verifier stretches a match code. The relay
+/// must check a typed code, so it can always test a guess; stretching only
+/// raises the cost per guess. The width of the code is what makes the
+/// search infeasible, not the iteration count.
 pub const MATCH_CODE_PBKDF2_ITERS: u32 = 120_000;
 
 /// Domain separation for the group key's HKDF.
@@ -257,6 +269,21 @@ impl DeviceIdentity {
     pub fn kex_pub_hex(&self) -> String {
         hex_encode(&self.kex_pub())
     }
+
+    /// This device's Ed25519 signature over its X25519 key.
+    ///
+    /// `device_id` is the fingerprint of the signing key, so this signature
+    /// is what ties the key-agreement key to the identity. Without it the
+    /// relay, which is the one handing a peer's key over, could hand over a
+    /// key of its own and sit in the middle of the group key agreement.
+    pub fn kex_attestation(&self) -> [u8; 64] {
+        self.sign(&kex_attestation_message(&self.kex_pub()))
+    }
+
+    /// The attestation as the wire carries it (hex).
+    pub fn kex_attestation_hex(&self) -> String {
+        hex_encode(&self.kex_attestation())
+    }
 }
 
 impl std::fmt::Debug for DeviceIdentity {
@@ -299,7 +326,7 @@ struct DeviceFile {
     kex_secret: String,
 }
 
-/// A six-digit match code: the ticket device B types to join the group
+/// An eighteen-digit match code: the ticket device B types to join the group
 /// device A is opening.
 ///
 /// The code carries nothing but entropy. It is not a key, and it does not
@@ -309,10 +336,19 @@ struct DeviceFile {
 pub struct MatchCode(String);
 
 impl MatchCode {
-    /// A fresh code: six digits, `0` padded.
+    /// A fresh code: eighteen digits, zero-padded.
+    ///
+    /// The width is the security property (see [`MATCH_CODE_DIGITS`]); the
+    /// tail of the 64-bit range that would make the last digits uneven is
+    /// rejected rather than taken modulo.
     pub fn generate() -> Self {
-        let value = OsRng.next_u32() % 1_000_000;
-        Self(format!("{value:06}"))
+        const SPACE: u64 = 10u64.pow(MATCH_CODE_DIGITS as u32);
+        let limit = (u64::MAX / SPACE) * SPACE;
+        let mut value = OsRng.next_u64();
+        while value >= limit {
+            value = OsRng.next_u64();
+        }
+        Self(format!("{:0width$}", value % SPACE, width = MATCH_CODE_DIGITS))
     }
 
     /// The digits, as they are read and typed.
@@ -320,19 +356,24 @@ impl MatchCode {
         &self.0
     }
 
-    /// Parse a typed code. Spaces, dashes, and a leading zero are fine — a
-    /// code read aloud is written down.
+    /// Parse a typed code. Spaces, dashes, and dots are fine — a code read
+    /// aloud is written down in groups. A six-digit code (minted before the
+    /// width changed) is still accepted until it expires.
     pub fn parse(text: &str) -> Result<Self> {
         let digits: String = text
             .chars()
             .filter(|c| !c.is_whitespace() && *c != '-' && *c != '.')
             .collect();
-        if digits.len() != MATCH_CODE_LEN || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(PairingError::Malformed(format!(
-                "a match code is {MATCH_CODE_LEN} digits"
-            )));
+        let legacy = digits.len() == LEGACY_MATCH_CODE_DIGITS;
+        if (legacy || digits.len() == MATCH_CODE_DIGITS)
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            Ok(Self(digits))
+        } else {
+            Err(PairingError::Malformed(format!(
+                "a match code is {MATCH_CODE_DIGITS} digits"
+            )))
         }
-        Ok(Self(digits))
     }
 
     /// What the relay stores: the code stretched with a salt. The relay can
@@ -603,6 +644,46 @@ pub fn device_fingerprint(sign_pub: &[u8; 32]) -> [u8; ID_LEN] {
     id
 }
 
+/// Domain separation for the key-agreement-key attestation the relay's
+/// `kex_sig` carries (relay/src/pair-code.ts has the same string).
+pub const KEX_ATTESTATION_DOMAIN: &[u8] = b"nia/kex/v1";
+
+/// The message a device signs to vouch for its X25519 key.
+pub fn kex_attestation_message(kex_pub: &[u8; 32]) -> Vec<u8> {
+    let mut message = Vec::with_capacity(KEX_ATTESTATION_DOMAIN.len() + kex_pub.len());
+    message.extend_from_slice(KEX_ATTESTATION_DOMAIN);
+    message.extend_from_slice(kex_pub);
+    message
+}
+
+/// True when `signature` by `sign_pub` attests `kex_pub`, and `sign_pub` is
+/// indeed the key `device_id` fingerprints.
+///
+/// The second half matters as much as the first: the relay serves the
+/// signing key too, so a signature is only meaningful once the key that made
+/// it hashes to the device id the caller asked about.
+pub fn verify_kex_attestation(
+    device_id: &str,
+    sign_pub: &[u8; 32],
+    kex_pub: &[u8; 32],
+    signature: &[u8],
+) -> bool {
+    if !hex_encode(&device_fingerprint(sign_pub)).eq_ignore_ascii_case(device_id) {
+        return false;
+    }
+    let Ok(signature) = <[u8; 64]>::try_from(signature) else {
+        return false;
+    };
+    let Ok(key) = VerifyingKey::from_bytes(sign_pub) else {
+        return false;
+    };
+    key.verify(
+        &kex_attestation_message(kex_pub),
+        &Signature::from_bytes(&signature),
+    )
+    .is_ok()
+}
+
 // --- relay API (`POST /pair/*`, `GET /pair/*`) ----------------------------
 //
 // The client half of docs/plans/2026-12-02-device-pairing.md's "API". Every
@@ -612,8 +693,22 @@ pub fn device_fingerprint(sign_pub: &[u8; 32]) -> [u8; ID_LEN] {
 /// The relay's `aud` claim; both sides hard-code it.
 pub const RELAY_AUDIENCE: &str = "relay";
 
-fn relay_endpoint(relay_url: &str, path: &str) -> String {
-    format!("{}/{path}", relay_url.trim_end_matches('/'))
+/// The relay URL a pairing request goes to.
+///
+/// The relay's address is the deployment's own to choose, and a self-hosted
+/// relay is often plain `http` behind a tunnel or on a private network, so
+/// both schemes are dialled as configured. What that costs — the match code
+/// and the device's bearer JWT cross the network in the clear — is said once
+/// where the client is built ([`nia_sync::dial::warn_if_plaintext`]).
+fn relay_endpoint(relay_url: &str, path: &str) -> Result<String> {
+    let parsed = reqwest::Url::parse(relay_url)
+        .map_err(|err| PairingError::Malformed(format!("relay url {relay_url:?}: {err}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(PairingError::Rejected(format!(
+            "relay address {relay_url:?} is not an http(s) URL"
+        )));
+    }
+    Ok(format!("{}/{path}", relay_url.trim_end_matches('/')))
 }
 
 fn relay_now() -> i64 {
@@ -657,12 +752,56 @@ pub struct Peer {
     pub name: Option<String>,
     #[serde(default)]
     pub last_seen: Option<i64>,
+    /// The device's signing key: the attestation below is checked against
+    /// it, and it must hash to `device_id`.
+    #[serde(default)]
+    pub sign_pub: Option<String>,
     /// The device's key-agreement public key: the group key is agreed with
     /// it, so a device that needs the key needs this.
     #[serde(default)]
     pub kex_pub: Option<String>,
+    /// The signing key's signature over `kex_pub`. A peer's key is only used
+    /// once this verifies — see [`verify_kex_attestation`].
+    #[serde(default)]
+    pub kex_sig: Option<String>,
     #[serde(default)]
     pub groups: Vec<String>,
+}
+
+impl Peer {
+    /// The peer's key-agreement key, but only when the peer's identity
+    /// vouches for it. A relay that swapped the key in cannot produce the
+    /// attestation, so the substitution stops here instead of becoming the
+    /// group key.
+    pub fn verified_kex(&self) -> Result<[u8; 32]> {
+        let kex_pub = self.kex_pub.as_deref().ok_or_else(|| {
+            PairingError::Malformed(format!("peer {} publishes no kex key", self.device_id))
+        })?;
+        let sign_pub = self.sign_pub.as_deref().ok_or_else(|| {
+            PairingError::Malformed(format!("peer {} publishes no signing key", self.device_id))
+        })?;
+        let kex_sig = self.kex_sig.as_deref().ok_or_else(|| {
+            PairingError::Rejected(format!("peer {} does not attest its kex key", self.device_id))
+        })?;
+        verified_kex(&self.device_id, sign_pub, kex_pub, kex_sig)
+    }
+}
+
+/// Check `(sign_pub, kex_pub, kex_sig)` against `device_id` and return the
+/// key-agreement key on success.
+pub fn verified_kex(
+    device_id: &str,
+    sign_pub_hex: &str,
+    kex_pub_hex: &str,
+    kex_sig_hex: &str,
+) -> Result<[u8; 32]> {
+    let sign_pub = fixed::<32>(&hex_decode(sign_pub_hex)?, "sign_pub")?;
+    let kex_pub = fixed::<32>(&hex_decode(kex_pub_hex)?, "kex_pub")?;
+    let signature = hex_decode(kex_sig_hex)?;
+    if !verify_kex_attestation(device_id, &sign_pub, &kex_pub, &signature) {
+        return Err(PairingError::BadSignature);
+    }
+    Ok(kex_pub)
 }
 
 /// The caller's membership as the relay sees it.
@@ -690,6 +829,12 @@ pub struct Peers {
 pub struct GroupMember {
     pub device_id: String,
     pub kex_pub: String,
+    /// The member's signing key signs `kex_pub`: verify before wrapping a key
+    /// to it, or a relay could name itself as a member and collect the key.
+    #[serde(default)]
+    pub sign_pub: Option<String>,
+    #[serde(default)]
+    pub kex_sig: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -729,6 +874,12 @@ pub struct JoinReceipt {
     /// so a member hands it over instead.
     #[serde(default)]
     pub peer_kex_pub: String,
+    /// The opener's signing key and its signature over `peer_kex_pub`. The
+    /// key is only usable when both check out.
+    #[serde(default)]
+    pub peer_sign_pub: String,
+    #[serde(default)]
+    pub peer_kex_sig: Option<String>,
     /// The device that showed the code.
     #[serde(default)]
     pub peer_device_id: String,
@@ -737,6 +888,36 @@ pub struct JoinReceipt {
     #[serde(default)]
     pub needs_key: bool,
     pub expires_at: i64,
+}
+
+impl JoinReceipt {
+    /// The opener's key-agreement key, accepted only with an attestation
+    /// from the opener's own signing key.
+    pub fn verified_peer_kex(&self) -> Result<[u8; 32]> {
+        let sig = self.peer_kex_sig.as_deref().ok_or_else(|| {
+            PairingError::Rejected(format!(
+                "peer {} does not attest its kex key",
+                self.peer_device_id
+            ))
+        })?;
+        verified_kex(&self.peer_device_id, &self.peer_sign_pub, &self.peer_kex_pub, sig)
+    }
+}
+
+impl GroupMember {
+    /// The member's key-agreement key, accepted only with an attestation
+    /// from the member's own signing key. A key is wrapped to this, so an
+    /// unverified one would hand the group key to whoever supplied it.
+    pub fn verified_kex(&self) -> Result<[u8; 32]> {
+        let sign_pub = self
+            .sign_pub
+            .as_deref()
+            .ok_or_else(|| PairingError::Malformed(format!("member {} has no signing key", self.device_id)))?;
+        let sig = self.kex_sig.as_deref().ok_or_else(|| {
+            PairingError::Rejected(format!("member {} does not attest its kex key", self.device_id))
+        })?;
+        verified_kex(&self.device_id, sign_pub, &self.kex_pub, sig)
+    }
 }
 
 /// Device A opens a group with a match code.
@@ -752,7 +933,7 @@ pub async fn register_code(
     group_id: &str,
     name: Option<&str>,
 ) -> Result<()> {
-    let url = relay_endpoint(relay_url, "pair/register");
+    let url = relay_endpoint(relay_url, "pair/register")?;
     // A device opening a group has never spoken to the relay, so it has no
     // row to be looked up in: it proves itself with a token over the key it
     // presents instead.
@@ -764,8 +945,41 @@ pub async fn register_code(
         "device_id": device.device_id(),
         "sign_pub": hex_encode(&device.sign_pub()),
         "kex_pub": hex_encode(&device.kex_pub()),
+        "kex_sig": device.kex_attestation_hex(),
         "name": name,
         "expires_at": relay_now() + CODE_TTL_SECS,
+    });
+    run_pairing(async move {
+        let response = crate::auth::http()
+            .post(url)
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(relay_net)?;
+        relay_check(response).await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Publish the attestation of this device's key-agreement key.
+///
+/// A device's row on the relay carries the Ed25519 signature that binds its
+/// `kex_pub` to its identity, so a peer can tell the key it agrees a group
+/// key with from one the relay made up. The signature is written when a
+/// device registers or joins; a device that paired before attestations
+/// existed has none, and a peer that cannot verify a key skips it when a
+/// group key is handed out. Minting a match code just to refresh it would
+/// open a ten-minute way into the group for nothing — this publishes it with
+/// the device's own bearer instead, without opening a code or changing
+/// membership.
+pub async fn attest(relay_url: &str, device: &DeviceIdentity) -> Result<()> {
+    let url = relay_endpoint(relay_url, "pair/attest")?;
+    let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
+    let body = serde_json::json!({
+        "kex_pub": device.kex_pub_hex(),
+        "kex_sig": device.kex_attestation_hex(),
     });
     run_pairing(async move {
         let response = crate::auth::http()
@@ -792,12 +1006,13 @@ pub async fn join_group(
     device: &DeviceIdentity,
     name: Option<&str>,
 ) -> Result<JoinReceipt> {
-    let url = relay_endpoint(relay_url, "pair/join");
+    let url = relay_endpoint(relay_url, "pair/join")?;
     let body = serde_json::json!({
         "code": code.as_str(),
         "device_id": device.device_id(),
         "sign_pub": hex_encode(&device.sign_pub()),
         "kex_pub": hex_encode(&device.kex_pub()),
+        "kex_sig": device.kex_attestation_hex(),
         "name": name,
     });
     run_pairing(async move {
@@ -818,7 +1033,7 @@ pub async fn join_group(
 /// The relay keeps the name it shows, so a rename has to reach it: the other
 /// devices read the peers list, not each other.
 pub async fn set_name(relay_url: &str, device: &DeviceIdentity, name: &str) -> Result<()> {
-    let url = relay_endpoint(relay_url, "pair/name");
+    let url = relay_endpoint(relay_url, "pair/name")?;
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     let body = serde_json::json!({ "name": name });
     run_pairing(async move {
@@ -845,7 +1060,7 @@ pub async fn peers(
     device: &DeviceIdentity,
     group: Option<&str>,
 ) -> Result<Peers> {
-    let mut url = relay_endpoint(relay_url, "pair/peers");
+    let mut url = relay_endpoint(relay_url, "pair/peers")?;
     if let Some(group) = group {
         // A group id is hex; anything else is not one, and the relay only
         // answers for a group the caller is in.
@@ -878,7 +1093,7 @@ pub async fn revoke(
     device: &DeviceIdentity,
     target: &str,
 ) -> Result<Revocation> {
-    let url = relay_endpoint(relay_url, "pair/revoke");
+    let url = relay_endpoint(relay_url, "pair/revoke")?;
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     let body = serde_json::json!({ "device_id": target });
     run_pairing(async move {
@@ -919,7 +1134,7 @@ pub async fn deliver_keys(
     group_id: &str,
     deliveries: &[(String, WrappedKey)],
 ) -> Result<()> {
-    let url = relay_endpoint(relay_url, "pair/key");
+    let url = relay_endpoint(relay_url, "pair/key")?;
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     let entries: Vec<serde_json::Value> = deliveries
         .iter()
@@ -949,7 +1164,7 @@ pub async fn deliver_keys(
 /// device that was offline when the key was handed over has to be able to
 /// pick it up later.
 pub async fn fetch_keys(relay_url: &str, device: &DeviceIdentity) -> Result<Vec<KeyDelivery>> {
-    let url = relay_endpoint(relay_url, "pair/keys");
+    let url = relay_endpoint(relay_url, "pair/keys")?;
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     run_pairing(async move {
         let response = crate::auth::http()
@@ -1278,22 +1493,29 @@ mod tests {
     // --- match code ------------------------------------------------------
 
     #[test]
-    fn a_match_code_is_six_digits() {
+    fn a_match_code_is_eighteen_digits() {
         let code = MatchCode::generate();
-        assert_eq!(code.as_str().len(), MATCH_CODE_LEN);
+        assert_eq!(code.as_str().len(), MATCH_CODE_DIGITS);
         assert!(code.as_str().bytes().all(|byte| byte.is_ascii_digit()));
     }
 
     #[test]
     fn a_match_code_is_read_back_the_way_it_was_spoken() {
-        let code = MatchCode::parse("472913").unwrap();
-        assert_eq!(code.as_str(), "472913");
-        assert_eq!(MatchCode::parse(" 472 913 ").unwrap(), code);
-        assert_eq!(MatchCode::parse("472-913").unwrap(), code);
+        let code = MatchCode::parse("472913284105736291").unwrap();
+        assert_eq!(code.as_str(), "472913284105736291");
+        assert_eq!(
+            MatchCode::parse(" 472 913 284 105 736 291 ").unwrap(),
+            code
+        );
+        assert_eq!(MatchCode::parse("472-913-284-105-736-291").unwrap(), code);
+        // A six-digit code shown before the width changed still reads back.
+        let legacy = MatchCode::parse("472913").unwrap();
+        assert_eq!(legacy.as_str(), "472913");
+        assert_eq!(MatchCode::parse(" 472 913 ").unwrap(), legacy);
     }
 
     #[test]
-    fn a_match_code_that_is_not_six_digits_is_malformed() {
+    fn a_match_code_of_another_width_is_malformed() {
         assert!(matches!(MatchCode::parse(""), Err(PairingError::Malformed(_))));
         assert!(matches!(
             MatchCode::parse("12345"),
@@ -1301,6 +1523,11 @@ mod tests {
         ));
         assert!(matches!(
             MatchCode::parse("1234567"),
+            Err(PairingError::Malformed(_))
+        ));
+        // Neither the old width nor the new one: a truncated paste.
+        assert!(matches!(
+            MatchCode::parse("472913284105"),
             Err(PairingError::Malformed(_))
         ));
         assert!(matches!(
@@ -1595,6 +1822,33 @@ mod tests {
         );
     }
 
+    /// A device that paired before attestations existed publishes one with
+    /// its own bearer: no match code is opened for it, and the relay gets
+    /// exactly the key and the signature over it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attest_publishes_the_key_and_its_signature() {
+        let (relay, recorded) = mock_relay(vec![("/pair/attest", 200, r#"{"kexPub":"00"}"#)]).await;
+        let device = identity();
+
+        attest(&relay, &device).await.unwrap();
+
+        let sent = crate::lock(&recorded).pop().unwrap();
+        assert_eq!(sent.method, "POST");
+        assert_eq!(sent.path, "/pair/attest");
+        let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(body["kex_pub"], hex_encode(&device.kex_pub()));
+        assert_eq!(body["kex_sig"], device.kex_attestation_hex());
+
+        // An ordinary relay bearer: the device is already known, so there is
+        // no register audience and no code in the body.
+        let header = sent.authorization.unwrap();
+        let token = header.strip_prefix("Bearer ").unwrap();
+        assert_eq!(
+            verify_relay_jwt(token, &device.sign_pub(), RELAY_AUDIENCE, relay_now()).unwrap(),
+            device.device_id()
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn join_posts_the_code_and_answers_with_the_peers_key() {
         let (relay, recorded) = mock_relay(vec![(
@@ -1622,7 +1876,48 @@ mod tests {
         assert_eq!(body["device_id"], joiner.device_id());
         assert_eq!(body["sign_pub"], hex_encode(&joiner.sign_pub()));
         assert_eq!(body["kex_pub"], hex_encode(&joiner.kex_pub()));
+        assert_eq!(body["kex_sig"], joiner.kex_attestation_hex());
         assert_eq!(body["name"], "Pixel");
+    }
+
+    #[test]
+    fn a_kex_key_is_only_accepted_with_its_own_attestation() {
+        let device = identity();
+        let kex = device.kex_pub();
+        let sig = device.kex_attestation();
+        assert!(verify_kex_attestation(
+            device.device_id(),
+            &device.sign_pub(),
+            &kex,
+            &sig
+        ));
+
+        // Another device's signature does not vouch for this one's key.
+        let other = DeviceIdentity::generate();
+        assert!(!verify_kex_attestation(
+            device.device_id(),
+            &device.sign_pub(),
+            &kex,
+            &other.kex_attestation(),
+        ));
+
+        // A substituted key has no signature to show — the relay's attack.
+        let swapped = DeviceIdentity::generate();
+        assert!(!verify_kex_attestation(
+            device.device_id(),
+            &device.sign_pub(),
+            &swapped.kex_pub(),
+            &sig,
+        ));
+
+        // And a signature only counts under the key that hashes to the id: the
+        // relay serves the signing key too.
+        assert!(!verify_kex_attestation(
+            swapped.device_id(),
+            &device.sign_pub(),
+            &kex,
+            &sig,
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

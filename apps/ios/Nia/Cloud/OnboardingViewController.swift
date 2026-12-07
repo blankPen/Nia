@@ -207,8 +207,8 @@ final class OnboardingViewController: UIViewController {
             if app.isSignedIn {
                 footer.addArrangedSubview(primary("Continue") { [weak self] in self?.go(.agents) })
             } else {
-                // The way in: a device that already syncs shows a six-digit
-                // match code, and nobody approves it.
+                // The way in: a device that already syncs shows an
+                // eighteen-digit match code, and nobody approves it.
                 let pair = primary("Pair a device") { [weak self] in self?.pairDevice() }
                 pair.accessibilityIdentifier = "onboarding-pair-device"
                 footer.addArrangedSubview(pair)

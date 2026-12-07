@@ -13,8 +13,10 @@
 //!   SetAcpAgentEnv { id, env }    → { env }
 //!   AddOwnAgent { name, command, env } → { agent, harnesses }
 //!
-//! All three are forwardable (`targetDeviceId`): an agent is added to the
-//! device Providers shows.
+//! Listing, adding and removing an agent are forwardable (`targetDeviceId`):
+//! an agent is added to the device Providers shows. The environment is not:
+//! `GetAcpAgentEnv` / `SetAcpAgentEnv` carry credentials and stay local to the
+//! device that holds them (see `rpc::forwardable`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
