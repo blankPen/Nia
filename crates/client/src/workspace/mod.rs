@@ -12,7 +12,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use nia_doc::{RegistryDoc, WorkspaceState};
+use nia_doc::{
+    KIND_CHATS, KIND_CLOUD_AGENTS, KIND_DEVICES, KIND_PREFERENCES, KIND_REPOSITORY_LOOKS,
+    KIND_SESSIONS, KIND_SIDEBAR_PINS, KIND_SPACES, RegistryDoc, WorkspaceState,
+};
 use nia_proto::{CheckoutChangeRequestStatus, SidebarPreferences};
 
 pub(crate) use view::{DeriveContext, device_online};
@@ -36,6 +39,10 @@ pub(crate) struct WorkspaceStore {
     change_requests: Mutex<Vec<CheckoutChangeRequestStatus>>,
     cache: Mutex<Option<StateCache>>,
     snapshot: RwLock<Arc<WorkspaceSnapshot>>,
+    /// Last `RegistryDoc::kind_version` seen per kind. A recompute whose
+    /// content changed reports which kinds moved, so a phone can skip a
+    /// rebuild when nothing it displays was touched.
+    versions: Mutex<HashMap<String, u64>>,
     recompute: Mutex<()>,
     revision: AtomicU64,
 }
@@ -48,6 +55,7 @@ impl WorkspaceStore {
             change_requests: Mutex::new(Vec::new()),
             cache: Mutex::new(None),
             snapshot: RwLock::new(Arc::new(WorkspaceSnapshot::default())),
+            versions: Mutex::new(HashMap::new()),
             recompute: Mutex::new(()),
             revision: AtomicU64::new(0),
         }
@@ -136,9 +144,34 @@ impl WorkspaceStore {
         self_device_id: &str,
         send_states: &HashMap<String, crate::SendState>,
         synced: bool,
-    ) -> Option<u64> {
+    ) -> Option<(u64, Vec<String>)> {
         let _serial = lock(&self.recompute);
         let (state, prefs) = self.state();
+        // Read versions AFTER the snapshot: a row that changes in between is
+        // reported next round (`*`, since this snapshot predates it) instead
+        // of being silently attributed to a snapshot that omits it.
+        let changed = {
+            let doc = lock(&self.doc);
+            let mut versions = lock(&self.versions);
+            let mut changed = Vec::new();
+            for kind in [
+                KIND_DEVICES,
+                KIND_SPACES,
+                KIND_CHATS,
+                KIND_SESSIONS,
+                KIND_PREFERENCES,
+                KIND_SIDEBAR_PINS,
+                KIND_REPOSITORY_LOOKS,
+                KIND_CLOUD_AGENTS,
+            ] {
+                let version = doc.kind_version(kind);
+                if versions.get(kind).copied() != Some(version) {
+                    changed.push(kind.to_string());
+                }
+                versions.insert(kind.to_string(), version);
+            }
+            changed
+        };
         let presence = self.presence();
         let change_requests = lock(&self.change_requests).clone();
         let previous = self.snapshot();
@@ -161,6 +194,16 @@ impl WorkspaceStore {
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         next.revision = revision;
         *write(&self.snapshot) = Arc::new(next);
-        Some(revision)
+        // No row kind moved: the change came from presence / send state /
+        // sync posture. Its scope is "whatever the platform renders", and
+        // `*` says exactly that.
+        Some((
+            revision,
+            if changed.is_empty() {
+                vec!["*".to_string()]
+            } else {
+                changed
+            },
+        ))
     }
 }

@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+use nia_doc::registry::digest_rows;
 use nia_doc::{RegistryRow, RowOp, apply_op};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -103,6 +104,23 @@ impl MockRegistryServer {
         lock(&self.state).seq
     }
 
+    /// Advance the room's seq with no row and no broadcast — the silent-drop
+    /// shape a probe's seq/digest reconciliation exists to catch.
+    pub fn bump_seq_silently(&self) {
+        lock(&self.state).seq += 1;
+    }
+
+    /// Change a stored row's content with no broadcast (and no seq bump) —
+    /// the divergence shape the whole-table digest exists to catch.
+    pub fn set_field_silently(&self, kind: &str, id: &str, field: &str, value: Value) {
+        if let Some(row) = lock(&self.state)
+            .rows
+            .get_mut(&(kind.to_string(), id.to_string()))
+        {
+            row.fields.insert(field.to_string(), value);
+        }
+    }
+
     pub fn row(&self, kind: &str, id: &str) -> Option<RegistryRow> {
         lock(&self.state)
             .rows
@@ -185,11 +203,13 @@ async fn serve(
                                 .values()
                                 .filter(|r| full || r.seq > cursor.unwrap_or(0))
                                 .collect();
+                            let digest = format!("{:016x}", digest_rows(state.rows.values()));
                             json!({
                                 "t": "state",
                                 "seq": state.seq,
                                 "full": full,
                                 "gcFloor": state.gc_floor,
+                                "digest": digest,
                                 "rows": rows,
                                 "presence": state.presence,
                             })
@@ -283,10 +303,16 @@ async fn serve(
                         ));
                     }
                     Some("probe") => {
-                        let seq = lock(&state).seq;
+                        let (seq, digest) = {
+                            let state = lock(&state);
+                            (
+                                state.seq,
+                                format!("{:016x}", digest_rows(state.rows.values())),
+                            )
+                        };
                         if sink
                             .send(WsMessage::Text(
-                                json!({"t":"probe-ok","seq":seq}).to_string(),
+                                json!({"t":"probe-ok","seq":seq,"digest":digest}).to_string(),
                             ))
                             .await
                             .is_err()

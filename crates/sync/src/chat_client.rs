@@ -30,6 +30,9 @@ const HELLO_DEADLINE: Duration = Duration::from_secs(15);
 /// Backfill after hello must complete (rowsDone) within this deadline —
 /// post-strip rooms are KB-scale, so this is generous even at 1.2 Mbps.
 const BACKFILL_DEADLINE: Duration = Duration::from_secs(120);
+/// Pages one catch-up/refresh may fetch before it treats the stream as
+/// stuck (a page always takes at least one row on current relays).
+const MAX_BACKFILL_PAGES: u32 = 256;
 const PROBE_DEADLINE: Duration = Duration::from_secs(10);
 const BACKOFF_BASE: Duration = Duration::from_millis(250);
 /// Worst-case dark window after the network returns (event wakes usually
@@ -42,8 +45,10 @@ const STABLE_RESET: Duration = Duration::from_secs(30);
 /// Safety re-check cadence while parked on "OS says offline" — a stuck or
 /// wrong path monitor degrades to slow polling, never to silence.
 const OFFLINE_PARK_RECHECK: Duration = Duration::from_secs(30);
-/// Quiet-room probe cadence default (matches the registry's fleet math).
-const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
+/// Quiet-room probe cadence default (matches the registry's). A chat room's
+/// probe is one frame on an open socket and carries the room's head seq; a
+/// minute of silence is enough to tell a live-but-quiet room from a dead one.
+const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(60);
 /// A checkpoint fetch that hasn't finished by now is treated as a dead link
 /// and the session redials (the fetch itself is Range-resumable, so a retry
 /// picks up where the bytes stopped). Sized for MAX_CHECKPOINT_BYTES over
@@ -52,6 +57,10 @@ const CHECKPOINT_FETCH_DEADLINE: Duration = Duration::from_secs(300);
 /// Re-push cadence after a `quota` rejection (server window is 60 s; pending
 /// batches must not wait for the next enqueue/probe to retry).
 const QUOTA_RETRY: Duration = Duration::from_secs(5);
+/// A catch-up whose checkpoint is at least this big also fetches the room's
+/// tail sidecar (last 64 messages): a reader can paint the visible end of the
+/// conversation while the full history downloads.
+const TAIL_PREVIEW_MIN: u64 = 1024 * 1024;
 /// Client-side push cap: the DO's per-row cap (`chat-log.ts MAX_ROW_BYTES`,
 /// 1 MiB) minus frame-overhead headroom. The headroom matters: the runtime
 /// closes WS messages at 1 MiB BEFORE the DO runs, so a payload within a
@@ -224,6 +233,11 @@ pub trait ChatTransport: Send + Sync + 'static {
         batch_id: String,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<String, SyncError>>;
+    /// The room's `/tail` sidecar (latest transcript JSON), if it has one.
+    /// Best-effort: missing/unsupported is `Ok(None)`, never a sync failure.
+    fn fetch_tail(&self) -> BoxFuture<'static, Result<Option<Vec<u8>>, SyncError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 // ── catch-up planning (pure — the client-side precision rule) ───────────────
@@ -358,6 +372,12 @@ struct Shared {
     gap_repair: bool,
     /// Serialization is independent of whether imported rows are historical.
     rows_req_outstanding: bool,
+    /// The last page ended at the room's body cap; rows remain after the
+    /// cursor and the continuation is a plain next page, NOT a gap.
+    rows_truncated: bool,
+    /// Cursor the truncated page was requested from — a page that returns
+    /// truncated without moving it must redial instead of looping.
+    rows_truncated_at: u64,
     replaying_gap: bool,
     /// A complete HTTP pull may repair an old socket gap, never a newer one.
     row_gap_generation: u64,
@@ -602,6 +622,10 @@ pub struct ChatClient {
     task: Option<tokio::task::JoinHandle<()>>,
     offline_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     relay: Option<crate::chat_relay::RelayHandle>,
+    /// Tail sidecar fetched during a large-checkpoint catch-up, for a
+    /// first-screen preview. It is NOT imported into the doc (the real rows
+    /// carry the same messages); consumers may render it while they wait.
+    tail: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
 }
 
 #[derive(Default)]
@@ -843,6 +867,7 @@ impl ChatClient {
         }));
         let flags = Arc::new(Flags::default());
         let offline_task = Arc::new(Mutex::new(None));
+        let tail: Arc<Mutex<Option<Arc<Vec<u8>>>>> = Arc::new(Mutex::new(None));
 
         let actor = Actor {
             shared: shared.clone(),
@@ -866,6 +891,7 @@ impl ChatClient {
             checkpoint_gate: Arc::new(tokio::sync::Mutex::new(())),
             relay: relay.clone(),
             group_key,
+            tail: tail.clone(),
         };
         let task = tokio::spawn(actor.run(ready_tx));
 
@@ -884,6 +910,7 @@ impl ChatClient {
             task: Some(task),
             offline_task,
             relay,
+            tail,
         };
         match ready_rx.await {
             Ok(Ok(())) => Ok(client),
@@ -1087,6 +1114,13 @@ impl ChatClient {
             && self.queue_read_settled()
     }
 
+    /// The room's last-64-messages sidecar, when this session fetched one
+    /// because its checkpoint was large. Raw `SessionTail` JSON; it is a
+    /// preview only and never replaces the doc.
+    pub fn tail(&self) -> Option<Arc<Vec<u8>>> {
+        lock(&self.tail).clone()
+    }
+
     pub fn stats(&self) -> ChatStatsSnapshot {
         use std::sync::atomic::Ordering::Relaxed;
         let shared = lock(&self.shared);
@@ -1196,6 +1230,8 @@ struct Actor {
     /// continuity and skip them (the reconnect-after-offline-work path the
     /// spec optimizes).
     resumed: bool,
+    /// See [`ChatClient::tail`].
+    tail: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
 }
 
 enum SessionEnd {
@@ -1646,6 +1682,27 @@ impl Actor {
             }
         }
         let plan = plan_catch_up(cursor, &state, contained || deferred);
+        // Long-catch-up first screen: the tail sidecar is small and holds the
+        // LAST messages, so fetching it in parallel lets a reader paint the
+        // conversation's visible end while the checkpoint/rows stream in. It
+        // never touches the doc — the real rows are authoritative.
+        if matches!(plan, CatchUpPlan::CheckpointThenRows { .. })
+            && state.checkpoint_size >= TAIL_PREVIEW_MIN
+            && let Some(transport) = self.transport.clone()
+        {
+            let slot = self.tail.clone();
+            tokio::spawn(async move {
+                match transport.fetch_tail().await {
+                    Ok(Some(bytes)) if !bytes.is_empty() => {
+                        *lock(&slot) = Some(Arc::new(bytes));
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::debug!(error = %err, "chat2: tail sidecar unavailable");
+                    }
+                }
+            });
+        }
         let after = match plan {
             CatchUpPlan::RowsOnly { after } => after,
             CatchUpPlan::CheckpointThenRows { after } => after,
@@ -1812,6 +1869,7 @@ impl Actor {
             Some(seq) => seq,
             None => {
                 let backfill = tokio::time::timeout(BACKFILL_DEADLINE, async {
+                    let mut pages = 0u32;
                     loop {
                         // Nor on the backfill: a host that has just rejoined is
                         // waiting for this device's announce and sync request.
@@ -1835,6 +1893,30 @@ impl Actor {
                             frame_type::ROWS_DONE => {
                                 let done: wire::RowsDoneHeader =
                                     serde_json::from_value(frame.header).ok()?;
+                                if done.truncated {
+                                    // The room capped this page; the next one
+                                    // starts at the honest cursor. Bounded so
+                                    // a page that never moves the cursor (a
+                                    // row over the cap on an old relay) ends
+                                    // in a redial, not a tight loop.
+                                    pages += 1;
+                                    if pages > MAX_BACKFILL_PAGES {
+                                        return None;
+                                    }
+                                    let after = lock(&self.shared).cursor;
+                                    let req = wire::encode(
+                                        frame_type::ROWS_REQ,
+                                        &wire::RowsReqHeader {
+                                            after,
+                                            exclude_own: false,
+                                        },
+                                        &[],
+                                    );
+                                    if pipe.tx.send(req).await.is_err() {
+                                        return None;
+                                    }
+                                    continue;
+                                }
                                 return Some(done.head_seq);
                             }
                             _ => {
@@ -1900,7 +1982,11 @@ impl Actor {
                 refresh_gap_deadline = None;
             }
             if let Some((ticket, after)) = refresh {
-                lock(&self.shared).rows_req_outstanding = true;
+                {
+                    let mut shared = lock(&self.shared);
+                    shared.rows_req_outstanding = true;
+                    shared.rows_truncated_at = after;
+                }
                 let request = wire::encode(
                     frame_type::ROWS_REQ,
                     &wire::RowsReqHeader {
@@ -1943,20 +2029,27 @@ impl Actor {
                     if !self.handle_frame(frame) {
                         return SessionEnd::Reconnect;
                     }
-                    if let Some(done) = refreshed_head
-                        && let Some((ticket, _)) = refresh_in_flight.take()
-                    {
-                        let mut shared = lock(&self.shared);
-                        if (shared.cursor >= done.head_seq || shared.relay_parked)
-                            && !shared.needs_checkpoint
-                            && !shared.gap_repair
-                        {
-                            shared.refresh_completed = shared.refresh_completed.max(ticket);
-                        } else if shared.cursor < done.head_seq {
-                            // Missing rows use bounded gap repair, not an
-                            // endless loop of fresh wake requests.
-                            shared.gap_repair = true;
-                            shared.row_gap_generation = shared.row_gap_generation.wrapping_add(1);
+                    if let Some(done) = refreshed_head {
+                        if done.truncated {
+                            // More pages of the SAME contiguous run follow.
+                            // Keep the wake ticket (the catch-up is not done)
+                            // and give the next page its own deadline.
+                            if let Some((_, at)) = refresh_in_flight.as_mut() {
+                                *at = tokio::time::Instant::now() + BACKFILL_DEADLINE;
+                            }
+                        } else if let Some((ticket, _)) = refresh_in_flight.take() {
+                            let mut shared = lock(&self.shared);
+                            if (shared.cursor >= done.head_seq || shared.relay_parked)
+                                && !shared.needs_checkpoint
+                                && !shared.gap_repair
+                            {
+                                shared.refresh_completed = shared.refresh_completed.max(ticket);
+                            } else if shared.cursor < done.head_seq {
+                                // Missing rows use bounded gap repair, not an
+                                // endless loop of fresh wake requests.
+                                shared.gap_repair = true;
+                                shared.row_gap_generation = shared.row_gap_generation.wrapping_add(1);
+                            }
                         }
                     }
                     if !self.maybe_repair_gap(&mut pipe, &mut gap_repairs).await {
@@ -2430,7 +2523,7 @@ impl Actor {
     /// catch-up is the stronger repair.
     async fn maybe_repair_gap(&self, pipe: &mut BinPipe, repairs: &mut u32) -> bool {
         const MAX_GAP_REPAIRS_PER_SESSION: u32 = 3;
-        let (repair, after) = {
+        let (repair, truncated, no_progress, after) = {
             let mut shared = lock(&self.shared);
             if shared.needs_checkpoint {
                 // A row backfill cannot restore dependencies already trimmed
@@ -2441,26 +2534,45 @@ impl Actor {
             if shared.rows_req_outstanding {
                 return true;
             }
-            (std::mem::take(&mut shared.gap_repair), shared.cursor)
+            let repair = std::mem::take(&mut shared.gap_repair);
+            let truncated = !repair && std::mem::take(&mut shared.rows_truncated);
+            let no_progress = truncated && shared.cursor == shared.rows_truncated_at;
+            (repair, truncated, no_progress, shared.cursor)
         };
-        if !repair {
+        if no_progress {
+            tracing::warn!(
+                after,
+                "chat2: a truncated page made no progress; redialing"
+            );
+            return false;
+        }
+        if !repair && !truncated {
             return true;
         }
         {
             let mut shared = lock(&self.shared);
             shared.replaying_gap = true;
             shared.rows_req_outstanding = true;
+            if truncated {
+                shared.rows_truncated_at = after;
+            }
         }
-        *repairs += 1;
-        if *repairs > MAX_GAP_REPAIRS_PER_SESSION {
-            tracing::warn!("chat2: gap repairs exhausted; redialing for a full catch-up");
-            return false;
+        if repair {
+            *repairs += 1;
+            if *repairs > MAX_GAP_REPAIRS_PER_SESSION {
+                tracing::warn!("chat2: gap repairs exhausted; redialing for a full catch-up");
+                return false;
+            }
         }
-        tracing::info!(
-            after,
-            attempt = *repairs,
-            "chat2: backfilling over a row gap"
-        );
+        if repair {
+            tracing::info!(
+                after,
+                attempt = *repairs,
+                "chat2: backfilling over a row gap"
+            );
+        } else {
+            tracing::info!(after, "chat2: fetching the next truncated page");
+        }
         let req = wire::encode(
             frame_type::ROWS_REQ,
             &wire::RowsReqHeader {
@@ -2624,9 +2736,14 @@ impl Actor {
                 let _ = self.events.send(ChatEvent::Presence);
             }
             frame_type::ROWS_DONE => {
+                let truncated = serde_json::from_value::<wire::RowsDoneHeader>(frame.header)
+                    .is_ok_and(|done| done.truncated);
                 let mut shared = lock(&self.shared);
                 shared.replaying_gap = false;
                 shared.rows_req_outstanding = false;
+                if truncated {
+                    shared.rows_truncated = true;
+                }
             }
             frame_type::PROBE_OK => {
                 if let Ok(probe) = serde_json::from_value::<wire::ProbeOkHeader>(frame.header) {

@@ -156,6 +156,9 @@ pub mod methods {
     /// counters for the workspace room and every open chat doc. No params;
     /// IPC-only.
     pub const SYNC_STATUS: &str = "SyncStatus";
+    /// A chat's last-64-messages sidecar (`SessionTail` JSON): a first-screen
+    /// preview while a large checkpoint downloads. Never imported into the doc.
+    pub const CHAT_TAIL: &str = "ChatTail";
     /// Pushed edge-connectivity posture (`nia_proto::Connectivity`):
     /// current value first, then every change — the connection pill /
     /// composer-honesty / queued-badge feed. No params; IPC-only.

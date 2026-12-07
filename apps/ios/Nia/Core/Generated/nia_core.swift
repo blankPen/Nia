@@ -8493,6 +8493,11 @@ public struct HostCapabilities: Equatable, Hashable {
      * The host moves the chat to another provider between turns.
      */
     public var providerSwitch: Bool
+    /**
+     * The host fetches attachment bytes from the edge's store, so a send
+     * to it needn't reach the device directly.
+     */
+    public var attachmentStore: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8505,7 +8510,11 @@ public struct HostCapabilities: Equatable, Hashable {
          */midTurnSteering: Bool?, 
         /**
          * The host moves the chat to another provider between turns.
-         */providerSwitch: Bool) {
+         */providerSwitch: Bool, 
+        /**
+         * The host fetches attachment bytes from the edge's store, so a send
+         * to it needn't reach the device directly.
+         */attachmentStore: Bool) {
         self.messageQueue = messageQueue
         self.queueActions = queueActions
         self.queueAttachments = queueAttachments
@@ -8514,6 +8523,7 @@ public struct HostCapabilities: Equatable, Hashable {
         self.queuedAttachments = queuedAttachments
         self.midTurnSteering = midTurnSteering
         self.providerSwitch = providerSwitch
+        self.attachmentStore = attachmentStore
     }
 
     
@@ -8539,7 +8549,8 @@ public struct FfiConverterTypeHostCapabilities: FfiConverterRustBuffer {
                 queueEditLease: FfiConverterBool.read(from: &buf), 
                 queuedAttachments: FfiConverterBool.read(from: &buf), 
                 midTurnSteering: FfiConverterOptionBool.read(from: &buf), 
-                providerSwitch: FfiConverterBool.read(from: &buf)
+                providerSwitch: FfiConverterBool.read(from: &buf), 
+                attachmentStore: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -8552,6 +8563,7 @@ public struct FfiConverterTypeHostCapabilities: FfiConverterRustBuffer {
         FfiConverterBool.write(value.queuedAttachments, into: &buf)
         FfiConverterOptionBool.write(value.midTurnSteering, into: &buf)
         FfiConverterBool.write(value.providerSwitch, into: &buf)
+        FfiConverterBool.write(value.attachmentStore, into: &buf)
     }
 }
 
@@ -13798,7 +13810,12 @@ public enum ClientEvent: Equatable, Hashable {
     /**
      * `workspace()` advanced.
      */
-    case workspaceChanged(revision: UInt64
+    case workspaceChanged(revision: UInt64, 
+        /**
+         * Registry row kinds that moved, or `["*"]` when the change came
+         * from presence / send state. Skip a rebuild when nothing visible
+         * is listed.
+         */kinds: [String]
     )
     /**
      * A session's transcript advanced (the layout engine consumes it in Rust;
@@ -13834,7 +13851,7 @@ public struct FfiConverterTypeClientEvent: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .workspaceChanged(revision: try FfiConverterUInt64.read(from: &buf)
+        case 1: return .workspaceChanged(revision: try FfiConverterUInt64.read(from: &buf), kinds: try FfiConverterSequenceString.read(from: &buf)
         )
         
         case 2: return .sessionChanged(chatId: try FfiConverterString.read(from: &buf), revision: try FfiConverterUInt64.read(from: &buf)
@@ -13854,9 +13871,10 @@ public struct FfiConverterTypeClientEvent: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .workspaceChanged(revision):
+        case let .workspaceChanged(revision,kinds):
             writeInt(&buf, Int32(1))
             FfiConverterUInt64.write(revision, into: &buf)
+            FfiConverterSequenceString.write(kinds, into: &buf)
             
         
         case let .sessionChanged(chatId,revision):

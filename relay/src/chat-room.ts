@@ -535,13 +535,23 @@ export async function handleChatRequest(
         row.bytes,
       );
       bodyBytes += 4 + frame.length;
-      if (bodyBytes > ROWS_BODY_CAP) {
+      // Always take at least one row: a single row over the cap would
+      // otherwise produce an empty "truncated" page forever.
+      if (bodyBytes > ROWS_BODY_CAP && frames.length > 1) {
         truncated = true;
         break;
       }
       frames.push(frame);
     }
-    if (!truncated) frames.push(encodeFrame(FRAME.rowsDone, { headSeq: headSeq(db, chatId) }));
+    // rowsDone is ALWAYS the terminator. `truncated` says the client should
+    // ask again from its new cursor; without the flag a client had to infer a
+    // page from `cursor < headSeq` and could mistake a page for a seq gap.
+    frames.push(
+      encodeFrame(FRAME.rowsDone, {
+        headSeq: headSeq(db, chatId),
+        truncated,
+      }),
+    );
     const total = frames.reduce((n, frame) => n + 4 + frame.length, 0);
     const body = Buffer.alloc(total);
     let at = 0;

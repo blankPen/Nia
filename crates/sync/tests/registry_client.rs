@@ -151,6 +151,60 @@ async fn two_clients_converge_and_stream_live_updates() {
 }
 
 #[tokio::test]
+async fn probe_seq_mismatch_redials_and_reads_the_missing_delta() {
+    let server = MockRegistryServer::start().await;
+    let doc = new_doc("dev-a");
+    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
+        .await
+        .expect("connects");
+    {
+        let mut d = doc.lock().unwrap();
+        d.upsert_device(&device("dev-a")).unwrap();
+    }
+    client.nudge();
+    wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
+    let before = client.stats().rejoins;
+
+    // The room moved on without the socket hearing the broadcast.
+    server.bump_seq_silently();
+    client.probe();
+
+    wait_until(|| doc.lock().unwrap().cursor() == server.seq()).await;
+    wait_until(|| client.stats().rejoins > before).await;
+    assert!(client.stats().digest_mismatches >= 1);
+}
+
+#[tokio::test]
+async fn probe_digest_mismatch_forces_a_full_resync() {
+    let server = MockRegistryServer::start().await;
+    let doc = new_doc("dev-a");
+    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
+        .await
+        .expect("connects");
+    {
+        let mut d = doc.lock().unwrap();
+        d.upsert_device(&device("dev-a")).unwrap();
+        d.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    }
+    client.nudge();
+    wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
+
+    // Same seq, different content: only a digest can see this.
+    server.set_field_silently("chats", "chat-1", "title", serde_json::json!("tampered"));
+    client.probe();
+
+    wait_until(|| {
+        doc.lock()
+            .unwrap()
+            .chat("chat-1")
+            .unwrap()
+            .is_some_and(|c| c.title.as_deref() == Some("tampered"))
+    })
+    .await;
+    assert!(client.stats().digest_mismatches >= 1);
+}
+
+#[tokio::test]
 async fn cursor_delta_sync_on_reconnect() {
     let server = MockRegistryServer::start().await;
     let doc_a = new_doc("dev-a");

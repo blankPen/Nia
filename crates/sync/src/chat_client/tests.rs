@@ -176,6 +176,36 @@ fn fetcher(bytes: &[u8]) -> (Arc<FixedFetcher>, Arc<std::sync::atomic::AtomicU64
     )
 }
 
+/// These scenarios idle for virtual minutes against a script that never
+/// answers a probe. The production cadence is 60 s; keeping the old
+/// fifteen-minute clock here leaves the scenario about parking, not liveness.
+fn park_tuning() -> ChatTuning {
+    ChatTuning {
+        probe_quiet: Duration::from_secs(900),
+    }
+}
+
+struct TailTransport {
+    calls: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ChatTransport for TailTransport {
+    fn fetch_rows(&self, _after: u64) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn push(
+        &self,
+        _batch_id: String,
+        _bytes: Vec<u8>,
+    ) -> BoxFuture<'static, Result<String, SyncError>> {
+        Box::pin(async { Err(SyncError::Closed) })
+    }
+    fn fetch_tail(&self) -> BoxFuture<'static, Result<Option<Vec<u8>>, SyncError>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async { Ok(Some(b"{\"messages\":[]}".to_vec())) })
+    }
+}
+
 // ── plan_catch_up (pure) ────────────────────────────────────────────────────
 
 #[test]
@@ -1355,6 +1385,155 @@ async fn live_row_gap_holds_cursor_and_repairs() {
         ],
         "cursor held through the gap and walked by the repair"
     );
+    drop(end);
+    client.shutdown().await;
+}
+
+/// `/rows` caps its body. A page that says `truncated: true` is continued
+/// from the new cursor — it is not a seq gap, and the catch-up must not call
+/// itself finished while rows remain.
+#[tokio::test(start_paused = true)]
+async fn truncated_backfill_pages_until_rows_done() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"");
+
+    let server = tokio::spawn(async move {
+        let hello = expect_kind(&mut end, frame_type::HELLO).await;
+        assert!(hello.header["device"].is_string());
+        send(
+            &mut end,
+            frame_type::STATE,
+            serde_json::json!({"headSeq": 3, "seqFloor": 0, "checkpointSeq": 0,
+                "checkpointSize": 0, "rowCount": 3, "rowBytes": 96}),
+            &[],
+        )
+        .await;
+        let first = expect_kind(&mut end, frame_type::ROWS_REQ).await;
+        assert_eq!(first.header["after"].as_u64().unwrap(), 0);
+        send(
+            &mut end,
+            frame_type::ROW,
+            serde_json::json!({"seq": 1, "device": "dev-b", "batchId": "b1"}),
+            &[0x01],
+        )
+        .await;
+        send(
+            &mut end,
+            frame_type::ROWS_DONE,
+            serde_json::json!({"headSeq": 3, "truncated": true}),
+            &[],
+        )
+        .await;
+        let next = expect_kind(&mut end, frame_type::ROWS_REQ).await;
+        assert_eq!(
+            next.header["after"].as_u64().unwrap(),
+            1,
+            "the continuation starts at the page's last row"
+        );
+        for (seq, bytes) in [(2u64, vec![0x02u8]), (3, vec![0x03])] {
+            send(
+                &mut end,
+                frame_type::ROW,
+                serde_json::json!({"seq": seq, "device": "dev-b", "batchId": format!("b{seq}")}),
+                &bytes,
+            )
+            .await;
+        }
+        send(
+            &mut end,
+            frame_type::ROWS_DONE,
+            serde_json::json!({"headSeq": 3, "truncated": false}),
+            &[],
+        )
+        .await;
+        end
+    });
+
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .expect("join succeeds");
+    let end = server.await.unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while client.stats().cursor != 3 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "truncated pages never converged: {:?}",
+            client.stats()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(lock(&sink.rows).len(), 3);
+    assert!(client.caught_up());
+    drop(end);
+    client.shutdown().await;
+}
+
+/// A large checkpoint triggers the tail sidecar fetch in parallel. It is a
+/// preview only: the doc's catch-up is unchanged, and the bytes are exposed
+/// through `ChatClient::tail()`.
+#[tokio::test(start_paused = true)]
+async fn a_large_checkpoint_fetches_the_tail_preview() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"checkpoint");
+    let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let transport = Arc::new(TailTransport { calls: calls.clone() });
+
+    let server = tokio::spawn(async move {
+        expect_kind(&mut end, frame_type::HELLO).await;
+        send(
+            &mut end,
+            frame_type::STATE,
+            serde_json::json!({"headSeq": 3, "seqFloor": 3, "checkpointSeq": 3,
+                "checkpointSize": 2_000_000, "rowCount": 0, "rowBytes": 0}),
+            b"frontier",
+        )
+        .await;
+        let req = expect_kind(&mut end, frame_type::ROWS_REQ).await;
+        assert_eq!(req.header["after"].as_u64(), Some(3));
+        send(
+            &mut end,
+            frame_type::ROWS_DONE,
+            serde_json::json!({"headSeq": 3}),
+            &[],
+        )
+        .await;
+        end
+    });
+    let client = ChatClient::connect_full(
+        connector(vec![pipe]),
+        sink,
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+        Some(transport),
+        None,
+        None,
+    )
+    .await
+    .expect("join succeeds");
+    let end = server.await.unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while client.tail().is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "tail fetch never landed"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(&**client.tail().unwrap(), b"{\"messages\":[]}");
     drop(end);
     client.shutdown().await;
 }
@@ -2893,7 +3072,7 @@ async fn a_row_waiting_on_relayed_history_holds_its_cursor_and_doesnt_redial() {
         end
     });
     let client = ChatClient::connect_full(
-        connector(vec![pipe]), sink.clone(), fetch, "dev-a", 0, ChatTuning::default(), None, Some(relay), None,)
+        connector(vec![pipe]), sink.clone(), fetch, "dev-a", 0, park_tuning(), None, Some(relay), None,)
     .await
     .unwrap();
     let end = server.await.unwrap();
@@ -2952,7 +3131,7 @@ async fn a_row_parked_after_a_checkpoint_read_doesnt_read_it_again_or_redial() {
         drop(end);
     });
     let client = ChatClient::connect_full(
-        connector(vec![pipe]), sink.clone(), fetch, "dev-a", 0, ChatTuning::default(), None, Some(relay), None,)
+        connector(vec![pipe]), sink.clone(), fetch, "dev-a", 0, park_tuning(), None, Some(relay), None,)
     .await
     .unwrap();
     tokio::time::sleep(Duration::from_secs(600)).await;
@@ -3133,7 +3312,7 @@ async fn old_reader_with_the_host_away_stays_quiet() {
         fetch,
         "old-phone",
         5,
-        ChatTuning::default(),
+        park_tuning(),
     )
     .await
     .unwrap();

@@ -90,6 +90,30 @@ describe("relay health", () => {
       await relay.close();
     }
   });
+
+  it("reports aggregate metrics without content", async () => {
+    const relay = createRelay({ now: () => 1_700_000_000 });
+    const base = await relay.listen();
+    try {
+      const response = await fetch(`${base}/metrics`);
+      assert.equal(response.status, 200);
+      const body = (await response.json()) as Record<string, unknown>;
+      assert.equal(body.ok, true);
+      for (const key of [
+        "devices",
+        "groups",
+        "registryRows",
+        "chatRows",
+        "chatRowBytes",
+        "checkpoints",
+      ]) {
+        assert.equal(typeof body[key], "number", key);
+      }
+      assert.equal("chatId" in body, false);
+    } finally {
+      await relay.close();
+    }
+  });
 });
 
 describe("device auth", () => {

@@ -143,6 +143,96 @@ impl RegistryRow {
     }
 }
 
+// ── content digest (registry rooms, for cheap divergence detection) ──────────
+
+/// FNV-1a over a canonical, length-prefixed encoding of the whole row table.
+///
+/// Mirrors `digestRows` in `relay/src/registry-core.ts` byte for byte. The
+/// digest deliberately excludes `seq`: it names the batch that last touched a
+/// row, not the row's content, and a locally folded write keeps its old seq.
+/// Two replicas that hold the same rows must produce the same value or one of
+/// them missed an update the cursor claimed to cover.
+pub fn digest_rows<'a>(rows: impl IntoIterator<Item = &'a RegistryRow>) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    fn feed(hash: &mut u64, bytes: &[u8]) {
+        for byte in bytes {
+            *hash ^= u64::from(*byte);
+            *hash = hash.wrapping_mul(PRIME);
+        }
+    }
+
+    fn feed_u64(hash: &mut u64, value: u64) {
+        feed(hash, &value.to_le_bytes());
+    }
+
+    fn feed_str(hash: &mut u64, value: &str) {
+        feed_u64(hash, value.len() as u64);
+        feed(hash, value.as_bytes());
+    }
+
+    fn feed_value(hash: &mut u64, value: &Value) {
+        match value {
+            Value::Null => feed(hash, b"n"),
+            Value::Bool(true) => feed(hash, b"b1"),
+            Value::Bool(false) => feed(hash, b"b0"),
+            Value::Number(number) => {
+                feed(hash, b"d");
+                let text = if let Some(int) = number.as_i64() {
+                    int.to_string()
+                } else if let Some(uint) = number.as_u64() {
+                    uint.to_string()
+                } else {
+                    number.as_f64().map(|f| f.to_string()).unwrap_or_default()
+                };
+                feed_str(hash, &text);
+            }
+            Value::String(text) => {
+                feed(hash, b"s");
+                feed_str(hash, text);
+            }
+            Value::Array(items) => {
+                feed(hash, b"a");
+                feed_u64(hash, items.len() as u64);
+                for item in items {
+                    feed_value(hash, item);
+                }
+            }
+            Value::Object(map) => {
+                feed(hash, b"o");
+                feed_u64(hash, map.len() as u64);
+                for (key, item) in map {
+                    feed_str(hash, key);
+                    feed_value(hash, item);
+                }
+            }
+        }
+    }
+
+    let mut sorted: Vec<&RegistryRow> = rows.into_iter().collect();
+    sorted.sort_by(|a, b| (&a.kind, &a.id).cmp(&(&b.kind, &b.id)));
+    let mut hash = OFFSET;
+    for row in sorted {
+        feed(&mut hash, b"r");
+        feed_str(&mut hash, &row.kind);
+        feed_str(&mut hash, &row.id);
+        feed(&mut hash, if row.deleted { b"1" } else { b"0" });
+        feed_str(&mut hash, row.del_hlc.as_deref().unwrap_or(""));
+        feed_u64(&mut hash, row.fields.len() as u64);
+        for (key, value) in &row.fields {
+            feed_str(&mut hash, key);
+            feed_value(&mut hash, value);
+        }
+        feed_u64(&mut hash, row.clocks.len() as u64);
+        for (key, clock) in &row.clocks {
+            feed_str(&mut hash, key);
+            feed_str(&mut hash, clock);
+        }
+    }
+    hash
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OpKind {
@@ -541,6 +631,10 @@ pub struct RegistryDoc {
     unsaved: Option<HashSet<(String, String)>>,
     /// Rows parsed by typed reads so far (diagnostics and tests).
     rows_parsed: std::sync::atomic::AtomicU64,
+    /// `(generation, digest)` — probes ask every minute and most of them
+    /// land on an unchanged table; hashing thousands of rows under the doc
+    /// lock each time would stall local writes for no new information.
+    digest_cache: std::sync::Mutex<Option<(u64, u64)>>,
 }
 
 impl RegistryDoc {
@@ -558,6 +652,7 @@ impl RegistryDoc {
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
             unsaved: Some(HashSet::new()),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
+            digest_cache: std::sync::Mutex::new(None),
         }
     }
 
@@ -616,6 +711,38 @@ impl RegistryDoc {
     /// Sync cursor: the last server seq this replica has fully applied.
     pub fn cursor(&self) -> u64 {
         self.server_seq
+    }
+
+    /// Content digest of the authoritative rows — see [`digest_rows`].
+    pub fn digest(&self) -> u64 {
+        let mut cache = self
+            .digest_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((generation, digest)) = *cache
+            && generation == self.generation
+        {
+            return digest;
+        }
+        let digest = digest_rows(self.authoritative.values().flat_map(|m| m.values()));
+        *cache = Some((self.generation, digest));
+        digest
+    }
+
+    /// Writes were folded into the replica while no server was attached.
+    pub fn local_writes(&self) -> bool {
+        self.local_writes
+    }
+
+    /// The next hello must be a full one. A replica that found its rows
+    /// disagreeing with the room's digest cannot repair that with a delta
+    /// (the room would answer from the same cursor again): zero the cursor so
+    /// `hello` asks for the whole table. Local rows the room lacks are still
+    /// re-seeded by `apply_state`'s full branch.
+    pub fn force_full_resync(&mut self) {
+        self.server_seq = 0;
+        self.gc_floor = 0;
+        self.generation += 1;
     }
 
     /// Monotonic local change counter (any mutation bumps it).

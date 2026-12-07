@@ -670,6 +670,34 @@ impl ChatTransport for ChatHttp {
             response.text().await.map_err(http_err)
         })
     }
+
+    fn fetch_tail(&self) -> BoxFuture<'static, Result<Option<Vec<u8>>, SyncError>> {
+        let bearer = self.bearer.clone();
+        let url = urls::chat_tail(&self.edge, &self.chat_id);
+        Box::pin(async move {
+            let _permit = nia_sync::budget::shared()
+                .http(nia_sync::budget::Priority::Interactive)
+                .await?;
+            let token = bearer.get().await?;
+            let response = crate::auth::http()
+                .get(url)
+                .bearer_auth(token)
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await
+                .map_err(http_err)?;
+            if response.status().as_u16() == 404 {
+                return Ok(None);
+            }
+            if !response.status().is_success() {
+                return Err(SyncError::Protocol(format!(
+                    "chat tail http {}",
+                    response.status()
+                )));
+            }
+            Ok(Some(response.bytes().await.map_err(http_err)?.to_vec()))
+        })
+    }
 }
 
 /// Room connection posture (feeds connectivity + the composer strip).
@@ -1030,6 +1058,14 @@ impl Room {
     pub(crate) fn retry_at_ms(&self) -> Option<i64> {
         let at = self.status.retry_at_ms.load(Ordering::Acquire);
         (at > 0).then_some(at)
+    }
+
+    /// A preview of the room's last messages, fetched while a large
+    /// checkpoint downloads. Raw `SessionTail` JSON; `None` until/unless the
+    /// room has a sidecar and this session is far enough behind to need one.
+    #[allow(dead_code)] // session surface wiring (platform preview row)
+    pub(crate) fn tail(&self) -> Option<Arc<Vec<u8>>> {
+        lock(&self.slot).client.as_ref().and_then(ChatClient::tail)
     }
 
     pub(crate) fn flush(&self) {

@@ -253,6 +253,30 @@ export function createRelay(options: RelayOptions = {}): Relay {
         send(response, 200, { ok: true, service: "nia-relay" });
         return;
       }
+      if (path === "/metrics") {
+        // Aggregate, content-free operational counters. Same trust level as
+        // /health: no ids, no payloads, no tokens.
+        const count = (sql: string): number => {
+          const row = db.prepare(sql).get() as { n: number } | undefined;
+          return row?.n ?? 0;
+        };
+        send(response, 200, {
+          ok: true,
+          service: "nia-relay",
+          devices: count("SELECT COUNT(*) AS n FROM device"),
+          groups: count("SELECT COUNT(*) AS n FROM grp"),
+          members: count("SELECT COUNT(*) AS n FROM member"),
+          registryRows: count("SELECT COUNT(*) AS n FROM registry_row"),
+          registrySeq: count("SELECT COALESCE(SUM(seq), 0) AS n FROM registry_meta"),
+          chats: count("SELECT COUNT(*) AS n FROM chat_room"),
+          chatRows: count("SELECT COUNT(*) AS n FROM chat_row"),
+          chatRowBytes: count("SELECT COALESCE(SUM(length(body)), 0) AS n FROM chat_row"),
+          checkpoints: count(
+            "SELECT COUNT(*) AS n FROM chat_blob WHERE name = 'checkpoint'",
+          ),
+        });
+        return;
+      }
       if (path.startsWith("/pair/")) {
         if (request.method === "OPTIONS") {
           send(response, 204, null);
@@ -307,6 +331,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
             seq,
             gcFloor,
             full,
+            digest: hub.digest(rowsGroup, store),
             rows: store.rowsSince(cursor),
             presence: Object.fromEntries(hub.presenceOf(rowsGroup)),
           });
@@ -328,6 +353,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
             return;
           }
           const rows = outcome.applied > 0 ? store.rowsSince(outcome.seq - 1) : [];
+          if (outcome.applied > 0) hub.invalidateDigest(rowsGroup);
           hub.broadcastRows(rowsGroup, outcome.seq, rows);
           send(response, 200, {
             batch: outcome.batch,

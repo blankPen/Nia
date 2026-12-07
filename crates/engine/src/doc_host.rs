@@ -56,6 +56,26 @@ fn checkpoint_fits(bytes: usize) -> bool {
     bytes <= ROOM_CHECKPOINT_LIMIT
 }
 
+/// How far a checkpoint may prune.
+///
+/// A relay-era export holds every row the client applied up to `cursor`; the
+/// one exception is a row it could not open (the cursor walks past it, the
+/// row is absent from the export). Stored-era checkpoints keep their old
+/// floor semantics; a relay-era one with no unreadable row advances to the
+/// cursor so the room's log does not grow forever.
+fn checkpoint_seq_covered(
+    relay_era: bool,
+    cursor: u64,
+    seq_floor: u64,
+    unreadable_rows: u64,
+) -> u64 {
+    if relay_era && unreadable_rows == 0 && cursor >= seq_floor {
+        cursor
+    } else {
+        seq_floor
+    }
+}
+
 /// An edit client renews every 20s. Sixty seconds tolerates two missed
 /// heartbeats without turning a vanished client into an invisible permanent
 /// lock. Expiry fails closed into ReviewRequired rather than releasing.
@@ -866,6 +886,14 @@ pub struct ChatDocHandle {
     /// A threshold checkpoint POST is in flight (review H1: the quiesce
     /// tick must not stack concurrent full-snapshot uploads).
     checkpointing: Arc<AtomicBool>,
+    /// The last export was past the room's ceiling. The doc only grows, so
+    /// every retry would export the same bytes and be refused again; stop
+    /// paying for the export until the process restarts (rows and the tail
+    /// sidecar still carry new readers).
+    checkpoint_too_large: AtomicBool,
+    /// Content hash of the last tail sidecar PUT, so a quiesce tick that did
+    /// not change the last 64 messages doesn't re-serialize and re-upload it.
+    tail_digest: AtomicU64,
     /// Set when a chat2 seed replaced this handle's lineage on disk: every
     /// further snapshot save from this handle is a stale FAT doc that would
     /// clobber the thin one — retired handles never persist again (unless no
@@ -2422,6 +2450,8 @@ impl DocHost {
             room_gen,
             retired: AtomicBool::new(false),
             checkpointing: Arc::new(AtomicBool::new(false)),
+            checkpoint_too_large: AtomicBool::new(false),
+            tail_digest: AtomicU64::new(0),
             chat2: Mutex::new(None),
             sync_started: AtomicBool::new(false),
             sync_requested: AtomicBool::new(false),
@@ -3899,10 +3929,16 @@ impl DocHost {
         .ok()
         .flatten();
         if let Some(body) = body {
-            let http = self.inner.http.clone();
-            let edge_tail = edge.clone();
-            let chat = chat_id.clone();
-            self.spawn_worker(async move {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            body.hash(&mut hasher);
+            let digest = hasher.finish();
+            if handle.tail_digest.load(Ordering::Relaxed) != digest {
+                let http = self.inner.http.clone();
+                let edge_tail = edge.clone();
+                let chat = chat_id.clone();
+                let weak_handle = Arc::downgrade(handle);
+                self.spawn_worker(async move {
                 let Ok(bearer) = edge_tail.bearer().await else {
                     return;
                 };
@@ -3917,14 +3953,20 @@ impl DocHost {
                 else {
                     return;
                 };
-                let _ = http
-                    .put(&url)
-                    .bearer_auth(&bearer)
-                    .header("content-type", "application/json")
-                    .body(body)
-                    .send()
-                    .await;
-            });
+                    let put = http
+                        .put(&url)
+                        .bearer_auth(&bearer)
+                        .header("content-type", "application/json")
+                        .body(body)
+                        .send()
+                        .await;
+                    if put.is_ok()
+                        && let Some(handle) = weak_handle.upgrade()
+                    {
+                        handle.tail_digest.store(digest, Ordering::Relaxed);
+                    }
+                });
+            }
         }
         // Threshold checkpoint, one in flight at a time (review H1).
         let snapshot = handle
@@ -3976,6 +4018,19 @@ impl DocHost {
         {
             return;
         }
+        // Warm path: a snapshot already known past the room's ceiling (the
+        // last save wrote it) never needs another full export. Rows and the
+        // tail sidecar keep new readers coming; the checkpoint simply stops.
+        let known = handle
+            .snapshot_bytes
+            .load(Ordering::Relaxed)
+            .max(handle.persistence.as_ref().map_or(0, |p| p.snapshot_bytes()));
+        if handle.checkpoint_too_large.load(Ordering::Relaxed)
+            || (known > 0 && !checkpoint_fits(known))
+        {
+            handle.checkpoint_too_large.store(true, Ordering::Relaxed);
+            return;
+        }
         if handle
             .checkpointing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -3986,11 +4041,21 @@ impl DocHost {
         let in_flight = handle.checkpointing.clone();
         let publication_store = self.inner.store.clone();
         let snapshot_doc = handle.doc.clone();
-        // A relay-era checkpoint prunes nothing: stored rows stay where they are.
         // Sampled before the export below, so a mode change after this makes the
         // result too old to count as the checkpoint that change owes.
         let at_floor = relay_era;
-        let seq_covered = if at_floor { stats.seq_floor } else { stats.cursor };
+        // A relay-era checkpoint may prune up to the cursor: every row ≤ it is
+        // in the exported doc. The one exception is a row this device could not
+        // open — the cursor walks past it by design, so it is NOT in the export
+        // and pruning it would lose the only copy for a reader with the right
+        // key. Without such a row the floor advances every checkpoint instead of
+        // pinning the room's row log forever.
+        let seq_covered = checkpoint_seq_covered(
+            at_floor,
+            stats.cursor,
+            stats.seq_floor,
+            stats.unreadable_rows,
+        );
         let mode_epoch = relay_state.as_ref().map_or(0, |state| state.mode_epoch());
         let http = self.inner.http.clone();
         let weak_note = Arc::downgrade(handle);
@@ -4033,6 +4098,9 @@ impl DocHost {
             // limit sent that much on every retry.
             if !checkpoint_fits(snapshot.len()) {
                 tracing::warn!(chat = %chat_id, bytes = snapshot.len(), reason, "chat2 checkpoint too big for the room; not sent");
+                if let Some(handle) = weak_note.upgrade() {
+                    handle.checkpoint_too_large.store(true, Ordering::Relaxed);
+                }
                 if let Some(state) = &relay_state {
                     state.checkpoint_refused(413, "", None);
                 }
@@ -4529,6 +4597,17 @@ impl DocHost {
             .collect();
         rows.sort_by(|a, b| a.0.cmp(&b.0));
         rows
+    }
+
+    /// The chat's last-64-messages sidecar, materialized locally. Platforms
+    /// use it to paint the end of a conversation before a long catch-up
+    /// finishes; it is never written back into the doc.
+    pub fn chat_tail(&self, chat_id: &str) -> Result<Option<serde_json::Value>, EngineError> {
+        let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() else {
+            return Ok(None);
+        };
+        let tail = nia_doc::materialize_tail(&handle.doc, now_ms(), nia_doc::TAIL_MESSAGE_COUNT)?;
+        Ok(Some(serde_json::to_value(tail).map_err(|e| EngineError::Other(e.to_string()))?))
     }
 
     /// Drop a chat's doc unconditionally and delete its local snapshot — the
@@ -7830,6 +7909,9 @@ impl DocHost {
         match handle.doc.export_snapshot() {
             Ok(bytes) => {
                 handle.snapshot_bytes.store(bytes.len(), Ordering::Relaxed);
+                if checkpoint_fits(bytes.len()) {
+                    handle.checkpoint_too_large.store(false, Ordering::Relaxed);
+                }
                 if let Err(err) = self.inner.store.save_snapshot(&handle.chat_id, &bytes) {
                     tracing::warn!(chat = %handle.chat_id, error = %err, "snapshot save failed");
                 }
@@ -7845,6 +7927,9 @@ impl DocHost {
         let bytes = handle.doc.export_snapshot()?;
         self.inner.store.save_snapshot(&handle.chat_id, &bytes)?;
         handle.snapshot_bytes.store(bytes.len(), Ordering::Relaxed);
+        if checkpoint_fits(bytes.len()) {
+            handle.checkpoint_too_large.store(false, Ordering::Relaxed);
+        }
         Ok(())
     }
 

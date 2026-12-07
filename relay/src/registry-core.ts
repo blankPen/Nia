@@ -202,6 +202,94 @@ export const rowToSeedOp = (row: Row): Op => {
   };
 };
 
+// ── content digest (mirrors crates/doc/src/registry.rs `digest_rows`) ────────
+
+/** FNV-1a over a canonical, length-prefixed encoding of the row table.
+ *
+ * The relay sends this on `state` and `probe-ok`; a client that computes a
+ * different value for the same seq missed an update the cursor claimed to
+ * cover, and answers by asking for a full hello. `seq` is deliberately
+ * excluded (it names the batch, not the content). */
+export function digestRows(rows: Iterable<Row>): string {
+  const OFFSET = 0xcbf29ce484222325n;
+  const PRIME = 0x100000001b3n;
+  const MASK = 0xffffffffffffffffn;
+  const encoder = new TextEncoder();
+  let hash = OFFSET;
+  const feed = (bytes: Uint8Array): void => {
+    for (const byte of bytes) {
+      hash ^= BigInt(byte);
+      hash = (hash * PRIME) & MASK;
+    }
+  };
+  const feedU64 = (value: number): void => {
+    const bytes = new Uint8Array(8);
+    let rest = BigInt(value);
+    for (let i = 0; i < 8; i += 1) {
+      bytes[i] = Number(rest & 0xffn);
+      rest >>= 8n;
+    }
+    feed(bytes);
+  };
+  const feedStr = (value: string): void => {
+    const bytes = encoder.encode(value);
+    feedU64(bytes.length);
+    feed(bytes);
+  };
+  const feedValue = (value: unknown): void => {
+    if (value === null || value === undefined) {
+      feed(encoder.encode("n"));
+    } else if (typeof value === "boolean") {
+      feed(encoder.encode(value ? "b1" : "b0"));
+    } else if (typeof value === "number") {
+      feed(encoder.encode("d"));
+      feedStr(JSON.stringify(value) ?? "");
+    } else if (typeof value === "string") {
+      feed(encoder.encode("s"));
+      feedStr(value);
+    } else if (Array.isArray(value)) {
+      feed(encoder.encode("a"));
+      feedU64(value.length);
+      for (const item of value) feedValue(item);
+    } else {
+      const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      );
+      feed(encoder.encode("o"));
+      feedU64(entries.length);
+      for (const [key, item] of entries) {
+        feedStr(key);
+        feedValue(item);
+      }
+    }
+  };
+
+  const sorted = [...rows].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  for (const row of sorted) {
+    feed(encoder.encode("r"));
+    feedStr(row.kind);
+    feedStr(row.id);
+    feed(encoder.encode(row.deleted ? "1" : "0"));
+    feedStr(row.delHlc ?? "");
+    const fields = Object.entries(row.fields).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    feedU64(fields.length);
+    for (const [key, value] of fields) {
+      feedStr(key);
+      feedValue(value);
+    }
+    const clocks = Object.entries(row.clocks).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    feedU64(clocks.length);
+    for (const [key, clock] of clocks) {
+      feedStr(key);
+      feedStr(clock);
+    }
+  }
+  return hash.toString(16).padStart(16, "0");
+}
+
 /** The host device of a live row, if it names one. */
 const hostOf = (row: Row | undefined): string | undefined => {
   if (!row || row.deleted) return undefined;

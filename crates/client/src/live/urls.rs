@@ -101,6 +101,15 @@ pub(crate) fn chat_checkpoint(edge: &str, chat_id: &str) -> String {
     )
 }
 
+/// The room's last-N transcript sidecar (a preview, not the doc).
+pub(crate) fn chat_tail(edge: &str, chat_id: &str) -> String {
+    format!(
+        "{}/chat2/{}/tail",
+        edge.trim_end_matches('/'),
+        encode(chat_id)
+    )
+}
+
 /// How a chat pull describes its reader to the room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PullReader {

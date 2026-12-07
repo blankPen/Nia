@@ -115,12 +115,25 @@ loro-protocol, no base64 — 33% base64 overhead matters at 1.2 Mbps):
 - `rows{after, excludeDevice}` → server streams rows `seq > after AND device !=
   excludeDevice` — you never re-download your own writes (matters exactly on the
   reconnect-after-offline-work path).
+- A `/rows` body is capped (4 MB). The page always ends with `rowsDone{headSeq,
+  truncated}`; `truncated: true` means "ask again from the cursor you just reached",
+  not a seq gap. The client pages the rest in the same session (bounded by a page
+  budget and a no-progress redial), so a long offline return never turns into an
+  endless gap-repair loop.
 - `push{batchId, bytes}` → append + relay + `ack{batchId, seq}`. `batch_id UNIQUE`
   dedupes reconnect re-pushes server-side (client keeps a pending-unacked queue,
   registry-style; Loro re-import is a no-op so duplicates are safe end-to-end).
 - `POST /checkpoint {seqCovered, frontier}` + chunked blob: owner-only, guarded by
   `seqCovered >= seqFloor` (floor-monotonic — the dumb replacement for the VV-monotonic
   R2 guard). Rows `seq <= seqCovered` deleted after commit.
+- On a relay-era checkpoint the host reports its **cursor** as `seqCovered` (not the
+  old floor), so the log prunes as checkpoints land instead of growing forever. The
+  exception is a row this device could not open: it is not in the export, so the
+  checkpoint stays at the existing floor.
+- `PUT /tail` is content-hashed by the host and only re-uploaded when the last 64
+  messages change. A reader whose checkpoint is ≥ 1 MB fetches `GET /tail` in
+  parallel with history and can paint the conversation's visible end first; the
+  sidecar is a preview and is never imported into the doc.
 - Presence: relay opaque ephemeral frames to live sockets with a 30 s TTL sweep —
   broadcast only, no EphemeralStore on the server.
 - Validation kept (all wasm-free): auth/owner, frame shape, row size cap, per-device

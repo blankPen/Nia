@@ -64,11 +64,11 @@ Server→client:
 
 | frame | shape |
 |---|---|
-| state | `{t:"state", seq, full, rows, gcFloor, presence}` — hello reply; `full=false` ⇒ rows are the `seq > cursor` delta |
+| state | `{t:"state", seq, full, rows, gcFloor, digest, presence}` — hello reply; `full=false` ⇒ rows are the `seq > cursor` delta |
 | rows | `{t:"rows", seq, rows}` — merged full rows for every touched row, broadcast to all sockets |
 | ack | `{t:"ack", batch, seq, applied}` |
 | presence | `{t:"presence", device, at}` |
-| probe-ok | `{t:"probe-ok", seq}` |
+| probe-ok | `{t:"probe-ok", seq, digest}` |
 
 `Op = {kind, id, op: "upsert"|"update"|"delete", set?: {field: value|null}, hlc, clocks?}`
 `Row = {kind, id, seq, deleted, delHlc?, fields, clocks}`
@@ -97,6 +97,23 @@ Server→client:
   on the op) — the ws4 manual repair recipe, automated and lossless.
 - Local-only rows on a full resync re-seed the same way; unpushed writes always live in
   the pending queue and replay over whatever the server returns.
+
+## Divergence detection
+
+The 60 s quiet-room probe is a checkpoint, not just a liveness ping:
+
+- `probe-ok.seq` must equal the replica's cursor. A higher seq means a merged-row
+  broadcast was lost; a lower one means the room reset. Either redials, and the fresh
+  hello pulls the delta from the honest cursor.
+- `state.digest` / `probe-ok.digest` is FNV-1a over a canonical encoding of the WHOLE
+  table (sorted by kind/id; `seq` excluded). The replica computes the same value. A
+  mismatch at an equal seq means the two tables disagree about content, so the client
+  forces the next hello to be full (`cursor=0`) — one state frame repairs it instead of
+  a row-by-row diff. The relay caches the digest per `seq`; the hash cost is paid on
+  write, not on every probe.
+- Comparison is skipped while local writes are queued (the room cannot hold rows this
+  replica has not pushed) and after four consecutive failed full resyncs, which is a
+  version/hash mismatch rather than a lost row.
 
 ## Write cost
 

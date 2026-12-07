@@ -198,9 +198,12 @@ such a network stops relaying and goes back to stored rows.
 Device-hosted chats post no checkpoints in generation 3 unless an old client needs
 one, and they stop needing the nightly backup, since their rooms stop changing. A
 checkpoint a host does post, through the existing `POST /checkpoint`, passes
-`atFloor=1`, so the DO uses its own current floor and it prunes nothing. A failed
-checkpoint backs off from 2 s to 5 minutes, because each try is a full export and
-upload.
+`atFloor=1` and names the host's cursor as `seqCovered`: every row up to it is in
+the exported doc, so the room may prune them and the floor advances with each
+checkpoint. The one exception is a row this device could not open — the cursor
+walks past it, it is not in the export, so the checkpoint stays at the room's
+existing floor rather than deleting the only copy. A failed checkpoint backs off
+from 2 s to 5 minutes, because each try is a full export and upload.
 
 ### Only a checkpoint that moves forward
 

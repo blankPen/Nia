@@ -100,6 +100,9 @@ pub struct HostCapabilities {
     pub mid_turn_steering: Option<bool>,
     /// The host moves the chat to another provider between turns.
     pub provider_switch: bool,
+    /// The host fetches attachment bytes from the edge's store, so a send
+    /// to it needn't reach the device directly.
+    pub attachment_store: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -314,6 +317,7 @@ impl From<&zc::ComposerState> for ComposerState {
                     queued_attachments: caps.queued_attachments,
                     mid_turn_steering: caps.mid_turn_steering,
                     provider_switch: caps.provider_switch,
+                    attachment_store: caps.attachment_store,
                 },
             },
             live: LiveStatus {
