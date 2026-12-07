@@ -270,6 +270,8 @@ export type Props = {
 	-- caller), or an approval.
 	question: State<ask.Question?>?,
 	chosen: State<{ [string]: boolean }>?,
+	-- A pick that is the whole answer (one option, not several) goes on by
+	-- itself: the next page, or the last one sent.
 	on_pick: ((value: string) -> ())?,
 	on_answer: ((answer: Answer) -> ())?,
 	on_back: (() -> ())?,
@@ -1057,10 +1059,21 @@ return ui.component(function(props: Props): Node
 	local function can_answer(): boolean
 		return picked() > 0 or has_text()
 	end
-	local function answer()
+	-- The page a pick answered by itself, while its answer lands: another
+	-- press (a second click, or Enter) before the next page shows would
+	-- answer the page after it.
+	local auto_sent: string? = nil
+	local function answer(auto: boolean?)
 		local q = question()
 		if not q or not can_answer() then
 			return
+		end
+		local key = `{q.text}|{q.page or 1}/{q.pages or 1}`
+		if auto_sent == key then
+			return
+		end
+		if auto then
+			auto_sent = key
 		end
 		local values: { string } = {}
 		if props.chosen then
@@ -1074,6 +1087,24 @@ return ui.component(function(props: Props): Node
 			props.on_answer({ values = values, text = value:peek() })
 		end
 		value:set("")
+	end
+	-- Another question later: it may ask what the last one did.
+	ui.effect(function()
+		if question() == nil then
+			auto_sent = nil
+		end
+	end)
+	-- A pick (an option pressed, or its number): of one it is the whole
+	-- answer, so it goes on by itself (the next page, or sent on the last);
+	-- of several it only chooses, and Submit says when.
+	local function pick(value: string)
+		if props.on_pick then
+			props.on_pick(value)
+		end
+		local q = question()
+		if q and not q.multi and props.chosen and props.chosen:peek()[value] then
+			answer(true)
+		end
 	end
 	local function send()
 		if spoken and spoken.before_send() then
@@ -1619,9 +1650,10 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_stop,
 		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$nia.primary.text" },
 	}
-	-- A question's way through: Back (from the second page), then Submit
-	-- (or Next, with pages to come), dimmed until something is picked or
-	-- typed. An approval's: Deny, Always allow, Allow.
+	-- A question's way back: Back (from the second page). Its Submit (or
+	-- Next, with pages to come) is for what a pick doesn't finish by itself:
+	-- several options, or an answer typed. Dimmed until something is picked
+	-- or typed. An approval's: Deny, Always allow, Allow.
 	local function ask_controls(): Node
 		return ui.row {
 			gap = "$space.2",
@@ -1642,7 +1674,9 @@ return ui.component(function(props: Props): Node
 				disabled = function()
 					return not can_answer()
 				end,
-				on_click = answer,
+				on_click = function()
+					answer()
+				end,
 				ui.text {
 					function()
 						local q = question()
@@ -1889,7 +1923,7 @@ return ui.component(function(props: Props): Node
 				return ask.Question {
 					question = q,
 					chosen = props.chosen or ui.use_state({} :: { [string]: boolean }),
-					on_pick = props.on_pick,
+					on_pick = pick,
 					on_close = props.on_close_question,
 					closes_on_escape = function()
 						return (q.page or 1) <= 1 and not can_answer()
@@ -2219,8 +2253,8 @@ return ui.component(function(props: Props): Node
 						local d = string.match(e.key, "^(%d)$")
 						if d and not has_text() and not e.cmd and not e.ctrl and not e.alt then
 							local o = q.options[tonumber(d) :: number]
-							if o and props.on_pick then
-								props.on_pick(o.value)
+							if o then
+								pick(o.value)
 							end
 							return true
 						end
