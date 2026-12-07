@@ -22,7 +22,12 @@ pub const MIN_INTERVAL: Duration = Duration::from_millis(16);
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
     /// [`crate::WorkspaceSnapshot`] advanced to `revision`.
-    WorkspaceChanged { revision: u64 },
+    ///
+    /// `kinds` names the registry row kinds that changed, or `["*"]` when
+    /// the change came from something other than rows (presence, send
+    /// state). A platform may skip a rebuild when nothing it shows is in
+    /// the list, instead of decoding the whole snapshot.
+    WorkspaceChanged { revision: u64, kinds: Vec<String> },
     /// A session's transcript ([`crate::SessionSnapshot`]) advanced.
     SessionChanged { chat_id: String, revision: u64 },
     /// A session's [`crate::ComposerState`] advanced.
@@ -45,7 +50,7 @@ impl ClientListener for NullListener {
 #[derive(Default)]
 struct Pending {
     ordered: Vec<ClientEvent>,
-    workspace: Option<u64>,
+    workspace: Option<(u64, Vec<String>)>,
     sessions: BTreeMap<String, u64>,
     composers: BTreeMap<String, u64>,
 }
@@ -60,8 +65,8 @@ impl Pending {
 
     fn drain(&mut self) -> Vec<ClientEvent> {
         let mut out = std::mem::take(&mut self.ordered);
-        if let Some(revision) = self.workspace.take() {
-            out.push(ClientEvent::WorkspaceChanged { revision });
+        if let Some((revision, kinds)) = self.workspace.take() {
+            out.push(ClientEvent::WorkspaceChanged { revision, kinds });
         }
         for (chat_id, revision) in std::mem::take(&mut self.sessions) {
             out.push(ClientEvent::SessionChanged { chat_id, revision });
@@ -112,10 +117,20 @@ impl EventPump {
         });
     }
 
-    pub(crate) fn workspace(&self, revision: u64) {
+    pub(crate) fn workspace(&self, revision: u64, kinds: Vec<String>) {
         {
             let mut pending = lock(&self.pending);
-            pending.workspace = Some(pending.workspace.map_or(revision, |r| r.max(revision)));
+            pending.workspace = Some(match pending.workspace.take() {
+                Some((seen, mut seen_kinds)) => {
+                    for kind in kinds {
+                        if !seen_kinds.contains(&kind) {
+                            seen_kinds.push(kind);
+                        }
+                    }
+                    (seen.max(revision), seen_kinds)
+                }
+                None => (revision, kinds),
+            });
         }
         self.notify.notify_one();
     }

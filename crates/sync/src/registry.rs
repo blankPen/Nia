@@ -48,9 +48,11 @@ const STABLE_RESET: Duration = Duration::from_secs(30);
 /// wrong path monitor degrades to slow polling, never to silence.
 const OFFLINE_PARK_RECHECK: Duration = Duration::from_secs(30);
 
-/// Quiet-room probe cadence default. The workspace registry is one room per
-/// engine, so a fixed 15min cadence costs ~100 DO wakes/day total.
-const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
+/// Quiet-room probe cadence default. A probe is one tiny frame on an already
+/// open socket (and `probe-ok` now carries the room's seq + table digest), so
+/// a 60 s cadence costs nothing on a self-hosted relay and detects a silently
+/// dropped row set within a minute instead of fifteen.
+const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(60);
 
 /// Per-client tuning.
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +117,10 @@ enum ServerFrame {
         full: bool,
         #[serde(rename = "gcFloor", default)]
         gc_floor: u64,
+        /// Whole-table digest (see [`nia_doc::registry::digest_rows`]). Absent
+        /// from older relays.
+        #[serde(default)]
+        digest: Option<String>,
         rows: Vec<RegistryRow>,
         #[serde(default)]
         presence: HashMap<String, i64>,
@@ -135,8 +141,9 @@ enum ServerFrame {
     },
     #[serde(rename = "probe-ok")]
     ProbeOk {
-        #[allow(dead_code)]
         seq: u64,
+        #[serde(default)]
+        digest: Option<String>,
     },
     Error {
         code: String,
@@ -211,6 +218,7 @@ struct Stats {
     full_resyncs: std::sync::atomic::AtomicU64,
     disconnects: std::sync::atomic::AtomicU64,
     rejected: std::sync::atomic::AtomicU64,
+    digest_mismatches: std::sync::atomic::AtomicU64,
     /// Epoch ms of the next scheduled dial attempt (0 = connected or dialing
     /// right now). Drives the "Reconnecting — retrying in Ns" countdown.
     retry_at_ms: std::sync::atomic::AtomicI64,
@@ -245,6 +253,7 @@ impl Stats {
             full_resyncs: self.full_resyncs.load(Relaxed),
             disconnects: self.disconnects.load(Relaxed),
             rejected: self.rejected.load(Relaxed),
+            digest_mismatches: self.digest_mismatches.load(Relaxed),
         }
     }
 }
@@ -276,6 +285,8 @@ struct PullBody {
     full: Option<bool>,
     #[serde(default)]
     gc_floor: u64,
+    #[serde(default)]
+    digest: Option<String>,
     rows: Vec<RegistryRow>,
     #[serde(default)]
     presence: HashMap<String, i64>,
@@ -286,6 +297,7 @@ struct Pull {
     seq: u64,
     full: bool,
     gc_floor: u64,
+    digest: Option<String>,
     rows: Vec<RegistryRow>,
     presence: HashMap<String, i64>,
 }
@@ -303,6 +315,7 @@ fn parse_pull(body: &str, since: u64) -> Result<Pull, serde_json::Error> {
         seq: pull.seq,
         full,
         gc_floor: pull.gc_floor,
+        digest: pull.digest,
         rows: pull.rows,
         presence: pull.presence,
     })
@@ -422,6 +435,7 @@ impl RegistryClient {
             stats: stats.clone(),
             transport,
             sync_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            digest_attempts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         let task = tokio::spawn(actor.run(ready_tx));
 
@@ -561,6 +575,8 @@ struct Actor {
     transport: Option<Arc<dyn RegistryTransport>>,
     /// One offline sync in flight at a time.
     sync_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// Consecutive full hellos that still disagreed with the room's digest.
+    digest_attempts: Arc<std::sync::atomic::AtomicU64>,
 }
 
 enum SessionEnd {
@@ -843,6 +859,7 @@ impl Actor {
             seq,
             full,
             gc_floor,
+            digest,
             rows,
             presence,
         })) = state
@@ -859,6 +876,9 @@ impl Actor {
             if outcome == StateOutcome::Reseeded {
                 tracing::info!("registry: server behind local state; re-seeding");
             }
+        }
+        if !self.check_server_view(seq, digest.as_deref()) {
+            return SessionEnd::Reconnect;
         }
         {
             let now = tokio::time::Instant::now();
@@ -1016,6 +1036,7 @@ impl Actor {
         let events = self.events.clone();
         let presence = self.presence.clone();
         let stats = self.stats.clone();
+        let digest_attempts = self.digest_attempts.clone();
         let busy = self.sync_busy.clone();
         tokio::spawn(async move {
             let batches: Vec<PendingBatch> = lock(&doc).take_pushable();
@@ -1066,9 +1087,35 @@ impl Actor {
             match transport.fetch(since).await {
                 Ok(body) => match parse_pull(&body, since) {
                     Ok(pull) => {
-                        let mut d = lock(&doc);
-                        d.apply_state(pull.seq, pull.full, pull.gc_floor, pull.rows);
-                        drop(d);
+                        let expected = pull.digest.as_deref().and_then(parse_digest);
+                        let (resync, local_digest, cursor) = {
+                            let mut d = lock(&doc);
+                            d.apply_state(pull.seq, pull.full, pull.gc_floor, pull.rows);
+                            let comparable = d.pending_len() == 0 && !d.local_writes();
+                            let mismatch = comparable
+                                && expected.is_some_and(|expected| {
+                                    d.cursor() != pull.seq || d.digest() != expected
+                                });
+                            if mismatch {
+                                // A second full pull is the repair (the GET's
+                                // `since=0` asks for every row). Bounded like
+                                // the socket path: a build that hashes
+                                // differently must not pull the table forever.
+                                let seen = digest_attempts.fetch_add(1, Relaxed) + 1;
+                                stats.digest_mismatches.fetch_add(1, Relaxed);
+                                if seen <= 3 {
+                                    d.force_full_resync();
+                                }
+                                tracing::warn!(
+                                    seq = pull.seq,
+                                    attempt = seen,
+                                    "registry: http pull digest disagrees; forcing a full pull"
+                                );
+                            } else if comparable {
+                                digest_attempts.store(0, Relaxed);
+                            }
+                            (mismatch, d.digest(), d.cursor())
+                        };
                         let now = tokio::time::Instant::now();
                         let mut map = lock(&presence);
                         for (device, at) in pull.presence {
@@ -1077,6 +1124,13 @@ impl Actor {
                         drop(map);
                         stats.synced.store(true, Relaxed);
                         stats.last_pushed_ms.store(epoch_ms(), Relaxed);
+                        if resync {
+                            tracing::warn!(
+                                cursor,
+                                local_digest = %format!("{local_digest:016x}"),
+                                "registry: full pull will re-read the table"
+                            );
+                        }
                         let _ = events.send(RegistryEvent::Applied);
                     }
                     Err(err) => {
@@ -1138,16 +1192,25 @@ impl Actor {
                 lock(&self.presence).insert(device, (at, tokio::time::Instant::now()));
                 let _ = self.events.send(RegistryEvent::Presence);
             }
-            ServerFrame::ProbeOk { .. } => {
+            ServerFrame::ProbeOk { seq, digest } => {
                 self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
+                // probe-ok is the room's periodic "here is everything the
+                // delta stream should have produced" checkpoint. A seq the
+                // cursor never reached is a silently dropped broadcast; a
+                // digest that disagrees at the same seq is a merge/apply
+                // divergence. Either one is repaired by a full hello, not by
+                // waiting for the next quiet minute.
+                if !self.check_server_view(seq, digest.as_deref()) {
+                    return false;
+                }
             }
             ServerFrame::State {
                 seq,
                 full,
                 gc_floor,
+                digest,
                 rows,
                 presence,
-                ..
             } => {
                 // Servers only send state as a hello answer, but applying a
                 // late duplicate is harmless and simpler than special-casing.
@@ -1160,6 +1223,9 @@ impl Actor {
                     map.insert(device, (at, now));
                 }
                 let _ = self.events.send(RegistryEvent::Applied);
+                if !self.check_server_view(seq, digest.as_deref()) {
+                    return false;
+                }
             }
             ServerFrame::Error { code, message } => {
                 self.stats.rejected.fetch_add(1, Relaxed);
@@ -1168,6 +1234,63 @@ impl Actor {
         }
         true
     }
+
+    /// Compare the room's `seq` + whole-table digest with the local replica.
+    ///
+    /// Returns `false` when the caller must redial. A mismatch forces the
+    /// next hello to ask for the full table (cursor 0), so the repair is one
+    /// state frame rather than a row-by-row reconciliation. Comparison is
+    /// skipped while local writes are queued: the room cannot be expected to
+    /// hold rows this replica has not pushed yet.
+    fn check_server_view(&self, seq: u64, digest: Option<&str>) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(expected) = digest.and_then(parse_digest) else {
+            return true;
+        };
+        let (local_digest, cursor, comparable) = {
+            let doc = lock(&self.doc);
+            (
+                doc.digest(),
+                doc.cursor(),
+                doc.pending_len() == 0 && !doc.local_writes(),
+            )
+        };
+        if !comparable {
+            return true;
+        }
+        if seq == cursor && local_digest == expected {
+            self.digest_attempts.store(0, Relaxed);
+            return true;
+        }
+        self.stats.digest_mismatches.fetch_add(1, Relaxed);
+        let attempt = self.digest_attempts.fetch_add(1, Relaxed) + 1;
+        tracing::warn!(
+            seq,
+            cursor,
+            server_digest = %format!("{expected:016x}"),
+            local_digest = %format!("{local_digest:016x}"),
+            attempt,
+            "registry: room view disagrees with the replica; forcing a full resync"
+        );
+        if attempt > 3 {
+            // Four full hellos still disagree: this is not a lost row (a
+            // hashing/version mismatch, or rows this build cannot represent).
+            // Stop redialling; the replica stays usable and the counter says
+            // the room needs a human.
+            tracing::error!(
+                seq,
+                cursor,
+                "registry: digest still differs after full resyncs; continuing without one"
+            );
+            return true;
+        }
+        lock(&self.doc).force_full_resync();
+        false
+    }
+}
+
+fn parse_digest(text: &str) -> Option<u64> {
+    u64::from_str_radix(text.trim(), 16).ok()
 }
 
 #[cfg(any(test, feature = "mock-server"))]

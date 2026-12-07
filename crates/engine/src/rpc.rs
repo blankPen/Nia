@@ -4195,11 +4195,13 @@ impl RpcService for EngineRpc {
                         "fullResyncs": s.full_resyncs,
                         "disconnects": s.disconnects,
                         "rejected": s.rejected,
+                        "digestMismatches": s.digest_mismatches,
                     })
                 }
                 fn chat2_json(s: &nia_sync::ChatStatsSnapshot) -> serde_json::Value {
                     serde_json::json!({
                         "connected": s.connected,
+                        "serverKnown": s.server_known,
                         "cursor": s.cursor,
                         "headSeq": s.head_seq,
                         "seqFloor": s.seq_floor,
@@ -4235,6 +4237,14 @@ impl RpcService for EngineRpc {
                     "chats": chats,
                     "resources": self.doc_host.sync_resources(),
                 }))
+            }
+            methods::CHAT_TAIL => {
+                let p: ChatParams = parse_params(params)?;
+                let tail = self
+                    .doc_host
+                    .chat_tail(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&tail)
             }
             methods::WATCH_CONNECTIVITY => Ok(RpcReply::Stream(watch_stream(
                 self.doc_host.watch_connectivity(),

@@ -33,6 +33,52 @@ fn upsert(set: &[(&str, Value)], at: i64) -> RowOp {
     }
 }
 
+/// Shared vector with `relay/test/registry.test.ts`: the relay and the
+/// replica must compute the same whole-table digest or every probe would
+/// force a full resync.
+#[test]
+fn digest_matches_the_relay_shared_vector() {
+    let rows = vec![
+        RegistryRow {
+            kind: "chats".into(),
+            id: "c1".into(),
+            seq: 7,
+            deleted: false,
+            del_hlc: None,
+            fields: [
+                ("busy".to_string(), json!(true)),
+                ("list".to_string(), json!([1, "x"])),
+                ("n".to_string(), json!(3)),
+                ("title".to_string(), json!("One")),
+            ]
+            .into_iter()
+            .collect(),
+            clocks: [
+                (
+                    "busy".to_string(),
+                    "0000000170000000000-000000-dev".to_string(),
+                ),
+                (
+                    "title".to_string(),
+                    "0000000170000000000-000000-dev".to_string(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        },
+        RegistryRow {
+            kind: "devices".into(),
+            id: "d1".into(),
+            seq: 8,
+            deleted: true,
+            del_hlc: Some("0000000170000000001-000000-dev".into()),
+            fields: BTreeMap::new(),
+            clocks: BTreeMap::new(),
+        },
+    ];
+    assert_eq!(digest_rows(rows.iter()), 0x9efb_f6f9_a1bc_b8a6);
+}
+
 fn update(set: &[(&str, Value)], hlc: String) -> RowOp {
     RowOp {
         kind: "chats".into(),

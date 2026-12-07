@@ -250,6 +250,7 @@ describe("chat2 log relay", () => {
     );
     assert.equal(frames[1]!.payload.toString(), "http-op");
     assert.equal(frames[2]!.header.headSeq, 1);
+    assert.equal(frames[2]!.header.truncated, false);
 
     const bad = await fetchJson(ctx, ctx.a, httpUrl(ctx, "chat-1", "/rows", "?batchId="), {
       method: "POST",

@@ -241,6 +241,10 @@ pub enum ClientEvent {
     /// `workspace()` advanced.
     WorkspaceChanged {
         revision: u64,
+        /// Registry row kinds that moved, or `["*"]` when the change came
+        /// from presence / send state. Skip a rebuild when nothing visible
+        /// is listed.
+        kinds: Vec<String>,
     },
     /// A session's transcript advanced (the layout engine consumes it in Rust;
     /// this is informational for the platform).
@@ -261,8 +265,8 @@ pub enum ClientEvent {
 /// The event as the platform sees it.
 pub(crate) fn event_from_client(e: zc::ClientEvent) -> ClientEvent {
     match e {
-        zc::ClientEvent::WorkspaceChanged { revision } => {
-            ClientEvent::WorkspaceChanged { revision }
+        zc::ClientEvent::WorkspaceChanged { revision, kinds } => {
+            ClientEvent::WorkspaceChanged { revision, kinds }
         }
         zc::ClientEvent::SessionChanged { chat_id, revision } => {
             ClientEvent::SessionChanged { chat_id, revision }

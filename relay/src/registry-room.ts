@@ -9,7 +9,7 @@
 //   identity fields it sends.
 
 import type { DatabaseSync } from "node:sqlite";
-import { applyOp, validateOp, type Op, type Row } from "./registry-core.ts";
+import { applyOp, digestRows, validateOp, type Op, type Row } from "./registry-core.ts";
 import type { WebSocket } from "./ws.ts";
 
 /** One push carries a transactionally-applied batch of ops. */
@@ -195,6 +195,10 @@ export class RegistryHub {
   private readonly db: DatabaseSync;
   private readonly sockets = new Map<string, Set<Attached>>();
   private readonly presence = new Map<string, Map<string, number>>();
+  /// Whole-table digest per group, valid for one `seq`. Probes are frequent
+  /// (60 s) and the table can hold thousands of rows; hashing it again for
+  /// every probe would grow with the user's session count for no new truth.
+  private readonly digests = new Map<string, { seq: number; digest: string }>();
 
   constructor(db: DatabaseSync) {
     this.db = db;
@@ -208,6 +212,20 @@ export class RegistryHub {
   /** Who is in a group, and when they were last heard from. */
   presenceOf(groupId: string): Map<string, number> {
     return this.presence.get(groupId) ?? new Map();
+  }
+
+  digest(groupId: string, store: RegistryStore): string {
+    const seq = store.seq();
+    const cached = this.digests.get(groupId);
+    if (cached?.seq === seq) return cached.digest;
+    const digest = digestRows(store.rowsSince(0));
+    this.digests.set(groupId, { seq, digest });
+    return digest;
+  }
+
+  /** The table moved: the next state/probe must hash it again. */
+  invalidateDigest(groupId: string): void {
+    this.digests.delete(groupId);
   }
 
   attach(groupId: string, socket: WebSocket): void {
@@ -261,13 +279,19 @@ export class RegistryHub {
         const cursor =
           typeof frame.cursor === "number" && frame.cursor >= 0 ? frame.cursor : null;
         const full = cursor === null || cursor < gcFloor || cursor > seq;
-        const rows = cursor === null ? store.rowsSince(0) : store.rowsSince(full ? 0 : cursor);
+        // The digest covers the WHOLE table, not the delta: it is the only
+        // cheap way for a client to notice that its cursor and the room's
+        // content disagree without shipping every row again.
+        const digest = this.digest(groupId, store);
+        const allRows = full ? store.rowsSince(0) : [];
+        const rows = full ? allRows : store.rowsSince(cursor ?? 0);
         socket.send(
           JSON.stringify({
             t: "state",
             seq,
             full,
             gcFloor,
+            digest,
             rows,
             presence: Object.fromEntries(this.presence.get(groupId) ?? new Map()),
           }),
@@ -290,6 +314,7 @@ export class RegistryHub {
         // state is current when the ack retires its optimistic pending batch.
         if (outcome.applied > 0) {
           const rows = store.rowsSince(outcome.seq - 1);
+          this.invalidateDigest(groupId);
           this.broadcast(groupId, { t: "rows", seq: outcome.seq, rows });
         }
         socket.send(
@@ -307,7 +332,9 @@ export class RegistryHub {
         return;
       }
       case "probe":
-        socket.send(JSON.stringify({ t: "probe-ok", seq: store.seq() }));
+        socket.send(
+          JSON.stringify({ t: "probe-ok", seq: store.seq(), digest: this.digest(groupId, store) }),
+        );
         return;
       default:
         socket.send(

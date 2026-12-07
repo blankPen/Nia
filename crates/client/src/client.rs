@@ -149,11 +149,11 @@ impl ClientInner {
             .filter_map(|core| core.send_state().map(|s| (core.chat_id.clone(), s)))
             .collect();
         let synced = self.synced.load(Ordering::Acquire);
-        if let Some(revision) =
+        if let Some((revision, kinds)) =
             self.workspace
                 .recompute(&self.config.device_id, &send_states, synced)
         {
-            self.events.workspace(revision);
+            self.events.workspace(revision, kinds);
             // Host presence / live status feed every open session's snapshot
             // (working flag) and composer; `refresh` is O(1) when no doc
             // event is pending.

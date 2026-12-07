@@ -150,6 +150,10 @@ pub struct RowHeader {
 #[serde(rename_all = "camelCase")]
 pub struct RowsDoneHeader {
     pub head_seq: u64,
+    /// The page hit the room's body cap; rows after the client's new cursor
+    /// are waiting. Older relays omit the field (false).
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

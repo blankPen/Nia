@@ -74,4 +74,8 @@ pub struct RoomStatsSnapshot {
     /// Our writes the server REJECTED (InvalidUpdate/PermissionDenied acks).
     /// Nonzero while `last_ack_ms` goes stale is the latched-session tell.
     pub rejected: u64,
+    /// Times the room's whole-table digest disagreed with the local replica
+    /// at an equal/greater seq — the silent-drop tell. The client forces a
+    /// full hello on the next dial.
+    pub digest_mismatches: u64,
 }

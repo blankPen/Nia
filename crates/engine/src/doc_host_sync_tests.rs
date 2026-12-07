@@ -5,6 +5,18 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use nia_sync::chat_frames::{decode, encode, frame_type};
 
+#[test]
+fn relay_era_checkpoints_advance_the_floor_but_never_over_an_unreadable_row() {
+    // Stored era: the old rule, floor only.
+    assert_eq!(checkpoint_seq_covered(false, 90, 10, 0), 10);
+    // Relay era, caught up, every row readable: prune through the cursor.
+    assert_eq!(checkpoint_seq_covered(true, 90, 10, 0), 90);
+    // One unreadable row means the export is missing content: hold the floor.
+    assert_eq!(checkpoint_seq_covered(true, 90, 10, 1), 10);
+    // A cursor behind the floor must not ask the room to regress.
+    assert_eq!(checkpoint_seq_covered(true, 5, 10, 0), 10);
+}
+
 #[derive(Clone, Copy)]
 enum Hold {
     Checkpoint,
