@@ -1421,6 +1421,7 @@ local function Composer(): Node
 			mention_enabled = completions.enabled,
 			mention_empty = completions.empty,
 			mention_sections = completions.sections,
+			mention_prefetch = completions.prefetch,
 			draft_key = function(): any
 				return session_id:get() or ""
 			end,

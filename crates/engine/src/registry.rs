@@ -321,6 +321,39 @@ impl HarnessRegistry {
         .map_err(|error| HarnessError::Protocol(format!("skill discovery task failed: {error}")))?
     }
 
+    /// The composer's commands and skills together, over one lease and (where
+    /// the adapter can) one provider probe (`Harness::composer_catalog`).
+    #[allow(clippy::type_complexity)]
+    pub async fn discover_composer_catalog(
+        &self,
+        id: HarnessId,
+        cwd: &Path,
+    ) -> Result<
+        (
+            Result<Vec<nia_proto::SlashCommand>, HarnessError>,
+            Result<Option<Vec<nia_proto::invocation::Skill>>, HarnessError>,
+        ),
+        HarnessError,
+    > {
+        let cwd = cwd.to_owned();
+        let lease = self.execution_lease(id).await;
+        let harness = self.resolve(id)?;
+        tokio::spawn(async move {
+            // The lease lives through the adapter's deadline and cleanup, even
+            // when the requesting RPC is dropped.
+            let _lease = lease;
+            Ok(harness.composer_catalog(&cwd).await)
+        })
+        .await
+        .map_err(|error| HarnessError::Protocol(format!("composer catalog task failed: {error}")))?
+    }
+
+    /// The installed-binary generation: bumped when an update finishes, so a
+    /// cached composer catalog from before it is stale.
+    pub fn generation(&self) -> u64 {
+        *self.update_generation.borrow()
+    }
+
     pub fn new() -> Self {
         let (update_generation, _) = tokio::sync::watch::channel(0);
         Self {

@@ -330,6 +330,9 @@ export type Props = {
 	-- A trigger whose list is a launcher, by trigger: its sections, in order
 	-- (ds/composer_mentions `sections`).
 	mention_sections: { [string]: { { id: string, label: any } } }?,
+	-- Read ahead as the field takes focus (an agent's `/` and `$` lists): the
+	-- first trigger then paints at once.
+	mention_prefetch: (() -> ())?,
 }
 
 -- How wide where-it-works stays before the access mode folds: its project's
@@ -1150,6 +1153,7 @@ return ui.component(function(props: Props): Node
 		on_choose = props.on_mention,
 		key = props.draft_key,
 		sections = props.mention_sections,
+		prefetch = props.mention_prefetch,
 		in_view = function(): boolean
 			return (pill_w:get() or 0) > 0
 		end,
