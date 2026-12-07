@@ -78,6 +78,9 @@ export type Use = {
 	enabled: ((trigger: Trigger) -> boolean)?,
 	-- Whether its composer is in view (by default, it is).
 	in_view: (() -> boolean)?,
+	-- Read ahead as the field takes focus (an agent's `/` and `$` lists): kept
+	-- warm, so the first trigger paints at once. Called once per focus.
+	prefetch: (() -> ())?,
 	-- Whose draft it is (a composer that moves between chats: the chat): a
 	-- list put away is that draft's alone.
 	key: (() -> any)?,
@@ -262,11 +265,39 @@ function M.use(opts: Use)
 		Menu.reveal(offset, lines, i, ROWS, ROW)
 	end
 	-- A new token (or a new query) lights the first row again, the list at
-	-- its top.
+	-- its top. A list refreshed under the same token (a background re-read:
+	-- the kept `/` and `$` catalogs) keeps the row lit — the same item,
+	-- wherever it now is — instead of the same index, which may now be a
+	-- different command.
+	local lit_token: string? = nil
+	local lit_value: any = nil
+	local was_list: { Item } = {}
 	ui.effect(function()
-		token:get()
-		active:set(1)
-		offset:set(0)
+		local t = token:get()
+		-- (A launcher's scope is part of the list's identity: switching it
+		-- lights its first row, as its Tab does.)
+		local at = if t then `{t.trigger}{t.from}:{t.query}:{scope:get()}` else ""
+		local list = shown:get()
+		if at ~= lit_token then
+			lit_token = at
+			lit_value = nil
+			active:set(1)
+			offset:set(0)
+		elseif list ~= was_list and lit_value ~= nil then
+			for i, item in list do
+				if (item :: any).value == lit_value then
+					active:set(i)
+					break
+				end
+			end
+			local lit = active:peek()
+			if lit > #list then
+				active:set(if #list > 0 then #list else 1)
+			end
+		end
+		was_list = list
+		local lit = active:peek()
+		lit_value = if list[lit] then (list[lit] :: any).value else nil
 	end)
 	-- A list put away stays away for its token alone: the caret out of it
 	-- (moved, the token deleted), or its trigger typed again, and the next
@@ -415,6 +446,9 @@ function M.use(opts: Use)
 	local function on_focus(now: boolean)
 		if focused:peek() ~= now then
 			focused:set(now)
+			if now and opts.prefetch then
+				opts.prefetch()
+			end
 		end
 	end
 	local function descendant(): string?
