@@ -8,7 +8,9 @@ name: release
 #     the old app's updater installs (it completes itself from the zip)
 #   - the Android APK, built by android.yml, so the release page carries the
 #     phone build beside the desktop ones
-# then create a GitHub Release with everything in it, bumping latest.txt.
+# and, when the relay's own version is new, publishes `nia-relay` to npm
+# (`relay` job below) with Trusted Publishing — no NPM_TOKEN secret.
+# Then create a GitHub Release with everything in it, bumping latest.txt.
 #
 # Every shipped Nia installs these (crates/update at v0.2.138 reads the same
 # names, checksums and `--version` answers).
@@ -53,6 +55,70 @@ jobs:
           nums=$(printf '%s' "$workspace" | grep -oE '[0-9]+' | sed -n '1,3p' | tr '\n' ' ' || true)
           read -r major minor patch <<<"$nums"
           echo "android-build-number=$((10000000 + ${major:-0}*100000 + ${minor:-0}*1000 + ${patch:-0}))" >>"$GITHUB_OUTPUT"
+
+  relay:
+    # `nia-relay` on npm, published by npm Trusted Publishing: GitHub's OIDC
+    # token is exchanged for a short-lived npm token, so there is no NPM_TOKEN
+    # secret. npmjs.com's Trusted Publisher for the package must name this
+    # workflow file (`release.yml`), its repository (`blankPen/Nia`) and the
+    # `npm publish` action. Provenance is attached automatically.
+    #
+    # The relay has its own version (relay/package.json), independent of the
+    # app's: this job publishes only when that version is not on npm yet, and
+    # skips quietly otherwise. Bump it in the same commit as the app version
+    # when the relay changed.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write  # OIDC for Trusted Publishing
+    concurrency:
+      group: publish-nia-relay
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'  # bundles npm ≥ 11.5.1, which Trusted Publishing needs
+          registry-url: https://registry.npmjs.org
+          # No `cache:` here: a poisoned npm cache is a supply-chain risk and
+          # this job is short enough not to need one.
+      - name: is the relay's version new?
+        id: check
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "nia-relay@$version" version >/dev/null 2>&1; then
+            echo "publish=false" >>"$GITHUB_OUTPUT"
+            echo "nia-relay@$version is already on npm — skipping (bump relay/package.json to publish)"
+          else
+            echo "publish=true" >>"$GITHUB_OUTPUT"
+            echo "publishing nia-relay@$version"
+          fi
+      - name: npm new enough for trusted publishing
+        if: steps.check.outputs.publish == 'true'
+        run: |
+          npm_version=$(npm --version)
+          lowest=$(printf '%s\n%s\n' 11.5.1 "$npm_version" | sort -V | head -1)
+          test "$lowest" = 11.5.1 \
+            || { echo "npm $npm_version is too old; trusted publishing needs ≥ 11.5.1"; exit 1; }
+      - name: install
+        if: steps.check.outputs.publish == 'true'
+        run: npm ci
+      - name: test
+        if: steps.check.outputs.publish == 'true'
+        run: npm test
+      - name: publish
+        if: steps.check.outputs.publish == 'true'
+        # prepack builds dist/, prepublishOnly runs the tests again; both are
+        # part of the package's own contract.
+        run: npm publish --access public
 
   cursor-compatibility:
     uses: ./.github/workflows/cursor-compatibility.yml
