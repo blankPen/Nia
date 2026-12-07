@@ -203,7 +203,7 @@ pub async fn probe(url: &str) -> Reach {
 fn reach_of(answer: &Http) -> Reach {
     match answer {
         Http::Ok(json) if json["ok"] == Json::Bool(true) && json["service"] == Json::from("nia-relay") => Reach::Relay,
-        Http::Ok(_) | Http::Status(..) => Reach::NoRelay,
+        Http::Ok(_) | Http::Status => Reach::NoRelay,
         Http::Offline => Reach::Offline,
     }
 }
@@ -216,12 +216,14 @@ fn probe_get(url: &str) -> Http {
         .build();
     match agent.request("GET", url).set("accept", "application/json").call() {
         Ok(res) => Http::Ok(res.into_json().unwrap_or(Json::Null)),
-        Err(ureq::Error::Status(status, res)) => Http::Status(status, res.into_json().unwrap_or(Json::Null)),
+        Err(ureq::Error::Status(_, _)) => Http::Status,
         Err(ureq::Error::Transport(_)) => Http::Offline,
     }
 }
 
-/// The relay's default endpoint.
+/// The relay's default endpoint (the beta's test, which checks that a beta
+/// build follows Nia.app's and asks nothing else).
+#[cfg(all(test, feature = "beta"))]
 pub fn default_endpoint() -> Endpoint {
     Endpoint {
         name: DEFAULT.name,
@@ -302,7 +304,7 @@ mod endpoint_tests {
         assert_eq!(reach_of(&Http::Ok(json!({ "ok": true, "service": "something-else" }))), Reach::NoRelay);
         assert_eq!(reach_of(&Http::Ok(json!({ "ok": false, "service": "nia-relay" }))), Reach::NoRelay);
         assert_eq!(reach_of(&Http::Ok(Json::Null)), Reach::NoRelay);
-        assert_eq!(reach_of(&Http::Status(404, Json::Null)), Reach::NoRelay);
+        assert_eq!(reach_of(&Http::Status), Reach::NoRelay);
         // Nothing answers.
         assert_eq!(reach_of(&Http::Offline), Reach::Offline);
     }
@@ -805,7 +807,8 @@ pub fn text(value: &Value) -> String {
 
 enum Http {
     Ok(Json),
-    Status(u16, Json),
+    /// A status that wasn't a 2xx's (its code and body say nothing of it).
+    Status,
     Offline,
 }
 

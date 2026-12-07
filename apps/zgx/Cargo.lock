@@ -532,12 +532,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "block"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d8c1fef690941d3e7788d328517591fecc684c084084702d6ff1641e993699a"
-
-[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2931,7 +2925,7 @@ name = "nia-zgx"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
- "block",
+ "block2 0.6.2",
  "chrono",
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",

@@ -306,15 +306,6 @@ impl Engine {
         rpc.call(method, params).await
     }
 
-    /// [`Engine::call`] that says `offline` after [`CONNECT_WAIT`] whatever
-    /// the engine is doing: for what someone is waiting on an answer to.
-    pub async fn call_soon(&self, method: &str, params: Json) -> Result<Json, String> {
-        let Some(rpc) = self.connection(CONNECT_WAIT).await else {
-            return Err("offline".into());
-        };
-        rpc.call(method, params).await
-    }
-
     /// What the account heard of the pairing: the engine starts again if its
     /// workspace no longer follows it (see [`manager::needs_restart`]).
     pub fn session(&self, paired: bool) {

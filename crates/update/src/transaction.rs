@@ -745,7 +745,10 @@ fn discard_snapshots(data_dir: &Path) {
 // Requesting an update (the running engine)
 // ---------------------------------------------------------------------------
 
-/// How long the new version gets, by how much it may have to migrate.
+/// How long the new version gets, by how much it may have to migrate: with
+/// `BASE_DEADLINE` as its base, what the app asks (a test's, else
+/// `trial_deadline_from`).
+#[cfg(test)]
 fn trial_deadline(store_bytes: u64) -> Duration {
     trial_deadline_from(BASE_DEADLINE, store_bytes)
 }

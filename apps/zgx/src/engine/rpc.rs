@@ -657,7 +657,12 @@ pub type Again = Box<dyn FnOnce()>;
 /// finished yet: its deferred.rs), watched again, on the same connection,
 /// once setup is finished (`Rpc::watch_set_up`). Cancels it
 /// when dropped, and is never watched again after.
-pub struct SetUpWatch(Rc<RefCell<Option<Watch>>>);
+pub struct SetUpWatch {
+    /// The watch itself: what watching again follows (`set_up_watch` keeps a
+    /// weak reference to it). The app only holds it; the tests read it.
+    #[allow(dead_code)]
+    watch: Rc<RefCell<Option<Watch>>>,
+}
 
 impl Rpc {
     /// [`Rpc::watch`], for a watch the engine answers `setup_incomplete`
@@ -676,7 +681,7 @@ impl Rpc {
         let wait: Rc<dyn Fn(Again)> = Rc::new(wait);
         let watch = set_up_watch(self.clone(), method.to_string(), params, on_item, wait, Rc::downgrade(&slot));
         *slot.borrow_mut() = Some(watch);
-        SetUpWatch(slot)
+        SetUpWatch { watch: slot }
     }
 }
 
@@ -841,14 +846,14 @@ mod tests {
         let waiting: Rc<RefCell<Vec<Again>>> = Rc::default();
         let (h, w) = (heard.clone(), waiting.clone());
         let watch = rpc.watch_set_up("WatchPlugins", json!({}), move |v| h.borrow_mut().push(v), move |again| w.borrow_mut().push(again));
-        let first = watch.0.borrow().as_ref().unwrap().id;
+        let first = watch.watch.borrow().as_ref().unwrap().id;
         rpc.route(json!({ "id": first, "err": "capability error: setup_incomplete" }));
         assert!(heard.borrow().is_empty());
         assert_eq!(waiting.borrow().len(), 1, "waits for setup");
         // Set up: watched again, and the plugins arrive.
         let again = waiting.borrow_mut().pop().unwrap();
         again();
-        let second = watch.0.borrow().as_ref().unwrap().id;
+        let second = watch.watch.borrow().as_ref().unwrap().id;
         assert_ne!(first, second, "a new watch");
         rpc.route(json!({ "id": second, "item": { "plugins": [{ "id": "git", "status": "on" }] } }));
         assert_eq!(heard.borrow().len(), 1);
@@ -859,7 +864,7 @@ mod tests {
         // Dropped while waiting: never watched again.
         let (h, w) = (heard.clone(), waiting.clone());
         let dropped = rpc.watch_set_up("WatchPlugins", json!({}), move |v| h.borrow_mut().push(v), move |again| w.borrow_mut().push(again));
-        let id = dropped.0.borrow().as_ref().unwrap().id;
+        let id = dropped.watch.borrow().as_ref().unwrap().id;
         rpc.route(json!({ "id": id, "err": "setup_incomplete" }));
         drop(dropped);
         let again = waiting.borrow_mut().pop().unwrap();
