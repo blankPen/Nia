@@ -252,6 +252,21 @@ describe("pairing a second device", () => {
     );
   });
 
+  it("answers a lost join answer to the same device again", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    register(f, a, G1);
+    const first = f.call("POST", "/pair/join", { body: joinBody(b, CODE) });
+    assert.equal(first.status, 200);
+    // The same device asking again: its first answer never arrived (a
+    // connection the relay had closed, a timeout). It gets the same receipt
+    // — not 409, which the page would read as "that code is wrong".
+    const again = f.call("POST", "/pair/join", { body: joinBody(b, CODE) });
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.body, first.body);
+  });
+
   it("tells a later joiner that the key has to be handed over", () => {
     const f = fixture();
     const a = newDevice();
@@ -267,6 +282,11 @@ describe("pairing a second device", () => {
     const receipt = joined.body as { needsKey: boolean; peerKexPub: string | null };
     assert.equal(receipt.needsKey, true);
     assert.equal(receipt.peerKexPub, null);
+
+    // A lost answer replays the same receipt, needsKey included.
+    const again = f.call("POST", "/pair/join", { body: joinBody(c, "112233") });
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.body, joined.body);
   });
 });
 

@@ -132,6 +132,26 @@ test("a code that isn't right says so, and the dialog stays", function()
 	expect(asked(app, "settings.engine:PairingJoin:000000")).to_be(true)
 end)
 
+test("a lost answer says the change may have gone through, not that the code was wrong", function()
+	local app = open()
+	-- (The relay took the request but its answer never came back.)
+	app:set_state("settings_stub_refuse_word", "relay_answer_lost")
+	app:command("settings_stub.refuse_next")
+	app:click(`{PAGE} >> role:button "Link a device"`)
+	app:frames(20)
+	local dialog = `role:dialog "Type the other device's match code"`
+	app:fill(`{dialog} >> "Match code"`, "472913")
+	app:frames(10)
+	app:click(`{dialog} >> role:button "Link device"`)
+	app:frames(30)
+
+	-- The pairing may have happened: saying "that code isn't right" would
+	-- send the reader after a code that actually worked.
+	expect(shows(app, "reached the relay")).to_be(true)
+	expect(shows(app, "That match code isn't right")).to_be(false)
+	expect(app:state("settings_pairing_join_open")).to_be(true)
+end)
+
 test("this device's name is renamed where it stands, and the relay is told", function()
 	local app = open()
 	-- Renamed in place: the field stands where the name was.

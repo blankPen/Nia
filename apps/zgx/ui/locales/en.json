@@ -1747,7 +1747,8 @@
       "waiting_label": "Waiting for the group key",
       "waiting_hint": "That group already had a key; a member hands it over. {left} left.",
       "failed": "Pairing didn't work",
-      "relay_unreachable": "Nia is running, but it can't reach the relay right now. Check the relay address under Relay, then try again.",
+      "relay_unreachable": "Nia is running, but it can't reach the relay at {relay}. Check the address under Relay, then try again.",
+      "relay_answer_lost": "Nia reached the relay at {relay}, but its answer didn't come back. The change may already have gone through — check the device list in a moment before trying again.",
       "try_later": "Try again in a moment."
     },
     "relay": {

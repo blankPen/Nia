@@ -202,7 +202,12 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
 /// (offline, signed out, failed).
 fn refusal(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("relay unreachable") {
+    if lower.contains("relay answer lost") {
+        // The engine reached the relay, but the answer never came back: the
+        // change may already have taken effect. Saying "check the relay
+        // address" would send the reader after the wrong thing.
+        "relay_answer_lost"
+    } else if lower.contains("relay unreachable") {
         // The engine is right here and answered; its relay is what could not
         // be reached. Saying `offline` would read as "Nia isn't running on
         // this computer", which is false and hides the real problem.
@@ -435,6 +440,10 @@ mod tests {
     fn a_relay_failure_is_not_said_as_an_offline_engine() {
         let error = "pairing rejected: relay unreachable: error sending request";
         assert_eq!(refusal(error), "relay_unreachable");
+        // A lost answer is a different thing: the relay may have acted, so
+        // the page must not tell the reader to check the address.
+        let lost = "relay answer lost: error sending request for url (https://relay.example/pair/join)";
+        assert_eq!(refusal(lost), "relay_answer_lost");
         // The engine itself being gone still reads as offline.
         assert_eq!(refusal("offline"), "offline");
         assert_eq!(refusal("closed"), "offline");

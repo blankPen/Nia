@@ -262,6 +262,11 @@ pub async fn pairing_new_code(
         .unwrap_or_else(random_group_id);
     let code = zc::pairing::MatchCode::generate();
     let salt = zc::pairing::MatchCode::new_salt();
+    // A later code before anybody joins proposes this same group, not another.
+    // Persisted *before* the relay call: a lost answer must not leave the next
+    // code opening a second, orphaned group.
+    state.opening_group = Some(group_id.clone());
+    write_state(&dir, &state)?;
     on_runtime({
         let device = device.clone();
         let code = code.clone();
@@ -276,13 +281,18 @@ pub async fn pairing_new_code(
                 Some(&device_name()),
             )
             .await
-            .map_err(|err| zc::ClientError::Auth(format!("the relay refused the code: {err}")))
+            .map_err(|err| {
+                // A lost answer is not a refusal: the relay may have kept
+                // the code. Say what actually happened.
+                zc::ClientError::Auth(if err.answer_may_be_lost() {
+                    format!("the relay did not answer; the code may be registered anyway: {err}")
+                } else {
+                    format!("the relay refused the code: {err}")
+                })
+            })
         }
     })
     .await?;
-    // A later code before anybody joins proposes this same group, not another.
-    state.opening_group = Some(group_id.clone());
-    write_state(&dir, &state)?;
     Ok(PairingCodeView {
         code: code.as_str().to_owned(),
         group_id,
@@ -314,7 +324,16 @@ pub async fn pairing_join(
         async move {
             zc::pairing::join_group(&relay_url, &parsed, &device, Some(&device_name()))
                 .await
-                .map_err(|err| zc::ClientError::Auth(format!("the relay refused the code: {err}")))
+                .map_err(|err| {
+                    // A lost answer is not a refusal: the join may have
+                    // taken effect. Answering the same code again is safe
+                    // (the relay replays the receipt to this device).
+                    zc::ClientError::Auth(if err.answer_may_be_lost() {
+                        format!("the relay did not answer the join; it may have gone through anyway: {err}")
+                    } else {
+                        format!("the relay refused the code: {err}")
+                    })
+                })
         }
     })
     .await?;
