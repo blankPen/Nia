@@ -58,6 +58,8 @@ local Tooltip = require("@self/tooltip")
 local VoiceWave = require("@self/voice_wave").VoiceWave
 local context_usage = require("@self/context_usage")
 local TextMetrics = require("@self/composer_metrics")
+-- (Which editable has the keyboard, for the app's rules: ds/focus.)
+local Focus = require("@self/focus")
 local Draft = require("@self/draft_text")
 local Layout = require("@self/composer_layout")
 local ComposerMotion = require("@self/composer_motion")
@@ -328,6 +330,10 @@ export type Props = {
 	-- A trigger whose list is a launcher, by trigger: its sections, in order
 	-- (ds/composer_mentions `sections`).
 	mention_sections: { [string]: { { id: string, label: any } } }?,
+	-- Heard as the editor takes the keyboard (true) and gives it up (false):
+	-- the app's rules read where the keyboard is (screens/shell/keymap's
+	-- `composerFocus`).
+	on_focus_change: ((focused: boolean) -> ())?,
 }
 
 -- How wide where-it-works stays before the access mode folds: its project's
@@ -944,6 +950,25 @@ return ui.component(function(props: Props): Node
 	end
 	local field = if spoken then spoken.editor else ui.ref()
 	local pill = ui.ref()
+	-- (The editor's own focus, for the app's rules: ds/focus's editable
+	-- and the caller's `on_focus_change`.)
+	local editor_focused = ui.use_state(false)
+	local function editor_focus(now: boolean)
+		editor_focused:set(now)
+		if now then
+			Focus.got(editor_focused)
+		else
+			Focus.left(editor_focused)
+		end
+		if props.on_focus_change then
+			props.on_focus_change(now)
+		end
+	end
+	-- (A composer that goes while its editor has the keyboard gives it up:
+	-- it is not the field's blur that says so.)
+	ui.on_cleanup(function()
+		Focus.left(editor_focused)
+	end)
 
 	-- What it is laid out from, as layout last measured it (0: not yet):
 	-- written as each node is laid out (`on_resize`), so what reads them
@@ -2161,12 +2186,14 @@ return ui.component(function(props: Props): Node
 				on_change = if spoken then spoken.on_change else nil,
 				on_focus = function()
 					m.on_focus(true)
+					editor_focus(true)
 					if spoken and spoken.on_focus then
 						spoken.on_focus()
 					end
 				end,
 				on_blur = function()
 					m.on_focus(false)
+					editor_focus(false)
 					if spoken and spoken.on_blur then
 						spoken.on_blur()
 					end

@@ -12,7 +12,7 @@
 local Button = require("@ds/button")
 local Icon = require("@ds/icon")
 local toast = require("@ds/toast")
-local keys = require("@app/screens/shell/keys")
+local keymap = require("@app/screens/shell/keymap")
 local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
 
@@ -163,16 +163,16 @@ ui.effect(function()
 	local m = held_keys
 	local cmd = if string.find(ui.shortcut_text("cmd"), "⌘", 1, true) then m.meta:get() else m.control:get()
 	local ctrl, alt, shift = m.control:get(), m.alt:get(), m.shift:get()
-	local combo = keys.combo("shell.dictate")
+	local combo = keymap.combo("shell.dictate")
 	if (string.find(combo, "cmd+", 1, true) and not cmd)
 		or (string.find(combo, "ctrl+", 1, true) and not ctrl)
 		or (string.find(combo, "alt+", 1, true) and not alt)
 		or (string.find(combo, "shift+", 1, true) and not shift) then finish() end
 end)
-local command = keys.get("shell.dictate") :: any
+local command = keymap.get("shell.dictate") :: any
 ui.command {
-	id = command.id, title = keys.title(command), menu = command.menu, key = keys.key(command.id),
-	run = function() start(keys.combo(command.id)) end,
+	id = command.id, title = keymap.title(command), menu = command.menu, key = keymap.key(command.id),
+	run = function() start(keymap.combo(command.id)) end,
 }
 local function Mic(target: string): Node
 	local released = -1000

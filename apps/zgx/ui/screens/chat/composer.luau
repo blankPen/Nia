@@ -38,6 +38,9 @@ local Invocations = require("@app/screens/chat/invocations")
 local NiaCommands = require("@app/screens/chat/nia_commands")
 -- (Loaded with the chat page: captures land on its composer.)
 local Appshots = require("@app/screens/chat/appshots")
+-- (The shortcuts' rules read where the keyboard is and what the composer
+-- holds: screens/shell/keymap's contexts.)
+local keymap = require("@app/screens/shell/keymap")
 local Carried = require("@app/screens/chat/carried")
 local ComposerAtoms = require("@ds/composer_atoms")
 local Completions = require("@app/screens/chat/completions")
@@ -1167,9 +1170,21 @@ local function Composer(): Node
 	end, "main")
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
+	-- (What the shortcuts' rules read about the composer: whether it has
+	-- the keyboard, whether the draft is empty, whether the model picker
+	-- is open, and whether a turn is running. Followed as each changes.)
+	keymap.flag("modelPickerOpen", model_open)
+	keymap.flag("turnRunning", running)
+	keymap.flag("composerEmpty", ui.computed(function(): boolean
+		return shared.text:get() == ""
+	end))
 	local function composer(): Node
 		return ds.Composer {
 			dictation = dictation,
+			-- (The composer has the keyboard: the rules read it.)
+			on_focus_change = function(focused: boolean)
+				keymap.hold("composerFocus", "composer", focused)
+			end,
 			on_sizes = function(sizes: ds.ComposerSizes)
 				composer_sizes:set(sizes)
 				if sizes.context == snap:peek() and sizes.ready and not sizes.settling then

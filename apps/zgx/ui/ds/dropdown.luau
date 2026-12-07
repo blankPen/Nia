@@ -27,6 +27,8 @@ local Skeleton = require("@self/skeleton")
 local control = require("@self/control")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
+-- (Which field has the keyboard, for the app's rules: ds/focus.)
+local Focus = require("@self/focus")
 
 -- An item: its name, and the harness mark or icon it shows in place of its
 -- letter tile (a model's, a mode's), what it does (under its name), a muted
@@ -1348,7 +1350,7 @@ return ui.component(function(props: Props): Node
 						items = "center",
 						color = "$text.tertiary",
 						Icon { name = "search", size = 14 },
-						ui.input(EditorMenu.on({
+						ui.input(Focus.editable(EditorMenu.on({
 							value = query,
 							-- (A function's search is named "Search": the tests
 							-- and assistive technology find it by that name.)
@@ -1373,7 +1375,7 @@ return ui.component(function(props: Props): Node
 									el:focus()
 								end)
 							end,
-						})),
+						}))),
 					}
 					section(field)
 				end

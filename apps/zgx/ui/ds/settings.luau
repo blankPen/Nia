@@ -397,6 +397,9 @@ end
 export type RowProps = {
 	label: string | Message | () -> string,
 	description: (string | Message | () -> string)?,
+	-- Under the name, on a line of its own: a node of the row's own (a
+	-- shortcut's condition: a word and the choice beside it).
+	under: Node?,
 	icon: Icon.Name?,
 	-- In the icon's place: anything of the row's own (a tile, a face).
 	lead: Node?,
@@ -477,6 +480,7 @@ function M.Row(props: RowProps): Node
 				},
 			props.badge,
 		},
+		props.under,
 		if props.byline and props.truncate
 			then FadeText { props.byline, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" }
 			elseif props.byline

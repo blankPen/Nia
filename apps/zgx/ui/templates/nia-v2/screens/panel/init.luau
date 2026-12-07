@@ -179,6 +179,12 @@ local closer: ((id: string) -> ())? = nil
 local shown_key: (() -> string?)? = nil
 local is_shown: (() -> boolean)? = nil
 
+-- The shortcuts' rules read where the keyboard is and what the panel
+-- shows (screens/shell/keymap's `when`): told below, where the tabs and
+-- the panel's own state are known, and again as either changes.
+local keymap = require("@app/screens/shell/keymap")
+local tell: (() -> ())? = nil
+
 -- Whether the active tab's terminal has the keyboard (a terminal's focus
 -- is its own: its node may not say).
 local function terminal_focused(k: string): boolean
@@ -206,6 +212,9 @@ function M.focus_moved()
 		focus_in = nil
 	end
 	claimed = false
+	if tell then
+		tell()
+	end
 end
 
 -- A press reached the window's root (its `on_press`, the shell's): one
@@ -218,6 +227,9 @@ function M.press_moved()
 		focus_in = nil
 	end
 	pressed_in = false
+	if tell then
+		tell()
+	end
 end
 
 -- The session showing's tabs' key (the shell's route), if there is one.
@@ -246,6 +258,38 @@ local function set_panel(on: boolean)
 		set_files(on)
 	end
 end
+
+-- Tell the shortcuts' rules what this panel is: open or not, which tab's
+-- making the front, and whether the keyboard is in it (screens/shell/keymap
+-- `when`s; `M.focus_moved` and the box's `on_focus` tell it of the focus).
+-- Asked again as the tabs or the panel change.
+tell = function()
+	local k = route_key() or (if shown_key then shown_key() else nil)
+	local s = if k then state.of(k) else nil
+	local active = if s and s.active then state.find(k, s.active) else nil
+	local kind = if active then active.kind else nil
+	local open = panel_open()
+	local focused = focus_in ~= nil
+	keymap.set("panelOpen", open)
+	keymap.set("fileTreeOpen", open and kind == "files")
+	keymap.set("terminalOpen", open and kind == "terminal")
+	keymap.set("browserOpen", open and kind == "browser")
+	keymap.set("panelFocus", focused)
+	keymap.set("fileTreeFocus", focused and kind == "files")
+	keymap.set("terminalFocus", focused and kind == "terminal")
+	keymap.set("browserFocus", focused and kind == "browser")
+end
+-- (Told as what it reads changes: the panel opened or closed, the tabs
+-- made, closed and brought to the front.)
+ui.effect(function()
+	if shell_view and shell_view.files then
+		shell_view.files:get()
+	end
+	state.sessions:get()
+	if tell then
+		tell()
+	end
+end)
 
 -- ⌘E / ⌘J (the shipping app's: Files, the terminal): the panel showing a tab
 -- of `kind` in front closes; else it opens on one (the first of that kind,

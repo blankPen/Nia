@@ -10,7 +10,7 @@ local prefs = require("@app/screens/settings/prefs")
 local people = require("@ds/people")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
-local keys = require("@app/screens/shell/keys")
+local keymap = require("@app/screens/shell/keymap")
 local dictation = require("@app/screens/chat/dictation")
 
 local M = {}
@@ -390,17 +390,17 @@ function M.view(): Node
 					description = ui.t("settings.voice.shortcut.description"),
 					control = Shortcut.Recorder {
 						value = function(): string
-							return keys.combo(SHORTCUT)
+							return keymap.combo(SHORTCUT)
 						end,
 						label = ui.t("settings.voice.shortcut.label") :: any,
 						on_change = function(combo: string)
-							local owner = keys.owner(combo, SHORTCUT)
-							local taken = if owner then keys.get(owner) else nil
+							local owner = keymap.owner(combo, SHORTCUT)
+							local taken = if owner then keymap.get(owner) else nil
 							if owner then
-								refused({ message = ui.t("settings.shortcuts.taken", { keys = Shortcut.shown(combo), name = if taken then keys.title(taken) else owner }):get() })
+								refused({ message = ui.t("settings.shortcuts.taken", { keys = Shortcut.shown(combo), name = if taken then keymap.title(taken) else owner }):get() })
 								return
 							end
-							keys.bind(SHORTCUT, combo)
+							keymap.bind(SHORTCUT, combo)
 						end,
 					},
 				}),

@@ -66,6 +66,8 @@ local Syntax = require("@self/syntax")
 local Inline = require("@self/inline_block")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
+-- (Which field has the keyboard, for the app's rules: ds/focus.)
+local Focus = require("@self/focus")
 local look = require("@self/look")
 
 -- One thing standing between two lines: under `line`, drawn by `view`.
@@ -2663,7 +2665,7 @@ return ui.component(function(props: Props): Node
 	end
 
 	local function textarea(lang: string?): Node
-		return ui.textarea(EditorMenu.on({
+		return ui.textarea(Focus.editable(EditorMenu.on({
 			id = if readonly then "code-viewer" else "code-editor",
 			ref = editor,
 			label = props.label or locale.t("ds.code_editor.code"),
@@ -2742,7 +2744,7 @@ return ui.component(function(props: Props): Node
 			context_menu = function(_e: PointerEvent): { Node }?
 				return nil
 			end,
-		}))
+		})))
 	end
 
 	-- Whether the pointer is in the gutter; which row of what shows it is on,

@@ -40,6 +40,9 @@ local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
 local split_lanes = ui.state("split_lanes", {} :: { [string]: string })
 local fixture_chats = ui.shared("fixture.chats", {} :: { [string]: any })
+-- (The rules file the host keeps, as src/keybindings.rs publishes it for
+-- Settings → Shortcuts to show; nothing writes it here.)
+ui.shared("nia.keybindings.path", "~/.nia/keybindings.json")
 local open_chat = ui.state("fixture_open_chat", "")
 local function project(view: any, id: string, lane: boolean)
 	local c = fixture_chats:peek()[id]

@@ -1,19 +1,27 @@
 -- Settings → Shortcuts: every shortcut Nia has, grouped as the shipping
--- app's page groups them, each with its keys. The list is the shell's own
--- table (screens/shell/keys `LIST`: `{ id, title, key, group, menu }` in
--- display order), which its `ui.command`s are declared from, so the page can't
--- drift from what the keys do. Each shortcut is searchable.
+-- app's page groups them, each with its keys. The list is the app's own
+-- table of rules (screens/shell/keymap `RULES`: `{ id, title, key, group,
+-- menu }` in display order), which its `ui.command`s are declared from, so
+-- the page can't drift from what the keys do. Each shortcut is searchable.
 --
 -- Rebinding, as the shipping app's page (crates/ui settings/shortcuts.rs):
 -- click a combination and press a new one (Escape cancels); one another
 -- command holds is refused, the page saying whose it is (`ui.shortcut_owner`,
--- through keys.owner); Reset on a row rebound, Restore defaults for all.
--- The commands' keys follow the bindings (keys.key), so a rebind works at
+-- through keymap.owner); Reset on a row rebound, Restore defaults for all.
+-- The commands' keys follow the bindings (keymap.key), so a rebind works at
 -- once, menu bar and all, with no reload.
+--
+-- The page's head is t3code's (Settings → Shortcuts): the filter over the
+-- shortcuts, a way to add one, and the file they are kept in, opened to
+-- edit. Each row says where its shortcut applies, on a line of its own under
+-- the name — "When", and the context it holds in, in English: a condition is
+-- written with the context's own name (`terminalFocus`, `!terminalFocus`), so
+-- the choices keep to it, as t3code's do.
 
 local ds = require("@ds")
 local Shortcut = require("@ds/shortcut_recorder")
 local search = require("@app/screens/settings/search")
+local host = require("@app/screens/settings/host")
 
 local M = {}
 
@@ -21,26 +29,28 @@ M.ID = "shortcuts"
 M.TITLE = "Shortcuts"
 
 export type Key = { id: string, title: string, key: string?, group: string?, menu: string? }
+export type Group = { name: string, keys: { Key } }
 
--- The shell's table, or none while it isn't there yet.
-local function keys(): { Key }
-	local ok, shell_keys = pcall(require, "@app/screens/shell/keys")
-	local list = if ok and type(shell_keys) == "table" then (shell_keys :: any).LIST else nil
+-- The app's rules, or none while they aren't there yet.
+local function rules(): { Key }
+	local ok, keymap = pcall(require, "@app/screens/shell/keymap")
+	local list = if ok and type(keymap) == "table" then (keymap :: any).RULES else nil
 	return if type(list) == "table" then list :: { Key } else {}
 end
 
--- The shell's names for a shortcut and a group in the locale shown
--- (keys.title, keys.group_title: read where they're drawn), else as given.
-local function shell_keys(): any
-	local ok, k = pcall(require, "@app/screens/shell/keys")
+-- The app's names for a shortcut and a group in the locale shown
+-- (keymap.title, keymap.group_title: read where they're drawn), else as
+-- given.
+local function shell_keymap(): any
+	local ok, k = pcall(require, "@app/screens/shell/keymap")
 	return if ok and type(k) == "table" then k else nil
 end
 local function title_of(k: Key): string
-	local s = shell_keys()
+	local s = shell_keymap()
 	return if s and s.title then s.title(k) else k.title
 end
 local function group_of(group: string): string
-	local s = shell_keys()
+	local s = shell_keymap()
 	return if s and s.group_title then s.group_title(group) else group
 end
 -- The same as messages, for the search (read in the locale it's run in): a
@@ -65,14 +75,51 @@ local function group_message(group: string?): (string | Message)?
 	return if key then ui.t(key) else group
 end
 
--- The groups, in the shipping app's order; any other after them.
+-- What the page's filter looks for: a name, a key, a group.
+local query = ui.state("settings_shortcuts_query", "")
+
+local function trimmed(s: string): string
+	return string.match(s, "^%s*(.-)%s*$") or ""
+end
+
+-- The person's own rules, as they stand (read, so a row follows a rebind).
+local function own_map(): { [string]: { key: string?, when: string? } }
+	local s = shell_keymap()
+	if not (s and s.overrides) then
+		return {}
+	end
+	return s.overrides:get()
+end
+
+-- The key a rule has of its own: the person's own, or Nia's ("" for none).
+local function key_of(k: Key, map: { [string]: { key: string?, when: string? } }): string
+	local own = map[k.id]
+	if own and own.key ~= nil then
+		return own.key
+	end
+	return k.key or ""
+end
+
+-- Whether the filter leaves a shortcut.
+local function matches(k: Key, own: string, q: string): boolean
+	if q == "" then
+		return true
+	end
+	local hay = string.lower(`{title_of(k)} {own} {k.group or ""}`)
+	return string.find(hay, q, 1, true) ~= nil
+end
+
+-- The groups, in the shipping app's order; any other after them. Only the
+-- shortcuts with a key of their own (Nia's, or the person's: one given a key
+-- in the dialog above shows among them), and the ones the filter leaves.
 local ORDER = { "Sessions", "Panels", "Go", "App" }
 
-local function grouped(): { { name: string, keys: { Key } } }
+local function grouped(q: string, map: { [string]: { key: string?, when: string? } }): { Group }
 	local by: { [string]: { Key } } = {}
 	local names: { string } = {}
-	for _, k in keys() do
-		if k.key then
+	for _, k in rules() do
+		local own = key_of(k, map)
+		if own ~= "" and matches(k, own, q) then
 			local g = k.group or "App"
 			if not by[g] then
 				by[g] = {}
@@ -81,7 +128,7 @@ local function grouped(): { { name: string, keys: { Key } } }
 			table.insert(by[g], k)
 		end
 	end
-	local out = {}
+	local out: { Group } = {}
 	local seen: { [string]: boolean } = {}
 	for _, g in ORDER do
 		if by[g] then
@@ -97,10 +144,16 @@ local function grouped(): { { name: string, keys: { Key } } }
 	return out
 end
 
+-- The shortcuts the page shows now: the filter's, and the person's own keys
+-- with them.
+local groups = ui.computed(function(): { Group }
+	return grouped(string.lower(trimmed(query:get())), own_map())
+end)
+
 -- Each shortcut, searchable by its name and its group.
 do
 	local rows = {}
-	for _, k in keys() do
+	for _, k in rules() do
 		if k.key then
 			table.insert(rows, { key = `key_{k.id}`, title = title_message(k), section = group_message(k.group), terms = ui.t("settings.shortcuts.row_terms") })
 		end
@@ -159,18 +212,382 @@ local notice = ui.state("settings_shortcuts_notice", nil :: string?)
 -- Who holds a combination, by name: a shortcut of the shell's in the
 -- locale shown, else the command's id (a plugin's).
 local function owner_name(owner: string): string
-	local s = shell_keys()
+	local s = shell_keymap()
 	local k = if s then s.get(owner) else nil
 	return if k then title_of(k) else owner
 end
 
+-- The context a rule applies in, as Settings offers it: always, or one name
+-- or its negation at a time (`terminalFocus`, `!terminalFocus`) — most of
+-- what a rule needs. One written as an expression (the table's, or in
+-- `keymap.set_when` by hand) shows as it stands, and stays until another is
+-- picked.
+local when_states: { [string]: State<string> } = {}
+local function when_state(s: any, id: string): State<string>
+	local st = when_states[id]
+	if not st then
+		local rule = s.rule(id)
+		st = ui.state(`settings_shortcuts_when_{id}`, (if rule then rule.when else nil) or "")
+		when_states[id] = st
+	end
+	-- (The person's own rules, read: a condition written elsewhere — the
+	-- dialog, the file, the row's own choice — shows here. One effect a
+	-- build, as a row's anchor has.)
+	ui.effect(function()
+		if s.overrides then
+			s.overrides:get()
+		end
+		local now = s.rule(id)
+		local want = (if now then now.when else nil) or ""
+		if st:peek() ~= want then
+			st:set(want)
+		end
+	end)
+	return st
+end
+
+-- The choices there are: always, then each context and its negation. Made
+-- once a page, their names in English, as t3code's are: a condition is
+-- written with the name itself, so the two always agree.
+local CONTEXTS: { any }? = nil
+local function conditions(s: any): { any }
+	if CONTEXTS then
+		return CONTEXTS :: { any }
+	end
+	local out: { any } = { { value = "", label = "Always" } }
+	for _, c in s.CONTEXTS do
+		local name = s.context_title(c.name)
+		table.insert(out, { value = c.name, label = name })
+		table.insert(out, { value = `!{c.name}`, label = `Not {name}` })
+	end
+	CONTEXTS = out
+	return out
+end
+
+-- The choices, or none while the shell's table isn't there.
+local function context_list(): { any }?
+	local s = shell_keymap()
+	return if s and s.CONTEXTS then conditions(s) else nil
+end
+
+-- The choices, with the person's own written one among them when it is
+-- none of them (`terminalOpen && !terminalFocus`): shown as it stands.
+local function options_for(list: { any }, now: string): { any }
+	for _, o in list do
+		if o.value == now then
+			return list
+		end
+	end
+	local out = { { value = now, label = now } }
+	for _, o in list do
+		table.insert(out, o)
+	end
+	return out
+end
+
+-- The condition a rule has now ("" for none).
+local function when_of(s: any, id: string): string
+	local rule = s.rule(id)
+	return (if rule then rule.when else nil) or ""
+end
+
+-- The condition a rule applies in, on its own line under its name: "When"
+-- and the choice — a word and a chevron, as t3code draws it. A rule with one
+-- written out (`terminalOpen && !terminalFocus`) shows it as it stands.
+local function condition(k: Key, list: { any }?): Node?
+	local s = shell_keymap()
+	if not (list and s and s.rule and s.set_when) then
+		return nil
+	end
+	local id = k.id
+	local state = when_state(s, id)
+	return ui.row {
+		gap = "$space.2",
+		items = "center",
+		ui.text {
+			"When",
+			text_size = "$font.size.sm",
+			line_height = "$font.line.sm",
+			color = "$text.tertiary",
+		},
+		ds.Select {
+			value = state,
+			options = function(): { any }
+				return options_for(list, state:get())
+			end,
+			size = "sm",
+			-- (A word with a chevron, not a field: as t3code draws it. Named
+			-- for the shortcut it is on: a page of them says "When" thirty
+			-- times over.)
+			plain = true,
+			name = ui.t("settings.shortcuts.when.for", { name = title_of(k) }),
+			on_change = function(value: string)
+				notice:set(nil)
+				s.set_when(id, value)
+			end,
+		},
+	}
+end
+
+-- Giving a rule a condition: the shortcut, and where it applies — a
+-- common one from the list, or one written out (`terminalOpen &&
+-- !terminalFocus`). The rules' own conditions are shown, and changed, in
+-- their rows; this is for writing one by hand.
+local picking = ui.state("settings_shortcuts_picking", false)
+local pick_id = ui.state("settings_shortcuts_pick_id", "")
+local pick_when = ui.state("settings_shortcuts_pick_when", "")
+
+local function picker(list: { any }?): Node?
+	local s = shell_keymap()
+	if not (list and s and s.set_when and s.parses) then
+		return nil
+	end
+	return ds.Dialog {
+		open = picking,
+		title = ui.t("settings.shortcuts.when.title") :: any,
+		size = "sm",
+		confirm = {
+			label = ui.t("settings.shortcuts.when.confirm"),
+			-- (Kept open while what is written isn't a condition: the
+			-- field says so, and the dialog waits for a condition.)
+			keep_open = true,
+			on_click = function()
+				local id = pick_id:peek()
+				local when = pick_when:peek()
+				if id == "" then
+					picking:set(false)
+					return
+				end
+				if when ~= "" and not s.parses(when) then
+					return
+				end
+				notice:set(nil)
+				s.set_when(id, when)
+				picking:set(false)
+			end,
+		},
+		-- (Made as it opens: the shortcut it starts on is one without a
+		-- condition.)
+		build = function(): Node
+			local out: { any } = {}
+			local map = own_map()
+			local first: string? = nil
+			for _, k in rules() do
+				if key_of(k, map) ~= "" then
+					table.insert(out, { value = k.id, label = title_of(k) })
+					local rule = s.rule(k.id)
+					if not first and not (rule and rule.when and rule.when ~= "") then
+						first = k.id
+					end
+				end
+			end
+			pick_id:set(first or (if out[1] then out[1].value else ""))
+			pick_when:set(when_of(s, pick_id:peek()))
+			return ui.column {
+				gap = "$space.3",
+				ds.Select {
+					value = pick_id,
+					options = out,
+					label = ui.t("settings.shortcuts.when.shortcut"),
+					size = "sm",
+					w_full = true,
+					-- (Another shortcut: its own condition, to change.)
+					on_change = function(id: string)
+						pick_id:set(id)
+						pick_when:set(when_of(s, id))
+					end,
+				},
+				ds.Select {
+					value = pick_when,
+					options = function(): { any }
+						return options_for(list, pick_when:get())
+					end,
+					label = ui.t("settings.shortcuts.when.context"),
+					size = "sm",
+					w_full = true,
+				},
+				ds.TextField {
+					value = pick_when,
+					label = ui.t("settings.shortcuts.when.expression"),
+					placeholder = ui.t("settings.shortcuts.when.expression_example"),
+					hint = ui.t("settings.shortcuts.when.expression_hint"),
+					size = "sm",
+					w_full = true,
+					-- (What is written is a condition or it is nothing: the
+					-- field says which, and the dialog waits.)
+					error = function(): string?
+						local now = pick_when:get()
+						if now == "" or s.parses(now) then
+							return nil
+						end
+						return ui.t("settings.shortcuts.when.bad"):get()
+					end,
+				},
+			}
+		end,
+	}
+end
+
+-- Adding a keybinding, from the page's head: the command, and the keys taken
+-- for it. A command with none of its own is where it starts; one already
+-- bound is rebound, refused as a row's recorder is when another holds them.
+local adding = ui.state("settings_shortcuts_adding", false)
+local add_id = ui.state("settings_shortcuts_add_id", "")
+local add_combo = ui.state("settings_shortcuts_add_combo", "")
+
+local function adder(): Node?
+	local s = shell_keymap()
+	if not (s and s.bind and s.owner and s.rule) then
+		return nil
+	end
+	return ds.Dialog {
+		open = adding,
+		title = ui.t("settings.shortcuts.add_title") :: any,
+		size = "sm",
+		confirm = {
+			label = ui.t("settings.shortcuts.add_confirm"),
+			keep_open = true,
+			on_click = function()
+				local id = add_id:peek()
+				local combo = add_combo:peek()
+				if id == "" or combo == "" then
+					return
+				end
+				local owner = s.owner(combo, id)
+				if owner then
+					notice:set(ui.t("settings.shortcuts.taken", { keys = Shortcut.shown(combo), name = owner_name(owner) }):get())
+					return
+				end
+				notice:set(nil)
+				s.bind(id, combo)
+				adding:set(false)
+			end,
+		},
+		-- (Made as it opens: the command it starts on, one without keys of
+		-- its own.)
+		build = function(): Node
+			local out: { any } = {}
+			local map = own_map()
+			local first: string? = nil
+			for _, k in rules() do
+				local own = key_of(k, map)
+				table.insert(out, {
+					value = k.id,
+					label = title_of(k),
+					description = if own == "" then ui.t("settings.shortcuts.no_key") else Shortcut.shown(own),
+				})
+				if not first and own == "" then
+					first = k.id
+				end
+			end
+			add_id:set(first or (if out[1] then out[1].value else ""))
+			add_combo:set("")
+			return ui.column {
+				gap = "$space.3",
+				ds.Select {
+					value = add_id,
+					options = out,
+					label = ui.t("settings.shortcuts.add_command"),
+					size = "sm",
+					w_full = true,
+					on_change = function(id: string)
+						add_id:set(id)
+					end,
+				},
+				Shortcut.Recorder {
+					value = function(): string
+						return add_combo:get()
+					end,
+					label = ui.t("settings.shortcuts.add_keys"),
+					on_listening = function(on: boolean)
+						if on then
+							notice:set(nil)
+							recording:set("adding")
+						elseif recording:peek() == "adding" then
+							recording:set(nil)
+						end
+					end,
+					on_change = function(combo: string)
+						add_combo:set(combo)
+					end,
+				},
+			}
+		end,
+	}
+end
+
+-- The page's head, as t3code has it: a filter over the shortcuts, a way to
+-- add one, and the file they are kept in — one strip, its edge round them
+-- all.
+local function toolbar(): Node
+	local s = shell_keymap()
+	local can_add = s and s.bind and s.owner and s.rule
+	return ui.row {
+		w_full = true,
+		rounded = "$radius.xl",
+		border = 1,
+		border_color = "$nia.settings.edge",
+		p = "$space.2",
+		gap = "$space.2",
+		items = "center",
+		ds.SearchField {
+			value = query,
+			placeholder = ui.t("settings.shortcuts.search") :: any,
+			name = ui.t("settings.shortcuts.search") :: any,
+			size = "md",
+			w_full = true,
+			grow = 1,
+		},
+		if can_add
+			then ds.Button {
+				ds.Icon { name = "plus", size = 16 },
+				ui.t("settings.shortcuts.add"),
+				tone = "secondary",
+				size = "md",
+				-- (An edge, as the head's own: the button reads as a frame
+				-- beside the field, not a wash on the page.)
+				border = 1,
+				border_color = "$nia.field.edge",
+				on_click = function()
+					notice:set(nil)
+					adding:set(true)
+				end,
+			}
+			else nil,
+		ds.IconButton {
+			icon = "file-code",
+			label = ui.t("settings.shortcuts.open_file") :: any,
+			size = "md",
+			tone = "normal",
+			border = 1,
+			border_color = "$nia.field.edge",
+			-- (A box of the field's height, its edge with it, so the three
+			-- stand as tall as one another.)
+			rounded = "$radius.lg",
+			w = "$control.height",
+			h = "$control.height",
+			on_click = function()
+				-- (Settings' way to the host, so a fixture answers it: the file
+				-- is kept in the data dir the host knows.)
+				local ok, err = pcall(host.invoke, "nia.keybindings.open")
+				if not ok then
+					notice:set(tostring(err))
+				end
+			end,
+		},
+	}
+end
+
 -- `id`'s keys: Reset while rebound, then its recorder.
 local function binding(k: Key): Node
-	local s = shell_keys()
-	if not (s and s.combo) then
+	local s = shell_keymap()
+	if not (s and s.overrides) then
 		return ds.Kbd { keys = k.key :: string }
 	end
 	local id = k.id
+	local function keys(): string
+		return key_of(k, own_map())
+	end
 	return ui.row {
 		gap = "$space.2",
 		items = "center",
@@ -181,7 +598,7 @@ local function binding(k: Key): Node
 			tone = "ghost",
 			size = "sm",
 			label = function(): string
-				return ui.t("settings.shortcuts.reset_label", { name = title_of(k), keys = Shortcut.shown(k.key :: string) }):get()
+				return ui.t("settings.shortcuts.reset_label", { name = title_of(k), keys = Shortcut.shown(keys()) }):get()
 			end,
 			on_click = function()
 				notice:set(nil)
@@ -191,9 +608,7 @@ local function binding(k: Key): Node
 		-- (While it records, every key comes to it, a command's ⌘B included:
 		-- ds/shortcut_recorder's `capture_keys`.)
 		Shortcut.Recorder {
-			value = function(): string
-				return s.combo(id)
-			end,
+			value = keys,
 			label = function(): string
 				return title_of(k)
 			end :: any,
@@ -218,15 +633,37 @@ local function binding(k: Key): Node
 	}
 end
 
+-- One group's section.
+local function section(g: Group, _i: number, now: State<Group>): Node
+	local name = now:get().name
+	local rows: { Node } = {}
+	for _, k in now:get().keys do
+		table.insert(rows, search.anchor(`key_{k.id}`, ds.Settings.Row {
+			label = function(): string
+				return title_of(k)
+			end,
+			-- (Where it applies, under its name: t3code's "When".)
+			under = condition(k, context_list()),
+			control = binding(k),
+		}))
+	end
+	return ds.Settings.Section {
+		title = ui.computed(function(): string
+			return group_of(name)
+		end) :: any,
+		ds.Settings.Group(rows :: any),
+	}
+end
+
 -- Restore defaults: every shortcut back as Nia has it, shown while any
 -- is rebound.
 local function restore(): Node?
-	local s = shell_keys()
+	local s = shell_keymap()
 	if not (s and s.reset_all) then
 		return nil
 	end
 	return ui.show(function(): boolean
-		return next(s.bound:get()) ~= nil
+		return next(s.overrides:get()) ~= nil
 	end, ds.Button {
 		tone = "ghost",
 		size = "sm",
@@ -239,39 +676,85 @@ local function restore(): Node?
 	})
 end
 
+-- The file the person's own rules are kept in too (keybindings.json,
+-- src/keybindings.rs): said where they're set, for one written by hand.
+local function where_file(): Node?
+	local s = shell_keymap()
+	if not (s and s.file_path) then
+		return nil
+	end
+	return ui.show(function(): boolean
+		return s.file_path() ~= ""
+	end, ui.text {
+		function(): string
+			return ui.t("settings.shortcuts.file", { path = s.file_path() }):get()
+		end,
+		px = ds.Settings.inset(),
+		text_size = "$font.size.sm",
+		line_height = "$font.line.sm",
+		color = "$text.tertiary",
+		wrap = true,
+	})
+end
+
 function M.view(): Node
-	local sections: { Node } = {}
-	for _, g in grouped() do
-		local rows: { Node } = {}
-		for _, k in g.keys do
-			table.insert(rows, search.anchor(`key_{k.id}`, ds.Settings.Row {
-				label = function(): string
-					return title_of(k)
-				end,
-				control = binding(k),
-			}))
-		end
-		local name = g.name
-		table.insert(sections, ds.Settings.Section {
-			title = ui.computed(function(): string
-				return group_of(name)
-			end) :: any,
-			ds.Settings.Group(rows :: any),
-		})
-	end
-	local appshot_section = appshot()
-	if appshot_section then
-		table.insert(sections, appshot_section)
-	end
-	if #sections == 0 then
-		table.insert(sections, ds.EmptyState {
+	local s = shell_keymap()
+	local list = context_list()
+	local body: { Node } = { toolbar() }
+	-- (The shortcuts the filter leaves, their groups as t3code's list has
+	-- them.)
+	table.insert(body, ui.each(groups, section, {
+		key = function(g: Group): string
+			return g.name
+		end,
+		w_full = true,
+		gap = "$space.6",
+	}))
+	if #rules() == 0 then
+		table.insert(body, ds.EmptyState {
 			icon = "keyboard",
 			title = ui.t("settings.shortcuts.empty_title") :: any,
 			body = ui.t("settings.shortcuts.empty_body") :: any,
 			size = "sm",
 		})
+	else
+		-- (Something is looked for that no shortcut has.)
+		table.insert(body, ui.show(function(): boolean
+			return #groups:get() == 0
+		end, ds.EmptyState {
+			icon = "search",
+			title = ui.t("settings.shortcuts.nothing_found") :: any,
+			body = ui.t("settings.shortcuts.nothing_found_body") :: any,
+			size = "sm",
+		}))
 	end
-	return ds.Settings.Page {
+	local appshot_section = appshot()
+	if appshot_section then
+		table.insert(body, appshot_section)
+	end
+	local where = where_file()
+	if where then
+		table.insert(body, where)
+	end
+	-- (Giving a rule a condition by hand: from the page's foot; a rule's
+	-- own shows its choices in its row.)
+	local foot: { Node } = {}
+	if list then
+		table.insert(foot, ds.Button {
+			ui.t("settings.shortcuts.when.add"),
+			tone = "ghost",
+			size = "sm",
+			on_click = function()
+				notice:set(nil)
+				picking:set(true)
+			end,
+		})
+	end
+	local restored = restore()
+	if restored then
+		table.insert(foot, restored)
+	end
+	local page = ds.Settings.Page {
 		title = ui.t("settings.shortcuts.title") :: any,
 		-- (While one records, how to stop; a refusal, whose it is.)
 		description = function(): string
@@ -280,9 +763,24 @@ function M.view(): Node
 			end
 			return notice:get() or ui.t("settings.shortcuts.description"):get()
 		end :: any,
-		trail = restore(),
-		table.unpack(sections),
+		trail = if #foot > 0 then ui.row { gap = "$space.2", items = "center", table.unpack(foot) } else nil,
+		table.unpack(body),
 	}
+	local dialogs: { Node } = {}
+	local dialog = picker(list)
+	if dialog then
+		table.insert(dialogs, dialog)
+	end
+	local add_dialog = adder()
+	if add_dialog then
+		table.insert(dialogs, add_dialog)
+	end
+	if #dialogs == 0 then
+		return page
+	end
+	-- (The page, and over it the dialog: one it must answer, as the page
+	-- holds the keys.)
+	return ui.column { w_full = true, grow = 1, min_h = 0, relative = true, page, table.unpack(dialogs) }
 end
 
 return M

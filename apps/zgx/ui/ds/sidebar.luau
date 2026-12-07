@@ -62,6 +62,8 @@ local locale = require("@self/locale")
 local SessionRow = require("@self/session_row")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
+-- (Which field has the keyboard, for the app's rules: ds/focus.)
+local Focus = require("@self/focus")
 
 -- The page's split chats (screens/shell/split, which keeps these):
 -- the chats side by side now, each row of theirs selected; and whether a
@@ -1399,7 +1401,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		local headline = SessionRow.title(cur, strong, one_line)
 		local title: Node = ui.show(
 			editing,
-			ui.input(EditorMenu.on({
+			ui.input(Focus.editable(EditorMenu.on({
 				value = draft,
 				label = locale.t("ds.sidebar.session_name"),
 				placeholder = locale.t("ds.sidebar.session_name"),
@@ -1446,7 +1448,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					end
 					ui.after(16, take)
 				end,
-			})),
+			}))),
 			headline
 		)
 		-- Its project's tile, while its list isn't grouped by project (made
@@ -3592,7 +3594,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end,
 			ui.show(
 				editing,
-				ui.input(EditorMenu.on({
+				ui.input(Focus.editable(EditorMenu.on({
 					value = name,
 					label = locale.t("ds.sidebar.section_name"),
 					placeholder = locale.t("ds.sidebar.section_name"),
@@ -3624,7 +3626,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 							el:focus()
 						end)
 					end,
-				})),
+				}))),
 				FadeText {
 					function(): string
 						return sec_now().name

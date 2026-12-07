@@ -58,6 +58,8 @@ local IconButton = IconButtonModule.IconButton
 local Rail = require("@self/rail")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
+-- (Which field has the keyboard, for the app's rules: ds/focus.)
+local Focus = require("@self/focus")
 
 export type Status = "modified" | "added" | "untracked" | "renamed" | "deleted" | "conflict" | "ignored"
 
@@ -2099,7 +2101,7 @@ local function component(props: Props): Node
 			grow = 1,
 			min_w = 0,
 			relative = true,
-			ui.input(EditorMenu.on({
+			ui.input(Focus.editable(EditorMenu.on({
 				ref = field,
 				value = text,
 				label = if id == creating
@@ -2149,7 +2151,7 @@ local function component(props: Props): Node
 						end_rename(false)
 					end
 				end,
-			})),
+			}))),
 		}
 	end
 
@@ -2787,7 +2789,7 @@ local function component(props: Props): Node
 			bg = "$nia.secondary.bg",
 			color = "$text.tertiary",
 			Icon { name = "search", size = 14 },
-			ui.input(EditorMenu.on({
+			ui.input(Focus.editable(EditorMenu.on({
 				ref = filter_ref,
 				value = filter,
 				label = locale.t("ds.file_tree.filter"),
@@ -2828,7 +2830,7 @@ local function component(props: Props): Node
 					end
 					return nil
 				end,
-			})),
+			}))),
 			ui.show(function(): boolean
 				return filter:get() ~= ""
 			end, ui.row {
