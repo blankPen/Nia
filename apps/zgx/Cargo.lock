@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "nia-cli"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -2815,11 +2815,11 @@ dependencies = [
 
 [[package]]
 name = "nia-env"
-version = "0.2.3"
+version = "0.2.4"
 
 [[package]]
 name = "nia-launch"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "nia-notify"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "objc",
  "sha2",
@@ -2836,18 +2836,18 @@ dependencies = [
 
 [[package]]
 name = "nia-plugin-guard"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "nia-preview-label"
-version = "0.2.3"
+version = "0.2.4"
 
 [[package]]
 name = "nia-proto"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "chrono",
  "pulldown-cmark 0.12.2",
@@ -2858,7 +2858,7 @@ dependencies = [
 
 [[package]]
 name = "nia-theme"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "nia-update"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "futures",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "nia-visual"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -2902,7 +2902,7 @@ dependencies = [
 
 [[package]]
 name = "nia-visual-gpu"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "nia-visual",
  "pollster",
@@ -2912,7 +2912,7 @@ dependencies = [
 
 [[package]]
 name = "nia-voice"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "cpal",
@@ -6657,7 +6657,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "ttf-parser",
 ]
