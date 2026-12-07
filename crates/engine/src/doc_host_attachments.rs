@@ -597,7 +597,16 @@ impl DocHost {
                     host.transfer_progress_set(&upload.upload_id, &upload.file_name, done, total);
                 }
             };
-            match attachment_store::put(&self.inner.http, &url, &bearer, bytes, progress).await {
+            match attachment_store::put(
+                &self.inner.http,
+                &url,
+                &bearer,
+                edge.group_key_source().as_deref(),
+                bytes,
+                progress,
+            )
+            .await
+            {
                 Ok(()) => {
                     tracing::info!(chat = %send.chat_id, upload = %upload.upload_id, bytes = total,
                         "attachment stored for its Cloud machine");
@@ -761,9 +770,14 @@ impl DocHost {
         let mut backoff = TRANSFER_BACKOFF_BASE;
         loop {
             let found = match edge.bearer().await {
-                Ok(bearer) => attachment_store::get(&self.inner.http, &url, &bearer)
-                    .await
-                    .map(|fetched| (fetched, bearer)),
+                Ok(bearer) => attachment_store::get(
+                    &self.inner.http,
+                    &url,
+                    &bearer,
+                    edge.group_key_source().as_deref(),
+                )
+                .await
+                .map(|fetched| (fetched, bearer)),
                 Err(err) => Err(format!("no token: {err}")),
             };
             let failure = match found {

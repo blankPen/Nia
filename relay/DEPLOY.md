@@ -14,8 +14,11 @@ group key (`README.md` has the API).
 - For devices that are not on the same machine: a **domain name and TLS**. The
   client turns `https://…` into `wss://…` for sockets, and devices authenticate
   with a signed JWT in the `Authorization` header (or `?token=` on sockets), so
-  plain HTTP over the internet would leak the token. Terminate TLS at a reverse
-  proxy and keep the relay itself on loopback.
+  plain HTTP over the internet would leak the pairing code and the token.
+  Terminate TLS at a reverse proxy and keep the relay itself on loopback.
+  Plain HTTP is still *accepted* — the address is the deployment's own to
+  choose — but the engine logs a warning and the desktop app marks the
+  address; see "If the relay has no TLS" below.
 
 ## Quick start (one machine)
 
@@ -72,7 +75,7 @@ nia-relay systemd-unit --user nia --data-dir /var/lib/nia \
   | sudo tee /etc/systemd/system/nia-relay.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now nia-relay
-curl -s http://127.0.0.1:28641/health   # {"ok":true,"service":"nia-relay"}
+curl -s http://127.0.0.1:28641/health   # {"ok":true,"service":"nia-relay","version":"0.3.0"}
 journalctl -u nia-relay -f            # logs
 ```
 
@@ -92,6 +95,14 @@ User=nia
 Group=nia
 WorkingDirectory=/var/lib/nia
 ExecStart=/usr/bin/node /usr/local/lib/node_modules/nia-relay/dist/bin/nia-relay.js --host 127.0.0.1 --port 28641 --db /var/lib/nia/relay.sqlite
+# Behind the TLS proxy every device arrives from 127.0.0.1, so the pairing
+# throttle (which is keyed on the client address) would put the whole relay in
+# one bucket. The proxy sets X-Forwarded-For; trust it for that key only.
+Environment=NIA_RELAY_TRUST_PROXY=1
+# The counters behind /metrics are content-free, but they still say how big
+# the deployment is. Set a token and put it in front of the route:
+#   Environment=NIA_RELAY_METRICS_TOKEN=<a long random string>
+# then fetch it with `Authorization: Bearer <that string>`.
 Restart=on-failure
 RestartSec=3
 # The relay keeps ciphertext only, but it is still the one place devices trust:
@@ -175,6 +186,25 @@ environment, when set, still wins over the file. `NIA_EDGE_URL` and, for the
 desktop app, `NIA_ZGX_EDGE` are accepted as legacy names for the same thing.
 
 Firewall: expose **443 only**; the relay stays bound to `127.0.0.1`.
+
+### If the relay has no TLS
+
+The clients talk to a plain-`http` relay as configured: the address is the
+deployment's own to choose, and a self-hosted relay behind a tunnel or on a
+private network often has no TLS in front of it. Nothing is refused.
+
+What that costs is worth knowing: the **match code** (crossing at
+`POST /pair/join`) and every device's **bearer JWT** travel in the clear, so
+anyone on the path can read them, redeem a code themselves, or act as a
+device. The chat payloads are still sealed with the group key, so their
+contents stay unreadable — the secrets above are the exposure. The engine
+logs a warning at startup and the desktop app's Settings → Devices marks the
+address; a relay on **this** machine (`127.0.0.1`, `localhost`, `::1`) is not
+marked, since its traffic never leaves the machine.
+
+Put TLS in front of the relay when it is reachable from another network; the
+match code and the tokens are worth it. Caddy or nginx in front of the
+`127.0.0.1` bind is enough (see above).
 
 ## Data and backup
 

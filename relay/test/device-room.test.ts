@@ -266,7 +266,7 @@ describe("device room frames", () => {
   });
 });
 
-describe("device room status and sidecars", () => {
+describe("device room status", () => {
   it("reports host connectivity to paired devices only", async (t) => {
     const ctx = await context();
     t.after(() => ctx.relay.close());
@@ -290,7 +290,7 @@ describe("device room status and sidecars", () => {
     host.close();
   });
 
-  it("stores host-published sidecars; only the device writes, members read", async (t) => {
+  it("has no plaintext sidecar slot to publish into", async (t) => {
     const ctx = await context();
     t.after(() => ctx.relay.close());
     const url = `${ctx.base}/device/${ctx.a.deviceId}/sidecar/repos`;
@@ -302,28 +302,13 @@ describe("device room status and sidecars", () => {
       },
       body: JSON.stringify({ repos: [{ name: "nia" }] }),
     });
-    assert.equal(published.status, 200);
+    // The relay used to keep these in the clear; the route is gone.
+    assert.equal(published.status, 404);
 
     const read = await fetch(url, {
       headers: { authorization: `Bearer ${token(ctx, ctx.b)}` },
     });
-    assert.equal(read.status, 200);
-    assert.deepEqual(await read.json(), { repos: [{ name: "nia" }] });
-
-    const foreign = await fetch(url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${token(ctx, ctx.b)}`,
-      },
-      body: JSON.stringify({ repos: [] }),
-    });
-    assert.equal(foreign.status, 403);
-
-    const missing = await fetch(`${ctx.base}/device/${ctx.a.deviceId}/sidecar/absent`, {
-      headers: { authorization: `Bearer ${token(ctx, ctx.b)}` },
-    });
-    assert.equal(missing.status, 404);
+    assert.equal(read.status, 404);
   });
 
   it("claims only the room's own device", async (t) => {

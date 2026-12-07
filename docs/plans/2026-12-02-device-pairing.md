@@ -10,11 +10,16 @@
 >
 > **Revision (2026-12-05, settled):** the three-step flow (A shows a code → B
 > types it → A approves) is gone. **Holding the right code is the permission**;
-> there is nobody to approve. The code is a **six-digit match code** — short
-> enough to read out and type, so the QR code is gone too. The code is never
-> sent to the relay: the relay stores only a PBKDF2 verifier, and the group key
-> is agreed between the two devices (X25519), so a leaked code buys a seat, not
-> the contents. The default relay is `http://49.235.61.172:27641/`.
+> there is nobody to approve. The code is an **eighteen-digit match code** —
+> still short enough to read out and type, so the QR code is gone too. (It was
+> six digits until the 2026-12-07 audit: six are a million guesses, and a
+> million is a dictionary for whoever holds the relay's database.) The code
+> is never sent to the relay: the relay stores only a PBKDF2 verifier, and the
+> group key is agreed between the two devices (X25519), so a leaked code buys
+> a seat, not
+> the contents. The default relay is `http://49.235.61.172:27641/`, used over
+> plaintext as configured; the client warns about it (see
+> `docs/design/relay-encryption-audit.md`, C8).
 
 ## Status
 
@@ -28,11 +33,9 @@ group); and **the chat2 payloads are sealed with the group's key**, so the
 relay stores ciphertext only. The Node relay carries every room, chat2
 included (76 tests).
 
-Still open: the **registry room's metadata** (chat titles, device lists)
-still travels in the clear — only the chat payloads (rows, pushes,
-checkpoints) are sealed; and two surfaces the hosted edge used to carry have no
-relay route yet — `/plugin-keys` (plugin authorship reads as unknown until a
-directory exists) and error telemetry (now opt-in through `NIA_TELEMETRY_URL`).
+Still open: two surfaces the hosted edge used to carry have no relay route yet —
+`/plugin-keys` (plugin authorship reads as unknown until a directory exists) and
+error telemetry (now opt-in through `NIA_TELEMETRY_URL`).
 The WorkOS account path still compiles in the engine/client, but no server
 answers it; the mobile library and both apps no longer carry it.
 
@@ -48,14 +51,14 @@ as the override (see `relay/DEPLOY.md`).
 | 1 — Node relay: device auth, `/pair/*`, key delivery | **done** | `relay/` |
 | 2 — rooms ported to Node | **done**: registry, device and chat2 rooms | `relay/src/registry-room.ts`, `relay/src/device-room.ts`, `relay/src/chat-room.ts` |
 | 3 — client sync on `group_id` | **done on the payload surface**: pairing is the default identity, `groups/<group>/<device>` profiles, pairing RPCs, and **the group key seals every row, push and checkpoint** (AES-256-GCM envelope, versioned); the registry room's metadata is still plain | `crates/engine/src/pairing.rs`, `crates/engine/src/auth.rs`, `crates/sync/src/cipher.rs`, `crates/sync/src/chat_client.rs` |
-| 4 — zgx/UIs | **done**: onboarding pairing screen, Settings → Devices (six-digit code, join, revoke, the device's name, the relay's state as a mark), localised; the code is read out or typed, there is nothing to scan | `apps/zgx/ui/screens/onboarding/signin.luau`, `apps/zgx/ui/screens/settings/devices.luau` |
+| 4 — zgx/UIs | **done**: onboarding pairing screen, Settings → Devices (eighteen-digit code, join, revoke, the device's name, the relay's state as a mark), localised; the code is read out or typed, there is nothing to scan | `apps/zgx/ui/screens/onboarding/signin.luau`, `apps/zgx/ui/screens/settings/devices.luau` |
 | 5 — delete WorkOS/org code, migrate data | **Rust/zgx/mobile/edge done**: engine, CLI, zgx, launch/cli env, RPC surface; the mobile library and both apps carry no account/org path (a debug-only dev bearer remains); data migration with the legacy-group proposal and the local→group adoption; the Workers edge is deleted, and the CLI/app default to the configurable relay endpoint | — |
 | 6 — iOS/Android | **done**: the mobile library exposes device, code, join, collect, peers, revoke and unpair; both apps sign in by pairing (`PairingViewController.swift`, `PairingScreen.kt`) | `crates/mobile/src/client_ffi/pairing.rs` |
 
 What exists now:
 
 - `crates/client/src/pairing.rs` — `DeviceIdentity` (Ed25519 + X25519, persisted
-  as `device.json` mode 0600), `MatchCode` (six digits, generated on the
+  as `device.json` mode 0600), `MatchCode` (eighteen digits, generated on the
   device), `GroupKey`/`WrappedKey` (X25519 + HKDF-SHA256 + AES-256-GCM), the
   self-signed relay JWT, and async clients for every `/pair/*` endpoint.
 - `relay/` — the Node process: `node:http` + `node:sqlite`, no npm dependencies,
@@ -80,10 +83,10 @@ What exists now:
 
 ### The match-code protocol (2026-12-05)
 
-A **six-digit code** is all the user handles. There are two ways round, and
+An **eighteen-digit code** is all the user handles. There are two ways round, and
 either device may take either:
 
-1. **Open.** A device makes a code: `match = random(6 digits)`, `salt =
+1. **Open.** A device makes a code: `match = random(18 digits)`, `salt =
    random(16 bytes)`, `verifier = PBKDF2-HMAC-SHA256(match, salt, 120 000)`.
    It registers `{verifier, salt, device_id, sign_pub, kex_pub, group_id}`
    with the relay (`POST /pair/register`); the code itself never leaves the
@@ -130,7 +133,7 @@ NIA_RELAY_URL=http://<relay> scripts/staging-app.sh
 # B: an engine of its own, with its own data dir
 export NIA_DATA_DIR=/tmp/nia-b NIA_IPC_PORT=27655
 export NIA_RELAY_URL=http://<relay>
-nia login      # type the six digits A shows; it joins and, if the group had
+nia login      # type the eighteen digits A shows; it joins and, if the group had
                # no key yet, agrees one with A
 nia headless   # it stays in the group, so A can reach its data
 ```
@@ -175,14 +178,17 @@ No users, no emails, no passwords, no organizations, no invitations.
   X25519 key for group-key wrapping.
 - **group_id** — created by a successful pairing; a device may belong to several
   groups.
-- **match code** — six digits, generated **on the device**, valid for ten
-  minutes and once. The relay holds only `PBKDF2(code, salt)`; the group's key
-  is X25519 between the two devices, so the code is a way in, not the contents.
+- **match code** — eighteen digits (10¹⁸ guesses), generated **on the device**,
+  valid for ten minutes and once. The relay holds only `PBKDF2(code, salt)`;
+  the group's key is X25519 between the two devices, so the code is a way in,
+  not the contents. (Six digits — a million guesses — are a dictionary for
+  whoever holds the relay's database; see `docs/design/relay-encryption-audit.md`
+  C2. Codes minted before the width changed stay joinable until they expire.)
 
 ```
 Device A                     Node relay                     Device B
   |                            |                              |
-  | local: match = 6 digits    |                              |
+  | local: match = 18 digits   |                              |
   | local: verifier =          |                              |
   |   PBKDF2(match, salt)      |                              |
   |-- POST /pair/register ---->|  {verifier, salt, A_pubkeys, |
@@ -196,8 +202,9 @@ Device A                     Node relay                     Device B
 ```
 
 Because the code never reaches the relay and each code has its own salt, the
-relay cannot replay one from its tables; a rate limit is what stops a guess
-from walking the six digits. The opener need not be online when the other
+relay cannot replay one from its tables; eighteen digits are out of reach of
+enumeration even for whoever holds the database, and a rate limit is what
+stops guesses walking a code online. The opener need not be online when the other
 device joins: the joiner agrees the key with the opener's published X25519 key.
 When the group already has a key (a later joiner), the joiner waits at
 `awaiting_key` until a member wraps the key and leaves it for it.
@@ -228,7 +235,7 @@ key_delivery (id PK, device_id /* addressee */, group_id, wrapped_key,
 
 No private key material ever reaches the relay, and no code does either: the
 relay stores the stretched verifier and a per-code salt, and nothing that can
-be knotted back into the six digits.
+be knotted back into the eighteen digits.
 
 ### API
 
@@ -237,6 +244,8 @@ POST /pair/register    { verifier, salt, device, group } -> opens a group with a
 POST /pair/join        { code }  -> { group_id, peer_device_id, peer_kex_pub,
                                       needs_key, expires_at }
 POST /pair/name        { name }
+POST /pair/attest      (auth: device) { kex_pub, kex_sig } -> refreshes this
+                          device's key attestation (no code, no membership)
 GET  /pair/peers       (auth: device) -> [{ device_id, name, last_seen, kex_pub }]
 POST /pair/revoke      { device_id } -> rotates group key (see Security)
 POST /pair/key         { deliveries: [{ device_id, group_id, wrapped_key }] }
@@ -300,7 +309,7 @@ Room URLs keep their shape but the path segment becomes `group_id`:
 - `apps/zgx/src/engine/manager.rs`: drop staging/production split and
   `NIA_ZGX_ENGINE_PRODUCTION`.
 - `apps/zgx/src/carried_settings.rs`: remove org carry-over.
-- `apps/zgx/ui/`: Settings → Devices (own six-digit code with countdown, the
+- `apps/zgx/ui/`: Settings → Devices (own eighteen-digit code with countdown, the
   other device's code to join, paired devices, revoke).
 
 ### iOS / Android
@@ -319,12 +328,14 @@ Room URLs keep their shape but the path segment becomes `group_id`:
   (AES-256-GCM, `WrappedKey`) by a member; the relay carries the ciphertext.
 - Revocation: new group key generated by the revoking device, wrapped to every
   remaining member; the revoked device is removed from membership and every room.
-- Match code: six digits, 10-minute expiry, single-use, rate-limited at the
-  relay. The relay stores `PBKDF2-HMAC-SHA256(code, salt, 120 000)` with a
-  fresh 16-byte salt per code, never the code — a leaked verifier table does
-  not yield codes to replay. Six digits is 10⁶ guesses against a rate-limited
-  endpoint inside ten minutes, which is why holding the right code is treated
-  as the permission (the decision on 2026-12-05): no approval step.
+- Match code: eighteen digits, 10-minute expiry, single-use, rate-limited at
+  the relay. The relay stores `PBKDF2-HMAC-SHA256(code, salt, 120 000)` with a
+  fresh 16-byte salt per code, never the code — 10¹⁸ guesses put the code out
+  of reach of anyone holding the verifier table. Online guessing is 10¹⁸
+  against a rate-limited endpoint inside ten minutes, which is why holding the
+  right code is treated as the permission (the decision on 2026-12-05): no
+  approval step. Codes minted before the width changed (six digits) are still
+  accepted until they expire.
 - Relay sees: device ids, public keys, group membership, ciphertext, timing. It
   does not see: any private key, group key, match code, chat content, file
   content.

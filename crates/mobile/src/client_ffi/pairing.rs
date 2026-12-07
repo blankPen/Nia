@@ -1,8 +1,9 @@
 //! Pairing for the mobile apps (`docs/plans/2026-12-02-device-pairing.md`).
 //!
 //! A phone has no account: it holds a device identity (`device.json`, mode
-//! 0600), shows a six-digit match code the other device types in, and joins
-//! the group the code names. Nobody approves it — the code is the permission.
+//! 0600), shows an eighteen-digit match code the other device types in, and
+//! joins the group the code names. Nobody approves it — the code is the
+//! permission.
 //!
 //! The code is a ticket, not a key: the group's key is agreed between the two
 //! devices with X25519, so the relay never holds it and a code that leaks
@@ -51,7 +52,7 @@ pub struct PairingDevice {
 /// A match code to read out or type in.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PairingCodeView {
-    /// The six digits.
+    /// The eighteen digits (minted before the width changed: six).
     pub code: String,
     /// The group the code opens.
     pub group_id: String,
@@ -242,7 +243,7 @@ pub fn pairing_device(identity_dir: String, _relay_url: String) -> CoreResult<Pa
     })
 }
 
-/// Open a group with a six-digit match code, to read out or type in.
+/// Open a group with an eighteen-digit match code, to read out or type in.
 ///
 /// The code is registered with the relay, which keeps only its stretched
 /// verifier: whoever types the code is let in, and the relay still cannot
@@ -736,9 +737,9 @@ mod tests {
     }
 
     #[test]
-    fn a_match_code_is_six_digits() {
+    fn a_match_code_is_eighteen_digits() {
         let code = zc::pairing::MatchCode::generate();
-        assert_eq!(code.as_str().len(), 6, "a match code is six digits");
+        assert_eq!(code.as_str().len(), 18, "a match code is eighteen digits");
         assert!(code.as_str().bytes().all(|byte| byte.is_ascii_digit()));
         // A code read aloud is written down as it is spoken.
         let spoken = zc::pairing::MatchCode::parse(&format!(" {} ", code.as_str()))

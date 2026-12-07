@@ -2,7 +2,7 @@
 // client (crates/client/src/pairing.rs) mints.
 
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { fingerprint, hex, matchCodeVerifier } from "../src/pair-code.ts";
+import { fingerprint, hex, kexAttestationMessage, matchCodeVerifier } from "../src/pair-code.ts";
 
 const ED25519_TTL = 600;
 
@@ -15,6 +15,8 @@ export interface TestDevice {
   deviceId: string;
   signPub: string;
   kexPub: string;
+  /** The Ed25519 signature binding `kexPub` to this device's identity. */
+  kexSig: string;
   signKey: KeyObject;
 }
 
@@ -22,10 +24,13 @@ export function newDevice(): TestDevice {
   const signing = generateKeyPairSync("ed25519");
   const agreement = generateKeyPairSync("x25519");
   const signPub = rawPublic(signing.publicKey);
+  const kexPub = rawPublic(agreement.publicKey);
+  const kexSig = sign(null, kexAttestationMessage(kexPub), signing.privateKey);
   return {
     deviceId: hex(fingerprint(signPub)),
     signPub: hex(signPub),
-    kexPub: hex(rawPublic(agreement.publicKey)),
+    kexPub: hex(kexPub),
+    kexSig: hex(kexSig),
     signKey: signing.privateKey,
   };
 }
@@ -48,7 +53,7 @@ export function relayJwt(device: TestDevice, audience: string, now: number, ttl 
 export interface MatchCodeOptions {
   groupId: string;
   now: number;
-  /** The six digits; defaults to one fixed code. */
+  /** The match code's digits; defaults to one fixed code. */
   code?: string;
   /** The salt the code is stretched with. */
   salt?: Buffer;
@@ -78,8 +83,20 @@ export function registerBody(
     device_id: device.deviceId,
     sign_pub: device.signPub,
     kex_pub: device.kexPub,
+    kex_sig: device.kexSig,
     name: `device-${device.deviceId.slice(0, 4)}`,
   };
+}
+
+/**
+ * A fresh key-agreement key for `device`, attested by its own signing key:
+ * what `POST /pair/attest` publishes.
+ */
+export function rotateKex(device: TestDevice): { kex_pub: string; kex_sig: string } {
+  const agreement = generateKeyPairSync("x25519");
+  const kexPub = rawPublic(agreement.publicKey);
+  const kexSig = sign(null, kexAttestationMessage(kexPub), device.signKey);
+  return { kex_pub: hex(kexPub), kex_sig: hex(kexSig) };
 }
 
 /** The body a device posts to join with a typed code. */
@@ -89,6 +106,7 @@ export function joinBody(device: TestDevice, code: string): Record<string, unkno
     device_id: device.deviceId,
     sign_pub: device.signPub,
     kex_pub: device.kexPub,
+    kex_sig: device.kexSig,
     name: `device-${device.deviceId.slice(0, 4)}`,
   };
 }

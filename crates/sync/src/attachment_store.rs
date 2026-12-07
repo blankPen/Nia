@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use nia_doc::{QueuedMessage, SessionCommandPayload};
 
+use crate::cipher::{GroupKeySource, open_with, seal_with};
+
 /// The edge's cap (attachment-blobs.ts) and the engine's assembled-upload cap
 /// (uploads.rs `MAX_BYTES`).
 pub const MAX_STORED_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
@@ -191,13 +193,21 @@ fn put_status_error(status: u16) -> Option<PutError> {
 }
 
 /// Store one file. `progress` hears the bytes handed to the socket.
+///
+/// With a `key` the bytes are sealed first: the relay stores an envelope, not
+/// the file. `progress` and the size cap see the sealed object (a few bytes
+/// larger than the plaintext).
 pub async fn put(
     http: &reqwest::Client,
     url: &str,
     bearer: &str,
+    key: Option<&dyn GroupKeySource>,
     bytes: Vec<u8>,
     progress: impl Fn(u64) + Send + Sync + 'static,
 ) -> Result<(), PutError> {
+    let bytes = seal_with(key, &bytes).map_err(|err| {
+        PutError::Permanent(format!("could not seal the file: {err}"))
+    })?;
     let total = bytes.len() as u64;
     if total > MAX_STORED_ATTACHMENT_BYTES {
         return Err(PutError::Permanent(
@@ -232,9 +242,15 @@ pub async fn put(
     }
 }
 
-/// Download one file, checked against the checksum it was stored with.
-/// `Err` is worth retrying; [`Fetched::Absent`] is an answer.
-pub async fn get(http: &reqwest::Client, url: &str, bearer: &str) -> Result<Fetched, String> {
+/// Download one file, checked against the checksum it was stored with, then
+/// opened with the group key. A plaintext file stored before sealing is read
+/// as it is; a sealed one under another key is refused. `Err` is worth
+/// retrying; [`Fetched::Absent`] is an answer.
+pub async fn get(    http: &reqwest::Client,
+    url: &str,
+    bearer: &str,
+    key: Option<&dyn GroupKeySource>,
+) -> Result<Fetched, String> {
     let response = http
         .get(url)
         .bearer_auth(bearer)
@@ -265,7 +281,17 @@ pub async fn get(http: &reqwest::Client, url: &str, bearer: &str) -> Result<Fetc
     {
         return Err("downloaded bytes don't match their checksum".into());
     }
-    Ok(Fetched::Bytes(body.to_vec()))
+    // A file stored before sealing (or by an unpaired device) is plaintext:
+    // it cannot open under the key, and no client writes one any more, so
+    // read it as it is rather than losing the user's older attachments. A
+    // sealed file under another key still fails (it looks sealed).
+    let body = if crate::cipher::is_sealed(&body) {
+        open_with(key, &body)
+            .map_err(|err| format!("stored file could not be opened: {err}"))?
+    } else {
+        body.to_vec()
+    };
+    Ok(Fetched::Bytes(body))
 }
 
 /// Best-effort: the bucket's lifecycle rule catches a delete that never lands.

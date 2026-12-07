@@ -74,7 +74,7 @@ test("each device says whether it is there, in a green or red dot", function()
 	expect(app:has(`{PAGE} >> role:img "Online"`)).to_be(true)
 end)
 
-test("the match code is six digits in a dialog, to read out or copy", function()
+test("the match code is eighteen digits in a dialog, to read out or copy", function()
 	local app = open()
 	-- The code is minted on demand.
 	app:click(`{PAGE} >> role:button "View match code"`)
@@ -82,9 +82,11 @@ test("the match code is six digits in a dialog, to read out or copy", function()
 
 	local dialog = `role:dialog "This device's match code"`
 	expect(app:has(dialog)).to_be(true)
-	-- Six digits, one in each box.
-	for _, digit in { "4", "7", "2", "9", "1", "3" } do
-		expect(app:has(`{dialog} >> "{digit}"`)).to_be(true)
+	-- Eighteen digits, one in each box: rows of six.
+	for _, row in { { "4", "7", "2", "9", "1", "3" }, { "2", "8", "4", "1", "0", "5" }, { "7", "3", "6", "2", "9", "1" } } do
+		for _, digit in row do
+			expect(app:has(`{dialog} >> "{digit}"`)).to_be(true)
+		end
 	end
 	-- How long it is good for, and a way to copy it.
 	expect(app:tree(dialog):find("left", 1, true) ~= nil).to_be(true)
@@ -100,7 +102,8 @@ test("linking a device asks for the other device's code, and links it", function
 
 	local dialog = `role:dialog "Type the other device's match code"`
 	expect(app:has(dialog)).to_be(true)
-	-- The field is there, but the way on waits for the six digits.
+	-- The field is there, but the way on waits for all the digits (or the six
+	-- of a code minted before the width changed).
 	expect(app:has(`{dialog} >> "Match code"`)).to_be(true)
 	expect(app:tree(`{dialog} >> role:button "Link device"`)).to_contain("disabled")
 

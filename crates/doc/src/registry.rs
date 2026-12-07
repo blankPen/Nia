@@ -23,6 +23,7 @@
 //! drop-in swap.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,94 @@ mod sidebar_sections;
 
 /// Snapshot row id in the local `DocsStore` for the persisted registry state.
 pub const REGISTRY_DOC_ID: &str = "registry1";
+
+// ── field sealing ───────────────────────────────────────────────────────────
+//
+// The registry is shared through the relay, which merges and stores every
+// field. A chat's title, its last-message preview, and the workspace paths
+// are user content, so a paired replica keeps those values sealed and the
+// typed reads open them: the plaintext never leaves this device. Values that
+// carry no marker (written by an unpaired build, or before this existed) pass
+// through untouched, so old and new rows coexist.
+
+/// Marker that a field value was sealed by [`FieldCodec::seal`].
+///
+/// `nseal1:` carries the text of a string field, with nothing saying that it
+/// is text: a value that was not a string could not be sealed at all, and a
+/// string that happened to read as JSON could not be told apart from one.
+pub const SEALED_FIELD_PREFIX: &str = "nseal1:";
+
+/// Marker for a sealed value whose payload is JSON.
+///
+/// Every value — a string, an object, an array, a null — is written as JSON
+/// behind this marker, so the reader recovers exactly what was sealed. The
+/// older `nseal1:` envelopes stay readable: they hold text, and they open as
+/// text.
+pub const SEALED_FIELD_PREFIX_V2: &str = "nseal2:";
+
+/// Encrypts the registry fields that must not reach the relay.
+///
+/// Implemented where the group key lives (the sync layer); `nia-doc` itself
+/// holds no key. `seal` returns the value to store — the input unchanged when
+/// there is no group to protect (an unpaired device), and `null` when the
+/// device is in a group but cannot open its key yet (never the plaintext), so
+/// a write is not lost to an unreadable envelope but is also never published
+/// in the clear.
+pub trait FieldCodec: Send + Sync {
+    fn seal(&self, field: &str, value: &Value) -> Value;
+    /// Decrypt a stored value; anything this codec didn't seal is returned as
+    /// it is.
+    fn open(&self, field: &str, value: &Value) -> Value;
+}
+
+/// No key: every field travels as it is (an unpaired device, dev mode).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PlainFields;
+
+impl FieldCodec for PlainFields {
+    fn seal(&self, _field: &str, value: &Value) -> Value {
+        value.clone()
+    }
+    fn open(&self, _field: &str, value: &Value) -> Value {
+        value.clone()
+    }
+}
+
+/// Whether a field of a kind is user content rather than routing metadata.
+///
+/// Ids, clocks, flags, timestamps and the owning device stay readable: the
+/// relay and the other devices route on them (and the reply/ack protocol
+/// compares them). Everything listed here is what a person typed or a path
+/// they work in.
+pub fn private_field(kind: &str, field: &str) -> bool {
+    match kind {
+        KIND_CHATS => matches!(
+            field,
+            "title"
+                | "cwd"
+                | "branch"
+                | "lastMessagePreview"
+                | "harnessSessionId"
+                | "harnessSessionCwd"
+                // The repository this chat ran in: an absolute path, a branch
+                // and a commit — where the person works, not what the relay
+                // needs to route the row.
+                | "sourceContext"
+                | "checkoutId"
+                // The chat's own settings: the model, its options, the
+                // sandbox level. Options are free-form, so they can hold
+                // anything the person typed.
+                | "config"
+        ),
+        KIND_SPACES => matches!(field, "path" | "name" | "githubRepo"),
+        // A running session's background work: the command line that was
+        // run (which can carry a token or a path) and the agent's one-line
+        // description of it.
+        KIND_SESSIONS => matches!(field, "backgroundTasks" | "waiting"),
+        _ => false,
+    }
+}
+
 
 // ── HLC ─────────────────────────────────────────────────────────────────────
 
@@ -635,6 +724,9 @@ pub struct RegistryDoc {
     /// land on an unchanged table; hashing thousands of rows under the doc
     /// lock each time would stall local writes for no new information.
     digest_cache: std::sync::Mutex<Option<(u64, u64)>>,
+    /// Seals user-content fields before they reach a replica the relay sees;
+    /// reads open them again ([`FieldCodec`]).
+    codec: Arc<dyn FieldCodec>,
 }
 
 impl RegistryDoc {
@@ -653,7 +745,19 @@ impl RegistryDoc {
             unsaved: Some(HashSet::new()),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
             digest_cache: std::sync::Mutex::new(None),
+            codec: Arc::new(PlainFields),
         }
+    }
+
+    /// Seal user-content fields with `codec` before they reach the replica.
+    ///
+    /// Called once the device holds a group key. Rows already stored stay as
+    /// they are (possibly plaintext); the cache is rebuilt so the next read
+    /// sees the opened values.
+    pub fn set_field_codec(&mut self, codec: Arc<dyn FieldCodec>) {
+        self.codec = codec;
+        self.touch_everything();
+        self.generation = self.generation.wrapping_add(1);
     }
 
     // ── change tracking ─────────────────────────────────────────────────────
@@ -1417,7 +1521,15 @@ impl RegistryDoc {
         folded
     }
 
-    fn write(&mut self, kind: &str, id: &str, op: OpKind, set: BTreeMap<String, Value>) {
+    fn write(&mut self, kind: &str, id: &str, op: OpKind, mut set: BTreeMap<String, Value>) {
+        // Local writes carry plaintext; the replica stores what the relay
+        // will see, so user content is sealed right here. Remote ops arrive
+        // already sealed and are applied untouched.
+        for (field, value) in set.iter_mut() {
+            if private_field(kind, field) {
+                *value = self.codec.seal(field, value);
+            }
+        }
         let hlc = self.next_hlc();
         self.enqueue_ops(vec![RowOp {
             kind: kind.to_string(),
@@ -1446,11 +1558,14 @@ impl RegistryDoc {
         let set: BTreeMap<String, Value> = set
             .into_iter()
             .filter(|(key, value)| {
-                let now = current
+                let stored = current
                     .as_ref()
                     .and_then(|row| row.fields.get(key))
                     .unwrap_or(&Value::Null);
-                !same(key, now, value)
+                // Stored values are sealed; compare against the plaintext the
+                // seal represents, or every write would look like a change.
+                let now = self.codec.open(key, stored);
+                !same(key, &now, value)
             })
             .collect();
         if !set.is_empty() {
@@ -1534,7 +1649,7 @@ impl RegistryDoc {
     ) -> Option<T> {
         self.rows_parsed
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let value = Value::Object(row.fields.clone().into_iter().collect());
+        let value = self.row_value(kind, row);
         match serde_json::from_value::<R>(value) {
             Ok(parsed) => Some(convert(parsed)),
             Err(err) => {
@@ -1542,6 +1657,17 @@ impl RegistryDoc {
                 None
             }
         }
+    }
+
+    /// A row as the typed reads see it: user-content fields opened.
+    fn row_value(&self, kind: &str, row: &RegistryRow) -> Value {
+        let mut fields = row.fields.clone();
+        for (field, value) in fields.iter_mut() {
+            if private_field(kind, field) {
+                *value = self.codec.open(field, value);
+            }
+        }
+        Value::Object(fields.into_iter().collect())
     }
 
     /// Every live row of `kind` as `T`, in no particular order. Only rows
@@ -1945,7 +2071,10 @@ impl RegistryDoc {
     pub fn chat(&self, chat_id: &str) -> Result<Option<Chat>, DocError> {
         Ok(self
             .overlay_row(KIND_CHATS, chat_id)
-            .and_then(|row| row_to::<crate::workspace::RawChat>(&row))
+            .and_then(|row| {
+                serde_json::from_value::<crate::workspace::RawChat>(self.row_value(KIND_CHATS, &row))
+                    .ok()
+            })
             .map(Chat::from))
     }
 
@@ -2424,6 +2553,17 @@ impl RegistryDoc {
             );
         }
         let count = ops.len();
+        // Migrated rows carry the same user content as live ones, so they
+        // leave this device sealed too.
+        for op in &mut ops {
+            if let Some(set) = op.set.as_mut() {
+                for (field, value) in set.iter_mut() {
+                    if private_field(&op.kind, field) {
+                        *value = self.codec.seal(field, value);
+                    }
+                }
+            }
+        }
         // Chunk so a huge legacy workspace never exceeds the server's batch cap.
         for chunk in ops.chunks(400) {
             self.enqueue_ops(chunk.to_vec());
@@ -2491,17 +2631,6 @@ fn newest(candidates: &[Option<DateTime<Utc>>]) -> i64 {
         .map(|at| at.timestamp_millis())
         .max()
         .unwrap_or(1)
-}
-
-fn row_to<T: serde::de::DeserializeOwned>(row: &RegistryRow) -> Option<T> {
-    let value = Value::Object(row.fields.clone().into_iter().collect());
-    match serde_json::from_value::<T>(value) {
-        Ok(parsed) => Some(parsed),
-        Err(err) => {
-            tracing::warn!(kind = %row.kind, row = %row.id, error = %err, "skipping malformed registry row");
-            None
-        }
-    }
 }
 
 // SessionStatus needs to serialize to the same strings the loro doc used

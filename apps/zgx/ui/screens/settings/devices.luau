@@ -132,8 +132,8 @@ end
 
 -- ── Pairing (docs/plans/2026-12-02-device-pairing.md) ─────────────────────
 --
--- With no accounts, a device joins this device's **group** by showing a
--- six-digit match code here and entering it there. The engine's `Pairing*`
+-- With no accounts, a device joins this device's **group** by showing an
+-- eighteen-digit match code here and entering it there. The engine's `Pairing*`
 -- methods (local IPC only) mint the code, join the group, and hold the group
 -- key; a script only shows the code, enters one, and revokes a device.
 --
@@ -718,6 +718,24 @@ local function relay_read()
 	end)
 end
 
+-- Whether an address is reached in the clear: plain http to another host.
+-- Loopback stays on the machine, so it is not.
+local function relay_is_plaintext(url: string): boolean
+	local host = string.match(url, "^http://([^/?#]+)")
+	if host == nil then
+		return false
+	end
+	host = string.match(host, "@(.+)$") or host
+	host = string.match(host, "^%[(.-)%]") or string.match(host, "^([^:]+)")
+	if host == nil then
+		return false
+	end
+	return host ~= "localhost"
+		and host ~= "::1"
+		and host ~= "0:0:0:0:0:0:0:1"
+		and string.match(host, "^127%.") == nil
+end
+
 -- The address to change: the one in use, there to be rewritten.
 local function relay_open_edit()
 	relay_error:set("")
@@ -874,6 +892,18 @@ function M.relay_section(): Node
 			title = ui.t("settings.relay.saved"),
 			body = function(): string
 				return ui.t("settings.relay.saved_detail"):get()
+			end,
+		}),
+		-- The address is the deployment's own to choose, and a self-hosted
+		-- relay is often plain http. It is used as it is; this says what that
+		-- costs. The engine logs the same warning.
+		ui.show(function(): boolean
+			return relay_is_plaintext(relay_url:get())
+		end, ds.Callout {
+			tone = "warning",
+			title = ui.t("settings.relay.plaintext"),
+			body = function(): string
+				return ui.t("settings.relay.plaintext_detail"):get()
 			end,
 		}),
 	}

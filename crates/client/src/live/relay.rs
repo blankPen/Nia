@@ -88,6 +88,9 @@ impl Relay {
         let weak = Arc::downgrade(inner);
         let started = now_ms();
         let mut config = LinkCacheConfig::new(edge, Arc::new(bearer));
+        // Peer RPC is sealed under the group key: the relay routes frames,
+        // it does not read them.
+        config.group_key = inner.credentials.group_key_source();
         config.liveness = Some(Arc::new(move |device_id: &str| {
             let Some(inner) = weak.upgrade() else {
                 return PeerLiveness::Unknown;

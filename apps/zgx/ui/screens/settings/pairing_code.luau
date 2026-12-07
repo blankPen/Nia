@@ -1,11 +1,12 @@
--- The match code, said and taken: the six digits this device shows, and the
--- six another device's shows (`docs/plans/2026-12-02-device-pairing.md`).
+-- The match code, said and taken: the eighteen digits this device shows, and
+-- the ones another device's shows (`docs/plans/2026-12-02-device-pairing.md`).
 --
--- Two dialogs, both in the shape a code reads best in: a row of six boxes
--- with the digits in them. The one you read out says the code and how long
--- it is good for; the one you type into takes the other device's code, its
--- field lying over the boxes, so the keys go where the digits are and the
--- boxes show what has been typed.
+-- Two dialogs, both in the shape a code reads best in: rows of six boxes with
+-- the digits in them (three rows: eighteen digits are 10^18 guesses, so the
+-- relay can test every code it ever stores and still not guess one). The one
+-- you read out says the code and how long it is good for; the one you type
+-- into takes the other device's code, its field lying over the boxes, so the
+-- keys go where the digits are and the boxes show what has been typed.
 --
 --   code.show { open, code, left, on_copy }   the code to read out
 --   code.join { open, value, busy, error, on_join }   the code to type in
@@ -16,7 +17,9 @@ local locale = require("@ds/locale")
 local M = {}
 
 -- How many digits a match code has.
-local DIGITS = 6
+local DIGITS = 18
+-- How many boxes a row shows (three rows of six).
+local PER_ROW = 6
 -- A box's size, and the room between them.
 local W, H = 42, 54
 -- (The room between a code's boxes: the theme's own spacing.)
@@ -27,40 +30,44 @@ local function clean(text: string): string
 	return string.sub(string.gsub(text, "%D", ""), 1, DIGITS)
 end
 
--- The digits of a code, each in its box: `digits` what is there now, `at`
--- which box the next digit goes in (nil: none is waiting).
+-- The digits of a code, each in its box, in rows of six: `digits` what is
+-- there now, `at` which box the next digit goes in (nil: none is waiting).
 local function boxes(digits: () -> string, at: (() -> number)?): Node
-	local row: { [any]: any } = { gap = GAP, items = "center", justify = "center" }
-	for i = 1, DIGITS do
-		table.insert(row, ui.div {
-			w = W,
-			h = H,
-			shrink = 0,
-			items = "center",
-			justify = "center",
-			rounded = "$radius.lg",
-			bg = "$nia.secondary.bg",
-			border = 1,
-			-- (The box the next digit goes in says so, as it does in the
-			-- input's own shape.)
-			border_color = function(): string
-				if at and at() == i then
-					return "$accent"
-				end
-				return "$nia.settings.edge"
-			end,
-			ui.text {
-				function(): string
-					return string.sub(digits(), i, i)
+	local rows: { [any]: any } = { gap = GAP, items = "center" }
+	for start = 1, DIGITS, PER_ROW do
+		local row: { [any]: any } = { gap = GAP, items = "center", justify = "center" }
+		for i = start, math.min(start + PER_ROW - 1, DIGITS) do
+			table.insert(row, ui.div {
+				w = W,
+				h = H,
+				shrink = 0,
+				items = "center",
+				justify = "center",
+				rounded = "$radius.lg",
+				bg = "$nia.secondary.bg",
+				border = 1,
+				-- (The box the next digit goes in says so, as it does in the
+				-- input's own shape.)
+				border_color = function(): string
+					if at and at() == i then
+						return "$accent"
+					end
+					return "$nia.settings.edge"
 				end,
-				font = "$font.mono",
-				text_size = "$font.size.xl",
-				line_height = "$font.line.xl",
-				color = "$accent",
-			},
-		})
+				ui.text {
+					function(): string
+						return string.sub(digits(), i, i)
+					end,
+					font = "$font.mono",
+					text_size = "$font.size.xl",
+					line_height = "$font.line.xl",
+					color = "$accent",
+				},
+			})
+		end
+		table.insert(rows, ui.row(row))
 	end
-	return ui.row(row)
+	return ui.column(rows)
 end
 
 export type ShowProps = {
@@ -146,6 +153,12 @@ function M.join(props: JoinProps): Node
 	local function at(): number
 		return math.min(#digits(), DIGITS - 1) + 1
 	end
+	-- A code is complete at its new width, or at the old six (a code minted
+	-- before the width changed, typed here until it expires).
+	local function ready(): boolean
+		local n = #digits()
+		return n == 6 or n == DIGITS
+	end
 	return ds.Dialog {
 		open = props.open,
 		title = ui.t("settings.pairing.join_title"),
@@ -158,7 +171,7 @@ function M.join(props: JoinProps): Node
 			-- here, and the digits typed are still there.)
 			keep_open = true,
 			disabled = function(): boolean
-				return props.busy() or #digits() < DIGITS
+				return props.busy() or not ready()
 			end,
 		},
 		ui.column {

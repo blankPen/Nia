@@ -3432,3 +3432,61 @@ fn an_op_over_the_rooms_per_op_cap_is_dropped_on_its_own() {
     assert_eq!(batches[0].ops.len(), 1, "only the oversized op is dropped");
     assert_eq!(batches[0].ops[0].id, "chat-1");
 }
+
+/// Sealing seam: local writes queue the sealed form, reads show plaintext,
+/// and a repeat write of the same value is still "no change" (the comparison
+/// opens the stored value first).
+#[test]
+fn sealed_fields_round_trip_and_repeat_writes_stay_quiet() {
+    use std::sync::Arc;
+
+    /// Test stand-in for the group-key codec: a reversible marker.
+    struct Marked;
+    impl FieldCodec for Marked {
+        fn seal(&self, field: &str, value: &Value) -> Value {
+            match value.as_str() {
+                Some(text) => json!(format!("sealed:{field}:{text}")),
+                None => value.clone(),
+            }
+        }
+        fn open(&self, field: &str, value: &Value) -> Value {
+            let prefix = format!("sealed:{field}:");
+            match value.as_str().and_then(|text| text.strip_prefix(&prefix)) {
+                Some(rest) => json!(rest),
+                None => value.clone(),
+            }
+        }
+    }
+
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.set_field_codec(Arc::new(Marked));
+    doc.upsert_chat(&chat("c1", "dev-a")).expect("upsert");
+
+    let read_back = doc.chat("c1").expect("read").expect("present");
+    assert_eq!(read_back.title.as_deref(), Some("First chat"));
+    assert_eq!(read_back.cwd.as_deref(), Some("/tmp/repo"));
+    assert_eq!(read_back.branch.as_deref(), Some("main"));
+
+    let batches = doc.take_pushable();
+    let set = batches[0].ops[0].set.as_ref().expect("a set");
+    for field in ["title", "cwd", "branch"] {
+        let stored = set.get(field).and_then(Value::as_str).expect("a string");
+        assert_eq!(stored, format!("sealed:{field}:{}",
+            match field { "title" => "First chat", "cwd" => "/tmp/repo", _ => "main" }));
+    }
+    // Routing metadata stays readable to the room.
+    assert_eq!(set.get("deviceId").and_then(Value::as_str), Some("dev-a"));
+
+    // Same branch again: the comparison opens the stored value, so an
+    // unchanged write queues nothing.
+    assert!(doc.set_chat_branch("c1", "main").expect("set"));
+    assert!(doc.take_pushable().is_empty(), "an unchanged value is not a write");
+    assert!(doc.set_chat_branch("c1", "next").expect("set"));
+    let batches = doc.take_pushable();
+    assert_eq!(batches.len(), 1, "a changed value is one write");
+    let set = batches[0].ops[0].set.as_ref().expect("a set");
+    assert_eq!(
+        set.get("branch").and_then(Value::as_str),
+        Some("sealed:branch:next")
+    );
+}
