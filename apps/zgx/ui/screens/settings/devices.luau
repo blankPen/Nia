@@ -430,7 +430,9 @@ local function merged(): { Row }
 				name = p.name or short_id(id),
 				platform = nil,
 				here = false,
-				online = false,
+				-- (No engine row to say whether it is there: the relay's
+				-- `last_seen` is the word, read by `online_now`.)
+				online = nil,
 				seen = p.lastSeen,
 				version = nil,
 				peer = true,
@@ -446,6 +448,27 @@ local list = ui.computed(function(): { Row }
 	return merged()
 end)
 
+-- A peer of the group is there while the relay heard from it lately: it
+-- asks the relay every 30 s (its engine's handover watch), so two missed
+-- turns in a row mean it has gone.
+local PEER_ONLINE_SECS = 90
+
+-- Whether the device is there now. The engine says so for the devices it
+-- knows (it hears them every 15 s); for the group's own, the relay's last
+-- word is the one there is.
+local function online_now(r: Row, now: number): boolean
+	if r.here then
+		return true
+	end
+	if r.online ~= nil then
+		return r.online
+	end
+	if r.seen then
+		return now - r.seen <= PEER_ONLINE_SECS
+	end
+	return false
+end
+
 -- What the line under a device's name says, in the list's own shape.
 local function describe(r: Row, now: number): string
 	local parts = {}
@@ -457,7 +480,7 @@ local function describe(r: Row, now: number): string
 	end
 	if r.here then
 		-- (This device says so in its badge, as the gallery's device rows do.)
-	elseif r.online then
+	elseif online_now(r, now) then
 		table.insert(parts, ui.t("settings.devices.online"):get())
 	elseif r.seen then
 		table.insert(parts, ui.t("settings.devices.last_seen", { ago = status.ago(math.max(0, now - r.seen)) }):get())
@@ -497,7 +520,7 @@ local function device_row(_r: Row, _i: number, d: State<Row>): Node
 		end,
 	}
 	local function online(): boolean
-		return d:get().online == true
+		return online_now(d:get(), clock:get())
 	end
 	-- (Out of the list: gone from every device's list, its sessions and
 	-- projects kept.)
@@ -585,7 +608,28 @@ local function device_row(_r: Row, _i: number, d: State<Row>): Node
 				return describe(d:get(), clock:get())
 			end,
 			lead = rename.lead(icon),
-			badge = if d:peek().here then ds.Badge { ui.t("settings.devices.this_device"), size = "sm" } else nil,
+			-- (Right after the name: whether the device is there, at a glance —
+			-- green while it is, red while it isn't — and this device's badge.)
+			badge = ui.row {
+				gap = "$space.2",
+				items = "center",
+				ds.Dot {
+					size = 8,
+					color = function(): string
+						if online_now(d:get(), clock:get()) then
+							return "$nia.tone.success.ink"
+						end
+						return "$nia.tone.danger.ink"
+					end,
+					label = function(): string
+						if online_now(d:get(), clock:get()) then
+							return ui.t("settings.devices.online"):get()
+						end
+						return ui.t("settings.devices.offline"):get()
+					end,
+				},
+				if d:peek().here then ds.Badge { ui.t("settings.devices.this_device"), size = "sm" } else nil,
+			},
 			truncate = true,
 			control = ui.div { ref = trigger, menu },
 		},
@@ -629,7 +673,8 @@ local relay_source = ui.state("settings_relay_source", "")
 local relay_edit = ui.state("settings_relay_edit", "")
 local relay_error = ui.state("settings_relay_error", "")
 local relay_busy = ui.state("settings_relay_busy", false)
-local relay_loaded = ui.state("settings_relay_loaded", false)
+-- The dialog the address is changed in.
+local relay_edit_open = ui.state("settings_relay_edit_open", false)
 local relay_saved = ui.state("settings_relay_saved", false)
 -- What the address answered when last asked: "relay", "no_relay", "offline"
 -- (empty until the first answer).
@@ -644,12 +689,6 @@ local function relay_read()
 			relay_url:set(answer.url or "")
 			relay_source:set(answer.source or "")
 			relay_reach:set(answer.reach or "")
-			-- The field starts with the address in use; a change the user
-			-- makes is never overwritten by a later read.
-			if not relay_loaded:get() then
-				relay_edit:set(answer.url or "")
-				relay_loaded:set(true)
-			end
 		end)
 	end, function()
 		ui.batch(function()
@@ -657,6 +696,14 @@ local function relay_read()
 			relay_reach:set("offline")
 		end)
 	end)
+end
+
+-- The address to change: the one in use, there to be rewritten.
+local function relay_open_edit()
+	relay_error:set("")
+	relay_saved:set(false)
+	relay_edit:set(relay_url:get())
+	relay_edit_open:set(true)
 end
 
 local function relay_save()
@@ -672,6 +719,8 @@ local function relay_save()
 			relay_url:set(answer.url or relay_edit:peek())
 			relay_source:set(answer.source or "file")
 			relay_saved:set(true)
+			-- (Kept: the dialog has done its work.)
+			relay_edit_open:set(false)
 		end)
 		-- What is in use now, and whether it answers.
 		relay_read()
@@ -733,11 +782,10 @@ local function relay_status_mark(): Node
 	}
 end
 
--- The section: the address in use, and the one to use.
+-- The section: the address in use, whether a relay answers there, and the
+-- way to change it. (The address itself is changed in a dialog: the row
+-- keeps the address and its state, and the two ways to act on it.)
 function M.relay_section(): Node
-	local busy = function(): boolean
-		return relay_busy:get()
-	end
 	return ds.Settings.Section {
 		title = ui.t("settings.relay.title"),
 		description = ui.t("settings.relay.description"),
@@ -765,59 +813,38 @@ function M.relay_section(): Node
 					return ""
 				end,
 				truncate = true,
-				control = ds.Button {
-					ui.t("settings.relay.recheck"),
-					size = "sm",
-					tone = "ghost",
-					disabled = function(): boolean
-						return relay_checking:get()
-					end,
-					on_click = relay_read,
-				},
-			},
-			ds.Settings.Row {
-				icon = "keyboard",
-				label = ui.t("settings.relay.address"),
-				description = function(): string
-					if relay_source:get() == "env" then
-						return ui.t("settings.relay.from_env"):get()
-					end
-					if relay_source:get() == "default" then
-						return ui.t("settings.relay.from_default"):get()
-					end
-					return ""
-				end,
-				stacked = true,
-				control = ui.column {
-					w_full = true,
+				control = ui.row {
 					gap = "$space.2",
-					ds.TextField {
-						value = relay_edit,
-						name = ui.t("settings.relay.address"),
-						placeholder = "https://relay.example.com",
-						w_full = true,
-						disabled = busy,
-						on_commit = function(text: string)
-							relay_edit:set(text)
+					items = "center",
+					ds.Button {
+						ui.t("settings.relay.recheck"),
+						size = "sm",
+						tone = "ghost",
+						disabled = function(): boolean
+							return relay_checking:get()
 						end,
+						on_click = relay_read,
 					},
 					ds.Button {
-						ui.t("settings.relay.save"),
+						ui.t("settings.relay.change"),
 						size = "sm",
-						tone = "primary",
-						disabled = busy,
-						on_click = relay_save,
+						tone = "secondary",
+						on_click = relay_open_edit,
 					},
 				},
 			},
 		},
+		-- (Where the address came from: the one in use is not always the one
+		-- set here.)
 		ui.show(function(): boolean
-			return relay_error:get() ~= ""
-		end, ds.Callout {
-			tone = "danger",
-			title = ui.t("settings.relay.failed"),
-			body = function(): string
-				return relay_error:get()
+			local source = relay_source:get()
+			return source == "env" or source == "default"
+		end, ds.Hint {
+			function(): string
+				if relay_source:get() == "env" then
+					return ui.t("settings.relay.from_env"):get()
+				end
+				return ui.t("settings.relay.from_default"):get()
 			end,
 		}),
 		ui.show(function(): boolean
@@ -1005,6 +1032,74 @@ function M.view(): Node
 				return pairing_join_error:get()
 			end,
 			on_join = pairing_join_code,
+		},
+		-- (The relay's address: typed here, checked and kept by the engine. A
+		-- refused one says why here, with what was typed still in the field.)
+		ds.Dialog {
+			open = relay_edit_open,
+			title = ui.t("settings.relay.change_title"),
+			body = function(): string
+				if relay_source:get() == "env" then
+					return ui.t("settings.relay.from_env"):get()
+				end
+				return ui.t("settings.relay.change_body"):get()
+			end,
+			size = "sm",
+			confirm = {
+				label = ui.t("settings.relay.save"),
+				keep_open = true,
+				busy = function(): boolean
+					return relay_busy:get()
+				end,
+				on_click = relay_save,
+			},
+			ui.column {
+				w_full = true,
+				gap = "$space.3",
+				items = "center",
+				ds.TextField {
+					value = relay_edit,
+					name = ui.t("settings.relay.address"),
+					placeholder = "https://relay.example.com",
+					w_full = true,
+					disabled = function(): boolean
+						return relay_busy:get()
+					end,
+					on_commit = function(text: string)
+						relay_edit:set(text)
+					end,
+				},
+				ui.show(function(): boolean
+					return relay_error:get() ~= ""
+				end, ui.column {
+					w_full = true,
+					gap = "$space.1",
+					items = "center",
+					ui.text {
+						function(): string
+							return ui.t("settings.relay.failed"):get()
+						end,
+						w_full = true,
+						align = "center",
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						weight = "$font.weight.medium",
+						color = "$nia.tone.danger.ink",
+						wrap = true,
+					},
+					ui.text {
+						function(): string
+							return relay_error:get()
+						end,
+						w_full = true,
+						align = "center",
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$nia.tone.danger.ink",
+						wrap = true,
+					},
+				}),
+			},
 		},
 		ds.Dialog {
 			open = removing_open,
