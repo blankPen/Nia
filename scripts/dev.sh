@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# 本地内循环的快速路径（给人，也给 agent）。CI 用什么见 scripts/ci/。
+#
+#   scripts/dev.sh check <crate>...             cargo check --locked -p ... --lib
+#   scripts/dev.sh test <crate> [filter]        cargo nextest run -p <crate> --lib
+#                                               （装了 nextest 就用它：并行、每用例独立进程、
+#                                                按 CI 的 ci profile 排除慢测、flaky 重试；
+#                                                没装则退回 cargo test + 同样的 --skip 清单）
+#   scripts/dev.sh bin <crate> <test-bin> [filter]
+#                                               cargo test --locked -p <crate> --test <test-bin>
+#   scripts/dev.sh check-test <crate> <test-bin>
+#                                               cargo check --locked -p <crate> --test <test-bin>
+#                                               （只做类型检查，不链接）
+#   scripts/dev.sh warm <crate>                 预编译 <crate> 的 lib 测试二进制
+#   scripts/dev.sh affected                     按工作区改动，check 受影响的 crate 与测试
+#   scripts/dev.sh ui <过滤>                    apps/zgx: zgx test ui <过滤>（必填，别跑全量）
+#   scripts/dev.sh zgx-check                    apps/zgx: cargo check --locked --bin nia-zgx
+#   scripts/dev.sh relay                        relay: npm test
+#
+# 为什么有这些子命令：见 AGENTS.md「速度」一节。要点是**选择编译范围**——
+# 裸 `cargo test -p <crate>` 会编译该 crate 的全部集成测试二进制（nia-engine
+# 有 64 个，每个都要链接一遍引擎），而 --lib 只编 lib 测试二进制；`cargo check`
+# 不产 codegen、不链接。
+#
+# 有 cargo-nextest 就用它（并行、每用例独立进程、慢测按 CI 的 ci profile 排除、
+# flaky 重试）；没装就退回 cargo test，用同一份清单以 --skip 排除慢测。
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+# 与 scripts/ci/nextest.toml 的 ci profile 对齐；libtest 的 --skip 是子串匹配。
+skips=(
+  "doc_host::sync_lifecycle_tests::forty_eight_"
+  "doc_host::sync_lifecycle_tests::cold_jobs_get_a_real_timed_turn_without_any_writer_ending"
+  "doc_host::sync_lifecycle_tests::slow_checkpoints_survive_idle_grace_with_all_slots_occupied"
+  "an_app_server_that_keeps_dying_reports_what_it_printed"
+  "a_discovered_server_is_probed_once_not_every_cycle"
+  "authentication_callbacks_receive_no_discovery_connections"
+)
+skip_args=()
+for s in "${skips[@]}"; do skip_args+=(--skip "$s"); done
+
+if [ "${NIA_DEV_NO_NEXTEST:-0}" != 1 ] && command -v cargo-nextest >/dev/null 2>&1; then
+  nextest=1
+else
+  nextest=0
+fi
+
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+case "${1:-}" in
+  check)
+    shift
+    [ $# -gt 0 ] || usage
+    args=(); for c in "$@"; do args+=(-p "$c"); done
+    exec cargo check --locked "${args[@]}" --lib
+    ;;
+  test)
+    shift
+    [ $# -gt 0 ] || usage
+    crate="$1"; shift
+    if [ "$nextest" = 1 ]; then
+      # ci profile：和 CI 的 PR 档同一份过滤（慢测、soak 测被排除）
+      args=(cargo nextest run --config-file scripts/ci/nextest.toml --profile ci
+            -p "$crate" --lib)
+      [ $# -gt 0 ] && args+=(-E "test($1)")
+      exec "${args[@]}"
+    fi
+    exec cargo test --locked -p "$crate" --lib -- "${skip_args[@]}" "$@"
+    ;;
+  bin)
+    shift
+    [ $# -ge 2 ] || usage
+    crate="$1"; bin="$2"; shift 2
+    if [ "$nextest" = 1 ]; then
+      args=(cargo nextest run --config-file scripts/ci/nextest.toml --profile ci
+            -p "$crate" --test "$bin")
+      [ $# -gt 0 ] && args+=(-E "test($1)")
+      exec "${args[@]}"
+    fi
+    exec cargo test --locked -p "$crate" --test "$bin" -- "${skip_args[@]}" "$@"
+    ;;
+  check-test)
+    shift
+    [ $# -eq 2 ] || usage
+    exec cargo check --locked -p "$1" --test "$2"
+    ;;
+  warm)
+    shift
+    [ $# -eq 1 ] || usage
+    exec cargo test --locked -p "$1" --lib --no-run
+    ;;
+  affected)
+    exec python3 -I "$root/scripts/dev/affected.py" "$root"
+    ;;
+  ui)
+    shift
+    # 全量约 10 分钟；按用例名过滤，别默认跑全部。
+    [ $# -ge 1 ] && [ -n "$1" ] || { echo "用法: scripts/dev.sh ui <用例名过滤>" >&2; exit 2; }
+    cli="${ZGX_CLI:-}"
+    if [ -z "$cli" ]; then
+      if [ -x "$HOME/zgx-cli/bin/zgx" ]; then cli="$HOME/zgx-cli/bin/zgx"; else cli="zgx"; fi
+    fi
+    cd apps/zgx
+    exec "$cli" test ui "$1"
+    ;;
+  zgx-check)
+    cd apps/zgx
+    exec cargo check --locked --bin nia-zgx
+    ;;
+  relay)
+    cd relay
+    exec npm test
+    ;;
+  *) usage ;;
+esac
