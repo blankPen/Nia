@@ -8,7 +8,7 @@
 
 local ds = require("@ds")
 local Onboarding = ds.Onboarding
-local state = require("./state")
+local auth = require("@account/auth")
 local actions = require("./actions")
 
 export type Props = { on_back: () -> () }
@@ -29,7 +29,7 @@ local function tick(): Node
 end
 
 return function(props: Props): Node
-	local signed_in = state.path:peek() == "signed_in"
+	local signed_in = auth.state:get() == "signed_in"
 	local rows: { Node } = {}
 	if signed_in then
 		table.insert(rows, ds.Settings.Row {

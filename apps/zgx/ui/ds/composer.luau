@@ -626,13 +626,17 @@ export type Project = {
 	description: string?,
 	-- A folder with no git: it can't make a worktree.
 	plain: boolean?,
+	-- The device it is on, as a group title over it (every project is
+	-- listed, grouped by device).
+	group: string?,
 }
 -- What working in no project is, among the projects.
 local NO_PROJECT = "none"
 
 -- The head of where-it-works's panel: "Work in", then the device it runs
--- on and the project there, each a row opening its choices beside the
--- panel (the project's with "New project" under them).
+-- on and, in one list under each device, every project across your devices
+-- (searchable; the project's list has "New project" under it). Picking a
+-- project on another device moves the device with it.
 --
 -- (The checkout — the project's own folder or a worktree of its own — has a
 -- chip of its own, in the strip; the panel says only where it works.)
@@ -673,7 +677,8 @@ local function work_in(
 		)
 	end
 	if project and projects then
-		-- Following the projects as they come and go.
+		-- Every project, under the device it's on: one list, whatever device
+		-- is chosen (picking one moves the device with it), searchable.
 		local function choices(): { Choice }
 			local out: { Choice } = {}
 			for _, p in list_of(projects) :: { Project } do
@@ -688,6 +693,7 @@ local function work_in(
 					warn = p.warn,
 					disabled = p.disabled,
 					description = p.description,
+					group = p.group,
 				})
 			end
 			return out

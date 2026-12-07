@@ -2678,7 +2678,6 @@
     "skip_for_now": "Skip for now",
     "not_now": "Not now",
     "appearance": {
-      "sign_out": "Leave group",
       "title": "Make it yours",
       "body": "Pick a look. You can change it any time in Settings."
     },
@@ -2689,19 +2688,6 @@
       "import": "{n, plural, one {Import # project} other {Import # projects}}",
       "importing": "Importing…",
       "couldnt_add_some": "{n, plural, one {# project couldn't be added.} other {# projects couldn't be added.}}"
-    },
-    "pairing": {
-      "title": "Pair this device",
-      "line": "Pair with a device you already use. Your chats and agents then stay in step across your devices.",
-      "show": "Show a match code",
-      "hide_code": "Hide code",
-      "working": "Working…",
-      "code_hint": "Type this code on the other device. It works once, for ten minutes.",
-      "waiting": "Waiting for the group key ({left} left).",
-      "enter": "The other device's match code",
-      "pair": "Pair",
-      "offline": "Couldn't reach the relay. Try again in a moment.",
-      "failed": "Pairing didn't work. Try again."
     },
     "done": {
       "owner": "Owner",

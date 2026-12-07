@@ -49,20 +49,10 @@ local function test(name: string, body: () -> ())
 	end
 end
 
-type Run = {
-	path: string,
-	passed: { string }?,
-}
-
--- A run, as `paired` (or `skip_sign_in`) leaves it.
-local function run(r: Run): string
-	state.path:set(r.path :: any)
-	local done: { [string]: boolean } = {}
-	for _, id in r.passed or {} do
-		done[id] = true
-	end
-	state.device_done:set(done)
-	state.step:set("signin")
+-- A run, as a launch leaves it: the pages finished here before it.
+local function run(passed: { [string]: boolean }?): string
+	state.device_done:set(passed or {})
+	state.step:set("appearance")
 	actions.start_run()
 	return state.step:peek()
 end
@@ -97,55 +87,45 @@ local function backward(from: string): { string }
 end
 
 test("a new device opens on the look and goes through every step", function()
-	expect(run { path = "signed_in" }).to_be("appearance")
+	expect(run()).to_be("appearance")
 	expect(forward("appearance")).to_equal({ "appearance", "projects", "providers", "done" })
 end)
 
-test("a device in a group goes back to the look, never to Pair", function()
-	run { path = "signed_in" }
+test("back from done goes through every step, in order", function()
+	run()
 	expect(backward("done")).to_equal({ "done", "providers", "projects", "appearance" })
 end)
 
-test("without a group goes back to Pair as well", function()
-	run { path = "skipped" }
-	expect(forward("appearance")).to_equal({ "appearance", "projects", "providers", "done" })
-	expect(backward("done")).to_equal({ "done", "providers", "projects", "appearance", "signin" })
-end)
-
-test("a returning device opens on its first page left, and Continue goes through every step from there", function()
-	local first = run {
-		path = "signed_in",
-		passed = { "appearance" },
-	}
+test("a returning device opens on its first page left, and Back goes through every step from there", function()
+	local first = run { appearance = true }
 	expect(first).to_be("projects")
 	expect(backward("projects")).to_equal({ "projects", "appearance" })
 	expect(forward("appearance")).to_equal({ "appearance", "projects", "providers", "done" })
 end)
 
-test("a page finished on this computer counts at the start too", function()
-	state.path:set("signed_in")
+test("a page finished on this computer counts at the start", function()
 	state.device_done:set({ appearance = true })
-	state.step:set("signin")
+	state.step:set("appearance")
 	actions.start_run()
 	expect(state.step:peek()).to_be("projects")
 end)
 
 test("a device that finished every page opens on done, and Back still works", function()
-	state.path:set("signed_in")
 	state.device_done:set({ appearance = true, projects = true, providers = true })
-	state.step:set("signin")
+	state.step:set("appearance")
 	actions.start_run()
 	expect(state.step:peek()).to_be("done")
 	expect(backward("done")).to_equal({ "done", "providers", "projects", "appearance" })
 end)
 
 test("the dots count every step and never move", function()
-	run { path = "signed_in" }
-	local _, all = state.position("appearance")
+	run()
+	local n, all = state.position("appearance")
 	expect(all).to_be(4)
-	local n, count = state.position("providers")
+	expect(n).to_be(1)
+	local p, count = state.position("providers")
 	expect(count).to_be(4)
-	expect(n).to_be(3)
+	expect(p).to_be(3)
 	local last = state.position("done")
 	expect(last).to_be(4)
 end)
