@@ -291,12 +291,19 @@ function M.Count(props: CountProps): Node
 end
 
 -- A state's dot: a tone's ink (or a colour), and a soft halo while
--- `pulse` says it is live.
-export type DotProps = { tone: Tone?, color: string?, size: number?, pulse: boolean?, label: string? }
+-- `pulse` says it is live. The colour and the name may follow (a dot for a
+-- device that comes and goes: green while it is there, red while it isn't).
+export type DotProps = {
+	tone: Tone?,
+	color: (string | (() -> string))?,
+	size: number?,
+	pulse: boolean?,
+	label: Label?,
+}
 
 function M.Dot(props: DotProps): Node
 	local size = props.size or 8
-	local ink = if props.color then props.color else `$nia.tone.{props.tone or "neutral"}.ink`
+	local ink: string | (() -> string) = if props.color then props.color else `$nia.tone.{props.tone or "neutral"}.ink`
 	return ui.div {
 		w = size,
 		h = size,

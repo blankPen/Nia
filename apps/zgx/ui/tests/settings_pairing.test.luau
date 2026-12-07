@@ -61,6 +61,19 @@ test("the devices stand in one list, this device first, with the two ways in", f
 	expect(app:has(`{PAGE} >> role:button "Type another device's match code"`)).to_be(false)
 end)
 
+test("each device says whether it is there, in a green or red dot", function()
+	local app = open()
+	-- This device is here: its dot green.
+	expect(app:has(`{PAGE} >> role:img "Online"`)).to_be(true)
+	-- The other is not: its dot red.
+	expect(app:has(`{PAGE} >> role:img "Offline"`)).to_be(true)
+	-- (It comes back: its dot turns green.)
+	app:command("fixture.box_online")
+	app:frames(20)
+	expect(app:has(`{PAGE} >> role:img "Offline"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:img "Online"`)).to_be(true)
+end)
+
 test("the match code is six digits in a dialog, to read out or copy", function()
 	local app = open()
 	-- The code is minted on demand.

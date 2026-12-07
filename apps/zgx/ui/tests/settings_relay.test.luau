@@ -1,12 +1,24 @@
 -- Settings → Devices: the relay's address — the one in use, where it came
--- from and whether a relay answers there; a new one checked, kept and said
--- so; and one that answers nothing, or something that isn't a relay,
--- refused. On the shell in ui/shell_fixture.luau, Settings' calls answered
--- by ui/settings_stub.luau.
+-- from and whether a relay answers there; a new one changed in a dialog,
+-- checked, kept and said so; and one that answers nothing, or something
+-- that isn't a relay, refused in place. On the shell in
+-- ui/shell_fixture.luau, Settings' calls answered by ui/settings_stub.luau.
 
 local PAGE = "#settings-page"
 local NAV = "#settings-nav"
-local FIELD = `{PAGE} >> role:textbox ~"Relay address"`
+-- (The address is typed in a dialog of its own, opened by Change address.)
+local DIALOG = `role:dialog "Change the relay address"`
+local FIELD = `{DIALOG} >> role:textbox ~"Relay address"`
+
+-- A new address, typed and asked to be used.
+local function change(app: any, address: string)
+	app:click(`{PAGE} >> role:button "Change address"`)
+	app:frames(10)
+	app:fill(FIELD, address)
+	app:frames(10)
+	app:click(`{DIALOG} >> role:button "Use this address"`)
+	app:frames(20)
+end
 
 local function open(): any
 	local app = mount("shell_fixture.luau")
@@ -47,38 +59,43 @@ test("the relay in use is said, where it came from, and that it answers", functi
 	expect(shows(app, "Connected — pairing and syncing work.")).to_be(true)
 end)
 
+test("the address is changed in a dialog, not in a row of its own", function()
+	local app = open()
+	-- (No field on the page: the row keeps the address in use, and its two
+	-- buttons.)
+	expect(app:has(`{PAGE} >> role:textbox ~"Relay address"`)).to_be(false)
+	app:click(`{PAGE} >> role:button "Change address"`)
+	app:frames(20)
+	expect(app:has(DIALOG)).to_be(true)
+	expect(app:has(FIELD)).to_be(true)
+	-- (It starts with the address in use, there to be rewritten.)
+	expect(app:state("settings_relay_edit") :: any).to_be("http://127.0.0.1:28641")
+end)
+
 test("a new relay address is checked, kept, and said so", function()
 	local app = open()
-	app:fill(FIELD, "http://relay.example.com")
-	app:key("Enter")
-	app:frames(10)
-	app:click(`{PAGE} >> role:button "Use this address"`)
-	app:frames(20)
+	change(app, "http://relay.example.com")
 	expect(asked(app, "settings.relay.set:http://relay.example.com")).to_be(true)
 	expect(shows(app, "Saved")).to_be(true)
 	expect(shows(app, "http://relay.example.com")).to_be(true)
 	expect(shows(app, "Connected — pairing and syncing work.")).to_be(true)
+	-- (Kept: the dialog has done its work and gone.)
+	expect(app:state("settings_relay_edit_open")).to_be(false)
 end)
 
 test("a relay address that cannot be used says why", function()
 	local app = open()
-	app:fill(FIELD, "relay.example.com")
-	app:key("Enter")
-	app:frames(10)
-	app:click(`{PAGE} >> role:button "Use this address"`)
-	app:frames(20)
+	change(app, "relay.example.com")
 	expect(asked(app, "settings.relay.set:relay.example.com")).to_be(true)
 	expect(shows(app, "That address cannot be used")).to_be(true)
 	expect(shows(app, "It must be an http or https address, with a host.")).to_be(true)
+	-- (The dialog stays, what was typed still in its field.)
+	expect(app:state("settings_relay_edit_open")).to_be(true)
 end)
 
 test("a relay address nothing answers at is not kept", function()
 	local app = open()
-	app:fill(FIELD, "http://offline.example")
-	app:key("Enter")
-	app:frames(10)
-	app:click(`{PAGE} >> role:button "Use this address"`)
-	app:frames(20)
+	change(app, "http://offline.example")
 	expect(asked(app, "settings.relay.set:http://offline.example")).to_be(true)
 	expect(shows(app, "Nothing answers at that address — not saved.")).to_be(true)
 	-- The address in use is the one it was.
@@ -88,11 +105,7 @@ end)
 
 test("a relay address that is not a relay is not kept", function()
 	local app = open()
-	app:fill(FIELD, "http://notrelay.example")
-	app:key("Enter")
-	app:frames(10)
-	app:click(`{PAGE} >> role:button "Use this address"`)
-	app:frames(20)
+	change(app, "http://notrelay.example")
 	expect(shows(app, "That address isn't a Nia relay — not saved.")).to_be(true)
 	expect(shows(app, "Saved")).to_be(false)
 end)
