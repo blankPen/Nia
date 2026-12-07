@@ -519,6 +519,15 @@ export function createRelay(options: RelayOptions = {}): Relay {
     }
   });
 
+  // Keep idle keep-alive connections open longer than the clients drop them
+  // (the Rust client's `pool_idle_timeout` is 30s, `crates/client/src/auth.rs`).
+  // Node's default is 5s, so a client holding a connection for longer reused
+  // one the relay had already closed: the request then died on the wire even
+  // though the relay was healthy, which pairing reported as "unreachable".
+  // `headersTimeout` must stay above `keepAliveTimeout` (Node enforces it).
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
+
   server.on("upgrade", (request: IncomingMessage, socket: Duplex) => {
     const url = new URL(request.url ?? "/", "http://relay.invalid");
 

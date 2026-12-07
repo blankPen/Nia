@@ -94,6 +94,18 @@ either device may take either:
    member. It answers with the group, the opener's device id and X25519 key,
    and whether the group already has a key.
 
+**A lost answer.** The relay acts *before* it answers, so a connection that
+dies on the way back can leave the client unsure whether a register or a join
+happened. Both steps are therefore safe to repeat: register upserts its
+verifier, and a join repeated by the **same** device is answered with the same
+receipt (the relay remembers which device spent a code, and answers 409 only to
+anyone else). The client also retries once when a connection dies after the
+request may have been sent, and the engine asks the relay (`GET /pair/peers`)
+what it knows before reporting a failure — an answer that was lost is not the
+same thing as an unreachable relay, and the UI says them differently. The
+group a code opens is persisted *before* the register call, so a lost answer
+cannot leave the next code opening a second, orphaned group.
+
 **The key.** When the group had none, the two devices derive it themselves:
 `group_key = HKDF(X25519(joiner, opener))`, domain `nia/pair-group/v1`. The
 relay sees each device's public key and never the shared secret. When the group

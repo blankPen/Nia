@@ -97,13 +97,31 @@ ui.effect(function()
 	end
 end)
 
+-- The relay's address, read once the page opens (declared here because the
+-- pairing messages name it).
+local relay_url = ui.state("settings_relay_url", "")
+
+-- The address as the messages say it; before it has been read, the page's own
+-- word for the relay.
+local function relay_where(): string
+	local url = relay_url:get()
+	if url ~= "" then
+		return url
+	end
+	return ui.t("settings.relay.title"):get()
+end
+
 -- Why a change didn't go, in words (an outcome word from the host).
 local function why(err: any): string
 	local word = if type(err) == "string" then err elseif type(err) == "table" or type(err) == "userdata" then err.message else nil
 	if word == "offline" then
 		return ui.t("settings.engine.offline"):get()
 	elseif word == "relay_unreachable" then
-		return ui.t("settings.pairing.relay_unreachable"):get()
+		return ui.t("settings.pairing.relay_unreachable", { relay = relay_where() }):get()
+	elseif word == "relay_answer_lost" then
+		-- (The relay may have acted: the page must not send the reader after
+		-- the address, and it says so before they try again.)
+		return ui.t("settings.pairing.relay_answer_lost", { relay = relay_where() }):get()
 	elseif word == "online" then
 		return ui.t("settings.devices.online_now"):get()
 	elseif word == "outdated" then
@@ -203,7 +221,9 @@ local function join_says(err: any): string
 	if word == "offline" then
 		return ui.t("settings.engine.offline"):get()
 	elseif word == "relay_unreachable" then
-		return ui.t("settings.pairing.relay_unreachable"):get()
+		return ui.t("settings.pairing.relay_unreachable", { relay = relay_where() }):get()
+	elseif word == "relay_answer_lost" then
+		return ui.t("settings.pairing.relay_answer_lost", { relay = relay_where() }):get()
 	end
 	return ui.t("settings.pairing.wrong_code"):get()
 end
@@ -624,7 +644,7 @@ end
 -- The relay this installation syncs through. Settings keeps it in the
 -- engine's data dir (`relay-url`), where a launch from Finder finds it too,
 -- so the address outlives the app and the engine reads the same one.
-local relay_url = ui.state("settings_relay_url", "")
+-- (`relay_url` itself is declared above, where the pairing messages use it.)
 local relay_source = ui.state("settings_relay_source", "")
 local relay_edit = ui.state("settings_relay_edit", "")
 local relay_error = ui.state("settings_relay_error", "")

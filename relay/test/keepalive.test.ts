@@ -135,6 +135,18 @@ function open(url: string): Promise<Socket> {
 }
 
 describe("the transport keepalive", () => {
+  it("keeps an idle HTTP connection open longer than the clients drop it", () => {
+    // The Rust client pools its HTTP connections for 30s
+    // (crates/client/src/auth.rs). Node's 5s default closed them first, so
+    // the next request died on the wire and pairing reported a healthy relay
+    // as unreachable.
+    assert.ok(current.relay.server.keepAliveTimeout >= 60_000);
+    assert.ok(
+      current.relay.server.headersTimeout > current.relay.server.keepAliveTimeout,
+      "Node requires headersTimeout above keepAliveTimeout",
+    );
+  });
+
   it("answers a ping on the registry room and keeps the socket", async () => {
     const base = current.base.replace(/^http/, "ws");
     const client = await open(
