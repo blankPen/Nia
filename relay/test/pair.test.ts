@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { openDatabase } from "../src/db.ts";
+import { groupKeyPeer, groupKeySeed, openDatabase } from "../src/db.ts";
 import {
   handlePairRequest,
   resetClaimLimiter,
@@ -381,6 +381,29 @@ describe("revocation", () => {
       f.call("POST", "/pair/revoke", { token: f.token(a), body: { device_id: "f".repeat(32) } }).status,
       404,
     );
+  });
+
+  it("stops naming a revoked device as the group's key peer", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    pair(f, a, b, G1);
+
+    // The group opened on A's code, so its key hangs off A and B.
+    assert.equal(groupKeySeed(f.ctx.db, G1), a.deviceId);
+    assert.equal(groupKeyPeer(f.ctx.db, G1), b.deviceId);
+
+    const response = f.call("POST", "/pair/revoke", {
+      token: f.token(a),
+      body: { device_id: b.deviceId },
+    });
+    assert.equal(response.status, 200);
+
+    // B is gone, so the group must stop naming it: the survivor that holds
+    // the key has to hand it over like any other joiner.
+    assert.equal(groupKeyPeer(f.ctx.db, G1), undefined);
+    // A is still a member, so the seed pointer stays.
+    assert.equal(groupKeySeed(f.ctx.db, G1), a.deviceId);
   });
 });
 

@@ -102,6 +102,8 @@ local function why(err: any): string
 	local word = if type(err) == "string" then err elseif type(err) == "table" or type(err) == "userdata" then err.message else nil
 	if word == "offline" then
 		return ui.t("settings.engine.offline"):get()
+	elseif word == "relay_unreachable" then
+		return ui.t("settings.pairing.relay_unreachable"):get()
 	elseif word == "online" then
 		return ui.t("settings.devices.online_now"):get()
 	elseif word == "outdated" then
@@ -200,6 +202,8 @@ local function join_says(err: any): string
 	local word = if type(err) == "string" then err elseif type(err) == "table" or type(err) == "userdata" then err.message else nil
 	if word == "offline" then
 		return ui.t("settings.engine.offline"):get()
+	elseif word == "relay_unreachable" then
+		return ui.t("settings.pairing.relay_unreachable"):get()
 	end
 	return ui.t("settings.pairing.wrong_code"):get()
 end

@@ -3306,13 +3306,55 @@ fn a_big_batch_is_chunked_by_bytes_not_only_by_op_count() {
     for batch in &batches {
         let body = serde_json::json!({ "batch": batch.batch, "ops": batch.ops }).to_string();
         assert!(
-            body.len() <= MAX_BATCH_BYTES + 1024,
-            "a batch body of {} bytes is over the cap",
+            body.len() <= MAX_BATCH_BYTES,
+            "a batch body of {} bytes is over the cap the relay reads bodies under",
             body.len()
         );
         total += batch.ops.len();
     }
     assert_eq!(total, 400, "chunking must not lose an op");
+}
+
+#[test]
+fn a_batch_body_counts_its_envelope_not_only_its_ops() {
+    // The body the relay reads is `{"batch":"…","ops":[…]}` — the envelope
+    // and the commas between the ops are part of it. Counting only the ops
+    // left the body over the relay's 64 KB cap by exactly that much, and
+    // the relay (running the older code) dropped the connection instead of
+    // answering: the client retried the same oversized batch for ever and
+    // the queue never moved.
+    let mut doc = RegistryDoc::new("a");
+    // Ops sized so that the ops alone fit, but the body does not.
+    let op_size = 1000usize;
+    let ops: Vec<RowOp> = (0..60)
+        .map(|index| RowOp {
+            kind: "chats".into(),
+            id: format!("chat-{index}"),
+            op: OpKind::Upsert,
+            set: Some(
+                [(
+                    "title".to_string(),
+                    Value::String("x".repeat(op_size)),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            hlc: hlc(1_000 + index),
+            clocks: None,
+        })
+        .collect();
+    doc.enqueue_ops(ops);
+
+    let batches = doc.take_pushable();
+    assert!(batches.len() > 1, "the ops fit but the body does not: split");
+    for batch in &batches {
+        let body = serde_json::json!({ "batch": batch.batch, "ops": batch.ops }).to_string();
+        assert!(
+            body.len() <= MAX_BATCH_BYTES,
+            "a batch body of {} bytes is over the cap",
+            body.len()
+        );
+    }
 }
 
 #[test]

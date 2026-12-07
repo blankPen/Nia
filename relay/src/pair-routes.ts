@@ -20,6 +20,7 @@ import {
 } from "./device-auth.ts";
 import {
   addMember,
+  clearStaleGroupKeyPointers,
   deviceRow,
   deviceSignPub,
   ensureGroup,
@@ -491,6 +492,14 @@ function revoke(ctx: PairContext, request: Request): Response {
   const groupIds = revokeDevice(ctx.db, deviceId, target, ctx.now());
   if (groupIds.length === 0) {
     throw new HttpError(404, "the device shares no group with you");
+  }
+  // The revoked device may have been half of the pair that opened the
+  // group, so its leaving leaves the group pointing at a device that is
+  // not in it any more. The survivor that holds the key then hands it over
+  // like any other joiner, instead of the group naming a partner nobody
+  // can reach.
+  for (const groupId of groupIds) {
+    clearStaleGroupKeyPointers(ctx.db, groupId);
   }
 
   const remaining = new Map<string, { deviceId: string; kexPub: string }>();

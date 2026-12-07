@@ -305,6 +305,20 @@ impl Auth {
         nia_proto::keeps_chats_local(&self.inner.config.data_dir)
     }
 
+    /// Whether this device is in a group, whether or not it holds the
+    /// group's key yet.
+    ///
+    /// A device that joined a group which already had a key waits for a
+    /// member to hand the key over. It is a member all the same, and the
+    /// workspace it opens is that group's — so it opens the group's store
+    /// (where its chats are), not this device's empty local one.
+    pub fn in_a_group(&self) -> bool {
+        self.inner
+            .pairing
+            .as_ref()
+            .is_some_and(|pairing| pairing.member_group_id().is_some())
+    }
+
     /// Live auth status (current value + changes).
     pub fn watch_state(&self) -> watch::Receiver<AuthState> {
         self.inner.state_tx.subscribe()

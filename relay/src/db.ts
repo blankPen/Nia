@@ -306,6 +306,44 @@ export function setGroupKeySeed(
   db.prepare("UPDATE grp SET key_seed = ? WHERE id = ?").run(deviceId, groupId);
 }
 
+/**
+ * The group's key hangs off the pair that opened it: `key_seed` is the
+ * device that opened it, `key_peer` the one it agreed the key with. Both
+ * are devices, so both can leave.
+ *
+ * When one does, the group keeps pointing at a device that is no longer a
+ * member — and the survivor that was half of the pair can no longer derive
+ * the key, because the relay named a partner it can no longer reach. It
+ * then waits for a member to hand the key over, and nobody can: the only
+ * members left are the ones that hold it.
+ *
+ * So the pointers are repaired here: a pointer at a device that left the
+ * group is cleared. The pair is then unknown, and the survivor that holds
+ * the key hands it over like any other joiner.
+ */
+export function clearStaleGroupKeyPointers(
+  db: DatabaseSync,
+  groupId: string,
+): void {
+  const row = db.prepare("SELECT key_seed, key_peer FROM grp WHERE id = ?").get(groupId) as
+    | { key_seed: string | null; key_peer: string | null }
+    | undefined;
+  if (row === undefined) return;
+  const live = (deviceId: string | null): boolean =>
+    deviceId !== null &&
+    db
+      .prepare(
+        "SELECT 1 AS ok FROM member WHERE group_id = ? AND device_id = ? AND revoked_at IS NULL",
+      )
+      .get(groupId, deviceId) !== undefined;
+  if (!live(row.key_seed)) {
+    db.prepare("UPDATE grp SET key_seed = NULL WHERE id = ?").run(groupId);
+  }
+  if (!live(row.key_peer)) {
+    db.prepare("UPDATE grp SET key_peer = NULL WHERE id = ?").run(groupId);
+  }
+}
+
 export function addMember(
   db: DatabaseSync,
   groupId: string,

@@ -1570,7 +1570,7 @@ impl Engine {
                 tracing::info!("the app quit and nothing is pending: stopping");
                 Ok(())
             }
-            _ = crate::wait_for_signed_out(&mut auth_state), if synced => {
+            _ = crate::wait_for_signed_out(&mut auth_state, || engine.auth.in_a_group()), if synced => {
                 tracing::info!("signed out; stopping the synced background engine");
                 // A brief reply window for the SignOut RPC itself.
                 tokio::time::sleep(Duration::from_millis(100)).await;
