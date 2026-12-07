@@ -6,11 +6,11 @@
 -- - Devices: your computers, this one first; one whose presence has gone
 --   quiet (no beat in 70 s) is shown, dimmed, with when it was last seen,
 --   and can't be picked.
--- - Projects: the chosen device's, searchable, "No project" among them.
---   Picking another device brings that device's projects (the one last used
---   there, else its first); picking a project on another device moves the
---   device with it. A project no longer there stays named, warned and
---   dimmed, and the chat can't start in it.
+-- - Projects: every project, searchable, grouped under the device it is on
+--   (this one first, then your other computers). "No project" is among
+--   them. Picking a project on another device moves the device with it. A
+--   project no longer there stays named, warned and dimmed, and the chat
+--   can't start in it.
 -- - Refs: the project's branches from git where it is (`ListRefs`, forwarded
 --   to its device), the current first; the chip shows the one chosen, else
 --   the project's current branch.
@@ -170,16 +170,93 @@ function M.bind(c: Choices)
 		return out
 	end)
 
-	-- The projects offered: the chosen device's. The one chosen, if it's no
-	-- longer there, stays named (warned, dimmed) so the choice reads as it is.
+	-- Every project, under the device it is on (this one first, then your
+	-- other computers, then any device since removed): one searchable list,
+	-- whatever device is chosen. Picking one moves the device with it. The
+	-- one chosen, if it's no longer there, stays named (warned, dimmed) so
+	-- the choice reads as it is.
 	local projects = ui.computed(function(): { any }
 		local out = {}
-		local chosen = c.project:get()
-		local list = on_device(c.device:get())
-		for _, p in list do
-			local l = route.look(p.id) or { hue = route.hue(p.id) }
-			table.insert(out, { value = p.id, label = p.name, hue = l.hue, src = l.src, emoji = l.emoji, project = p.id, plain = not p.git or nil })
+		local by_device: { [string]: { sessions.Project } } = {}
+		for _, p in sessions.projects:get() do
+			by_device[p.device] = by_device[p.device] or {}
+			table.insert(by_device[p.device], p)
 		end
+		local function device_of(id: string): sessions.Device?
+			for _, d in sessions.devices:get() do
+				if d.id == id then
+					return d
+				end
+			end
+			return nil
+		end
+		local function group_name(id: string): string
+			local d = device_of(id)
+			if not d then
+				return ui.t("settings.projects.device_gone"):get()
+			elseif d.here then
+				return `{d.name} · {ui.t("settings.devices.this_device"):get()}`
+			end
+			return d.name
+		end
+		-- Why a project on a device out of reach can't be picked, as the
+		-- device's own row says it.
+		local function away(id: string): string?
+			local d = device_of(id)
+			if not d then
+				return ui.t("settings.projects.device_gone"):get()
+			elseif online(d) then
+				return nil
+			end
+			return if d.seen
+				then ui.t("chat.where.device.offline_seen", { ago = ago(clock:get() - d.seen) }):get()
+				else ui.t("chat.where.device.offline"):get()
+		end
+		local function add(id: string)
+			local list = by_device[id]
+			if not list then
+				return
+			end
+			by_device[id] = nil
+			table.sort(list, function(a: sessions.Project, b: sessions.Project): boolean
+				local x, y = string.lower(a.name), string.lower(b.name)
+				if x ~= y then
+					return x < y
+				end
+				return a.id < b.id
+			end)
+			local group = group_name(id)
+			local off = away(id)
+			for _, p in list do
+				local l = route.look(p.id) or { hue = route.hue(p.id) }
+				table.insert(out, {
+					value = p.id,
+					label = p.name,
+					hue = l.hue,
+					src = l.src,
+					emoji = l.emoji,
+					project = p.id,
+					plain = not p.git or nil,
+					group = group,
+					-- (A device out of reach: shown, dimmed, not to be picked.)
+					warn = off ~= nil or nil,
+					disabled = off ~= nil or nil,
+					description = off,
+				})
+			end
+		end
+		for _, d in computers() do
+			add(d.id)
+		end
+		local rest: { string } = {}
+		for id in by_device do
+			table.insert(rest, id)
+		end
+		table.sort(rest)
+		for _, id in rest do
+			add(id)
+		end
+		local chosen = c.project:get()
 		if chosen and chosen ~= M.NO_PROJECT then
 			local found = false
 			for _, p in out do
@@ -195,6 +272,7 @@ function M.bind(c: Choices)
 					warn = true,
 					disabled = true,
 					description = if p then ui.t("chat.where.project.elsewhere"):get() else ui.t("chat.where.project.gone"):get(),
+					group = if p then group_name(p.device) else ui.t("settings.projects.device_gone"):get(),
 				})
 			end
 		end

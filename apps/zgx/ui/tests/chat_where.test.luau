@@ -116,18 +116,44 @@ test("another device brings its projects and their branches", function()
 	-- The box's project's branches, asked of the box.
 	expect(app:state("calls")).to_contain("refs:/srv/borealis:box")
 	expect(chip(app)).to_be("trunk")
-	-- Its projects are the box's alone.
+	-- The project list is every device's, one list under its own device:
+	-- the box's here, this Mac's too.
 	panel(app)
 	app:click('role:menuitem "Project"')
 	settle(app)
 	expect(app:has('role:option ~"Borealis"')).to_be(true)
-	expect(app:has('role:option ~"Atlas"')).to_be(false)
-	-- And back: this computer's, the project last used there.
-	app:key("Escape")
+	expect(app:has('role:option ~"Atlas"')).to_be(true)
+	-- Under their devices' titles.
+	expect(app:has('.dropdown-group >> ~"MacBook Pro"')).to_be(true)
+	expect(app:has('.dropdown-group >> ~"Build box"')).to_be(true)
+	-- Picking another device's project moves the device with it.
+	app:click('role:option ~"Atlas"')
 	settle(app)
-	pick_in(app, "Device", "MacBook Pro")
+	expect(chosen(app, "Device")).to_contain("MacBook Pro")
 	expect(chosen(app, "Project")).to_contain("Atlas")
 	expect(chip(app)).to_be("main")
+end)
+
+test("the project list is one searchable list, grouped by device", function()
+	local app = mount("chat_fixture.luau")
+	home(app)
+	panel(app)
+	app:click('role:menuitem "Project"')
+	settle(app)
+	-- Every device's projects, under its own title.
+	expect(app:has('role:option ~"Borealis"')).to_be(true)
+	expect(app:has('role:option ~"Atlas"')).to_be(true)
+	expect(app:has('.dropdown-group >> ~"MacBook Pro"')).to_be(true)
+	expect(app:has('.dropdown-group >> ~"Build box"')).to_be(true)
+	-- The search narrows the one list; a device's title goes with its rows.
+	app:click('role:textbox "Search projects…"')
+	app:type('role:textbox "Search projects…"', "bore")
+	settle(app)
+	expect(app:has('role:textbox "Search projects…"')).to_be(true)
+	expect(app:has('role:option ~"Borealis"')).to_be(true)
+	expect(app:has('role:option ~"Atlas"')).to_be(false)
+	expect(app:has('.dropdown-group >> ~"Build box"')).to_be(true)
+	expect(app:has('.dropdown-group >> ~"MacBook Pro"')).to_be(false)
 end)
 
 test("a device out of reach shows why, and can't be picked", function()
@@ -140,6 +166,13 @@ test("a device out of reach shows why, and can't be picked", function()
 	app:click('role:option ~"Old laptop"')
 	settle(app)
 	expect(chosen(app, "Device")).to_contain("MacBook Pro")
+	-- Its projects too: shown, saying why, and not to be picked.
+	app:click('role:menuitem "Project"')
+	settle(app)
+	expect(app:tree('role:option ~"Attic"')).to_contain("Offline · last seen")
+	app:click('role:option ~"Attic"')
+	settle(app)
+	expect(chosen(app, "Project")).to_contain("Atlas")
 end)
 
 test("the branch search filters the branches", function()

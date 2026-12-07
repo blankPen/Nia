@@ -63,6 +63,8 @@ const CALLS: &[&str] = &[
     "plugins.new",
     "plugins.remove",
     "plugins.set_off",
+    // (Setup's Projects step opens on what this Mac's agents have worked in.)
+    "projects.scan",
     "notifications.get",
     "notifications.set",
     "settings.engine",
@@ -383,7 +385,7 @@ fn a_reload_keeps_the_project_editor_open() {
 #[test]
 fn a_reload_of_setup_moves_and_fetches_nothing() {
     let mut failed = Vec::new();
-    for step in ["signin", "appearance", "username", "providers", "done"] {
+    for step in ["appearance", "projects", "providers", "done"] {
         if let Err(e) = std::panic::catch_unwind(|| reload_changes_nothing("onboarding", step)) {
             failed.push(e.downcast_ref::<String>().cloned().unwrap_or_default());
         }

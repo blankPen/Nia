@@ -206,7 +206,7 @@ local onboarding_radius = ui.shared("onboarding.radius", 0)
 -- scene, as the way in comes (`prepare`).
 local prepares_hidden = ui.shared("onboarding.prepare_hidden", false):peek() == true
 -- When the way in was taken: what the copy and the window's
--- reckon their drift from (screens/onboarding/signin), so they drift as one.
+-- reckon their drift from (screens/onboarding), so they drift as one.
 local onboarding_epoch = ui.shared("onboarding.epoch", 0)
 local vw, vh = 0, 0
 local scenery = ui.ref()
