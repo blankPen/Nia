@@ -202,7 +202,12 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
 /// (offline, signed out, failed).
 fn refusal(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("choose a worktree folder") {
+    if lower.contains("relay unreachable") {
+        // The engine is right here and answered; its relay is what could not
+        // be reached. Saying `offline` would read as "Nia isn't running on
+        // this computer", which is false and hides the real problem.
+        "relay_unreachable"
+    } else if lower.contains("choose a worktree folder") {
         "no_folder"
     } else if lower.contains("absolute folder path") {
         "not_absolute"
@@ -421,6 +426,19 @@ fn sound_file(data: &[u8]) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A relay that can't be reached is the engine's answer, not a missing
+    /// engine: it must not be said as `offline` ("Nia isn't running on this
+    /// computer") — the engine is running, and the page should say the relay
+    /// is the thing that's unreachable.
+    #[test]
+    fn a_relay_failure_is_not_said_as_an_offline_engine() {
+        let error = "pairing rejected: relay unreachable: error sending request";
+        assert_eq!(refusal(error), "relay_unreachable");
+        // The engine itself being gone still reads as offline.
+        assert_eq!(refusal("offline"), "offline");
+        assert_eq!(refusal("closed"), "offline");
+    }
 
     // Registering is everything short of sounding: the System Sound server
     // opens and accepts every sound zgx plays, from the file it's played

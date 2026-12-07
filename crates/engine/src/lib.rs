@@ -726,7 +726,9 @@ impl EngineCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if auth.is_some_and(|auth| forgoes_revival(self.workspace_scope, &auth.state())) {
+        if auth.is_some_and(|auth| {
+            forgoes_revival(self.workspace_scope, &auth.state(), auth.in_a_group())
+        }) {
             self.sessions.forgo_revival();
         }
         self.sessions.shutdown().await;
@@ -914,7 +916,16 @@ impl Engine {
             // pairing it is an ordinary local installation (a single device
             // still works, offline, with no group to sync). "Keep chats
             // local" pins a paired device to the local workspace as well.
-            return if auth.state().org_id().is_some() && !auth.keeps_chats_local() {
+            //
+            // A device that is IN a group but still waits for the group key
+            // belongs to that group's workspace: its chats live there. It is
+            // not signed in yet (the key is what makes it able to open the
+            // group's rooms), but the workspace it opens is the group's, not
+            // this device's empty local one. Opening the local workspace
+            // here hid every chat the device had, and — since a synced
+            // engine stops itself when it sees no group — restarted the
+            // engine on the local scope for ever.
+            return if auth.in_a_group() && !auth.keeps_chats_local() {
                 WorkspaceScope::Synced
             } else {
                 WorkspaceScope::Local
@@ -959,19 +970,24 @@ impl Engine {
                         "captured synced session no longer exposes its user identity".into(),
                     ));
                 };
-                let Some(org_id) = state.org_id() else {
-                    return Ok(None);
-                };
                 // A paired device stores under `groups/<group>/<device>`;
                 // the legacy account modes keep `orgs/<org>/<user>/`.
                 if auth.pairing_enabled() {
+                    // The group is what the device is in, whether or not the
+                    // key has arrived: a device waiting for a member to hand
+                    // the key over is a member, and its chats are in the
+                    // group's store. Only a device that is in no group at
+                    // all has no profile to open.
+                    let Some(org_id) = auth.pairing().and_then(|p| p.member_group_id()) else {
+                        return Ok(None);
+                    };
                     // A device that worked locally before pairing has its
                     // chats in `profiles/local`; the group's store starts
                     // empty, so the local tree is copied into the group —
                     // a copy, and only into a store that holds nothing.
                     match crate::profile::adopt_local_store(
                         &config.data_dir,
-                        org_id,
+                        &org_id,
                         &user.id,
                     ) {
                         Ok(Some(bytes)) => {
@@ -991,10 +1007,13 @@ impl Engine {
                     }
                     return Ok(Some(EngineProfile::paired(
                         &config.data_dir,
-                        org_id,
+                        &org_id,
                         &user.id,
                     )));
                 }
+                let Some(org_id) = state.org_id() else {
+                    return Ok(None);
+                };
                 Ok(Some(EngineProfile::synced(
                     &config.data_dir,
                     org_id,
@@ -1292,6 +1311,9 @@ impl Engine {
         let profile = profile
             .ok_or_else(|| EngineError::Other("synced workspace profile is not ready".into()))?;
 
+        // The auth is kept here too: the sign-out watcher asks it whether
+        // the device is still in a group, and the runtime takes it over.
+        let group_watch = auth.clone();
         let runtime = Self::assemble_runtime(&config, auth, profile).await?;
         // The desktop app or `nia update` may install a newer binary under
         // a running service; restart into it once no run or terminal is live.
@@ -1345,7 +1367,9 @@ impl Engine {
                     tracing::info!("headless shutdown requested over IPC");
                 }
             }
-            _ = wait_for_signed_out(&mut auth_state), if workspace_scope == WorkspaceScope::Synced => {
+            _ = wait_for_signed_out(&mut auth_state, || group_watch.in_a_group()),
+                if workspace_scope == WorkspaceScope::Synced =>
+            {
                 // Edge transports observe the same auth signal and close at
                 // once. Leave a brief reply window for a SignOut RPC before
                 // the localhost server itself is aborted.
@@ -1427,13 +1451,35 @@ const STORE_DAMAGED_EXIT: i32 = 70;
 /// watcher, or the app's StopEngine right after its SignOut. Leaving the group
 /// is the user ending the session, like a Stop; the device identity stays. A
 /// local engine has no group as a matter of course.
-pub(crate) fn forgoes_revival(scope: WorkspaceScope, auth: &AuthState) -> bool {
-    scope == WorkspaceScope::Synced && auth.org_id().is_none()
+///
+/// A device that is in a group but still waits for the group's key has no
+/// `org_id` yet — it is not signed in, but it has not left the group either.
+/// It must revive: it is waiting for a member to hand the key over, and the
+/// member is what revives it.
+pub(crate) fn forgoes_revival(
+    scope: WorkspaceScope,
+    auth: &AuthState,
+    in_group: bool,
+) -> bool {
+    scope == WorkspaceScope::Synced && auth.org_id().is_none() && !in_group
 }
 
-async fn wait_for_signed_out(state: &mut tokio::sync::watch::Receiver<AuthState>) {
+/// Wait for the session to end: the device has no group any more.
+///
+/// A device that is in a group but still waits for the group's key has no
+/// `org_id` yet — it is not signed in, but it has NOT left the group either.
+/// Stopping there ended the engine for a device that was only waiting for a
+/// member to hand the key over, and it came back on the local workspace
+/// (where none of its chats are), for ever.
+///
+/// `in_group` says whether the device is still a member of a group; only a
+/// device that is in no group at all has ended its session.
+async fn wait_for_signed_out(
+    state: &mut tokio::sync::watch::Receiver<AuthState>,
+    in_group: impl Fn() -> bool,
+) {
     loop {
-        if state.borrow().org_id().is_none() {
+        if state.borrow().org_id().is_none() && !in_group() {
             return;
         }
         if state.changed().await.is_err() {
@@ -1972,7 +2018,8 @@ mod revival_tests {
     fn only_an_ungrouped_synced_engine_forgoes_revival() {
         assert!(forgoes_revival(
             WorkspaceScope::Synced,
-            &AuthState::SignedOut
+            &AuthState::SignedOut,
+            false
         ));
         let user = AuthUser {
             id: "u".into(),
@@ -1984,7 +2031,8 @@ mod revival_tests {
             &AuthState::SignedIn {
                 user: user.clone(),
                 org_id: Some("o".into()),
-            }
+            },
+            true
         ));
         // A paired device that left its group is signed in as itself but has
         // no session left to revive.
@@ -1993,10 +2041,23 @@ mod revival_tests {
             &AuthState::SignedIn {
                 user: user.clone(),
                 org_id: None,
-            }
+            },
+            false
+        ));
+        // A device that is in a group but still waits for the group's key is
+        // not signed in, but it has not left the group: it must revive, or
+        // the member that hands the key over has nothing to hand it to.
+        assert!(!forgoes_revival(
+            WorkspaceScope::Synced,
+            &AuthState::SignedIn {
+                user: user.clone(),
+                org_id: None,
+            },
+            true
         ));
         for scope in [WorkspaceScope::Local, WorkspaceScope::Development] {
-            assert!(!forgoes_revival(scope, &AuthState::SignedOut));
+            assert!(!forgoes_revival(scope, &AuthState::SignedOut, false));
+            assert!(!forgoes_revival(scope, &AuthState::SignedOut, true));
         }
     }
 }

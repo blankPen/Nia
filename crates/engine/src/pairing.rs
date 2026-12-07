@@ -306,6 +306,16 @@ impl Pairing {
         state.group_id.is_some() || state.opening_group.is_some()
     }
 
+    /// The group this device is in, whether or not it holds the group's key.
+    ///
+    /// A device that joined a group which already had a key is in the group
+    /// (the relay says so) but cannot open anything until a member hands the
+    /// key over. It is still a member: it belongs to that group's workspace,
+    /// and the chats it already has live there.
+    pub fn member_group_id(&self) -> Option<String> {
+        lock(&self.state).group_id.clone()
+    }
+
     /// The group key, for the sync encryption layer. Never leaves this process.
     pub fn group_key(&self) -> Option<GroupKey> {
         lock(&self.state)

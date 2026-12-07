@@ -1747,6 +1747,7 @@
       "waiting_label": "等待组密钥",
       "waiting_hint": "该组已有密钥，需要由某个成员交过来。还剩 {left}。",
       "failed": "配对未成功",
+      "relay_unreachable": "Nia 正在运行，但现在连不上 relay。请检查「Relay 服务」里的地址，然后再试一次。",
       "try_later": "请稍后重试。"
     },
     "relay": {

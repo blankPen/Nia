@@ -379,7 +379,20 @@ pub const MAX_OP_BYTES: usize = 16 * 1024;
 /// chat and session rows are ~96 KB). Kept under the relay's own cap with
 /// room for the batch envelope (`{"batch":…,"ops":[…]}`) and the separators
 /// between the ops.
+///
+/// The budget covers the **whole body**, not the ops alone: the body is
+/// `{"batch":"…","ops":[…]}`, and the commas and the brackets between the
+/// ops are part of it. Counting only the ops left the body over the relay's
+/// cap by exactly that much — a batch of 50 chat rows is 63 KB of ops and
+/// 63.7 KB as a body, and the relay (which reads the body under a 64 KB
+/// cap) dropped the connection instead of answering, so the client retried
+/// the same oversized batch for ever and the queue never moved.
 pub const MAX_BATCH_BYTES: usize = 48 * 1024;
+
+/// The envelope around the ops: `{"batch":"…","ops":[]}` plus the commas
+/// between the ops. Every op costs one comma, and the envelope itself a
+/// fixed few dozen bytes.
+const BATCH_ENVELOPE_BYTES: usize = 64;
 
 /// How many bytes `op` takes once serialized.
 ///
@@ -761,7 +774,15 @@ impl RegistryDoc {
                 if let Ok(delta) = serde_json::from_slice::<PersistedDelta>(bytes) {
                     for batch in delta.pending {
                         if known.insert(batch.batch.clone()) {
-                            doc.pending.push(batch);
+                            // A batch read back from the persisted delta was
+                            // written before the byte cap existed (or by a
+                            // client that did not know it), so it can be
+                            // over the cap the relay reads bodies under.
+                            // Pushing it as it is makes the relay drop the
+                            // connection instead of answering, and the
+                            // client retries the same oversized batch for
+                            // ever. Re-chunk it here.
+                            doc.push_batch_unchecked(batch);
                         }
                     }
                 }
@@ -781,7 +802,18 @@ impl RegistryDoc {
         self.gc_floor = delta.gc_floor;
         self.clock = delta.clock;
         self.local_writes = delta.local_writes;
-        self.pending = delta.pending;
+        // A batch in the delta was written before the relay's body cap
+        // existed (or by a client that did not know it), so it can be over
+        // it. Pushing it as it is makes the relay drop the connection
+        // instead of answering, and the client retries the same oversized
+        // batch for ever — the queue never moves. Re-chunk it here.
+        //
+        // The delta's queue REPLACES this one (it is the whole truth since
+        // the last save), so it is cleared first.
+        self.pending.clear();
+        for batch in delta.pending {
+            self.push_batch_unchecked(batch);
+        }
         for row in delta.rows {
             self.put_authoritative(row);
         }
@@ -817,7 +849,12 @@ impl RegistryDoc {
         doc.gc_floor = state.gc_floor;
         doc.clock = state.clock;
         doc.local_writes = state.local_writes;
-        doc.pending = state.pending;
+        // A batch in the snapshot was written before the relay's body cap
+        // existed (or by a client that did not know it), so it can be over
+        // it. Re-chunk it here — see [`RegistryDoc::push_batch_unchecked`].
+        for batch in state.pending {
+            doc.push_batch_unchecked(batch);
+        }
         for row in state.rows {
             doc.authoritative
                 .entry(row.kind.clone())
@@ -1049,13 +1086,28 @@ impl RegistryDoc {
         // AND by serialized bytes.
         const MAX_OPS_PER_BATCH: usize = 400;
         self.generation += 1;
+        self.chunk_into_batches(ops, MAX_OPS_PER_BATCH);
+        self.coalesce_unsent();
+    }
+
+    /// Split `ops` into batches that fit the relay's body cap, and queue
+    /// them.
+    ///
+    /// The body is `{"batch":"…","ops":[…]}`, so it costs the envelope plus
+    /// every op plus the commas between them. Only the ops were counted
+    /// before, and the body then ran over the relay's cap by exactly the
+    /// envelope — so the relay dropped the connection instead of answering,
+    /// and the client retried the same oversized batch for ever.
+    fn chunk_into_batches(&mut self, ops: Vec<RowOp>, max_ops_per_batch: usize) {
+        let mut ops = ops;
         while !ops.is_empty() {
-            let mut batch_ops: Vec<RowOp> = Vec::with_capacity(ops.len().min(MAX_OPS_PER_BATCH));
-            let mut batch_bytes = 0usize;
+            let mut batch_ops: Vec<RowOp> = Vec::with_capacity(ops.len().min(max_ops_per_batch));
+            let mut batch_bytes = BATCH_ENVELOPE_BYTES;
             let mut tail: Vec<RowOp> = Vec::new();
             for op in ops {
-                let size = op_bytes(&op);
-                let full = batch_ops.len() >= MAX_OPS_PER_BATCH
+                // Every op after the first is preceded by a comma.
+                let size = op_bytes(&op) + usize::from(!batch_ops.is_empty());
+                let full = batch_ops.len() >= max_ops_per_batch
                     || (!batch_ops.is_empty() && batch_bytes + size > MAX_BATCH_BYTES);
                 if full {
                     tail.push(op);
@@ -1074,7 +1126,36 @@ impl RegistryDoc {
             });
             ops = tail;
         }
-        self.coalesce_unsent();
+    }
+
+    /// Queue a batch that was read back from the persisted delta, re-chunking
+    /// it if it is over the relay's body cap.
+    ///
+    /// A batch in the delta was written before the cap existed (or by a client
+    /// that did not know it), so it can be over it. Pushing it as it is makes
+    /// the relay drop the connection instead of answering, and the client
+    /// retries the same oversized batch for ever — the queue never moves.
+    fn push_batch_unchecked(&mut self, batch: PendingBatch) {
+        /// The room's own cap on the ops in one batch.
+        const MAX_OPS_PER_BATCH: usize = 400;
+        let body_bytes = batch
+            .ops
+            .iter()
+            .map(op_bytes)
+            .sum::<usize>()
+            .saturating_add(BATCH_ENVELOPE_BYTES)
+            .saturating_add(batch.ops.len().saturating_sub(1));
+        if body_bytes <= MAX_BATCH_BYTES && batch.ops.len() <= MAX_OPS_PER_BATCH {
+            self.pending.push(batch);
+            return;
+        }
+        tracing::warn!(
+            bytes = body_bytes,
+            ops = batch.ops.len(),
+            "registry: a queued batch is over the relay's body cap; re-chunking it"
+        );
+        self.generation += 1;
+        self.chunk_into_batches(batch.ops, MAX_OPS_PER_BATCH);
     }
 
     /// Collapse repeated writes to one row across the UNSENT tail of
