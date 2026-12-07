@@ -11,27 +11,79 @@ Nia —— 本地优先的多设备编码代理控制器。你在这台机器上
 - **根 workspace**（`Cargo.toml`）：33 个 crate + `apps/nia`。`apps/nia` 产出两个二进制：`nia`（CLI/引擎内联，headless 用）与 `nia-engine`（后台引擎助手）。
 - **`apps/zgx`**：桌面应用，**独立的 workspace，有自己的 `Cargo.lock`**。它依赖 zgx 框架的固定 rev（`apps/zgx/Cargo.toml` 里 `zgx = { git = "https://github.com/blankPen/zgx", rev = "8f1ef9a…" }`，是我们自己维护的 fork，从上游同步后手动 bump rev），zgx 带 `[patch.crates-io]`，所以两个 workspace 不能合。编译出的二进制叫 `nia-zgx`，打包成 `Nia.app` 后里面的可执行文件才叫 `nia`。
 
-## 常用命令
+## 速度：先读这一节
 
-根 workspace：
+每个会话都在自己的 worktree 里，`target/` 不共享。实测（10 核 Apple silicon，2026-12，根 workspace）：
+
+| 命令 | 耗时 |
+| --- | --- |
+| 新 worktree 第一次 `cargo test -p nia-engine --lib --no-run` | **3 分 18 秒** |
+| 同一 worktree 改完重建 lib 测试二进制（incremental） | ~8 秒 |
+| 同一 worktree 改完 `cargo check -p nia-engine --lib`（暖） | ~3 秒 |
+| `cargo check -p nia-engine --lib`（本 worktree 首次） | 49 秒 |
+| 跑一个已编好的 lib 测试（含 cargo 自身开销） | ~10 秒 |
+| nextest 跑已编译的 nia-proto lib 全量（139 个用例） | 0.9 秒 |
+| 编 2 个引擎集成测试二进制（`--test a --test b --no-run`） | 51 秒 |
+| `cargo test -p nia-engine --lib`（含 soak/慢测） | 3 分钟以上 |
+| `cargo test -p nia-engine`（不带 `--lib`，64 个集成测试二进制） | 分钟级到十几分钟 |
+| `cargo build --release --bin nia-zgx` | ~2.5 分钟 |
+| `zgx test ui`（全量 Luau 用例） | ~10 分钟 |
+
+**慢的不是测试本身，是选择了多大的编译范围。** 依赖靠 sccache 跨 worktree 命中；workspace 自己的 crate 是增量编译、不进 sccache，所以新 worktree 仍要付一次冷启动。
+
+### 内循环（每次改完）
 
 ```bash
-cargo build                                   # 全量编译
-cargo test -p nia-engine                      # 单个 crate
-cargo test -p nia-engine --lib pairing::tests::x   # 单个测试
-scripts/ci/test-core.sh                       # CI 的核心套件（nextest + ci profile，滤掉慢测）
+scripts/dev.sh affected                       # 按改动只 check 受影响的 crate（首选）
+scripts/dev.sh test nia-engine repos::        # nextest 跑 nia-engine 的 lib 测试，只跑名字含 repos:: 的
+scripts/dev.sh bin nia-engine m5c_accounts_uploads_titles   # 点名单个集成测试二进制
+scripts/dev.sh check-test nia-engine m5c_accounts_uploads_titles  # 只类型检查，不链接
+scripts/dev.sh warm nia-engine                # 新 worktree 开工时后台预编测试二进制，同时去读代码
 ```
 
-`scripts/ci/test-core.sh` 用 `cargo nextest`（需要 `cargo install cargo-nextest`）。它的 `ci` profile 滤掉了慢测与 soak 测（`scripts/ci/nextest.toml`），也会把时序敏感的用例标成 FLAKY 而不是直接失败。
+`scripts/dev.sh test` / `bin` 用 **cargo-nextest**（`brew install cargo-nextest`）：每个用例独立进程、真正并行、按 `scripts/ci/nextest.toml` 的 `ci` profile 排除慢测与 soak 测、flaky 会重试而不是直接失败。没有 nextest 时自动退回 `cargo test`，用同一份清单以 `--skip` 排除慢测。
+
+等价的手写命令是 `cargo check --locked -p <crate> --lib` 和 `cargo nextest run --config-file scripts/ci/nextest.toml --profile ci -p <crate> --lib -E 'test(<过滤>)'`。先 `check`（不 codegen、不链接）再跑测试；一次只编一个 crate 的 lib 测试二进制。
+
+### 不要用
+
+| 不要 | 用 | 原因 |
+| --- | --- | --- |
+| `cargo test --workspace` / `cargo build` | `scripts/dev.sh affected` 或 `cargo check -p <crate> --lib` | workspace 级会把 33 个 crate 和 100+ 个测试二进制排进编译计划 |
+| `cargo test -p nia-engine`（不带 `--lib`） | `scripts/dev.sh test nia-engine` | 会编 64 个集成测试二进制，每个都要重新链接引擎 |
+| `cargo test -p <crate>`（不带 `--lib`/`--test`） | 同上加 `--lib`，或 `--test <名字>` 点名单个 | 该 crate 的全部集成测试二进制都会被编译 |
+| `cargo build` / `cargo build --release` 做编译检查 | `cargo check` | release 带 thin LTO；检查错误不需要 codegen 和链接 |
+| 全量 `zgx test ui` | `scripts/dev.sh ui <用例名>` | 全量约 10 分钟；`zgx test ui` 支持按名字过滤 |
+| 改 Luau（`apps/zgx/ui`）还编 Rust | 不用编 | Luau 是热重载；只有改 `apps/zgx/src` 的 Rust 才 `scripts/dev.sh zgx-check` |
+
+### 并发、后台与 CI
+
+- 同一个 `target/` 同时只能有一个 cargo：第二个会卡在 `Blocking waiting for file lock`。别在同一个 worktree 里并行发 cargo 命令，也别同时跑 check 和 test。
+- 同时开多个 worktree/会话时，各自 cargo 默认都会吃满核、互相拖慢；并行的会话用 `CARGO_BUILD_JOBS=4` 之类的上限（10 核机器上 2–3 个并发构建比较合适）。
+- 预计超过 ~30 秒的命令放后台（`run_in_background`），继续读代码；靠完成通知，不要用 `sleep`/`until` 轮询。
+- 日常验证按改动选 crate，不需要全量。`scripts/ci/test-core.sh` 是 CI 口径（cargo-nextest + `ci` profile），本地现在也能跑，但它是全量套件，不是内循环；日常用 `scripts/dev.sh`。等 CI 用 `gh run watch <id>` 一条命令放后台，别写轮询循环。
+
+## 常用命令
+
+```bash
+scripts/dev.sh check nia-client nia-doc        # cargo check --locked -p ... --lib
+scripts/dev.sh test nia-doc persistence       # cargo test --locked -p nia-doc --lib persistence
+scripts/dev.sh warm nia-engine                 # 预编译测试二进制（新 worktree 第一次）
+scripts/dev.sh relay                           # relay/ 的 npm test
+scripts/ci/test-core.sh                        # CI 的核心套件（nextest + ci profile），提交前可选
+```
 
 桌面端（`apps/zgx`，独立 workspace）：
 
 ```bash
+scripts/dev.sh zgx-check                     # 只做 Rust 类型检查（cargo check --bin nia-zgx）
 cd apps/zgx
-cargo run --release -- main                  # 起主窗口
-cargo test --bin nia-zgx                     # 桌面端单测
-cargo test --test '*'                        # 桌面端集成测试（apps/zgx/tests/*.rs）
+cargo run --release -- main                  # 起主窗口（~2.5 分钟；只在要看真实 app 时用）
+cargo test --bin nia-zgx <过滤>              # 桌面端单测，务必带过滤，别跑全量
+cargo test --test '<测试名>'                 # 集成测试点名单个（apps/zgx/tests/*.rs）
 ```
+
+`cargo test --bin nia-zgx` 全量约 2–3 分钟；`cargo test --test '*'` 会编译所有集成测试文件。改 Luau 不需要重新编 Rust。
 
 Luau 界面测试需要 zgx 的 CLI（`zgx test ui`）：
 
