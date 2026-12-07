@@ -21,3 +21,9 @@ CLAUDE.md
 /scripts/**/__pycache__/
 .dev.vars
 .dev.vars.*
+# Local scratch: root-level logs, one-off show-me explainer artifacts,
+# draft workspace folders, and ad-hoc relay probe scripts.
+/*.log
+/show-me-*.html
+/draft_*/
+/relay/probe-*.ts
