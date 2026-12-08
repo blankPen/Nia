@@ -26,6 +26,16 @@ known="$root/scripts/ci/zgx-known-failures.txt"
 
 listed() { sed -n "s/^$1: //p" "$known"; }
 
+# The platform the failures are listed by: macos, linux. (A platform the
+# known failures name nothing for lets no failure through.)
+platform() {
+  case "$(uname -s)" in
+    Darwin) echo macos ;;
+    Linux) echo linux ;;
+    *) echo "unknown-$(uname -s)" ;;
+  esac
+}
+
 case "${1:-}" in
   rust)
     skips=()
@@ -65,12 +75,15 @@ case "${1:-}" in
     fi
     # `FAIL <name> (<file>)`
     failed="$(sed -n 's/^FAIL \(.*\) ([^()]*)$/\1/p' "$log" | sort -u)"
-    # The stable known failures, and the flaky ones (which may also pass; that
-    # is not a fix, so only the stable ones are reported as having been fixed).
+    # The stable known failures, the flaky ones (which may also pass; that
+    # is not a fix, so only the stable ones are reported as having been
+    # fixed), and the ones only this platform fails (the other platform
+    # runs them: a failure there is a new one, and fails the job).
     stable="$(listed luau | sort -u)"
-    expected="$(printf '%s\n%s\n' "$stable" "$(listed luau-flaky)" | grep . | sort -u)"
+    here="$(listed "luau-$(platform)" | sort -u)"
+    expected="$(printf '%s\n%s\n%s\n' "$stable" "$(listed luau-flaky)" "$here" | grep . | sort -u)"
     new="$(comm -23 <(printf '%s\n' "$failed") <(printf '%s\n' "$expected") | sed '/^$/d')"
-    fixed="$(comm -13 <(printf '%s\n' "$failed") <(printf '%s\n' "$stable") | sed '/^$/d')"
+    fixed="$(comm -13 <(printf '%s\n' "$failed") <(printf '%s\n%s\n' "$stable" "$here") | sed '/^$/d')"
     ran="$(grep -cE '^(ok|FAIL) ' "$log" || true)"
     echo "zgx test ui: $ran tests, $(printf '%s' "$failed" | grep -c . || true) failed"
     # (A listed failure the scenarios didn't reach is not a pass: no notice
