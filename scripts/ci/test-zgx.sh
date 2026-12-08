@@ -12,6 +12,8 @@
 #   scripts/ci/test-zgx.sh ui [zgx]  zgx test ui (the Luau UI tests), with the
 #                                    zgx CLI given or on PATH; fails on any FAIL
 #                                    not listed, and names listed ones that pass
+#                                    (the flaky ones among them may pass: that
+#                                    is not a fix, and is not named)
 #
 # `ui` takes the CLI and then, optionally, the scenarios to run (each one a
 # filter `zgx test ui` takes: what runs is the union of what they match). It
@@ -63,9 +65,12 @@ case "${1:-}" in
     fi
     # `FAIL <name> (<file>)`
     failed="$(sed -n 's/^FAIL \(.*\) ([^()]*)$/\1/p' "$log" | sort -u)"
-    expected="$(listed luau | sort -u)"
+    # The stable known failures, and the flaky ones (which may also pass; that
+    # is not a fix, so only the stable ones are reported as having been fixed).
+    stable="$(listed luau | sort -u)"
+    expected="$(printf '%s\n%s\n' "$stable" "$(listed luau-flaky)" | grep . | sort -u)"
     new="$(comm -23 <(printf '%s\n' "$failed") <(printf '%s\n' "$expected") | sed '/^$/d')"
-    fixed="$(comm -13 <(printf '%s\n' "$failed") <(printf '%s\n' "$expected") | sed '/^$/d')"
+    fixed="$(comm -13 <(printf '%s\n' "$failed") <(printf '%s\n' "$stable") | sed '/^$/d')"
     ran="$(grep -cE '^(ok|FAIL) ' "$log" || true)"
     echo "zgx test ui: $ran tests, $(printf '%s' "$failed" | grep -c . || true) failed"
     # (A listed failure the scenarios didn't reach is not a pass: no notice
