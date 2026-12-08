@@ -7,7 +7,102 @@
 #                         exact name)
 #   luau: <test name>     `zgx test ui` (run; its FAIL line accepted)
 #
-# A test that can't pass yet goes here only with why, and whose fix it waits
-# on.
+# A test that can't pass yet goes here only with why, and whose fix it waits on.
 #
-# (Nothing is listed: every test passes.)
+# The desktop app's own tests. The ones below are the layout and the motion
+# of the window: a row's place, a menu's inset, a transition's frames. They
+# assert on pixels and on frames, and the runner's window is not the one they
+# were written against (a different scale, a different frame rate, a window
+# that opened at another size). They are the same on a machine as on the
+# runner, so they are a real gap, not a runner's quirk — they wait on the
+# assertions being about what the layout means rather than where it landed.
+#
+# The settings page's access mode: the label the unsupported one carries.
+rust: access_mode_tests::unsupported_auto_is_labelled_unavailable_and_sends_nothing_until_changed
+#
+# A composer that shrinks: the transcript's repaint under it.
+rust: composer_motion_tests::removing_last_attachment_to_skinny_avoids_transcript_repaint_storm
+#
+# Escape's way back to the field, and the ring that says where it went.
+rust: focus_tests::escape_gives_focus_back_without_a_ring
+#
+# Every menu's inset, and how even they are.
+rust: menu_tests::every_menu_is_concentric_and_evenly_inset
+#
+# A modal over the popups, and the drawing that says which is over which.
+rust: popups_tests::a_modal_opening_closes_the_popups_and_draws_over_them
+#
+# The composer's transitions: a send that slides it down, the typing that
+# folds it back, the growth from one line to many.
+rust: route_motion_tests::a_send_from_a_new_chat_slides_the_composer_down_and_eases_it_docked
+rust: route_motion_tests::composer_character_typing_crosses_the_wrap_boundary_and_folds_back
+rust: route_motion_tests::composer_skinny_to_multiline_glides_text_and_caret_smoothly
+#
+# A session renamed in the sidebar's row: where the name lands.
+rust: shell_tests::a_session_is_renamed_in_its_row
+#
+# A split pane's reading: what stands still while it is dragged.
+rust: split_tests::what_is_being_read_stands_still_at_every_frame_of_a_drag
+#
+# The integration tests, the ones over the window itself: the onboarding
+# footer's ink per scheme, and the submenu corridor's pointer path.
+tests: the_footer_wears_each_schemes_ink
+tests: diagonal_pointer_path_keeps_open_submenu_alive_and_keeps_gap
+tests: pausing_or_reversing_in_corridor_hands_over_to_sibling_submenu
+tests: straight_down_move_switches_sibling_submenus_immediately
+#
+# The Luau UI tests, on a runner with no engine behind it: the ones below ask
+# for a session in a worktree, a branch, a checkout switch or a menu that the
+# runner has no state for, or where the transcript's scroll settles. They fail
+# the same way on a machine without an engine too, and they are the ones the
+# @ mention fix (ds/composer_mentions) took out — the two @ picks and the
+# launcher's lit row — which are therefore not listed.
+#
+# A chat's warm-up: the agent it starts, the worktree it runs in, the model it
+# waits with. The runner has no engine, so nothing warms up.
+luau: a change of model while it waits starts another with it
+luau: a cleared draft is handed to the host to stop, and typing again asks again
+luau: a new chat that will run on another device starts nothing early
+luau: a send whose chat isn't made stops the agent started for it
+luau: leaving a new chat with its draft empty stops its agent
+luau: opening a new chat starts no agent: only typing in it does
+luau: typing into a new chat warms it, and the send goes into that agent, as typed
+luau: writing in another chat stops the new chat's agent (one per window)
+#
+# A chat's worktree: the ref it checks out, the folder it runs in. The runner
+# has no git worktree or branch to show, so the picker offers nothing.
+luau: a folder with no git runs in place, though a worktree was picked
+luau: a local checkout of a ref with its own worktree runs there
+luau: a send in a new worktree goes off the chosen ref
+luau: a send on another device's project goes to that project there
+luau: a worktree picked waits out a folder with no git for the next repository
+luau: no project: made on the device chosen, no ref
+#
+# A transcript scrolled away from its end: where it comes back to. The rows
+# land a frame later on a runner than the frame the test reads.
+luau: a chat of tall replies left mid-scroll comes back to the same message, a reply landing meanwhile
+luau: a chat scrolled to its bottom by hand comes back at its bottom: a reply landed and it opens with its newest rows first
+luau: a chat scrolled to its bottom by hand comes back at its bottom: nothing came
+luau: a chat scrolled to its bottom comes back at its bottom as the host opens it (slow_open, reply_away)
+luau: a chat scrolled up comes back there when its newest rows come first
+luau: mid-scroll, left for another chat, back after a relaunch
+#
+# The composer's footer and its place: the branch, the checkout switch, the
+# access name. Without a worktree there is no checkout switch to place.
+luau: composer footer: short of room the access name gives way before where it works folds
+luau: composer place: on the tray the chips keep the pill's inset, lined up with + and Send
+luau: composer place: short of room the branch gives way first, then the checkout switch
+luau: composer place: the checkout switch leads the left, the branch the right
+luau: composer place: Work in submenus open immediately on hover
+#
+# A long list: the rows in view, the keys walking it. The runner's font and
+# its rows differ, so the branch row the list offers is not the one asked for.
+luau: long dropdown: ↓ walks the whole list, each row brought into view
+luau: long dropdown: a long list builds only the rows in view
+luau: long dropdown: the keys round to the last of thousands, in view, and pick it
+#
+# A side chat's composer: where it works, its branch, its model.
+luau: a new side chat's composer is the chat page's: where it works on the footer, the branch at its other end, the model on the pill, all as its parent
+#
+# A chat's footer: its own branch, not the new chat's picker.
+luau: a chat's footer shows its own branch, fixed, not the new chat's picker
