@@ -11,7 +11,7 @@
 //! the assertion itself, so a sound leaves this app's processes alone. The
 //! shipping app does the same (crates/ui/src/sound.rs).
 
-use block::ConcreteBlock;
+use block2::RcBlock;
 use core_foundation::base::TCFType;
 use core_foundation::url::{CFURL, CFURLRef};
 use std::ffi::c_void;
@@ -88,12 +88,11 @@ impl SystemSound {
     /// Plays it, and returns once it has played (or after `WAIT`).
     pub fn play(&self) -> Result<(), String> {
         let (finished, wait) = mpsc::channel();
-        let completion = ConcreteBlock::new(move || {
+        let completion = RcBlock::new(move || {
             let _ = finished.send(());
-        })
-        .copy();
+        });
         // SAFETY: the id is live; the server copies the block it keeps.
-        unsafe { AudioServicesPlaySystemSoundWithCompletion(self.0, (&raw const *completion).cast()) };
+        unsafe { AudioServicesPlaySystemSoundWithCompletion(self.0, RcBlock::as_ptr(&completion).cast()) };
         wait.recv_timeout(WAIT).map_err(|_| "the system sound timed out".to_string())
     }
 }

@@ -336,8 +336,10 @@ struct Built {
     subagents: Option<Rc<[Value]>>,
     /// Folded, its compressed bytes' length (what a chat kept is weighed by).
     folded: usize,
-    /// A long reply's blocks, held here rather than in its row (`set_aside`).
-    aside: Option<Rc<Aside>>,
+    /// A long reply's blocks, held here rather than in its row (`set_aside`):
+    /// nothing reads it, and it's what keeps them alive (`held` has a weak
+    /// reference, which the script functions follow).
+    _aside: Option<Rc<Aside>>,
 }
 
 /// A long settled reply's blocks and tools, kept out of its row. A script is
@@ -557,7 +559,7 @@ pub(crate) fn reply_functions(host: &ScriptHost) {
 pub(crate) fn built_as_shown(entry: &Json, model: Option<&str>) -> (Option<Value>, Option<Rc<dyn std::any::Any>>) {
     let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: model.map(Into::into) });
     let built = built_for(entry, &context, false);
-    (built.row, built.aside.map(|aside| aside as Rc<dyn std::any::Any>))
+    (built.row, built._aside.map(|aside| aside as Rc<dyn std::any::Any>))
 }
 
 /// `entry` built: its row, folded if `fold`, which a row that shows or may
@@ -593,7 +595,7 @@ fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
         },
         row => row,
     };
-    Built { row, subagents, folded, aside }
+    Built { row, subagents, folded, _aside: aside }
 }
 
 /// A long chat's settled entries, as a worker thread makes them: what they fold
@@ -4862,7 +4864,7 @@ fn settle_off(open: &mut Open, folded: FoldedOff, context: &Rc<RowContext>) {
     let folded = bytes.as_ref().map_or(0, |bytes| bytes.len());
     let row = bytes.map(|bytes| Value::folded(entry.id.clone(), FoldedEntry { bytes, context: context.clone() }));
     let subagents = (!subagents.is_empty()).then(|| subagents.iter().map(SubagentOff::value).collect());
-    built.insert(entry.id.clone(), Built { row, subagents, folded, aside: None });
+    built.insert(entry.id.clone(), Built { row, subagents, folded, _aside: None });
 }
 
 /// `entry`, built, down to its id and sum; a plan in it is kept (`todos`).
@@ -5053,7 +5055,9 @@ fn reuse_built(
 }
 
 /// A frame applied to `entries` (crates/doc/src/transcript_delta.rs's
-/// `apply_transcript_frame`); `Err` when the copy is out of step.
+/// `apply_transcript_frame`); `Err` when the copy is out of step. (The app's
+/// own frames count their opening tail: `apply_counted`.)
+#[cfg(test)]
 fn apply(entries: &mut Vec<Entry>, frame: &mut Json) -> Result<Change, ()> {
     apply_counted(entries, frame, true)
 }

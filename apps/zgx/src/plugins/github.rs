@@ -188,6 +188,8 @@ impl<W> Default for Watches<W> {
 pub type Start = (String, String, Json);
 
 impl<W> Watches<W> {
+    /// The watch kept for `session` (a test's: what's started is `want`'s).
+    #[cfg(test)]
     pub fn get(&self, session: &str) -> Option<&Entry<W>> {
         self.entries.get(session)
     }

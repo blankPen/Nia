@@ -44,6 +44,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
 /// 8, as Hyprland clamps them). Measured on Hyprland 0.57 from a step edge
 /// behind a window (its 10 to 90% rise is 2.56 deviations): 4×2 is 8.6 px,
 /// 8×3 35, 6×4 54 and 8×4 70, each 0.55 of `size × 2^passes`.
+#[cfg(any(target_os = "linux", test))]
 pub fn kawase_deviation(size: i64, passes: i64) -> f64 {
     if size <= 0 {
         return 0.;

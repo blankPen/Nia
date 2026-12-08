@@ -19,24 +19,13 @@
 //! plugin's own state (zgx 0.2: a script's `ui.state` is its own, and the
 //! shared state is one store, every script's).
 
-/// Adding anywhere takes ("ui.add"): every contribution before or after
-/// an element asks it.
-pub const UI_ADD: &str = "nia.ui.add";
-
-/// Adding into a slot whose place gives what only "files.read" reads:
-/// a plugin allowed both "ui.add" and "files.read".
-pub const UI_ADD_FILES: &str = "nia.ui.add.files";
-
-/// Those slots: Git's, whose places give a checkout's folder, its remote
-/// and its commits' authors (`git_branch`, `git_commit`).
-pub const FILES_SLOTS: &[&str] = &["git.branch", "git.commit", "git.commit.face", "git.commit.head"];
-
 /// What the app shows every plugin to read and follow. The app writes them
 /// (screens/plugins); plugins may read them, and write none.
 ///
 /// (The shared state is one store, every script's: a plugin that names
 /// another key of the app's reads it too, and writes it. These are the keys
 /// a plugin is *meant* to have; see the note in `plugins/mod.rs`.)
+#[cfg(test)]
 pub const SHARED_READ: &[&str] = &[
     "nia.route",
     "nia.appearance",
@@ -98,38 +87,22 @@ pub fn permission_for(action: &str) -> Option<&'static str> {
     ACTIONS.iter().find(|(name, _)| *name == action).map(|(_, permission)| *permission)
 }
 
-/// What a plugin allowed "ui.change" may change of the app's own shared
-/// state: the sidebar's filter (`{ statuses, by }`, the shell's), for a
-/// plugin allowed "ui.change" on the sidebar or its rows (it's one virtual
-/// list, so the shell filters its sessions by this instead).
-pub const SHARED_WRITE: &str = "sidebar.filter";
-
 /// The selectors a "ui.change" plugin names to be allowed the sidebar's
 /// filter.
 const SIDEBAR: &[&str] = &["#sidebar", "#shell-sidebar", ".session-row", "hook:sidebar.sessions"];
 
 /// Screens no plugin may replace, whatever it was allowed: allowing
 /// happens there (or Settings around it).
+#[cfg(test)]
 pub const NEVER_REPLACED: &[&str] = &["@app/screens/plugins", "@app/screens/shell/settings"];
 
 /// Each plugin's own actions (`plugin.<id>.<name>`).
 pub const OWN_ACTIONS: &[&str] = &["result", "ack", "send", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "github_call", "store_set", "setting_status", "open_url", "notify", "cost", "run", "db", "service_call", "agents", "menu_run", "compose_comment", "draft", "draft_of", "file", "block"];
-/// Each plugin's own shared state, to read (`plugin.<id>.<name>`).
-pub const OWN_SHARED: &[&str] = &["calls", "inbox", "records", "github", "store", "settings", "locales", "menu_items", "composed", "drafts"];
-
-/// Where plugin `id`'s tabs are drawn, as the SDK places them.
-pub fn tab_selector(id: &str) -> String {
-    format!(".plugin-tab.plugin-{id}")
-}
-
-/// Where plugin `id`'s pages are drawn, as the SDK places them.
-pub fn page_selector(id: &str) -> String {
-    format!(".plugin-page.plugin-{id}")
-}
 
 /// May `module` be replaced by a plugin allowed "ui.replace"? A module of
 /// the app's own (`@app/screens/…`), never the screens where allowing
 /// happens.
+#[cfg(test)]
 pub fn replaceable(module: &str) -> bool {
     module.starts_with("@app/screens/")
         && !NEVER_REPLACED
@@ -224,8 +197,10 @@ fn classes(target: &str) -> impl Iterator<Item = &str> {
 }
 
 /// May a plugin with these `permissions` and these `change` targets set the
-/// sidebar's filter? Only one allowed "ui.change" that named the sidebar
-/// (or its rows) may.
+/// sidebar's filter (shared `sidebar.filter`, `{ statuses, by }`, the
+/// shell's)? Only one allowed "ui.change" that named the sidebar (or its
+/// rows) may. (One virtual list, so the shell filters its sessions by this
+/// instead of hiding rows.)
 pub fn sidebar_filter(permissions: &[String], change: &[String]) -> bool {
     permissions.iter().any(|p| p == "ui.change")
         // (Every target it names is one Nia gives: a `*` or a module beside
@@ -236,7 +211,9 @@ pub fn sidebar_filter(permissions: &[String], change: &[String]) -> bool {
 
 /// May a plugin with these `permissions` change `target`? Only with
 /// "ui.change", and only a target it named (and one Nia's rules allow:
-/// `change_target`).
+/// `change_target`). (The engine refuses a manifest that breaks the rule
+/// too, `change_target_problem`; what the app gives zgx is the engine's.)
+#[cfg(test)]
 pub fn may_change(permissions: &[String], change: &[String], target: &str) -> bool {
     permissions.iter().any(|p| p == "ui.change")
         && change.iter().any(|t| t == target)
@@ -245,6 +222,7 @@ pub fn may_change(permissions: &[String], change: &[String], target: &str) -> bo
 
 /// May a plugin with these `permissions` replace `module`? Only with
 /// "ui.replace", and only a module Nia's rules allow (`replaceable`).
+#[cfg(test)]
 pub fn may_replace(permissions: &[String], replace: &[String], module: &str) -> bool {
     permissions.iter().any(|p| p == "ui.replace")
         && replace.iter().any(|m| m == module)

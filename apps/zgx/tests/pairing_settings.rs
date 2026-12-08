@@ -21,7 +21,7 @@ fn json(text: &str) -> Value {
 /// Settings → Devices on its own (the shell fixture loads only Archived), with
 /// a stub engine that answers nothing unless the test installs one.
 fn devices() -> TestApp {
-    let mut app = TestApp::new(|runtime| {
+    let app = TestApp::new(|runtime| {
         let host = ScriptHost::new(runtime, ui_dir().join("devices_fixture.luau"));
         // The engine's own answers (src/settings.rs), absent in a test host:
         // the page asks for the relay's address and for the pairing status as

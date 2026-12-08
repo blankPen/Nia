@@ -582,7 +582,7 @@ fn cost_together() {
         })
         .collect();
     let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/visuals_folder_fixture.luau");
-    let mut app = TestApp::new(|runtime| {
+    let app = TestApp::new(|runtime| {
         let host = ScriptHost::new(runtime, fixture);
         host.shared("visual_sources", Value::List(sources.into()));
         crate::visuals::register(&host);

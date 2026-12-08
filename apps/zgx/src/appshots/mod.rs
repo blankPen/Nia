@@ -543,7 +543,6 @@ fn play_sound() {
 
 /// Whether one of the app's windows is in front (a press then is ignored:
 /// the shipping app never captures itself).
-#[allow(unexpected_cfgs)]
 fn app_is_active() -> bool {
     #[cfg(target_os = "macos")]
     unsafe {
