@@ -12,11 +12,12 @@
 -- once, menu bar and all, with no reload.
 --
 -- The page's head is t3code's (Settings → Shortcuts): the filter over the
--- shortcuts, a way to add one, and the file they are kept in, opened to
--- edit. Each row says where its shortcut applies, on a line of its own under
--- the name — "When", and the context it holds in, in English: a condition is
--- written with the context's own name (`terminalFocus`, `!terminalFocus`), so
--- the choices keep to it, as t3code's do.
+-- shortcuts and the file they are kept in, opened to edit. Adding one is a
+-- row of its own, at the head of the list: the command, the keys taken for
+-- it, and Save. Each row says where its shortcut applies, on a line of its
+-- own under the name — "When", and the context it holds in, in English: a
+-- condition is written with the context's own name (`terminalFocus`,
+-- `!terminalFocus`), so the choices keep to it, as t3code's do.
 
 local ds = require("@ds")
 local Shortcut = require("@ds/shortcut_recorder")
@@ -285,12 +286,6 @@ local function options_for(list: { any }, now: string): { any }
 	return out
 end
 
--- The condition a rule has now ("" for none).
-local function when_of(s: any, id: string): string
-	local rule = s.rule(id)
-	return (if rule then rule.when else nil) or ""
-end
-
 -- The condition a rule applies in, on its own line under its name: "When"
 -- and the choice — a word and a chevron, as t3code draws it. A rule with one
 -- written out (`terminalOpen && !terminalFocus`) shows it as it stands.
@@ -329,167 +324,100 @@ local function condition(k: Key, list: { any }?): Node?
 	}
 end
 
--- Giving a rule a condition: the shortcut, and where it applies — a
--- common one from the list, or one written out (`terminalOpen &&
--- !terminalFocus`). The rules' own conditions are shown, and changed, in
--- their rows; this is for writing one by hand.
-local picking = ui.state("settings_shortcuts_picking", false)
-local pick_id = ui.state("settings_shortcuts_pick_id", "")
-local pick_when = ui.state("settings_shortcuts_pick_when", "")
-
-local function picker(list: { any }?): Node?
-	local s = shell_keymap()
-	if not (list and s and s.set_when and s.parses) then
-		return nil
-	end
-	return ds.Dialog {
-		open = picking,
-		title = ui.t("settings.shortcuts.when.title") :: any,
-		size = "sm",
-		confirm = {
-			label = ui.t("settings.shortcuts.when.confirm"),
-			-- (Kept open while what is written isn't a condition: the
-			-- field says so, and the dialog waits for a condition.)
-			keep_open = true,
-			on_click = function()
-				local id = pick_id:peek()
-				local when = pick_when:peek()
-				if id == "" then
-					picking:set(false)
-					return
-				end
-				if when ~= "" and not s.parses(when) then
-					return
-				end
-				notice:set(nil)
-				s.set_when(id, when)
-				picking:set(false)
-			end,
-		},
-		-- (Made as it opens: the shortcut it starts on is one without a
-		-- condition.)
-		build = function(): Node
-			local out: { any } = {}
-			local map = own_map()
-			local first: string? = nil
-			for _, k in rules() do
-				if key_of(k, map) ~= "" then
-					table.insert(out, { value = k.id, label = title_of(k) })
-					local rule = s.rule(k.id)
-					if not first and not (rule and rule.when and rule.when ~= "") then
-						first = k.id
-					end
-				end
-			end
-			pick_id:set(first or (if out[1] then out[1].value else ""))
-			pick_when:set(when_of(s, pick_id:peek()))
-			return ui.column {
-				gap = "$space.3",
-				ds.Select {
-					value = pick_id,
-					options = out,
-					label = ui.t("settings.shortcuts.when.shortcut"),
-					size = "sm",
-					w_full = true,
-					-- (Another shortcut: its own condition, to change.)
-					on_change = function(id: string)
-						pick_id:set(id)
-						pick_when:set(when_of(s, id))
-					end,
-				},
-				ds.Select {
-					value = pick_when,
-					options = function(): { any }
-						return options_for(list, pick_when:get())
-					end,
-					label = ui.t("settings.shortcuts.when.context"),
-					size = "sm",
-					w_full = true,
-				},
-				ds.TextField {
-					value = pick_when,
-					label = ui.t("settings.shortcuts.when.expression"),
-					placeholder = ui.t("settings.shortcuts.when.expression_example"),
-					hint = ui.t("settings.shortcuts.when.expression_hint"),
-					size = "sm",
-					w_full = true,
-					-- (What is written is a condition or it is nothing: the
-					-- field says which, and the dialog waits.)
-					error = function(): string?
-						local now = pick_when:get()
-						if now == "" or s.parses(now) then
-							return nil
-						end
-						return ui.t("settings.shortcuts.when.bad"):get()
-					end,
-				},
-			}
-		end,
-	}
-end
-
--- Adding a keybinding, from the page's head: the command, and the keys taken
--- for it. A command with none of its own is where it starts; one already
--- bound is rebound, refused as a row's recorder is when another holds them.
+-- Adding a keybinding: a row of its own at the head of the list (t3code),
+-- the command and the keys taken for it, and Save. A command with none of
+-- its own is where it starts; one already bound is rebound, refused as a
+-- row's recorder is when another holds them.
 local adding = ui.state("settings_shortcuts_adding", false)
 local add_id = ui.state("settings_shortcuts_add_id", "")
 local add_combo = ui.state("settings_shortcuts_add_combo", "")
+local add_when = ui.state("settings_shortcuts_add_when", "")
 
-local function adder(): Node?
+-- The commands the row offers: every one of them, with the keys it holds
+-- now.
+local function commands(): { any }
+	local out: { any } = {}
+	local map = own_map()
+	for _, k in rules() do
+		local own = key_of(k, map)
+		table.insert(out, {
+			value = k.id,
+			label = title_of(k),
+			description = if own == "" then ui.t("settings.shortcuts.no_key") else Shortcut.shown(own),
+		})
+	end
+	return out
+end
+
+-- Where the row starts: a command with no keys of its own.
+local function free_command(): string
+	local map = own_map()
+	for _, k in rules() do
+		if key_of(k, map) == "" then
+			return k.id
+		end
+	end
+	return ""
+end
+
+-- The row a new keybinding is made in, at the head of the list: the command
+-- on the left, the keys and Save on the right (t3code's). The condition it
+-- applies in is its own, under its name, as every other row's is.
+local function new_binding(): Node?
 	local s = shell_keymap()
 	if not (s and s.bind and s.owner and s.rule) then
 		return nil
 	end
-	return ds.Dialog {
-		open = adding,
-		title = ui.t("settings.shortcuts.add_title") :: any,
-		size = "sm",
-		confirm = {
-			label = ui.t("settings.shortcuts.add_confirm"),
-			keep_open = true,
-			on_click = function()
-				local id = add_id:peek()
-				local combo = add_combo:peek()
-				if id == "" or combo == "" then
-					return
-				end
-				local owner = s.owner(combo, id)
-				if owner then
-					notice:set(ui.t("settings.shortcuts.taken", { keys = Shortcut.shown(combo), name = owner_name(owner) }):get())
-					return
-				end
-				notice:set(nil)
-				s.bind(id, combo)
-				adding:set(false)
-			end,
-		},
-		-- (Made as it opens: the command it starts on, one without keys of
-		-- its own.)
-		build = function(): Node
-			local out: { any } = {}
-			local map = own_map()
-			local first: string? = nil
-			for _, k in rules() do
-				local own = key_of(k, map)
-				table.insert(out, {
-					value = k.id,
-					label = title_of(k),
-					description = if own == "" then ui.t("settings.shortcuts.no_key") else Shortcut.shown(own),
-				})
-				if not first and own == "" then
-					first = k.id
-				end
-			end
-			add_id:set(first or (if out[1] then out[1].value else ""))
-			add_combo:set("")
-			return ui.column {
-				gap = "$space.3",
+	local list = context_list()
+	return ui.show(function(): boolean
+		return adding:get()
+	end, ds.Settings.Group {
+		ds.Settings.Row {
+			label = ui.t("settings.shortcuts.new_binding") :: any,
+			-- (Where it applies, under its name: t3code's "When".)
+			under = if list
+				then ui.row {
+					gap = "$space.2",
+					items = "center",
+					ui.text {
+						"When",
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$text.tertiary",
+					},
+					ds.Select {
+						value = add_when,
+						options = function(): { any }
+							return options_for(list, add_when:get())
+						end,
+						size = "sm",
+						-- (A word with a chevron, not a field: as the other
+						-- rows' own condition is drawn.)
+						plain = true,
+						name = function(): string
+							return ui.t("settings.shortcuts.when.for", {
+								name = ui.t("settings.shortcuts.new_binding"):get(),
+							}):get()
+						end,
+						on_change = function(value: string)
+							add_when:set(value)
+						end,
+					},
+				}
+				else nil,
+			control = ui.row {
+				gap = "$space.2",
+				items = "center",
+				shrink = 0,
 				ds.Select {
 					value = add_id,
-					options = out,
-					label = ui.t("settings.shortcuts.add_command"),
-					size = "sm",
-					w_full = true,
+					options = commands,
+					-- (Unchosen, it says what it is for: a field's
+					-- placeholder.)
+					placeholder = ui.t("settings.shortcuts.add_command") :: any,
+					name = ui.t("settings.shortcuts.add_command") :: any,
+					size = "md",
+					w = 180,
 					on_change = function(id: string)
 						add_id:set(id)
 					end,
@@ -498,7 +426,19 @@ local function adder(): Node?
 					value = function(): string
 						return add_combo:get()
 					end,
-					label = ui.t("settings.shortcuts.add_keys"),
+					label = function(): string
+						local id = add_id:get()
+						for _, k in rules() do
+							if k.id == id then
+								return title_of(k)
+							end
+						end
+						return ui.t("settings.shortcuts.add_keys"):get()
+					end :: any,
+					-- (Nothing recorded yet: it says so, as a field does.)
+					placeholder = ui.t("settings.shortcuts.unassigned") :: any,
+					size = "md",
+					w = 160,
 					on_listening = function(on: boolean)
 						if on then
 							notice:set(nil)
@@ -511,9 +451,49 @@ local function adder(): Node?
 						add_combo:set(combo)
 					end,
 				},
-			}
-		end,
-	}
+				ds.Button {
+					ui.t("common.save") :: any,
+					tone = "primary",
+					size = "md",
+					-- (Nothing to save yet: no command, or no keys.)
+					disabled = function(): boolean
+						return add_id:get() == "" or add_combo:get() == ""
+					end,
+					on_click = function()
+						local id = add_id:peek()
+						local combo = add_combo:peek()
+						if id == "" or combo == "" then
+							return
+						end
+						-- (Another command holds them: the page says whose.)
+						local owner = s.owner(combo, id)
+						if owner then
+							notice:set(ui.t("settings.shortcuts.taken", { keys = Shortcut.shown(combo), name = owner_name(owner) }):get())
+							return
+						end
+						notice:set(nil)
+						s.bind(id, combo)
+						local when = add_when:peek()
+						if when ~= "" and s.set_when then
+							s.set_when(id, when)
+						end
+						adding:set(false)
+					end,
+				},
+				-- (The row goes, as it never was.)
+				ds.IconButton {
+					icon = "close",
+					label = ui.t("common.cancel") :: any,
+					tone = "quiet",
+					size = "md",
+					on_click = function()
+						notice:set(nil)
+						adding:set(false)
+					end,
+				},
+			},
+		},
+	})
 end
 
 -- The page's head, as t3code has it: a filter over the shortcuts, a way to
@@ -550,6 +530,11 @@ local function toolbar(): Node
 				border_color = "$nia.field.edge",
 				on_click = function()
 					notice:set(nil)
+					-- (A row of its own, at the head of the list: the
+					-- command, the keys, and Save — as t3code adds one.)
+					add_id:set(free_command())
+					add_combo:set("")
+					add_when:set("")
 					adding:set(true)
 				end,
 			}
@@ -633,11 +618,13 @@ local function binding(k: Key): Node
 	}
 end
 
--- One group's section.
-local function section(g: Group, _i: number, now: State<Group>): Node
-	local name = now:get().name
+-- One group's section. (Two parameters, not three: a group's rows are built
+-- again when the group changes — a shortcut given a key joins the list —
+-- rather than kept in place, as a row whose text grows is.)
+local function section(g: Group, _i: number): Node
+	local name = g.name
 	local rows: { Node } = {}
-	for _, k in now:get().keys do
+	for _, k in g.keys do
 		table.insert(rows, search.anchor(`key_{k.id}`, ds.Settings.Row {
 			label = function(): string
 				return title_of(k)
@@ -698,9 +685,12 @@ local function where_file(): Node?
 end
 
 function M.view(): Node
-	local s = shell_keymap()
-	local list = context_list()
 	local body: { Node } = { toolbar() }
+	-- (The row a new keybinding is made in, at the head of the list.)
+	local pending = new_binding()
+	if pending then
+		table.insert(body, pending)
+	end
 	-- (The shortcuts the filter leaves, their groups as t3code's list has
 	-- them.)
 	table.insert(body, ui.each(groups, section, {
@@ -736,20 +726,9 @@ function M.view(): Node
 	if where then
 		table.insert(body, where)
 	end
-	-- (Giving a rule a condition by hand: from the page's foot; a rule's
-	-- own shows its choices in its row.)
+	-- (A rule's condition is its own, in its row: the page's foot keeps
+	-- only what the whole page answers (Restore defaults).)
 	local foot: { Node } = {}
-	if list then
-		table.insert(foot, ds.Button {
-			ui.t("settings.shortcuts.when.add"),
-			tone = "ghost",
-			size = "sm",
-			on_click = function()
-				notice:set(nil)
-				picking:set(true)
-			end,
-		})
-	end
 	local restored = restore()
 	if restored then
 		table.insert(foot, restored)
@@ -766,21 +745,7 @@ function M.view(): Node
 		trail = if #foot > 0 then ui.row { gap = "$space.2", items = "center", table.unpack(foot) } else nil,
 		table.unpack(body),
 	}
-	local dialogs: { Node } = {}
-	local dialog = picker(list)
-	if dialog then
-		table.insert(dialogs, dialog)
-	end
-	local add_dialog = adder()
-	if add_dialog then
-		table.insert(dialogs, add_dialog)
-	end
-	if #dialogs == 0 then
-		return page
-	end
-	-- (The page, and over it the dialog: one it must answer, as the page
-	-- holds the keys.)
-	return ui.column { w_full = true, grow = 1, min_h = 0, relative = true, page, table.unpack(dialogs) }
+	return page
 end
 
 return M

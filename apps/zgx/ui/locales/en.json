@@ -1473,10 +1473,10 @@
       "nothing_found": "No shortcut matches",
       "nothing_found_body": "Try another name, key or group.",
       "add": "Add keybinding",
-      "add_title": "Add a keybinding",
+      "new_binding": "New keybinding",
+      "unassigned": "Unassigned",
       "add_command": "Command",
       "add_keys": "Keys",
-      "add_confirm": "Add",
       "no_key": "No keys",
       "open_file": "Open keybindings.json",
       "appshot": {
@@ -1487,16 +1487,7 @@
         "change": "Change"
       },
       "when": {
-        "for": "When {name} applies",
-        "add": "Add condition",
-        "title": "Add a condition",
-        "shortcut": "Shortcut",
-        "context": "Applies in",
-        "expression": "Condition",
-        "expression_example": "terminalOpen && !terminalFocus",
-        "expression_hint": "A name, `!`, `&&` and `||`",
-        "bad": "That isn't a condition",
-        "confirm": "Add"
+        "for": "When {name} applies"
       }
     },
     "appshots": {
@@ -2510,6 +2501,9 @@
       "show_details": "Show session details",
       "panel": "Panel",
       "panel_tooltip": "Panel  {key}"
+    },
+    "session_tab": {
+      "new_chat": "New chat"
     },
     "page": {
       "plugin": "Plugin",

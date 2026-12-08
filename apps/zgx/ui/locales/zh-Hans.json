@@ -1473,10 +1473,10 @@
       "nothing_found": "没有匹配的快捷键",
       "nothing_found_body": "换个名字、按键或分组试试。",
       "add": "添加快捷键",
-      "add_title": "添加快捷键",
+      "new_binding": "新快捷键",
+      "unassigned": "未分配",
       "add_command": "命令",
       "add_keys": "按键",
-      "add_confirm": "添加",
       "no_key": "未设置按键",
       "open_file": "打开 keybindings.json",
       "appshot": {
@@ -1487,16 +1487,7 @@
         "change": "更改"
       },
       "when": {
-        "for": "“{name}”何时生效",
-        "add": "添加条件",
-        "title": "添加条件",
-        "shortcut": "快捷键",
-        "context": "生效于",
-        "expression": "条件",
-        "expression_example": "terminalOpen && !terminalFocus",
-        "expression_hint": "名字、`!`、`&&` 和 `||`",
-        "bad": "这不是一个条件",
-        "confirm": "添加"
+        "for": "“{name}”何时生效"
       }
     },
     "appshots": {
@@ -2510,6 +2501,9 @@
       "show_details": "显示会话详情",
       "panel": "面板",
       "panel_tooltip": "面板  {key}"
+    },
+    "session_tab": {
+      "new_chat": "新会话"
     },
     "page": {
       "plugin": "插件",
