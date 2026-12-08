@@ -1474,6 +1474,7 @@
       "nothing_found_body": "Try another name, key or group.",
       "add": "Add keybinding",
       "new_binding": "New keybinding",
+      "custom": "Custom",
       "unassigned": "Unassigned",
       "add_command": "Command",
       "add_keys": "Keys",

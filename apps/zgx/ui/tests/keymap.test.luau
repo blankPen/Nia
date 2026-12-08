@@ -317,3 +317,32 @@ test("the file written is the rules the person has, in the order they're shown",
 	expect(map["shell.find"].when).to_be("composerEmpty")
 	expect(map["shell.find"].key).to_be(nil)
 end)
+
+test("Always on a rule with a condition of its own clears it", function()
+	-- (The Find holds only away from a browser; "Always" is that cleared, and
+	-- kept as a say of its own — an empty condition, not the rule's.)
+	expect(keymap.when_kept("shell.find", "")).to_be("")
+	-- (So it holds everywhere now, and says so.)
+	expect(keymap.rule("shell.find").when).to_be("!browserFocus")
+	expect(keymap.holds(keymap.rule("shell.find"), { browserFocus = true })).to_be(false)
+	-- (A rule with no condition of its own is left as it was: "Always" is
+	-- that none, kept as no say.)
+	expect(keymap.when_kept("shell.palette", "")).to_be(nil)
+	-- (Any other condition is kept as it stands.)
+	expect(keymap.when_kept("shell.find", "panelOpen")).to_be("panelOpen")
+	expect(keymap.when_kept("shell.palette", "panelOpen")).to_be("panelOpen")
+end)
+
+test("an empty condition is read from a file, and written back", function()
+	-- ("Always", where the rule has a condition of its own, is a say: it is
+	-- read, not passed over.)
+	local map = keymap.parse({ { command = "shell.find", when = "" } })
+	expect(map["shell.find"].when).to_be("")
+	-- (And what was said is written back, empty and all, and reads as it was
+	-- said.)
+	local written = keymap.to_file(map)
+	expect(#written).to_be(1)
+	expect(written[1].command).to_be("shell.find")
+	expect(written[1].when).to_be("")
+	expect(keymap.parse(written)["shell.find"].when).to_be("")
+end)

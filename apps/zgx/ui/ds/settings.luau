@@ -408,6 +408,10 @@ export type RowProps = {
 	control: Node?,
 	-- The control under the text, full width.
 	stacked: boolean?,
+	-- The control keeps the room lib it needs, not the row's usual cap
+	-- (`nia.settings.control`): a row whose control is a run of them (a
+	-- keybinding row's command, keys and Save).
+	control_wide: boolean?,
 	-- The row leads somewhere: the whole row takes the click, a chevron
 	-- (or `value`, what is chosen there, then the chevron) at its end.
 	on_click: (() -> ())?,
@@ -618,7 +622,7 @@ function M.Row(props: RowProps): Node
 		})
 		if trail then
 			-- (A theme number, read as it is built: max_w takes points.)
-			table.insert(row, ui.row { shrink = 0, max_w = ui.theme.get("nia.settings.control") :: number?, items = "center", justify = "end", trail })
+			table.insert(row, ui.row { shrink = 0, max_w = if props.control_wide then nil else ui.theme.get("nia.settings.control") :: number?, items = "center", justify = "end", trail })
 		end
 	end
 	return ui.row(row)

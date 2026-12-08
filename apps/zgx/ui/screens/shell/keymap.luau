@@ -10,6 +10,7 @@
 --   keymap.key(id)     the same, for `ui.command`'s key (a function, so a
 --                       change takes effect at once, menus and all)
 --   keymap.bind / set_when / reset / reset_all / owner
+--   keymap.when_kept   the condition kept for a rule, as a choice says it
 --   keymap.context     the context the rules' `when` is read against
 --   keymap.parse / to_file / save / file_path
 --                       the person's own rules as a file (keybindings.json,
@@ -516,7 +517,9 @@ function M.parse(rules: any): { [string]: { key: string?, when: string? } }
 		end
 		local key: string? = if type(entry.key) == "string" then combo_of(entry.key) else nil
 		local when: string? = nil
-		if type(entry.when) == "string" and entry.when ~= "" then
+		if type(entry.when) == "string" then
+			-- (An empty one is a condition of its own — "always", where the
+			-- rule has one of its own — so it is read, not passed over.)
 			if not M.parses(entry.when) then
 				continue
 			end
@@ -694,6 +697,20 @@ function M.bind(id: string, combo: string)
 	M.save()
 end
 
+--- The condition kept for a rule, as the choice says it. "Always" (an empty
+--- condition) is a condition of its own: it overrides a rule that ships one.
+--- For a rule with none it is that none, kept as no override of its own.
+function M.when_kept(id: string, chosen: string): string?
+	if chosen ~= "" then
+		return chosen
+	end
+	local rule = by_id[id]
+	if rule and rule.when and rule.when ~= "" then
+		return ""
+	end
+	return nil
+end
+
 --- The context the command's rule applies in ("" for always).
 function M.set_when(id: string, when: string)
 	if not M.overrides then
@@ -703,7 +720,7 @@ function M.set_when(id: string, when: string)
 	local own = map[id] or {}
 	map[id] = {
 		key = own.key,
-		when = if when == "" then nil else when,
+		when = M.when_kept(id, when),
 	}
 	if map[id].key == nil and map[id].when == nil then
 		map[id] = nil :: any

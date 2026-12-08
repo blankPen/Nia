@@ -374,6 +374,9 @@ local function new_binding(): Node?
 	end, ds.Settings.Group {
 		ds.Settings.Row {
 			label = ui.t("settings.shortcuts.new_binding") :: any,
+			-- (The command, the keys and Save take the row's width, not its
+			-- usual control cap: a run of controls, not one.)
+			control_wide = true,
 			-- (Where it applies, under its name: t3code's "When".)
 			under = if list
 				then ui.row {
@@ -417,9 +420,16 @@ local function new_binding(): Node?
 					placeholder = ui.t("settings.shortcuts.add_command") :: any,
 					name = ui.t("settings.shortcuts.add_command") :: any,
 					size = "md",
-					w = 180,
+					-- (It takes the rest of the room the keys and Save leave:
+					-- a command's name can run long.)
+					w_full = true,
 					on_change = function(id: string)
 						add_id:set(id)
+						-- (Its condition follows the command's own, so the
+						-- choice under it isn't a lie — "Always" for a rule
+						-- that has a `when`.)
+						local rule = s.rule(id)
+						add_when:set((if rule then rule.when else nil) or "")
 					end,
 				},
 				Shortcut.Recorder {
@@ -473,8 +483,11 @@ local function new_binding(): Node?
 						end
 						notice:set(nil)
 						s.bind(id, combo)
+						-- (The condition is set as it stands, "Always" too: for
+						-- a command with a condition of its own, that is the
+						-- clearing of it.)
 						local when = add_when:peek()
-						if when ~= "" and s.set_when then
+						if s.set_when then
 							s.set_when(id, when)
 						end
 						adding:set(false)
@@ -623,12 +636,20 @@ end
 -- rather than kept in place, as a row whose text grows is.)
 local function section(g: Group, _i: number): Node
 	local name = g.name
+	local s = shell_keymap()
 	local rows: { Node } = {}
 	for _, k in g.keys do
 		table.insert(rows, search.anchor(`key_{k.id}`, ds.Settings.Row {
 			label = function(): string
 				return title_of(k)
 			end,
+			-- (A shortcut the person made their own, as the Reset beside it
+			-- says too: marked.)
+			badge = if s and s.customized
+				then ui.show(function(): boolean
+					return s.customized(k.id)
+				end, ds.Badge { ui.t("settings.shortcuts.custom") :: any, size = "sm" })
+				else nil,
 			-- (Where it applies, under its name: t3code's "When".)
 			under = condition(k, context_list()),
 			control = binding(k),
