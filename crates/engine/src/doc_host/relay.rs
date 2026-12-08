@@ -29,8 +29,8 @@ const MODE_REFRESH: Duration = Duration::from_secs(10);
 const LEGACY_HOLD: Duration = Duration::from_secs(600);
 /// How long a quiesce waits for the final checkpoint.
 const SLEEP_CHECKPOINT_WAIT: Duration = Duration::from_secs(20);
-const CHECKPOINT_RETRY_MIN: Duration = Duration::from_secs(2);
-const CHECKPOINT_RETRY_MAX: Duration = Duration::from_secs(300);
+pub(super) const CHECKPOINT_RETRY_MIN: Duration = Duration::from_secs(2);
+pub(super) const CHECKPOINT_RETRY_MAX: Duration = Duration::from_secs(300);
 /// How long a host keeps its socket after a peer's last frame, so a peer it just
 /// woke or that's mid-sync isn't cut off. A sync sends frames throughout.
 const LINGER_AFTER_PEER: Duration = Duration::from_secs(15);
@@ -327,6 +327,20 @@ impl ChatRelayState {
 }
 
 impl ChatDocHandle {
+    /// The handle's own retry clock, for hosts WITHOUT a relay layer: they
+    /// have no `ChatRelayState` to carry `checkpoint_may_run`.
+    pub(super) fn checkpoint_may_retry(&self) -> bool {
+        lock(&self.checkpoint_retry).may_run()
+    }
+
+    pub(super) fn checkpoint_retry_after_failure(&self) {
+        lock(&self.checkpoint_retry).failed();
+    }
+
+    pub(super) fn checkpoint_retry_clear(&self) {
+        lock(&self.checkpoint_retry).clear();
+    }
+
     /// May this chat's socket close, or its handle be evicted? Not while a peer is
     /// using it, a stop's checkpoint is owed, or a Cloud host's checkpoint is behind
     /// its doc. That checkpoint is all anyone can read until the machine wakes.

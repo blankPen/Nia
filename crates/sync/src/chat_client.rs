@@ -55,8 +55,13 @@ const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(60);
 /// the 1.2 Mbps links this design exists for.
 const CHECKPOINT_FETCH_DEADLINE: Duration = Duration::from_secs(300);
 /// Re-push cadence after a `quota` rejection (server window is 60 s; pending
-/// batches must not wait for the next enqueue/probe to retry).
+/// batches must not wait for the next enqueue/probe to retry). Each further
+/// rejection doubles it, up to [`QUOTA_WINDOW`].
 const QUOTA_RETRY: Duration = Duration::from_secs(5);
+/// The relay's quota window (`relay/src/chat-room.ts` `QUOTA_WINDOW_MS`). The
+/// server counts rejected pushes too, so retrying faster than this can keep
+/// the window permanently exhausted — the retry clock backs off to it.
+const QUOTA_WINDOW: Duration = Duration::from_secs(60);
 /// A catch-up whose checkpoint is at least this big also fetches the room's
 /// tail sidecar (last 64 messages): a reader can paint the visible end of the
 /// conversation while the full history downloads.
@@ -79,6 +84,12 @@ pub const MAX_PUSH_BYTES: usize = 1024 * 1024 - 4096;
 /// room is not worth keeping open: say so, loudly, and stop pretending the
 /// session is healthy.
 const UNREADABLE_RUN_LIMIT: u64 = 3;
+
+/// After the run limit trips once, how many more unreadable rows between the
+/// (rare) summary lines. A room whose key this device doesn't hold has every
+/// row unreadable: a line per row turned a 2,700-row room into 2,700 ERRORs
+/// within one backfill (2026-12-06: 137k such lines).
+const UNREADABLE_SUMMARY_EVERY: u64 = 1024;
 
 /// Per-client tuning.
 #[derive(Clone, Copy, Debug)]
@@ -364,6 +375,11 @@ struct Shared {
     /// past N≈25), and each ack immediately re-arms the clock until the
     /// queue empties.
     quota_blocked: bool,
+    /// Consecutive `quota` rejections since the last accepted push: each one
+    /// doubles the retry clock (`QUOTA_RETRY` → `QUOTA_WINDOW`). The session
+    /// loop asked for the head alone, but a fixed 5 s clock still re-spent
+    /// the 8 MiB window on one 1 MiB batch forever (the 2026-12-07 storm).
+    quota_strikes: u8,
     /// A row/ack arrived with `seq > cursor + 1`: rows exist that this
     /// client never received (live broadcast outran the backfill — the
     /// mid-join race). The cursor must NOT skip the hole (skipped rows'
@@ -594,13 +610,17 @@ fn note_unreadable_row(shared: &Mutex<Shared>, seq: u64) {
     };
     if run == 1 {
         tracing::warn!(seq, total, "chat2: a row arrived that this device cannot open; skipped");
-    } else if run >= UNREADABLE_RUN_LIMIT {
+    } else if run == UNREADABLE_RUN_LIMIT {
         tracing::error!(
             seq,
             total,
             run,
             "chat2: this device cannot open the room's rows; its key does not match the group's"
         );
+    } else if run > UNREADABLE_RUN_LIMIT && total % UNREADABLE_SUMMARY_EVERY == 0 {
+        // Still unreadable, one row at a time: a periodic line says the
+        // condition persists without one ERROR per row (see the const's note).
+        tracing::error!(seq, total, run, "chat2: still cannot open this room's rows");
     }
 }
 
@@ -2451,7 +2471,17 @@ impl Actor {
         let room = self.room.clone();
         let room_context = crate::cipher::chat2_row_context(&room);
         let task = tokio::spawn(async move {
-            let batches: Vec<PendingPush> = if hold_for_queue {
+            // A queue parked on the relay's quota window replays nothing over
+            // HTTP until that window passes: a full-queue replay is counted
+            // against the same quota, and re-spending it keeps it closed.
+            let quota_parked = {
+                let sh = lock(&shared);
+                sh.quota_blocked
+                    && sh
+                        .retry_at
+                        .is_some_and(|at| at > tokio::time::Instant::now())
+            };
+            let batches: Vec<PendingPush> = if hold_for_queue || quota_parked {
                 Vec::new()
             } else {
                 lock(&shared).pending.iter().cloned().collect()
@@ -2476,6 +2506,14 @@ impl Actor {
                                 let mut sh = lock(&shared);
                                 if sink.acknowledge_update(b).is_ok() {
                                     sh.pending.retain(|p| p.batch_id != b);
+                                    sh.quota_strikes = 0;
+                                    if sh.pending.is_empty() {
+                                        // This path drains the queue when no
+                                        // socket can: it must also lift the
+                                        // park, or every later HTTP replay
+                                        // stays gated.
+                                        sh.quota_blocked = false;
+                                    }
                                 }
                                 // Contiguity rule (see handle_frame ACK): an
                                 // own-push ack proves the server has rows up
@@ -2875,6 +2913,7 @@ impl Actor {
                 let mut shared = lock(&self.shared);
                 if self.sink.acknowledge_update(&ack.batch_id).is_ok() {
                     shared.pending.retain(|p| p.batch_id != ack.batch_id);
+                    shared.quota_strikes = 0;
                 } else {
                     shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
                 }
@@ -2916,6 +2955,7 @@ impl Actor {
                 let mut shared = lock(&self.shared);
                 if self.sink.acknowledge_update(batch_id).is_ok() {
                     shared.pending.retain(|p| p.batch_id != batch_id);
+                    shared.quota_strikes = 0;
                 } else {
                     shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
                 }
@@ -2965,6 +3005,10 @@ impl Actor {
                 let code = frame.header["code"].as_str().unwrap_or("?").to_string();
                 let message = frame.header["message"].as_str().unwrap_or("").to_string();
                 let batch_id = frame.header["batchId"].as_str().unwrap_or("");
+                // A repeat of a rejection already being worked through is
+                // logged once: an extended quota park must not write a WARN
+                // per probe.
+                let mut repeated = false;
                 match code.as_str() {
                     // Permanent verdicts on a specific batch: retire it, or
                     // it replays on every nudge/reconnect forever — the
@@ -2991,15 +3035,31 @@ impl Actor {
                         }
                     }
                     // Transient: the quota window passes on its own — keep
-                    // the batch queued and head-probe on a short clock.
+                    // the batch queued and head-probe on a doubling clock.
                     "quota" => {
                         let mut shared = lock(&self.shared);
+                        repeated = shared.quota_blocked;
                         shared.quota_blocked = true;
-                        shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
+                        shared.quota_strikes = shared.quota_strikes.saturating_add(1);
+                        // Rejected pushes count against the window too, so a
+                        // fixed clock can keep the window closed: back off
+                        // toward it, then keep probing once a window.
+                        let shift = shared.quota_strikes.saturating_sub(1).min(4);
+                        let wait = QUOTA_RETRY
+                            .checked_mul(1 << shift)
+                            .unwrap_or(QUOTA_WINDOW)
+                            .min(QUOTA_WINDOW);
+                        shared.retry_at = Some(tokio::time::Instant::now() + wait);
+                        tracing::debug!(strikes = shared.quota_strikes, ?wait,
+                            "chat2: quota; backing off the head probe");
                     }
                     _ => {}
                 }
-                tracing::warn!(code, message, "chat2: server rejected a frame");
+                if repeated {
+                    tracing::debug!(code, message, "chat2: server rejected a frame");
+                } else {
+                    tracing::warn!(code, message, "chat2: server rejected a frame");
+                }
             }
             other => {
                 // Unknown server frame: tolerate (future protocol additions).

@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde::Serialize;
@@ -51,6 +52,10 @@ const SNAPSHOT_DEBOUNCE_MS: u64 = 1_000;
 /// The largest checkpoint a chat room takes, in parts past one request's most
 /// (`MAX_STAGED_CHECKPOINT_BYTES` in the edge).
 const ROOM_CHECKPOINT_LIMIT: usize = 256 * 1024 * 1024;
+
+/// The relay answered a sidecar PUT with 404/405 (no `/blob` route): reported
+/// once per process, not once per correction per retry.
+static SIDECAR_ROUTE_MISSING: AtomicBool = AtomicBool::new(false);
 
 fn checkpoint_fits(bytes: usize) -> bool {
     bytes <= ROOM_CHECKPOINT_LIMIT
@@ -807,6 +812,68 @@ pub struct TranscriptSnapshot {
     pub replay_baseline: Arc<nia_doc::TranscriptBaseline>,
 }
 
+/// The wait before a failed checkpoint POST is retried.
+///
+/// The relay layer keeps such a clock on its `ChatRelayState`, but a chat2
+/// host without the relay layer had none: a failing edge then got a fresh
+/// full export and POST on every one-second quiesce tick (2026-12-07: 50 in
+/// one minute, each re-exporting a 3.2 MB snapshot). The clock is per handle
+/// so it also survives a client reconnect.
+#[derive(Default)]
+struct CheckpointRetry {
+    wait: Duration,
+    until: Option<Instant>,
+}
+
+impl CheckpointRetry {
+    fn may_run(&self) -> bool {
+        self.until.is_none_or(|until| Instant::now() >= until)
+    }
+
+    /// A failed POST sets (or doubles) the wait. It starts at the minimum —
+    /// `Duration::ZERO` doubling stays zero, so the clamp lifts the first
+    /// failure straight to it — and caps so a dead edge is retried, not
+    /// hammered.
+    fn failed(&mut self) {
+        self.wait = (self.wait * 2)
+            .clamp(relay::CHECKPOINT_RETRY_MIN, relay::CHECKPOINT_RETRY_MAX);
+        self.until = Some(Instant::now() + self.wait);
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_retry_tests {
+    use super::*;
+    use super::relay::{CHECKPOINT_RETRY_MAX, CHECKPOINT_RETRY_MIN};
+
+    #[test]
+    fn a_failed_checkpoint_backs_off_from_the_minimum_to_the_cap() {
+        let mut retry = CheckpointRetry::default();
+        assert!(retry.may_run(), "never failed: no wait");
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            retry.failed();
+            waits.push(retry.wait);
+            assert!(!retry.may_run(), "a failure holds the next tick");
+        }
+        assert_eq!(waits[0], CHECKPOINT_RETRY_MIN);
+        assert_eq!(waits[1], CHECKPOINT_RETRY_MIN * 2);
+        assert_eq!(waits[2], CHECKPOINT_RETRY_MIN * 4);
+        assert_eq!(*waits.last().unwrap(), CHECKPOINT_RETRY_MAX, "capped");
+        // Past its deadline it may run again — and a success forgets the wait.
+        retry.until = Some(Instant::now() - Duration::from_millis(1));
+        assert!(retry.may_run());
+        retry.clear();
+        assert!(retry.may_run());
+        retry.failed();
+        assert_eq!(retry.wait, CHECKPOINT_RETRY_MIN, "cleared, so it starts over");
+    }
+}
+
 /// One open chat doc: the `SessionDoc`, its change plumbing, and the room client.
 pub struct ChatDocHandle {
     chat_id: String,
@@ -891,9 +958,20 @@ pub struct ChatDocHandle {
     /// paying for the export until the process restarts (rows and the tail
     /// sidecar still carry new readers).
     checkpoint_too_large: AtomicBool,
+    /// A failed checkpoint POST's retry clock (see [`CheckpointRetry`]).
+    checkpoint_retry: Mutex<CheckpointRetry>,
     /// Content hash of the last tail sidecar PUT, so a quiesce tick that did
     /// not change the last 64 messages doesn't re-serialize and re-upload it.
     tail_digest: AtomicU64,
+    /// Content hash of the tail PUT currently in flight (0 = none). A tick
+    /// while one is in flight neither spawns a second nor re-serializes the
+    /// tail for it.
+    tail_attempted: AtomicU64,
+    /// A tail sidecar PUT is in flight (the checkpoint's `checkpointing`
+    /// latch, for the tail): an edge that times out must not stack a new
+    /// 30-second-lifetime task on every 1-second quiesce tick until the
+    /// process-wide sync admission queue is full.
+    tail_posting: Arc<AtomicBool>,
     /// Set when a chat2 seed replaced this handle's lineage on disk: every
     /// further snapshot save from this handle is a stale FAT doc that would
     /// clobber the thin one — retired handles never persist again (unless no
@@ -962,6 +1040,15 @@ struct PendingRefresh {
     /// [`nia_sync::chat_relay::RelayHandle::ask_host`]'s, on a relayed chat.
     host: Option<u64>,
     since: i64,
+}
+
+/// Releases the tail-sidecar in-flight latch however the PUT task ends
+/// (success, timeout, cancellation, a handle gone while it ran).
+struct TailPosting(Arc<AtomicBool>);
+impl Drop for TailPosting {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// A running agent explicitly owns a writer lease until its final cleanup.
@@ -2451,7 +2538,10 @@ impl DocHost {
             retired: AtomicBool::new(false),
             checkpointing: Arc::new(AtomicBool::new(false)),
             checkpoint_too_large: AtomicBool::new(false),
+            checkpoint_retry: Mutex::new(CheckpointRetry::default()),
             tail_digest: AtomicU64::new(0),
+            tail_attempted: AtomicU64::new(0),
+            tail_posting: Arc::new(AtomicBool::new(false)),
             chat2: Mutex::new(None),
             sync_started: AtomicBool::new(false),
             sync_requested: AtomicBool::new(false),
@@ -3958,26 +4048,43 @@ impl DocHost {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             body.hash(&mut hasher);
             let digest = hasher.finish();
-            if handle.tail_digest.load(Ordering::Relaxed) != digest {
+            // One tail PUT in flight per handle, like the threshold
+            // checkpoint (review H1). Without the latch, an edge that times
+            // out leaves `tail_digest` unupdated, and every 1 s quiesce tick
+            // spawns another task that then waits ~30 s on the process-wide
+            // admission queue; with several active chats that fills all 128
+            // `budget` waiter slots, which then rejects WebSocket dials
+            // ("sync admission queue full"). `tail_attempted` also keeps a
+            // failing edge from re-serializing the tail every tick.
+            let post = handle.tail_digest.load(Ordering::Relaxed) != digest
+                && handle.tail_attempted.load(Ordering::Relaxed) != digest
+                && handle
+                    .tail_posting
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok();
+            if post {
+                handle.tail_attempted.store(digest, Ordering::Relaxed);
                 let http = self.inner.http.clone();
                 let edge_tail = edge.clone();
                 let chat = chat_id.clone();
                 let weak_handle = Arc::downgrade(handle);
+                let tail_posting = handle.tail_posting.clone();
                 self.spawn_worker(async move {
-                let Ok(bearer) = edge_tail.bearer().await else {
-                    return;
-                };
-                let url = format!(
-                    "{}/chat2/{}/tail",
-                    edge_tail.url.trim_end_matches('/'),
-                    chat
-                );
-                let Ok(_permit) = nia_sync::budget::shared()
-                    .http(nia_sync::budget::Priority::Background)
-                    .await
-                else {
-                    return;
-                };
+                    let _posting = TailPosting(tail_posting);
+                    let Ok(bearer) = edge_tail.bearer().await else {
+                        return;
+                    };
+                    let url = format!(
+                        "{}/chat2/{}/tail",
+                        edge_tail.url.trim_end_matches('/'),
+                        chat
+                    );
+                    let Ok(_permit) = nia_sync::budget::shared()
+                        .http(nia_sync::budget::Priority::Background)
+                        .await
+                    else {
+                        return;
+                    };
                     let put = http
                         .put(&url)
                         .bearer_auth(&bearer)
@@ -3985,10 +4092,16 @@ impl DocHost {
                         .body(body)
                         .send()
                         .await;
-                    if put.is_ok()
-                        && let Some(handle) = weak_handle.upgrade()
-                    {
-                        handle.tail_digest.store(digest, Ordering::Relaxed);
+                    if let Some(handle) = weak_handle.upgrade() {
+                        if put.is_ok() {
+                            handle.tail_digest.store(digest, Ordering::Relaxed);
+                        } else if handle.tail_attempted.load(Ordering::Relaxed) == digest {
+                            // Let the next quiesce tick try this content again
+                            // once this attempt has finished (not every tick
+                            // while it runs: the latch above is what bounds
+                            // that).
+                            handle.tail_attempted.store(0, Ordering::Relaxed);
+                        }
                     }
                 });
             }
@@ -4054,6 +4167,12 @@ impl DocHost {
             || (known > 0 && !checkpoint_fits(known))
         {
             handle.checkpoint_too_large.store(true, Ordering::Relaxed);
+            return;
+        }
+        // The last POST failed (a 502, a timeout, an expired token): the
+        // next one waits out the handle's retry clock instead of re-exporting
+        // the whole chat on the next one-second quiesce tick.
+        if !handle.checkpoint_may_retry() {
             return;
         }
         if handle
@@ -4132,6 +4251,13 @@ impl DocHost {
                 return;
             }
 
+            // Admission first, then the token: the relay JWT lives 240 s
+            // (`RELAY_JWT_TTL_SECS`), and a permit wait behind other
+            // checkpoint uploads can take minutes — a token minted before it
+            // arrives expired and the room answers 401.
+            let Ok(_permit) = nia_sync::budget::shared().http(nia_sync::budget::Priority::Background).await else {
+                return;
+            };
             let Ok(bearer) = edge.bearer().await else {
                 return;
             };
@@ -4141,15 +4267,24 @@ impl DocHost {
                 if at_floor { "&atFloor=1" } else { "" },
                 if reason == relay::HEAL_REASON { "&heal=1" } else { "" }
             );
-            let Ok(_permit) = nia_sync::budget::shared().http(nia_sync::budget::Priority::Background).await else {
-                return;
-            };
             let size = snapshot.len() as u64;
             let frontier_sent = frontier.clone();
             let parts = chat2_checkpoint_parts(snapshot.len());
-            match post_chat2_checkpoint(&http, &edge.url, &chat_id, &bearer, seq_covered, &frontier, &commit_flags, snapshot, edge.group_key_source().as_deref()).await {
+            let mut outcome = post_chat2_checkpoint(&http, &edge.url, &chat_id, &bearer, seq_covered, &frontier, &commit_flags, snapshot.clone(), edge.group_key_source().as_deref()).await;
+            if matches!(&outcome, Err(CheckpointPost::Rejected(401, _))) {
+                // Expired bearer (an upload, or its parts, outlived the
+                // token): one fresh mint and one retry, not a backoff of
+                // minutes on a token that was the only problem.
+                if let Ok(fresh) = edge.bearer().await {
+                    outcome = post_chat2_checkpoint(&http, &edge.url, &chat_id, &fresh, seq_covered, &frontier, &commit_flags, snapshot, edge.group_key_source().as_deref()).await;
+                }
+            }
+            match outcome {
                 Ok(()) => {
                     tracing::info!(chat = %chat_id, seq_covered, reason, size, parts, "chat2 checkpoint posted");
+                    if let Some(handle) = weak_note.upgrade() {
+                        handle.checkpoint_retry_clear();
+                    }
                     if let Some(state) = &relay_state
                         && let Ok(version) = loro::VersionVector::decode(&frontier_sent)
                     {
@@ -4173,6 +4308,9 @@ impl DocHost {
                 }
                 Err(CheckpointPost::Rejected(status, body)) => {
                     tracing::warn!(chat = %chat_id, status, %body, size, parts, "chat2 checkpoint rejected");
+                    if let Some(handle) = weak_note.upgrade() {
+                        handle.checkpoint_retry_after_failure();
+                    }
                     if let Some(state) = &relay_state {
                         state.checkpoint_failed();
                         state.checkpoint_refused(status, &body, weak_note.upgrade().as_deref());
@@ -4180,6 +4318,9 @@ impl DocHost {
                 }
                 Err(CheckpointPost::Failed(err)) => {
                     tracing::warn!(chat = %chat_id, error = %err, size, parts, "chat2 checkpoint POST failed");
+                    if let Some(handle) = weak_note.upgrade() {
+                        handle.checkpoint_retry_after_failure();
+                    }
                     if let Some(state) = &relay_state {
                         state.checkpoint_failed();
                     }
@@ -6581,6 +6722,32 @@ impl DocHost {
                                 }
                             }
                             Ok(res)
+                                if matches!(
+                                    res.status(),
+                                    reqwest::StatusCode::NOT_FOUND
+                                        | reqwest::StatusCode::METHOD_NOT_ALLOWED
+                                ) =>
+                            {
+                                // The relay has no blob route (a self-hosted
+                                // relay serves `/chat2/…` and `/pairing/…`
+                                // only): nothing rejected the content, the
+                                // route is absent. A durable privacy
+                                // correction must stay queued — dropping and
+                                // acknowledging it would lose the correction
+                                // while the reader keeps the old blob. Warn
+                                // once, not once per correction per retry.
+                                if next.durable
+                                    && !SIDECAR_ROUTE_MISSING.swap(true, Ordering::Relaxed)
+                                {
+                                    tracing::warn!(
+                                        url = %next.url,
+                                        status = res.status().as_u16(),
+                                        "tool sidecar upload route is missing on the relay; durable corrections stay queued"
+                                    );
+                                }
+                                UploadResult::RetryTransient
+                            }
+                            Ok(res)
                                 if res.status().is_client_error()
                                     && !matches!(
                                         res.status(),
@@ -6640,14 +6807,15 @@ impl DocHost {
                         continue;
                     }
                     UploadResult::RetryTransient => {
-                        if !next.durable {
-                            continue;
-                        }
+                        // Durable privacy corrections back off with a bounded
+                        // exponential retry; a replaceable sidecar retries the
+                        // same way rather than re-PUTing in a tight loop (an
+                        // absent route or a down edge answers instantly).
                     }
                 }
-                // Durable privacy correction failed transiently: keep it in
-                // DocsStore and retry with bounded exponential backoff, waking
-                // immediately on shutdown or a superseding newer revision.
+                // A transient failure: keep it queued and retry with bounded
+                // exponential backoff, waking immediately on shutdown or a
+                // superseding newer revision.
                 current = Some(next);
                 tokio::select! {
                     biased;

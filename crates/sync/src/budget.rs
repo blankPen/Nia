@@ -14,12 +14,20 @@ pub enum Priority {
     Background,
 }
 
+/// A bound on how many callers may queue for a resource at once, per pool.
+const WAIT_QUEUE: usize = 128;
+
 pub struct Budget {
     sockets: Arc<Semaphore>,
     dials: Arc<Semaphore>,
     http: Arc<Semaphore>,
     background_http: Arc<Semaphore>,
+    /// Queue bound for HTTP callers. Sockets and dials have their own
+    /// ([`Self::io_waiters`]): an HTTP backlog must not reject a dial that
+    /// needs none of the HTTP capacity ("sync admission queue full" during
+    /// an edge timeout).
     waiters: Arc<Semaphore>,
+    io_waiters: Arc<Semaphore>,
     limits: [usize; 3],
     paused_until: Mutex<Option<Instant>>,
     next_dial: Mutex<Option<Instant>>,
@@ -57,7 +65,8 @@ impl Budget {
             dials: Arc::new(Semaphore::new(dials)),
             http: Arc::new(Semaphore::new(http)),
             background_http: Arc::new(Semaphore::new(http.saturating_sub(2).max(1))),
-            waiters: Arc::new(Semaphore::new(128)),
+            waiters: Arc::new(Semaphore::new(WAIT_QUEUE)),
+            io_waiters: Arc::new(Semaphore::new(WAIT_QUEUE)),
             limits: [sockets, dials, http],
             paused_until: Mutex::new(None),
             next_dial: Mutex::new(None),
@@ -69,24 +78,28 @@ impl Budget {
     async fn acquire(
         &self,
         resource: &Arc<Semaphore>,
+        pool: &Arc<Semaphore>,
         background: bool,
     ) -> Result<Permit, SyncError> {
-        self.acquire_signalling(resource, background, None).await
+        self.acquire_signalling(resource, pool, background, None)
+            .await
     }
 
     /// [`Self::acquire`], bumping `waiting` when the resource has no permit
-    /// free and the caller has to wait for one.
+    /// free and the caller has to wait for one. `pool` bounds the queue the
+    /// caller joins.
     async fn acquire_signalling(
         &self,
         resource: &Arc<Semaphore>,
+        pool: &Arc<Semaphore>,
         background: bool,
         waiting: Option<&tokio::sync::watch::Sender<u64>>,
     ) -> Result<Permit, SyncError> {
         // Never allow callers to build an unbounded semaphore wait queue.
-        let _waiting =
-            self.waiters.clone().try_acquire_owned().map_err(|_| {
-                SyncError::TemporarilyUnavailable("sync admission queue full".into())
-            })?;
+        let _waiting = pool
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| SyncError::TemporarilyUnavailable("sync admission queue full".into()))?;
         let background = if background {
             Some(
                 self.background_http
@@ -129,11 +142,16 @@ impl Budget {
         }
         self.socket_waiters.fetch_add(1, Ordering::AcqRel);
         let _waiting = Waiting(&self.socket_waiters);
-        self.acquire_signalling(&self.sockets, false, Some(&self.socket_contention))
-            .await
+        self.acquire_signalling(
+            &self.sockets,
+            &self.io_waiters,
+            false,
+            Some(&self.socket_contention),
+        )
+        .await
     }
     pub async fn dial(&self) -> Result<Permit, SyncError> {
-        let permit = self.acquire(&self.dials, false).await?;
+        let permit = self.acquire(&self.dials, &self.io_waiters, false).await?;
         let at = {
             let mut next = self.next_dial.lock().unwrap_or_else(|e| e.into_inner());
             let at = next.unwrap_or_else(Instant::now).max(Instant::now());
@@ -145,8 +163,12 @@ impl Budget {
         Ok(permit)
     }
     pub async fn http(&self, priority: Priority) -> Result<Permit, SyncError> {
-        self.acquire(&self.http, matches!(priority, Priority::Background))
-            .await
+        self.acquire(
+            &self.http,
+            &self.waiters,
+            matches!(priority, Priority::Background),
+        )
+        .await
     }
     /// Preserve OS error identity before transport layers stringify it.
     pub fn observe_error(&self, error: &(dyn std::error::Error + 'static)) {
@@ -193,7 +215,8 @@ impl Budget {
             dial_limit: self.limits[1],
             http: self.limits[2] - self.http.available_permits(),
             http_limit: self.limits[2],
-            waiting: 128 - self.waiters.available_permits(),
+            waiting: WAIT_QUEUE - self.waiters.available_permits() + WAIT_QUEUE
+                - self.io_waiters.available_permits(),
             socket_waiting: self.socket_waiters.load(Ordering::Acquire),
             resource_paused: self
                 .paused_until
@@ -266,5 +289,41 @@ mod tests {
         let _ = waiting.await;
         assert_eq!(budget.stats().socket_waiting, 0);
         drop(socket);
+    }
+    /// An HTTP backlog must not reject a dial: sockets and dials queue in a
+    /// pool of their own (the log's "sync admission queue full" on
+    /// `chat2 dial failed` came from an HTTP backlog filling the one shared
+    /// pool).
+    #[tokio::test]
+    async fn an_http_backlog_does_not_starve_sockets_or_dials() {
+        let budget = Budget::new(2, 2, 1);
+        let held = budget.http(Priority::Interactive).await.unwrap();
+        let mut parked = Vec::new();
+        for _ in 0..WAIT_QUEUE + 8 {
+            parked.push(tokio::spawn({
+                let budget = budget.clone();
+                async move { budget.http(Priority::Interactive).await }
+            }));
+        }
+        for _ in 0..10_000 {
+            if budget.stats().waiting == WAIT_QUEUE {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(budget.stats().waiting, WAIT_QUEUE, "the HTTP queue is full");
+        // Extra HTTP callers are refused, and only they are.
+        assert!(matches!(
+            budget.http(Priority::Interactive).await,
+            Err(SyncError::TemporarilyUnavailable(ref why)) if why.contains("queue full")
+        ));
+        let socket = budget.socket().await.expect("a socket is admitted");
+        let dial = budget.dial().await.expect("a dial is admitted");
+        drop((socket, dial, held));
+        for task in parked {
+            task.abort();
+            let _ = task.await;
+        }
+        assert_eq!(budget.stats().waiting, 0);
     }
 }
