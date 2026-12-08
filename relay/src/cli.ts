@@ -1,21 +1,31 @@
-// The `nia-relay` command: run the relay, or print a service unit for it.
+// The `nia-relay` command: run the relay, bind it to the machine's boot, or
+// print a service unit for it.
 //
 // The package is zero-dependency and ships the TypeScript sources; Node ≥ 22.18
 // runs them natively (`node:sqlite`, type stripping). Everything here is a thin
 // shell over `server.ts` so `node src/server.ts` keeps working unchanged.
 
 import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  DEFAULT_DATA_DIR,
+  STARTUP_ACTIONS,
+  launchdPlist,
+  realStartupHost,
+  runStartup,
+  systemdUnit,
+  type StartupAction,
+  type StartupOptions,
+} from "./startup.ts";
 import { parseInterval, updateToLatest } from "./updater.ts";
 import { packageVersion } from "./version.ts";
 
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_PORT = 28641;
-/// Where a foreground `nia-relay` keeps its database, next to the app's data.
-export const DEFAULT_DATA_DIR = join(homedir(), ".nia");
 /// The systemd unit's data directory (`DEPLOY.md`'s production layout).
 export const SYSTEMD_DATA_DIR = "/var/lib/nia";
+
+export { DEFAULT_DATA_DIR, launchdPlist, systemdUnit };
 
 export interface ServeOptions {
   host: string;
@@ -29,6 +39,7 @@ export type Command =
   | { kind: "serve"; options: ServeOptions }
   | ({ kind: "systemd-unit"; user: string; dataDir: string } & ServeOptions)
   | ({ kind: "launchd-plist" } & ServeOptions)
+  | { kind: "startup"; action: StartupAction; options: StartupOptions }
   | { kind: "self-update"; check: boolean }
   | { kind: "help" }
   | { kind: "version" };
@@ -53,15 +64,34 @@ export function parseArgs(
 ): Command {
   const args = [...argv];
   let command: Command["kind"] = "serve";
+  let startupAction: StartupAction = "install";
   const first = args[0];
   if (first !== undefined && !first.startsWith("-")) {
     args.shift();
-    if (first === "systemd-unit" || first === "launchd-plist" || first === "self-update") {
+    if (
+      first === "systemd-unit" ||
+      first === "launchd-plist" ||
+      first === "self-update" ||
+      first === "startup"
+    ) {
       command = first;
     } else if (first === "help") {
       return { kind: "help" };
     } else {
       throw new UsageError(`unknown command: ${first}`);
+    }
+  }
+  if (command === "startup") {
+    // `nia-relay startup` alone installs; an explicit action word follows it.
+    const next = args[0];
+    if (next !== undefined && !next.startsWith("-")) {
+      if (!STARTUP_ACTIONS.includes(next as StartupAction)) {
+        throw new UsageError(
+          `unknown startup action: ${next} (expected ${STARTUP_ACTIONS.join(", ")})`,
+        );
+      }
+      startupAction = next as StartupAction;
+      args.shift();
     }
   }
 
@@ -149,7 +179,46 @@ export function parseArgs(
   if (command === "launchd-plist") {
     return { kind: "launchd-plist", ...options };
   }
+  if (command === "startup") {
+    return {
+      kind: "startup",
+      action: startupAction,
+      options: {
+        host,
+        port,
+        database: resolved,
+        dataDir: directory,
+        env: serviceEnvFrom(env),
+        ...(autoUpdate !== undefined ? { autoUpdate } : {}),
+        ...(env.XDG_CONFIG_HOME !== undefined
+          ? { xdgConfigHome: env.XDG_CONFIG_HOME }
+          : {}),
+      },
+    };
+  }
   return { kind: "serve", options };
+}
+
+/**
+ * The `NIA_RELAY_*` variables the service should inherit: the pepper, the
+ * proxy flag, the metrics token — whatever the operator had set when they
+ * installed the service. The ones the unit already spells out (host, port,
+ * database, auto-update) are left out; they are arguments, not environment.
+ */
+function serviceEnvFrom(env: NodeJS.ProcessEnv): Record<string, string> {
+  const taken = new Set([
+    "NIA_RELAY_HOST",
+    "NIA_RELAY_PORT",
+    "NIA_RELAY_DB",
+    "NIA_RELAY_AUTO_UPDATE",
+  ]);
+  const captured: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (!key.startsWith("NIA_RELAY_") || taken.has(key)) continue;
+    captured[key] = value;
+  }
+  return captured;
 }
 
 /**
@@ -164,108 +233,12 @@ export function entryScript(): string {
   return realpathSync(invoked);
 }
 
-export function systemdUnit(input: {
-  user: string;
-  dataDir: string;
-  host: string;
-  port: number;
-  database: string;
-  autoUpdate?: string;
-  node?: string;
-  entry?: string;
-}): string {
-  const node = input.node ?? process.execPath;
-  const entry = input.entry ?? entryScript();
-  const exec = [node, entry, "--host", input.host, "--port", String(input.port), "--db", input.database]
-    .map(systemdQuote)
-    .join(" ");
-  // Auto-update upgrades then exits cleanly to load the new code, which a
-  // `Restart=on-failure` unit would not pick up — a clean exit is not a
-  // failure. `Restart=always` keeps the daemon up across both crash and
-  // update; a manual `systemctl stop` still stops it.
-  const restart = input.autoUpdate !== undefined ? "always" : "on-failure";
-  const autoUpdateEnv =
-    input.autoUpdate !== undefined
-      ? `Environment=NIA_RELAY_AUTO_UPDATE=${systemdQuote(input.autoUpdate)}\n`
-      : "";
-  return `[Unit]
-Description=Nia relay
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=${input.user}
-Group=${input.user}
-WorkingDirectory=${input.dataDir}
-ExecStart=${exec}
-${autoUpdateEnv}Restart=${restart}
-RestartSec=3
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-ReadWritePaths=${systemdQuote(input.dataDir)}
-
-[Install]
-WantedBy=multi-user.target
-`;
-}
-
-export function launchdPlist(input: {
-  host: string;
-  port: number;
-  database: string;
-  autoUpdate?: string;
-  node?: string;
-  entry?: string;
-  dataDir?: string;
-}): string {
-  const node = input.node ?? process.execPath;
-  const entry = input.entry ?? entryScript();
-  const log = join(input.dataDir ?? DEFAULT_DATA_DIR, "relay.log");
-  const argumentsXml = [node, entry, "--host", input.host, "--port", String(input.port), "--db", input.database]
-    .map((argument) => `    <string>${xmlEscape(argument)}</string>`)
-    .join("\n");
-  // `RunAtLoad` + an unconditional `KeepAlive` already start on login and
-  // relaunch after any exit (crash or update); the env keys the update timer.
-  const autoUpdateXml =
-    input.autoUpdate !== undefined
-      ? `
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>NIA_RELAY_AUTO_UPDATE</key>
-    <string>${xmlEscape(input.autoUpdate)}</string>
-  </dict>`
-      : "";
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>sh.nia.relay</string>
-  <key>ProgramArguments</key>
-  <array>
-${argumentsXml}
-  </array>${autoUpdateXml}
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>${xmlEscape(log)}</string>
-  <key>StandardErrorPath</key>
-  <string>${xmlEscape(log)}</string>
-</dict>
-</plist>
-`;
-}
-
 export function helpText(): string {
   return `nia-relay ${packageVersion()} — the self-hosted Nia relay
 
 Usage:
   nia-relay [options]                 run the relay in the foreground
+  nia-relay startup [action] [options] bind the relay to the machine's boot
   nia-relay self-update [--check]     update to the latest npm version
   nia-relay systemd-unit [options]    print a systemd unit (Linux servers)
   nia-relay launchd-plist [options]   print a LaunchAgent (macOS)
@@ -281,7 +254,20 @@ Options:
   -h, --help          this help
   -V, --version       print the version
 
-Install as a service (auto-starts on boot and restarts on crash):
+Run it at boot, without touching a service file by hand:
+  nia-relay startup install      # macOS: a LaunchAgent; Linux: a systemd user unit
+  nia-relay startup status       # is it running?
+  nia-relay startup uninstall    # stop it and remove the unit
+  nia-relay startup restart      # reload it after a change
+  nia-relay startup start | stop
+
+The service starts with your user session (Linux: add
+\`loginctl enable-linger $USER\` to start it at boot without one) and
+relaunches the relay after a crash. The host, port and database it runs with
+are the ones you pass here; other NIA_RELAY_* variables (the pepper, the
+proxy flag) are carried over into the service.
+
+Install as a system service instead (root-owned, behind a reverse proxy):
   sudo nia-relay systemd-unit --data-dir /var/lib/nia > /etc/systemd/system/nia-relay.service
   sudo systemctl enable --now nia-relay
 
@@ -329,11 +315,37 @@ export async function main(
       console.log(packageVersion());
       return;
     case "systemd-unit":
-      console.log(systemdUnit(command));
+      console.log(
+        systemdUnit({
+          ...command,
+          node: process.execPath,
+          entry: entryScript(),
+        }),
+      );
       return;
     case "launchd-plist":
-      console.log(launchdPlist(command));
+      console.log(
+        launchdPlist({
+          ...command,
+          node: process.execPath,
+          entry: entryScript(),
+        }),
+      );
       return;
+    case "startup": {
+      try {
+        const lines = runStartup(
+          command.action,
+          command.options,
+          realStartupHost({ node: process.execPath, entry: entryScript() }),
+        );
+        for (const line of lines) console.log(line);
+      } catch (error) {
+        console.error(`nia-relay: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+      return;
+    }
     case "self-update": {
       const result = await updateToLatest({
         current: packageVersion(),
@@ -372,19 +384,4 @@ export async function main(
       await serve(command.options);
       return;
   }
-}
-
-function systemdQuote(value: string): string {
-  return /[\s"\\]/.test(value)
-    ? `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`
-    : value;
-}
-
-function xmlEscape(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&apos;");
 }
