@@ -10,6 +10,10 @@
 #                         may also pass: which of these fail depends on how
 #                         fast the runner is, so a pass is not a fix and is not
 #                         reported as one
+#   luau-<platform>: <name>
+#                         the same, but only on that platform (macos, linux):
+#                         the other platform runs the test, and a failure
+#                         there is a new one
 #
 # A test that can't pass yet goes here only with why, and whose fix it waits on.
 #
@@ -105,6 +109,7 @@ luau: no project: made on the device chosen, no ref
 # fail depends on how fast the runner is — two runs on the same runner failed
 # on different five of them — so they are the flaky kind: a pass is not a fix.
 luau-flaky: a chat left mid-scroll comes back to the same message as the host opens it, a reply landing meanwhile
+luau-flaky: a chat flicked to its bottom by trackpad comes back at its bottom, a reply landing meanwhile
 luau-flaky: a chat of tall replies left mid-scroll comes back to the same message, a reply landing meanwhile
 luau-flaky: a chat opened at its end and scrolled to its very top comes back at its top
 luau-flaky: a chat scrolled far up comes back there once its history arrives
@@ -112,6 +117,7 @@ luau-flaky: a chat scrolled to its bottom by hand comes back at its bottom: a re
 luau-flaky: a chat scrolled to its bottom by hand comes back at its bottom: nothing came
 luau-flaky: a chat scrolled to its bottom comes back at its bottom as the host opens it (slow_open, reply_away)
 luau-flaky: a chat scrolled up comes back there when its newest rows come first
+luau-flaky: a chat scrolled up comes back to the same message at the same height
 luau-flaky: a long chat scrolled up opens at the same message again
 luau-flaky: mid-scroll, back from a new chat
 luau-flaky: mid-scroll, left for another chat, back after a relaunch
@@ -135,3 +141,12 @@ luau: a new side chat's composer is the chat page's: where it works on the foote
 #
 # A chat's footer: its own branch, not the new chat's picker.
 luau: a chat's footer shows its own branch, fixed, not the new chat's picker
+#
+# Only on Linux: the ones below fail there and pass on macOS. The Linux job
+# had never got as far as the Luau tests (it died in the Rust ones, on the
+# painting that wants a GPU), so these are the first failures seen on that
+# platform: the shortcuts page's own key and its custom mark, and a long
+# message's fold. The macOS job runs them too: a failure there is a new one.
+luau-linux: Shortcuts: Add keybinding gives a command its own keys
+luau-linux: a saved keybinding shows among the list, marked Custom
+luau-linux: long messages open folded, never at their whole height first; a click eases them

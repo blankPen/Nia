@@ -865,11 +865,17 @@ mod tests {
         events.borrow_mut().push_back(Event::Listening);
         s.poll();
         assert_eq!(s.state["phase"], "listening");
-        // Denied: the one error, saying where to allow it.
+        // Denied: the one error, saying where to allow it. (The answer
+        // comes when the prompt's own wait is over: on a busy machine
+        // that is later than it was asked for, so wait for the answer
+        // rather than for a moment.)
         let (mut s, opened, _) = asked(&root, false, Duration::from_millis(50));
         s.start(&json!({})).unwrap();
-        std::thread::sleep(Duration::from_millis(150));
-        s.poll();
+        let asked_at = Instant::now();
+        while s.state["phase"] == "starting" && asked_at.elapsed() < Duration::from_secs(5) {
+            s.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(s.state["phase"], "failed");
         assert!(
             s.state["error"]
