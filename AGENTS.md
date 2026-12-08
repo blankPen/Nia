@@ -133,6 +133,70 @@ diff -u apps/ios/Nia/Core/Generated/nia_core.swift <dir>/nia_core.swift
 
 重新生成用 `scripts/ios/build-core.sh`（会一并更新 Swift、头文件与 modulemap）。
 
+## 发布
+
+用户说「发布」时，**不在本地打包**：改版本号 → 打 tag → 推 tag，GitHub Actions 出包（桌面 dmg/zip/installer、Android APK、GitHub Release、npm 上的 `nia-relay`）。
+
+### 版本号三处必须完全一致
+
+| 位置 | 是什么 |
+| --- | --- |
+| 根 `Cargo.toml` 的 `[workspace.package] version` | app 版本。安装包文件名、macOS bundle 版本、Android `versionName` 都从它来 |
+| `relay/package.json` 的 `version` | npm 上 `nia-relay` 的版本（与 app 同号；npm 上有没有这个号，另说，见下） |
+| git tag `v<version>` | 触发 `.github/workflows/release.yml` |
+
+三处必须是**同一个数字**。`Cargo.lock`、`apps/zgx/Cargo.lock`、`relay/package-lock.json` 由工具跟上，不要手改。
+
+**版本号同步，发不发看内容**：npm 上的 `nia-relay` 只有 relay 自己的内容变了才发新版本——release.yml 把「要发的包」和「npm 上最新版」逐文件比（`package.json` 的版本号除外），一样就跳过这次发布。所以 npm 上可能**没有**当前这个版本号（`npm view nia-relay versions` 里缺一截），这不是坏了：`npm i -g nia-relay@latest` 装的是最新发布过的那个，功能一样。relay 改了内容，下一次发版就会把它发上去。
+
+一条命令改齐（它会带上两个 Cargo.lock，并检查三处是否真的一致）：
+
+```bash
+scripts/release.sh 3.2.0            # 改三处版本 + 两个 Cargo.lock
+scripts/release.sh --suggest        # 先看上个 tag 以来有哪些提交、建议哪个版本
+```
+
+`scripts/release.sh` 只改文件，不提交、不打 tag、不推送——那几步在下面。
+
+### 下个版本号怎么定
+
+看**上一个 tag 到 HEAD** 的提交（`git log v<上个tag>..HEAD --oneline`），按「用户能感知的影响」分级：
+
+| 级别 | 什么时候 | 例子 |
+| --- | --- | --- |
+| major `x+1.0.0` | 破坏性：线协议或存储格式不兼容、要迁移已有数据、老参数/老配置被移除 | `crates/proto` 的线上类型不兼容、会话文档格式变化 |
+| minor `x.y+1.0` | 新功能：新增代理、模型、设置项、命令，或新的界面能力 | 「新增 xxx」「支持 xxx」 |
+| patch `x.y.z+1` | bug 修复与小改动：修 bug、改文案、UI 微调、文档、CI、测试、构建脚本 | **绝大多数提交** |
+
+- 一批提交里既有功能又有修复，取高的那个（有功能就是 minor）。
+- 只有文档/CI 改动也走 patch；实在不想发版就别发。
+- 拿不准就取 patch。`scripts/release.sh --suggest` 用关键词猜一级，**只作参考**，发之前自己把提交看一遍。
+
+### 发布步骤
+
+```bash
+scripts/release.sh 3.2.0                                  # 1. 改齐版本号
+git commit -am "Nia: 版本升到 3.2.0"                       # 2. 提交（只含版本号改动）
+git tag -a v3.2.0 -m "v3.2.0"                             # 3. 打 tag
+git push origin main && git push origin v3.2.0              # 4. 推 tag（这才触发 release.yml）
+gh run watch $(gh run list --workflow release.yml --limit 10 --json databaseId,headBranch \
+  --jq '[.[] | select(.headBranch == "v3.2.0")][0].databaseId')
+```
+
+**tag 推出去就收不回来**：GitHub Release 的产物不可替换，npm 的版本号不可重发。推之前确认：
+
+- 工作区干净、改动都在 `main` 上（`git log origin/main..HEAD` 是空的）。
+- 测试过了：`scripts/dev.sh affected` + 相关套件；`scripts/ci/test-core.sh` 是 CI 的口径。
+- 版本号三处一致（`scripts/release.sh` 改的）。
+
+发完核对：GitHub Release 页面有桌面产物与 APK；`latest.txt` 与 `manifest.json` 的版本对得上；npm 上 `nia-relay` 的版本是它（relay 内容变了才有；`npm view nia-relay versions`）。
+
+### 别的版本号
+
+- **Android**：`versionName` 来自 workspace 版本；`versionCode` 由 release.yml 从版本号推出来（`10000000 + major*100000 + minor*1000 + patch`），不用手改。
+- **iOS**：`apps/ios/Nia.xcodeproj` 里的 `MARKETING_VERSION` 是另一条线（现在 1.0.2），只在发 TestFlight 时改，不跟 app 的版本号走。
+- **relay 的历史版本**：`relay/DEPLOY.md` 记着老版本的行为变化（配对码那次改动尤其要注意升级顺序）。relay 代码没改也要照改版本号——版本号必须与 app 一致；npm 上则不一定要有这个号（内容没变就跳过发布）。
+
 ## 架构要点
 
 - **进程模型**：桌面 app **不链接引擎**，通过 localhost IPC（发布版 28654 / 开发版 28871）连一个 detached 的后台引擎。关掉 app 不停引擎，引擎空闲后自己退出。`crates/launch`、`apps/zgx/src/engine/manager.rs`。
