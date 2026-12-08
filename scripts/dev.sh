@@ -15,6 +15,7 @@
 #   scripts/dev.sh affected                     按工作区改动，check 受影响的 crate 与测试
 #   scripts/dev.sh ui <过滤>                    apps/zgx: zgx test ui <过滤>（必填，别跑全量）
 #   scripts/dev.sh zgx-check                    apps/zgx: cargo check --locked --bin nia-zgx
+#   scripts/dev.sh zgx-check-test               apps/zgx: 连 #[cfg(test)] 里的代码一起检查
 #   scripts/dev.sh relay                        relay: npm test
 #
 # 为什么有这些子命令：见 AGENTS.md「速度」一节。要点是**选择编译范围**——
@@ -27,6 +28,11 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+
+# 构建产物：每 worktree 独立一份 target（见 scripts/shared-target.sh），但都放
+# 扩展盘；依赖产物靠 scripts/seed-target.sh 用 reflink 播种复用。设
+# NIA_EXTERNAL_TARGET=0 可回到「target 长在 worktree 内」的 cargo 默认。
+. "$root/scripts/shared-target.sh"
 
 # 与 scripts/ci/nextest.toml 的 ci profile 对齐；libtest 的 --skip 是子串匹配。
 skips=(
@@ -48,16 +54,32 @@ fi
 
 usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
+# 新 worktree 第一次编译前，先从别的 worktree 播种依赖产物（reflink，秒级、
+# 0 额外磁盘）——否则 registry + git(zgx) 依赖要整个重编一遍。已经有产物就
+# 自动跳过（seed-target.sh --if-empty 自己去判）。
+seed_if_empty() {
+  local d="${1:-$PWD}"
+  ( cd "$d" && "$root/scripts/seed-target.sh" --if-empty ) >/dev/null 2>&1 || true
+}
+
+# 指向本 worktree 的独立 target，并顺带把依赖产物播种过来。
+prepare() {
+  nia_use_target "${1:-$root}"
+  seed_if_empty "${1:-$root}"
+}
+
 case "${1:-}" in
   check)
     shift
     [ $# -gt 0 ] || usage
+    prepare "$root"
     args=(); for c in "$@"; do args+=(-p "$c"); done
     exec cargo check --locked "${args[@]}" --lib
     ;;
   test)
     shift
     [ $# -gt 0 ] || usage
+    prepare "$root"
     crate="$1"; shift
     if [ "$nextest" = 1 ]; then
       # ci profile：和 CI 的 PR 档同一份过滤（慢测、soak 测被排除）
@@ -71,6 +93,7 @@ case "${1:-}" in
   bin)
     shift
     [ $# -ge 2 ] || usage
+    prepare "$root"
     crate="$1"; bin="$2"; shift 2
     if [ "$nextest" = 1 ]; then
       args=(cargo nextest run --config-file scripts/ci/nextest.toml --profile ci
@@ -83,14 +106,17 @@ case "${1:-}" in
   check-test)
     shift
     [ $# -eq 2 ] || usage
+    prepare "$root"
     exec cargo check --locked -p "$1" --test "$2"
     ;;
   warm)
     shift
     [ $# -eq 1 ] || usage
+    prepare "$root"
     exec cargo test --locked -p "$1" --lib --no-run
     ;;
   affected)
+    prepare "$root"
     exec python3 -I "$root/scripts/dev/affected.py" "$root"
     ;;
   ui)
@@ -105,8 +131,15 @@ case "${1:-}" in
     exec "$cli" test ui "$1"
     ;;
   zgx-check)
+    prepare "$root/apps/zgx"
     cd apps/zgx
     exec cargo check --locked --bin nia-zgx
+    ;;
+  zgx-check-test)
+    # 连 #[cfg(test)] 里的代码一起类型检查（桌面端的用例代码多，改它时用这个）
+    prepare "$root/apps/zgx"
+    cd apps/zgx
+    exec cargo check --locked --bin nia-zgx --tests
     ;;
   relay)
     cd relay
