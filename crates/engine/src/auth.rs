@@ -128,6 +128,15 @@ struct AuthInner {
     state_tx: watch::Sender<AuthState>,
     /// Bumped on every identity change; long-lived dials follow it.
     token_tx: watch::Sender<u64>,
+    /// The identity the last announcement carried: the group and the group
+    /// key this device held.
+    ///
+    /// The credential epoch moves only when the identity really changes.
+    /// Bumping it on every poll threw away the peer dials' back-off every
+    /// few seconds — the peer was dialled again and again, each attempt a
+    /// fresh connection to its room, and each failure an error the user saw
+    /// for a link that was working all along.
+    announced: Mutex<Option<(Option<String>, Option<Vec<u8>>)>>,
 }
 
 /// The auth service — cheap to clone by `Arc`.
@@ -179,6 +188,7 @@ impl Auth {
                 pairing,
                 state_tx,
                 token_tx,
+                announced: Mutex::new(None),
             }),
         }
     }
@@ -221,8 +231,32 @@ impl Auth {
     /// Re-read the group after a pairing change, so AuthStatus and room dials
     /// follow it (a fresh bearer is minted per dial anyway).
     fn announce_pairing(&self) {
-        if let Some(pairing) = &self.inner.pairing {
-            self.inner.state_tx.send_replace(pairing_state(pairing));
+        let Some(pairing) = &self.inner.pairing else {
+            return;
+        };
+        let state = pairing_state(pairing);
+        // The credential epoch moves only when the identity really changed:
+        // the group this device is in, or the key it holds for that group.
+        // A poll that finds nothing new must leave the dials alone — the
+        // dials' back-off is there to keep a peer that is down from being
+        // dialled over and over, and throwing it away every few seconds
+        // turns a quiet peer into a stream of connection attempts (and of
+        // the errors that come with them).
+        let identity = (
+            state.org_id().map(str::to_owned),
+            pairing.group_key().map(|key| key.as_bytes().to_vec()),
+        );
+        let changed = {
+            let mut announced = lock(&self.inner.announced);
+            if announced.as_ref() == Some(&identity) {
+                false
+            } else {
+                *announced = Some(identity);
+                true
+            }
+        };
+        self.inner.state_tx.send_replace(state);
+        if changed {
             self.inner
                 .token_tx
                 .send_modify(|epoch| *epoch = epoch.wrapping_add(1));

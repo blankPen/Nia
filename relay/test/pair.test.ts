@@ -511,9 +511,76 @@ describe("auto-grouping (star membership)", () => {
     // under it, and a fresh key would have left them unreadable — to them.
     assert.equal(groupKeySeed(f.ctx.db, opened), c.deviceId);
     assert.equal(groupKeyPeer(f.ctx.db, opened), d.deviceId);
-    // And A waits for that key to be handed over, instead of agreeing one
-    // that opens nothing the group has written.
-    assert.equal(body.needsKey, true);
+    // C is one of the two that key was agreed with, so it can agree it again
+    // with D: the relay says who the other end is. Telling C to wait for a
+    // hand-over would be telling the holder of the key to wait for it.
+    assert.equal(body.needsKey, false);
+    assert.equal(
+      (response.body as { peerKexPub: string }).peerKexPub,
+      d.kexPub,
+      "the other end of the pair is named, so the key can be agreed again"
+    );
+  });
+
+  it("hands the group key to a newcomer when the named key peer left", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    const c = newDevice();
+
+    // A and B open a group and agree a key: the group names them as the
+    // pair. B then leaves — revoked — so the group points at a device that
+    // is not in it any more.
+    pair(f, a, b, G1);
+    assert.equal(groupKeyPeer(f.ctx.db, G1), b.deviceId);
+
+    // B's membership is gone without the group being told: the row is
+    // simply not there any more (a database that lost rows, a member that
+    // was removed by hand).
+    f.ctx.db.prepare("DELETE FROM member WHERE device_id = ?").run(b.deviceId);
+
+    // A shows a code; C types it. The group has a key — A and B agreed it,
+    // and A still holds it — so C is told to wait for a member to hand it
+    // over. C must NOT be given a key of its own: the group's rows are
+    // sealed under the key A and B agreed, and a second key would leave
+    // every one of them unreadable for the whole group.
+    register(f, a, G1, "333333");
+    const response = f.call("POST", "/pair/join", { body: joinBody(c, "333333") });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const body = response.body as { needsKey: boolean; peerKexPub: string | null };
+    assert.equal(body.needsKey, true, "a member holds the key and hands it over");
+    assert.equal(body.peerKexPub, null, "there is no key to agree with C");
+  });
+
+  it("keeps the group's key when both ends of the pair are gone", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    const c = newDevice();
+
+    // A and B open a group and agree a key: the group names them as the
+    // pair.
+    pair(f, a, b, G1);
+    assert.equal(groupKeyPeer(f.ctx.db, G1), b.deviceId);
+
+    // A shows a code before it goes, so a newcomer can still use it.
+    register(f, a, G1, "333333");
+
+    // Both of them are gone: the pair that could agree the key is not in
+    // the group any more.
+    f.ctx.db.prepare("DELETE FROM member WHERE device_id = ?").run(b.deviceId);
+    f.ctx.db.prepare("DELETE FROM member WHERE device_id = ?").run(a.deviceId);
+
+    const response = f.call("POST", "/pair/join", { body: joinBody(c, "333333") });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const body = response.body as { needsKey: boolean; peerKexPub: string | null };
+    // The group has a key, and the rows in its rooms are sealed with it.
+    // A newcomer cannot agree that key — nobody can — but the group must
+    // not be given a second one either: two keys in one group means two
+    // sets of rows that no single key opens, and the group's history turns
+    // into noise. So the newcomer waits for a member to hand the key over.
+    assert.equal(body.needsKey, true, "the group keeps its one key");
+    assert.equal(body.peerKexPub, null, "there is no key to agree with C");
   });
 });
 

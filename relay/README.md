@@ -201,15 +201,24 @@ handed over **once**; uncollected ones expire after an hour.
 ### `GET /pair/peers` *(auth)*
 
 ```json
-{ "deviceId": "…", "groups": ["…"], "keySeed": "… | null", "keyPeer": "… | null",
+{ "deviceId": "…", "groups": ["…"], "revokedGroups": ["…"], "keySeed": "… | null", "keyPeer": "… | null",
   "peers": [ { "deviceId": "…", "name": "…", "lastSeen": 0, "kexPub": "…hex…", "groups": ["…"] } ] }
 ```
+
+`revokedGroups` names the groups this device was removed from. A device that
+is out of a group is not in `groups` any more, so without this it cannot tell
+"I was removed" from "I was never there" — and it goes on pushing to a room
+it is not in, every answer refusing it.
 
 ### `POST /pair/revoke` *(auth)*
 
 `{ "device_id": "…" }` removes the device from every group it shares with the
-caller. The relay cannot rotate the group key; it answers with the remaining
-members so the caller wraps a new key to each:
+caller. The group's key stays as it is: everything in the group's rooms is
+sealed with it, and a new key would leave every row written under the old one
+unreadable for good. The removed device's own sessions and conversations are
+tombstoned (its history leaves the group with it), and the sockets it had
+open are closed — the relay is what says who may reach which room. The answer
+names the members that are left:
 
 ```json
 { "revoked": "…", "groupIds": ["…"], "members": [ { "deviceId": "…", "kexPub": "…" } ] }

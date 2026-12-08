@@ -242,6 +242,27 @@ export class RegistryHub {
     this.presence.get(groupId)?.delete(socket.device);
   }
 
+  /**
+   * Close the sockets a device holds in these groups.
+   *
+   * A device that was removed from a group is not a member of it any more,
+   * and the socket it opened before the removal is still carrying its
+   * frames. The relay is the one that decides who may reach which room.
+   */
+  dropDevice(groupIds: string[], deviceId: string): void {
+    for (const groupId of groupIds) {
+      const set = this.sockets.get(groupId);
+      if (set === undefined) continue;
+      for (const attached of [...set]) {
+        if (attached.socket.device !== deviceId) continue;
+        set.delete(attached);
+        attached.socket.close(4403, "removed from the group");
+      }
+      if (set.size === 0) this.sockets.delete(groupId);
+      this.presence.get(groupId)?.delete(deviceId);
+    }
+  }
+
   /** Merged rows from a batch applied over HTTP go to every ready socket. */
   broadcastRows(groupId: string, seq: number, rows: Row[]): void {
     if (rows.length === 0) return;

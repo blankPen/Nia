@@ -18,6 +18,13 @@ export interface TestDevice {
   /** The Ed25519 signature binding `kexPub` to this device's identity. */
   kexSig: string;
   signKey: KeyObject;
+  /**
+   * The X25519 key-agreement pair. The public half is on the wire
+   * (`kexPub`); the private half never leaves the device — it is what the
+   * group key is agreed with.
+   */
+  kexKey: KeyObject;
+  kexPubKey: KeyObject;
 }
 
 export function newDevice(): TestDevice {
@@ -32,6 +39,8 @@ export function newDevice(): TestDevice {
     kexPub: hex(kexPub),
     kexSig: hex(kexSig),
     signKey: signing.privateKey,
+    kexKey: agreement.privateKey,
+    kexPubKey: agreement.publicKey,
   };
 }
 
@@ -57,6 +66,8 @@ export interface MatchCodeOptions {
   code?: string;
   /** The salt the code is stretched with. */
   salt?: Buffer;
+  /** The name the other devices see this one by. */
+  name?: string;
 }
 
 /** The salt a code is stretched with. Defaults to one fixed salt. */
@@ -84,7 +95,7 @@ export function registerBody(
     sign_pub: device.signPub,
     kex_pub: device.kexPub,
     kex_sig: device.kexSig,
-    name: `device-${device.deviceId.slice(0, 4)}`,
+    name: options.name ?? `device-${device.deviceId.slice(0, 4)}`,
   };
 }
 
@@ -100,14 +111,18 @@ export function rotateKex(device: TestDevice): { kex_pub: string; kex_sig: strin
 }
 
 /** The body a device posts to join with a typed code. */
-export function joinBody(device: TestDevice, code: string): Record<string, unknown> {
+export function joinBody(
+  device: TestDevice,
+  code: string,
+  options: { name?: string } = {},
+): Record<string, unknown> {
   return {
     code,
     device_id: device.deviceId,
     sign_pub: device.signPub,
     kex_pub: device.kexPub,
     kex_sig: device.kexSig,
-    name: `device-${device.deviceId.slice(0, 4)}`,
+    name: options.name ?? `device-${device.deviceId.slice(0, 4)}`,
   };
 }
 

@@ -29,11 +29,15 @@ import {
   groupExists,
   groupKeyPeer,
   groupKeySeed,
+  groupHasKey,
   groupMembers,
   groupsOf,
   isMember,
   mergeGroups,
   revokeDevice,
+  revokeDeviceRows,
+  revokedGroupsOf,
+  setGroupHasKey,
   setGroupKeyPeer,
   setGroupKeySeed,
   sharedGroup,
@@ -102,6 +106,15 @@ export interface PairContext {
    * check a guess — which is what makes a six-digit code safe to store.
    */
   pepper: Buffer;
+  /**
+   * Called when a device is removed from a group.
+   *
+   * The relay is the one that says who may reach which room, so it is also
+   * the one that has to cut a removed device loose: a socket it opened
+   * before the removal would otherwise keep carrying frames for a device
+   * that is no longer a member.
+   */
+  onDeviceRemoved?: (deviceId: string, groupIds: string[]) => void;
 }
 
 /** In-memory claim throttle (the relay is a single process by design). */
@@ -539,12 +552,27 @@ function join(ctx: PairContext, request: Request): Response {
   // the device that opened the group, and the relay says who that is, so
   // neither side has to meet. A device that joins later cannot agree it —
   // the key already exists — so a member hands it over instead.
+  //
+  // And a group that HAS a key keeps it. The content in the group's rooms
+  // is sealed with that key: a group handed a second one ends up with two
+  // sets of rows that no single key opens, and its history turns into
+  // noise — every title unreadable, every conversation lost. So the only
+  // question a joiner asks is "can I derive that key, or must somebody
+  // hand it to me?".
   const peer = groupKeyPeer(ctx.db, groupId);
-  if (peer === undefined) {
+  const seed = groupKeySeed(ctx.db, groupId);
+  const hasKey = groupHasKey(ctx.db, groupId);
+
+  // The device that opened the group is the one the first joiner agrees the
+  // key with; the joiner is the other end. Which is which is the relay's
+  // to say, so neither side has to meet.
+  if (!hasKey) {
+    // The group has no key yet: this pair agrees one.
     setGroupKeyPeer(ctx.db, groupId, claimerId);
     // The merge may have moved the group; the key still hangs off the device
     // that opened it.
     setGroupKeySeed(ctx.db, groupId, row.device_id);
+    setGroupHasKey(ctx.db, groupId);
     const seedRow = deviceRow(ctx.db, row.device_id);
     return {
       status: 200,
@@ -560,6 +588,44 @@ function join(ctx: PairContext, request: Request): Response {
     };
   }
 
+  // This device is one of the two the group's key was agreed with. It can
+  // agree that key again with the other end (the same two key-agreement
+  // keys, the same X25519), so it is told the other's key instead of being
+  // sent to wait for a hand-over it does not need — it is the very device
+  // the key is handed over by.
+  //
+  // The pair is only known while both ends are still in the group: when one
+  // of them is removed, the pointers are cleared and the key can no longer
+  // be derived by anybody. It is then handed over like any other key.
+  const pairEnd = peer === claimerId ? seed : seed === claimerId ? peer : undefined;
+  if (pairEnd !== undefined && pairEnd !== claimerId && isMember(ctx.db, groupId, pairEnd)) {
+    const other = deviceRow(ctx.db, pairEnd);
+    return {
+      status: 200,
+      body: {
+        groupId,
+        peerKexPub: other?.kex_pub ?? null,
+        peerSignPub: other?.sign_pub ?? null,
+        peerKexSig: other?.kex_sig ?? null,
+        peerDeviceId: pairEnd,
+        needsKey: false,
+        expiresAt: row.expires_at,
+      },
+    };
+  }
+
+  // Both ends of the pair are gone: nobody can agree that key any more.
+  //
+  // The group still HAS the key, though, and the rows in its rooms are
+  // sealed with it. Agreeing a second one here would leave two sets of rows
+  // that no single key opens — the group's history turns into noise, and
+  // every member sees a different half of it. So the group keeps its key,
+  // and the newcomer waits for a member to hand it over: whoever still holds
+  // it (a member that joined later and was handed the key) can pass it on.
+  //
+  // If nobody holds it any more, the group's content is unreadable for
+  // good — but that is a lost key, not a broken group, and a group that
+  // waits is a group whose members can still recover it from each other.
   return {
     status: 200,
     body: {
@@ -673,6 +739,10 @@ function peers(ctx: PairContext, request: Request): Response {
     body: {
       deviceId,
       groups,
+      // The groups this device was removed from. Without them a removed
+      // device cannot tell "I was removed" from "I was never there": it
+      // keeps pushing to a room it is not in, and every answer refuses it.
+      revokedGroups: revokedGroupsOf(ctx.db, deviceId),
       keySeed: first === undefined ? null : (groupKeySeed(ctx.db, first) ?? null),
       keyPeer: first === undefined ? null : (groupKeyPeer(ctx.db, first) ?? null),
       peers: rows.map((row) => ({
@@ -691,8 +761,11 @@ function peers(ctx: PairContext, request: Request): Response {
 /**
  * `POST /pair/revoke` — remove a device from every shared group.
  *
- * The relay cannot rotate the group key (it never has one); it answers with
- * the remaining members so the caller wraps the new key to each of them.
+ * The relay cannot rotate the group key (it never has one); the group's key
+ * stays as it is, because everything in the group's rooms is sealed with it
+ * and a new key would leave every row written under the old one unreadable
+ * for good. The answer names the members that are left, so a caller can see
+ * who the group is without it.
  */
 function revoke(ctx: PairContext, request: Request): Response {
   const deviceId = authenticate(ctx, request);
@@ -717,6 +790,16 @@ function revoke(ctx: PairContext, request: Request): Response {
   for (const groupId of groupIds) {
     clearStaleGroupKeyPointers(ctx.db, groupId);
   }
+  // The removed device's history leaves the group with it: its sessions and
+  // its conversations are tombstoned, so the group stops listing the work
+  // of a machine that is gone — and the rows are cleared, so nothing of
+  // that machine is left in the group's rooms.
+  for (const groupId of groupIds) {
+    revokeDeviceRows(ctx.db, groupId, target, ctx.now() * 1000);
+  }
+  // A socket the removed device opened before the removal must not keep
+  // carrying frames: the relay is what says who may reach which room.
+  ctx.onDeviceRemoved?.(target, groupIds);
 
   const remaining = new Map<
     string,

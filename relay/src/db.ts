@@ -36,11 +36,18 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
     -- key_peer is the device this group's key was agreed with, when the
     -- group was opened by a match code: the key is X25519 over that pair,
     -- so both sides have to know who the other one is.
+    --
+    -- has_key says the group HAS a key — the content in the group's rooms
+    -- is sealed with it. The pair that can re-derive it (key_seed, key_peer)
+    -- may be gone; the key itself is not. A group that has a key must never
+    -- be given a new one: the rows already written under it would stay
+    -- unreadable for ever, and the group's history would turn into noise.
     CREATE TABLE IF NOT EXISTS grp (
       id         TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL,
       key_seed   TEXT,
-      key_peer   TEXT
+      key_peer   TEXT,
+      has_key    INTEGER NOT NULL DEFAULT 0
     );
 
     -- Match codes: one row per code a device has opened a group with. The
@@ -166,6 +173,16 @@ export function openDatabase(path = ":memory:"): DatabaseSync {
   if (!groupColumns.some((column) => column.name === "key_seed")) {
     db.exec("ALTER TABLE grp ADD COLUMN key_seed TEXT");
   }
+  // A group that has a key keeps it. `has_key` says so, so a group whose
+  // pair has been broken (its pointers cleared) is not mistaken for a group
+  // that never had one — which would hand the next joiner a brand new key
+  // and leave every row written under the old one unreadable.
+  if (!groupColumns.some((column) => column.name === "has_key")) {
+    db.exec("ALTER TABLE grp ADD COLUMN has_key INTEGER NOT NULL DEFAULT 0");
+    // A group that named a key peer had a key: the peer is the other end
+    // of the pair that agreed it.
+    db.exec("UPDATE grp SET has_key = 1 WHERE key_peer IS NOT NULL");
+  }
   const deviceColumns = db.prepare("PRAGMA table_info(device)").all() as { name: string }[];
   if (!deviceColumns.some((column) => column.name === "kex_sig")) {
     db.exec("ALTER TABLE device ADD COLUMN kex_sig TEXT");
@@ -245,6 +262,22 @@ export function groupsOf(db: DatabaseSync, deviceId: string): string[] {
   return rows.map((row) => row.group_id);
 }
 
+/**
+ * Group ids the device was removed from.
+ *
+ * A device that was revoked is not a member of the group any more, so
+ * `groupsOf` says nothing — and the device, which still remembers the group,
+ * cannot tell "I was removed" from "I was never there". It keeps pushing to a
+ * room it is not in, and every answer is a refusal. This is how a device
+ * learns what happened to it.
+ */
+export function revokedGroupsOf(db: DatabaseSync, deviceId: string): string[] {
+  const rows = db
+    .prepare("SELECT group_id FROM member WHERE device_id = ? AND revoked_at IS NOT NULL")
+    .all(deviceId) as { group_id: string }[];
+  return rows.map((row) => row.group_id);
+}
+
 /** Whether `deviceId` may read or write this group's rooms. */
 export function isMember(db: DatabaseSync, groupId: string, deviceId: string): boolean {
   if (!/^[0-9a-f]{32}$/.test(groupId)) return false;
@@ -312,6 +345,29 @@ export function groupKeySeed(db: DatabaseSync, groupId: string): string | undefi
     | { key_seed: string | null }
     | undefined;
   return row?.key_seed ?? undefined;
+}
+
+/**
+ * Whether the group has a key.
+ *
+ * The group's rooms hold content sealed with it, so a group that has one
+ * must keep it: a group that is handed a second key has two sets of rows
+ * that no single key opens, and the group's history turns into noise.
+ *
+ * The pair that can re-derive the key (`key_seed`, `key_peer`) is a
+ * separate thing: it can be gone while the key is still there, and then the
+ * members hand the key over the way any later joiner receives it.
+ */
+export function groupHasKey(db: DatabaseSync, groupId: string): boolean {
+  const row = db.prepare("SELECT has_key FROM grp WHERE id = ?").get(groupId) as
+    | { has_key: number }
+    | undefined;
+  return row?.has_key === 1;
+}
+
+/** Remember that the group has a key. */
+export function setGroupHasKey(db: DatabaseSync, groupId: string): void {
+  db.prepare("UPDATE grp SET has_key = 1 WHERE id = ?").run(groupId);
 }
 
 /** Remember the device a group's key hangs off. */
@@ -416,7 +472,7 @@ export function mergeGroups(
   const survivor = [...candidates].sort()[0]!;
 
   ensureGroup(db, survivor, now);
-  carryTheGroupKey(db, survivor, candidates);
+  carryTheGroupKey(db, survivor, candidates, requestedGroupId);
   for (const groupId of candidates) {
     if (groupId === survivor) continue;
     db.prepare(
@@ -425,6 +481,10 @@ export function mergeGroups(
     ).run(survivor, groupId);
     db.prepare("DELETE FROM member WHERE group_id = ?").run(groupId);
     db.prepare("DELETE FROM grp WHERE id = ?").run(groupId);
+    // The group's data goes with it: a group that stops existing takes its
+    // conversations, its rooms and its pending key deliveries down with it,
+    // and the device that just paired loses its own history.
+    rehomeGroupData(db, survivor, groupId, now * 1000);
   }
   return survivor;
 }
@@ -448,24 +508,36 @@ export function mergeGroups(
  *
  * Two groups with two different keys cannot both be kept: one key is the
  * group's key, and the rows written under the other stay where they are. The
- * survivor's own key wins, since it is the one the group is addressed by.
+ * group the join was aiming at wins — the one the match code named, since
+ * that is the group the joiner asked to be in and the one whose members hold
+ * the key the content was written under.
  */
 function carryTheGroupKey(
   db: DatabaseSync,
   survivor: string,
   candidates: Set<string>,
+  preferred: string,
 ): void {
-  if (groupKeyPeer(db, survivor) !== undefined) return;
-  const keyed = [...candidates]
-    .filter((groupId) => groupId !== survivor)
-    .filter((groupId) => groupKeyPeer(db, groupId) !== undefined)
-    .sort();
-  const from = keyed[0];
-  if (from === undefined) return;
-  const seed = groupKeySeed(db, from);
-  const peer = groupKeyPeer(db, from);
+  const source = [
+    ...(groupHasKey(db, preferred) ? [preferred] : []),
+    ...(groupHasKey(db, survivor) ? [survivor] : []),
+    ...[...candidates]
+      .filter((groupId) => groupId !== survivor && groupId !== preferred)
+      .filter((groupId) => groupHasKey(db, groupId))
+      .sort(),
+  ][0];
+  if (source === undefined) return;
+  if (source === survivor) {
+    // The survivor keeps its own key — and it has one.
+    return;
+  }
+  const seed = groupKeySeed(db, source);
+  const peer = groupKeyPeer(db, source);
   if (seed !== undefined) setGroupKeySeed(db, survivor, seed);
   if (peer !== undefined) setGroupKeyPeer(db, survivor, peer);
+  // The survivor now has a key: the content that was written under it moves
+  // with the rows, and a group that has one must never be given another.
+  setGroupHasKey(db, survivor);
 }
 
 /** Remove a device from every group it shares with `byDeviceId`. */
@@ -487,4 +559,237 @@ export function revokeDevice(db: DatabaseSync, byDeviceId: string, deviceId: str
     );
   }
   return groupIds;
+}
+
+/** The registry kinds a device owns: the conversations and the sessions. */
+const DEVICE_OWNED_KINDS = ["chats", "sessions"] as const;
+
+/** The group's registry sequence — the cursor its clients pull from. */
+function groupSeq(db: DatabaseSync, groupId: string): number {
+  const row = db.prepare("SELECT seq FROM registry_meta WHERE group_id = ?").get(groupId) as
+    | { seq: number }
+    | undefined;
+  return row?.seq ?? 0;
+}
+
+function setGroupSeq(db: DatabaseSync, groupId: string, seq: number): void {
+  db.prepare(
+    `INSERT INTO registry_meta (group_id, seq) VALUES (?, ?)
+     ON CONFLICT(group_id) DO UPDATE SET seq = excluded.seq`,
+  ).run(groupId, seq);
+}
+
+/**
+ * A tombstone clock that beats every clock the row already carries.
+ *
+ * The registry is a last-writer-wins merge on hybrid logical clocks, so a
+ * row is only really gone once something writes a clock newer than the one
+ * that put it there. The relay has no clock of its own in the group's
+ * sequence, so it takes the row's newest clock and steps past it; failing
+ * that, the wall clock.
+ *
+ * The device suffix is the removed device's own id: the tombstone speaks for
+ * the device whose rows these were, and it sorts under any other device's
+ * writes of the same millisecond (the counter is what decides those).
+ */
+export function tombstoneClock(after: string | undefined, nowMs: number, device: string): string {
+  if (after !== undefined) {
+    const [ms, counter] = after.split("-");
+    const msNum = Number(ms);
+    const counterNum = Number(counter);
+    if (Number.isFinite(msNum) && Number.isFinite(counterNum)) {
+      if (msNum > nowMs) {
+        return `${String(msNum).padStart(13, "0")}-${String(counterNum).padStart(6, "0")}-${device}`;
+      }
+      if (msNum === nowMs && counterNum < 999_999) {
+        return `${String(msNum).padStart(13, "0")}-${String(counterNum + 1).padStart(6, "0")}-${device}`;
+      }
+      if (msNum === nowMs) {
+        return `${String(msNum + 1).padStart(13, "0")}-000000-${device}`;
+      }
+    }
+  }
+  return `${String(nowMs).padStart(13, "0")}-000000-${device}`;
+}
+
+/**
+ * Clear a removed device's history out of the group.
+ *
+ * A device that is removed from a group leaves its conversations and its
+ * sessions behind: the rows are the group's, the device wrote them, and
+ * nobody owns them any more. They stay in the registry for ever — the
+ * removed device cannot delete them (it is out of the group), and the
+ * devices that stay do not know they are stale. The group ends up listing
+ * the sessions of a machine that is gone, and it goes on listing them long
+ * after the machine's data is gone from the machine itself.
+ *
+ * So the rows are tombstoned here, at the source of truth: the content is
+ * cleared, the rows stay as tombstones (the registry keeps those, so a
+ * client that still holds a row cannot bring it back), and the group's
+ * sequence moves on, so every device learns of it on its next pull.
+ *
+ * The project's own row (`spaces`) is kept: a project is a place the group
+ * works in, and the other devices' conversations live in it.
+ */
+export function revokeDeviceRows(
+  db: DatabaseSync,
+  groupId: string,
+  deviceId: string,
+  nowMs: number,
+): number {
+  const kinds = DEVICE_OWNED_KINDS.map((kind) => `'${kind}'`).join(",");
+  const rows = db
+    .prepare(
+      `SELECT kind, id, deleted, del_hlc, fields, clocks
+         FROM registry_row
+        WHERE group_id = ?
+          AND (
+            (kind = 'devices' AND id = ?)
+            OR (kind IN (${kinds}) AND json_valid(fields) AND json_extract(fields, '$.deviceId') = ?)
+          )`,
+    )
+    .all(groupId, deviceId, deviceId) as {
+    kind: string;
+    id: string;
+    deleted: number;
+    del_hlc: string | null;
+    fields: string;
+    clocks: string;
+  }[];
+  if (rows.length === 0) return 0;
+
+  let seq = groupSeq(db, groupId);
+  const update = db.prepare(
+    `UPDATE registry_row
+        SET seq = ?, deleted = 1, del_hlc = ?, fields = '{}', clocks = '{}'
+      WHERE group_id = ? AND kind = ? AND id = ?`,
+  );
+  for (const row of rows) {
+    // The clock the row's own writes carry — a tombstone has to beat them.
+    let newest = row.del_hlc ?? undefined;
+    try {
+      const clocks = JSON.parse(row.clocks) as Record<string, string>;
+      for (const clock of Object.values(clocks)) {
+        if (newest === undefined || clock > newest) newest = clock;
+      }
+    } catch {
+      /* a row whose clocks do not parse is tombstoned all the same */
+    }
+    const clock = tombstoneClock(newest, nowMs, deviceId);
+    seq += 1;
+    update.run(seq, clock, groupId, row.kind, row.id);
+  }
+  setGroupSeq(db, groupId, seq);
+  return rows.length;
+}
+
+/**
+ * Move a merged-away group's data into the group that survives.
+ *
+ * A group is merged when two devices pair: their groups collapse into one,
+ * and the merged-away group stops existing. Its data used to stay behind:
+ * the registry rows, the rooms, the pending key deliveries and the open
+ * match codes all still named the group that was deleted, so nothing could
+ * reach them any more. The joining device's own conversations — the ones it
+ * had before it paired — simply disappeared from the shared group.
+ *
+ * So the data comes along. The registry rows are re-stamped into the
+ * survivor's sequence (their own numbers meant nothing in the new group,
+ * and a client pulls by number), the rooms and the deliveries follow the
+ * group, and the codes open the group that is actually there.
+ */
+export function rehomeGroupData(
+  db: DatabaseSync,
+  survivor: string,
+  from: string,
+  nowMs: number,
+): void {
+  const moved = db
+    .prepare(
+      `SELECT kind, id, seq, deleted, del_hlc, fields, clocks
+         FROM registry_row
+        WHERE group_id = ?
+        ORDER BY seq ASC, kind ASC, id ASC`,
+    )
+    .all(from) as {
+    kind: string;
+    id: string;
+    seq: number;
+    deleted: number;
+    del_hlc: string | null;
+    fields: string;
+    clocks: string;
+  }[];
+
+  let seq = groupSeq(db, survivor);
+  const existing = db.prepare(
+    `SELECT seq, deleted, del_hlc, fields, clocks FROM registry_row
+      WHERE group_id = ? AND kind = ? AND id = ?`,
+  );
+  const save = db.prepare(
+    `INSERT INTO registry_row (group_id, kind, id, seq, deleted, del_hlc, fields, clocks)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(group_id, kind, id) DO UPDATE SET
+       seq = excluded.seq, deleted = excluded.deleted, del_hlc = excluded.del_hlc,
+       fields = excluded.fields, clocks = excluded.clocks`,
+  );
+  const drop = db.prepare("DELETE FROM registry_row WHERE group_id = ? AND kind = ? AND id = ?");
+
+  for (const row of moved) {
+    const mine = existing.get(survivor, row.kind, row.id) as
+      | { seq: number; deleted: number; del_hlc: string | null; fields: string; clocks: string }
+      | undefined;
+    if (mine !== undefined && !rowBeats(mine, row)) {
+      // The survivor's row is the newer one; the moved one adds nothing.
+      continue;
+    }
+    seq += 1;
+    save.run(
+      survivor,
+      row.kind,
+      row.id,
+      seq,
+      row.deleted,
+      row.del_hlc,
+      row.fields,
+      row.clocks,
+    );
+  }
+  if (seq > groupSeq(db, survivor)) setGroupSeq(db, survivor, seq);
+
+  db.prepare("DELETE FROM registry_row WHERE group_id = ?").run(from);
+  db.prepare("DELETE FROM registry_meta WHERE group_id = ?").run(from);
+  db.prepare("UPDATE chat_room SET group_id = ? WHERE group_id = ?").run(survivor, from);
+  db.prepare("UPDATE key_delivery SET group_id = ? WHERE group_id = ?").run(survivor, from);
+  db.prepare("UPDATE pair_code SET group_id = ? WHERE group_id = ?").run(survivor, from);
+}
+
+/**
+ * Whether `moved` is the newer of two rows for the same (kind, id).
+ *
+ * The rows' sequence numbers are per group, so they cannot be compared
+ * across two groups; the field clocks can, and they are what the merge
+ * itself is built on.
+ */
+function rowBeats(
+  mine: { deleted: number; del_hlc: string | null; clocks: string },
+  moved: { deleted: number; del_hlc: string | null; clocks: string },
+): boolean {
+  const newest = (row: { deleted: number; del_hlc: string | null; clocks: string }): string | undefined => {
+    let best = row.del_hlc ?? undefined;
+    try {
+      const clocks = JSON.parse(row.clocks) as Record<string, string>;
+      for (const clock of Object.values(clocks)) {
+        if (best === undefined || clock > best) best = clock;
+      }
+    } catch {
+      /* unparseable clocks are treated as no clock */
+    }
+    return best;
+  };
+  const mineClock = newest(mine);
+  const movedClock = newest(moved);
+  if (mineClock === undefined) return movedClock !== undefined;
+  if (movedClock === undefined) return false;
+  return movedClock > mineClock;
 }
