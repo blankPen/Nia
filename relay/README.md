@@ -30,8 +30,23 @@ npm start           # http://127.0.0.1:28641, db ./nia-relay.sqlite
 npm install && npm run typecheck   # optional: full TypeScript check
 ```
 
-As a service, the CLI prints the unit for the machine it runs on — the unit
-starts on boot and relaunches the relay after a crash or update:
+Run it at boot with one command — no service file to write, no `launchctl` or
+`systemctl` to remember:
+
+```sh
+nia-relay startup install      # macOS: a LaunchAgent; Linux: a systemd user unit
+nia-relay startup status       # is it running?
+nia-relay startup restart      # reload it after a change
+nia-relay startup uninstall    # stop it and remove the unit
+```
+
+The service starts with your user session and relaunches the relay after a
+crash. It runs with the host, port and database you pass (the defaults above);
+the other `NIA_RELAY_*` variables you have set — the pepper, the proxy flag —
+are carried into it.
+
+For a deployment you manage yourself (a root-owned unit behind a reverse
+proxy), the CLI prints the unit for the machine it runs on:
 
 ```sh
 nia-relay systemd-unit --data-dir /var/lib/nia   # Linux

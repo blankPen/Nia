@@ -54,6 +54,37 @@ Settings → Devices on one device, show its six-digit code, and type it on the
 other. There is no approval step — the code is the permission. Both devices
 must use the same relay URL.
 
+## Run it at boot (one command)
+
+For a relay that serves your own devices, the service manager can be left to
+the CLI — it writes the unit, enables it and starts it, no `launchctl` or
+`systemctl` by hand:
+
+```sh
+nia-relay startup install      # macOS: a LaunchAgent; Linux: a systemd user unit
+nia-relay startup status       # is it running?
+nia-relay startup restart      # reload it after a change
+nia-relay startup uninstall    # stop it and remove the unit
+nia-relay startup start | stop
+```
+
+macOS gets a LaunchAgent in `~/Library/LaunchAgents`; Linux a systemd **user**
+unit in `~/.config/systemd/user`. Neither needs root: the relay runs as you,
+in your own home, with the default database at `~/.nia/relay.sqlite`. It starts
+with your login session and relaunches itself after a crash. On Linux, add
+`loginctl enable-linger $USER` to have it start at boot without anyone logged
+in (the usual VPS case).
+
+The service runs with the host, port and database you pass — the defaults
+above — and carries the other `NIA_RELAY_*` variables you have set into it
+(the pepper, `NIA_RELAY_TRUST_PROXY`, the metrics token). That is worth
+knowing: **`NIA_RELAY_PEPPER` set in your shell at install time is baked into
+the unit**, and the service keeps using it after the shell is gone.
+
+The production layout below (a root-owned unit, a dedicated user, a data
+directory outside the home) is the other half of the story — use it when the
+relay is a server for other people rather than for your own devices.
+
 ## Production (systemd + reverse proxy)
 
 ### 1. Install the package and the data directory
