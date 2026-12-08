@@ -20,8 +20,8 @@
 //! does finishing setup; signed out, or new, it is setup again.
 //!
 //! Run: cargo run --release -- [intro | onboarding | main | gallery] [--inspect]
-//! `NIA_ZGX_STEP=<step>` starts onboarding at a step (signin, appearance,
-//! username, providers, done).
+//! `NIA_ZGX_STEP=<step>` starts onboarding at a step (appearance, projects,
+//! providers, done).
 //! `NIA_ZGX_REPLAY=1` shows every page, as if none were finished.
 //! `--inspect` (or `ZGX_INSPECT_SOCKET=1`) serves devtools to `zgx inspect`.
 

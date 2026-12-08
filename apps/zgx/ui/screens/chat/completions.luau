@@ -216,7 +216,7 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		given["@"] = at
 		-- `/` the agent's commands, `$` its skills (nil while they come).
-		local catalog = Invocations.catalog(invocation_key())
+		local catalog = Invocations.catalog(invocation_key(), b.target())
 		given["/"] = Invocations.items(catalog, "command")
 		given["$"] = Invocations.items(catalog, "skill")
 		-- No agent to ask: Nia's own alone. Its list still coming: nil.
@@ -267,6 +267,22 @@ function M.bind(b: Bind): { [string]: any }
 		local harness, target = b.agent(), b.target()
 		if key and harness and target then
 			Invocations.load(harness, target)
+		end
+	end)
+	-- The place the composer is in reads its list as it changes: the field
+	-- keeps the keys across chats, so a focus alone doesn't tell it there is
+	-- a new agent and folder to ask about. (The same read an open makes, and
+	-- shared with it when it lands first.)
+	local invocations_prefetched = ui.state(`{b.key}_invocations_prefetched`, nil :: string?)
+	ui.effect(function()
+		local harness, target = b.agent(), b.target()
+		local key = Invocations.key(harness, target)
+		if not key or key == invocations_prefetched:peek() then
+			return
+		end
+		invocations_prefetched:set(key)
+		if harness and target then
+			Invocations.prefetch(harness, target)
 		end
 	end)
 	-- What was last searched for: kept, so a reload doesn't search again.
@@ -350,6 +366,15 @@ function M.bind(b: Bind): { [string]: any }
 	end
 	return {
 		lists = lists,
+		-- The composer took the keys: read its list now, before `/` or `$` is
+		-- typed (the same read an open makes, and shared with it when it
+		-- lands first).
+		prefetch = function()
+			local harness, target = b.agent(), b.target()
+			if harness and target then
+				Invocations.prefetch(harness, target)
+			end
+		end,
 		-- `@` is a launcher with these sections (ds/composer_mentions).
 		sections = { ["@"] = sections },
 		-- A command, skill or file picked: what its token stands for; one of

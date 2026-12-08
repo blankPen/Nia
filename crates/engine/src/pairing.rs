@@ -5,8 +5,8 @@
 //! symmetric key is agreed between the two devices with X25519, and carried
 //! by the relay as ciphertext only.
 //!
-//! Pairing is two steps and no approval: device A shows a six-digit **match
-//! code**, device B types it, and the two are in the same group. The code is
+//! Pairing is two steps and no approval: device A shows an eighteen-digit
+//! **match code**, device B types it, and the two are in the same group. The code is
 //! the permission — whoever types it is let in — but it is not a key: the
 //! group key is X25519 over the two devices' key-agreement keys, so the
 //! relay never holds it and a code that leaks buys a seat, never the contents.
@@ -22,6 +22,7 @@
 //!   way a revocation hands the survivors a fresh one.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -75,7 +76,7 @@ pub struct PairingStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingCodeView {
-    /// The six digits.
+    /// The eighteen digits (six, for a code minted before the width changed).
     pub code: String,
     /// The group the code opens.
     pub group_id: String,
@@ -159,6 +160,10 @@ pub struct Pairing {
     legacy_group: Option<String>,
     /// Injectable for tests; wall clock otherwise.
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Whether the relay took this device's key attestation this run. The
+    /// key does not change, so once is enough; a failure is retried on the
+    /// next sync (an older relay answers 404).
+    attested: AtomicBool,
 }
 
 impl std::fmt::Debug for Pairing {
@@ -234,6 +239,7 @@ impl Pairing {
             state: Mutex::new(state),
             legacy_group,
             now: Arc::new(now_secs),
+            attested: AtomicBool::new(false),
         })
     }
 
@@ -349,13 +355,14 @@ impl Pairing {
 
     // -- pairing operations ------------------------------------------------
 
-    /// Open a group with a six-digit match code.
+    /// Open a group with an eighteen-digit match code.
     ///
     /// The code is registered with the relay, which keeps only its stretched
     /// verifier: whoever types the code is let in, and the relay still cannot
     /// read the code back out of its own database.
     pub async fn new_code(&self) -> Result<PairingCodeView, PairingError> {
-        let group_id = match self.group_id() {
+        let before = self.group_id();
+        let group_id = match before.clone() {
             Some(id) => id,
             None => self
                 .opening_group()
@@ -364,7 +371,15 @@ impl Pairing {
         };
         let code = MatchCode::generate();
         let salt = MatchCode::new_salt();
-        nia_client::pairing::register_code(
+        // Remember the group *before* asking the relay. If the answer is lost,
+        // the code may still have been registered; without this the next code
+        // would propose a different group and leave the first one orphaned.
+        {
+            let mut state = lock(&self.state);
+            state.opening_group = Some(group_id.clone());
+        }
+        self.persist()?;
+        match nia_client::pairing::register_code(
             &self.relay_url,
             &self.device,
             &code,
@@ -372,12 +387,24 @@ impl Pairing {
             &group_id,
             Some(&self.name()),
         )
-        .await?;
+        .await
         {
-            let mut state = lock(&self.state);
-            state.opening_group = Some(group_id.clone());
+            Ok(()) => {}
+            Err(error) if error.answer_may_be_lost() && before.is_none() => {
+                // The request may have been delivered and only the answer
+                // lost. A device that was in no group can tell: the register
+                // is what put it in this one.
+                if self.relay_has_membership(&group_id).await {
+                    tracing::warn!(
+                        %error,
+                        "pairing: the match code was registered despite a lost answer"
+                    );
+                } else {
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(error),
         }
-        self.persist()?;
         Ok(PairingCodeView {
             code: code.as_str().to_owned(),
             group_id,
@@ -393,13 +420,26 @@ impl Pairing {
     /// anything that could reconstruct it.
     pub async fn join(&self, code_text: &str) -> Result<JoinView, PairingError> {
         let code = MatchCode::parse(code_text)?;
-        let receipt = nia_client::pairing::join_group(
+        let before = self.group_id();
+        let receipt = match nia_client::pairing::join_group(
             &self.relay_url,
             &code,
             &self.device,
             Some(&self.name()),
         )
-        .await?;
+        .await
+        {
+            Ok(receipt) => receipt,
+            Err(error) if error.answer_may_be_lost() => {
+                // The relay may have taken the join and only the answer was
+                // lost. A device that was in no group can tell: see below.
+                if let Some(view) = self.joined_after_lost_answer(before.as_deref()).await {
+                    return Ok(view);
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         if receipt.needs_key {
             // The group already had a key: a member hands it over.
             {
@@ -409,7 +449,10 @@ impl Pairing {
             }
             self.persist()?;
         } else {
-            let peer = hex32(&receipt.peer_kex_pub)?;
+            // The opener's key is only accepted with its attestation: the
+            // relay hands it over, so an unverified key is a key the relay
+            // could have chosen — and it would then know the group key.
+            let peer = receipt.verified_peer_kex()?;
             let key = self.device.agree_group_key(&peer)?;
             self.adopt(&receipt.group_id, &key)?;
         }
@@ -477,6 +520,13 @@ impl Pairing {
     /// - nothing yet: the device opened the group and is waiting for somebody
     ///   to type the code.
     pub async fn sync(&self) -> Result<PairingStatus, PairingError> {
+        // Publish the signature that binds this device's key-agreement key to
+        // its identity. A device that paired before attestations existed
+        // carries none on the relay, and a peer that cannot verify a key
+        // skips it whenever a group key is handed out (a joiner's first key,
+        // a revocation's re-key). Say it once per run, before anyone asks.
+        self.attest_key().await;
+
         let deliveries = match nia_client::pairing::fetch_keys(&self.relay_url, &self.device).await {
             Ok(deliveries) => deliveries,
             Err(error) if relay_forgets(&error) => Vec::new(),
@@ -497,13 +547,33 @@ impl Pairing {
             Err(error) => return Err(error),
         };
 
-        if self.group_id().is_none() {
-            if let Some(group) = view.groups.first() {
-                let mut state = lock(&self.state);
-                state.group_id = Some(group.clone());
-                drop(state);
-                self.persist()?;
+        // The group this device is in. A merge renames it: the relay folds
+        // the groups together and the old id stops existing, so a device that
+        // keeps the id it had would keep pushing its registry into a room
+        // that is no longer there — and would never learn the group's key
+        // from the peers it is now listed under. Follow the relay: it is
+        // the one that says which group this device is in.
+        match self.group_id() {
+            None => {
+                if let Some(group) = view.groups.first() {
+                    let mut state = lock(&self.state);
+                    state.group_id = Some(group.clone());
+                    drop(state);
+                    self.persist()?;
+                }
             }
+            Some(current) if !view.groups.contains(&current) => {
+                tracing::warn!(
+                    "pairing: the group this device was in no longer exists; it was merged into another"
+                );
+                if let Some(group) = view.groups.first() {
+                    let mut state = lock(&self.state);
+                    state.group_id = Some(group.clone());
+                    drop(state);
+                    self.persist()?;
+                }
+            }
+            Some(_) => {}
         }
 
         // The key of a group opened with a match code is X25519 over the two
@@ -561,6 +631,26 @@ impl Pairing {
         Ok(self.status())
     }
 
+    /// Publish this device's key attestation, once per run.
+    ///
+    /// Best-effort: an older relay has no `/pair/attest` route (404), and
+    /// sync must not fail over that — the device keeps working, it just
+    /// cannot be verified by a peer that insists on the attestation.
+    async fn attest_key(&self) {
+        // A device that is in no group has no row worth refreshing (and a
+        // relay that never saw it would only answer 404).
+        if self.group_id().is_none() || self.attested.load(Ordering::Relaxed) {
+            return;
+        }
+        match nia_client::pairing::attest(&self.relay_url, &self.device).await {
+            Ok(()) => self.attested.store(true, Ordering::Relaxed),
+            Err(error) => tracing::debug!(
+                error = %error,
+                "pairing: the relay did not take this device's key attestation"
+            ),
+        }
+    }
+
     /// Leave the group on this device: forget the key and the membership.
     ///
     /// The identity stays, so re-pairing does not orphan local data.
@@ -580,6 +670,42 @@ impl Pairing {
     /// The group this device is opening with a match code.
     fn opening_group(&self) -> Option<String> {
         lock(&self.state).opening_group.clone()
+    }
+
+    /// Whether the relay lists this device as a member of `group_id`.
+    ///
+    /// Used after a lost answer: the membership a register or join writes is
+    /// what proves the call took effect even though its answer never arrived.
+    async fn relay_has_membership(&self, group_id: &str) -> bool {
+        match nia_client::pairing::peers(&self.relay_url, &self.device, Some(group_id)).await {
+            Ok(view) => view.groups.iter().any(|group| group == group_id),
+            Err(_) => false,
+        }
+    }
+
+    /// After a join whose answer was lost, ask the relay what happened.
+    ///
+    /// [`sync`](Self::sync) is the same adoption the periodic check runs: it
+    /// takes the group the relay lists, agrees the key with the device that
+    /// opened it, and notices a group that already had a key. A device that
+    /// was in no group before the call is in one now only if the join took
+    /// effect, so that is what proves it; a device that was already in one
+    /// cannot tell this way and keeps the error.
+    async fn joined_after_lost_answer(&self, before: Option<&str>) -> Option<JoinView> {
+        if before.is_some() {
+            return None;
+        }
+        let status = self.sync().await.ok()?;
+        let group_id = status.group_id?;
+        tracing::warn!("pairing: the join took effect despite a lost answer");
+        Some(JoinView {
+            group_id,
+            // The code was spent by the join; this only feeds the "waiting
+            // for the key" countdown, so the code's own lifetime is the
+            // right bound.
+            expires_at: (self.now)() + CODE_TTL_SECS,
+            needs_key: status.awaiting_key,
+        })
     }
 
     /// Whether this device is waiting for a member to hand the group key over.
@@ -627,14 +753,10 @@ impl Pairing {
     }
 
     /// The group key agreed with `partner`, if that device's key-agreement
-    /// public key is known.
+    /// public key is known and attested.
     fn agreed_key(&self, view: &Peers, partner: &str) -> Option<GroupKey> {
-        let kex = view
-            .peers
-            .iter()
-            .find(|peer| peer.device_id == partner)
-            .and_then(|peer| peer.kex_pub.as_deref())?;
-        let kex = hex32(kex).ok()?;
+        let peer = view.peers.iter().find(|peer| peer.device_id == partner)?;
+        let kex = peer.verified_kex().ok()?;
         self.device.agree_group_key(&kex).ok()
     }
 
@@ -667,7 +789,7 @@ impl Pairing {
             {
                 continue;
             }
-            let Some(kex) = peer.kex_pub.as_deref().and_then(|text| hex32(text).ok()) else {
+            let Ok(kex) = peer.verified_kex() else {
                 continue;
             };
             targets.push((peer.device_id.clone(), key.wrap_to(&kex)?));
@@ -726,7 +848,7 @@ impl Pairing {
             if member.device_id == self.device_id() {
                 continue;
             }
-            let Ok(kex_pub) = hex32(&member.kex_pub) else {
+            let Ok(kex_pub) = member.verified_kex() else {
                 continue;
             };
             deliveries.push((member.device_id.clone(), key.wrap_to(&kex_pub)?));
@@ -978,6 +1100,13 @@ mod tests {
                         .find(|(route, _, _)| route == route_path)
                         .map(|(_, status, body)| (*status, body.clone()))
                         .unwrap_or((404, r#"{"error":"no route"}"#.to_owned()));
+                    if status == 0 {
+                        // The relay took the request and then the connection
+                        // died before the answer: the request may have taken
+                        // effect, and the client cannot tell.
+                        let _ = socket.shutdown().await;
+                        return;
+                    }
                     let response = format!(
                         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
                         reply.len()
@@ -1013,13 +1142,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_match_code_is_six_digits_and_the_relay_keeps_only_its_verifier() {
+    async fn a_match_code_is_eighteen_digits_and_the_relay_keeps_only_its_verifier() {
         let dir = tempfile::tempdir().unwrap();
         let (relay, recorded) = mock_relay(vec![("/pair/register".into(), 204, String::new())]).await;
         let pairing = pairing(dir.path(), &relay, 1_700_000_000);
 
         let view = pairing.new_code().await.unwrap();
-        assert_eq!(view.code.len(), 6, "a match code is six digits");
+        assert_eq!(view.code.len(), 18, "a match code is eighteen digits");
         assert!(view.code.bytes().all(|byte| byte.is_ascii_digit()));
         assert_eq!(view.group_id.len(), 32, "the group id is hex");
         assert_eq!(view.expires_at, 1_700_000_600);
@@ -1035,6 +1164,130 @@ mod tests {
         assert!(
             !sent.body.contains(&view.code),
             "the code itself never reaches the relay: only its stretched copy"
+        );
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The group id in the last register request the mock relay saw.
+    fn registered_group(recorded: &Arc<Mutex<Vec<Recorded>>>) -> String {
+        let log = lock(recorded);
+        let sent = log
+            .iter()
+            .rev()
+            .find(|sent| sent.path == "/pair/register")
+            .expect("a register request");
+        let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+        body["group_id"].as_str().unwrap().to_owned()
+    }
+
+    // A register whose answer never came back may still have taken effect:
+    // the relay lists this device in the group. Reporting a failure there is
+    // what showed "relay unreachable" while the pairing had already happened.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lost_register_answer_is_checked_against_the_relay() {
+        let dir = tempfile::tempdir().unwrap();
+        // A legacy org gives the first code a known group id.
+        let legacy = dir.path().join("orgs/acme/user-1");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("chats.sqlite3"), b"rows").unwrap();
+        let group = crate::profile::legacy_group_id("acme");
+        let peers = serde_json::json!({
+            "deviceId": "x",
+            "groups": [group],
+            "peers": [],
+        })
+        .to_string();
+        let (relay, _recorded) = mock_relay(vec![
+            ("/pair/register".into(), 0, String::new()),
+            ("/pair/peers".into(), 200, peers),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+
+        let view = pairing
+            .new_code()
+            .await
+            .expect("the code was registered despite the lost answer");
+        assert_eq!(view.group_id, group);
+    }
+
+    // A register that really did not land must fail — but the group it
+    // proposed is remembered, or the next code opens a second, orphaned one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_code_that_lost_its_answer_keeps_the_group_it_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, recorded) = mock_relay(vec![
+            ("/pair/register".into(), 0, String::new()),
+            ("/pair/peers".into(), 401, r#"{"error":"unknown device"}"#.into()),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+
+        assert!(pairing.new_code().await.is_err(), "no membership, no code");
+        let first = registered_group(&recorded);
+        assert!(pairing.new_code().await.is_err());
+        assert_eq!(
+            registered_group(&recorded),
+            first,
+            "the next code proposes the same group"
+        );
+        let saved: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join(crate::pairing::PAIRING_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved["openingGroup"],
+            first,
+            "the group is on disk before the relay is asked"
+        );
+    }
+
+    // A join whose answer never came back may still have taken effect. A
+    // device that was in no group can tell from the relay, and adopts it
+    // (with the key agreed with the device that opened the group).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lost_join_answer_is_checked_against_the_relay() {
+        let dir = tempfile::tempdir().unwrap();
+        let early = pairing(dir.path(), "http://127.0.0.1:1", 1_700_000_000);
+        let me = early.device_id().to_owned();
+        drop(early);
+        let seed = DeviceIdentity::generate();
+        let seed_id = seed.device_id().to_owned();
+        let group = "ab".repeat(16);
+        let peers = serde_json::json!({
+            "deviceId": me,
+            "groups": [group],
+            "peers": [{
+                "deviceId": seed_id,
+                "kexPub": hex(&seed.kex_pub()),
+                "signPub": hex(&seed.sign_pub()),
+                "kexSig": seed.kex_attestation_hex(),
+            }],
+            "keyPeer": me,
+            "keySeed": seed_id,
+        })
+        .to_string();
+        let (relay, _recorded) = mock_relay(vec![
+            ("/pair/join".into(), 0, String::new()),
+            ("/pair/keys".into(), 200, r#"{"deliveries":[]}"#.into()),
+            ("/pair/peers".into(), 200, peers),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+
+        let view = pairing
+            .join("472913")
+            .await
+            .expect("the join took effect despite the lost answer");
+        assert_eq!(view.group_id, group);
+        assert!(!view.needs_key);
+        assert_eq!(pairing.group_id().as_deref(), Some(group.as_str()));
+        assert!(
+            pairing.group_key().is_some(),
+            "the key was agreed with the device that opened the group"
         );
     }
 
@@ -1070,8 +1323,10 @@ mod tests {
             "/pair/join".into(),
             200,
             format!(
-                r#"{{"groupId":"2222","peerKexPub":"{}","peerDeviceId":"{}","needsKey":false,"expiresAt":1700000600}}"#,
+                r#"{{"groupId":"2222","peerKexPub":"{}","peerSignPub":"{}","peerKexSig":"{}","peerDeviceId":"{}","needsKey":false,"expiresAt":1700000600}}"#,
                 hex_encode(&owner.kex_pub()),
+                hex_encode(&owner.sign_pub()),
+                owner.kex_attestation_hex(),
                 owner.device_id(),
             ),
         )])
@@ -1107,10 +1362,12 @@ mod tests {
                 200,
                 format!(
                     r#"{{"deviceId":"{me}","groups":["2222"],"keySeed":"{me}","keyPeer":"{other}",
-                         "peers":[{{"deviceId":"{other}","kexPub":"{kex}","groups":["2222"]}}]}}"#,
+                         "peers":[{{"deviceId":"{other}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}","groups":["2222"]}}]}}"#,
                     me = me,
                     other = joiner.device_id(),
                     kex = hex_encode(&joiner.kex_pub()),
+                    sign = hex_encode(&joiner.sign_pub()),
+                    sig = joiner.kex_attestation_hex(),
                 ),
             ),
         ])
@@ -1143,11 +1400,13 @@ mod tests {
                 200,
                 format!(
                     r#"{{"deviceId":"{me}","groups":["2222"],"keySeed":"{seed}","keyPeer":"{peer}",
-                         "peers":[{{"deviceId":"{seed}","kexPub":"{kex}","groups":["2222"]}}]}}"#,
+                         "peers":[{{"deviceId":"{seed}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}","groups":["2222"]}}]}}"#,
                     me = me,
                     seed = seed.device_id(),
                     peer = peer.device_id(),
                     kex = hex_encode(&seed.kex_pub()),
+                    sign = hex_encode(&seed.sign_pub()),
+                    sig = seed.kex_attestation_hex(),
                 ),
             ),
         ])
@@ -1196,6 +1455,39 @@ mod tests {
         );
     }
 
+    /// A device publishes the signature that binds its key-agreement key to
+    /// its identity, once per run: a peer cannot verify a device that never
+    /// published one, and skips it when the group's key is handed out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sync_publishes_this_devices_key_attestation_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, recorded) = mock_relay(vec![
+            ("/pair/attest".into(), 200, r#"{"kexPub":"00"}"#.to_owned()),
+            ("/pair/keys".into(), 200, r#"{"deliveries":[]}"#.to_owned()),
+            (
+                "/pair/peers".into(),
+                200,
+                r#"{"deviceId":"me","groups":[],"peers":[]}"#.to_owned(),
+            ),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+        // A paired device (the attestation is only worth publishing in a group).
+        pairing
+            .adopt(&"dd".repeat(16), &GroupKey::random())
+            .unwrap();
+
+        pairing.sync().await.unwrap();
+        pairing.sync().await.unwrap();
+        let attestations = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.path == "/pair/attest")
+            .count();
+        assert_eq!(attestations, 1, "the key does not change: one per run");
+    }
+
     /// A member that holds the group's key hands it over to the devices that
     /// cannot agree it themselves — and it keeps handing it over, because a
     /// device that was offline when the key was first offered has to be able
@@ -1216,13 +1508,17 @@ mod tests {
                 200,
                 format!(
                     r#"{{"deviceId":"{me}","groups":["2222"],"keySeed":"{me}","keyPeer":"{peer}",
-                         "peers":[{{"deviceId":"{peer}","kexPub":"{kex}","groups":["2222"]}},
-                                  {{"deviceId":"{joiner}","kexPub":"{jkex}","groups":["2222"]}}]}}"#,
+                         "peers":[{{"deviceId":"{peer}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}","groups":["2222"]}},
+                                  {{"deviceId":"{joiner}","kexPub":"{jkex}","signPub":"{jsign}","kexSig":"{jsig}","groups":["2222"]}}]}}"#,
                     me = me,
                     peer = peer.device_id(),
                     kex = hex_encode(&peer.kex_pub()),
+                    sign = hex_encode(&peer.sign_pub()),
+                    sig = peer.kex_attestation_hex(),
                     joiner = joiner.device_id(),
                     jkex = hex_encode(&joiner.kex_pub()),
+                    jsign = hex_encode(&joiner.sign_pub()),
+                    jsig = joiner.kex_attestation_hex(),
                 ),
             ),
         ])
@@ -1325,9 +1621,11 @@ mod tests {
                 200,
                 format!(
                     r#"{{"revoked":"gone","groupIds":["{group}"],"members":[
-                        {{"deviceId":"{left}","kexPub":"{kex}"}}]}}"#,
+                        {{"deviceId":"{left}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}"}}]}}"#,
                     left = remaining.device_id(),
                     kex = hex_encode(&remaining.kex_pub()),
+                    sign = hex_encode(&remaining.sign_pub()),
+                    sig = remaining.kex_attestation_hex(),
                 ),
             ),
             ("/pair/key".into(), 204, String::new()),

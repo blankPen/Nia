@@ -621,11 +621,18 @@ impl Client {
         if config.device_id.trim().is_empty() {
             return Err(ClientError::InvalidArgument("device_id is required".into()));
         }
+        // The relay's address is the deployment's own to choose, plain http
+        // included — but say what it costs: the bearer JWT (and, while
+        // pairing, the match code) crosses the network in the clear, and the
+        // edge's HTTP row/blob paths don't go through the socket dial.
+        if !credentials.is_demo() {
+            nia_sync::dial::warn_if_plaintext(config.edge_base());
+        }
         let events = EventPump::new(listener);
         let tokens = TokenProvider::new(&credentials);
         // Live: restore the registry replica + open the docs store first, so
         // the very first snapshot renders the cached workspace (instant).
-        let (registry, store) = if credentials.is_demo() {
+        let (mut registry, store) = if credentials.is_demo() {
             // Demo has no edge: nothing would ever ack a queued write, so the
             // replica folds writes straight into its rows (as the engine does
             // for edge-less profiles).
@@ -636,6 +643,10 @@ impl Client {
             let (store, registry) = LiveBackend::open(&config.data_dir, &config.device_id)?;
             (registry, Some(store))
         };
+        // Paired: chat titles, previews and paths leave this device sealed.
+        if let Some(key) = credentials.group_key_source() {
+            registry.set_field_codec(Arc::new(nia_sync::registry_seal::GroupFieldCodec::new(key)));
+        }
         let inner = Arc::new(ClientInner {
             workspace: WorkspaceStore::new(registry),
             events: events.clone(),

@@ -240,7 +240,10 @@ impl Host {
             HOST,
             0,
             Arc::new(NoHttp),
-            Some(relay.clone()), group_key,)
+            Some(relay.clone()),
+            group_key,
+            chat,
+        )
         .await
         .expect("host joins");
         let sent = Mutex::new(doc.oplog_vv());
@@ -270,7 +273,10 @@ impl Host {
             HOST,
             0,
             Arc::new(NoHttp),
-            None, group_key,)
+            None,
+            group_key,
+            chat,
+        )
         .await
         .expect("host joins");
         let sent = Mutex::new(doc.oplog_vv());

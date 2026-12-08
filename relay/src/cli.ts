@@ -4,10 +4,10 @@
 // runs them natively (`node:sqlite`, type stripping). Everything here is a thin
 // shell over `server.ts` so `node src/server.ts` keeps working unchanged.
 
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { packageVersion } from "./version.ts";
 
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_PORT = 28641;
@@ -37,25 +37,7 @@ export function defaultDatabase(dataDir = DEFAULT_DATA_DIR): string {
 }
 
 /** The version in the package this file belongs to (source or compiled). */
-export function packageVersion(): string {
-  try {
-    let dir = dirname(fileURLToPath(import.meta.url));
-    for (let depth = 0; depth < 4; depth += 1) {
-      try {
-        const manifest = JSON.parse(
-          readFileSync(join(dir, "package.json"), "utf8"),
-        ) as { name?: string; version?: string };
-        if (manifest.name === "nia-relay") return manifest.version ?? "0.0.0";
-      } catch {
-        // no manifest at this level
-      }
-      dir = dirname(dir);
-    }
-  } catch {
-    // fall through to the placeholder
-  }
-  return "0.0.0";
-}
+export { packageVersion };
 
 /**
  * Parse the command line. `env` is a parameter so tests never touch the real

@@ -183,8 +183,10 @@ async fn store_uploads(inner: &Arc<ClientInner>, send: &HeldSend) -> Result<bool
                 core.set_transfer_progress(Some((ix as f64 + sent as f64 / total) / count));
             }
         };
+        let key = inner.credentials.group_key_source();
         let stored =
-            attachment_store::put(crate::auth::http(), &url, &token, bytes, progress).await;
+            attachment_store::put(crate::auth::http(), &url, &token, key.as_deref(), bytes, progress)
+                .await;
         if let Some(core) = &core {
             core.set_transfer_progress(None);
         }

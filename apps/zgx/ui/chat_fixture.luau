@@ -656,7 +656,9 @@ end
 stub.deny = function(id: string, request: string)
 	note(`deny:{id}:{request}`)
 end
-stub.answer = function() end
+stub.answer = function(id: string, request: string, answer: any)
+	note(`answer:{id}:{request}:{table.concat(answer.values or {}, "+")}`)
+end
 -- A queued message sent on (steered in): noted; `steer_fails` makes the
 -- next one not go.
 local STEER_FAILS = ui.state("fixture_steer_fails", false)
@@ -1082,6 +1084,32 @@ ui.command {
 						options = {
 							{ value = "ada", label = "Ada", detail = "Knows the render loop." },
 							{ value = "alan", label = "Alan", detail = "Knows the host." },
+						},
+					},
+				},
+			})
+		end
+	end,
+}
+
+-- A question where several may be chosen: picking one only chooses it, and
+-- Submit answers.
+ui.command {
+	id = "ask_question_multi",
+	title = "The agent asks a question with several answers",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "q3",
+					kind = "question",
+					question = {
+						header = "Question",
+						text = "Which checks should run?",
+						multi = true,
+						options = {
+							{ value = "unit", label = "Unit tests", detail = "The fast ones." },
+							{ value = "lint", label = "Lint", detail = "Formatting and warnings." },
 						},
 					},
 				},

@@ -389,6 +389,12 @@ impl WorkspaceHost {
                 doc
             }
         };
+        // User-content fields (titles, previews, paths) are sealed before
+        // they are queued for the relay and opened on read. Set before the
+        // boot upsert below, so even the first row goes out sealed.
+        if let Some(key) = config.edge.as_ref().and_then(|edge| edge.group_key_source()) {
+            doc.set_field_codec(Arc::new(nia_sync::registry_seal::GroupFieldCodec::new(key)));
+        }
         // A Local profile never has an edge to ack a pending batch: fold the
         // queue (a pre-fix snapshot's 178k never-acked batches, or this
         // boot's migration seeds) into the local rows and keep folding every

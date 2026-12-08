@@ -1,8 +1,9 @@
 //! Pairing for the mobile apps (`docs/plans/2026-12-02-device-pairing.md`).
 //!
 //! A phone has no account: it holds a device identity (`device.json`, mode
-//! 0600), shows a six-digit match code the other device types in, and joins
-//! the group the code names. Nobody approves it — the code is the permission.
+//! 0600), shows an eighteen-digit match code the other device types in, and
+//! joins the group the code names. Nobody approves it — the code is the
+//! permission.
 //!
 //! The code is a ticket, not a key: the group's key is agreed between the two
 //! devices with X25519, so the relay never holds it and a code that leaks
@@ -51,7 +52,7 @@ pub struct PairingDevice {
 /// A match code to read out or type in.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PairingCodeView {
-    /// The six digits.
+    /// The eighteen digits (minted before the width changed: six).
     pub code: String,
     /// The group the code opens.
     pub group_id: String,
@@ -242,7 +243,7 @@ pub fn pairing_device(identity_dir: String, _relay_url: String) -> CoreResult<Pa
     })
 }
 
-/// Open a group with a six-digit match code, to read out or type in.
+/// Open a group with an eighteen-digit match code, to read out or type in.
 ///
 /// The code is registered with the relay, which keeps only its stretched
 /// verifier: whoever types the code is let in, and the relay still cannot
@@ -262,6 +263,11 @@ pub async fn pairing_new_code(
         .unwrap_or_else(random_group_id);
     let code = zc::pairing::MatchCode::generate();
     let salt = zc::pairing::MatchCode::new_salt();
+    // A later code before anybody joins proposes this same group, not another.
+    // Persisted *before* the relay call: a lost answer must not leave the next
+    // code opening a second, orphaned group.
+    state.opening_group = Some(group_id.clone());
+    write_state(&dir, &state)?;
     on_runtime({
         let device = device.clone();
         let code = code.clone();
@@ -276,13 +282,18 @@ pub async fn pairing_new_code(
                 Some(&device_name()),
             )
             .await
-            .map_err(|err| zc::ClientError::Auth(format!("the relay refused the code: {err}")))
+            .map_err(|err| {
+                // A lost answer is not a refusal: the relay may have kept
+                // the code. Say what actually happened.
+                zc::ClientError::Auth(if err.answer_may_be_lost() {
+                    format!("the relay did not answer; the code may be registered anyway: {err}")
+                } else {
+                    format!("the relay refused the code: {err}")
+                })
+            })
         }
     })
     .await?;
-    // A later code before anybody joins proposes this same group, not another.
-    state.opening_group = Some(group_id.clone());
-    write_state(&dir, &state)?;
     Ok(PairingCodeView {
         code: code.as_str().to_owned(),
         group_id,
@@ -314,7 +325,16 @@ pub async fn pairing_join(
         async move {
             zc::pairing::join_group(&relay_url, &parsed, &device, Some(&device_name()))
                 .await
-                .map_err(|err| zc::ClientError::Auth(format!("the relay refused the code: {err}")))
+                .map_err(|err| {
+                    // A lost answer is not a refusal: the join may have
+                    // taken effect. Answering the same code again is safe
+                    // (the relay replays the receipt to this device).
+                    zc::ClientError::Auth(if err.answer_may_be_lost() {
+                        format!("the relay did not answer the join; it may have gone through anyway: {err}")
+                    } else {
+                        format!("the relay refused the code: {err}")
+                    })
+                })
         }
     })
     .await?;
@@ -717,9 +737,9 @@ mod tests {
     }
 
     #[test]
-    fn a_match_code_is_six_digits() {
+    fn a_match_code_is_eighteen_digits() {
         let code = zc::pairing::MatchCode::generate();
-        assert_eq!(code.as_str().len(), 6, "a match code is six digits");
+        assert_eq!(code.as_str().len(), 18, "a match code is eighteen digits");
         assert!(code.as_str().bytes().all(|byte| byte.is_ascii_digit()));
         // A code read aloud is written down as it is spoken.
         let spoken = zc::pairing::MatchCode::parse(&format!(" {} ", code.as_str()))

@@ -53,6 +53,8 @@ struct RelayState {
     blackhole_host_bound: bool,
     /// The largest message a host sent the room.
     largest_host_message: usize,
+    /// Payloads of client→host frames, as the relay saw them (sealing check).
+    client_payloads: Vec<Vec<u8>>,
 }
 
 struct FakeRelay {
@@ -100,6 +102,11 @@ impl FakeRelay {
     /// zombie relay path (client↔edge healthy, edge↔host dead).
     fn set_blackhole_host_bound(&self, on: bool) {
         self.state.lock().expect("lock").blackhole_host_bound = on;
+    }
+
+    /// Every client→host payload the room could read, in order.
+    fn client_payloads(&self) -> Vec<Vec<u8>> {
+        self.state.lock().expect("lock").client_payloads.clone()
     }
 
     /// Deliver a nudge frame to the connected host (the DO's /nudge live path).
@@ -210,6 +217,7 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
             if st.blackhole_host_bound {
                 continue; // zombie path: frame vanishes, no bounce
             }
+            st.client_payloads.push(payload.clone());
             match &st.host {
                 Some(host) => {
                     let mut routed = DeviceFrameHeader::new(header.s, header.k);
@@ -361,6 +369,43 @@ fn cache(edge_url: &str) -> Arc<LinkCache> {
     config.cooldown_max = Duration::from_millis(400);
     config.probe_timeout = Duration::from_millis(1_500);
     LinkCache::new(config)
+}
+
+/// Peer RPC carries workspace files, terminal output and ACP credentials:
+/// both ends seal it under the group key, so the relay routes ciphertext.
+#[tokio::test]
+async fn peer_rpc_crosses_the_relay_sealed() {
+    let relay = FakeRelay::start().await;
+    let token = Arc::new(StaticToken("test-user".into()));
+    let key: Arc<dyn nia_sync::cipher::GroupKeySource> =
+        Arc::new(nia_sync::cipher::StaticGroupKey(Some([9u8; 32])));
+
+    let mut host_config = HostRelayConfig::new(relay.edge_url(), "dev-a", token.clone());
+    host_config.group_key = Some(key.clone());
+    let _host = HostRelay::spawn(host_config, TestService::new("host-a"), noop_nudge());
+    relay.wait_host_connected().await;
+
+    let mut link_config = LinkCacheConfig::new(relay.edge_url(), token);
+    link_config.group_key = Some(key);
+    let links = LinkCache::new(link_config);
+    let client = links.client("dev-a").await.expect("peer link");
+    client
+        .call("Echo", serde_json::json!({ "secret": "hunter2" }))
+        .await
+        .expect("sealed round trip");
+
+    let payloads = relay.client_payloads();
+    assert!(!payloads.is_empty(), "the relay saw the request");
+    for payload in payloads {
+        assert!(
+            !payload.windows(4).any(|w| w == b"Echo"),
+            "the request method crossed the relay in the clear"
+        );
+        assert!(
+            !payload.windows(7).any(|w| w == b"hunter2"),
+            "a request parameter crossed the relay in the clear"
+        );
+    }
 }
 
 fn noop_nudge() -> nia_rpc::NudgeHandler {

@@ -61,7 +61,20 @@ test("the devices stand in one list, this device first, with the two ways in", f
 	expect(app:has(`{PAGE} >> role:button "Type another device's match code"`)).to_be(false)
 end)
 
-test("the match code is six digits in a dialog, to read out or copy", function()
+test("each device says whether it is there, in a green or red dot", function()
+	local app = open()
+	-- This device is here: its dot green.
+	expect(app:has(`{PAGE} >> role:img "Online"`)).to_be(true)
+	-- The other is not: its dot red.
+	expect(app:has(`{PAGE} >> role:img "Offline"`)).to_be(true)
+	-- (It comes back: its dot turns green.)
+	app:command("fixture.box_online")
+	app:frames(20)
+	expect(app:has(`{PAGE} >> role:img "Offline"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:img "Online"`)).to_be(true)
+end)
+
+test("the match code is eighteen digits in a dialog, to read out or copy", function()
 	local app = open()
 	-- The code is minted on demand.
 	app:click(`{PAGE} >> role:button "View match code"`)
@@ -69,9 +82,11 @@ test("the match code is six digits in a dialog, to read out or copy", function()
 
 	local dialog = `role:dialog "This device's match code"`
 	expect(app:has(dialog)).to_be(true)
-	-- Six digits, one in each box.
-	for _, digit in { "4", "7", "2", "9", "1", "3" } do
-		expect(app:has(`{dialog} >> "{digit}"`)).to_be(true)
+	-- Eighteen digits, one in each box: rows of six.
+	for _, row in { { "4", "7", "2", "9", "1", "3" }, { "2", "8", "4", "1", "0", "5" }, { "7", "3", "6", "2", "9", "1" } } do
+		for _, digit in row do
+			expect(app:has(`{dialog} >> "{digit}"`)).to_be(true)
+		end
 	end
 	-- How long it is good for, and a way to copy it.
 	expect(app:tree(dialog):find("left", 1, true) ~= nil).to_be(true)
@@ -87,7 +102,8 @@ test("linking a device asks for the other device's code, and links it", function
 
 	local dialog = `role:dialog "Type the other device's match code"`
 	expect(app:has(dialog)).to_be(true)
-	-- The field is there, but the way on waits for the six digits.
+	-- The field is there, but the way on waits for all the digits (or the six
+	-- of a code minted before the width changed).
 	expect(app:has(`{dialog} >> "Match code"`)).to_be(true)
 	expect(app:tree(`{dialog} >> role:button "Link device"`)).to_contain("disabled")
 
@@ -117,6 +133,26 @@ test("a code that isn't right says so, and the dialog stays", function()
 	expect(shows(app, "That match code isn't right")).to_be(true)
 	expect(app:state("settings_pairing_join_open")).to_be(true)
 	expect(asked(app, "settings.engine:PairingJoin:000000")).to_be(true)
+end)
+
+test("a lost answer says the change may have gone through, not that the code was wrong", function()
+	local app = open()
+	-- (The relay took the request but its answer never came back.)
+	app:set_state("settings_stub_refuse_word", "relay_answer_lost")
+	app:command("settings_stub.refuse_next")
+	app:click(`{PAGE} >> role:button "Link a device"`)
+	app:frames(20)
+	local dialog = `role:dialog "Type the other device's match code"`
+	app:fill(`{dialog} >> "Match code"`, "472913")
+	app:frames(10)
+	app:click(`{dialog} >> role:button "Link device"`)
+	app:frames(30)
+
+	-- The pairing may have happened: saying "that code isn't right" would
+	-- send the reader after a code that actually worked.
+	expect(shows(app, "reached the relay")).to_be(true)
+	expect(shows(app, "That match code isn't right")).to_be(false)
+	expect(app:state("settings_pairing_join_open")).to_be(true)
 end)
 
 test("this device's name is renamed where it stands, and the relay is told", function()

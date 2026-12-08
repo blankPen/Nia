@@ -39,11 +39,16 @@ import sh.nia.android.core.AppModel
  * Pairing, the way in for a phone that has no account
  * (`docs/plans/2026-12-02-device-pairing.md`).
  *
- * Two ways, either way round: show this device's six-digit **match code**, or
- * type another device's. There is nobody to approve — the code is the
- * permission. Whoever types the right code is let into the group, and the
+ * Two ways, either way round: show this device's eighteen-digit **match
+ * code**, or type another device's. There is nobody to approve — the code is
+ * the permission. Whoever types the right code is let into the group, and the
  * group's key is agreed between the two devices (X25519), so the relay never
  * holds it.
+ *
+ * Eighteen digits, not six: the relay keeps only a PBKDF2 verifier, but six
+ * digits are a million guesses, and whoever holds the relay's database could
+ * enumerate them and join with a code they never saw. Six-digit codes minted
+ * by a build before the change are still taken here until they expire.
  */
 @Composable
 fun PairingScreen(model: AppModel, onPaired: () -> Unit) {
@@ -83,8 +88,8 @@ fun PairingScreen(model: AppModel, onPaired: () -> Unit) {
         Spacer(Modifier.height(36.dp))
         code?.let {
             Text(
-                it,
-                fontSize = 44.sp,
+                it.chunked(6).joinToString(" "),
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Medium,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -101,7 +106,7 @@ fun PairingScreen(model: AppModel, onPaired: () -> Unit) {
         }
         OutlinedTextField(
             value = typed,
-            onValueChange = { typed = it.filter(Char::isDigit).take(6) },
+            onValueChange = { typed = it.filter(Char::isDigit).take(18) },
             label = { Text("The other device's match code") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -124,7 +129,8 @@ fun PairingScreen(model: AppModel, onPaired: () -> Unit) {
                     }
                 }
             },
-            enabled = typed.length == 6 && !busy,
+            // (Eighteen digits, or the six of a code minted before the change.)
+            enabled = (typed.length == 18 || typed.length == 6) && !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight),
             shapes = ButtonDefaults.shapes(),
             contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),

@@ -17,6 +17,14 @@ use rand_core::{OsRng, RngCore};
 
 /// The envelope version this build writes.
 pub const SEAL_VERSION: u8 = 1;
+/// The envelope version for payloads bound to their context ([`seal_for`]).
+///
+/// A version-1 envelope authenticates only its version byte, so a relay that
+/// holds two chats' rows can serve one in the other, or an old checkpoint in
+/// place of a new one, and every device opens it. A version-2 envelope puts
+/// the chat id (and, for a checkpoint, the sequence it covers) into the
+/// authenticated data: moved to another chat or sequence, it does not open.
+pub const CONTEXT_VERSION: u8 = 2;
 /// AES-256-GCM nonce length in bytes.
 pub const NONCE_LEN: usize = 12;
 /// The group key length in bytes.
@@ -45,24 +53,49 @@ pub enum CipherError {
 /// key: two identical rows seal to different ciphertexts, so the relay cannot
 /// tell that two devices sent the same content.
 pub fn seal(key: &[u8; KEY_LEN], plaintext: &[u8]) -> Result<Vec<u8>, CipherError> {
+    seal_versioned(key, SEAL_VERSION, &[], plaintext)
+}
+
+fn seal_versioned(
+    key: &[u8; KEY_LEN],
+    version: u8,
+    context: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CipherError> {
     let cipher = Aes256Gcm::new_from_slice(key).expect("a 32-byte key is valid");
     let mut nonce_bytes = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from_slice(&nonce_bytes);
+    let mut aad = Vec::with_capacity(1 + context.len());
+    aad.push(version);
+    aad.extend_from_slice(context);
     let ciphertext = cipher
         .encrypt(
             nonce,
             Payload {
                 msg: plaintext,
-                aad: &[SEAL_VERSION],
+                aad: &aad,
             },
         )
         .map_err(|_| CipherError::Unauthenticated)?;
     let mut sealed = Vec::with_capacity(1 + NONCE_LEN + ciphertext.len());
-    sealed.push(SEAL_VERSION);
+    sealed.push(version);
     sealed.extend_from_slice(&nonce_bytes);
     sealed.extend_from_slice(&ciphertext);
     Ok(sealed)
+}
+
+/// Seal `plaintext` with its context authenticated ([`CONTEXT_VERSION`]).
+///
+/// The context is not a secret — it travels as the chat id in the URL — but
+/// putting it in the AAD binds the ciphertext to it: a payload sealed for one
+/// chat does not open in another.
+pub fn seal_for(
+    key: &[u8; KEY_LEN],
+    context: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CipherError> {
+    seal_versioned(key, CONTEXT_VERSION, context, plaintext)
 }
 
 /// Open a sealed payload with the group's key.
@@ -72,9 +105,30 @@ pub fn seal(key: &[u8; KEY_LEN], plaintext: &[u8]) -> Result<Vec<u8>, CipherErro
 /// sealed under another key is [`CipherError::Unauthenticated`] — the two are
 /// kept apart so a caller can tell "not ours" from "tampered".
 pub fn open(key: &[u8; KEY_LEN], sealed: &[u8]) -> Result<Vec<u8>, CipherError> {
-    if sealed.len() < 1 + NONCE_LEN + TAG_LEN || sealed[0] != SEAL_VERSION {
+    open_versioned(key, SEAL_VERSION, &[], sealed)
+}
+
+/// [`open`], for a payload sealed with its context ([`seal_for`]).
+pub fn open_for(
+    key: &[u8; KEY_LEN],
+    context: &[u8],
+    sealed: &[u8],
+) -> Result<Vec<u8>, CipherError> {
+    open_versioned(key, CONTEXT_VERSION, context, sealed)
+}
+
+fn open_versioned(
+    key: &[u8; KEY_LEN],
+    version: u8,
+    context: &[u8],
+    sealed: &[u8],
+) -> Result<Vec<u8>, CipherError> {
+    if sealed.len() < 1 + NONCE_LEN + TAG_LEN || sealed[0] != version {
         return Err(CipherError::Malformed);
     }
+    let mut aad = Vec::with_capacity(1 + context.len());
+    aad.push(version);
+    aad.extend_from_slice(context);
     let cipher = Aes256Gcm::new_from_slice(key).expect("a 32-byte key is valid");
     let nonce = Nonce::from_slice(&sealed[1..1 + NONCE_LEN]);
     cipher
@@ -82,17 +136,36 @@ pub fn open(key: &[u8; KEY_LEN], sealed: &[u8]) -> Result<Vec<u8>, CipherError> 
             nonce,
             Payload {
                 msg: &sealed[1 + NONCE_LEN..],
-                aad: &[SEAL_VERSION],
+                aad: &aad,
             },
         )
         .map_err(|_| CipherError::Unauthenticated)
+}
+
+/// The context a chat2 row or push is sealed with: the chat it belongs to.
+pub fn chat2_row_context(chat_id: &str) -> Vec<u8> {
+    let mut context = b"nia/chat2/row/v1\0".to_vec();
+    context.extend_from_slice(chat_id.as_bytes());
+    context
+}
+
+/// The context a chat2 checkpoint is sealed with: its chat and the sequence
+/// it covers, so an older checkpoint cannot be served in place of a newer
+/// one.
+pub fn chat2_checkpoint_context(chat_id: &str, seq_covered: u64) -> Vec<u8> {
+    let mut context = b"nia/chat2/checkpoint/v1\0".to_vec();
+    context.extend_from_slice(chat_id.as_bytes());
+    context.push(0);
+    context.extend_from_slice(seq_covered.to_string().as_bytes());
+    context
 }
 
 /// Whether a payload looks like a sealed envelope (version byte and length).
 /// Used to tell "this row is encrypted" from "this row is plaintext" without
 /// attempting to open it.
 pub fn is_sealed(payload: &[u8]) -> bool {
-    payload.len() >= 1 + NONCE_LEN + TAG_LEN && payload[0] == SEAL_VERSION
+    payload.len() >= 1 + NONCE_LEN + TAG_LEN
+        && (payload[0] == SEAL_VERSION || payload[0] == CONTEXT_VERSION)
 }
 
 /// The group's symmetric key, read fresh at every use.
@@ -136,14 +209,32 @@ impl GroupKeySource for NoGroupKey {
 
 /// Seal with an optional key source.
 ///
-/// No source (or a source without a key) means the payload travels in the
-/// clear — an unpaired device has no group to share a key with.
+/// No source, or a source in no group, means the payload travels in the
+/// clear — there is no group to share a key with. A source that says it is in
+/// a group but holds no key gets [`CipherError::MissingKey`]: it must not
+/// fall back to the clear.
 pub fn seal_with(source: Option<&dyn GroupKeySource>, plaintext: &[u8]) -> Result<Vec<u8>, CipherError> {
     let Some(source) = source else {
         return Ok(plaintext.to_vec());
     };
     match source.group_key() {
         Some(key) => seal(&key, plaintext),
+        None if source.in_group() => Err(CipherError::MissingKey),
+        None => Ok(plaintext.to_vec()),
+    }
+}
+
+/// [`seal_with`], binding the payload to `context` ([`seal_for`]).
+pub fn seal_with_context(
+    source: Option<&dyn GroupKeySource>,
+    context: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CipherError> {
+    let Some(source) = source else {
+        return Ok(plaintext.to_vec());
+    };
+    match source.group_key() {
+        Some(key) => seal_for(&key, context, plaintext),
         None if source.in_group() => Err(CipherError::MissingKey),
         None => Ok(plaintext.to_vec()),
     }
@@ -164,6 +255,22 @@ pub fn open_with(source: Option<&dyn GroupKeySource>, payload: &[u8]) -> Result<
     }
 }
 
+/// [`open_with`], for a payload sealed with its context ([`open_for`]).
+pub fn open_with_context(
+    source: Option<&dyn GroupKeySource>,
+    context: &[u8],
+    payload: &[u8],
+) -> Result<Vec<u8>, CipherError> {
+    let Some(source) = source else {
+        return Ok(payload.to_vec());
+    };
+    match source.group_key() {
+        Some(key) => open_for(&key, context, payload),
+        None if source.in_group() => Err(CipherError::MissingKey),
+        None => Ok(payload.to_vec()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +283,41 @@ mod tests {
     fn a_sealed_payload_opens_back_to_its_plaintext() {
         let sealed = seal(&key(7), b"hello group").expect("seal");
         assert_eq!(open(&key(7), &sealed).expect("open"), b"hello group");
+    }
+
+    #[test]
+    fn a_context_bound_payload_does_not_open_in_another_context() {
+        let chat = chat2_row_context("chat-a");
+        let sealed = seal_for(&key(7), &chat, b"a row").expect("seal");
+        assert_eq!(open_for(&key(7), &chat, &sealed).expect("open"), b"a row");
+        // The relay moving the row to another chat (or a checkpoint slot)
+        // must not hand a device readable bytes.
+        assert_eq!(
+            open_for(&key(7), &chat2_row_context("chat-b"), &sealed),
+            Err(CipherError::Unauthenticated)
+        );
+        assert_eq!(
+            open_for(&key(7), &chat2_checkpoint_context("chat-a", 9), &sealed),
+            Err(CipherError::Unauthenticated)
+        );
+    }
+
+    #[test]
+    fn an_old_checkpoint_does_not_open_as_a_newer_one() {
+        let old = chat2_checkpoint_context("chat-a", 10);
+        let sealed = seal_for(&key(7), &old, b"snapshot").expect("seal");
+        let new = chat2_checkpoint_context("chat-a", 11);
+        assert_eq!(
+            open_for(&key(7), &new, &sealed),
+            Err(CipherError::Unauthenticated)
+        );
+    }
+
+    #[test]
+    fn both_envelope_versions_look_sealed() {
+        assert!(is_sealed(&seal_for(&key(7), b"ctx", b"x").expect("seal")));
+        assert!(is_sealed(&seal(&key(7), b"x").expect("seal")));
+        assert!(!is_sealed(b"plain"));
     }
 
     #[test]
@@ -241,7 +383,7 @@ mod tests {
     #[test]
     fn another_version_is_malformed() {
         let mut sealed = seal(&key(7), b"private").expect("seal");
-        sealed[0] = SEAL_VERSION + 1;
+        sealed[0] = CONTEXT_VERSION + 1;
         assert_eq!(
             open(&key(7), &sealed).expect_err("an unknown version must not open"),
             CipherError::Malformed

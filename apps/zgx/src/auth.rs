@@ -139,6 +139,11 @@ pub fn set_relay(url: &str) -> Result<String, String> {
 
 /// The address as it would be kept: trimmed of its trailing slash, and
 /// refused unless it is an http(s) URL with a host.
+///
+/// Both schemes are kept: the relay is the deployment's own, and a
+/// self-hosted one is often plain `http`. The settings page says out loud
+/// what a plaintext address costs (`settings.relay.plaintext`); the address
+/// itself is not overruled here.
 pub fn checked_relay(url: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/');
     let rest = match url.split_once("://") {
@@ -334,6 +339,19 @@ mod endpoint_tests {
         // Anything that is not an http(s) URL with a host: refused.
         for bad in ["", "relay.example", "ftp://relay.example", "https://", "https:// two"] {
             assert!(write_relay_to(dir.path(), bad).is_err(), "{bad} should be refused");
+        }
+        // Plain http to another host is a self-hosted relay's normal shape:
+        // kept as it is. What it costs is the settings page's warning, not a
+        // refusal here.
+        for plain in ["http://relay.example", "http://49.235.61.172:27641"] {
+            assert_eq!(
+                write_relay_to(dir.path(), plain).unwrap(),
+                plain,
+                "{plain} should be kept"
+            );
+        }
+        for local in ["http://127.0.0.1:28641", "http://localhost:28641", "http://[::1]:28641"] {
+            assert!(write_relay_to(dir.path(), local).is_ok(), "{local} should be kept");
         }
     }
 

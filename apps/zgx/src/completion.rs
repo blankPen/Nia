@@ -7,7 +7,12 @@
 //!
 //!   chat.invocations { harness, target = { chat? | space?, device?, path? } }
 //!       { rows = { { kind = "command" | "skill", name, label, detail, link } },
-//!         warning? }     or an error when neither list could be had
+//!         warning?, root? }     or an error when neither list could be had
+//!
+//! One `ComposerCatalog` call reads both lists from the engine, which keeps
+//! them per workspace and refreshes them off the visible path; `root` lets the
+//! composer share one list between every chat in that folder. An engine from
+//! before that method still answers the two old calls.
 //!
 //! Commands come first in the agent's order, then its enabled skills; a
 //! command that is a skill's own alias is left to the skill. Names and paths
@@ -69,17 +74,51 @@ async fn invocations(arg: Value, local: Rc<RefCell<Option<String>>>) -> Result<V
         params.insert("targetDeviceId".into(), Json::String(device));
     }
     let params = Json::Object(params);
-    let (commands, skills) = join(
-        engine::get().call("ListCommands", params.clone()),
-        engine::get().call("ListSkills", params),
-    )
-    .await;
-    let (rows, warning) = merge(commands, skills)?;
-    let mut fields = vec![("rows", Value::List(rows.into_iter().map(row_value).collect::<Vec<_>>().into()))];
+    let reply = match engine::get().call("ComposerCatalog", params.clone()).await {
+        Ok(reply) => reply,
+        // An engine from before the merged call: its two lists still answer,
+        // just without a workspace root to share.
+        Err(error) if error.contains("unknown method") => {
+            let (commands, skills) = join(
+                engine::get().call("ListCommands", params.clone()),
+                engine::get().call("ListSkills", params),
+            )
+            .await;
+            let (rows, warning) = merge(commands, skills)?;
+            return Ok(catalog_value(rows, warning, None));
+        }
+        Err(error) => return Err(error),
+    };
+    let (rows, warning) = merged(&reply)?;
+    Ok(catalog_value(rows, warning, reply["root"].as_str()))
+}
+
+/// One `ComposerCatalog` reply: each list's own error, so one failing still
+/// shows the other (the engine's kept catalog has the same shape).
+fn merged(reply: &Json) -> Result<(Vec<Row>, Option<String>), String> {
+    let commands = match reply.get("commandError").and_then(Json::as_str) {
+        Some(error) => Err(error.to_string()),
+        None => Ok(reply.get("commands").cloned().unwrap_or(Json::Null)),
+    };
+    let skills = match reply.get("skillError").and_then(Json::as_str) {
+        Some(error) => Err(error.to_string()),
+        None => Ok(reply.get("skills").cloned().unwrap_or(Json::Null)),
+    };
+    merge(commands, skills)
+}
+
+fn catalog_value(rows: Vec<Row>, warning: Option<String>, root: Option<&str>) -> Value {
+    let mut fields = vec![(
+        "rows",
+        Value::List(rows.into_iter().map(row_value).collect::<Vec<_>>().into()),
+    )];
     if let Some(warning) = warning {
         fields.push(("warning", Value::from(warning.as_str())));
     }
-    Ok(Value::record(fields))
+    if let Some(root) = root {
+        fields.push(("root", Value::from(root)));
+    }
+    Value::record(fields)
 }
 
 /// Both futures, run together.
@@ -350,5 +389,31 @@ mod tests {
         assert!(merge(Err("down".into()), Ok(Json::Null)).is_err());
         let (rows, warning) = merge(Ok(json!([])), Ok(Json::Null)).unwrap();
         assert!(rows.is_empty() && warning.is_none());
+    }
+
+    /// The merged call's reply carries each list (or its own error) and the
+    /// workspace root; a `null` skills list means the agent has none.
+    #[test]
+    fn the_merged_reply_keeps_a_working_list_and_the_root() {
+        let reply = json!({
+            "root": "/work/atlas",
+            "commands": [{ "name": "review", "description": "Review the diff" }],
+            "skills": null,
+        });
+        let (rows, warning) = merged(&reply).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(warning.is_none());
+        assert_eq!(reply["root"].as_str(), Some("/work/atlas"));
+
+        let reply = json!({
+            "root": "/work/atlas",
+            "commands": [{ "name": "review" }],
+            "commandError": null,
+            "skills": null,
+            "skillError": "skills down",
+        });
+        let (rows, warning) = merged(&reply).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(warning.as_deref(), Some("Skills couldn't be listed"));
     }
 }

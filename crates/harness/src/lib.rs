@@ -439,6 +439,22 @@ pub trait Harness: Send + Sync {
         }
         skills::discover(self.id(), cwd).await.map(Some)
     }
+
+    /// The composer's two lists in one pass. The default runs the two
+    /// discoveries together, which shares a provider's probe where they overlap
+    /// (Claude, ACP, Pi); a provider that lists both over one process overrides
+    /// this instead of paying for two.
+    #[allow(clippy::type_complexity)]
+    async fn composer_catalog(
+        &self,
+        cwd: &std::path::Path,
+    ) -> (
+        Result<Vec<SlashCommand>, HarnessError>,
+        Result<Option<Vec<nia_proto::invocation::Skill>>, HarnessError>,
+    ) {
+        tokio::join!(self.commands_for(cwd), self.skills(cwd))
+    }
+
     /// Run an isolated title request. Drivers must opt in with title-specific
     /// instructions and restrictions; never fall back to an ordinary coding run.
     async fn run_title(

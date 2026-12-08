@@ -97,6 +97,11 @@ pub mod methods {
     pub const LIST_MODELS: &str = "ListModels";
     pub const LIST_SKILLS: &str = "ListSkills";
     pub const LIST_COMMANDS: &str = "ListCommands";
+    /// `ComposerCatalog {harness, chatId? | spaceId? | path?, force?}` →
+    /// `{root, commands?, skills?, commandError?, skillError?}`: the agent's
+    /// slash commands and skills for one workspace in one call, served from
+    /// the engine's kept catalog while a provider probe refreshes it.
+    pub const COMPOSER_CATALOG: &str = "ComposerCatalog";
     pub const QUEUE_COMMAND: &str = "QueueCommand";
     /// `WarmStart {chatId, request, typed}` → `{outcome}`: start (or renew) a
     /// new chat's agent before its first message, for the id the chat will
@@ -232,7 +237,7 @@ pub mod methods {
     /// Local state (and, while unpaired, the relay's view of this device).
     pub const PAIRING_STATUS: &str = "PairingStatus";
     /// Open a group with a match code: `{}` → `{code, groupId, expiresAt}`.
-    /// The code is six digits; there is nothing to approve.
+    /// The code is eighteen digits; there is nothing to approve.
     pub const PAIRING_CODE: &str = "PairingCode";
     /// Type another device's match code: `{code}` → `{groupId, expiresAt,
     /// needsKey}`.

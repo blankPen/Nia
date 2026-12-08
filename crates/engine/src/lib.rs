@@ -43,6 +43,7 @@ pub mod chat2_host;
 mod chat_persistence;
 pub mod commands;
 pub mod commit_credit;
+mod composer_catalogs;
 pub mod delegation;
 pub mod orchestration;
 pub mod pairing;
@@ -643,8 +644,12 @@ impl EngineCore {
     /// re-reads auth on every (re)dial, so token refreshes take effect at reconnect.
     pub fn start_host_relay(&self, edge_url: &str) -> nia_rpc::HostRelay {
         let auth = self.auth();
-        let config =
+        let mut config =
             nia_rpc::HostRelayConfig::new(edge_url, self.device_id.clone(), Arc::new(auth));
+        // Peer RPC carries workspace files, terminal output and ACP
+        // credentials: seal it under the group key so the relay carries
+        // ciphertext, not a byte pipe.
+        config.group_key = self.doc_host.edge().and_then(|edge| edge.group_key_source());
         let doc_host = self.doc_host.clone();
         let on_nudge: nia_rpc::NudgeHandler = Arc::new(move |chat_id: String| {
             match doc_host.enqueue_wakeup(&chat_id) {
@@ -1095,7 +1100,11 @@ impl Engine {
                 .as_deref()
                 .is_some_and(|token| !token.trim().is_empty()),
         };
+        // The relay's address is the deployment's own to choose, and a
+        // self-hosted relay is often plain `http`. It is used as it is; this
+        // is where the engine admits what that costs, once at startup.
         if edge_enabled {
+            nia_sync::dial::warn_if_plaintext(&config.edge_url);
             // OS network-path events (macOS NWPathMonitor): the instant the
             // path returns every parked reconnect backoff redials, and while
             // the OS says there is no path the dial loops park instead of
@@ -1258,6 +1267,7 @@ impl Engine {
         let host_relay = edge.as_ref().map(|edge| {
             let mut link_config =
                 nia_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
+            link_config.group_key = edge.group_key_source();
             // Registry-dark dial gate: devices with no recent presence fail
             // fast with zero dials; presence returning un-parks them (the
             // peer-alive hook below clears any cooldown at the same moment).

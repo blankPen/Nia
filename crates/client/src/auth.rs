@@ -24,9 +24,16 @@ pub const DEFAULT_RELAY_URL: &str = "http://49.235.61.172:27641/";
 pub(crate) fn http() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
+        // Keep-alive has to line up with the relay's `keepAliveTimeout`
+        // (`relay/src/server.ts`): a pooled connection the relay has already
+        // closed fails the next request before it is written, which pairing
+        // used to report as "relay unreachable". Drop idle connections here
+        // first, and keep the TCP socket itself warm through NAT/proxies.
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .tcp_keepalive(Duration::from_secs(30))
             .build()
             .expect("reqwest client")
     })

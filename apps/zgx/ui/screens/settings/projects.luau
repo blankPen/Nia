@@ -619,7 +619,10 @@ function M.view(): Node
 			open = scan_open,
 			title = ui.t("settings.projects.scan_title") :: any,
 			body = ui.t("settings.projects.scan_body") :: any,
-			size = "md",
+			-- (Wider than a dialog's line: the rows carry a folder's path, and
+			-- a fixed height: the list scrolls inside it, so the dialog holds
+			-- still as the scan answers.)
+			w = 680,
 			dismissable = true,
 			-- (An import on its way holds the dialog until it's done.)
 			hold = function(): boolean
@@ -636,7 +639,13 @@ function M.view(): Node
 				end,
 				on_click = import_scanned,
 			},
-			scan_list.list(),
+			ui.scroll {
+				w_full = true,
+				h = 360,
+				fade = { 12, 12 },
+				fade_overflow = true,
+				scan_list.list(),
+			},
 		},
 		ds.Dialog {
 			open = removing_open,

@@ -6,6 +6,7 @@ import { groupKeyPeer, groupKeySeed, openDatabase } from "../src/db.ts";
 import {
   handlePairRequest,
   resetClaimLimiter,
+  MAX_OPEN_CODES,
   type PairContext,
   type Request,
   type Response,
@@ -17,6 +18,7 @@ import {
   newDevice,
   registerBody,
   relayJwt,
+  rotateKex,
   type TestDevice,
 } from "./device.ts";
 
@@ -26,6 +28,11 @@ const G1 = "11".repeat(16);
 const G2 = "22".repeat(16);
 const G3 = "33".repeat(16);
 const CODE = "472913";
+
+/** A distinct, well-formed group id, for tests that need one per code. */
+function nthGroup(n: number): string {
+  return n.toString(16).padStart(32, "0");
+}
 
 interface Fixture {
   ctx: PairContext;
@@ -84,8 +91,12 @@ describe("relay health", () => {
     try {
       const response = await fetch(`${base}/health`);
       assert.equal(response.status, 200);
-      const body = (await response.json()) as { ok: boolean };
+      const body = (await response.json()) as { ok: boolean; service: string; version: string };
       assert.equal(body.ok, true);
+      assert.equal(body.service, "nia-relay");
+      // The build that answers is part of the health check: a stale relay
+      // is the first thing to rule out when a new client cannot pair.
+      assert.match(body.version, /^\d+\.\d+\.\d+/);
     } finally {
       await relay.close();
     }
@@ -110,6 +121,29 @@ describe("relay health", () => {
         assert.equal(typeof body[key], "number", key);
       }
       assert.equal("chatId" in body, false);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it("puts a token in front of the metrics when the operator sets one", async () => {
+    const relay = createRelay({ now: () => 1_700_000_000, metricsToken: "s3cret" });
+    const base = await relay.listen();
+    try {
+      const anonymous = await fetch(`${base}/metrics`);
+      assert.equal(anonymous.status, 401);
+
+      const wrong = await fetch(`${base}/metrics`, {
+        headers: { authorization: "Bearer nope" },
+      });
+      assert.equal(wrong.status, 401);
+
+      const allowed = await fetch(`${base}/metrics`, {
+        headers: { authorization: "Bearer s3cret" },
+      });
+      assert.equal(allowed.status, 200);
+      const body = (await allowed.json()) as Record<string, unknown>;
+      assert.equal(body.ok, true);
     } finally {
       await relay.close();
     }
@@ -252,6 +286,21 @@ describe("pairing a second device", () => {
     );
   });
 
+  it("answers a lost join answer to the same device again", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    register(f, a, G1);
+    const first = f.call("POST", "/pair/join", { body: joinBody(b, CODE) });
+    assert.equal(first.status, 200);
+    // The same device asking again: its first answer never arrived (a
+    // connection the relay had closed, a timeout). It gets the same receipt
+    // — not 409, which the page would read as "that code is wrong".
+    const again = f.call("POST", "/pair/join", { body: joinBody(b, CODE) });
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.body, first.body);
+  });
+
   it("tells a later joiner that the key has to be handed over", () => {
     const f = fixture();
     const a = newDevice();
@@ -267,6 +316,58 @@ describe("pairing a second device", () => {
     const receipt = joined.body as { needsKey: boolean; peerKexPub: string | null };
     assert.equal(receipt.needsKey, true);
     assert.equal(receipt.peerKexPub, null);
+
+    // A lost answer replays the same receipt, needsKey included.
+    const again = f.call("POST", "/pair/join", { body: joinBody(c, "112233") });
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.body, joined.body);
+  });
+});
+
+describe("key attestation", () => {
+  /** How many join tickets are open: an attestation must not mint one. */
+  function openCodes(f: Fixture): number {
+    const row = f.ctx.db
+      .prepare("SELECT COUNT(*) AS n FROM pair_code WHERE used_at IS NULL")
+      .get() as { n: number };
+    return row.n;
+  }
+
+  it("publishes a missing attestation without opening a code", () => {
+    const f = fixture();
+    const a = newDevice();
+    register(f, a, G1);
+    // A device that paired before attestations existed: the row has none.
+    f.ctx.db.prepare("UPDATE device SET kex_sig = NULL WHERE id = ?").run(a.deviceId);
+    const codes = openCodes(f);
+
+    const rotated = rotateKex(a);
+    const response = f.call("POST", "/pair/attest", { token: f.token(a), body: rotated });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+
+    const row = f.ctx.db
+      .prepare("SELECT kex_pub, kex_sig FROM device WHERE id = ?")
+      .get(a.deviceId) as { kex_pub: string; kex_sig: string };
+    assert.equal(row.kex_pub, rotated.kex_pub);
+    assert.equal(row.kex_sig, rotated.kex_sig);
+    assert.equal(openCodes(f), codes, "no join ticket came with it");
+  });
+
+  it("refuses an attestation another key signed", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    register(f, a, G1);
+    const response = f.call("POST", "/pair/attest", { token: f.token(a), body: rotateKex(b) });
+    assert.equal(response.status, 400);
+  });
+
+  it("takes only the device's own bearer", () => {
+    const f = fixture();
+    const a = newDevice();
+    register(f, a, G1);
+    const response = f.call("POST", "/pair/attest", { body: rotateKex(a) });
+    assert.equal(response.status, 401);
   });
 });
 
@@ -279,11 +380,13 @@ describe("match code verification", () => {
     assert.equal(f.call("POST", "/pair/join", { body: joinBody(b, "999999") }).status, 404);
   });
 
-  it("refuses a code that is not six digits", () => {
+  it("refuses a code that is not the right number of digits", () => {
     const f = fixture();
     const b = newDevice();
     assert.equal(f.call("POST", "/pair/join", { body: joinBody(b, "12345") }).status, 400);
     assert.equal(f.call("POST", "/pair/join", { body: joinBody(b, "abcdef") }).status, 400);
+    // Twelve digits is neither the new width nor the legacy one.
+    assert.equal(f.call("POST", "/pair/join", { body: joinBody(b, "123456789012") }).status, 400);
   });
 
   it("refuses an expired code", () => {
@@ -360,6 +463,42 @@ describe("auto-grouping (star membership)", () => {
       assert.equal(peers.peers.length, 3);
     }
   });
+
+  it("keeps the group's key when a merge would otherwise rotate it", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    const c = newDevice();
+    const d = newDevice();
+    // The group the code opens sorts before the joiner's own group, so the
+    // merge lands on a group that has no key of its own.
+    const opened = "00".repeat(16);
+    const joined = "ff".repeat(16);
+
+    // C and D are already a pair: their group has a key, agreed between them.
+    register(f, c, joined, "111111");
+    assert.equal(
+      f.call("POST", "/pair/join", { body: joinBody(d, "111111") }).status,
+      200,
+    );
+    assert.equal(groupKeySeed(f.ctx.db, joined), c.deviceId);
+    assert.equal(groupKeyPeer(f.ctx.db, joined), d.deviceId);
+
+    // A opens a group and shows a code; C types it.
+    register(f, a, opened, "222222");
+    const response = f.call("POST", "/pair/join", { body: joinBody(c, "222222") });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const body = response.body as { groupId: string; needsKey: boolean };
+    assert.equal(body.groupId, opened, "the smaller id survives");
+
+    // The merged group keeps the key C and D agreed: their rows are sealed
+    // under it, and a fresh key would have left them unreadable — to them.
+    assert.equal(groupKeySeed(f.ctx.db, opened), c.deviceId);
+    assert.equal(groupKeyPeer(f.ctx.db, opened), d.deviceId);
+    // And A waits for that key to be handed over, instead of agreeing one
+    // that opens nothing the group has written.
+    assert.equal(body.needsKey, true);
+  });
 });
 
 describe("revocation", () => {
@@ -428,6 +567,59 @@ describe("revocation", () => {
     assert.equal(groupKeyPeer(f.ctx.db, G1), undefined);
     // A is still a member, so the seed pointer stays.
     assert.equal(groupKeySeed(f.ctx.db, G1), a.deviceId);
+  });
+});
+
+describe("group membership", () => {
+  it("refuses to write an outsider into an existing group", () => {
+    const f = fixture();
+    const a = newDevice();
+    register(f, a, G1);
+    // Anyone who learns a group id (a revoked device keeps it; room URLs
+    // carry it into access logs) could otherwise add itself, and the
+    // members would hand it the group key on their next sync.
+    const outsider = newDevice();
+    const response = f.call("POST", "/pair/register", {
+      token: relayJwt(outsider, REGISTER, f.now.value),
+      body: registerBody(outsider, { groupId: G1, now: f.now.value, code: "111111" }),
+    });
+    assert.equal(response.status, 403, JSON.stringify(response.body));
+    const peers = (f.call("GET", "/pair/peers", { token: f.token(a) }).body as {
+      peers: { deviceId: string }[];
+    }).peers;
+    assert.deepEqual(peers.map((p) => p.deviceId), []);
+  });
+
+  it("keeps a revoked device out when it re-registers", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    pair(f, a, b, G1);
+    assert.equal(
+      f.call("POST", "/pair/revoke", { token: f.token(a), body: { device_id: b.deviceId } }).status,
+      200,
+    );
+    // Re-registering used to clear the revocation tombstone and put the
+    // device back in the group — and a member would then wrap the current
+    // key to it.
+    const response = f.call("POST", "/pair/register", {
+      token: relayJwt(b, REGISTER, f.now.value),
+      body: registerBody(b, { groupId: G1, now: f.now.value, code: "111111" }),
+    });
+    assert.equal(response.status, 403, JSON.stringify(response.body));
+  });
+
+  it("lets a member mint another code in its own group", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    pair(f, a, b, G1);
+    // B is paired, so its next code names the shared group, not a new one.
+    register(f, b, G1, "555555");
+    const c = newDevice();
+    const joined = f.call("POST", "/pair/join", { body: joinBody(c, "555555") });
+    assert.equal(joined.status, 200, JSON.stringify(joined.body));
+    assert.equal((joined.body as { needsKey: boolean }).needsKey, true);
   });
 });
 
@@ -531,6 +723,54 @@ describe("key delivery", () => {
       [],
     );
   });
+
+  it("stops handing a revoked device the key it was revoked from", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    pair(f, a, b, G1);
+    const wrapped = { epk: "00", nonce: "00", ciphertext: "00" };
+    f.call("POST", "/pair/key", {
+      token: f.token(a),
+      body: { group_id: G1, deliveries: [{ device_id: b.deviceId, wrapped_key: wrapped }] },
+    });
+    // A delivery still pending when B is revoked is exactly the one a
+    // revoked device would otherwise collect for the rest of the hour — and
+    // that key opens every row still sitting in the relay.
+    assert.equal(
+      f.call("POST", "/pair/revoke", { token: f.token(a), body: { device_id: b.deviceId } }).status,
+      200,
+    );
+    assert.deepEqual(
+      (f.call("GET", "/pair/keys", { token: f.token(b) }).body as { deliveries: unknown[] }).deliveries,
+      [],
+    );
+  });
+
+  it("refuses to open more codes than the lookup budget allows", () => {
+    const f = fixture();
+    // Each open code costs a PBKDF2 per join attempt; the cap bounds it.
+    // Every code opens its own group: a group is opened once, by one device.
+    for (let i = 0; i < MAX_OPEN_CODES; i += 1) {
+      register(f, newDevice(), nthGroup(i), String(i).padStart(6, "0"));
+    }
+    const extra = newDevice();
+    const body = registerBody(extra, { groupId: nthGroup(MAX_OPEN_CODES), now: f.now.value, code: "999999" });
+    const response = f.call("POST", "/pair/register", {
+      token: relayJwt(extra, REGISTER, f.now.value),
+      body,
+    });
+    assert.equal(response.status, 503, JSON.stringify(response.body));
+  });
+
+  it("frees a slot when an open code expires", () => {
+    const f = fixture();
+    for (let i = 0; i < MAX_OPEN_CODES; i += 1) {
+      register(f, newDevice(), nthGroup(i), String(i).padStart(6, "0"));
+    }
+    f.now.value += 601;
+    register(f, newDevice(), nthGroup(MAX_OPEN_CODES), "999999");
+  });
 });
 
 describe("join rate limiting", () => {
@@ -572,6 +812,87 @@ describe("join rate limiting", () => {
         .status,
       200,
     );
+  });
+
+  it("counts a wrong guess against the throttle", () => {
+    // The lookup itself costs a PBKDF2 per open code. If only accepted joins
+    // spent budget, an unauthenticated caller could guess code after code
+    // (and keep the relay's single thread busy) for free.
+    const f = fixture({ claimRateLimit: { max: 3, windowSecs: 60 } });
+    register(f, newDevice(), G1);
+    const statuses: number[] = [];
+    for (const guess of ["111111", "222222", "333333", "444444"]) {
+      statuses.push(
+        f.call("POST", "/pair/join", {
+          body: joinBody(newDevice(), guess),
+          remote: "203.0.113.10",
+        }).status,
+      );
+    }
+    assert.deepEqual(statuses, [404, 404, 404, 429]);
+  });
+});
+
+describe("key-agreement key attestation", () => {
+  it("refuses a kex key the device did not sign", () => {
+    // The group key is X25519 over the two kex keys. A relay that can hand
+    // over a kex key of its own choosing can derive the key on both sides and
+    // read everything, so the key a device presents must be one its signing
+    // key vouches for.
+    const f = fixture();
+    const a = newDevice();
+    register(f, a, G1);
+    const b = newDevice();
+    const madeUp = newDevice();
+    const forged = { ...joinBody(b, CODE), kex_pub: madeUp.kexPub };
+    assert.equal(f.call("POST", "/pair/join", { body: forged }).status, 400);
+    // The genuinely attested key still joins.
+    assert.equal(f.call("POST", "/pair/join", { body: joinBody(b, CODE) }).status, 200);
+  });
+
+  it("refuses a signature made by another device", () => {
+    const f = fixture();
+    const a = newDevice();
+    const other = newDevice();
+    const body = {
+      ...registerBody(a, { groupId: G1, now: f.now.value }),
+      kex_sig: other.kexSig,
+    };
+    const response = f.call("POST", "/pair/register", {
+      token: relayJwt(a, REGISTER, f.now.value),
+      body,
+    });
+    assert.equal(response.status, 400, JSON.stringify(response.body));
+  });
+
+  it("hands the opener's attested key to the joiner", () => {
+    const f = fixture();
+    const a = newDevice();
+    register(f, a, G1);
+    const b = newDevice();
+    const joined = f.call("POST", "/pair/join", { body: joinBody(b, CODE) });
+    const body = joined.body as {
+      peerKexPub: string;
+      peerKexSig: string;
+      peerSignPub: string;
+    };
+    assert.equal(body.peerKexPub, a.kexPub);
+    assert.equal(body.peerKexSig, a.kexSig);
+    assert.equal(body.peerSignPub, a.signPub);
+  });
+
+  it("serves each peer's attested key", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    pair(f, a, b, G1);
+    const peers = f.call("GET", "/pair/peers", { token: f.token(b) }).body as {
+      peers: { deviceId: string; signPub: string; kexPub: string; kexSig: string }[];
+    };
+    const seen = peers.peers.find((peer) => peer.deviceId === a.deviceId);
+    assert.equal(seen?.kexPub, a.kexPub);
+    assert.equal(seen?.kexSig, a.kexSig);
+    assert.equal(seen?.signPub, a.signPub);
   });
 });
 

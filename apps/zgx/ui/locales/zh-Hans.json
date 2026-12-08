@@ -1749,12 +1749,12 @@
       "link_device_terms": "关联 配对 设备 link pair device",
       "code_title": "本机匹配码",
       "code_body": "这个匹配码 10 分钟内有效，只能用一次。",
-      "code_hint": "在另一台设备的「设置 → 设备」里点「关联设备」，把上面的六位数字输在那里，就能关联。",
+      "code_hint": "在另一台设备的「设置 → 设备」里点「关联设备」，把上面的十八位数字（每六位一组，共三组）输在那里，就能关联。",
       "code_left": "还剩 {left}",
       "copy": "复制匹配码",
       "copied": "已复制匹配码",
       "join_title": "请输入另一台设备的匹配码",
-      "join_body": "在另一台设备的「设置 → 设备」里点「查看匹配码」，把六位数字输在这里。",
+      "join_body": "在另一台设备的「设置 → 设备」里点「查看匹配码」，把十八位数字（每六位一组，共三组）输在这里。",
       "join_field": "匹配码",
       "join_confirm": "关联",
       "wrong_code": "这个匹配码不对，或者已经用过了。",
@@ -1770,7 +1770,8 @@
       "waiting_label": "等待组密钥",
       "waiting_hint": "该组已有密钥，需要由某个成员交过来。还剩 {left}。",
       "failed": "配对未成功",
-      "relay_unreachable": "Nia 正在运行，但现在连不上 relay。请检查「Relay 服务」里的地址，然后再试一次。",
+      "relay_unreachable": "Nia 正在运行，但现在连不上 {relay}。请检查「Relay 服务」里的地址，然后再试一次。",
+      "relay_answer_lost": "Nia 已经把请求发到了 {relay}，但没有收到回复。操作可能已经生效——请过一会儿先看看设备列表，再决定要不要重试。",
       "try_later": "请稍后重试。"
     },
     "relay": {
@@ -1779,8 +1780,13 @@
       "current": "正在使用的 Relay",
       "address": "Relay 地址",
       "save": "使用此地址",
+      "change": "修改地址",
+      "change_title": "修改 Relay 地址",
+      "change_body": "这台设备同步所走的地址。引擎会保存它并重新连接。",
       "failed": "这个地址不能用",
       "invalid": "必须是带主机名的 http 或 https 地址。",
+      "plaintext": "明文 http",
+      "plaintext_detail": "这个地址没有加密：配对码和本机令牌会以明文经过网络，路径上的其他人可以读到。如果 relay 能从其他网络访问，请在它前面加 TLS。",
       "saved": "已保存",
       "saved_detail": "引擎会重新连接到新的地址。",
       "checking": "检查中…",
@@ -2700,7 +2706,6 @@
     "skip_for_now": "暂时跳过",
     "not_now": "以后再说",
     "appearance": {
-      "sign_out": "离开设备组",
       "title": "打造你的专属外观",
       "body": "选择一种外观。你可以随时在设置中更改。"
     },
@@ -2711,19 +2716,6 @@
       "import": "导入 {n} 个项目",
       "importing": "正在导入…",
       "couldnt_add_some": "{n} 个项目未能添加。"
-    },
-    "pairing": {
-      "title": "配对这台设备",
-      "line": "与一台你在用的设备配对。之后你的对话和智能体会在你的各台设备间保持同步。",
-      "show": "显示匹配码",
-      "hide_code": "隐藏配对码",
-      "working": "处理中…",
-      "code_hint": "在另一台设备上输入这个匹配码。它只能使用一次，10 分钟内有效。",
-      "waiting": "等待组密钥（还剩 {left}）。",
-      "enter": "另一台设备的匹配码",
-      "pair": "配对",
-      "offline": "无法连接到中继服务器，请稍后再试。",
-      "failed": "配对失败，请再试一次。"
     },
     "done": {
       "owner": "所有者",

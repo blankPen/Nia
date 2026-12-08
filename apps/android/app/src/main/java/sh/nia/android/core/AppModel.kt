@@ -337,10 +337,12 @@ class AppModel(private val app: Application) {
     }.getOrNull()
 
     /**
-     * Open a group with a six-digit match code, to read out or type in. The
-     * code is registered with the relay, which keeps only its stretched
+     * Open a group with an eighteen-digit match code, to read out or type in.
+     * The code is registered with the relay, which keeps only its stretched
      * verifier: whoever types the code is let in, and the relay still cannot
-     * read the code back out of its own database.
+     * read the code back out of its own database. (Six digits — a million
+     * guesses — are not enough for that to hold; codes minted before the
+     * change are still taken until they expire.)
      */
     suspend fun newPairingCode(): PairingCodeView =
         pairingNewCode(identityDir.path, edgeUrl)

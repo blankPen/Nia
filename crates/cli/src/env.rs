@@ -11,6 +11,12 @@
 /// The relay's default address: the deployment this build syncs through
 /// unless the environment (`NIA_RELAY_URL`) or the data dir's `relay-url`
 /// file says otherwise.
+///
+/// The relay's address belongs to the deployment: it is used as configured,
+/// `https` or plain `http` (a self-hosted relay often has no TLS in front of
+/// it). A plaintext address is not refused; the client says out loud what it
+/// costs — the match code and the bearer JWTs cross the network in the clear
+/// — where a person sees it (the engine log, the settings page).
 pub const DEFAULT_RELAY_URL: &str = "http://49.235.61.172:27641/";
 
 /// The file a desktop launch (no shell, no environment) points at its relay
