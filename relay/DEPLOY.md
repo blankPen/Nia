@@ -247,8 +247,11 @@ sudo npm i -g nia-relay@latest
 sudo systemctl restart nia-relay     # launchd: launchctl kickstart -k gui/$(id -u)/sh.nia.relay
 ```
 
-The package version is independent of the app; devices do not need to match it
-(the wire protocol is versioned). The schema is created with
+The package version is the app's version — the release tag, `Cargo.toml` and
+`relay/package.json` carry one number. The npm package is published from that
+release, but only when the relay's own content changed, so the version on npm
+can lag the app's (see "Publishing the npm package"). Devices do not need to
+match it (the wire protocol is versioned). The schema is created with
 `CREATE TABLE IF NOT EXISTS` at startup, so a restart on an existing database is
 safe. Back up first anyway — there is no down-migration if a future change
 rewrites a table.
@@ -258,7 +261,8 @@ verifiers. Upgrading is the point at which a stolen database stops being a code
 oracle, so upgrade the relay **before** the apps that show six digits: an old
 app's eighteen-digit codes keep working against 0.4.0, while a six-digit code
 registered on an older relay is stored unkeyed and can be enumerated out of a
-backup.
+backup. (0.4.0 is the last release under the old numbering — the next one
+carries the app's version, which is a bigger number.)
 
 Two things to know at the switch:
 
@@ -292,11 +296,16 @@ checkout still run the TypeScript sources directly.
 
 In CI, the `relay` job in `.github/workflows/release.yml` publishes with npm
 **Trusted Publishing**: GitHub's OIDC token authenticates the publish, so no
-`NPM_TOKEN` secret exists. It rides the app's `v<version>` release tag, but the
-package keeps its own version: the job publishes only when
-`relay/package.json`'s version is not on npm yet, and skips otherwise. Bump it
-in the same commit as the app version when the relay changed. Provenance is
-attached automatically.
+`NPM_TOKEN` secret exists. It rides the app's `v<version>` release tag and
+carries the same version number: the tag, `Cargo.toml` and
+`relay/package.json` are one version. The package is published only when the
+relay's own **content** changed — the job compares what it would publish with
+what npm already has, file by file (the manifest's version aside), and skips
+the publish when they are the same. So the version on npm may lag the app's
+version, and `npm view nia-relay versions` may not list it: that is expected,
+and `npm i -g nia-relay@latest` installs the newest one that was published.
+`scripts/release.sh` bumps the app's version and the relay's together, so they
+never drift apart. Provenance is attached automatically.
 
 The trust is configured once on npmjs.com: the package's **Settings → Trusted
 Publisher** names `blankPen` / `Nia` / `release.yml`, with the `npm publish`

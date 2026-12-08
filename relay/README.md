@@ -191,10 +191,10 @@ members so the caller wraps a new key to each:
 
 ### `GET /health`
 
-`{ "ok": true, "service": "nia-relay", "version": "0.3.0" }` — the version is
-the build that answered, from its `package.json`. It is how an upgrade (or a
-failed one) is seen from outside; a stale relay is the first thing to rule out
-when a new client cannot pair.
+`{ "ok": true, "service": "nia-relay", "version": "3.1.0" }` — the version is
+the build that answered, from its `package.json` (the same number as the app's
+release). It is how an upgrade (or a failed one) is seen from outside; a stale
+relay is the first thing to rule out when a new client cannot pair.
 
 ## Rooms (phase 2, registry first)
 

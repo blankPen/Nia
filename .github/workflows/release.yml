@@ -8,16 +8,20 @@ name: release
 #     the old app's updater installs (it completes itself from the zip)
 #   - the Android APK, built by android.yml, so the release page carries the
 #     phone build beside the desktop ones
-# and, when the relay's own version is new, publishes `nia-relay` to npm
-# (`relay` job below) with Trusted Publishing — no NPM_TOKEN secret.
+# and publishes `nia-relay` to npm (`relay` job below) with Trusted
+# Publishing — no NPM_TOKEN secret. The relay's version is the app's version:
+# the tag, Cargo.toml and relay/package.json all carry the same number. The
+# npm package is published only when the relay's own content changed.
 # Then create a GitHub Release with everything in it, bumping latest.txt.
 #
 # Every shipped Nia installs these (crates/update at v0.2.138 reads the same
 # names, checksums and `--version` answers).
 #
 # Trigger: push a tag `v<version>` matching the workspace version in
-# Cargo.toml (bump it in the same commit), or run manually via
-# workflow_dispatch (builds + uploads artifacts, no release publish).
+# Cargo.toml (bump it, and relay/package.json, in the same commit — the
+# version job below refuses a tag whose numbers don't all match), or run
+# manually via workflow_dispatch (builds + uploads artifacts, no release
+# publish).
 
 on:
   push:
@@ -44,8 +48,18 @@ jobs:
         id: version
         run: |
           workspace="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "${GITHUB_REF_NAME#v}" != "$workspace" ]; then
-            echo "tag $GITHUB_REF_NAME isn't the workspace's v$workspace"; exit 1
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if [ "${GITHUB_REF_NAME#v}" != "$workspace" ]; then
+              echo "tag $GITHUB_REF_NAME isn't the workspace's v$workspace"; exit 1
+            fi
+            # The relay's npm package rides this release, so its version is
+            # the same number: the tag, the app's version and the relay's are
+            # one version, released together (see AGENTS.md「发布」).
+            relay="$(node -p "require('./relay/package.json').version")"
+            if [ "$relay" != "$workspace" ]; then
+              echo "the relay's version is $relay, not the app's $workspace"; \
+                echo "bump it with scripts/release.sh — the release publishes both"; exit 1
+            fi
           fi
           echo "version=$workspace" >>"$GITHUB_OUTPUT"
           # The Android version code for this release, derived from the version
@@ -63,10 +77,12 @@ jobs:
     # workflow file (`release.yml`), its repository (`blankPen/Nia`) and the
     # `npm publish` action. Provenance is attached automatically.
     #
-    # The relay has its own version (relay/package.json), independent of the
-    # app's: this job publishes only when that version is not on npm yet, and
-    # skips quietly otherwise. Bump it in the same commit as the app version
-    # when the relay changed.
+    # The relay's version is the app's version: one version, three places
+    # (the tag, Cargo.toml, relay/package.json), released together. The npm
+    # package is published only when the relay's *content* changed: a release
+    # that touches nothing in relay/ leaves the npm version alone, so the
+    # registry doesn't fill up with versions that are byte-for-byte the same
+    # as the one before (the version numbers stay in step with the app's).
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: version
     runs-on: ubuntu-24.04
@@ -90,16 +106,15 @@ jobs:
           registry-url: https://registry.npmjs.org
           # No `cache:` here: a poisoned npm cache is a supply-chain risk and
           # this job is short enough not to need one.
-      - name: is the relay's version new?
+      - name: is this version already on npm?
         id: check
         run: |
           version=$(node -p "require('./package.json').version")
           if npm view "nia-relay@$version" version >/dev/null 2>&1; then
             echo "publish=false" >>"$GITHUB_OUTPUT"
-            echo "nia-relay@$version is already on npm — skipping (bump relay/package.json to publish)"
+            echo "nia-relay@$version is already on npm — skipping (a re-run of a finished release)"
           else
             echo "publish=true" >>"$GITHUB_OUTPUT"
-            echo "publishing nia-relay@$version"
           fi
       - name: npm new enough for trusted publishing
         if: steps.check.outputs.publish == 'true'
@@ -114,8 +129,46 @@ jobs:
       - name: test
         if: steps.check.outputs.publish == 'true'
         run: npm test
-      - name: publish
+      - name: is the relay's content new?
+        id: content
         if: steps.check.outputs.publish == 'true'
+        # The version follows the app's, but the package only needs a new
+        # npm version when the relay's own code changed. Compare what we
+        # would publish with what npm already has, file by file (the
+        # manifest's version field aside) — not by tarball bytes, which
+        # differ between npm versions.
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          latest=$(npm view nia-relay versions --json 2>/dev/null | node -e '
+            let s = "";
+            process.stdin.on("data", (d) => (s += d)).on("end", () => {
+              let v = [];
+              try { v = JSON.parse(s || "[]"); } catch { v = []; }
+              if (!Array.isArray(v)) v = [v];
+              console.log(v[v.length - 1] ?? "");
+            });
+          ')
+          if [ -z "$latest" ]; then
+            echo "publish=true" >>"$GITHUB_OUTPUT"
+            echo "nothing on npm yet — publishing nia-relay@$version"
+            exit 0
+          fi
+          work="$RUNNER_TEMP/relay-pack"
+          mkdir -p "$work/new" "$work/old"
+          npm pack --pack-destination "$work/new" >/dev/null
+          npm pack "nia-relay@$latest" --pack-destination "$work/old" >/dev/null
+          tar -xzf "$work"/new/*.tgz -C "$work/new"
+          tar -xzf "$work"/old/*.tgz -C "$work/old"
+          if node scripts/compare-packages.mjs "$work/new/package" "$work/old/package"; then
+            echo "publish=false" >>"$GITHUB_OUTPUT"
+            echo "the relay's content is the same as nia-relay@$latest — no new npm version"
+          else
+            echo "publish=true" >>"$GITHUB_OUTPUT"
+            echo "publishing nia-relay@$version (it differs from nia-relay@$latest)"
+          fi
+      - name: publish
+        if: steps.check.outputs.publish == 'true' && steps.content.outputs.publish == 'true'
         # prepack builds dist/, prepublishOnly runs the tests again; both are
         # part of the package's own contract.
         run: npm publish --access public
