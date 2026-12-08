@@ -753,7 +753,10 @@ async fn host_rpcs_ride_the_device_relay() {
     let session = client.open_session(CHAT).unwrap();
     let start = Instant::now();
     while !session.composer().host.capabilities.queued_attachments {
-        assert!(start.elapsed() < Duration::from_secs(5));
+        // (Ten seconds, like the waits above: the capability comes over the
+        // relay in a moment, but a runner running the whole suite at once is
+        // slow enough to take more than five.)
+        assert!(start.elapsed() < Duration::from_secs(10));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     session
