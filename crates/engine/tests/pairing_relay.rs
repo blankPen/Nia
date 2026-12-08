@@ -123,7 +123,7 @@ async fn two_devices_pair_through_the_real_relay() {
 
     // A shows a match code; B types it. Nobody approves anything.
     let code = a.new_code().await.expect("A mints a code");
-    assert_eq!(code.code.len(), 18, "a match code is eighteen digits");
+    assert_eq!(code.code.len(), 6, "a match code is six digits");
     assert!(!b.status().paired);
     let join = b.join(&code.code).await.expect("B types the code");
     assert_eq!(join.group_id, code.group_id);

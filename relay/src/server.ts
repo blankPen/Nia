@@ -17,6 +17,7 @@ import { deviceRow, isMember, openDatabase, sharedGroup, touchDevice } from "./d
 import { BadChatId, DeviceHub, mayReach } from "./device-room.ts";
 import { authorizeChat, ChatHub, handleChatRequest, type ChatReply } from "./chat-room.ts";
 import { bearerToken, verifyDeviceJwt } from "./device-auth.ts";
+import { loadPepper } from "./pair-code.ts";
 import { handlePairRequest, RELAY_AUDIENCE, type PairContext, type Request, type Response } from "./pair-routes.ts";
 import { RegistryHub, RegistryStore } from "./registry-room.ts";
 import { acceptWebSocket } from "./ws.ts";
@@ -27,6 +28,16 @@ export interface RelayOptions {
   database?: string;
   /** Mounted database handle (tests share one). */
   db?: DatabaseSync;
+  /**
+   * The pepper that keys the stored match-code verifiers.
+   *
+   * Left unset, it comes from `NIA_RELAY_PEPPER` or from a file next to
+   * the database (`<database>.pepper`, made on first run). Whichever it
+   * is, it is the one secret this relay keeps: a database without it holds
+   * no way to check a guess, so a six-digit match code cannot be enumerated
+   * out of a leak. Back the pepper up apart from the database.
+   */
+  pepper?: Buffer;
   /** Clock override for tests. */
   now?: () => number;
   claimRateLimit?: { max: number; windowSecs: number };
@@ -255,15 +266,36 @@ function reply(response: ServerResponse, result: ChatReply): void {
 }
 
 export function createRelay(options: RelayOptions = {}): Relay {
-  const db = options.db ?? openDatabase(options.database ?? ":memory:");
+  const database = options.database ?? ":memory:";
+  const db = options.db ?? openDatabase(database);
   const nowFn = options.now ?? (() => Math.floor(Date.now() / 1000));
   const trustProxy = options.trustProxy ?? process.env.NIA_RELAY_TRUST_PROXY === "1";
   const metricsToken =
     options.metricsToken ?? process.env.NIA_RELAY_METRICS_TOKEN ?? undefined;
+  // The pepper keys the stored match-code verifiers, and is the one secret
+  // this relay keeps: without it a stolen database cannot be used to check
+  // a guess. It lives in the environment, or in a file beside the database
+  // that a backup of the data directory would otherwise sweep up. A relay
+  // mounted on a database handle whose path it was not told gets a fresh
+  // pepper per process, so its codes do not survive a restart.
+  const pepperFile =
+    options.pepper === undefined &&
+    (process.env.NIA_RELAY_PEPPER ?? "").trim() === "" &&
+    options.database !== undefined &&
+    options.database !== ":memory:"
+      ? `${options.database}.pepper`
+      : undefined;
+  const { pepper, file } = loadPepper({ pepper: options.pepper, file: pepperFile });
+  if (file !== undefined) {
+    console.warn(
+      `[relay] the match-code pepper is in ${file} — back it up apart from the database, or the database is worth as much as the codes it holds`,
+    );
+  }
   const ctx: PairContext = {
     db,
     now: nowFn,
     claimRateLimit: options.claimRateLimit,
+    pepper,
   };
   const hub = new RegistryHub(db);
   const devices = new DeviceHub(db);

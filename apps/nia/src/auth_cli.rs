@@ -86,7 +86,7 @@ pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
         .unwrap_or_else(|| "<unknown>".into());
     println!("Pairing this device ({device}).");
     println!("On a device you already use, open Settings → Devices and show its match code.");
-    println!("Then type the eighteen digits here and press enter:");
+    println!("Then type the six digits here and press enter:");
     let mut code = String::new();
     std::io::stdin().read_line(&mut code)?;
     let code = code.trim();

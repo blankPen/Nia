@@ -14,6 +14,7 @@
 // "reconnecting" most of the time.
 
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import { openDatabase } from "../src/db.ts";
 import { handlePairRequest, resetClaimLimiter, type PairContext } from "../src/pair-routes.ts";
@@ -40,7 +41,7 @@ before(async () => {
   const db = openDatabase(":memory:");
   resetClaimLimiter(db);
   const now = { value: NOW };
-  const ctx: PairContext = { db, now: () => now.value };
+  const ctx: PairContext = { db, now: () => now.value, pepper: randomBytes(32) };
   const a = newDevice();
   const b = newDevice();
   // A opens the group with a match code; B types it and joins.

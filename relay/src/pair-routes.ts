@@ -12,6 +12,7 @@ import {
   hex,
   matchCodeVerifier,
   parseMatchCode,
+  pepperedVerifier,
   verifyKexAttestation,
 } from "./pair-code.ts";
 import {
@@ -94,6 +95,13 @@ export interface PairContext {
   now: () => number;
   /** Claims accepted per device inside the window. */
   claimRateLimit?: { max: number; windowSecs: number };
+  /**
+   * The relay's pepper: the secret that keys the stored verifiers.
+   *
+   * It never goes into the database, so a leaked database holds no way to
+   * check a guess — which is what makes a six-digit code safe to store.
+   */
+  pepper: Buffer;
 }
 
 /** In-memory claim throttle (the relay is a single process by design). */
@@ -259,10 +267,12 @@ function openCodeCount(ctx: PairContext, now: number): number {
 /**
  * Find the code a typed one names.
  *
- * The relay stores the stretched code, not the code, so the only way to
+ * The relay stores the code stretched and peppered, so the only way to
  * recognise one is to stretch the typed code with each open row's salt and
- * compare. That is deliberately slow: a million-digit space is small enough
- * to enumerate, and this is what makes enumerating it expensive.
+ * key it with the relay's pepper. Whoever holds the database cannot do this
+ * — the pepper is not in the database — so the code space is not
+ * enumerable from a leak. The stretch is slow on purpose as well: it keeps
+ * a guess off the relay's event loop.
  */
 function findPairCode(ctx: PairContext, code: string): PairCodeRow {
   const now = ctx.now();
@@ -275,7 +285,7 @@ function findPairCode(ctx: PairContext, code: string): PairCodeRow {
     .all(now) as unknown as (PairCodeRow & { created_at: number })[];
   for (const row of rows) {
     const salt = fromHex(row.salt);
-    const verifier = matchCodeVerifier(code, salt).toString("hex");
+    const verifier = pepperedVerifier(ctx.pepper, matchCodeVerifier(code, salt));
     if (verifier === row.verifier) return row;
   }
   throw new HttpError(404, "that match code is not one of ours");
@@ -284,15 +294,24 @@ function findPairCode(ctx: PairContext, code: string): PairCodeRow {
 /**
  * `POST /pair/register` — a device opens a group with a match code.
  *
- * The relay keeps the code stretched, so it can recognise a typed code
- * later without ever holding one. The group key is agreed with X25519
+ * The relay keeps the code stretched and peppered, so it can recognise a
+ * typed code later without ever holding one, and without the table being
+ * any use to whoever steals it. The group key is agreed with X25519
  * between the two devices, so this leaves the relay unable to read the
  * group it is opening.
  */
 function register(ctx: PairContext, request: Request): Response {
   const body = requireRecord(request.body);
-  const verifier = requireString(body, "verifier").toLowerCase();
+  const clientVerifier = requireString(body, "verifier").toLowerCase();
   const salt = requireString(body, "salt").toLowerCase();
+  // What goes in the table is the client's verifier keyed by the relay's
+  // pepper. The pepper is not in the database, so the table is no oracle:
+  // whoever reads it cannot check a guess, so a six-digit code cannot be
+  // enumerated out of a leak.
+  if (!/^[0-9a-f]{64}$/.test(clientVerifier)) {
+    throw new HttpError(400, "verifier is not a hex digest");
+  }
+  const verifier = pepperedVerifier(ctx.pepper, fromHex(clientVerifier));
   const groupId = requireGroupId(body, "group_id");
   const signPub = requireDeviceKey(body, "sign_pub");
   const kexPub = requireDeviceKey(body, "kex_pub");

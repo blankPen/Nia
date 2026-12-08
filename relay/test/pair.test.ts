@@ -1,6 +1,10 @@
 // The relay's pairing protocol: device auth, match codes, and the /pair/* API.
 
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { groupKeyPeer, groupKeySeed, openDatabase } from "../src/db.ts";
 import {
@@ -12,9 +16,11 @@ import {
   type Response,
 } from "../src/pair-routes.ts";
 import { createRelay } from "../src/server.ts";
+import { matchCodeVerifier, loadPepper, pepperedVerifier } from "../src/pair-code.ts";
 import {
   joinBody,
   matchSalt,
+  matchVerifier,
   newDevice,
   registerBody,
   relayJwt,
@@ -37,6 +43,8 @@ function nthGroup(n: number): string {
 interface Fixture {
   ctx: PairContext;
   now: { value: number };
+  /** The relay's pepper: the secret that keys the stored verifiers. */
+  pepper: Buffer;
   call(method: string, path: string, options?: { body?: unknown; token?: string; remote?: string }): Response;
   token(device: TestDevice): string;
 }
@@ -45,11 +53,13 @@ function fixture(overrides: Partial<PairContext> = {}): Fixture {
   const db = openDatabase(":memory:");
   resetClaimLimiter(db);
   const now = { value: 1_700_000_000 };
-  const ctx: PairContext = { db, now: () => now.value, ...overrides };
+  const pepper = randomBytes(32);
+  const ctx: PairContext = { db, now: () => now.value, pepper, ...overrides };
   const token = (device: TestDevice) => relayJwt(device, RELAY, now.value);
   return {
     ctx,
     now,
+    pepper,
     token,
     call(method, path, options = {}) {
       const headers: Record<string, string | undefined> = {};
@@ -419,8 +429,14 @@ describe("match code verification", () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].code, undefined, "no column holds the code");
     assert.notEqual(rows[0].verifier, CODE);
-    // The verifier is the stretched code: the same one the client computes.
+    // What the table holds is the client's stretched code keyed by the
+    // relay's pepper — not the stretched code itself.
     assert.equal(rows[0].verifier.length, 64);
+    assert.notEqual(rows[0].verifier, matchVerifier(CODE, matchSalt()));
+    assert.equal(
+      rows[0].verifier,
+      pepperedVerifier(f.pepper, matchCodeVerifier(CODE, matchSalt())),
+    );
     assert.equal(rows[0].salt, matchSalt().toString("hex"));
   });
 
@@ -958,5 +974,67 @@ describe("http adapter", () => {
     assert.equal(response.status, 413);
     const body = (await response.json()) as { error: string };
     assert.match(body.error, /too large/);
+  });
+});
+
+describe("the pepper", () => {
+  it("leaves the database with no way to check a guess", () => {
+    // Two relays, the same code, the same salt, two peppers: the tables
+    // hold different things. Neither is the client's stretched code, so
+    // whoever holds a table has nothing they can recompute to test a
+    // candidate against — there is no oracle, and a six-digit code space
+    // stops being enumerable.
+    const one = fixture();
+    const two = fixture();
+    const a = newDevice();
+    register(one, a, G1);
+    register(two, a, G1);
+    const stored = (f: Fixture): string =>
+      (f.ctx.db.prepare("SELECT verifier FROM pair_code").all() as { verifier: string }[])[0]
+        .verifier;
+    assert.notEqual(stored(one), stored(two));
+    assert.notEqual(stored(one), matchVerifier(CODE, matchSalt()));
+    // The pepper is the whole difference: with it, the row is checkable.
+    assert.equal(stored(one), pepperedVerifier(one.pepper, matchCodeVerifier(CODE, matchSalt())));
+  });
+
+  it("is what lets a code be joined at all", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    register(f, a, G1);
+    const joined = f.call("POST", "/pair/join", { body: joinBody(b, CODE) });
+    assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  });
+
+  it("is made once and kept, so codes survive a restart", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nia-relay-"));
+    const file = join(dir, "relay.pepper");
+    try {
+      const first = loadPepper({ file });
+      assert.equal(first.file, file);
+      assert.equal(first.pepper.length, 32);
+      // The file is not in the data directory's backup by accident: it is
+      // 0600, and a second relay finds the same pepper rather than making
+      // a new one (a new pepper would orphan every open code).
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      const second = loadPepper({ file });
+      assert.deepEqual(second.pepper, first.pepper);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("comes from the environment when it is set", () => {
+    const hexPepper = "ab".repeat(32);
+    const previous = process.env.NIA_RELAY_PEPPER;
+    process.env.NIA_RELAY_PEPPER = hexPepper;
+    try {
+      const loaded = loadPepper({});
+      assert.equal(loaded.pepper.toString("hex"), hexPepper);
+    } finally {
+      if (previous === undefined) delete process.env.NIA_RELAY_PEPPER;
+      else process.env.NIA_RELAY_PEPPER = previous;
+    }
   });
 });

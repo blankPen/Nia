@@ -238,7 +238,7 @@ impl Auth {
         Ok(status)
     }
 
-    /// Open a group with an eighteen-digit match code, to show on this device.
+    /// Open a group with a six-digit match code, to show on this device.
     pub async fn pairing_new_code(&self) -> Result<crate::pairing::PairingCodeView, EngineError> {
         self.pairing_service()?
             .new_code()

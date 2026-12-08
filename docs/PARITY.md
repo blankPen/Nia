@@ -55,7 +55,7 @@ not built yet).
 | 3.3 Session-docs host | done | docs.sqlite snapshots + processed-command ledger, mark-BEFORE-execute, room join per open chat, diff sidecar publish, cold-chat delivery both directions (nudge POST on queue for remote-hosted chats + warm-open on nudge receipt). Gap (minor): no boot-time warm-open of recent chats (14d/30) — cold chats rely on nudges. |
 | 3.4 Terminals | done | PTYs, 1MB bounded replay + `afterSeq` resume, 32 max, exited 30-min TTL, live shells survive detach. |
 | 3.5 Repos/diffs | done | list/add/clone/create, branches, worktrees, checkout identity; CheckoutDiffSync (fs watchers + repair pass, name-status+numstat+patch incl. untracked, 3MiB cap, sha256, sidecar publish); chat.branch upkeep from HEAD watch; folder listing with timeout. |
-| 3.7 Auth / uploads / accounts / device-room | done | Device pairing: Ed25519/X25519 identity on disk, six-digit match codes (relay keeps only `PBKDF2(code, salt)`), group key wrapped X25519+HKDF and handed over member-to-member; dev mode (`NIA_PAIRING=0`) keeps a bearer identity for tests; chunked uploads; claude/codex credential swap with usage probes and OAuth flows; host relay (virtual sockets over `{s,k,to,from}` frames) + peer link cache. |
+| 3.7 Auth / uploads / accounts / device-room | done | Device pairing: Ed25519/X25519 identity on disk, six-digit match codes (relay keeps only `HMAC(pepper, PBKDF2(code, salt))`, the pepper out of the database), group key wrapped X25519+HKDF and handed over member-to-member; dev mode (`NIA_PAIRING=0`) keeps a bearer identity for tests; chunked uploads; claude/codex credential swap with usage probes and OAuth flows; host relay (virtual sockets over `{s,k,to,from}` frames) + peer link cache. |
 
 ## §4 Harness
 

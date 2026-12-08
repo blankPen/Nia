@@ -44,6 +44,7 @@ Environment (flags win over these):
 | `NIA_RELAY_PORT` | `28641` | Listen port |
 | `NIA_RELAY_HOST` | `127.0.0.1` | Listen host |
 | `NIA_RELAY_DB` | `~/.nia/relay.sqlite` (`nia-relay` CLI) / `nia-relay.sqlite` (`npm start`) | SQLite path |
+| `NIA_RELAY_PEPPER` | a file beside the database | The secret that keys the stored match-code verifiers (64 hex characters or base64). Without it a stolen database is a code oracle. |
 | `NIA_RELAY_TRUST_PROXY` | unset | `1` reads the client address from `X-Forwarded-For` (behind a reverse proxy) |
 | `NIA_RELAY_METRICS_TOKEN` | unset | When set, `/metrics` requires `Authorization: Bearer <token>` |
 
@@ -64,8 +65,19 @@ relay-side secret; the relay verifies against `device.sign_pub`.
 A device makes a **six-digit match code** and registers only its stretched
 form: `verifier = PBKDF2-HMAC-SHA256(code, salt, 120 000)` with a fresh 16-byte
 salt. The code itself never reaches the relay, so the relay can recognise a
-typed code without holding one. Codes are single-use and expire after 10
-minutes; joins are rate-limited per device and per address.
+typed code without holding one.
+
+What the relay *stores* is that verifier keyed by a pepper of its own:
+`HMAC-SHA256(pepper, verifier)`. The pepper is not in the database, so the
+database holds no way to check a guess — a stolen backup is not a code
+oracle, and a six-digit code space cannot be enumerated out of a leak. The
+pepper comes from `NIA_RELAY_PEPPER`, or from a file beside the database
+(`<database>.pepper`, mode 0600) made on first run; **back it up apart from
+the database** — a backup holding both is worth as much as the codes it
+protects.
+
+Codes are single-use and expire after 10 minutes; joins are rate-limited per
+device and per address.
 
 Holding the right code is the permission — there is nobody to approve. The
 group's key is agreed over X25519 between the two devices (HKDF, domain
@@ -253,7 +265,7 @@ Frame wire (unchanged from the Workers `DeviceRoom`, binary):
 ## Data
 
 SQLite: `device` (public keys only), `grp` (with `key_seed`/`key_peer`),
-`member`, `pair_code` (the PBKDF2 verifier and its salt), `key_delivery`,
+`member`, `pair_code` (the peppered verifier and its salt), `key_delivery`,
 `registry_meta`/`registry_row`, `chat_row`, `sidecar`, `nudge`/`nudge_reconcile`.
 No column holds a match code or a key in the clear; every key column holds
 ciphertext only.

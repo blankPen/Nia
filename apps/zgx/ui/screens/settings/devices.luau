@@ -132,8 +132,8 @@ end
 
 -- ── Pairing (docs/plans/2026-12-02-device-pairing.md) ─────────────────────
 --
--- With no accounts, a device joins this device's **group** by showing an
--- eighteen-digit match code here and entering it there. The engine's `Pairing*`
+-- With no accounts, a device joins this device's **group** by showing a
+-- six-digit match code here and entering it there. The engine's `Pairing*`
 -- methods (local IPC only) mint the code, join the group, and hold the group
 -- key; a script only shows the code, enters one, and revokes a device.
 --

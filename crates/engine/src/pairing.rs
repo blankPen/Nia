@@ -5,7 +5,7 @@
 //! symmetric key is agreed between the two devices with X25519, and carried
 //! by the relay as ciphertext only.
 //!
-//! Pairing is two steps and no approval: device A shows an eighteen-digit
+//! Pairing is two steps and no approval: device A shows a six-digit
 //! **match code**, device B types it, and the two are in the same group. The code is
 //! the permission — whoever types it is let in — but it is not a key: the
 //! group key is X25519 over the two devices' key-agreement keys, so the
@@ -76,7 +76,7 @@ pub struct PairingStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingCodeView {
-    /// The eighteen digits (six, for a code minted before the width changed).
+    /// The six digits (eighteen, for a code minted before the width changed).
     pub code: String,
     /// The group the code opens.
     pub group_id: String,
@@ -355,11 +355,12 @@ impl Pairing {
 
     // -- pairing operations ------------------------------------------------
 
-    /// Open a group with an eighteen-digit match code.
+    /// Open a group with a six-digit match code.
     ///
     /// The code is registered with the relay, which keeps only its stretched
-    /// verifier: whoever types the code is let in, and the relay still cannot
-    /// read the code back out of its own database.
+    /// verifier — keyed by a secret of its own, so a stolen database cannot
+    /// be used to check a guess: whoever types the code is let in, and the
+    /// relay still cannot read the code back out of its own database.
     pub async fn new_code(&self) -> Result<PairingCodeView, PairingError> {
         let before = self.group_id();
         let group_id = match before.clone() {
@@ -1142,13 +1143,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_match_code_is_eighteen_digits_and_the_relay_keeps_only_its_verifier() {
+    async fn a_match_code_is_six_digits_and_the_relay_keeps_only_its_verifier() {
         let dir = tempfile::tempdir().unwrap();
         let (relay, recorded) = mock_relay(vec![("/pair/register".into(), 204, String::new())]).await;
         let pairing = pairing(dir.path(), &relay, 1_700_000_000);
 
         let view = pairing.new_code().await.unwrap();
-        assert_eq!(view.code.len(), 18, "a match code is eighteen digits");
+        assert_eq!(view.code.len(), 6, "a match code is six digits");
         assert!(view.code.bytes().all(|byte| byte.is_ascii_digit()));
         assert_eq!(view.group_id.len(), 32, "the group id is hex");
         assert_eq!(view.expires_at, 1_700_000_600);
