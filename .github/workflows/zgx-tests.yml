@@ -111,6 +111,12 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Restore apt packages
+        id: apt-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/apt-debs/*.deb
+          key: apt-debs-v1-zgx-${{ hashFiles('scripts/ci/apt-install.sh') }}
       - name: System packages (zgx-beta.yml's)
         run: >-
           bash scripts/ci/apt-install.sh
@@ -121,6 +127,16 @@ jobs:
       # (mesa-vulkan-drivers: lavapipe, a Vulkan device on the CPU, so agent
       # visuals' shaders and scenes render here as on a machine with a GPU;
       # src/visuals_tests.rs. The runner has none of its own.)
+      #
+      # The .debs are cached (as the other Linux jobs' are): this job asks
+      # for ~170 packages, and a mirror that was only slow on a couple of
+      # them failed the job on the download.
+      - name: Save apt packages
+        if: github.ref == 'refs/heads/main' && steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/apt-debs/*.deb
+          key: apt-debs-v1-zgx-${{ hashFiles('scripts/ci/apt-install.sh') }}
       - name: Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
