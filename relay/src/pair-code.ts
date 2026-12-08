@@ -1,42 +1,56 @@
 // Match codes (docs/plans/2026-12-02-device-pairing.md).
 //
-// A match code is eighteen digits. It is a *ticket into a group*, not a key:
-// the group key is agreed with X25519 between the two devices, so the relay
-// never holds it and a code that leaks buys a seat, never the contents.
+// A match code is six digits. It is a *ticket into a group*, not a key: the
+// group key is agreed with X25519 between the two devices, so the relay never
+// holds it and a code that leaks buys a seat, never the contents.
 //
-// What the relay stores is the code stretched with PBKDF2. The stretch is
-// slow enough that reading it back out of the relay's own database is not
-// cheap — and eighteen digits are 10^18 guesses, so even a cheap stretch
-// would not let whoever holds the database find the code. The relay checks a
-// typed code against the stored verifier and never learns the code itself.
+// Six digits are a million guesses — small enough to enumerate — so what
+// stops the enumeration is not the width but who can check a guess. The
+// relay stores `HMAC(pepper, PBKDF2(code, salt))`: the PBKDF2 is the client's
+// half (the client sends it and never learns the pepper), and the pepper is
+// the relay's own secret, kept off the database. Whoever holds the database
+// alone therefore holds no way to test a candidate — there is no oracle —
+// and a leaked relay database buys an attacker nothing. The pepper is the
+// one secret this relay has to keep; back it up separately from the
+// database, or the database is worth as much as the code it holds.
 //
-// A six-digit code was a million guesses: a relay operator, or a leak of its
-// database, could enumerate them and join as a new device with a code they
-// never saw. Codes minted before the change stay joinable until they expire.
+// Codes minted at the previous width (eighteen digits) stay joinable until
+// they expire.
 //
 // The relay's copy of the stretch the Rust client mints
 // (crates/client/src/pairing.rs) — the two have to agree exactly, or a typed
 // code is never accepted.
 
-import { createHash, createPublicKey, pbkdf2Sync, verify } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  createPublicKey,
+  pbkdf2Sync,
+  randomBytes,
+  verify,
+} from "node:crypto";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 /**
  * Digits in a match code.
  *
- * Six digits were a million possibilities: this relay stores only a PBKDF2
- * verifier, but whoever holds this database (the operator, a leak) can
- * enumerate a million guesses in minutes, then join as a new device and be
- * handed the group key. Eighteen digits are 10^18 guesses — knowing the
- * verifier no longer means knowing the code. Six-digit codes minted by a
- * build before the change stay joinable until they expire.
+ * Six digits are a million possibilities, which is small enough to
+ * enumerate — so the width is not what makes this safe. What makes it safe
+ * is that the stored verifier is keyed by the relay's pepper, which is not
+ * in the database: a database leak gives an attacker no way to test a
+ * guess. Codes minted at the previous width stay joinable until they
+ * expire.
  */
-export const MATCH_CODE_LEN = 18;
+export const MATCH_CODE_LEN = 6;
 /** The old width, still accepted for codes minted before the change. */
-export const LEGACY_MATCH_CODE_LEN = 6;
+export const LEGACY_MATCH_CODE_LEN = 18;
 /** How long a match code stays valid. */
 export const CODE_TTL_SECS = 600;
 export const MATCH_CODE_PBKDF2_ITERS = 120_000;
 export const ID_LEN = 16;
+
+/** Bytes in the pepper. */
+const PEPPER_LEN = 32;
 
 const SPKI_ED25519_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
@@ -88,6 +102,9 @@ export function parseMatchCode(text: string): string {
  * What the relay stores for a code: PBKDF2-HMAC-SHA256 over the code and its
  * salt. The salt is not a secret — it only keeps one device's codes from
  * being comparable with another's.
+ *
+ * This is the client's half of the stored verifier: the device computes it
+ * and sends it, so the relay never sees the code itself.
  */
 export function matchCodeVerifier(code: string, salt: Uint8Array): Buffer {
   return pbkdf2Sync(
@@ -97,6 +114,89 @@ export function matchCodeVerifier(code: string, salt: Uint8Array): Buffer {
     32,
     "sha256",
   );
+}
+
+/**
+ * The relay's half of the stored verifier: HMAC-SHA256 over the client's
+ * verifier, keyed by the relay's pepper.
+ *
+ * The pepper never reaches the database, so the database alone holds no way
+ * to test a candidate code: whoever has it cannot enumerate the code space,
+ * cannot check a guess, and so cannot pose as the device that opened the
+ * group. That is what makes a six-digit code safe here — the width alone
+ * would not be.
+ */
+export function pepperedVerifier(pepper: Uint8Array, verifier: Uint8Array): string {
+  return createHmac("sha256", pepper).update(verifier).digest("hex");
+}
+
+/**
+ * Read a pepper from text: 64 hex characters, or base64.
+ *
+ * The environment variable is the recommended place for it, because it does
+ * not sit in the data directory and so cannot be swept up by a backup of
+ * that directory.
+ */
+export function parsePepper(text: string): Buffer {
+  const trimmed = text.trim();
+  const bytes = /^[0-9a-fA-F]{64}$/.test(trimmed)
+    ? Buffer.from(trimmed, "hex")
+    : Buffer.from(trimmed, "base64");
+  if (bytes.length !== PEPPER_LEN) {
+    throw new Error(
+      `the pepper must be ${PEPPER_LEN} bytes (64 hex characters or base64), got ${bytes.length}`,
+    );
+  }
+  return bytes;
+}
+
+/**
+ * The relay's pepper: its own secret, from the environment, from a file, or
+ * freshly made.
+ *
+ * The pepper is what a stolen database cannot be used without, so where it
+ * lives matters as much as what it is. In order of preference:
+ *
+ *   1. `NIA_RELAY_PEPPER` — 64 hex characters or base64. Outside the data
+ *      directory, so it is not in a backup of that directory.
+ *   2. A file next to the database (`<database>.pepper`, mode 0600), made on
+ *      first run. A backup that includes this file includes the secret, and
+ *      is then worth as much as the code it protects.
+ *   3. Nothing at all (an in-memory database, or a test): a fresh pepper per
+ *      process. Codes then stop being joinable when the relay restarts,
+ *      which is the right default for a relay that keeps nothing.
+ */
+export function loadPepper(options: {
+  /** An explicit pepper, from the caller. */
+  pepper?: Buffer;
+  /** The file to read or write when the environment says nothing. */
+  file?: string;
+} = {}): { pepper: Buffer; file?: string } {
+  if (options.pepper !== undefined) return { pepper: options.pepper };
+  const fromEnv = process.env.NIA_RELAY_PEPPER;
+  if (fromEnv !== undefined && fromEnv.trim() !== "") {
+    return { pepper: parsePepper(fromEnv) };
+  }
+  if (options.file === undefined) {
+    return { pepper: randomBytes(PEPPER_LEN) };
+  }
+  const file = options.file;
+  if (existsSync(file)) {
+    const pepper = parsePepper(readFileSync(file, "utf8"));
+    return { pepper, file };
+  }
+  const pepper = randomBytes(PEPPER_LEN);
+  try {
+    writeFileSync(file, pepper.toString("hex"), { mode: 0o600 });
+    chmodSync(file, 0o600);
+  } catch (error) {
+    // Failing here is better than starting without a pepper: the codes
+    // already open would stop verifying, and nobody would know why.
+    throw new Error(
+      `the relay could not write its match-code pepper to ${file}: ${(error as Error).message}`,
+    );
+  }
+  return { pepper, file };
 }
 
 /** True when `signature` is a valid Ed25519 signature over `message`. */

@@ -1,12 +1,17 @@
--- The match code, said and taken: the eighteen digits this device shows, and
--- the ones another device's shows (`docs/plans/2026-12-02-device-pairing.md`).
+-- The match code, said and taken: the six digits this device shows, and the
+-- ones another device's shows (`docs/plans/2026-12-02-device-pairing.md`).
 --
--- Two dialogs, both in the shape a code reads best in: rows of six boxes with
--- the digits in them (three rows: eighteen digits are 10^18 guesses, so the
--- relay can test every code it ever stores and still not guess one). The one
--- you read out says the code and how long it is good for; the one you type
--- into takes the other device's code, its field lying over the boxes, so the
--- keys go where the digits are and the boxes show what has been typed.
+-- Two dialogs, both in the shape a code reads best in: a row of six boxes with
+-- the digits in them. Six digits are a million guesses, which is small enough
+-- to enumerate — what stops that is the relay, which keys the codes it stores
+-- with a secret of its own that is not in its database, so a stolen database
+-- holds no way to check a guess. The one you read out says the code and how
+-- long it is good for; the one you type into takes the other device's code,
+-- its field lying over the boxes, so the keys go where the digits are and the
+-- boxes show what has been typed.
+--
+-- A code minted at the old width (eighteen digits) is still accepted until it
+-- expires, so the boxes make room for it when one is typed.
 --
 --   code.show { open, code, left, on_copy }   the code to read out
 --   code.join { open, value, busy, error, on_join }   the code to type in
@@ -17,26 +22,32 @@ local locale = require("@ds/locale")
 local M = {}
 
 -- How many digits a match code has.
-local DIGITS = 18
--- How many boxes a row shows (three rows of six).
+local DIGITS = 6
+-- The width before the change: a code minted then is still accepted until it
+-- expires, so the boxes make room for one when it is typed.
+local LEGACY_DIGITS = 18
+-- How many boxes a row shows (a code of six is one row).
 local PER_ROW = 6
 -- A box's size, and the room between them.
 local W, H = 42, 54
 -- (The room between a code's boxes: the theme's own spacing.)
 local GAP = "$space.2"
 
--- Only figures, and only as many as a code has.
+-- Only figures, and only as many as a code can have.
 local function clean(text: string): string
-	return string.sub(string.gsub(text, "%D", ""), 1, DIGITS)
+	return string.sub(string.gsub(text, "%D", ""), 1, LEGACY_DIGITS)
 end
 
 -- The digits of a code, each in its box, in rows of six: `digits` what is
 -- there now, `at` which box the next digit goes in (nil: none is waiting).
-local function boxes(digits: () -> string, at: (() -> number)?): Node
+--
+-- A code of six is one row. The other two rows are there for an older,
+-- longer code, and show only when one is being typed or read out.
+local function boxes(digits: () -> string, at: (() -> number?)?): Node
 	local rows: { [any]: any } = { gap = GAP, items = "center" }
-	for start = 1, DIGITS, PER_ROW do
+	for start = 1, LEGACY_DIGITS, PER_ROW do
 		local row: { [any]: any } = { gap = GAP, items = "center", justify = "center" }
-		for i = start, math.min(start + PER_ROW - 1, DIGITS) do
+		for i = start, math.min(start + PER_ROW - 1, LEGACY_DIGITS) do
 			table.insert(row, ui.div {
 				w = W,
 				h = H,
@@ -65,7 +76,16 @@ local function boxes(digits: () -> string, at: (() -> number)?): Node
 				},
 			})
 		end
-		table.insert(rows, ui.row(row))
+		if start == 1 then
+			table.insert(rows, ui.row(row))
+		else
+			-- (The row's own first box: a closure has to hold its own
+			-- number, not the loop's.)
+			local first = start
+			table.insert(rows, ui.show(function(): boolean
+				return #digits() > first - 1
+			end, ui.row(row)))
+		end
 	end
 	return ui.column(rows)
 end
@@ -149,15 +169,23 @@ function M.join(props: JoinProps): Node
 	local function digits(): string
 		return clean(value:get())
 	end
-	-- The box the next digit goes in.
-	local function at(): number
-		return math.min(#digits(), DIGITS - 1) + 1
+	-- The box the next digit goes in (nil: the code is complete).
+	local function at(): number?
+		local n = #digits()
+		local visible = DIGITS
+		if n > DIGITS then
+			visible = LEGACY_DIGITS
+		end
+		if n + 1 > visible then
+			return nil
+		end
+		return n + 1
 	end
-	-- A code is complete at its new width, or at the old six (a code minted
+	-- A code is complete at its width, or at the old one (a code minted
 	-- before the width changed, typed here until it expires).
 	local function ready(): boolean
 		local n = #digits()
-		return n == 6 or n == DIGITS
+		return n == DIGITS or n == LEGACY_DIGITS
 	end
 	return ds.Dialog {
 		open = props.open,

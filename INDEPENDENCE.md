@@ -76,7 +76,7 @@ app reads its relay from the `NIARelayURL` Info.plist key.
 exchange, refresh and organization call behind it) is gone from the engine,
 the client, the desktop app and both mobile apps. A Nia device's identity is
 device pairing — it needs no provider and no account: an Ed25519/X25519 key
-on disk, an eighteen-digit match code to join a group, and the group's key
+on disk, a six-digit match code to join a group, and the group's key
 handed over by a member.
 
 **The hosted model list.** `crates/engine/src/hosted_models.rs` serves it only

@@ -9413,7 +9413,7 @@ public func FfiConverterTypeOutgoingAttachment_lower(_ value: OutgoingAttachment
  */
 public struct PairingCodeView: Equatable, Hashable {
     /**
-     * The eighteen digits (minted before the width changed: six).
+     * The six digits (minted before the width changed: eighteen).
      */
     public var code: String
     /**
@@ -9429,7 +9429,7 @@ public struct PairingCodeView: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * The eighteen digits (minted before the width changed: six).
+         * The six digits (minted before the width changed: eighteen).
          */code: String, 
         /**
          * The group the code opens.
@@ -20431,11 +20431,12 @@ public func pairingJoin(identityDir: String, relayUrl: String, code: String)asyn
         )
 }
 /**
- * Open a group with an eighteen-digit match code, to read out or type in.
+ * Open a group with a six-digit match code, to read out or type in.
  *
  * The code is registered with the relay, which keeps only its stretched
- * verifier: whoever types the code is let in, and the relay still cannot
- * read the code back out of its own database.
+ * verifier — keyed by a secret of its own, so a stolen database cannot be
+ * used to check a guess: whoever types the code is let in, and the relay
+ * still cannot read the code back out of its own database.
  */
 public func pairingNewCode(identityDir: String, relayUrl: String)async throws  -> PairingCodeView  {
     return
@@ -20680,7 +20681,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nia_mobile_checksum_func_pairing_join() != 60410) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_pairing_new_code() != 33365) {
+    if (uniffi_nia_mobile_checksum_func_pairing_new_code() != 44453) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_func_pairing_peers() != 60209) {

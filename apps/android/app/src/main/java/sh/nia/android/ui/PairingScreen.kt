@@ -39,7 +39,7 @@ import sh.nia.android.core.AppModel
  * Pairing, the way in for a phone that has no account
  * (`docs/plans/2026-12-02-device-pairing.md`).
  *
- * Two ways, either way round: show this device's eighteen-digit **match
+ * Two ways, either way round: show this device's six-digit **match
  * code**, or type another device's. There is nobody to approve — the code is
  * the permission. Whoever types the right code is let into the group, and the
  * group's key is agreed between the two devices (X25519), so the relay never
@@ -88,7 +88,7 @@ fun PairingScreen(model: AppModel, onPaired: () -> Unit) {
         Spacer(Modifier.height(36.dp))
         code?.let {
             Text(
-                it.chunked(6).joinToString(" "),
+                it.chunked(3).joinToString(" "),
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Medium,
                 fontFamily = FontFamily.Monospace,
@@ -129,7 +129,7 @@ fun PairingScreen(model: AppModel, onPaired: () -> Unit) {
                     }
                 }
             },
-            // (Eighteen digits, or the six of a code minted before the change.)
+            // (Six digits, or the eighteen of a code minted before the change.)
             enabled = (typed.length == 18 || typed.length == 6) && !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight),
             shapes = ButtonDefaults.shapes(),

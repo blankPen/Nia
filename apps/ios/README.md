@@ -50,7 +50,7 @@ Nia/
   Threads/     Sessions (foldable sidebar sections)/folder/search lists,
                cells, new-project folder browser
   Shell/       Tab bar (Sessions, Settings, search; "New session" accessory
-               with live summary), pairing (eighteen-digit match code)
+               with live summary), pairing (six-digit match code)
   Debug/       Transcript lab + hitch meter
 NiaLiveActivity/  Widget extension: the voice call's Live Activity (Dynamic
                Island + Lock Screen), with the orb's states exported from

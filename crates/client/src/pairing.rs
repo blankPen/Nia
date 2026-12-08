@@ -9,8 +9,7 @@
 //!
 //! - [`DeviceIdentity`] — the local key pair, its persistence, and the
 //!   short-lived EdDSA relay JWT that authenticates it at the relay.
-//! - [`MatchCode`] — the eighteen-digit code device A shows and device B
-//!   types.
+//! - [`MatchCode`] — the six-digit code device A shows and device B types.
 //!   It is a *ticket into a group*, not a key: the group key is agreed with
 //!   X25519, so a code that leaks buys a membership, never the contents.
 //! - [`GroupKey`] / [`WrappedKey`] — the symmetric end-to-end group key and its
@@ -43,22 +42,26 @@ pub const REGISTER_AUDIENCE: &str = "relay-register";
 
 /// Digits in a match code.
 ///
-/// Six digits were a million possibilities: the relay stores only a PBKDF2
-/// verifier, but a relay operator (or a leaked database) can enumerate a
-/// million guesses in minutes and then join as a new device — it needs no
-/// key, it just becomes a member and is handed the group key. Eighteen
-/// digits are 10^18 guesses, which no practical machine enumerates, so
-/// knowing the verifier no longer means knowing the code. The display
-/// groups them three by six; a six-digit code minted before this change is
-/// still accepted until it expires.
-pub const MATCH_CODE_DIGITS: usize = 18;
-/// The old width, still accepted when a device types a code it was shown
-/// before the upgrade.
-pub const LEGACY_MATCH_CODE_DIGITS: usize = 6;
+/// Six digits are a million possibilities — a code space small enough to
+/// enumerate. What stops the enumeration is not the width but *who can
+/// check a guess*: the relay stores `HMAC(pepper, PBKDF2(code, salt))`,
+/// where the pepper lives on the relay host and never in its database. A
+/// database on its own therefore holds no way to test a candidate — there
+/// is no oracle — so the space being small stops mattering, and a leaked
+/// relay database buys an attacker nothing.
+///
+/// The pepper is the relay's alone. The client still sends
+/// `PBKDF2(code, salt)` and never learns the pepper, so the relay still
+/// never holds a code and a client cannot forge a verifier.
+pub const MATCH_CODE_DIGITS: usize = 6;
+/// The width before the change: eighteen digits. Still accepted, so a code
+/// minted before the upgrade can still be joined until it expires.
+pub const LEGACY_MATCH_CODE_DIGITS: usize = 18;
 /// How many times the relay's verifier stretches a match code. The relay
 /// must check a typed code, so it can always test a guess; stretching only
-/// raises the cost per guess. The width of the code is what makes the
-/// search infeasible, not the iteration count.
+/// raises the cost per guess. What makes the search infeasible is the
+/// relay's pepper — a database alone cannot test a guess at all — not the
+/// iteration count.
 pub const MATCH_CODE_PBKDF2_ITERS: u32 = 120_000;
 
 /// Domain separation for the group key's HKDF.
@@ -365,7 +368,7 @@ struct DeviceFile {
     kex_secret: String,
 }
 
-/// An eighteen-digit match code: the ticket device B types to join the group
+/// A six-digit match code: the ticket device B types to join the group
 /// device A is opening.
 ///
 /// The code carries nothing but entropy. It is not a key, and it does not
@@ -375,11 +378,10 @@ struct DeviceFile {
 pub struct MatchCode(String);
 
 impl MatchCode {
-    /// A fresh code: eighteen digits, zero-padded.
+    /// A fresh code: six digits, zero-padded.
     ///
-    /// The width is the security property (see [`MATCH_CODE_DIGITS`]); the
-    /// tail of the 64-bit range that would make the last digits uneven is
-    /// rejected rather than taken modulo.
+    /// The tail of the 64-bit range that would make the last digits uneven
+    /// is rejected rather than taken modulo.
     pub fn generate() -> Self {
         const SPACE: u64 = 10u64.pow(MATCH_CODE_DIGITS as u32);
         let limit = (u64::MAX / SPACE) * SPACE;
@@ -396,8 +398,8 @@ impl MatchCode {
     }
 
     /// Parse a typed code. Spaces, dashes, and dots are fine — a code read
-    /// aloud is written down in groups. A six-digit code (minted before the
-    /// width changed) is still accepted until it expires.
+    /// aloud is written down in groups. An eighteen-digit code (minted
+    /// before the width changed) is still accepted until it expires.
     pub fn parse(text: &str) -> Result<Self> {
         let digits: String = text
             .chars()
@@ -415,8 +417,10 @@ impl MatchCode {
         }
     }
 
-    /// What the relay stores: the code stretched with a salt. The relay can
-    /// check a code against this and cannot read the code back out of it.
+    /// What the relay is given: the code stretched with a salt. The relay
+    /// keys this with a secret of its own before storing it, so the
+    /// database is no oracle — it cannot read the code back out of it, and
+    /// neither can whoever steals it.
     pub fn verifier(&self, salt: &[u8]) -> [u8; 32] {
         let mut out = [0u8; 32];
         pbkdf2_sha256(self.0.as_bytes(), salt, MATCH_CODE_PBKDF2_ITERS, &mut out);
@@ -1006,8 +1010,9 @@ impl GroupMember {
 /// Device A opens a group with a match code.
 ///
 /// The code is a ticket, not a key: the relay stores only its stretched
-/// verifier, and the group key is agreed later with X25519, so the relay
-/// cannot read the group's traffic even if it wants to.
+/// verifier — keyed by a secret of its own, so the database cannot be used
+/// to check a guess — and the group key is agreed later with X25519, so the
+/// relay cannot read the group's traffic even if it wants to.
 pub async fn register_code(
     relay_url: &str,
     device: &DeviceIdentity,
@@ -1619,7 +1624,7 @@ mod tests {
     // --- match code ------------------------------------------------------
 
     #[test]
-    fn a_match_code_is_eighteen_digits() {
+    fn a_match_code_is_six_digits() {
         let code = MatchCode::generate();
         assert_eq!(code.as_str().len(), MATCH_CODE_DIGITS);
         assert!(code.as_str().bytes().all(|byte| byte.is_ascii_digit()));
@@ -1627,17 +1632,15 @@ mod tests {
 
     #[test]
     fn a_match_code_is_read_back_the_way_it_was_spoken() {
-        let code = MatchCode::parse("472913284105736291").unwrap();
-        assert_eq!(code.as_str(), "472913284105736291");
-        assert_eq!(
-            MatchCode::parse(" 472 913 284 105 736 291 ").unwrap(),
-            code
-        );
-        assert_eq!(MatchCode::parse("472-913-284-105-736-291").unwrap(), code);
-        // A six-digit code shown before the width changed still reads back.
-        let legacy = MatchCode::parse("472913").unwrap();
-        assert_eq!(legacy.as_str(), "472913");
-        assert_eq!(MatchCode::parse(" 472 913 ").unwrap(), legacy);
+        let code = MatchCode::parse("472913").unwrap();
+        assert_eq!(code.as_str(), "472913");
+        assert_eq!(MatchCode::parse(" 472 913 ").unwrap(), code);
+        assert_eq!(MatchCode::parse("472-913").unwrap(), code);
+        // An eighteen-digit code shown before the width changed still reads
+        // back, so a device upgraded mid-pairing can still join.
+        let legacy = MatchCode::parse("472913284105736291").unwrap();
+        assert_eq!(legacy.as_str(), "472913284105736291");
+        assert_eq!(MatchCode::parse(" 472 913 284 105 736 291 ").unwrap(), legacy);
     }
 
     #[test]

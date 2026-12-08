@@ -3,7 +3,7 @@ import UIKit
 /// Pairing, the way in for a phone that has no account
 /// (`docs/plans/2026-12-02-device-pairing.md`).
 ///
-/// Two ways, either way round: show this device's eighteen-digit **match
+/// Two ways, either way round: show this device's six-digit **match
 /// code**,
 /// or type another device's. There is nobody to approve — the code is the
 /// permission. Whoever types the right code is let into the group, and the
@@ -165,11 +165,11 @@ final class PairingViewController: UIViewController {
         Task { @MainActor in
             do {
                 let view = try await app.newPairingCode()
-                // Eighteen digits, in rows of six: a code read aloud is said
+                // Six digits, in groups of three: a code read aloud is said
                 // in the same groups.
                 let digits = Array(view.code)
-                codeLabel.text = stride(from: 0, to: digits.count, by: 6)
-                    .map { String(digits[$0 ..< min($0 + 6, digits.count)]) }
+                codeLabel.text = stride(from: 0, to: digits.count, by: 3)
+                    .map { String(digits[$0 ..< min($0 + 3, digits.count)]) }
                     .joined(separator: " ")
                 hint.text = "Type this code on the other device. It works once, for ten minutes."
                 field.isHidden = true
@@ -187,9 +187,9 @@ final class PairingViewController: UIViewController {
 
     private func joinCode() {
         let text = (field.text ?? "").filter(\.isNumber)
-        // Eighteen digits, or the six of a code minted before the change.
-        guard text.count == 18 || text.count == 6 else {
-            errorLabel.text = "A match code is eighteen digits."
+        // Six digits, or the eighteen of a code minted before the change.
+        guard text.count == 6 || text.count == 18 else {
+            errorLabel.text = "A match code is six digits."
             return
         }
         errorLabel.text = ""

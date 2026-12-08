@@ -337,7 +337,7 @@ class AppModel(private val app: Application) {
     }.getOrNull()
 
     /**
-     * Open a group with an eighteen-digit match code, to read out or type in.
+     * Open a group with a six-digit match code, to read out or type in.
      * The code is registered with the relay, which keeps only its stretched
      * verifier: whoever types the code is let in, and the relay still cannot
      * read the code back out of its own database. (Six digits — a million

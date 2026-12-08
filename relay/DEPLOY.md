@@ -220,6 +220,26 @@ Copying the `.sqlite`, `-wal` and `-shm` files together works too, but stop the
 service first. Losing this file loses group membership; devices keep their own
 local data, so they can pair again.
 
+**One secret sits beside that file.** The relay keys the match-code verifiers
+it stores with a pepper — `HMAC-SHA256(pepper, PBKDF2(code, salt))` — and the
+pepper is not in the database. That is what makes a stolen backup useless: it
+holds no way to check a guess, so a six-digit code cannot be enumerated out of
+it. The pepper is read from `NIA_RELAY_PEPPER` (64 hex characters or base64),
+or from `<database>.pepper` (mode 0600) made on first run.
+
+Back the pepper up **apart from** the database. If one backup holds both, it
+is worth as much as the codes it protects, and the guarantee above is gone.
+Setting `NIA_RELAY_PEPPER` in the unit file keeps it out of the data
+directory entirely:
+
+```ini
+Environment=NIA_RELAY_PEPPER=<64 hex characters>
+```
+
+Rotating it invalidates the codes open at that moment (they live ten minutes)
+and nothing else: group membership and the group keys are between the
+devices, not the relay.
+
 ## Upgrading
 
 ```sh
@@ -232,6 +252,25 @@ The package version is independent of the app; devices do not need to match it
 `CREATE TABLE IF NOT EXISTS` at startup, so a restart on an existing database is
 safe. Back up first anyway — there is no down-migration if a future change
 rewrites a table.
+
+**0.4.0 — the match-code pepper.** This is the release that keys the stored
+verifiers. Upgrading is the point at which a stolen database stops being a code
+oracle, so upgrade the relay **before** the apps that show six digits: an old
+app's eighteen-digit codes keep working against 0.4.0, while a six-digit code
+registered on an older relay is stored unkeyed and can be enumerated out of a
+backup.
+
+Two things to know at the switch:
+
+- Codes open at that moment stop verifying (their rows hold the old, unkeyed
+  verifier). They live ten minutes anyway — ask for a fresh one.
+- The pepper file appears beside the database on first start
+  (`<database>.pepper`, mode 0600). Move it out of the data directory, or set
+  `NIA_RELAY_PEPPER` in the unit instead — see "Data and backup".
+
+`GET /health` answers the running version, so a relay that still says `0.3.x`
+is the thing to look at when a pairing is refused. Devices already paired are
+unaffected: membership and group keys are between the devices, not the relay.
 
 Rolling back is the same command with `nia-relay@<previous>`.
 

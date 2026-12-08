@@ -2,6 +2,7 @@
 // authorization, and the unchanged Workers wire protocol.
 
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import { openDatabase } from "../src/db.ts";
 import { handlePairRequest, resetClaimLimiter, type PairContext } from "../src/pair-routes.ts";
@@ -27,7 +28,7 @@ async function paired(): Promise<Paired> {
   const db = openDatabase(":memory:");
   resetClaimLimiter(db);
   const now = { value: NOW };
-  const ctx: PairContext = { db, now: () => now.value };
+  const ctx: PairContext = { db, now: () => now.value, pepper: randomBytes(32) };
   const a = newDevice();
   const b = newDevice();
   handlePairRequest(ctx, {
@@ -174,7 +175,7 @@ describe("registry room authorization", () => {
     const db = openDatabase(":memory:");
     resetClaimLimiter(db);
     const now = { value: NOW };
-    const ctx: PairContext = { db, now: () => now.value };
+    const ctx: PairContext = { db, now: () => now.value, pepper: randomBytes(32) };
     handlePairRequest(ctx, {
       method: "POST",
       path: "/pair/register",
