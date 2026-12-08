@@ -57,6 +57,9 @@ local locale = require("@self/locale")
 local SessionRow = require("@self/session_row")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
+-- (Cutting text whole: at character boundaries, never between the bytes of
+-- one character. The default's ds/text_cut, which this layout keeps.)
+local TextCut = require("@self/text_cut")
 -- (Which field has the keyboard, for the app's rules: ds/focus.)
 local Focus = require("@self/focus")
 
@@ -1978,7 +1981,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 									return hue() or "gray"
 								end,
 								ui.text {
-									string.upper(string.sub(p.name, 1, 1)),
+									TextCut.upper(TextCut.first(p.name)),
 									text_size = "$font.size.xs",
 									weight = "$font.weight.semibold",
 								},
@@ -3421,7 +3424,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				sections_edit(function(all: { Section }): { Section }
 					for _, other in all do
 						if other.id == id then
-							other.name = string.sub(v, 1, 120)
+							other.name = TextCut.head(v, 120)
 						end
 					end
 					return all
@@ -4665,7 +4668,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 								QUIET,
 								ui.text {
 									function(): string
-										return string.upper(string.sub(name(), 1, 1))
+										return TextCut.upper(TextCut.first(name()))
 									end,
 									text_size = "$font.size.xs",
 									weight = "$font.weight.semibold",
