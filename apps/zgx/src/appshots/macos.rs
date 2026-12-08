@@ -1,5 +1,3 @@
-// (objc 0.2's `msg_send!` names a `cargo-clippy` feature this crate hasn't.)
-#![allow(unexpected_cfgs)]
 //! Appshots on macOS: ported from the shipping app (crates/ui/src/appshots/
 //! macos.rs) with its capture, its window choice, its accessibility walk and
 //! its global shortcut unchanged; only the edges differ (a callback for the
@@ -12,7 +10,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use block::ConcreteBlock;
+use block2::RcBlock;
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
@@ -610,13 +608,13 @@ pub(super) fn foreground_after_capture() {
             msg_send![class!(NSWorkspaceOpenConfiguration), configuration];
         let _: () = msg_send![configuration, setActivates: 1i8];
         let _: () = msg_send![configuration, setCreatesNewApplicationInstance: 0i8];
-        let completion = ConcreteBlock::new(|_app: *mut Object, error: *mut Object| {
+        let completion = RcBlock::new(|_app: *mut c_void, error: *mut c_void| {
             if !error.is_null() {
                 eprintln!("nia-zgx: couldn't bring Nia forward after an Appshot");
             }
-        })
-        .copy();
-        let _: () = msg_send![workspace, openApplicationAtURL: url configuration: configuration completionHandler: &*completion];
+        });
+        let completion: *mut Object = RcBlock::as_ptr(&completion).cast();
+        let _: () = msg_send![workspace, openApplicationAtURL: url configuration: configuration completionHandler: completion];
     }
 }
 
@@ -662,14 +660,15 @@ fn capture_with_screen_capture_kit(
     };
 
     let (content_tx, content_rx) = std::sync::mpsc::sync_channel(1);
-    let content_block = ConcreteBlock::new(move |content: *mut Object, error: *mut Object| {
+    let content_block = RcBlock::new(move |content: *mut c_void, error: *mut c_void| {
         let result = unsafe {
             if !content.is_null() {
+                let content = content as *mut Object;
                 let retained: *mut Object = msg_send![content, retain];
                 Ok(retained as usize)
             } else {
                 Err(ns_error_message(
-                    error,
+                    error as *mut Object,
                     "ScreenCaptureKit could not enumerate windows",
                 ))
             }
@@ -679,14 +678,14 @@ fn capture_with_screen_capture_kit(
         {
             unsafe { CFRelease((content as *const c_void).cast()) };
         }
-    })
-    .copy();
+    });
+    let content_block: *mut Object = RcBlock::as_ptr(&content_block).cast();
     unsafe {
         let _: () = msg_send![
             shareable_class,
             getShareableContentExcludingDesktopWindows: 1i8
             onScreenWindowsOnly: 0i8
-            completionHandler: &*content_block
+            completionHandler: content_block
         ];
     }
     let content = content_rx
@@ -717,7 +716,7 @@ fn capture_with_screen_capture_kit(
     }
 
     let (image_tx, image_rx) = std::sync::mpsc::sync_channel(1);
-    let image_block = ConcreteBlock::new(move |image: *mut c_void, error: *mut Object| {
+    let image_block = RcBlock::new(move |image: *mut c_void, error: *mut c_void| {
         let result = unsafe {
             if !image.is_null() {
                 // The completion owns the image only for this call. A CGImage
@@ -725,7 +724,7 @@ fn capture_with_screen_capture_kit(
                 core_foundation::base::CFRetain(image.cast()) as usize
             } else {
                 let _ = image_tx.send(Err(ns_error_message(
-                    error,
+                    error as *mut Object,
                     "ScreenCaptureKit returned no screenshot",
                 )));
                 return;
@@ -734,14 +733,14 @@ fn capture_with_screen_capture_kit(
         if image_tx.send(Ok(result)).is_err() {
             unsafe { CFRelease((result as *const c_void).cast()) };
         }
-    })
-    .copy();
+    });
+    let image_block: *mut Object = RcBlock::as_ptr(&image_block).cast();
     unsafe {
         let _: () = msg_send![
             manager_class,
             captureImageWithFilter: filter
             configuration: configuration
-            completionHandler: &*image_block
+            completionHandler: image_block
         ];
     }
     let image_result = image_rx

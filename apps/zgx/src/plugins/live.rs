@@ -281,6 +281,9 @@ pub struct Overlay {
 /// `.live` as `.nia` with template `id` on top, leaving out the template's
 /// `failed` files (Nia's show in their place) and the paths never templated.
 /// Nia's own alone for `BUILTIN`, or `whole_failed`. How many files changed.
+/// (`id`'s files read from the templates' own folder: a copy's are taken
+/// with `compose_from`.)
+#[cfg(test)]
 pub fn compose(templates: &Path, id: &str, failed: &BTreeSet<String>, whole_failed: bool) -> std::io::Result<(usize, Overlay)> {
     compose_from(templates, id, &templates.join(id), failed, whole_failed)
 }

@@ -161,8 +161,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback"] }
 # Appshots (src/appshots/macos.rs, the shipping app's capture, ported): its
 # CoreGraphics window list and capture, Carbon hot key, AX walk and blocks.
+# (A block is a completion handler the system copies: `block2`'s, whose
+# closures are heap blocks, where the shipping app's `block` — unmaintained,
+# and code rustc will one day refuse — made stack blocks to copy.)
 objc = "0.2"
-block = "0.1"
+block2 = "0.6"
 core-foundation = "0.10"
 core-graphics = { version = "0.24", features = ["elcapitan", "highsierra", "link"] }
 foreign-types = "0.5"

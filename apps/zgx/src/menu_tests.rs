@@ -196,7 +196,7 @@ fn shell() -> TestApp {
 
 fn composer_place() -> TestApp {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/composer_place_fixture.luau");
-    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, path));
+    let app = TestApp::new(|runtime| ScriptHost::new(runtime, path));
     app.ui.scene.borrow_mut().resize(1000., 600.);
     app.frames(10);
     app.host

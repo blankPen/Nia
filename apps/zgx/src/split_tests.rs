@@ -1479,13 +1479,6 @@ fn costs_of_v2_inset_and_v3_measured() {
 
 // ── Dragging a column's edge ───────────────────────────────────────────────
 
-/// A text node's box: the first line of the tree under `scope` holding
-/// `words`.
-fn text_box(app: &mut TestApp, scope: &str, words: &str) -> Option<Rect> {
-    let node = app.target(&format!("{scope} >> ~\"{words}\"")).ok()?;
-    Some(app.ui.scene.borrow().bounds(node))
-}
-
 /// The sidebar's edge dragged `by` points, a move a frame, then let go:
 /// `watch` read after each frame of it.
 fn drag_sidebar<T>(app: &mut TestApp, by: f32, mut watch: impl FnMut(&mut TestApp) -> T) -> Vec<T> {
@@ -1942,7 +1935,7 @@ fn live_reflow_measured() {
         let _ = std::fs::remove_dir_all(&at);
         std::fs::rename(compose(&t, id), &at).unwrap();
         let fixture = at.join("shell_fixture.luau");
-        let mut say = |what: String| eprintln!("REFLOW {label} {what}");
+        let say = |what: String| eprintln!("REFLOW {label} {what}");
         // A panel toggle over a chat of visuals, and over a long chat.
         let mut app = mount_visuals(&fixture, &scratch(&format!("rv-{label}")), 1500.);
         open(&mut app, "Fix the build");

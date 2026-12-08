@@ -14,7 +14,7 @@ const FIELD: &str = "role:textbox \"Message\"";
 
 fn mount() -> TestApp {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/chat_fixture.luau");
-    let mut app = TestApp::with_desktop(|runtime| ScriptHost::new(runtime, path));
+    let app = TestApp::with_desktop(|runtime| ScriptHost::new(runtime, path));
     app.ui.scene.borrow_mut().resize(900., 700.);
     app.frames(30);
     assert!(app.host.run_command("go_home"), "the fixture goes home");
