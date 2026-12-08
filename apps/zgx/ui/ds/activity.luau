@@ -29,6 +29,7 @@ local locale = require("@self/locale")
 local ReplyPicture = require("@self/reply_picture")
 local FoldButton = require("@self/fold_button")
 local Tooltip = require("@self/tooltip")
+local TextCut = require("@self/text_cut")
 
 -- (`git`: a checkout's own steps, a clone and the like.)
 export type Kind = "exec" | "read" | "edit" | "write" | "search" | "glob" | "web" | "todo" | "agent" | "thought" | "git"
@@ -198,7 +199,7 @@ local function summary(tools: { Tool }): string
 		table.insert(parts, locale.s("ds.activity.failed", { n = tostring(failed) }))
 	end
 	local s = table.concat(parts, " · ")
-	return string.upper(string.sub(s, 1, 1)) .. string.sub(s, 2)
+	return TextCut.capitalize(s)
 end
 
 -- What a row's line says of its tool, on one line whatever it was given

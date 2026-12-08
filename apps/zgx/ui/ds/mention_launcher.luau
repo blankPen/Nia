@@ -13,6 +13,7 @@ local Menu = require("@self/menu")
 local Kbd = require("@self/kbd")
 local Tile = require("@self/tile")
 local locale = require("@self/locale")
+local TextCut = require("@self/text_cut")
 
 local M = {}
 
@@ -145,6 +146,12 @@ local function title(label: string, query: string, keep_ext: boolean): Node
 	local s, e = nil, nil
 	if query ~= "" then
 		s, e = string.find(string.lower(label), string.lower(query), 1, true)
+		-- (A label or a query cut inside a character upstream matches on
+		-- bytes: the parts either side of it would then split a character
+		-- in two, which the window shows as U+FFFD. Left unbolded instead.)
+		if s and e and (not TextCut.starts(label, s) or not TextCut.starts(label, e + 1)) then
+			s, e = nil, nil
+		end
 	end
 	local look = { text_size = "$font.size.md", color = "$text.primary" }
 	local at = if keep_ext then extension(label) else nil

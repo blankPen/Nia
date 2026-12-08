@@ -30,6 +30,8 @@ local boundary = require("@app/screens/shell/boundary")
 local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
+-- (A title cut to 200 characters, never to 200 bytes of one.)
+local text_cut = require("@ds/text_cut")
 local activity = require("@app/screens/shell/activity")
 
 export type Props = {
@@ -344,7 +346,7 @@ local narrow = ui.computed(function(): Narrow?
 		return nil
 	end
 	local named = filter_by:get()
-	local by = if type(named) == "string" and named ~= "" then string.sub(named, 1, 40) else locale.s("shell.sidebar.filter.a_plugin")
+	local by = if type(named) == "string" and named ~= "" then text_cut.head(named, 40) else locale.s("shell.sidebar.filter.a_plugin")
 	return { statuses = statuses, words = words, by = by }
 end)
 -- How the notice names each state (shell.sidebar.filter.state.<word>).
@@ -1742,7 +1744,7 @@ local function rename_dialog(): Node
 		renaming:set(nil)
 		rename_open:set(false)
 		if id and title ~= "" then
-			sessions.rename(id, string.sub(title, 1, 200))
+			sessions.rename(id, text_cut.head(title, 200))
 		end
 	end
 	return ds.Dialog {
@@ -1849,7 +1851,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 				M.card:set(c)
 			end,
 		on_rename = function(id: string, title: string)
-			sessions.rename(id, string.sub(title, 1, 200))
+			sessions.rename(id, text_cut.head(title, 200))
 		end,
 	}
 	if props.island then

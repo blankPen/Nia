@@ -23,6 +23,8 @@ local host = require("@app/screens/settings/host")
 local search = require("@app/screens/settings/search")
 local sessions = require("@account/sessions")
 local visits = require("@app/screens/settings/visits")
+-- (An error cut to 160 characters, never to 160 bytes of one.)
+local text_cut = require("@ds/text_cut")
 
 local M = {}
 
@@ -94,8 +96,8 @@ local function friendly(err: string?): string
 		return ui.t("settings.mcp.error.offline"):get()
 	end
 	local first = string.match(err, "^[^\n]*") or err
-	if #first > 160 then
-		first = string.sub(first, 1, 157) .. "…"
+	if (utf8.len(first) or #first) > 160 then
+		first = text_cut.head(first, 157) .. "…"
 	end
 	return ui.t("settings.mcp.error.detail", { detail = first }):get()
 end
