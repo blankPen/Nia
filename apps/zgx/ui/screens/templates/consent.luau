@@ -27,6 +27,8 @@
 
 local ds = require("@ds")
 local words = require("@screens/plugins/words")
+-- (A key cut to 12 characters, never to 12 bytes of one.)
+local text_cut = require("@ds/text_cut")
 
 local M = {}
 
@@ -61,7 +63,7 @@ end
 -- The signing key, short: enough to tell two apart.
 local function short(key: string?): string
 	local k = key or ""
-	return if #k > 12 then `{string.sub(k, 1, 12)}…` else k
+	return if #k > 12 then `{text_cut.head(k, 12)}…` else k
 end
 
 -- A line of facts: its glyph, its words, and the words under them.

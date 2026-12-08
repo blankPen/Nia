@@ -52,6 +52,7 @@ local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 -- (Which field has the keyboard, for the app's rules: ds/focus.)
 local Focus = require("@self/focus")
+local TextCut = require("@self/text_cut")
 
 -- A session, as its row in the sidebar's regular density shows it: its
 -- agent, its state (or when it last moved), its pull request, its project,
@@ -278,10 +279,12 @@ end
 -- Each letter of `term` at the next word's start that has it, in order;
 -- nil if some letter starts no word after the last.
 local function acronym(field: string, term: string): { number }?
-	local out = table.create(#term, 0)
+	-- (A letter is a character, not a byte: a Chinese one is three bytes,
+	-- and a byte found in the field may sit in the middle of a character.)
+	local letters = TextCut.chars(term)
+	local out = table.create(#letters, 0)
 	local from = 1
-	for k = 1, #term do
-		local c = string.sub(term, k, k)
+	for k, c in letters do
 		local found: number? = nil
 		local p = from
 		while true do
@@ -312,7 +315,11 @@ end
 -- in order, scattered (at most 0.8: words' starts and runs count, a
 -- spread-out match is none). One letter matches only a word's start.
 local function match(field: string, term: string): (number, { number }?)
-	local n = #term
+	-- (A letter is a character, not a byte: a Chinese one is three bytes,
+	-- and the letters' places in the field are where their characters
+	-- start.)
+	local letters = TextCut.chars(term)
+	local n = #letters
 	local at, best = 1, 0
 	local where: number? = nil
 	while true do
@@ -336,8 +343,9 @@ local function match(field: string, term: string): (number, { number }?)
 		end
 	end
 	if where then
-		local out = table.create(n, 0)
-		for k = 0, n - 1 do
+		-- (The whole of the term, bytes and all: the run is what matched.)
+		local out = table.create(#term, 0)
+		for k = 0, #term - 1 do
 			out[k + 1] = where + k
 		end
 		return best, out
@@ -348,24 +356,30 @@ local function match(field: string, term: string): (number, { number }?)
 	-- Scattered: plainly in order, each letter at the next place it is.
 	local out = table.create(n, 0)
 	local from = 1
-	for k = 1, n do
-		local i = string.find(field, string.sub(term, k, k), from, true)
+	for k, c in letters do
+		local i = string.find(field, c, from, true)
 		if not i then
 			return 0, nil
 		end
 		out[k] = i
 		from = i + 1
 	end
-	-- Spread out: noise, not a match.
-	if out[n] - out[1] + 1 > n * 4 then
+	-- Spread out: noise, not a match (how far apart, in characters).
+	local span = TextCut.count(field, out[n]) - TextCut.count(field, out[1]) + 1
+	if span > n * 4 then
 		return 0, nil
 	end
 	local starts, runs = 0, 0
 	for k, i in out do
 		if is_start(field, i) then
 			starts += 1
-		elseif k > 1 and out[k - 1] == i - 1 then
-			runs += 1
+		elseif k > 1 then
+			-- (The letter before this one ended where this one starts: a run
+			-- of them, a character or more of one.)
+			local _, to = TextCut.span(field, out[k - 1])
+			if to and to + 1 == i then
+				runs += 1
+			end
 		end
 	end
 	return 0.3 + 0.5 * math.min(1, (starts + runs * 0.6) / n), out
@@ -440,8 +454,9 @@ local function terms_of(q: string): { Term }
 	local out: { Term } = {}
 	for word in string.gmatch(string.lower(q), "%S+") do
 		local parts = {}
-		for k = 1, #word do
-			local c = string.sub(word, k, k)
+		-- (A letter is a character, not a byte: a pattern of the bytes of a
+		-- Chinese character matches it whole, or nowhere.)
+		for _, c in TextCut.chars(word) do
 			table.insert(parts, if string.find(c, "%p") then "%" .. c else c)
 		end
 		-- (One letter matches only a word's start: looked for among the
@@ -551,7 +566,14 @@ local function marked(text: string, at: { number }?, style: TextStyle): Node
 	end
 	local on: { [number]: boolean } = {}
 	for _, i in at do
-		on[i] = true
+		-- (A match is a character, not a byte: the character it lands on is
+		-- marked whole, so no piece of a Chinese one is shown as U+FFFD.)
+		local from, to = TextCut.span(text, i)
+		if from and to then
+			for k = from, to do
+				on[k] = true
+			end
+		end
 	end
 	local clip, inner = ui.ref(), ui.ref()
 	local rich: RichProps = {
@@ -2000,7 +2022,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		},
 		ui.text {
 			function(): string
-				return string.upper(note().title)
+				return TextCut.upper(note().title)
 			end,
 			font = "$font.mono",
 			text_size = "$font.size.xs",

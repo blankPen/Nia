@@ -60,6 +60,7 @@ local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 -- (Which field has the keyboard, for the app's rules: ds/focus.)
 local Focus = require("@self/focus")
+local TextCut = require("@self/text_cut")
 
 export type Status = "modified" | "added" | "untracked" | "renamed" | "deleted" | "conflict" | "ignored"
 
@@ -543,8 +544,9 @@ local function matched(lower: string, q: string): { number }?
 	end
 	local out: { number } = {}
 	local at = 1
-	for i = 1, #q do
-		local c = string.sub(q, i, i)
+	-- (A letter is a character, not a byte: a byte of a Chinese one may
+	-- sit in the middle of a character, and the match would then cut it.)
+	for _, c in TextCut.chars(q) do
 		local f = string.find(lower, c, at, true)
 		if not f then
 			return nil
@@ -1985,7 +1987,14 @@ local function component(props: Props): Node
 			local spans: RichProps = {}
 			local mark: { [number]: boolean } = {}
 			for _, w in where do
-				mark[w] = true
+				-- (The character a match lands on is marked whole, so no
+				-- piece of a Chinese one is shown as U+FFFD.)
+				local from, to = TextCut.span(n.name, w)
+				if from and to then
+					for k = from, to do
+						mark[k] = true
+					end
+				end
 			end
 			local run, run_on = "", false
 			local function flush()

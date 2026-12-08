@@ -32,6 +32,7 @@ local control = require("@self/control")
 local status = require("@self/status")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
+local TextCut = require("@self/text_cut")
 local Tooltip = require("@self/tooltip")
 -- Side chats and subagents listed as the sidebar lists sessions.
 local SessionRow = require("@self/session_row")
@@ -804,7 +805,7 @@ function M.Lanes(props: LanesProps): Node
 					lead = function(badge: () -> any): Node
 						if g.kind == "project" then
 							return SessionRow.tile(ui.text {
-								string.upper(string.sub(g.name, 1, 1)),
+								TextCut.upper(TextCut.first(g.name)),
 								text_size = "$font.size.xs",
 								weight = "$font.weight.semibold",
 							}, badge, g.hue or "gray", g.src, g.emoji, g.project)

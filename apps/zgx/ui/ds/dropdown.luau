@@ -21,6 +21,7 @@ local PrivateText = require("@self/private_text")
 local Avatar = require("@self/avatar")
 local Text = require("@self/text")
 local Tile = require("@self/tile")
+local TextCut = require("@self/text_cut")
 local ascii = require("@self/ascii")
 local Menu = require("@self/menu")
 local Skeleton = require("@self/skeleton")
@@ -341,7 +342,7 @@ local function tile(item: Item, style: RowStyle?): Node?
 		items = "center",
 		justify = "center",
 		ui.text {
-			string.upper(string.sub(label, 1, 1)),
+			TextCut.upper(TextCut.first(label)),
 			font = "$font.mono",
 			text_size = "$font.size.xs",
 			weight = "$font.weight.semibold",
@@ -1656,7 +1657,7 @@ return ui.component(function(props: Props): Node
 							},
 							ui.text {
 								function(): string
-									return string.upper(control.text(said().title) or "")
+									return TextCut.upper(control.text(said().title) or "")
 								end,
 								font = "$font.mono",
 								text_size = "$font.size.xs",

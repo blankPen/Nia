@@ -1,0 +1,87 @@
+-- Cutting text whole (ds/text_cut): a cut lands on a character's boundary,
+-- never between its bytes. Luau strings are bytes, and a half character
+-- reaches the window as U+FFFD.
+
+local cut = require("@ds/text_cut")
+
+local TITLE = "错误警示条增加复制功能"
+-- (`加` is E5 8A A0: the two bytes a cut upstream would leave of it.)
+local DAMAGED = string.char(0x8A, 0xA0) .. "复制功能"
+
+test("text cut: a cut on a boundary keeps so many characters", function()
+	expect(cut.head(TITLE, 1)).to_be("错")
+	expect(cut.head(TITLE, 5)).to_be("错误警示条")
+	expect(cut.head(TITLE, 0)).to_be("")
+	expect(cut.head(TITLE, 99)).to_be(TITLE)
+	expect(cut.head("", 3)).to_be("")
+end)
+
+test("text cut: a string already cut is shown whole, not as U+FFFD", function()
+	expect(cut.head(DAMAGED, 2)).to_be("复制")
+	expect(cut.head(DAMAGED, 99)).to_be("复制功能")
+	expect(cut.head("复制功能" .. string.char(0xE5), 99)).to_be("复制功能")
+	expect(cut.head(DAMAGED, 99):find("\u{FFFD}", 1, true)).to_be_nil()
+end)
+
+test("text cut: the first character, in characters as in bytes", function()
+	expect(cut.first(TITLE)).to_be("错")
+	expect(cut.first(DAMAGED)).to_be("复")
+	expect(cut.first("abc")).to_be("a")
+	expect(cut.first("")).to_be("")
+	expect(cut.first("🙂x")).to_be("🙂")
+	-- (A lead byte the string's end cuts off is no character at all.)
+	expect(cut.first(string.char(0xE5))).to_be("")
+end)
+
+test("text cut: capitalizing changes its first character alone", function()
+	expect(cut.capitalize("ran 3 commands · read 2 files")).to_be("Ran 3 commands · read 2 files")
+	expect(cut.capitalize("错误警示条 added")).to_be("错误警示条 added")
+	expect(cut.capitalize(string.char(0x8A) .. "错")).to_be("错")
+end)
+
+test("text cut: upper-casing changes letters, never the bytes of anything else", function()
+	expect(cut.upper("nia shell")).to_be("NIA SHELL")
+	expect(cut.upper("错误警示条 add 复制")).to_be("错误警示条 ADD 复制")
+	expect(cut.upper(cut.first(TITLE))).to_be("错")
+end)
+
+test("text cut: a boundary is a lead byte, or either end", function()
+	expect(cut.starts(TITLE, 1)).to_be(true)
+	expect(cut.starts(TITLE, 2)).to_be(false)
+	expect(cut.starts(TITLE, 4)).to_be(true)
+	expect(cut.starts(TITLE, #TITLE)).to_be(false)
+	expect(cut.starts(TITLE, #TITLE + 1)).to_be(true)
+end)
+
+test("text cut: a character's bytes are found from any of them", function()
+	local from, to = cut.span(TITLE, 1)
+	expect(from).to_be(1)
+	expect(to).to_be(3)
+	-- (From inside it: the whole character, never a part of it.)
+	local a, b = cut.span(TITLE, 2)
+	expect(a).to_be(1)
+	expect(b).to_be(3)
+	local c, d = cut.span(TITLE, 4)
+	expect(c).to_be(4)
+	expect(d).to_be(6)
+	-- (Past the end: no character at all.)
+	local e, f = cut.span(TITLE, #TITLE + 1)
+	expect(e).to_be_nil()
+	expect(f).to_be_nil()
+end)
+
+test("text cut: characters come whole, a letter is not a byte", function()
+	expect(cut.chars("abc")).to_equal({ "a", "b", "c" })
+	expect(cut.chars("错误")).to_equal({ "错", "误" })
+	expect(cut.chars("a错b")).to_equal({ "a", "错", "b" })
+	expect(cut.chars("")).to_equal({})
+	expect(cut.chars("🙂")).to_equal({ "🙂" })
+end)
+
+test("text cut: characters are counted as characters, not as bytes", function()
+	expect(cut.count(TITLE, 1)).to_be(0)
+	expect(cut.count(TITLE, 4)).to_be(1)
+	expect(cut.count(TITLE, 7)).to_be(2)
+	expect(cut.count(TITLE, #TITLE + 1)).to_be(11)
+	expect(cut.count("abc", 2)).to_be(1)
+end)
