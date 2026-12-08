@@ -486,8 +486,7 @@ mod tests {
 
     #[test]
     fn a_settings_file_keeps_its_other_keys_and_a_broken_one_is_left_alone() {
-        let dir = std::env::temp_dir().join(format!("zgx-ui-settings-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-ui-settings-test-{}", std::process::id())));
         let path = dir.join("ui-settings.json");
         let mut changes = serde_json::Map::new();
         changes.insert("notificationsEnabled".into(), Json::Bool(false));
@@ -510,9 +509,8 @@ mod tests {
 
     #[test]
     fn a_background_image_is_kept_as_a_copy_and_forgotten_only_there() {
-        let dir = std::env::temp_dir().join(format!("zgx-wallpaper-test-{}", std::process::id()));
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-wallpaper-test-{}", std::process::id())));
         let kept_dir = dir.join("kept");
-        std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Orange.PNG");
         let mut png = Vec::new();
         {

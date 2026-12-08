@@ -693,8 +693,7 @@ mod tests {
     #[cfg(feature = "beta")]
     #[test]
     fn a_beta_build_manages_nia_app_s_engine() {
-        let dir = std::env::temp_dir().join(format!("zgx-beta-engine-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-beta-engine-{}", std::process::id())));
         let macos = dir.join("Nia.app/Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
         let exe = macos.join("nia");

@@ -71,8 +71,7 @@ local shown = ui.text {{ id = "out", function() return out:get() end }}
 
 /// `code` as the plugin `plug`'s, naming `hosts` in its manifest.
 fn as_plugin(code: &str, hosts: &[&str]) -> TestApp {
-    let dir = std::env::temp_dir().join(format!("zgx-plugin-network-{}-{:?}", std::process::id(), std::thread::current().id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_scratch::kept(std::env::temp_dir().join(format!("zgx-plugin-network-{}-{:?}", std::process::id(), std::thread::current().id())));
     let entry = dir.join("init.luau");
     std::fs::write(&entry, format!("{code}\nui.contribute(\"bar\", shown)")).unwrap();
     let hosts: Vec<String> = hosts.iter().map(|h| h.to_string()).collect();

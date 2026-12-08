@@ -15,10 +15,7 @@ use zgx_script::{Script, ScriptHost, Value};
 use super::{app_action, app_async_action, app_function};
 
 fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("zgx-plugin-gate-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-plugin-gate-{name}-{}", std::process::id())))
 }
 
 fn write(dir: &std::path::Path, rel: &str, text: &str) -> PathBuf {

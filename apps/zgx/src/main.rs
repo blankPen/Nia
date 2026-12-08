@@ -149,6 +149,9 @@ mod long_thread_tests;
 mod editor_scroll_tests;
 #[cfg(test)]
 mod i18n_tests;
+// (The scratch directories and files tests make, gone when they end.)
+#[cfg(test)]
+mod test_scratch;
 mod updates;
 #[cfg(test)]
 mod visuals_tests;

@@ -265,8 +265,7 @@ fn fake_github(host: &ScriptHost, id: &str, world: World, heard: Heard) {
     });
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("zgx-gh-test-db-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::test_scratch::spot(std::env::temp_dir().join(format!("zgx-gh-test-db-{}-{n}", std::process::id())));
     let path = super::db::path_in(&dir, id).unwrap();
     host.async_action(format!("plugin.{id}.db"), move |asked: zgx_script::Value| {
         let json: serde_json::Value = serde_json::from_str(&asked.to_json()).unwrap_or_default();
@@ -781,9 +780,7 @@ fn the_sidebar_never_scrolls_back_as_pull_requests_arrive() {
 /// fail on the design before.)
 fn counting_watch() -> Item {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins-builtin/github");
-    let dir = std::env::temp_dir().join(format!("zgx-counting-watch-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-counting-watch-{}", std::process::id())));
     struct At(PathBuf);
     impl At {
         fn path(&self) -> &Path {
@@ -2112,8 +2109,7 @@ fn wallpaper_gpu_memory() {
     }
     // A camera's photo, 4032 × 3024: as picked, then as it's kept now (no
     // larger than covering the screen it's shown on, here the render's).
-    let dir = std::env::temp_dir().join(format!("zgx-wallpaper-gpu-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-wallpaper-gpu-{}", std::process::id())));
     let photo = dir.join("photo.png");
     let (pw, ph) = (4032u32, 3024u32);
     let mut raw = Vec::with_capacity((pw * ph * 4) as usize);
@@ -2182,8 +2178,7 @@ fn greeter_reads_its_settings_and_hears_each_change() {
     assert_eq!(app.error(), None, "the shell with Greeter failed");
     // Its values as the bridge publishes them: the manifest's defaults,
     // then what's set on its page (kept by the book, as the bridge keeps it).
-    let dir = std::env::temp_dir().join(format!("zgx-greeter-settings-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::test_scratch::spot(std::env::temp_dir().join(format!("zgx-greeter-settings-{}", std::process::id())));
     let mut book = settings::Book::new(Some(dir.clone()));
     let snapshot = PathBuf::from(items[0].json["snapshot"].as_str().unwrap());
     book.sync(&[settings::On { id: "settings-demo".into(), name: "Greeter".into(), hash: "h1".into(), builtin: false }], |_| settings::manifest_in(&snapshot));
@@ -2235,8 +2230,7 @@ fn a_plugin_s_icon_is_the_svg_in_its_folder_and_nothing_outside_it() {
     assert!(svg.trim_start().starts_with("<svg"), "{svg}");
     // One naming nothing, or a file outside its folder, has none.
     assert!(super::icon_svg(&example("focus").json).is_none());
-    let dir = std::env::temp_dir().join(format!("zgx-icon-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-icon-test-{}", std::process::id())));
     std::fs::write(dir.join("icon.png"), "png").unwrap();
     for icon in ["../secret.svg", "/etc/x.svg", "icon.png", ""] {
         std::fs::write(dir.join("nia-plugin.json"), json!({ "id": "p", "icon": icon }).to_string()).unwrap();
@@ -2534,9 +2528,7 @@ fn the_design_system_lent_to_a_plugin_has_nia_s_words_from_the_first_load() {
     // A plugin loads before the app's script: the lent design system finds
     // Nia's catalog loaded (lend_design_system's script), and follows
     // the language chosen.
-    let dir = std::env::temp_dir().join(format!("zgx-lent-ds-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-lent-ds-{}", std::process::id())));
     std::fs::write(
         dir.join("nia-plugin.json"),
         r#"{ "id": "lent-words", "name": "Lent words", "entry": "init.luau", "permissions": ["ui.add"] }"#,

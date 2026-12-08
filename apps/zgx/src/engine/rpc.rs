@@ -740,8 +740,7 @@ mod tests {
     fn engine_answering(answer: Option<Value>) -> (u16, std::path::PathBuf) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let dir = std::env::temp_dir().join(format!("zgx-ask-now-{port}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-ask-now-{port}-{}", std::process::id())));
         std::fs::write(dir.join("ipc-token"), "token").unwrap();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();

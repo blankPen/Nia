@@ -29,10 +29,7 @@ fn launch(storage: &Path) -> TestApp {
 }
 
 fn storage(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("zgx-waiting-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-waiting-{name}-{}", std::process::id())))
 }
 
 /// How many times the tree says `words`.

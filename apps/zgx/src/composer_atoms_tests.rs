@@ -710,8 +710,7 @@ fn typing_with_inline_chips_in_a_long_draft_costs_what_a_short_one_does() {
 
 #[test]
 fn nia_v2_composer_has_mention_tabs_and_inline_chips() {
-    let root = std::env::temp_dir().join(format!("zgx-composer-v2-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::test_scratch::spot(std::env::temp_dir().join(format!("zgx-composer-v2-{}", std::process::id())));
     let t = root.join("templates");
     crate::plugins::live::sync_nia(&ui_dir(), &t).unwrap();
     crate::plugins::live::compose(&t, "nia-v2", &Default::default(), false).unwrap();

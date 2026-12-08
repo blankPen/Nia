@@ -94,8 +94,7 @@ mod tests {
 
     #[test]
     fn decodes_a_png_to_rgba() {
-        let dir = std::env::temp_dir().join(format!("zgx-images-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-images-{}", std::process::id())));
         let path = dir.join("one.png");
         let mut png = Vec::new();
         {
