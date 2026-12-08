@@ -101,7 +101,9 @@ The `iOS core` paths come from the Cargo graph: every crate `nia-mobile`
 depends on. The `zgx` suite runs `scripts/ci/test-zgx.sh rust` (Rust host unit
 tests), `scripts/ci/test-zgx.sh tests` (integration tests in `apps/zgx/tests/`),
 and `scripts/ci/test-zgx.sh ui` (`zgx test ui` Luau UI tests) on macOS and
-Linux, plus the engine's plugin tests on macOS. Release and beta packaging of
+Linux, plus the engine's plugin tests on macOS. The failures listed in
+`scripts/ci/zgx-known-failures.txt` are let through (each with why it is
+there); every other one fails the job. Release and beta packaging of
 `apps/zgx` across macOS, Linux, and Windows runs in `zgx-build.yml` (called by
 `release.yml` and `zgx-beta.yml`). A tag release builds the Android APK too
 (`android.yml`), signed with the release key, and puts it on the release page
