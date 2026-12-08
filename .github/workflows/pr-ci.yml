@@ -1,7 +1,17 @@
 name: Pull request CI
 
+# Pull requests do not run CI any more (2026-12-08): a push waited a quarter
+# of an hour for a red light nobody acted on, and the night's run says the
+# same about `main` and more — the Windows tests and the whole Luau UI suite
+# are in it, and neither was in the pull request's.
+# What is left here is the merge queue's gate, for the day the queue is
+# turned on: it runs the suites the queue's commits touch, and reports them
+# as **CI result**.
+#
+# To run a pull request's suites by hand, dispatch `ci.yml` on the branch:
+# it runs everything, with nothing reused.
+
 on:
-  pull_request:
   merge_group:
     types: [checks_requested]
 

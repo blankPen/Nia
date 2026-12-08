@@ -1,5 +1,9 @@
 name: CI
 
+# CI runs once a night, and by hand. Neither a pull request nor a push to
+# `main` runs it: a change is tested when it reaches `main`, on the next
+# night.
+#
 #   plan    which suites this change needs, and the runners they will use
 #           (scripts/ci/plan.py). A suite, or a single Windows or voice job,
 #           that already passed on the same inputs is skipped
@@ -17,12 +21,11 @@ name: CI
 #   CI_ADMISSION         off: start at once, as before
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
   # Nightly: every suite and job in full (slow tests included), nothing reused.
+  # 16:23 UTC is 00:23 in Beijing, the small hours.
   schedule:
-    - cron: '23 6 * * *'
+    - cron: '23 16 * * *'
 
 permissions:
   contents: read
