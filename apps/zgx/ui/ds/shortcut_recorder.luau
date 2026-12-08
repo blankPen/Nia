@@ -27,6 +27,13 @@ export type Props = {
 	label: (string | Message)?,
 	clearable: boolean?,
 	on_listening: ((listening: boolean) -> ())?,
+	-- What the button says while there is no combination ("" for none): a
+	-- word of its own, as a field's placeholder ("Unassigned").
+	placeholder: (string | Message)?,
+	-- The button's own size and width, as a field's.
+	size: control.Size?,
+	w: number?,
+	w_full: boolean?,
 }
 
 local NAMED: { [string]: string } = {
@@ -137,7 +144,9 @@ M.Recorder = ui.component(function(props: Props): Node
 		Button {
 			ref = button,
 			tone = "secondary",
-			size = "sm",
+			size = props.size or "sm",
+			w = props.w,
+			w_full = props.w_full,
 			label = function(): string
 				if listening:get() then
 					return locale.s("ds.shortcut_recorder.press")
@@ -153,7 +162,21 @@ M.Recorder = ui.component(function(props: Props): Node
 			end,
 			ui.text {
 				function(): string
-					return if listening:get() then locale.s("ds.shortcut_recorder.press_waiting") else M.shown(props.value())
+					if listening:get() then
+						return locale.s("ds.shortcut_recorder.press_waiting")
+					end
+					-- (Nothing recorded: the field's own word, as a muted
+					-- placeholder — "Unassigned" — else "None".)
+					if props.value() == "" and props.placeholder then
+						return control.text(props.placeholder) or ""
+					end
+					return M.shown(props.value())
+				end,
+				color = function(): string
+					if props.value() == "" and props.placeholder and not listening:get() then
+						return "$text.tertiary"
+					end
+					return "$text.primary"
 				end,
 			},
 		},

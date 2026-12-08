@@ -736,6 +736,48 @@ test("a click on the lone tab's project opens a new chat in that project", funct
 	expect(app:error()).to_be_nil()
 end)
 
+-- A new chat has no chat yet, so no tab: the top bar says what is being made —
+-- the project it works in (which follows the place), a slash, and its name.
+test("a new chat's title is its project, a slash, then New chat, following the place", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1400, 1000)
+	app:frames(30)
+	expect(app:has("#session-tab-new-chat")).to_be(true)
+	local strip = app:tree("#session-tabs")
+	expect(strip).to_contain("Atlas")
+	expect(strip).to_contain("New chat")
+	-- (The place changed: the title's project follows it.)
+	app:set_state("chat_project", "borealis")
+	app:frames(30)
+	expect(app:tree("#session-tabs")).to_contain("Borealis")
+	-- (Made, the chat's own title takes its place; a new chat again, its own.)
+	open(app, "Ship the release")
+	expect(app:has("#session-tab-new-chat")).to_be(false)
+	expect(app:tree("#session-tabs")).to_contain("Ship the release")
+	app:click('#shell-sidebar >> role:button "New chat"')
+	app:frames(30)
+	expect(app:has("#session-tab-new-chat")).to_be(true)
+	expect(app:tree("#session-tabs")).to_contain("Borealis")
+	expect(app:error()).to_be_nil()
+end)
+
+-- The window's title isn't a tab: a chat alone has no × at its end, while a
+-- tab among others keeps one.
+test("a chat alone at the top has no × to close it", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1400, 1000)
+	app:frames(30)
+	open(app, "Fix the build")
+	app:hover("#session-tab-a1")
+	app:frames(10)
+	expect(app:wait('#session-tab-a1 >> role:button "Close tab"', { timeout_ms = 300 })).to_be(false)
+	split(app, { "a1", "a2" })
+	app:hover("#session-tab-a1")
+	app:frames(10)
+	expect(app:wait('#session-tab-a1 >> role:button "Close tab"', { timeout_ms = 2000 })).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
 -- The arrows go from tab to tab, choosing each, the keyboard going with them;
 -- Home and End go to the ends.
 test("the arrows go from tab to tab, choosing each", function()

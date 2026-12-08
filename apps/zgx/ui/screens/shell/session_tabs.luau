@@ -10,6 +10,11 @@
 -- then the chat's own name, taking the room a title may. The strip's own
 -- affordances come back with a second tab.
 --
+-- A new chat has no chat yet, so no tab of its own: while its page shows, it
+-- stands at the strip's head as the window's title — the project it works in
+-- (which follows the place, until the first message makes the chat), a slash,
+-- and "New chat".
+--
 --   session_tabs.Strip { window_x = fn, width = fn, start = fn, right = fn }
 
 local ds = require("@ds")
@@ -29,6 +34,8 @@ local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 160, 20
 -- The one tab there is shows as the window's title: the chat's project, a slash,
 -- the chat's name -- and the name takes the room a title may, before it fades.
 local LABEL_WIDE, PROJECT_MAX = 720, 160
+-- A chat in no project (the "No project" the sidebar shows).
+local NO_PROJECT = "none"
 local SLIDE = { duration = 150, ease = "out(3)" }
 local FADE, FADE_RATE = 36, 12
 -- A tab's stacked tiles, as a fanned hand of cards: at most this many, and for each
@@ -55,16 +62,23 @@ local function chat_of(id: string): any
 	end
 	return nil
 end
-local function project_of(c: any): any
-	if not c or not c.project then
+-- A project by its id (the list of them, as the sidebar has it).
+local function project_by_id(id: string?): any
+	if not id or id == NO_PROJECT then
 		return nil
 	end
 	for _, p in sessions.projects:get() do
-		if p.id == c.project then
+		if p.id == id then
 			return p
 		end
 	end
 	return nil
+end
+local function project_of(c: any): any
+	if not c or not c.project then
+		return nil
+	end
+	return project_by_id(c.project)
 end
 
 -- The ones focused, latest first.
@@ -84,12 +98,38 @@ local shown = ui.computed(function(): { string }
 	return out
 end)
 
+-- The new chat's title, at the strip's head while its page shows: it is not a
+-- tab (no chat yet), but the window's title says what is being made.
+local NEW = "new-chat"
+
+-- The chats' route on a new chat: the page where one is written.
+local function new_chat(): boolean
+	return route.chat:get().name == "home"
+end
+
+-- What the strip holds: the tabs, and the new chat's title before it (with
+-- its page showing).
+local in_strip = ui.computed(function(): { string }
+	local list = shown:get()
+	if not new_chat() then
+		return list
+	end
+	local out = { NEW }
+	for _, id in list do
+		table.insert(out, id)
+	end
+	return out
+end)
+local function items(): { string }
+	return in_strip:get()
+end
+
 -- One tab and no other: it's the window's title, not a tab. Tabs exist to
 -- tell apart what's open — a wash under the one chosen, and with the others
 -- a tile for each one's panes — and with one there is nothing to tell apart:
 -- its chrome would be a chip round a title that has nowhere else to be.
 local function only(): boolean
-	return #shown:get() == 1
+	return #items() == 1
 end
 
 -- The one chat, alone in the strip: the window's title — its project, then its
@@ -325,9 +365,14 @@ end
 -- The lone tab's leading part, as the window's title has it: the chat's
 -- project, its tile and name. A click on it is a way to a new chat in that
 -- project (a chat in none: "No project", and a new chat in none).
-local ProjectChip = ui.component(function(props: { chat: string }): Node
+-- (The new chat's title has one too: the project it works in, which changes
+-- with the place, until the first message makes the chat.)
+local ProjectChip = ui.component(function(props: { chat: string?, project: (() -> string?)? }): Node
 	local hovered = ui.use_state(false)
 	local function project(): any
+		if props.project then
+			return project_by_id(props.project())
+		end
 		return project_of(chat_of(props.chat))
 	end
 	return ui.row {
@@ -403,6 +448,62 @@ end)
 local function slash(): Node
 	return ui.text { "/", shrink = 0, color = "$text.tertiary", text_size = "$font.size.sm", aria_hidden = true }
 end
+
+-- The new chat's title, at the strip's head while its page shows: the project
+-- it works in (its tile and name, which leads to a new chat in it), a slash,
+-- and its own name — "New chat" until the first message makes it, and it takes
+-- a tab of its own.
+local NewChatTab = ui.component(function(): Node
+	local own = ui.ref()
+	tab_refs[NEW] = own
+	ui.on_cleanup(function()
+		if tab_refs[NEW] == own then
+			tab_refs[NEW] = nil
+		end
+	end)
+	return ui.row {
+		id = `session-tab-{NEW}`,
+		ref = own,
+		on_mount = function()
+			tabs_mounted:set(tabs_mounted:peek() + 1)
+		end,
+		role = "tab",
+		label = function(): string
+			return ui.t("shell.session_tab.new_chat"):get()
+		end,
+		selected = function(): boolean
+			return true
+		end,
+		h = TAB_H,
+		shrink = 0,
+		pl = ui.raw(4, "as far in as the tile is from its top"),
+		pr = ui.raw(4, "the tab's inset"),
+		gap = "$nia.space.tight",
+		items = "center",
+		rounded = "$radius.lg",
+		-- (As the window's title: its ink a little under full.)
+		color = "$nia.title",
+		-- (The project it works in: it changes with the place, until the first
+		-- message makes the chat and fixes it.)
+		ProjectChip {
+			project = function(): string?
+				return route.new_chat_project:get()
+			end,
+		},
+		slash(),
+		ds.FadeText {
+			function(): string
+				return ui.t("shell.session_tab.new_chat"):get()
+			end,
+			max_w = LABEL_WIDE,
+			min_w = 0,
+			grow = 1,
+			text_size = "$font.size.sm",
+			weight = "$font.weight.medium",
+			color = "$text.primary",
+		},
+	}
+end)
 
 -- What a tab shows, still (the tab lifted by a drag, and the drag's
 -- preview): its tiles as they stand, its title, and room for its end.
@@ -496,20 +597,27 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 		ring = "$radius.lg",
 		shrink = 0,
 		items = function(): { any }
-			return {
-				{ label = ui.t("panel.tab.close"):get(), icon = "close-thin", on_select = function()
-					close(id)
-				end },
-				{ label = ui.t("panel.tab.close_others"):get(), on_select = function()
-					close_many(others(id), id)
-				end },
-				{ label = ui.t("panel.tab.close_left"):get(), on_select = function()
-					close_many(others(id, "left"), id)
-				end },
-				{ label = ui.t("panel.tab.close_right"):get(), on_select = function()
-					close_many(others(id, "right"), id)
-				end },
-			}
+			local out: { any } = {}
+			-- (The window's title isn't a tab: there's nothing there to close.)
+			if not bare(id) then
+				table.insert(out, {
+					label = ui.t("panel.tab.close"):get(),
+					icon = "close-thin",
+					on_select = function()
+						close(id)
+					end,
+				})
+			end
+			table.insert(out, { label = ui.t("panel.tab.close_others"):get(), on_select = function()
+				close_many(others(id), id)
+			end })
+			table.insert(out, { label = ui.t("panel.tab.close_left"):get(), on_select = function()
+				close_many(others(id, "left"), id)
+			end })
+			table.insert(out, { label = ui.t("panel.tab.close_right"):get(), on_select = function()
+				close_many(others(id, "right"), id)
+			end })
+			return out
 		end,
 		ui.row {
 			id = `session-tab-{id}`,
@@ -550,7 +658,10 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 			end,
 			on_aux_click = function(e: any)
 				if e.button == "middle" then
-					close(id)
+					-- (The window's title isn't a tab: it isn't closed.)
+					if not bare(id) then
+						close(id)
+					end
 				else
 					route.aux_click(e)
 				end
@@ -670,9 +781,13 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				items = "center",
 				justify = "center",
 				-- Its × under the pointer; else whether a chat of it awaits a person or
-				-- is at work.
+				-- is at work. (The window's title isn't a tab: it has no ×, and
+				-- isn't closed.)
 				ui.presence(function(): string
-					return if hovered:get() then "close" else tab_state(id) or ""
+					if hovered:get() and not bare(id) then
+						return "close"
+					end
+					return tab_state(id) or ""
 				end, function(which: string): Node
 					if which == "" then
 						return ui.div {}
@@ -720,9 +835,7 @@ function M.Strip(props: { window_x: () -> number, width: () -> number, start: ()
 	end)
 	local strip = TabStrip.new {
 		key = "session_tab",
-		items = function(): { string }
-			return shown:get()
-		end,
+		items = items,
 		width = function(id: string): number
 			local r = tab_ref(id)
 			return if r then r.width or 0 else 0
@@ -730,12 +843,19 @@ function M.Strip(props: { window_x: () -> number, width: () -> number, start: ()
 		content = content,
 		offset = offset,
 		selected = function(): string?
+			-- (The new chat's title, while its page shows: it is the one chosen,
+			-- unless it is alone, which is the window's title and has no wash.)
+			if new_chat() then
+				return if only() then nil else NEW
+			end
 			return if route.session:get() then splits.current_key() else nil
 		end,
 		face = still_face,
-		-- (To the place of the one standing at `index` before it moved.)
+		-- (To the place of the one standing at `index` before it moved: the
+		-- new chat's title, at the head, is no tab to stand at.)
 		commit = function(id: string, index: number)
-			local onto = shown:peek()[index]
+			local at = if items()[1] == NEW then math.max(1, index - 1) else index
+			local onto = shown:peek()[at]
 			if onto and onto ~= id then
 				splits.move_tab(id, onto)
 			end
@@ -852,6 +972,11 @@ function M.Strip(props: { window_x: () -> number, width: () -> number, start: ()
 						return not only()
 					end, strip.Highlight()),
 					ui.each(strip.order, function(id: string): Node
+						-- (The new chat's title, before the tabs: it is the window's
+						-- title while its page shows, not a tab of its own.)
+						if id == NEW then
+							return NewChatTab()
+						end
 						return Tab { chat = id, strip = strip }
 					end, {
 						key = function(id: string): string

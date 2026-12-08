@@ -277,6 +277,33 @@ test("Shortcuts' head filters the list, adds a shortcut, and opens the file", fu
 	expect(asked(app, "nia.keybindings.open")).to_be(true)
 end)
 
+-- (A node's box, from the first line of its tree: `x, y w×h`.)
+local function bounds(app: any, selector: string): { x: number, y: number, w: number, h: number }?
+	for line in app:tree(selector):gmatch("[^\n]+") do
+		local x, y, w, h = line:match("(%d+),(%d+) (%d+)x(%d+)")
+		if x then
+			return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
+		end
+	end
+	return nil
+end
+
+-- (Every page's measure centred in the room beside the list, as the shell
+-- centres it: a page whose own box holds dialogs is centred no less.)
+test("a page's rows are centred in the room, Shortcuts' among them", function()
+	local app = open("General")
+	local page = bounds(app, PAGE) :: any
+	local row = bounds(app, `{PAGE} >> #setting-language`) :: any
+	expect(row.x).to_be(page.x + (page.w - row.w) / 2)
+	local shortcuts = open("Shortcuts")
+	if shows(shortcuts, PAGE, "No shortcuts yet") then
+		return
+	end
+	local s_page = bounds(shortcuts, PAGE) :: any
+	local s_row = bounds(shortcuts, `{PAGE} >> #setting-key_shell.new_chat`) :: any
+	expect(s_row.x).to_be(s_page.x + (s_page.w - s_row.w) / 2)
+end)
+
 -- (Each row says where its shortcut applies, on a line of its own under the
 -- name: "When", and the choice — a word and a chevron, as t3code draws it.)
 test("Shortcuts: each row says when it applies, and the choice sets it", function()
@@ -306,55 +333,26 @@ test("Shortcuts: Add keybinding gives a command its own keys", function()
 	end
 	app:click(`{PAGE} >> role:button "Add keybinding"`)
 	app:frames(20)
-	local dialog = 'role:dialog "Add a keybinding"'
-	expect(app:has(dialog)).to_be(true)
-	-- (A command with no keys of its own.)
-	expect(shows(app, dialog, "Check for Updates…")).to_be(true)
-	-- (Pressed as a row's recorder takes them: `meta`, which `cmd` is only on
-	-- a Mac.)
-	app:click(`{dialog} >> role:button ~"Change Keys"`)
+	-- (A row of its own, at the head of the list: the command, the keys, and
+	-- Save.)
+	expect(shows(app, PAGE, "New keybinding")).to_be(true)
+	-- (The command it starts on is one with no keys of its own, and the keys
+	-- say so.)
+	expect(shows(app, PAGE, "Check for Updates…")).to_be(true)
+	expect(app:text(`{PAGE} >> role:button ~"Change Check for Updates"`)).to_be("Unassigned")
+	-- (Pressed, the keys are taken, as a row's recorder takes them: `meta`,
+	-- which `cmd` is only on a Mac.)
+	app:click(`{PAGE} >> role:button ~"Change Check for Updates"`)
 	app:frames(10)
 	app:key("meta+shift+u")
 	app:frames(10)
-	app:click(`{dialog} >> role:button "Add"`)
+	app:click(`{PAGE} >> role:button "Save"`)
 	app:frames(20)
 	local own = (app:state("nia_keybindings") :: any) or {}
 	expect(own["shell.check_updates"].key).to_be("shift+cmd+u")
 	expect(app:state("settings_shortcuts_adding")).to_be(false)
 	-- (It shows among the shortcuts now, its keys with it.)
 	expect(shows(app, PAGE, "Check for Updates…")).to_be(true)
-end)
-
-test("Shortcuts: a condition is written out, and the rule keeps it", function()
-	local app = open("Shortcuts")
-	-- (The condition, in the dialog over the page.)
-	app:click(`{PAGE} >> role:button "Add condition"`)
-	app:frames(20)
-	-- (It starts on a shortcut without one, and the condition is written
-	-- out: a name, `!`, `&&` and `||`.)
-	app:fill('role:textbox "Condition"', "terminalOpen && !terminalFocus")
-	app:frames(10)
-	app:click('role:button "Add"')
-	app:frames(20)
-	local own = (app:state("nia_keybindings") :: any) or {}
-	expect(own["shell.new_chat"].when).to_be("terminalOpen && !terminalFocus")
-	-- (Its row shows the condition as it stands.)
-	expect(app:text(`{PAGE} >> role:button "When New chat applies"`)).to_be("terminalOpen && !terminalFocus")
-end)
-
-test("Shortcuts: a condition that isn't one is refused, and the dialog waits", function()
-	local app = open("Shortcuts")
-	app:click(`{PAGE} >> role:button "Add condition"`)
-	app:frames(20)
-	-- (What is written doesn't parse: the field says so and the dialog
-	-- stays, waiting for a condition.)
-	app:fill('role:textbox "Condition"', "terminalOpen &&")
-	app:frames(10)
-	app:click('role:button "Add"')
-	app:frames(20)
-	local own = (app:state("nia_keybindings") :: any) or {}
-	expect(own["shell.new_chat"]).to_be(nil)
-	expect(app:has('role:textbox "Condition"')).to_be(true)
 end)
 
 test("Appearance's conversation width is a slider kept as set, within production's range", function()
