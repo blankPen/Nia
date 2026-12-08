@@ -577,13 +577,21 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
+    /// A path as a JSON string. A Windows path's backslashes are escapes in
+    /// JSON, so a path written in by hand makes a file no parser can read —
+    /// and the scan then finds nothing, for a reason that has nothing to do
+    /// with what the test is about.
+    fn json_path(path: &Path) -> String {
+        serde_json::Value::String(path.to_string_lossy().into_owned()).to_string()
+    }
+
     #[test]
     fn claude_sessions_name_their_repositories_and_worktrees_fold_in() {
         let fixture = Fixture::new();
         let repo = fixture.repo("work/app");
         write(
             &fixture.path("claude/projects/-work-app/session.jsonl"),
-            &format!(r#"{{"cwd":"{}"}}"#, repo.display()),
+            &format!(r#"{{"cwd":{}}}"#, json_path(&repo)),
         );
         // A linked worktree's `.git` is a file pointing at the main repo.
         let worktree = fixture.path("work/app-feature");
@@ -594,7 +602,7 @@ mod tests {
         );
         write(
             &fixture.path("claude/projects/-work-app-feature/session.jsonl"),
-            &format!(r#"{{"cwd":"{}"}}"#, worktree.display()),
+            &format!(r#"{{"cwd":{}}}"#, json_path(&worktree)),
         );
 
         let result = scan_blocking(&fixture.roots());
@@ -611,8 +619,8 @@ mod tests {
         write(
             &fixture.path("codex/sessions/2026/12/04/rollout-abc.jsonl"),
             &format!(
-                r#"{{"timestamp":"2026-12-04T10:00:00Z","payload":{{"cwd":"{}"}}}}"#,
-                repo.display()
+                r#"{{"timestamp":"2026-12-04T10:00:00Z","payload":{{"cwd":{}}}}}"#,
+                json_path(&repo)
             ),
         );
 
@@ -629,12 +637,12 @@ mod tests {
         fs::create_dir_all(&plain).unwrap();
         write(
             &fixture.path("claude/projects/plain/session.jsonl"),
-            &format!(r#"{{"cwd":"{}"}}"#, plain.display()),
+            &format!(r#"{{"cwd":{}}}"#, json_path(&plain)),
         );
         let temp = fixture.repo("tmp/scratch");
         write(
             &fixture.path("claude/projects/scratch/session.jsonl"),
-            &format!(r#"{{"cwd":"{}"}}"#, temp.display()),
+            &format!(r#"{{"cwd":{}}}"#, json_path(&temp)),
         );
 
         let result = scan_blocking(&fixture.roots());
@@ -647,13 +655,13 @@ mod tests {
         let repo = fixture.repo("work/shared");
         write(
             &fixture.path("claude/projects/shared/session.jsonl"),
-            &format!(r#"{{"cwd":"{}"}}"#, repo.display()),
+            &format!(r#"{{"cwd":{}}}"#, json_path(&repo)),
         );
         write(
             &fixture.path("codex/sessions/2026/12/04/rollout-x.jsonl"),
             &format!(
-                r#"{{"timestamp":"2026-12-04T10:00:00Z","payload":{{"cwd":"{}"}}}}"#,
-                repo.display()
+                r#"{{"timestamp":"2026-12-04T10:00:00Z","payload":{{"cwd":{}}}}}"#,
+                json_path(&repo)
             ),
         );
 
@@ -669,8 +677,8 @@ mod tests {
         write(
             &fixture.path("opencode/storage/project/p1.json"),
             &format!(
-                r#"{{"worktree":"{}","time":{{"updated":1764838800000}}}}"#,
-                repo.display()
+                r#"{{"worktree":{},"time":{{"updated":1764838800000}}}}"#,
+                json_path(&repo)
             ),
         );
 
