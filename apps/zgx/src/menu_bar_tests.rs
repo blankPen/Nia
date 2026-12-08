@@ -216,10 +216,7 @@ pub(crate) fn plugin(dir: &Path, name: &str, body: &str) -> zgx_script::Script {
 
 /// A scratch folder for this test's plugins.
 pub(crate) fn scratch(what: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("zgx-menu-bar-{what}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-menu-bar-{what}-{}", std::process::id())))
 }
 
 /// The reported bug (Nov 3): a plugin added or updated asks for consent in

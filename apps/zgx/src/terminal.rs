@@ -890,9 +890,7 @@ mod tests {
     #[test]
     fn a_claim_changes_hands_once_and_a_late_one_is_never_left_with_no_one() {
         use std::time::Duration;
-        let dir = std::env::temp_dir().join(format!("zgx-claims-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-claims-{}", std::process::id())));
         // The bridge claims in time: the app reads its id, and the claim goes.
         let claim = dir.join("one");
         assert!(super::leave_claim(&claim, "term-7"));

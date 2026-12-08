@@ -116,8 +116,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("zgx-retired-themes-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-retired-themes-{name}-{}", std::process::id())));
         std::fs::create_dir_all(dir.join("templates")).unwrap();
         dir
     }

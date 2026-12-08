@@ -31,11 +31,14 @@ fn ui() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"))
 }
 
+/// A scratch directory for a test, gone when the test ends.
+///
+/// The app's storage lives here, and the app writes a good deal into it
+/// (templates, plugins, session state): a few dozen megabytes a case. Left
+/// behind, a full run of these tests piles up gigabytes of stale scratch
+/// in the temporary directory.
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("zgx-split-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-split-{name}-{}", std::process::id())))
 }
 
 /// The shell's fixture at `fixture`, its saved state in `storage`.

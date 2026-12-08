@@ -921,8 +921,7 @@ mod tests {
     /// the host, while the modal holds focus.
     #[test]
     fn a_script_s_modal_or_layer_can_t_cover_the_toast_or_take_its_clicks() {
-        let dir = std::env::temp_dir().join(format!("zgx-host-cover-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-host-cover-{}", std::process::id())));
         let path = dir.join("cover.luau");
         std::fs::write(
             &path,

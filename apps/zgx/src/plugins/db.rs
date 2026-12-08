@@ -154,8 +154,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("zgx-plugin-db-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::spot(std::env::temp_dir().join(format!("zgx-plugin-db-{}-{name}", std::process::id())));
         path_in(&dir, "p").unwrap()
     }
 

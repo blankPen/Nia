@@ -706,7 +706,7 @@ mod tests {
 
     #[test]
     fn a_capture_is_trimmed_and_kept_with_its_icon_off_the_calling_thread() {
-        let dir = std::env::temp_dir().join(format!("zgx-appshot-test-{}", std::process::id()));
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-appshot-test-{}", std::process::id())));
         // A 40×30 surface whose window is the 20×10 middle.
         let png = rgba_png(40, 30, |x, y| (10..30).contains(&x) && (10..20).contains(&y));
         let staged = block_on(capture_off_thread(stub(png), dir.clone())).unwrap();

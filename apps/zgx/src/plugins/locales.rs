@@ -75,8 +75,7 @@ mod tests {
 
     #[test]
     fn a_plugins_locales_flatten_by_locale_and_none_is_empty() {
-        let dir = std::env::temp_dir().join(format!("zgx-plugin-locales-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::spot(std::env::temp_dir().join(format!("zgx-plugin-locales-{}", std::process::id())));
         assert_eq!(read(&dir), serde_json::json!({}));
         std::fs::create_dir_all(dir.join("locales")).unwrap();
         std::fs::write(dir.join("locales/en.json"), r#"{ "timer": { "start": "Start", "left": "{n, plural, one {# minute} other {# minutes}} left" } }"#).unwrap();

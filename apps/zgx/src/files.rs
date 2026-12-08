@@ -1373,8 +1373,7 @@ mod tests {
     /// or none, is none.
     #[test]
     fn a_projects_artwork_is_its_repositorys_logo() {
-        let dir = std::env::temp_dir().join(format!("zgx-artwork-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-artwork-test-{}", std::process::id())));
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::create_dir_all(dir.join("app/web")).unwrap();
         assert_eq!(super::local_artwork(&dir.join("app/web")), None, "none yet");
@@ -1506,7 +1505,7 @@ mod tests {
 
     #[test]
     fn makes_inside_the_root_only() {
-        let dir = std::env::temp_dir().join(format!("zgx-files-{}", std::process::id()));
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-files-{}", std::process::id())));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         make(&dir, "src/new.rs", false).unwrap();
         assert!(dir.join("src/new.rs").is_file());
@@ -1523,7 +1522,7 @@ mod tests {
     #[test]
     fn shows_only_what_is_inside_the_root() {
         use super::inside;
-        let dir = std::env::temp_dir().join(format!("zgx-files-show-{}", std::process::id()));
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-files-show-{}", std::process::id())));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/a.rs"), "").unwrap();
         assert!(inside(&dir, "src/a.rs").unwrap().ends_with("src/a.rs"));

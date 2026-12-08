@@ -316,9 +316,7 @@ mod tests {
 
     #[test]
     fn a_binary_is_asked_again_only_once_it_changes() {
-        let dir = std::env::temp_dir().join(format!("zgx-engine-stamp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch::dir(std::env::temp_dir().join(format!("zgx-engine-stamp-{}", std::process::id())));
         let bin = dir.join("nia-engine");
         std::fs::write(&bin, b"one").unwrap();
         let first = super::stamp_of(&bin).expect("a stamp");

@@ -568,9 +568,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("zgx-settings-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+        crate::test_scratch::spot(std::env::temp_dir().join(format!("zgx-settings-{name}-{}", std::process::id())))
     }
 
     /// `book` following `list` (`(id, name, hash, manifest)`).

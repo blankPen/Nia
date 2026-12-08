@@ -532,10 +532,7 @@ mod tests {
     const QUIET: Duration = Duration::from_millis(300);
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nia-zgx-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::test_scratch::dir(std::env::temp_dir().join(format!("nia-zgx-{name}-{}", std::process::id())))
     }
 
     #[test]
