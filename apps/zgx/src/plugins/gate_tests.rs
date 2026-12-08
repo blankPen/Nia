@@ -41,7 +41,7 @@ ui.call_sync("app.now", nil)
     let plugin = write(&root, "plugins/intruder/init.luau", ASKS);
     let (done, later, now) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (d, l, n) = (done.clone(), later.clone(), now.clone());
-    let mut test = TestApp::new(move |runtime| {
+    let test = TestApp::new(move |runtime| {
         let host = ScriptHost::new(runtime, &entry);
         app_action(&host, "app.done", move |_: Value| d.set(d.get() + 1));
         app_async_action(&host, "app.later", {
@@ -73,10 +73,10 @@ ui.call_sync("app.now", nil)
 /// hole `chat.open_lane` was. This holds the rest to the rule.
 #[test]
 fn every_action_the_app_registers_is_closed_to_a_plugin() {
-    /// Where a plain registration is the app's own business: the helpers
-    /// themselves and the plugin's own actions (`plugins/mod.rs`,
-    /// `plugins/tokens.rs`), and `preview.rs`, whose registrations are its
-    /// tests'.
+    // Where a plain registration is the app's own business: the helpers
+    // themselves and the plugin's own actions (`plugins/mod.rs`,
+    // `plugins/tokens.rs`), and `preview.rs`, whose registrations are its
+    // tests'.
     let own = ["plugins/mod.rs", "plugins/tokens.rs", "plugins/preview.rs"];
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut open: Vec<String> = Vec::new();

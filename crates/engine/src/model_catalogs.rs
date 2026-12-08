@@ -185,6 +185,28 @@ async fn list_inner(
             "model discovery context changed; retry".into(),
         ));
     }
+    // What a failed or unfinished refresh leaves to answer with: the kept
+    // catalog, else the harness's built-in list.
+    let kept = |disk: Option<Vec<Model>>| -> Result<ModelCatalog, HarnessError> {
+        Ok(match disk {
+            Some(models) => ModelCatalog {
+                models,
+                source: "cache",
+            },
+            None => {
+                let models = harness.fallback_models();
+                if models.is_empty() {
+                    return Err(HarnessError::Protocol(
+                        "model catalog unavailable; retry".into(),
+                    ));
+                }
+                ModelCatalog {
+                    models,
+                    source: "static",
+                }
+            }
+        })
+    };
     let catalog = match result {
         Some(Ok(Ok(catalog))) if !catalog.models.is_empty() => catalog,
         Some(Ok(Err(error))) if !CatalogFailure::classify(&error).allows_stale() => {
@@ -200,26 +222,20 @@ async fn list_inner(
                 return Err(CatalogFailure::from(error).into());
             }
         }
-        result => {
-            tracing::warn!(error = ?result, binary_path = %context.binary_path.display(), binary_version = ?context.binary_version, "Model discovery unavailable");
-            match disk {
-                Some(models) => ModelCatalog {
-                    models,
-                    source: "cache",
-                },
-                None => {
-                    let models = harness.fallback_models();
-                    if models.is_empty() {
-                        return Err(HarnessError::Protocol(
-                            "model catalog unavailable; retry".into(),
-                        ));
-                    }
-                    ModelCatalog {
-                        models,
-                        source: "static",
-                    }
-                }
-            }
+        // The cache-first wait (100 ms) elapsed with the refresh still
+        // running: the kept catalog answers at once, by design. This used to
+        // fall into the failure arm and log `error=None` on every open of a
+        // chat while the agent's catalog was being refreshed.
+        None => {
+            tracing::debug!(
+                binary_path = %context.binary_path.display(),
+                "model discovery still refreshing; answering from the kept catalog"
+            );
+            kept(disk)?
+        }
+        other => {
+            tracing::warn!(error = ?other, binary_path = %context.binary_path.display(), binary_version = ?context.binary_version, "Model discovery unavailable");
+            kept(disk)?
         }
     };
     tracing::info!(harness = ?harness.id(), source = catalog.source, binary_path = %context.binary_path.display(), binary_version = ?context.binary_version, model_count = catalog.models.len(), "Model discovery");

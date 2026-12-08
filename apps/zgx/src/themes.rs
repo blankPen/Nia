@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use serde_json::json;
 use nia_theme::CustomThemeLibrary;
-pub use nia_theme::catalog::{Choice, TemplateTheme, chosen, choice_of, find_builtin, save_choice};
+pub use nia_theme::catalog::{TemplateTheme, chosen, choice_of, find_builtin, save_choice};
 use nia_theme::catalog::{self, describe};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
@@ -138,7 +138,7 @@ mod tests {
     use std::path::Path;
     use serde_json::Value as Json;
     use nia_theme::ThemeVariant;
-    use nia_theme::catalog::{Builtin, Palette, builtin, import, legibility, remove, rename};
+    use nia_theme::catalog::{Builtin, Choice, Palette, builtin, import, legibility, remove, rename};
 
     /// A variant's palette, as the window is handed it.
     fn palette(v: &ThemeVariant, entry: &str) -> Json {

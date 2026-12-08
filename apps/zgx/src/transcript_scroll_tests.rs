@@ -89,7 +89,7 @@ fn built_chat_keyed(turns: usize, rekey: Option<(usize, String)>) -> Value {
     ];
     let mut at = 1_794_000_000_000_i64;
     let mut rows = Vec::new();
-    let mut user = |rows: &mut Vec<Value>, id: &str, text: &str, at: &mut i64| {
+    let user = |rows: &mut Vec<Value>, id: &str, text: &str, at: &mut i64| {
         *at += 60_000;
         rows.push(crate::chat::built_entry(&json!({ "id": id, "role": "user", "parts": [{ "id": format!("{id}p"), "kind": "text", "text": text }], "createdAt": *at }), "doc", None, Some("Opus")).unwrap());
     };

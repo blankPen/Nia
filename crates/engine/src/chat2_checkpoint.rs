@@ -63,7 +63,10 @@ pub(crate) async fn post_chat2_checkpoint(
         }
     };
     let send = |request: reqwest::RequestBuilder| async move {
-        match request.timeout(std::time::Duration::from_secs(300)).bearer_auth(bearer).send().await {
+        // Under the relay JWT's life (`RELAY_JWT_TTL_SECS`, 240 s): a request
+        // that outlives it would be answered 401 although it started with a
+        // fresh token.
+        match request.timeout(std::time::Duration::from_secs(180)).bearer_auth(bearer).send().await {
             Ok(res) if res.status().is_success() => Ok(()),
             Ok(res) => {
                 let status = res.status().as_u16();

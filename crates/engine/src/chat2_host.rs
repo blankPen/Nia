@@ -554,10 +554,19 @@ impl EdgeChatTransport {
                 .await
                 .map_err(|e| SyncError::WebSocket(describe_http_error(e)))?;
             if !res.status().is_success() {
-                return Err(SyncError::Protocol(format!(
-                    "chat pull http {}",
-                    res.status()
-                )));
+                let status = res.status();
+                // A gateway between this device and the edge reasoning
+                // (502/503/504) or a throttled one (408/429) is transient:
+                // `Protocol` is the terminal class (`404 no checkpoint`,
+                // `416 range beyond end` below), and the caller retries only
+                // the transient one.
+                return Err(if status.is_server_error()
+                    || matches!(status.as_u16(), 408 | 429)
+                {
+                    SyncError::TemporarilyUnavailable(format!("chat pull http {status}"))
+                } else {
+                    SyncError::Protocol(format!("chat pull http {status}"))
+                });
             }
             let bytes = res
                 .bytes()
@@ -604,10 +613,14 @@ impl nia_sync::chat_client::ChatTransport for EdgeChatTransport {
                 .await
                 .map_err(|e| SyncError::WebSocket(describe_http_error(e)))?;
             if !res.status().is_success() {
-                return Err(SyncError::Protocol(format!(
-                    "chat push http {}",
-                    res.status()
-                )));
+                let status = res.status();
+                return Err(if status.is_server_error()
+                    || matches!(status.as_u16(), 408 | 429)
+                {
+                    SyncError::TemporarilyUnavailable(format!("chat push http {status}"))
+                } else {
+                    SyncError::Protocol(format!("chat push http {status}"))
+                });
             }
             res.text()
                 .await

@@ -710,7 +710,7 @@ fn a_seam_dragged_past_its_limit_bounces() {
     let (button, m) = (PointerButton::Primary, Modifiers::default());
     // (`label`'s seam dragged `by`, then held there: each frame's width of
     // `what`, and its light then; dragged back `back`, its light again.)
-    let mut walk = |app: &mut TestApp, label: &str, what: &dyn Fn(&mut TestApp) -> f32, by: f32, back: f32| {
+    let walk = |app: &mut TestApp, label: &str, what: &dyn Fn(&mut TestApp) -> f32, by: f32, back: f32| {
         let (x, y) = seam_at(app, label, 0.);
         app.ui.input.forget_clicks();
         app.ui.dispatch_with_modifiers(InputEvent::PointerMove { x, y }, m);

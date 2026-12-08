@@ -111,7 +111,8 @@ pub fn retire(templates: &Path, data_dir: &Path) -> Retired {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::themes::{Choice, chosen, save_choice};
+    use crate::themes::{chosen, save_choice};
+    use nia_theme::catalog::Choice;
     use std::path::PathBuf;
 
     fn dir(name: &str) -> PathBuf {

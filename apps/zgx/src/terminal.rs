@@ -883,7 +883,7 @@ pub fn bridge(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, quote, quote_posix, quote_windows, said};
+    use super::{parse, quote_posix, quote_windows, said};
     #[cfg(windows)]
     use std::path::PathBuf;
 
@@ -978,6 +978,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_reads_the_bridge_line_back_whole() {
+        use super::quote;
         use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
         fn split(line: &str) -> Vec<String> {
             let wide: Vec<u16> = line.encode_utf16().chain([0]).collect();

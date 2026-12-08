@@ -10,6 +10,13 @@
 //! compares releases with it.
 
 fn main() {
+    // objc 0.2's `msg_send!`/`class!` ask `cfg!(feature = "cargo-clippy")`
+    // (the old way clippy was told about: the feature is never set). The
+    // `cfg` is written in the macro, from another crate, so no `allow` of
+    // this crate's reaches it: declare the value here instead, and rustc
+    // stops calling it unexpected.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"cargo-clippy\"))");
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         use std::{path::PathBuf, process::Command};
         let source = "native/dictation_permission.m";

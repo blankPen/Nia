@@ -13,6 +13,7 @@
 use std::ffi::OsString;
 
 /// The development switches, by name.
+#[cfg(test)]
 pub const SWITCHES: &[&str] = &[
     "NIA_ZGX_DEV_PLUGINS",
     "NIA_ZGX_DEV_GITHUB",
@@ -26,6 +27,7 @@ pub const SWITCHES: &[&str] = &[
 /// `--inspect`): read by any build but the beta, which ignores its
 /// arguments too. `NIA_ZGX_UI` runs other scripts as the app's;
 /// `NIA_ZGX_NO_BROWSER` hands the sign-in page to a file.
+#[cfg(test)]
 pub const SMOKE_SWITCHES: &[&str] = &["NIA_ZGX_UI", "NIA_ZGX_NO_BROWSER"];
 
 /// Whether this build reads `SWITCHES`.

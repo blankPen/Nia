@@ -366,14 +366,6 @@ pub fn refuse(action: &str) -> Result<(), String> {
     }
 }
 
-/// `refuse`, for an action with no promise to reject: the same words, as one
-/// of the host's toasts. Whether it refused.
-pub fn refuse_aloud(action: &str) -> bool {
-    let Err(why) = refuse(action) else { return false };
-    super::host_bar::notice(super::host_bar::Notice { title: why, body: String::new(), tone: super::host_bar::Tone::Neutral, action: None, stays: false });
-    true
-}
-
 /// The words every refusal shares (`refused` knows one by them).
 const IS_A_PREVIEW: &str = " is a preview";
 
@@ -437,14 +429,6 @@ pub fn approve(id: &str, digest: &str) -> Result<(), String> {
     approve_at(&path, id, digest).map_err(|e| format!("Couldn't keep it: {e}"))
 }
 
-/// Whether template `id` in `templates` runs with the app's powers: the
-/// default, one of Nia's official templates exactly as this build wrote it
-/// (`official::verified`: Nia's own code, as the default is), or one you
-/// kept as it is.
-pub fn trusted(templates: &Path, id: &str) -> bool {
-    id == live::BUILTIN || approvals_path().is_some_and(|p| trusted_at(templates, id, &p))
-}
-
 /// Template `id` as its copy `copy` holds it (`live::snapshot`, what's then
 /// laid): whether it's Nia's official one exactly as this build wrote it
 /// (only a `plain` copy: a folder with a link or the like never is), and its
@@ -468,7 +452,11 @@ pub fn kept(id: &str, digest: &str) -> bool {
     approvals_path().is_some_and(|p| approved_at(&p, id, digest))
 }
 
-/// `trusted`, with what you kept recorded at `approvals`.
+/// Whether template `id` runs with the app's powers, judged straight from
+/// the templates' folder and what's kept at `approvals`: Nia's official
+/// template as this build wrote it, or one you kept as it is. (The app asks
+/// by what it laid, `judged` and `kept`, which take a copy.)
+#[cfg(test)]
 pub fn trusted_at(templates: &Path, id: &str, approvals: &Path) -> bool {
     if id == live::BUILTIN {
         return true;
