@@ -6,10 +6,11 @@ name: Weekly coverage
 #     stay #[ignore]d;
 #   - the crates whose own tests have no runner: term, syntax, theme, veil,
 #     visual, visual-gpu, zatex, notify.
-# Nothing here gates pull requests; a failure is a weekly signal to fix or delete.
+# Nothing here gates a merge; a failure is a weekly signal to fix or delete.
 on:
   schedule:
-    - cron: '41 5 * * 1'
+    # 18:23 UTC on Monday is 02:23 in Beijing.
+    - cron: '23 18 * * 1'
   workflow_dispatch:
 
 permissions:

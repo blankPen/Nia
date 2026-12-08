@@ -1,13 +1,14 @@
 name: Release-profile tests
 
-# Pull-request and main CI test the dev profile (fast rebuilds). This runs the
-# same Linux core suite once a day against the optimized release profile that
+# The nightly CI tests the dev profile (fast rebuilds). This runs the same
+# Linux core suite once a day against the optimized release profile that
 # ships, so optimization-only failures still surface. It does not save a Rust
-# cache, so it cannot evict the main-seeded caches pull requests depend on.
+# cache, so it cannot evict the caches the nightly's own builds depend on.
 
 on:
   schedule:
-    - cron: '17 7 * * *'
+    # 17:23 UTC is 01:23 in Beijing.
+    - cron: '23 17 * * *'
   workflow_dispatch:
 
 permissions:

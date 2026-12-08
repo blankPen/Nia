@@ -1,32 +1,45 @@
 # CI
 
+## When CI runs
+
+CI runs at two times only: **every night** (`ci.yml`'s schedule, 00:23 in
+Beijing) and **by hand** (Run workflow on the Actions tab). A pull request
+runs nothing, and a push to `main` runs nothing.
+
+That is a change from 2026-12-08. A pull request's checks took a quarter of
+an hour, and nothing acted on a red one — the merge went through anyway. The
+night says the same about `main` for a third of the price, and says more:
+the Windows tests and the whole Luau UI suite are in it, and neither was in
+the pull request's. The cost is that a merged change is found out about in
+the morning, not at the merge.
+
+So:
+
+- To know whether a branch is sound before merging it, dispatch
+  [`ci.yml`](../../.github/workflows/ci.yml) on that branch: it runs every
+  suite, with nothing reused.
+- To know how `main` stands, read the last night's run.
+
+The nightly runs `main` as it stands when the night comes. Dispatching
+`ci.yml` on another branch runs that branch's code instead.
+
 ## Pull requests and merge queue
 
-[`pr-ci.yml`](../../.github/workflows/pr-ci.yml) runs on pull requests and
-merge queue commits. The `scope` job selects checks from the changed paths.
+Pull requests do not run CI. The checks that used to run on one — the Linux
+core Rust suite (`scripts/ci/test-core.sh`), the workspace check and the CLI,
+engine, sync and updater end-to-end tests, the desktop app's plugin unit
+tests and pinned Luau flows, the macOS and Windows compile checks, the iOS
+bindings check and the Android build — all run in the nightly, on `main`.
 
-- **Engine, CLI and services** runs the Linux core Rust test suite
-  (`scripts/ci/test-core.sh`), checks the workspace, and exercises the CLI,
-  engine, sync and updater end-to-end tests. Changes to the edge services run
-  the full coordinator and Workers runtime suites.
-  Changes to the installer run its Linux smoke test.
-- **Desktop app** builds ZGX on Linux and exercises its plugin unit tests,
-  CLI and attachment integration tests, and pinned Luau UI flows.
-- **Desktop compile check** checks the desktop app, engine and CLI on macOS
-  and Windows when non-mobile crates, the desktop app, or build inputs change.
-  Changes to Windows packaging also run the installer smoke test.
-- **iOS app** checks the generated bindings and builds the simulator app.
-- **Android app** builds the APK and App Bundle with a debug key.
+[`pr-ci.yml`](../../.github/workflows/pr-ci.yml) keeps the merge queue's
+gate: it selects checks from the changed paths of the queue's commits and
+reports them as **CI result**. It runs when a merge queue is turned on,
+which it is not.
 
 Changes to `scripts/ci`, `scripts/tests`, or `.github/workflows` also run the
 CI planner, admission and emergency unit tests inside `scope`. Edits to
 `pr-ci.yml` select all checks. **CI result** requires the scope job and every
 selected check to pass.
-
-After a successful run, require the GitHub Actions check **CI result** in
-the `main` ruleset and require branches to be up to date before merging.
-Update existing pull requests from `main` to start the new checks. A
-maintainer may need to approve workflow runs from forks.
 
 ### CI emergency
 
@@ -40,10 +53,15 @@ scheduled and manual CI runs. Cancelled runs need a push or a rerun.
 Remove any old `ci:lock` label when moving a PR to the new workflow so the
 label stops reserving runners for the old workflow.
 
-## CI on main
+Since pull requests stopped running CI, CI emergency has no pull request
+run to cancel or re-run: it says so and stops. Cancelling a stuck nightly or
+manual run is still what its `cancel-main` switch does, but it asks for a
+pull request number first.
 
-[`ci.yml`](../../.github/workflows/ci.yml) runs on pushes to `main`, on its
-nightly schedule, and by manual dispatch. It runs these jobs in order:
+## The nightly run
+
+[`ci.yml`](../../.github/workflows/ci.yml) runs on its nightly schedule and
+by manual dispatch. It runs these jobs in order:
 
 1. **plan** ([`scripts/ci/plan.py`](../../scripts/ci/plan.py)) lists the
    changed files and picks the suites the change needs. It drops the jobs that
@@ -58,7 +76,15 @@ nightly schedule, and by manual dispatch. It runs these jobs in order:
    `cursor-compatibility.yml`.
 4. **Full CI result** passes when no selected suite failed or was cancelled.
 
+On the nightly and on a manual dispatch the planner selects everything: every
+suite and every job runs in full, with the slow and soak tests included and
+no result reused.
+
 ## Which suites run
+
+The nightly runs all of them. The planner still picks suites from the changed
+paths, but only for a push to `main` or a pull request — events the workflows
+no longer have. The table is what it would pick, were they back.
 
 | Suite | Push to `main` |
 |---|---|
@@ -89,21 +115,24 @@ everything.
 
 ### Scheduled runs
 
-- **Nightly** (`ci.yml`, schedule) runs every suite and job, including slow
-  tests, with no result reuse. The same suites run on manual dispatch. Voice
-  protocol, transport, MCP and voice-media also run in `core-tests`,
+All times are Beijing's; GitHub's crons are in UTC.
+
+- **Nightly** (`ci.yml`, schedule, 00:23) runs every suite and job, including
+  slow tests, with no result reuse. The same suites run on manual dispatch.
+  Voice protocol, transport, MCP and voice-media also run in `core-tests`,
   `ios-core` and the Windows tests.
-- **Nightly** (`release-profile-tests.yml`): Linux core suite in the release
-  profile.
-- **Weekly** (`weekly-tests.yml`): the tests no other workflow runs. That is
+- **Nightly** (`release-profile-tests.yml`, 01:23): Linux core suite in the
+  release profile.
+- **Weekly** (`weekly-tests.yml`, Monday 02:23): the tests no other workflow
+  runs. That is
   every `nia-engine` integration binary, plus the crates whose own tests have
   no other runner (term, syntax, theme, veil, visual, visual-gpu, zatex,
   notify).
 
 ### Slow tests
 
-Pushes to `main` use nextest's `ci` profile (`scripts/ci/nextest.toml`).
-It leaves out these slow and soak tests, which the nightly runs keep:
+nextest's `ci` profile (`scripts/ci/nextest.toml`) leaves these slow and soak
+tests out, and the nightly's default profile keeps them:
 
 - the doc_host sync tests at 48-chat scale or against the real 30 s quantum;
 - the Codex dying-server backoff test;
@@ -123,10 +152,14 @@ every `tests/*.rs` file is linked against the whole crate.
 
 ## Reuse
 
-After a new push, a suite runs again only if something it reads changed. That
-is checked by content, not by what the push touched: a suite reruns when `main`
-changed something it reads, and is skipped when the push only touched code it
-doesn't read.
+Reuse is what kept a push to `main` cheap: after a new push, a suite ran
+again only if something it reads had changed. That is checked by content, not
+by what the push touched: a suite reruns when `main` changed something it
+reads, and is skipped when the push only touched code it doesn't read.
+
+Since pushes stopped running CI, nothing reuses anything: the nightly starts
+from scratch every night. The machinery is kept, because a push to `main` or
+a pull request that runs CI again would want it.
 
 For each selected suite, `plan` hashes the inputs in the tree being tested
 ([`scripts/ci/reuse.py`](../../scripts/ci/reuse.py)). The inputs are:
@@ -150,8 +183,9 @@ When a job passes, its last step saves a tiny Actions cache entry named after
 the suite's hash and the job. `plan` skips a suite when all its jobs have such
 an entry. A single Windows or voice job can be skipped while the suite's other
 jobs run. Skipped suites reserve no runners and count as passed in **Full CI
-result**. The plan summary shows what was reused. Only pushes to `main` reuse
-these results, and only from earlier runs on `main`.
+result**. The plan summary shows what was reused. Only a push to `main` would
+reuse these results, and only from earlier runs on `main`; the nightly reuses
+nothing.
 
 If a suite's sources build a path from the package directory's parent in
 code (`.parent()`, `.ancestors()`, `join("..")`), the scan counts the whole
@@ -253,8 +287,9 @@ admission:
 ## Caches
 
 The repository has 10 GB of Actions cache. When it is full, GitHub evicts the
-least recently used entries. Only `main` saves caches, so pull requests can't
-push out the caches that `main` seeds. There is one cache per build: ZGX
+least recently used entries. Only runs on `main` — the nightly and manual
+runs on it — save caches, so a run on another branch can't push out the
+caches the nightly's builds depend on. There is one cache per build: ZGX
 (macOS and Linux, plus `zgx-cli` and `zgx-ghostty`), Linux core,
 Linux voice, one shared by the Windows jobs, macOS native, iOS core and
 simulator, and Android.
