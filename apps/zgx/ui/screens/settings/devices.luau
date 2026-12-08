@@ -7,7 +7,8 @@
 -- it starts), and not one online now (its Nia is running, maybe with
 -- sessions working, and they'd drop out from under it): Remove says why
 -- instead. A device of the group is taken out of the group instead, and the
--- group's key is made afresh for those who stay.
+-- group's key stays: those who stay go on reading the same history, and the
+-- sessions the removed device left in the group go with it.
 --
 -- The list is the engine's (account/sessions `now.devices`) and the group's
 -- (the pairing peers), keyed by the device's id, so a device is one row and
@@ -562,8 +563,8 @@ local function device_row(_r: Row, _i: number, d: State<Row>): Node
 		description = locale.s("settings.devices.remove_online"),
 		disabled = true,
 	}
-	-- (Out of the group: it leaves it, and the group's key is made afresh
-	-- for those who stay.)
+	-- (Out of the group: it leaves it, and the sessions it left in the
+	-- group go with it. The group's key stays.)
 	local revoke_row = Menu.Row {
 		icon = "close-circle",
 		label = locale.s("settings.pairing.revoke"),

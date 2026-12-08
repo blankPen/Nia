@@ -212,6 +212,32 @@ export class DeviceHub {
       : undefined;
   }
 
+  /**
+   * Cut a device loose: it is no longer a member of the group, so its
+   * sockets — the one it holds as a host and the ones it dialled as a
+   * client — are closed.
+   *
+   * The relay is what decides who may reach which room, and a socket it
+   * opened before the removal is a way around that decision: the device
+   * keeps sending and the relay keeps answering. Removing a device has to
+   * close them, or the removal is only a row in a table.
+   */
+  dropDevice(deviceId: string): void {
+    const host = this.hosts.get(deviceId);
+    if (host !== undefined && host.deviceId === deviceId) {
+      this.hosts.delete(deviceId);
+      host.ws.close(4403, "removed from the group");
+    }
+    for (const [target, room] of this.clients) {
+      for (const conn of room.values()) {
+        if (conn.deviceId !== deviceId) continue;
+        room.delete(conn.connId);
+        conn.ws.close(4403, "removed from the group");
+      }
+      if (room.size === 0) this.clients.delete(target);
+    }
+  }
+
   /** Liveness for the host socket, kept by the ws layer's frame callback. */
   markActivity(conn: Connection): void {
     conn.lastSeenAt = nowMs();

@@ -291,15 +291,23 @@ export function createRelay(options: RelayOptions = {}): Relay {
       `[relay] the match-code pepper is in ${file} — back it up apart from the database, or the database is worth as much as the codes it holds`,
     );
   }
+  const hub = new RegistryHub(db);
+  const devices = new DeviceHub(db);
+  const chats = new ChatHub(db);
   const ctx: PairContext = {
     db,
     now: nowFn,
     claimRateLimit: options.claimRateLimit,
     pepper,
+    // A device that is removed from a group loses its sockets with it: the
+    // relay decides who may reach which room, so it is the one that has to
+    // cut a removed device loose.
+    onDeviceRemoved: (deviceId, groupIds) => {
+      devices.dropDevice(deviceId);
+      hub.dropDevice(groupIds, deviceId);
+      chats.dropDevice(deviceId);
+    },
   };
-  const hub = new RegistryHub(db);
-  const devices = new DeviceHub(db);
-  const chats = new ChatHub(db);
 
   /**
    * Authenticate a device from a bearer header or a `?token=` query.

@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use nia_client::pairing::{
-    DeviceIdentity, GroupKey, GroupMember, KeyDelivery, MatchCode, PairingError, Peers,
+    DeviceIdentity, GroupKey, KeyDelivery, MatchCode, PairingError, Peers,
     CODE_TTL_SECS, RELAY_AUDIENCE, RELAY_JWT_TTL_SECS,
 };
 
@@ -437,9 +437,18 @@ impl Pairing {
                 if let Some(view) = self.joined_after_lost_answer(before.as_deref()).await {
                     return Ok(view);
                 }
+                self.clear_awaiting_key();
                 return Err(error);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                // The join did not take. Whatever this device was waiting
+                // for, this attempt did not start it: a leftover "waiting
+                // for the group key" must not outlive the attempt, or the
+                // interface keeps waiting for a key that nobody is going
+                // to deliver.
+                self.clear_awaiting_key();
+                return Err(error);
+            }
         };
         if receipt.needs_key {
             // The group already had a key: a member hands it over.
@@ -486,25 +495,33 @@ impl Pairing {
             .collect())
     }
 
-    /// Remove a device from every shared group, then mint and deliver a new
-    /// group key to everyone who remains.
+    /// Remove a device from every shared group.
+    ///
+    /// The group's key stays as it is. Everything in the group's rooms is
+    /// sealed with that key — the chat log, the titles, the paths — so a
+    /// new key does not lock the members out of their own history, it
+    /// leaves every row written under the old one unreadable for good. The
+    /// removed device is out of the group at the relay, which is what stops
+    /// it: it cannot reach the group's rooms, and the relay closes the
+    /// sockets it had opened.
+    ///
+    /// What the removed device keeps is the key itself, and with it the
+    /// content it had already read. Rotating the key would take that away,
+    /// at the price of the group's own history: every row written under the
+    /// old key — every title, every conversation — would be unreadable for
+    /// the members that are left, on their own machines. The group's history
+    /// is worth more than the old key is worth, so the key stays and the
+    /// access control rests on the relay's membership.
+    ///
+    /// The removed device's own rows leave the group with it — the relay
+    /// tombstones them — so the group stops listing the sessions of a
+    /// machine that is gone.
     pub async fn revoke(&self, target: &str) -> Result<RevocationView, PairingError> {
         let revocation = nia_client::pairing::revoke(&self.relay_url, &self.device, target).await?;
-        let mut delivered = 0;
-        if let Some(group_id) = self.group_id().filter(|id| revocation.group_ids.contains(id)) {
-            let key = GroupKey::random();
-            self.adopt(&group_id, &key)?;
-            // The key changed, so everybody has to be given the new one.
-            {
-                let mut state = lock(&self.state);
-                state.key_delivered.clear();
-            }
-            delivered = self.deliver(&group_id, &key, &revocation.members).await?;
-        }
         Ok(RevocationView {
             revoked: revocation.revoked,
             group_ids: revocation.group_ids,
-            delivered,
+            delivered: 0,
         })
     }
 
@@ -533,9 +550,15 @@ impl Pairing {
             Err(error) if relay_forgets(&error) => Vec::new(),
             Err(error) => return Err(error),
         };
+        // The group whose key the relay has just handed over. The relay
+        // serves a key to the members of that group and to nobody else, so
+        // a device that receives one IS in that group — whatever the peers
+        // list says a moment later.
+        let mut delivered: Option<String> = None;
         for delivery in deliveries {
             if let Some(key) = self.unwrap_delivery(&delivery) {
                 self.adopt_from(&delivery.group_id, &key, true)?;
+                delivered = Some(delivery.group_id.clone());
             }
         }
 
@@ -564,13 +587,52 @@ impl Pairing {
                 }
             }
             Some(current) if !view.groups.contains(&current) => {
-                tracing::warn!(
-                    "pairing: the group this device was in no longer exists; it was merged into another"
-                );
-                if let Some(group) = view.groups.first() {
+                if delivered.as_deref() == Some(current.as_str()) {
+                    // The relay has just handed this device the key for this
+                    // group, and it hands keys to the group's members only:
+                    // the device IS in the group, whatever the peers list
+                    // says. Keep the group.
+                } else if let Some(group) = view.groups.first() {
+                    // The relay folded this device's group into another one.
+                    tracing::warn!(
+                        "pairing: the group this device was in no longer exists; it was merged into another"
+                    );
                     let mut state = lock(&self.state);
                     state.group_id = Some(group.clone());
                     drop(state);
+                    self.persist()?;
+                } else {
+                    // The relay knows this device for no group at all. Either
+                    // it was removed from the group it was in, or the group
+                    // is a ghost (a relay that lost its database, a group
+                    // that was deleted).
+                    //
+                    // Either way the group is gone as far as the relay is
+                    // concerned, and keeping it is worse than forgetting it:
+                    // the device would keep pushing to a room it is not in,
+                    // every answer would refuse it, and the interface would
+                    // show an error that never clears. Forget the group — and
+                    // the key with it, or the device would seal its rows
+                    // under a key the group no longer uses — so the device
+                    // says "not paired" and can be paired again.
+                    let removed = view.revoked_groups.iter().any(|group| group == &current);
+                    if removed {
+                        tracing::warn!(
+                            "pairing: this device was removed from the group; forgetting it"
+                        );
+                    } else {
+                        tracing::warn!(
+                            "pairing: the relay knows this device for no group; forgetting the group it remembered"
+                        );
+                    }
+                    {
+                        let mut state = lock(&self.state);
+                        state.group_id = None;
+                        state.group_key = None;
+                        state.awaiting_key = false;
+                        state.key_from_delivery = false;
+                        state.key_delivered.clear();
+                    }
                     self.persist()?;
                 }
             }
@@ -581,7 +643,12 @@ impl Pairing {
         // devices that opened it, so this device can agree it — as long as it
         // is one of them. A device that joined a group which already had a key
         // waits for a member instead.
-        if self.group_key().is_none() && !self.awaiting_key() {
+        //
+        // A device that IS one of the two tries again even when it is already
+        // waiting: the key is derivable on its own, so waiting is never the
+        // answer for it — it is only the answer when the relay's pointer has
+        // moved on and the pair it is named in is not its own any more.
+        if self.group_key().is_none() && (!self.awaiting_key() || self.is_pair_member(&view)) {
             if let Some(partner) = self.partner(&view) {
                 if let Some(key) = self.agreed_key(&view, &partner) {
                     if let Some(group) = self.group_id() {
@@ -714,6 +781,24 @@ impl Pairing {
         lock(&self.state).awaiting_key
     }
 
+    /// Stop waiting for a group key.
+    ///
+    /// The wait belongs to the attempt that started it: when that attempt
+    /// ends without a key, the wait has to end with it. Keeping it makes a
+    /// device look "paired but waiting" for ever — and nothing will ever
+    /// come, because the attempt is over.
+    fn clear_awaiting_key(&self) {
+        let mut state = lock(&self.state);
+        if !state.awaiting_key {
+            return;
+        }
+        state.awaiting_key = false;
+        drop(state);
+        if let Err(error) = self.persist() {
+            tracing::warn!(error = %error, "pairing: could not keep the cleared wait");
+        }
+    }
+
     /// The device this one agreed the group key with.
     ///
     /// The relay names both ends of the pair: the device that opened the group
@@ -836,30 +921,6 @@ impl Pairing {
 
     fn unwrap_delivery(&self, delivery: &KeyDelivery) -> Option<GroupKey> {
         delivery.wrapped_key.unwrap_with(&self.device).ok()
-    }
-
-    async fn deliver(
-        &self,
-        group_id: &str,
-        key: &GroupKey,
-        members: &[GroupMember],
-    ) -> Result<usize, PairingError> {
-        let mut deliveries = Vec::new();
-        for member in members {
-            if member.device_id == self.device_id() {
-                continue;
-            }
-            let Ok(kex_pub) = member.verified_kex() else {
-                continue;
-            };
-            deliveries.push((member.device_id.clone(), key.wrap_to(&kex_pub)?));
-        }
-        if deliveries.is_empty() {
-            return Ok(0);
-        }
-        nia_client::pairing::deliver_keys(&self.relay_url, &self.device, group_id, &deliveries)
-            .await?;
-        Ok(deliveries.len())
     }
 
     fn persist(&self) -> Result<(), PairingError> {
@@ -1612,25 +1673,22 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn revoking_re_keys_everyone_who_remains() {
+    async fn revoking_leaves_the_group_key_alone() {
         let dir = tempfile::tempdir().unwrap();
         let remaining = DeviceIdentity::generate();
         let group = "dd".repeat(16);
-        let (relay, recorded) = mock_relay(vec![
-            (
-                "/pair/revoke".into(),
-                200,
-                format!(
-                    r#"{{"revoked":"gone","groupIds":["{group}"],"members":[
-                        {{"deviceId":"{left}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}"}}]}}"#,
-                    left = remaining.device_id(),
-                    kex = hex_encode(&remaining.kex_pub()),
-                    sign = hex_encode(&remaining.sign_pub()),
-                    sig = remaining.kex_attestation_hex(),
-                ),
+        let (relay, _recorded) = mock_relay(vec![(
+            "/pair/revoke".into(),
+            200,
+            format!(
+                r#"{{"revoked":"gone","groupIds":["{group}"],"members":[
+                    {{"deviceId":"{left}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}"}}]}}"#,
+                left = remaining.device_id(),
+                kex = hex_encode(&remaining.kex_pub()),
+                sign = hex_encode(&remaining.sign_pub()),
+                sig = remaining.kex_attestation_hex(),
             ),
-            ("/pair/key".into(), 204, String::new()),
-        ])
+        )])
         .await;
         let pairing = pairing(dir.path(), &relay, 1_700_000_000);
         pairing.adopt(&group, &GroupKey::random()).unwrap();
@@ -1638,19 +1696,13 @@ mod tests {
 
         let revocation = pairing.revoke("gone").await.unwrap();
         assert_eq!(revocation.revoked, "gone");
-        assert_eq!(revocation.delivered, 1);
-        assert_ne!(
+        // The key stays: everything in the group's rooms is sealed with it,
+        // so a new key would leave every row written under the old one
+        // unreadable — the group's history turning into noise.
+        assert_eq!(
             pairing.group_key().unwrap().as_bytes(),
             before.as_slice(),
-            "revocation rotates the group key"
-        );
-        let sent = lock(&recorded);
-        let key_body: serde_json::Value = serde_json::from_str(&sent[1].body).unwrap();
-        let wrapped: WrappedKey =
-            serde_json::from_value(key_body["deliveries"][0]["wrapped_key"].clone()).unwrap();
-        assert_eq!(
-            wrapped.unwrap_with(&remaining).unwrap().as_bytes(),
-            pairing.group_key().unwrap().as_bytes()
+            "revocation does not rotate the group key"
         );
     }
 
@@ -1666,6 +1718,123 @@ mod tests {
         assert!(pairing.group_key().is_none());
         let reloaded = Pairing::load(dir.path(), "http://127.0.0.1:1").unwrap();
         assert_eq!(reloaded.device_id(), device, "the key pair is the identity");
+    }
+
+    /// A relay that no longer knows this device's group — a relay that lost
+    /// its database, a group that was deleted — leaves the group id this
+    /// device remembers a ghost. A device that keeps it waits for the key of
+    /// a group that no longer exists, for ever, and the interface says
+    /// "waiting for the group key" the whole time. Forget the ghost: the
+    /// device says "not paired" and can be paired again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_group_the_relay_no_longer_knows_is_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, _recorded) = mock_relay(vec![
+            ("/pair/keys".into(), 200, r#"{"deliveries":[]}"#.into()),
+            (
+                "/pair/peers".into(),
+                200,
+                r#"{"deviceId":"x","groups":[],"peers":[]}"#.into(),
+            ),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+        // The state a device is left in when the group it was in is gone:
+        // it remembers the group, it holds no key, and it is waiting for one.
+        {
+            let mut state = lock(&pairing.state);
+            state.group_id = Some("ab".repeat(16));
+            state.group_key = None;
+            state.awaiting_key = true;
+        }
+        pairing.persist().unwrap();
+
+        let status = pairing.sync().await.unwrap();
+        assert_eq!(status.group_id, None, "the ghost group is gone");
+        assert!(
+            !status.awaiting_key,
+            "and the device stops waiting for a key nobody holds"
+        );
+        assert!(!status.paired);
+    }
+
+    /// A join that did not take must not leave the device waiting for a group
+    /// key: the wait belonged to the attempt, and keeping it is how a device
+    /// ends up waiting for ever over a pairing that never happened.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_join_does_not_leave_the_device_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, _recorded) = mock_relay(vec![(
+            "/pair/join".into(),
+            404,
+            r#"{"error":"that match code is not one of ours"}"#.into(),
+        )])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+        pairing.adopt(&"ab".repeat(16), &GroupKey::random()).unwrap();
+        {
+            let mut state = lock(&pairing.state);
+            state.awaiting_key = true;
+        }
+        pairing.persist().unwrap();
+
+        assert!(pairing.join("472913").await.is_err());
+        assert!(
+            !pairing.awaiting_key(),
+            "the wait ended with the attempt that started it"
+        );
+    }
+
+    /// A device that is one of the two the group's key was agreed with does
+    /// not need a hand-over: it can agree that key again with the other end.
+    /// A leftover "waiting for the group key" must not stop it from doing
+    /// so — that is how a device ends up waiting for a key it could have
+    /// derived all along.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pair_member_agrees_the_key_again_instead_of_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = DeviceIdentity::generate();
+        let probe = pairing(dir.path(), "http://127.0.0.1:1", 1_700_000_000);
+        let me = probe.device_id().to_owned();
+        let group = "22".repeat(16);
+        let (relay, _recorded) = mock_relay(vec![
+            ("/pair/keys".into(), 200, r#"{"deliveries":[]}"#.into()),
+            (
+                "/pair/peers".into(),
+                200,
+                format!(
+                    r#"{{"deviceId":"{me}","groups":["{group}"],"keySeed":"{me}","keyPeer":"{other}",
+                         "peers":[{{"deviceId":"{other}","kexPub":"{kex}","signPub":"{sign}","kexSig":"{sig}"}}]}}"#,
+                    other = other.device_id(),
+                    kex = hex(&other.kex_pub()),
+                    sign = hex(&other.sign_pub()),
+                    sig = other.kex_attestation_hex(),
+                ),
+            ),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+        // The device is the seed of the pair, it holds no key, and it is
+        // waiting for one — as it would be after losing its own copy.
+        {
+            let mut state = lock(&pairing.state);
+            state.group_id = Some(group.clone());
+            state.group_key = None;
+            state.awaiting_key = true;
+        }
+        pairing.persist().unwrap();
+
+        let status = pairing.sync().await.unwrap();
+        assert!(status.paired, "the key is derivable, so it is derived");
+        assert!(
+            !status.awaiting_key,
+            "a device that can derive the key is not waiting for it"
+        );
+        assert_eq!(
+            pairing.group_key().unwrap().as_bytes(),
+            other.agree_group_key(&pairing.device().kex_pub()).unwrap().as_bytes(),
+            "and it is the key the pair agreed"
+        );
     }
 
     /// A device the relay has never seen (it reaches the relay's tables

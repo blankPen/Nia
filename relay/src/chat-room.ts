@@ -143,6 +143,25 @@ export class ChatHub {
     this.presence.get(chatId)?.delete(socket.device);
   }
 
+  /**
+   * Close the sockets a device holds in the chats it was in.
+   *
+   * A device that was removed from the group is not a member of it any
+   * more; the socket it opened before the removal is still carrying its
+   * frames, and the relay is the one that decides who may reach which room.
+   */
+  dropDevice(deviceId: string): void {
+    for (const [chatId, set] of this.sockets) {
+      for (const attached of [...set]) {
+        if (attached.state.device !== deviceId) continue;
+        set.delete(attached);
+        attached.socket.close(4403, "removed from the group");
+      }
+      if (set.size === 0) this.sockets.delete(chatId);
+      this.presence.get(chatId)?.delete(deviceId);
+    }
+  }
+
   /** A text frame is not part of the protocol (binary only). */
   onText(_chatId: string, socket: WebSocket): void {
     socket.close(1003, "binary frames only");

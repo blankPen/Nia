@@ -908,6 +908,14 @@ pub struct Peers {
     /// The device that opened the group the match code named.
     #[serde(default)]
     pub key_seed: Option<String>,
+    /// The groups this device was removed from.
+    ///
+    /// A removed device is not a member of the group any more, so it is not
+    /// in `groups` — and without this it cannot tell "I was removed" from
+    /// "I was never there". It would keep pushing to a room it is not in,
+    /// and every answer refuses it.
+    #[serde(default)]
+    pub revoked_groups: Vec<String>,
 }
 
 /// A member the surviving group keeps, with the key material needed to re-wrap.
