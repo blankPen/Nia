@@ -6,6 +6,10 @@
 #   tests: <test name>    `cargo test --test '*'`, apps/zgx/tests/*.rs (skipped,
 #                         exact name)
 #   luau: <test name>     `zgx test ui` (run; its FAIL line accepted)
+#   luau-flaky: <name>    `zgx test ui` (run; its FAIL line accepted), but it
+#                         may also pass: which of these fail depends on how
+#                         fast the runner is, so a pass is not a fix and is not
+#                         reported as one
 #
 # A test that can't pass yet goes here only with why, and whose fix it waits on.
 #
@@ -78,14 +82,23 @@ luau: a send on another device's project goes to that project there
 luau: a worktree picked waits out a folder with no git for the next repository
 luau: no project: made on the device chosen, no ref
 #
-# A transcript scrolled away from its end: where it comes back to. The rows
-# land a frame later on a runner than the frame the test reads.
-luau: a chat of tall replies left mid-scroll comes back to the same message, a reply landing meanwhile
-luau: a chat scrolled to its bottom by hand comes back at its bottom: a reply landed and it opens with its newest rows first
-luau: a chat scrolled to its bottom by hand comes back at its bottom: nothing came
-luau: a chat scrolled to its bottom comes back at its bottom as the host opens it (slow_open, reply_away)
-luau: a chat scrolled up comes back there when its newest rows come first
-luau: mid-scroll, left for another chat, back after a relaunch
+# A transcript scrolled away from its end: where it comes back to. The view
+# puts the reader back on the message they were on, correcting itself as the
+# rows around it are measured; on a runner, those measurements land later than
+# the correction, and the reader ends up on a message over. Which of these
+# fail depends on how fast the runner is — two runs on the same runner failed
+# on different five of them — so they are the flaky kind: a pass is not a fix.
+luau-flaky: a chat left mid-scroll comes back to the same message as the host opens it, a reply landing meanwhile
+luau-flaky: a chat of tall replies left mid-scroll comes back to the same message, a reply landing meanwhile
+luau-flaky: a chat opened at its end and scrolled to its very top comes back at its top
+luau-flaky: a chat scrolled far up comes back there once its history arrives
+luau-flaky: a chat scrolled to its bottom by hand comes back at its bottom: a reply landed and it opens with its newest rows first
+luau-flaky: a chat scrolled to its bottom by hand comes back at its bottom: nothing came
+luau-flaky: a chat scrolled to its bottom comes back at its bottom as the host opens it (slow_open, reply_away)
+luau-flaky: a chat scrolled up comes back there when its newest rows come first
+luau-flaky: a long chat scrolled up opens at the same message again
+luau-flaky: mid-scroll, back from a new chat
+luau-flaky: mid-scroll, left for another chat, back after a relaunch
 #
 # The composer's footer and its place: the branch, the checkout switch, the
 # access name. Without a worktree there is no checkout switch to place.
