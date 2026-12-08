@@ -269,9 +269,17 @@ function M.use(opts: Use)
 	-- the kept `/` and `$` catalogs) keeps the row lit — the same item,
 	-- wherever it now is — instead of the same index, which may now be a
 	-- different command.
+	--
+	-- The row kept is the person's own: one they moved to (↑ and ↓, or the
+	-- mouse over it). A row lit only because it was the first of a list still
+	-- coming is not their choice, and is not kept: `@chat` opens with the
+	-- chats alone (the files not searched yet), and the row lit is the first
+	-- chat — when the files land, the first row is lit again, so Enter takes
+	-- the file they asked for and not the chat that happened to be there.
 	local lit_token: string? = nil
 	local lit_value: any = nil
 	local was_list: { Item } = {}
+	local moved = false
 	ui.effect(function()
 		local t = token:get()
 		-- (A launcher's scope is part of the list's identity: switching it
@@ -283,21 +291,23 @@ function M.use(opts: Use)
 			lit_value = nil
 			active:set(1)
 			offset:set(0)
-		elseif list ~= was_list and lit_value ~= nil then
+			moved = false
+		elseif list ~= was_list and moved and lit_value ~= nil then
 			for i, item in list do
 				if (item :: any).value == lit_value then
 					active:set(i)
 					break
 				end
 			end
-			local lit = active:peek()
-			if lit > #list then
-				active:set(if #list > 0 then #list else 1)
-			end
 		end
 		was_list = list
 		local lit = active:peek()
-		lit_value = if list[lit] then (list[lit] :: any).value else nil
+		if lit > #list then
+			active:set(if #list > 0 then #list else 1)
+		end
+		if moved then
+			lit_value = if list[lit] then (list[lit] :: any).value else nil
+		end
 	end)
 	-- A list put away stays away for its token alone: the caret out of it
 	-- (moved, the token deleted), or its trigger typed again, and the next
@@ -417,6 +427,10 @@ function M.use(opts: Use)
 			local step = if e.key == "ArrowDown" then 1 else -1
 			local i = (active:peek() - 1 + step) % #list + 1
 			active:set(i)
+			-- (The row is the person's own now: a list refreshed under this
+			-- token keeps it lit.)
+			moved = true
+			lit_value = (list[i] :: any).value
 			reveal(i)
 			return true
 		elseif e.key == "Enter" or e.key == "Tab" then
@@ -484,6 +498,11 @@ function M.use(opts: Use)
 			on_hover = function(inside: boolean)
 				if inside then
 					active:set(i)
+					-- (The mouse over a row is the person choosing it, as the
+					-- arrow keys are.)
+					moved = true
+					local row = shown:peek()[i]
+					lit_value = if row then (row :: any).value else nil
 				end
 			end,
 			on_click = function()

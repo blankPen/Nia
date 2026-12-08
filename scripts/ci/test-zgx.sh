@@ -12,6 +12,12 @@
 #   scripts/ci/test-zgx.sh ui [zgx]  zgx test ui (the Luau UI tests), with the
 #                                    zgx CLI given or on PATH; fails on any FAIL
 #                                    not listed, and names listed ones that pass
+#
+# `ui` takes the CLI and then, optionally, the scenarios to run (each one a
+# filter `zgx test ui` takes: what runs is the union of what they match). It
+# is how a pull request runs a few of them without waiting for the whole
+# suite; a listed failure that those scenarios don't reach is not taken for a
+# pass, and no notice asks for its line to be deleted.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 known="$root/scripts/ci/zgx-known-failures.txt"
@@ -34,11 +40,27 @@ case "${1:-}" in
     exec cargo test --locked --no-fail-fast --test '*' -- --exact ${skips[@]+"${skips[@]}"}
     ;;
   ui)
-    zgx="${2:-zgx}"
+    shift
+    zgx="zgx"
+    if [ "$#" -gt 0 ]; then zgx="$1"; shift; fi
     log="$(mktemp)"
     cd "$root/apps/zgx"
     status=0
-    "$zgx" test ui 2>&1 | tee "$log" | grep -vE '^warning: Luau was built with its asserts' || status=$?
+    if [ "$#" -gt 0 ]; then
+      # (The scenarios given, one filter each: `zgx test ui` takes a single
+      # filter, so what runs is the union of what they match.)
+      for scenario in "$@"; do
+        before="$(grep -cE '^(ok|FAIL) ' "$log" || true)"
+        "$zgx" test ui "$scenario" 2>&1 | tee -a "$log" | grep -vE '^warning: Luau was built with its asserts' || status=$?
+        after="$(grep -cE '^(ok|FAIL) ' "$log" || true)"
+        if [ "$after" -eq "$before" ]; then
+          echo "::error::the scenario '$scenario' matched no test"
+          exit 1
+        fi
+      done
+    else
+      "$zgx" test ui 2>&1 | tee "$log" | grep -vE '^warning: Luau was built with its asserts' || status=$?
+    fi
     # `FAIL <name> (<file>)`
     failed="$(sed -n 's/^FAIL \(.*\) ([^()]*)$/\1/p' "$log" | sort -u)"
     expected="$(listed luau | sort -u)"
@@ -46,7 +68,9 @@ case "${1:-}" in
     fixed="$(comm -13 <(printf '%s\n' "$failed") <(printf '%s\n' "$expected") | sed '/^$/d')"
     ran="$(grep -cE '^(ok|FAIL) ' "$log" || true)"
     echo "zgx test ui: $ran tests, $(printf '%s' "$failed" | grep -c . || true) failed"
-    if [ -n "$fixed" ]; then
+    # (A listed failure the scenarios didn't reach is not a pass: no notice
+    # asks for its line to be deleted.)
+    if [ -n "$fixed" ] && [ "$#" -eq 0 ]; then
       echo "::notice::known zgx UI failures that passed (delete them from scripts/ci/zgx-known-failures.txt):"
       printf '  %s\n' "$fixed"
     fi
@@ -62,7 +86,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    echo "usage: $0 rust | tests | ui [zgx]" >&2
+    echo "usage: $0 rust | tests | ui [zgx] [scenario…]" >&2
     exit 2
     ;;
 esac
