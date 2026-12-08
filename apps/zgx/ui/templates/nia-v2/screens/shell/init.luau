@@ -39,7 +39,17 @@ local plugin_links = require("@app/screens/shell/plugin_links")
 local MenuAt = require("@ds/menu_at")
 local prefs = require("@app/screens/settings/prefs")
 local fit = require("@app/screens/shell/fit")
-local keys = require("@app/screens/shell/keys")
+local keymap = require("@app/screens/shell/keymap")
+-- (Which platform this is, for the rules that differ by one: `isMac`.)
+keymap.platform()
+-- (A field you can type in has the keyboard: the design system says so
+-- (ds/focus), and the rules read it as `editableFocus`.)
+do
+	local ok, focus = pcall(require, "@ds/focus")
+	if ok and type(focus) == "table" and focus.state then
+		keymap.flag("editableFocus", focus.state)
+	end
+end
 local host = require("@app/screens/settings/host")
 -- (The look chosen, applied as it loads.)
 local appearance = require("@app/screens/shell/appearance")
@@ -100,7 +110,7 @@ return function(): Node
 	-- The window's commands, in the menu bar with their shortcuts (src/main.rs
 	-- `serve_commands`): a shortcut reaches the app only as its menu item's,
 	-- after whatever has focus leaves the key alone (a field keeps its own
-	-- ⌘F). Each is made from its line in screens/shell/keys (its title, its
+	-- ⌘F). Each is made from its line in screens/shell/keymap (its title, its
 	-- key, its menu; Settings → Shortcuts lists the same), with what it does
 	-- here, in the order keys lists them.
 	local runs: { [string]: () -> ...unknown } = {}
@@ -304,15 +314,15 @@ return function(): Node
 	-- Each on its key now (Settings → Shortcuts rebinds it at once). A
 	-- command's key goes to its menu item before any `on_key` hears it, so
 	-- each but ⌘1–9 tells the sidebar's ⌘ hints a key went down itself.
-	for _, k in keys.LIST do
+	for _, k in keymap.RULES do
 		local run = runs[k.id]
 		if run then
 			local jump = string.match(k.id, "^shell%.session_%d$") ~= nil
 			ui.command {
 				id = k.id,
-				title = keys.title(k),
+				title = keymap.title(k),
 				menu = k.menu,
-				key = keys.key(k.id),
+				key = keymap.key(k.id),
 				reserved = k.reserved,
 				run = function()
 					local sidebar: any = boundary.load("@app/screens/shell/sidebar")

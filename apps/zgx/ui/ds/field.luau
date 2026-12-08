@@ -14,6 +14,8 @@ local Hint = require("@self/hint")
 local control = require("@self/control")
 local material = require("@self/material")
 local EditorMenu = require("@self/editor_menu")
+-- (Which field has the keyboard, for the app's rules: ds/focus.)
+local Focus = require("@self/focus")
 
 local M = {}
 
@@ -287,18 +289,20 @@ function M.input(props: InputProps, size: control.Size, focused: State<boolean>)
 	p.color = "$text.primary"
 	p.placeholder_color = "$nia.field.placeholder"
 	p.caret_color = "$accent"
-	local on_focus, on_blur = props.on_focus, props.on_blur
+	-- (An editable with the keyboard: the app's rules read it.)
+	p = Focus.editable(p)
+	local focus, blur = p.on_focus, p.on_blur
 	p.on_focus = function(...)
 		focused:set(true)
 		-- (An `Action` is Rust's to run: only a function is called here.)
-		if type(on_focus) == "function" then
-			on_focus(...)
+		if type(focus) == "function" then
+			focus(...)
 		end
 	end
 	p.on_blur = function(...)
 		focused:set(false)
-		if type(on_blur) == "function" then
-			on_blur(...)
+		if type(blur) == "function" then
+			blur(...)
 		end
 	end
 	-- The design system's text menu (ds/editor_menu), not zgx's own.

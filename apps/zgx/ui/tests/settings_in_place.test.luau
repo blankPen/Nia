@@ -15,9 +15,16 @@ local function node(app: any, scope: string, kind: string, label: string): strin
 	return nil
 end
 
--- Whether `text` shows anywhere under `scope`.
+-- Whether `text` shows anywhere under `scope`. (The tree a scope shows is
+-- the first 200 lines of it: past a long page's fold, a target finds it.)
 local function shows(app: any, scope: string, text: string): boolean
-	return app:tree(scope):find(text, 1, true) ~= nil
+	if app:tree(scope):find(text, 1, true) ~= nil then
+		return true
+	end
+	if text:find('"', 1, true) then
+		return false
+	end
+	return app:has(`{scope} >> ~"{text}"`)
 end
 
 local function calls(app: any): { string }
@@ -231,6 +238,123 @@ test("Shortcuts lists the shell's shortcuts under their groups, each with its ke
 		expect(shows(app, PAGE, title)).to_be(true)
 	end
 	expect(shows(app, PAGE, "Sessions")).to_be(true)
+end)
+
+-- (Where the person's own rules are kept, to edit by hand: the host says
+-- where, and the page says it.)
+test("Shortcuts says where the rules file is", function()
+	local app = open("Shortcuts")
+	expect(shows(app, PAGE, "keybindings.json")).to_be(true)
+end)
+
+-- (The page's head, as t3code has it: the filter over the shortcuts, a way
+-- to add one, and the file they are kept in.)
+test("Shortcuts' head filters the list, adds a shortcut, and opens the file", function()
+	local app = open("Shortcuts")
+	if shows(app, PAGE, "No shortcuts yet") then
+		return
+	end
+	expect(app:has(`{PAGE} >> role:textbox "Search keybindings"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Add keybinding"`)).to_be(true)
+	-- (Typed into, the list keeps only what it says.)
+	app:fill(`{PAGE} >> role:textbox "Search keybindings"`, "terminal")
+	app:frames(10)
+	expect(shows(app, PAGE, "Toggle terminal")).to_be(true)
+	expect(shows(app, PAGE, "New chat")).to_be(false)
+	-- (Cleared, all of them again.)
+	app:fill(`{PAGE} >> role:textbox "Search keybindings"`, "")
+	app:frames(10)
+	expect(shows(app, PAGE, "New chat")).to_be(true)
+	-- (A name no shortcut has: the page says so.)
+	app:fill(`{PAGE} >> role:textbox "Search keybindings"`, "zzzz")
+	app:frames(10)
+	expect(shows(app, PAGE, "No shortcut matches")).to_be(true)
+	app:fill(`{PAGE} >> role:textbox "Search keybindings"`, "")
+	app:frames(10)
+	-- (The file, opened where it is kept.)
+	app:click(`{PAGE} >> role:button "Open keybindings.json"`)
+	app:frames(6)
+	expect(asked(app, "nia.keybindings.open")).to_be(true)
+end)
+
+-- (Each row says where its shortcut applies, on a line of its own under the
+-- name: "When", and the choice — a word and a chevron, as t3code draws it.)
+test("Shortcuts: each row says when it applies, and the choice sets it", function()
+	local app = open("Shortcuts")
+	if shows(app, PAGE, "No shortcuts yet") then
+		return
+	end
+	expect(shows(app, PAGE, "When")).to_be(true)
+	expect(shows(app, PAGE, "Always")).to_be(true)
+	app:click(`{PAGE} >> role:button "When New chat applies"`)
+	app:frames(10)
+	-- (The contexts, in English: a condition is written with the name.)
+	app:click('role:menuitem "Panel open"')
+	app:frames(10)
+	local own = (app:state("nia_keybindings") :: any) or {}
+	expect(own["shell.new_chat"].when).to_be("panelOpen")
+	-- (The row shows it, as it stands.)
+	expect(app:text(`{PAGE} >> role:button "When New chat applies"`)).to_be("Panel open")
+end)
+
+-- (Adding one, as t3code's button does: the command, and the keys taken for
+-- it — a command with none of its own to start on.)
+test("Shortcuts: Add keybinding gives a command its own keys", function()
+	local app = open("Shortcuts")
+	if shows(app, PAGE, "No shortcuts yet") then
+		return
+	end
+	app:click(`{PAGE} >> role:button "Add keybinding"`)
+	app:frames(20)
+	local dialog = 'role:dialog "Add a keybinding"'
+	expect(app:has(dialog)).to_be(true)
+	-- (A command with no keys of its own.)
+	expect(shows(app, dialog, "Check for Updates…")).to_be(true)
+	-- (Pressed as a row's recorder takes them: `meta`, which `cmd` is only on
+	-- a Mac.)
+	app:click(`{dialog} >> role:button ~"Change Keys"`)
+	app:frames(10)
+	app:key("meta+shift+u")
+	app:frames(10)
+	app:click(`{dialog} >> role:button "Add"`)
+	app:frames(20)
+	local own = (app:state("nia_keybindings") :: any) or {}
+	expect(own["shell.check_updates"].key).to_be("shift+cmd+u")
+	expect(app:state("settings_shortcuts_adding")).to_be(false)
+	-- (It shows among the shortcuts now, its keys with it.)
+	expect(shows(app, PAGE, "Check for Updates…")).to_be(true)
+end)
+
+test("Shortcuts: a condition is written out, and the rule keeps it", function()
+	local app = open("Shortcuts")
+	-- (The condition, in the dialog over the page.)
+	app:click(`{PAGE} >> role:button "Add condition"`)
+	app:frames(20)
+	-- (It starts on a shortcut without one, and the condition is written
+	-- out: a name, `!`, `&&` and `||`.)
+	app:fill('role:textbox "Condition"', "terminalOpen && !terminalFocus")
+	app:frames(10)
+	app:click('role:button "Add"')
+	app:frames(20)
+	local own = (app:state("nia_keybindings") :: any) or {}
+	expect(own["shell.new_chat"].when).to_be("terminalOpen && !terminalFocus")
+	-- (Its row shows the condition as it stands.)
+	expect(app:text(`{PAGE} >> role:button "When New chat applies"`)).to_be("terminalOpen && !terminalFocus")
+end)
+
+test("Shortcuts: a condition that isn't one is refused, and the dialog waits", function()
+	local app = open("Shortcuts")
+	app:click(`{PAGE} >> role:button "Add condition"`)
+	app:frames(20)
+	-- (What is written doesn't parse: the field says so and the dialog
+	-- stays, waiting for a condition.)
+	app:fill('role:textbox "Condition"', "terminalOpen &&")
+	app:frames(10)
+	app:click('role:button "Add"')
+	app:frames(20)
+	local own = (app:state("nia_keybindings") :: any) or {}
+	expect(own["shell.new_chat"]).to_be(nil)
+	expect(app:has('role:textbox "Condition"')).to_be(true)
 end)
 
 test("Appearance's conversation width is a slider kept as set, within production's range", function()

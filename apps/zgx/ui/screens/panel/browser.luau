@@ -126,14 +126,14 @@ type Showing = {
 }
 local showing: Showing? = nil
 
--- Each on its key now, as Settings → Shortcuts binds it (screens/shell/keys
--- lists these four), else its own.
-local shell_keys: any = (function()
-	local ok, k = pcall(require, "@app/screens/shell/keys")
+-- Each on its key now, as Settings → Shortcuts binds it (screens/shell/keymap
+-- lists these four, the page's zoom too), else its own.
+local shell_keymap: any = (function()
+	local ok, k = pcall(require, "@app/screens/shell/keymap")
 	return if ok and type(k) == "table" and k.key then k else nil
 end)()
 local function key_of(id: string, key: string): string | () -> string
-	return if shell_keys then shell_keys.key(id) else key
+	return if shell_keymap then shell_keymap.key(id) else key
 end
 local function command(id: string, title: string, menu: string, key: string, act: (Showing) -> ())
 	ui.command {
@@ -197,7 +197,7 @@ local function zoom_command(id: string, title: string, key: string, by: number)
 		id = id,
 		title = title,
 		menu = "View",
-		key = key,
+		key = key_of(id, key) :: any,
 		run = function(): boolean
 			if showing and showing.keyboard() then
 				showing.zoom(by)
@@ -1092,7 +1092,7 @@ Page = ui.component(function(props: Props): Node
 			tone = "quiet",
 			label = ui.t("panel.browser.annotate"),
 			-- zgx-lint: allow(untracked-get)
-			tooltip = ui.t("panel.browser.annotate_tooltip", { key = ui.shortcut_text(if shell_keys then shell_keys.combo("panel.annotate") else "cmd+shift+i") }):get(),
+			tooltip = ui.t("panel.browser.annotate_tooltip", { key = ui.shortcut_text(if shell_keymap then shell_keymap.combo("panel.annotate") else "cmd+shift+i") }):get(),
 			tooltip_side = "bottom",
 			disabled = function(): boolean
 				return not can_leave() or failed()
@@ -1688,6 +1688,17 @@ Page = ui.component(function(props: Props): Node
 		-- A bare Escape nothing in the tab took (the error's buttons, the
 		-- bar's): the failure dismissed, the page under it shown.
 		on_key = function(e: any): boolean?
+			-- ⌘F finds in the page while the panel has the keyboard (the
+			-- chat's Find is the shell's, holding ⌘F everywhere else: its
+			-- rule's `when`, screens/shell/keymap).
+			if e.cmd and not (e.shift or e.alt) and string.lower(e.key) == "f" then
+				local t = tab()
+				if t and can_leave() then
+					M.open_find(t)
+					return true
+				end
+				return nil
+			end
 			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) and dismiss() then
 				return true
 			end

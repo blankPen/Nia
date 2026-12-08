@@ -50,6 +50,8 @@ local ascii = require("@self/ascii")
 local material = require("@self/material")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
+-- (Which field has the keyboard, for the app's rules: ds/focus.)
+local Focus = require("@self/focus")
 
 -- A session, as its row in the sidebar's regular density shows it: its
 -- agent, its state (or when it last moved), its pull request, its project,
@@ -1530,7 +1532,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			-- (A root without scopes is a step: its title shows.)
 			return depth:get() > 1 or not scoped
 		end, crumbs),
-		ui.input(EditorMenu.on({
+		ui.input(Focus.editable(EditorMenu.on({
 			id = "palette-search",
 			value = query,
 			label = locale.t("ds.command_palette.search"),
@@ -1553,7 +1555,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					el:focus()
 				end)
 			end,
-		})),
+		}))),
 	}
 
 	-- The scopes (at the root): each its count, the one chosen in the

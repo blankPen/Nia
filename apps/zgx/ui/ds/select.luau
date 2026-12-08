@@ -43,6 +43,9 @@ export type Props = {
 	error: Props_error,
 	size: control.Size?,
 	disabled: Props_disabled,
+	-- A word with a chevron, not a field: no edge, no fill until it is
+	-- touched (a row's own line, as T3Code draws its choices).
+	plain: boolean?,
 	-- Its accessible name when it has no label.
 	name: Label?,
 	on_change: ((value: any) -> ())?,
@@ -107,12 +110,16 @@ return ui.component(function(props: Props): Node
 		-- (Not again inside a row that dims itself out of reach: `control.dim`.)
 		dim = control.dim(props.disabled),
 		h = control.H[size],
-		px = control.PAD[size],
+		px = if props.plain then 0 else control.PAD[size],
 		pr = "$space.2",
 		gap = "$space.2",
-		w_full = true,
+		-- (A plain one is as wide as its word and chevron, not the field's
+		-- width: a row's own line.)
+		w_full = not props.plain,
 		rounded = control.RADIUS[size],
-		border = 1,
+		-- (A plain one is a word with a chevron, not a field: no edge, no
+		-- fill until it is touched — a row's own line, as T3Code draws it.)
+		border = if props.plain then 0 else 1,
 		cursor = function(): any
 			return if control.value(props.disabled) then "default" else "pointer"
 		end,
@@ -120,9 +127,15 @@ return ui.component(function(props: Props): Node
 			return open:get()
 		end,
 		bg = function()
+			if props.plain then
+				return if hovered:get() or open:get() then "$nia.secondary.bg" else "#00000000"
+			end
 			return if material.see_through() then (if hovered:get() or open:get() then "$nia.field.glass_hover" else "$nia.field.glass") elseif hovered:get() or open:get() then "$nia.field.hover" else "$nia.field.bg"
 		end,
 		border_color = function()
+			if props.plain then
+				return "#00000000"
+			end
 			if invalid() then
 				return "$nia.field.edge_error"
 			elseif open:get() then
@@ -183,9 +196,14 @@ return ui.component(function(props: Props): Node
 				local o = chosen()
 				return if o then (control.text(o.label) or "") else (control.text(props.placeholder) or locale.s("ds.select.placeholder"))
 			end,
-			grow = 1,
+			grow = if props.plain then 0 else 1,
 			text_size = control.TEXT[size],
 			color = function()
+				if props.plain then
+					-- (The choice in the words' own ink, under a quiet
+					-- "When": the wash under the pointer says it is live.)
+					return "$text.primary"
+				end
 				return if chosen() then "$text.primary" else "$nia.field.placeholder"
 			end,
 		},
@@ -346,7 +364,8 @@ return ui.component(function(props: Props): Node
 		size = size,
 		box = menu,
 		disabled = props.disabled,
-		w = if props.w_full then nil else (props.w or 240),
+		-- (A plain one takes its word's width.)
+		w = if props.plain or props.w_full then nil else (props.w or 240),
 		w_full = props.w_full,
 	}
 end)

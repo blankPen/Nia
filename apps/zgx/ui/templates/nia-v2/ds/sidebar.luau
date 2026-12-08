@@ -55,6 +55,8 @@ local locale = require("@self/locale")
 local SessionRow = require("@self/session_row")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
+-- (Which field has the keyboard, for the app's rules: ds/focus.)
+local Focus = require("@self/focus")
 
 export type Session = {
 	id: string,
@@ -1310,7 +1312,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		end
 		local title: Node = ui.show(
 			editing,
-			ui.input(EditorMenu.on({
+			ui.input(Focus.editable(EditorMenu.on({
 				value = draft,
 				label = locale.t("ds.sidebar.session_name"),
 				placeholder = locale.t("ds.sidebar.session_name"),
@@ -1357,7 +1359,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					end
 					ui.after(16, take)
 				end,
-			})),
+			}))),
 			label(function(): string
 				return cur().title
 			end, strong, nil)
@@ -3464,7 +3466,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end,
 			ui.show(
 				editing,
-				ui.input(EditorMenu.on({
+				ui.input(Focus.editable(EditorMenu.on({
 					value = name,
 					label = locale.t("ds.sidebar.section_name"),
 					placeholder = locale.t("ds.sidebar.section_name"),
@@ -3496,7 +3498,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 							el:focus()
 						end)
 					end,
-				})),
+				}))),
 				FadeText {
 					function(): string
 						return sec_now().name

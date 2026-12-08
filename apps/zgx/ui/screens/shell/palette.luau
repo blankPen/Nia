@@ -23,7 +23,7 @@ local paths = require("@app/screens/files/paths")
 local files_api = require("@app/screens/files/api")
 local templates = require("@app/screens/templates/state")
 local themes = require("@app/screens/themes/state")
-local keys = require("@app/screens/shell/keys")
+local keymap = require("@app/screens/shell/keymap")
 local host = require("@app/screens/settings/host")
 
 -- What was used lately, by id, the latest first (kept across launches).
@@ -485,7 +485,7 @@ local function root(): { Item }
 	-- or its interface's scripts evaluated again in place. (Their keys, if
 	-- Settings → Shortcuts gave them any.)
 	local function key_of(id: string): string?
-		local combo = keys.combo(id)
+		local combo = keymap.combo(id)
 		return if combo ~= "" then combo else nil
 	end
 	table.insert(out, {

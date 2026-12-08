@@ -51,6 +51,7 @@ mod haptics;
 mod heap;
 mod images;
 mod intro_handoff;
+mod keybindings;
 mod links;
 mod pasted;
 mod math;
@@ -722,6 +723,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // The platform the window is on ("macos", "linux", "windows"): what the
     // window's own buttons are (ds/title_bar: macOS's traffic lights).
     host.shared("platform", std::env::consts::OS);
+    // The person's own shortcuts, in `{data_dir}/keybindings.json`: read as
+    // the scripts load, written as Settings changes one (src/keybindings.rs).
+    crate::keybindings::install(&host);
     if let Ok(step) = std::env::var("NIA_ZGX_STEP") {
         host.shared("onboarding.start", step.as_str());
     }

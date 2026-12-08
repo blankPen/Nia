@@ -217,3 +217,29 @@ test("a key typed straight after ⌘N goes to the new chat, never the one left",
 		settle(app)
 	end
 end)
+
+-- Where the keyboard is, the app's shortcut rules read it (screens/shell/
+-- keymap's contexts): the composer has it, and a field you can type in
+-- has it (the composer is one).
+test("the composer has the keyboard: the shortcut rules read it", function()
+	local app = shell()
+	-- (The app's own context: the rules' `when` is read against it.)
+	local function context(): any
+		return (app:state("nia_key_context") :: any) or {}
+	end
+	expect(has_keys(app)).to_be(true)
+	expect(context().composerFocus).to_be(true)
+	-- (Typing in it: the composer is made again, and the keyboard stays
+	-- where it was.)
+	app:type(BOX, "hello")
+	settle(app)
+	expect(context().composerFocus).to_be(true)
+	-- (Another field takes the keys: the composer doesn't have them any
+	-- more, and a field you can type in has them.)
+	app:command("shell.palette")
+	settle(app)
+	app:type('role:textbox "Search"', "Ship")
+	settle(app)
+	expect(context().composerFocus).to_be(nil)
+	expect(context().editableFocus).to_be(true)
+end)
