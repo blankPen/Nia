@@ -13,11 +13,14 @@ Nia —— 本地优先的多设备编码代理控制器。你在这台机器上
 
 ## 速度：先读这一节
 
-每个会话都在自己的 worktree 里，`target/` 不共享。实测（10 核 Apple silicon，2026-12，根 workspace）：
+每个会话都在自己的 worktree 里，**每 worktree 一份独立 target**（都放扩展盘），依赖产物靠 reflink 播种跨 worktree 复用（见下「构建产物与临时文件」）。实测（10 核 Apple silicon，2026-12，根 workspace）：
 
 | 命令 | 耗时 |
 | --- | --- |
 | 新 worktree 第一次 `cargo test -p nia-engine --lib --no-run` | **3 分 18 秒** |
+| 新 worktree 第一次 `cargo build -p nia --bin nia-engine`（**先播种**） | **2 分 30 秒**（重编 68 个 crate） |
+| 同上，但不播种（依赖全冷编） | 4 分 30 秒（重编 538 个 crate） |
+| 播种本身（reflink 克隆依赖产物） | 6 秒，零额外磁盘 |
 | 同一 worktree 改完重建 lib 测试二进制（incremental） | ~8 秒 |
 | 同一 worktree 改完 `cargo check -p nia-engine --lib`（暖） | ~3 秒 |
 | `cargo check -p nia-engine --lib`（本 worktree 首次） | 49 秒 |
@@ -29,7 +32,7 @@ Nia —— 本地优先的多设备编码代理控制器。你在这台机器上
 | `cargo build --release --bin nia-zgx` | ~2.5 分钟 |
 | `zgx test ui`（全量 Luau 用例） | ~10 分钟 |
 
-**慢的不是测试本身，是选择了多大的编译范围。** 依赖靠 sccache 跨 worktree 命中；workspace 自己的 crate 是增量编译、不进 sccache，所以新 worktree 仍要付一次冷启动。
+**慢的不是测试本身，是选择了多大的编译范围。** 依赖（registry + git/zgx）靠 `scripts/seed-target.sh` 的 reflink 播种跨 worktree 复用；workspace 自己的 crate 是路径依赖、指纹带绝对路径，新 worktree 仍要各编一次冷启动——这 68 个 crate 是省不掉的。
 
 ### 内循环（每次改完）
 
@@ -58,10 +61,21 @@ scripts/dev.sh warm nia-engine                # 新 worktree 开工时后台预�
 
 ### 并发、后台与 CI
 
-- 同一个 `target/` 同时只能有一个 cargo：第二个会卡在 `Blocking waiting for file lock`。别在同一个 worktree 里并行发 cargo 命令，也别同时跑 check 和 test。
+- 同一个 `target/` 同时只能有一个 cargo：第二个会卡在 `Blocking waiting for file lock`。别在同一个 worktree 里并行发 cargo 命令，也别同时跑 check 和 test。每个 worktree 的 target 独立，所以不同 worktree 的 cargo 互不锁。
 - 同时开多个 worktree/会话时，各自 cargo 默认都会吃满核、互相拖慢；并行的会话用 `CARGO_BUILD_JOBS=4` 之类的上限（10 核机器上 2–3 个并发构建比较合适）。
 - 预计超过 ~30 秒的命令放后台（`run_in_background`），继续读代码；靠完成通知，不要用 `sleep`/`until` 轮询。
 - 日常验证按改动选 crate，不需要全量。`scripts/ci/test-core.sh` 是 CI 口径（cargo-nextest + `ci` profile），本地现在也能跑，但它是全量套件，不是内循环；日常用 `scripts/dev.sh`。等 CI 用 `gh run watch <id>` 一条命令放后台，别写轮询循环。
+
+### 构建产物与临时文件
+
+- **每 worktree 一份独立 target，都在扩展盘**：目录由 `~/.zshenv` 按「仓库哈希 + 工作区 + worktree 路径哈希」算出来（`/Volumes/Data2/nia-cache/cargo-target/<hash>/{root,apps/zgx}/<wt-hash>`），`scripts/shared-target.sh` 是同一套逻辑的仓库内版本，`scripts/dev.sh` 的每个子命令都会用它。外部依赖与 zgx 框架的产物路径无关，靠 `scripts/seed-target.sh` 用 APFS reflink 从已构建的其它 worktree 秒级播种复用；本仓库自己的 crate 是路径依赖，仍会各编一份。**target 长回 worktree 内**：`NIA_EXTERNAL_TARGET=0`。
+- **新 worktree 第一次编译会自动播种**：`scripts/dev.sh` 的每个子命令在跑 cargo 前先调 `scripts/seed-target.sh --if-empty`（target 里还没有 `.rlib`/`.rmeta` 时才播，秒级、0 额外磁盘）。不播的话 registry + git(zgx) 依赖要整个重编一遍。播种只解决「依赖」，不解决「本仓库的 crate」——那些指纹带绝对路径，必然各编一份。
+- **播种的是依赖产物，profile 仍要对得上**：cargo `check`（产 `.rmeta`）、`build`（产 `.rlib`）、`test`（产测试二进制）的指纹互不相同。种子里只有哪个 profile 的产物，就只对哪个 profile 生效；feature 集不同的依赖（比如不同 workspace 成员统一出来的 feature）仍会重编。
+- **别直接搬 target 目录**：带 CMake 的 build script（`transcribe-cpp-sys` 这类）会把绝对路径写进 `CMakeCache.txt`（`CMAKE_CACHEFILE_DIR` 和 `CMAKE_HOME_DIRECTORY`），目录一改名就报 `CMake Error: The current CMakeCache.txt directory ... is different than the directory ... where CMakeCache.txt was created`。光删 `out/` 里的文件没用——cargo 按指纹判断，不会重跑 build script。正确修法是删掉该 crate 的 `<profile>/build/<crate>-*` 和 `<profile>/.fingerprint/<crate>-*`，让它整个重来。同理 `CARGO_HOME` 从符号链接换成真实路径也会让 `CMAKE_HOME_DIRECTORY` 失配。
+- **临时文件也在扩展盘**：`TMPDIR` 指向 `$NIA_CACHE_ROOT/tmp`（`~/.zshenv`，交互与非交互 shell 都生效）。
+- **测试的临时目录自己会收**：桌面端的用例过去每个都在 `TMPDIR` 下造一份自己的存储（几十 MB）且从不删除，跑一次留下几百个空壳、几十 GB。现在 `apps/zgx/src/test_scratch.rs` 在用例线程结束时把它们带走。新写用例时用 `crate::test_scratch::{dir, spot}` 拿临时路径，别再直接 `std::env::temp_dir()`。跑挂了留下的空壳用 `scripts/clean.sh scratch` 收。
+- **Ghostty 的静态库在扩展盘**：桌面端的终端后端是 Ghostty，`zgx-ghostty-sys` 的 build script 用 Zig 0.16 从源码编一个 `libghostty-internal.a`（外加几 GB 的 Zig 缓存）。它缓存在 `ZGX_GHOSTTY_CACHE`（`~/.zshenv` 里指向扩展盘）。**这个缓存不能删**——删了要重新拉 Ghostty 源码再编一遍，几十分钟起步；而且 build script 的 `rerun-if-env-changed` 只看环境变量，缓存被删而环境变量不变时，cargo 不会重跑 build script，最后报的是 `could not find native static library 'ghostty-internal'`（看不出真正原因）。换路径就会触发重建。
+- **cargo 的家目录要用真实路径**：`~/.cargo` 是指向 `/Volumes/Data2/.devcache/cargo` 的符号链接，但 `~/.zshenv` 里另外给了 `CARGO_HOME=/Volumes/Data2/.devcache/cargo`——**别把 CARGO_HOME 改回 `~/.cargo`**。crate 的源码路径里一旦带符号链接，那些用 `..` 往上找文件的宏就废了：askama 拿「规范化过的配置路径」和「没规范化的源码路径」算相对步数，拼出一条走错目录的路径，于是 `uniffi_bindgen` 报 `couldn't read \`.../askama.toml\``（文件其实在）。真实路径下相对步数才对得上。代价是换路径后依赖要重编一遍。
 
 ## 常用命令
 
@@ -71,12 +85,15 @@ scripts/dev.sh test nia-doc persistence       # cargo test --locked -p nia-doc -
 scripts/dev.sh warm nia-engine                 # 预编译测试二进制（新 worktree 第一次）
 scripts/dev.sh relay                           # relay/ 的 npm test
 scripts/ci/test-core.sh                        # CI 的核心套件（nextest + ci profile），提交前可选
+scripts/clean.sh                               # 磁盘体检：worktree、遗留 target、cargo 缓存、测试空壳
+scripts/clean.sh all                           # 以上全部（worktree 只删「已合入 main 且干净」的）
 ```
 
 桌面端（`apps/zgx`，独立 workspace）：
 
 ```bash
 scripts/dev.sh zgx-check                     # 只做 Rust 类型检查（cargo check --bin nia-zgx）
+scripts/dev.sh zgx-check-test                # 连 #[cfg(test)] 里的代码一起检查（改桌面端用例时用）
 cd apps/zgx
 cargo run --release -- main                  # 起主窗口（~2.5 分钟；只在要看真实 app 时用）
 cargo test --bin nia-zgx <过滤>              # 桌面端单测，务必带过滤，别跑全量
