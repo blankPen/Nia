@@ -1474,6 +1474,7 @@
       "nothing_found_body": "换个名字、按键或分组试试。",
       "add": "添加快捷键",
       "new_binding": "新快捷键",
+      "custom": "自定义",
       "unassigned": "未分配",
       "add_command": "命令",
       "add_keys": "按键",

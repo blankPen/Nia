@@ -301,7 +301,10 @@ return ui.component(function(props: Props): Node
 			if now.over then
 				return wide + OVERHANG * 2
 			end
-			return math.max(wide, if now.tall then ui.theme.get("nia.menu.width") :: number else 0)
+			-- (Dropped below the button, it is at least a menu's width, so a
+			-- long list's options aren't clipped to a narrow trigger — a plain
+			-- select's word, say.)
+			return math.max(wide, ui.theme.get("nia.menu.width") :: number)
 		end,
 		placement = { side = "bottom", align = "start", offset = 4 },
 		open_over = over_id,
