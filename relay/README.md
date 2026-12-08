@@ -30,11 +30,21 @@ npm start           # http://127.0.0.1:28641, db ./nia-relay.sqlite
 npm install && npm run typecheck   # optional: full TypeScript check
 ```
 
-As a service, the CLI prints the unit for the machine it runs on:
+As a service, the CLI prints the unit for the machine it runs on — the unit
+starts on boot and relaunches the relay after a crash or update:
 
 ```sh
 nia-relay systemd-unit --data-dir /var/lib/nia   # Linux
 nia-relay launchd-plist                            # macOS
+```
+
+Update the relay from the npm registry, or let it update itself in the
+background (opt-in; only an npm-installed copy is upgraded, a source checkout
+is left alone):
+
+```sh
+sudo nia-relay self-update            # check now, install if newer
+nia-relay --auto-update 24h           # check every 24h while it runs
 ```
 
 Environment (flags win over these):
@@ -47,6 +57,7 @@ Environment (flags win over these):
 | `NIA_RELAY_PEPPER` | a file beside the database | The secret that keys the stored match-code verifiers (64 hex characters or base64). Without it a stolen database is a code oracle. |
 | `NIA_RELAY_TRUST_PROXY` | unset | `1` reads the client address from `X-Forwarded-For` (behind a reverse proxy) |
 | `NIA_RELAY_METRICS_TOKEN` | unset | When set, `/metrics` requires `Authorization: Bearer <token>` |
+| `NIA_RELAY_AUTO_UPDATE` | unset | Update interval (e.g. `6h`, `1d`); enables background self-update |
 
 Requires Node ≥ 22.18 (native TypeScript type stripping and `node:sqlite`). No
 npm dependencies.

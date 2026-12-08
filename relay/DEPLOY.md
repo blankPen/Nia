@@ -240,7 +240,49 @@ Rotating it invalidates the codes open at that moment (they live ten minutes)
 and nothing else: group membership and the group keys are between the
 devices, not the relay.
 
-## Upgrading
+## Automatic updates
+
+The relay can update itself from the npm registry — `self-update` checks once,
+and `--auto-update <interval>` (or `NIA_RELAY_AUTO_UPDATE`) does it on a timer
+while the relay runs:
+
+```sh
+sudo nia-relay self-update             # check now, install if newer
+nia-relay --auto-update 24h            # check every 24h
+```
+
+On a timer the relay checks the registry; when a newer `nia-relay` is
+published it runs `npm install -g nia-relay@latest`, exits cleanly, and the
+service manager relaunches it on the new code. The generated unit/agent wires
+the interval in for you:
+
+```sh
+sudo nia-relay systemd-unit --data-dir /var/lib/nia --auto-update 24h \
+  > /etc/systemd/system/nia-relay.service
+```
+
+With auto-update on, the unit switches to `Restart=always` (a clean exit is
+not a failure, and the update relies on that restart); without it, it uses
+`Restart=on-failure`. launchd's `KeepAlive` already relaunches on any exit,
+and the plist adds an `EnvironmentVariables` entry for the interval.
+
+Two limits to know:
+
+- **It only upgrades an npm-installed copy.** Running the sources from a
+  checkout logs "not an npm install" and stays put, so a global install never
+  lands next to a checkout you are editing.
+- **The service user must be able to write the npm prefix.** `npm install -g`
+  writes to the prefix Node was installed under; the `nia` user of the
+  production unit cannot write `/usr/local`. Install Node *and* the package
+  under a prefix that user owns (nvm/fnm, or `npm config set prefix /opt/nia`),
+  or keep auto-update off and upgrade manually below. When the install fails
+  (for example `EACCES`), the relay logs it, keeps running the old version, and
+  retries on the next interval.
+
+`self-update --check` reports whether a newer version exists without
+installing.
+
+## Upgrading manually
 
 ```sh
 sudo npm i -g nia-relay@latest

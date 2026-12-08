@@ -95,3 +95,58 @@ test("launchd-plist quotes paths and keeps the agent alive", () => {
   assert.match(plist, /<string>\/Users\/a\/node<\/string>/);
   assert.match(plist, /<string>\/Users\/a\/\.nia\/relay\.log<\/string>/);
 });
+
+test("--auto-update and NIA_RELAY_AUTO_UPDATE flow into serve options", () => {
+  const viaFlag = parseArgs(["--auto-update", "6h"], {});
+  assert.equal(viaFlag.kind, "serve");
+  if (viaFlag.kind !== "serve") return;
+  assert.equal(viaFlag.options.autoUpdate, "6h");
+
+  const viaEnv = parseArgs([], { NIA_RELAY_AUTO_UPDATE: "1d" });
+  assert.equal(viaEnv.kind, "serve");
+  if (viaEnv.kind !== "serve") return;
+  assert.equal(viaEnv.options.autoUpdate, "1d");
+});
+
+test("a bogus --auto-update interval is a UsageError", () => {
+  assert.throws(() => parseArgs(["--auto-update", "soon"], {}), UsageError);
+});
+
+test("self-update parses, and --check flips check-only", () => {
+  const update = parseArgs(["self-update"], {});
+  assert.deepEqual(update, { kind: "self-update", check: false });
+
+  const check = parseArgs(["self-update", "--check"], {});
+  assert.deepEqual(check, { kind: "self-update", check: true });
+});
+
+test("systemd-unit stays on-failure by default and switches to always for auto-update", () => {
+  const plain = parseArgs(["systemd-unit", "--data-dir", "/var/lib/nia"], {});
+  assert.equal(plain.kind, "systemd-unit");
+  if (plain.kind !== "systemd-unit") return;
+  const plainUnit = systemdUnit({ ...plain, node: "/usr/bin/node", entry: "/opt/x.js" });
+  assert.match(plainUnit, /Restart=on-failure/);
+  assert.doesNotMatch(plainUnit, /NIA_RELAY_AUTO_UPDATE/);
+
+  const auto = parseArgs(["systemd-unit", "--data-dir", "/var/lib/nia", "--auto-update", "12h"], {});
+  assert.equal(auto.kind, "systemd-unit");
+  if (auto.kind !== "systemd-unit") return;
+  const autoUnit = systemdUnit({ ...auto, node: "/usr/bin/node", entry: "/opt/x.js" });
+  assert.match(autoUnit, /Restart=always/);
+  assert.match(autoUnit, /Environment=NIA_RELAY_AUTO_UPDATE=12h/);
+});
+
+test("launchd-plist carries the auto-update interval in its environment", () => {
+  const command = parseArgs(["launchd-plist", "--auto-update", "24h"], {});
+  assert.equal(command.kind, "launchd-plist");
+  if (command.kind !== "launchd-plist") return;
+  const plist = launchdPlist({
+    ...command,
+    node: "/Users/a/node",
+    entry: "/Users/a/x.js",
+    dataDir: "/Users/a/.nia",
+  });
+  assert.match(plist, /<key>EnvironmentVariables<\/key>/);
+  assert.match(plist, /<key>NIA_RELAY_AUTO_UPDATE<\/key>/);
+  assert.match(plist, /<string>24h<\/string>/);
+});
