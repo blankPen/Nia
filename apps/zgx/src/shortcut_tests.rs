@@ -685,6 +685,10 @@ fn a_rebound_shortcut_takes_effect_at_once() {
     w.app.frames(20);
     w.app.click("#settings-nav >> role:tab \"Shortcuts\"");
     w.app.frames(30);
+    // (The page's own height, so the row is on the screen: the shortcuts
+    // list is long, and a row below its fold takes no click.)
+    w.app.ui.scene.borrow_mut().resize(1200., 1600.);
+    w.app.frames(10);
     assert_eq!(published(&w, "shell.toggle_terminal").as_deref(), Some("cmd+j"));
 
     let recorder = "#settings-page >> role:button ~\"Change Toggle terminal\"";
