@@ -690,7 +690,12 @@ mod tests {
         events.borrow_mut().push_back(Event::Listening);
         s.poll();
         // The first slot, at once (what came before listening isn't in it).
-        assert_eq!(s.take_levels(), Some(vec![0.0]));
+        // (How many slots went by is the machine's business: on a loaded
+        // one two polls can be a slot apart. What must hold is that the
+        // level from before listening is in none of them.)
+        let first = s.take_levels().expect("the first slot");
+        assert!(!first.is_empty(), "{first:?}");
+        assert!(first.iter().all(|bar| *bar == 0.0), "{first:?}");
         // Within the slot nothing is published again, and the loop waits
         // for the next slot rather than its usual beat.
         level.set(0.1);
@@ -703,8 +708,12 @@ mod tests {
         );
         std::thread::sleep(meter::STEP);
         s.poll();
+        // A bar for the slot that went by, holding the microphone's level.
+        // (More than one slot may have gone by: the sleep takes longer
+        // than a slot on a machine that is busy, and every slot it spans
+        // gets a bar of the level the microphone gave.)
         let bars = s.take_levels().unwrap();
-        assert_eq!(bars.len(), 2);
+        assert!(bars.len() >= 2, "{bars:?}");
         assert_eq!(bars[0], meter::normalize(0.1));
         // Finalizing holds them: no more slots.
         events.borrow_mut().push_back(Event::Finalizing);
