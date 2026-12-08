@@ -48,6 +48,22 @@ rust: shell_tests::a_session_is_renamed_in_its_row
 # A split pane's reading: what stands still while it is dragged.
 rust: split_tests::what_is_being_read_stands_still_at_every_frame_of_a_drag
 #
+# The transcript as it is drawn: two copies of a long chat drawn alike, one
+# as a window draws it (only where it is damaged) and one whole, and their
+# pixels compared. They need a GPU that draws the app's own shaders. The
+# macOS runner's Metal cannot compile them, so there they fail on the first
+# frame; on Linux the software Vulkan (lavapipe) draws them so slowly that
+# the runner is killed while they run (every zgx job on Linux has died
+# there, and never got past them). On a machine with a GPU they pass, and
+# they are the ones that keep the transcript's rows from being drawn over
+# one another — so they wait on a runner that can draw them, or on a way to
+# draw them without a GPU at all.
+rust: transcript_paint_tests::a_long_chat_opened_and_scrolled_draws_what_a_whole_repaint_draws
+rust: transcript_paint_tests::a_long_chat_come_back_to_mid_scroll_draws_what_a_whole_repaint_draws
+rust: transcript_paint_tests::a_long_thread_opened_and_scrolled_draws_what_a_whole_repaint_draws
+rust: transcript_paint_tests::a_long_chat_of_other_chats_messages_opened_and_scrolled_draws_what_a_whole_repaint_draws
+rust: transcript_paint_tests::rows_that_come_whole_after_they_show_stay_apart_and_drawn
+#
 # The integration tests, the ones over the window itself: the onboarding
 # footer's ink per scheme, and the submenu corridor's pointer path.
 tests: the_footer_wears_each_schemes_ink
