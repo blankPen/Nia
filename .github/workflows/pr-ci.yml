@@ -159,18 +159,13 @@ jobs:
           cargo install --locked --git https://github.com/blankPen/zgx --rev "$ZGX_REV"
           zgx-script --bin zgx --features inspect --root ~/zgx-cli
       - name: Exercise chat actions and attachments
-        working-directory: apps/zgx
         shell: bash
         run: |
-          log="$RUNNER_TEMP/zgx-ui.log"
-          for scenario in \
+          scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx \
             "Stop interrupts the running turn" \
             "@ lists the session's files" \
             "a file picked goes as its mention" \
-            "round trip: an attachment picked"; do
-            ~/zgx-cli/bin/zgx test ui "$scenario" 2>&1 | tee "$log"
-            grep -Eq '^[1-9][0-9]* passed, 0 failed$' "$log"
-          done
+            "round trip: an attachment picked"
 
   native:
     name: Desktop compile check (${{ matrix.os }})

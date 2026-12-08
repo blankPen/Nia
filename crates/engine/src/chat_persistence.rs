@@ -897,6 +897,11 @@ mod tests {
         };
         let store = Arc::new(DocsStore::open(&dir).unwrap());
         let doc = Arc::new(SessionDoc::init("crash").unwrap());
+        // (Ready: the parent's clock starts here, not at the spawn — on a
+        // loaded runner the writer can take a while to start, and a round
+        // that killed it before its first write is not what these rounds
+        // are about.)
+        std::fs::write(std::path::Path::new(&dir).join("ready"), b"").unwrap();
         // Offline (no runtime): every change saves at once.
         let persistence = ChatPersistence::new(&doc, store, "crash".into(), 0);
         let text = doc.doc().get_text("ops");
@@ -922,6 +927,18 @@ mod tests {
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
+            // (The clock starts when the writer starts writing: a runner too
+            // slow to have it going by now would kill it before its first
+            // write, and there'd be nothing saved to compare.)
+            let ready = dir.path().join("ready");
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !ready.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "round {round}: the writer never started writing"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
             std::thread::sleep(Duration::from_millis(kill_after_ms));
             unsafe { libc::kill(child.id() as i32, libc::SIGKILL) };
             child.wait().unwrap();
