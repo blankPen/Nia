@@ -4023,3 +4023,78 @@ fn the_public_digest_agrees_on_a_full_table() {
         "the digest reads the table, not the order rows arrived in"
     );
 }
+
+// ── a folder the registry holds twice ───────────────────────────────────────
+
+/// One folder the registry holds twice: the row from before, and the one a
+/// replica minted before it had heard from the room (2026-12-09 — the boot's
+/// claim won the race, then the room's row arrived next to it). Rows merge by
+/// id, so the merge never collapses them; reads must.
+fn folder_held_twice(doc: &mut RegistryDoc) {
+    let device = doc.device_id().to_owned();
+    let mut older = space("sp-old", &device, "/Volumes/Data2/workspace/nia");
+    older.created_at = ts(1_000);
+    let mut newer = space("sp-new", &device, "/Volumes/Data2/workspace/nia");
+    newer.created_at = ts(2_000);
+    doc.upsert_space(&older).unwrap();
+    doc.upsert_space(&newer).unwrap();
+}
+
+fn filed_under(doc: &mut RegistryDoc, chat_id: &str, space_id: &str) {
+    let mut chat = chat(chat_id, &doc.device_id().to_owned());
+    chat.space_id = Some(space_id.into());
+    doc.upsert_chat(&chat).unwrap();
+}
+
+#[test]
+fn a_folder_the_registry_holds_twice_reads_as_one_project() {
+    let mut doc = RegistryDoc::new("dev-a");
+    folder_held_twice(&mut doc);
+    let spaces = doc.read_spaces().unwrap();
+    assert_eq!(spaces.len(), 1);
+    // The older row stands: it carries the sessions the user already made.
+    assert_eq!(spaces[0].id, "sp-old");
+    assert_eq!(doc.space("sp-new").unwrap().unwrap().id, "sp-old");
+    // ...and a rename lands where every device can see it.
+    assert!(doc.rename_space("sp-new", Some("Nia")).unwrap());
+    assert_eq!(doc.space("sp-old").unwrap().unwrap().name.as_deref(), Some("Nia"));
+}
+
+#[test]
+fn a_session_of_a_copy_reads_under_the_project_that_stands() {
+    let mut doc = RegistryDoc::new("dev-a");
+    folder_held_twice(&mut doc);
+    filed_under(&mut doc, "chat-1", "sp-new");
+    assert_eq!(
+        doc.chat("chat-1").unwrap().unwrap().space_id.as_deref(),
+        Some("sp-old")
+    );
+    let chats = doc.read_chats().unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0].space_id.as_deref(), Some("sp-old"));
+}
+
+#[test]
+fn deleting_a_folder_the_registry_holds_twice_takes_both_rows_and_their_sessions() {
+    let mut doc = RegistryDoc::new("dev-a");
+    folder_held_twice(&mut doc);
+    filed_under(&mut doc, "chat-1", "sp-new");
+    filed_under(&mut doc, "chat-2", "sp-old");
+    // Either id deletes the one project: leaving the copy behind would bring
+    // the project back on the next read.
+    let deleted = doc.delete_space("sp-new").unwrap();
+    assert!(deleted.existed);
+    assert_eq!(deleted.chat_ids, vec!["chat-1".to_string(), "chat-2".to_string()]);
+    assert!(doc.read_spaces().unwrap().is_empty());
+    assert!(doc.read_chats().unwrap().is_empty());
+}
+
+#[test]
+fn two_devices_at_one_path_are_two_projects() {
+    // The same folder on two devices is two spaces, not a copy: only one
+    // device can claim a path.
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.upsert_space(&space("sp-a", "dev-a", "/srv/app")).unwrap();
+    doc.upsert_space(&space("sp-b", "dev-b", "/srv/app")).unwrap();
+    assert_eq!(doc.read_spaces().unwrap().len(), 2);
+}

@@ -32,6 +32,18 @@ fn shared_identity(repository_id: Option<&str>) -> Option<&str> {
     repository_id.filter(|id| !id.is_empty() && !id.starts_with("local:"))
 }
 
+/// Point a chat at the Space that stands for its project (`copy_space_ids`):
+/// its sessions then read under one project on every device, whichever of the
+/// two rows they happened to be filed under.
+pub(super) fn file_under(copies: &HashMap<String, String>, chat: &mut Chat) {
+    let Some(space_id) = chat.space_id.as_deref() else {
+        return;
+    };
+    if let Some(standing) = copies.get(space_id) {
+        chat.space_id = Some(standing.clone());
+    }
+}
+
 /// The look row of a repository. Hex, so always inside the room's id alphabet.
 fn look_row_id(repository_id: &str) -> String {
     format!("{:x}", Sha256::digest(repository_id.as_bytes()))
@@ -138,11 +150,76 @@ impl RepositoryLook {
 }
 
 impl RegistryDoc {
-    /// Every Space as it reads: its repository's look over its own fields.
+    /// The copies among the Space rows: rows of one `(deviceId, path)`.
+    ///
+    /// One device gets two rows for a folder when it mints a Space on a replica
+    /// that hasn't heard from the room yet (the row the other devices already
+    /// had then arrives next to it), or when a store is imported beside the
+    /// rows a boot already wrote. Rows merge by id, so nothing in the merge
+    /// ever collapses them — whoever reads must. The one that stands is the
+    /// group's oldest (`createdAt`, `id` breaking the tie): the row its
+    /// sessions were attached to first, on every device alike.
+    ///
+    /// Maps each copy's id to the id that stands for it. Empty when there is
+    /// no copy to resolve.
+    pub(super) fn copy_space_ids(&self) -> HashMap<String, String> {
+        // (deviceId, path), createdAt, id — one entry per row.
+        let mut rows: Vec<((String, String), i64, String)> = self
+            .overlay_rows(KIND_SPACES)
+            .iter()
+            .filter_map(|row| {
+                let value = self.row_value(KIND_SPACES, row);
+                let device_id = value.get("deviceId").and_then(Value::as_str)?;
+                let path = value.get("path").and_then(Value::as_str)?;
+                let created_at = value
+                    .get("createdAt")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(i64::MAX);
+                Some((
+                    (device_id.to_owned(), path.to_owned()),
+                    created_at,
+                    row.id.clone(),
+                ))
+            })
+            .collect();
+        let mut standing: HashMap<(String, String), (i64, String)> = HashMap::new();
+        for (group, created_at, id) in &rows {
+            let position = (*created_at, id.clone());
+            standing
+                .entry(group.clone())
+                .and_modify(|current| {
+                    if position < *current {
+                        *current = position.clone();
+                    }
+                })
+                .or_insert(position);
+        }
+        rows.drain(..)
+            .filter_map(|(group, _, id)| {
+                let (_, keep) = standing.get(&group)?;
+                (keep != &id).then(|| (id, keep.clone()))
+            })
+            .collect()
+    }
+
+    /// Point a chat at the Space that stands for its project (one read of the
+    /// registry serves a whole list of chats).
+    pub(super) fn file_under(&self, chat: &mut Chat) {
+        if chat.space_id.is_none() {
+            return;
+        }
+        let copies = self.copy_space_ids();
+        file_under(&copies, chat);
+    }
+
+    /// Every Space as it reads: its repository's look over its own fields, with
+    /// a copy reading as the row that stands for it.
     pub(super) fn spaces_with_looks(&self) -> Vec<Space> {
+        let copies = self.copy_space_ids();
         let rows = self.overlay_rows(KIND_SPACES);
         let mut spaces: Vec<(Space, &RegistryRow)> = rows
             .iter()
+            .filter(|row| !copies.contains_key(&row.id))
             .filter_map(|row| {
                 let raw: crate::workspace::RawSpace =
                     serde_json::from_value(self.row_value(KIND_SPACES, row)).ok()?;
@@ -178,23 +255,32 @@ impl RegistryDoc {
             .collect()
     }
 
-    /// One Space as it reads. (Its own row alone when it shares nothing.)
+    /// One Space as it reads. (Its own row alone when it shares nothing; the
+    /// row that stands for it when `space_id` is a copy.)
     pub(super) fn space_with_look(&self, space_id: &str) -> Option<Space> {
         let row = self.overlay_row(KIND_SPACES, space_id)?;
         let raw: crate::workspace::RawSpace = serde_json::from_value(self.row_value(KIND_SPACES, &row)).ok()?;
         let space = Space::from(raw);
-        if shared_identity(space.repository_id.as_deref()).is_none() {
-            return Some(space);
+        let mut spaces = self.spaces_with_looks();
+        if let Some(position) = spaces.iter().position(|s| s.id == space_id) {
+            return Some(spaces.swap_remove(position));
         }
-        self.spaces_with_looks()
-            .into_iter()
-            .find(|s| s.id == space_id)
+        let position = spaces
+            .iter()
+            .position(|s| s.device_id == space.device_id && s.path == space.path)?;
+        Some(spaces.swap_remove(position))
     }
 
     /// LWW set of `name` or `icon` from any device, on the Space it was made
     /// on and on its repository's look. `false` when no such Space.
     pub(super) fn write_look_field(&mut self, space_id: &str, field: &str, value: Value) -> bool {
-        let Some(row) = self.overlay_row(KIND_SPACES, space_id) else {
+        // A copy reads as the row that stands for it: write there, or the
+        // choice is invisible everywhere.
+        let space_id = match self.copy_space_ids().get(space_id) {
+            Some(standing) => standing.clone(),
+            None => space_id.to_owned(),
+        };
+        let Some(row) = self.overlay_row(KIND_SPACES, &space_id) else {
             return false;
         };
         let hlc = self.next_hlc();
@@ -206,7 +292,7 @@ impl RegistryDoc {
             hlc: hlc.clone(),
             clocks: None,
         };
-        let mut ops = vec![op(KIND_SPACES, space_id, OpKind::Update)];
+        let mut ops = vec![op(KIND_SPACES, &space_id, OpKind::Update)];
         // A Space's name is user content: seal the copy on its own row, like
         // every other write (`write` does this for the plain setters).
         if private_field(KIND_SPACES, field)

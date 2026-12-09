@@ -2669,20 +2669,35 @@ impl RegistryDoc {
     /// space row and every chat/session row whose `spaceId` matches — the
     /// server applies the batch atomically. Returns the removed chat ids so
     /// the engine can drop local state.
+    ///
+    /// A project the registry holds twice goes in one act: every row that
+    /// reads as this one (`copy_space_ids`) is tombstoned too, or deleting the
+    /// visible project just promotes its copy and the project comes back.
     pub fn delete_space(&mut self, space_id: &str) -> Result<DeletedSpace, DocError> {
-        let existed = self.row_exists(KIND_SPACES, space_id);
+        let copies = self.copy_space_ids();
+        let standing = copies.get(space_id).cloned().unwrap_or_else(|| space_id.to_owned());
+        let mut space_ids = vec![standing.clone()];
+        space_ids.extend(
+            copies
+                .iter()
+                .filter(|(_, kept)| *kept == &standing)
+                .map(|(copy, _)| copy.clone()),
+        );
+        let existed = space_ids.iter().any(|id| self.row_exists(KIND_SPACES, id));
         let chat_ids: Vec<String> = self
             .read_chats()?
             .into_iter()
-            .filter(|c| c.space_id.as_deref() == Some(space_id))
+            .filter(|c| c.space_id.as_deref() == Some(standing.as_str()))
             .map(|c| c.id)
             .collect();
-        let mut keys: Vec<(&str, &str)> = Vec::with_capacity(chat_ids.len() * 2 + 1);
+        let mut keys: Vec<(&str, &str)> = Vec::with_capacity(chat_ids.len() * 2 + space_ids.len());
         for chat_id in &chat_ids {
             keys.push((KIND_CHATS, chat_id));
             keys.push((KIND_SESSIONS, chat_id));
         }
-        keys.push((KIND_SPACES, space_id));
+        for id in &space_ids {
+            keys.push((KIND_SPACES, id));
+        }
         self.delete_row_ops(&keys);
         Ok(DeletedSpace { existed, chat_ids })
     }
@@ -2834,13 +2849,31 @@ impl RegistryDoc {
     }
 
     pub fn chat(&self, chat_id: &str) -> Result<Option<Chat>, DocError> {
-        Ok(self
-            .overlay_row(KIND_CHATS, chat_id)
-            .and_then(|row| {
-                serde_json::from_value::<crate::workspace::RawChat>(self.row_value(KIND_CHATS, &row))
-                    .ok()
-            })
-            .map(Chat::from))
+        let chat = self.overlay_row(KIND_CHATS, chat_id).and_then(|row| {
+            serde_json::from_value::<crate::workspace::RawChat>(self.row_value(KIND_CHATS, &row))
+                .ok()
+        });
+        Ok(chat.map(|raw| {
+            let mut chat = Chat::from(raw);
+            self.file_under(&mut chat);
+            chat
+        }))
+    }
+
+    /// File a chat under a Space after the fact: the host claimed it for a run
+    /// that outran the registry, so its project could only be resolved once the
+    /// room had applied (the row had no `spaceId` until now).
+    pub fn set_chat_space(&mut self, chat_id: &str, space_id: &str) -> bool {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return false;
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("spaceId", json!(space_id))]),
+        );
+        true
     }
 
     /// Whether `chat_id`'s row has recorded its parent: `createChat` writes
@@ -2854,6 +2887,12 @@ impl RegistryDoc {
     pub fn read_chats(&self) -> Result<Vec<Chat>, DocError> {
         let mut chats: Vec<Chat> = self
             .read_cached::<crate::workspace::RawChat, Chat>(KIND_CHATS, Chat::from);
+        let copies = self.copy_space_ids();
+        if !copies.is_empty() {
+            for chat in &mut chats {
+                repository_looks::file_under(&copies, chat);
+            }
+        }
         chats.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(chats)
     }
