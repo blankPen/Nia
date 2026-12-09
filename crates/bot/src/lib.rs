@@ -13,11 +13,13 @@
 //! This crate knows nothing about the engine, the harnesses or the UI. It
 //! only knows the model, so both sides can agree on it.
 
+pub mod files;
 pub mod ids;
 pub mod model;
 pub mod project;
 pub mod state;
 
+pub use files::{BotFiles, FileError, HistoryEntry, MemoryLine, soul_template};
 pub use ids::{folder_slug, new_bot_id, new_ulid, ticket_id, unique_folder_slug};
 pub use model::{
     Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,
