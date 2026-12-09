@@ -5746,6 +5746,11 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
     out.extend(delegated_block(&mut handed));
     flush(&mut out, &mut group, group_first, group_last);
     out.extend(images_block(&mut pictures));
+    // (One reply can hold a part's id twice — a call and its result, a
+    // sentence written again — and its blocks are keyed by that id: two
+    // keyed alike is one zgx's variable list can't place, and it panics and
+    // stops composing the reply.)
+    let out = rows_with_own_ids(out);
     Value::List(out.into())
 }
 
