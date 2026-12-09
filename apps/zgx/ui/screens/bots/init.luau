@@ -1,0 +1,69 @@
+-- The Bots screens (screens/bots), over the chats: the Bots themselves, the
+-- board of their tickets, and the inbox of what waits on you. A tab is a
+-- route of its own (`/bots/:tab`), so a step back from any of them is back
+-- to where the chats were.
+
+local ds = require("@ds")
+local route = require("@app/screens/shell/route")
+local bots = require("@account/bots")
+local list = require("@self/list")
+local board = require("@self/board")
+local inbox = require("@self/inbox")
+
+local M = {}
+
+local TABS = {
+	{ value = "bots", label = "Bots" },
+	{ value = "board", label = "Board" },
+	{ value = "inbox", label = "Inbox" },
+}
+
+local function tab(): string
+	local c = route.current:get()
+	return if c.name == "bots" and c.tab then c.tab else "bots"
+end
+
+local function tabs(which: string): Node
+	local buttons = {}
+	for _, option in TABS do
+		local value = option.value
+		table.insert(buttons, ds.Button {
+			option.label,
+			tone = if value == which then "secondary" else "ghost",
+			size = "sm",
+			on_click = function()
+				route.bots(value)
+			end,
+		})
+	end
+	return ui.row {
+		w_full = true,
+		items = "center",
+		gap = "$space.1",
+		table.unpack(buttons),
+	}
+end
+
+local function body(which: string): Node
+	if which == "board" then
+		return board.view()
+	end
+	if which == "inbox" then
+		return inbox.view()
+	end
+	return list.view()
+end
+
+function M.view(): Node
+	-- (A watch may not have come yet on a cold open: read the lists once,
+	-- so the page isn't empty while it waits for the first frame.)
+	bots.refresh()
+	return ds.Settings.Page {
+		title = "Bots",
+		description = "Each Bot keeps its own folder, persona and tickets. Say what you want done; it opens the tickets and runs the workers.",
+		ui.presence(tab, tabs),
+		ui.presence(tab, body),
+	}
+end
+
+return M

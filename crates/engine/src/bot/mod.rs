@@ -114,6 +114,7 @@ impl BotHost {
                         project_count: bot.projects.len(),
                         running_tickets: running as usize,
                         todo_tickets: todo as usize,
+                        home_chat_id: bot.home_chat_id.clone(),
                         id: bot.id,
                         name: bot.name,
                         folder: bot.folder,

@@ -4645,7 +4645,13 @@ impl RpcService for EngineRpc {
                     .bot(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
-                RpcReply::value(&serde_json::json!(bot))
+                // Its persona as its file holds it now (the Bot's settings
+                // edits it; every turn reads the file, not this).
+                let soul_text =
+                    nia_bot::BotFiles::new(host.folder(&bot.folder)).read_soul().unwrap_or_default();
+                let mut body = serde_json::json!(bot);
+                body["soulText"] = serde_json::Value::String(soul_text);
+                RpcReply::value(&body)
             }
             methods::CREATE_BOT => {
                 let deps = self.bot_deps()?;

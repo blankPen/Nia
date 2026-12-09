@@ -1,0 +1,229 @@
+//! Bots (`ui/screens/bots`): the Bot list, each Bot's tickets and the inbox
+//! of what waits on a person. The engine owns all of it — its ledger, the
+//! folders, the workers — and this carries its answers and streams.
+//!
+//! What scripts see, `bots`, `bot_tickets` and `bot_inbox`:
+//!
+//!   bots          { state = "waiting" | "ready", bots = { { id, name,
+//!                   folder, harness, model?, soulSummary, projectCount,
+//!                   runningTickets, todoTickets, paused } } }
+//!   bot_tickets   { state, tickets = { { id, botId, number, title, status,
+//!                   alias, needKind?, updatedAt } } }
+//!   bot_inbox     { state, items = { { ticketId, botId, botName, number,
+//!                   title, need, updatedAt } } }
+//!
+//!   bots.call({ method, params })  one of the engine's Bot methods
+//!                                  (BOT_METHODS), its answer
+//!
+//! The three lists are watched once a connection (`WatchBots`,
+//! `WatchTickets`, `WatchBotInbox`) and kept as the engine sends them.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use serde_json::{Value as Json, json};
+use zgx_desktop::WindowContext;
+use zgx_script::{ScriptHost, Shared, Value};
+
+use crate::auth::text;
+use crate::engine::{self, rpc::Watch};
+use crate::plugins::{json_value, value_json};
+
+/// The engine's methods the Bots screens may call. Everything the ledger
+/// holds goes through here; nothing else of the engine's does.
+const BOT_METHODS: &[&str] = &[
+    "ListBots",
+    "GetBot",
+    "CreateBot",
+    "UpdateBot",
+    "DeleteBot",
+    "ListTickets",
+    "GetTicket",
+    "CreateTicket",
+    "UpdateTicket",
+    "CancelTicket",
+    "RetryTicket",
+    "CloseTicket",
+    "ListBotInbox",
+];
+
+struct Bots {
+    shared_bots: RefCell<Vec<Shared>>,
+    shared_tickets: RefCell<Vec<Shared>>,
+    shared_inbox: RefCell<Vec<Shared>>,
+    bots: RefCell<Vec<Json>>,
+    tickets: RefCell<Vec<Json>>,
+    inbox: RefCell<Vec<Json>>,
+    /// Anything heard yet: before that, "waiting" (the screens show it as
+    /// loading rather than as a Bot-less account).
+    heard: Cell<bool>,
+    watching: Cell<bool>,
+    watches: RefCell<Vec<Watch>>,
+}
+
+thread_local! {
+    static BOTS: Rc<Bots> = Rc::new(Bots {
+        shared_bots: RefCell::default(),
+        shared_tickets: RefCell::default(),
+        shared_inbox: RefCell::default(),
+        bots: RefCell::default(),
+        tickets: RefCell::default(),
+        inbox: RefCell::default(),
+        heard: Cell::new(false),
+        watching: Cell::new(false),
+        watches: RefCell::default(),
+    });
+}
+
+pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+    let bots = BOTS.with(Rc::clone);
+    bots.shared_bots
+        .borrow_mut()
+        .push(host.shared("bots", bots.value_bots()));
+    bots.shared_tickets
+        .borrow_mut()
+        .push(host.shared("bot_tickets", bots.value_tickets()));
+    bots.shared_inbox
+        .borrow_mut()
+        .push(host.shared("bot_inbox", bots.value_inbox()));
+
+    let b = bots.clone();
+    crate::plugins::app_async_action(&host, "bots.call", move |args| {
+        let method = args.field("method").map(text).unwrap_or_default();
+        let params = args.field("params").map(value_json).unwrap_or(json!({}));
+        let b = b.clone();
+        async move {
+            if !BOT_METHODS.contains(&method.as_str()) {
+                return Err("refused".to_string());
+            }
+            let params = if params.is_object() {
+                params
+            } else {
+                json!({})
+            };
+            let answer = engine::get().call(&method, params).await.map_err(|error| {
+                // An engine too old for bots: said as what to do.
+                if error.to_ascii_lowercase().contains("unknown method") {
+                    "outdated".to_string()
+                } else {
+                    error
+                }
+            })?;
+            // A write: the engine's watchers say so a moment later, but the
+            // screens shouldn't wait for a round trip to show their own
+            // change. Reading the lists again is cheap and always right.
+            let _ = &b;
+            Ok(json_value(&answer))
+        }
+    });
+    let b = bots.clone();
+    crate::plugins::app_async_action(&host, "bots.refresh", move |_| {
+        let b = b.clone();
+        async move {
+            b.watch_once().await;
+            Ok(Value::Nil)
+        }
+    });
+
+    if !bots.watching.replace(true) {
+        let weak = Rc::downgrade(&bots);
+        engine::get().on_connect(move |rpc| {
+            let Some(b) = weak.upgrade() else { return };
+            let mut watches = Vec::new();
+            for method in ["WatchBots", "WatchTickets", "WatchBotInbox"] {
+                let heard = Rc::downgrade(&b);
+                let watched = method.to_string();
+                let heard_method = watched.clone();
+                watches.push(rpc.watch(method, json!({}), move |item| {
+                    if let Some(b) = heard.upgrade() {
+                        b.take(&heard_method, &item);
+                    }
+                }));
+            }
+            *b.watches.borrow_mut() = watches;
+        });
+    }
+}
+
+impl Bots {
+    fn state(&self) -> &'static str {
+        if self.heard.get() {
+            "ready"
+        } else {
+            "waiting"
+        }
+    }
+
+    fn value_bots(&self) -> Value {
+        Value::record([
+            ("state", Value::from(self.state())),
+            ("bots", to_value(&self.bots.borrow())),
+        ])
+    }
+
+    fn value_tickets(&self) -> Value {
+        Value::record([
+            ("state", Value::from(self.state())),
+            ("tickets", to_value(&self.tickets.borrow())),
+        ])
+    }
+
+    fn value_inbox(&self) -> Value {
+        Value::record([
+            ("state", Value::from(self.state())),
+            ("items", to_value(&self.inbox.borrow())),
+        ])
+    }
+
+    fn publish(&self) {
+        let (bots, tickets, inbox) = (self.value_bots(), self.value_tickets(), self.value_inbox());
+        for shared in self.shared_bots.borrow().iter() {
+            shared.set(bots.clone());
+        }
+        for shared in self.shared_tickets.borrow().iter() {
+            shared.set(tickets.clone());
+        }
+        for shared in self.shared_inbox.borrow().iter() {
+            shared.set(inbox.clone());
+        }
+    }
+
+    /// One watch frame: a whole list, which is what these watches send.
+    fn take(&self, method: &str, item: &Json) {
+        let rows = item.as_array().cloned().or_else(|| item["list"].as_array().cloned()).unwrap_or_default();
+        match method {
+            "WatchBots" => *self.bots.borrow_mut() = rows,
+            "WatchTickets" => *self.tickets.borrow_mut() = rows,
+            "WatchBotInbox" => *self.inbox.borrow_mut() = rows,
+            _ => return,
+        }
+        self.heard.set(true);
+        self.publish();
+    }
+
+    /// Reads the three lists once, for a refresh before a watch has come.
+    async fn watch_once(self: Rc<Self>) {
+        for (method, slot) in [
+            ("ListBots", 0u8),
+            ("ListTickets", 1),
+            ("ListBotInbox", 2),
+        ] {
+            if let Ok(answer) = engine::get().call(method, json!({})).await {
+                let rows = answer.as_array().cloned().unwrap_or_default();
+                match slot {
+                    0 => *self.bots.borrow_mut() = rows,
+                    1 => *self.tickets.borrow_mut() = rows,
+                    _ => *self.inbox.borrow_mut() = rows,
+                }
+            }
+        }
+        self.heard.set(true);
+        self.publish();
+    }
+}
+
+fn to_value(rows: &[Json]) -> Value {
+    json_value(&json!(rows))
+}

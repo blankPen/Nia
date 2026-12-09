@@ -411,6 +411,11 @@ return function(): Node
 	local function in_settings(): boolean
 		return route.current:get().name == "settings"
 	end
+	-- Whether the Bots screens show, in the page's place (the sidebar keeps
+	-- its groups beside them).
+	local function in_bots(): boolean
+		return route.current:get().name == "bots"
+	end
 	-- Leaving settings (Esc, Back to chats, a step back), its focus goes
 	-- with it: nothing of the chats lights up for having been next.
 	local was_settings = in_settings()
@@ -565,7 +570,14 @@ return function(): Node
 					end),
 				},
 				boundary.screen(boundary.named("shell.boundary.screen.page"), "@app/screens/shell/page", function(Page): Node
-					return Page { files = files, width = window_w, away = in_settings, settings = settings_view }
+					return Page {
+						files = files,
+						width = window_w,
+						away = function(): boolean
+							return in_settings() or in_bots()
+						end,
+						settings = settings_view,
+					}
 				end, { pass = true }),
 			},
 			-- The rail, while the sidebar is collapsed: floating over the page at

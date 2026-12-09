@@ -99,11 +99,19 @@ return function(props: Props): Node
 	local function on_plugin(): boolean
 		return route.current:get().name == "plugin"
 	end
+	-- The Bots screens open: a page of their own in the chat's place (the
+	-- sidebar keeps its bots' groups beside it).
+	local function on_bots(): boolean
+		return route.current:get().name == "bots"
+	end
 
 	-- What the chat route shows, under the title bar: a new chat, or a
 	-- session (a page swap; another session is the same page, showing it,
 	-- in place).
 	local view = ui.presence(function(): string
+		if on_bots() then
+			return "bots"
+		end
 		if route.chat:get().name == "plugin" then
 			return "none"
 		end
@@ -112,6 +120,24 @@ return function(props: Props): Node
 		-- (A plugin's page is a route of its own: no chat under it.)
 		if kind == "none" then
 			return ui.div {}
+		end
+		if kind == "bots" then
+			return boundary.screen(boundary.named("shell.boundary.screen.bots"), "@app/screens/bots", function(bots): Node
+				return ui.column {
+					id = "shell-bots",
+					w_full = true,
+					h_full = true,
+					overflow = "hidden",
+					on_key = function(e): boolean
+						if e.key == "Escape" then
+							route.leave_bots()
+							return true
+						end
+						return false
+					end,
+					bots.view(),
+				}
+			end)
 		end
 		if kind == "session" then
 			return boundary.screen(boundary.named("shell.boundary.screen.session_page"), "@app/screens/chat", function(chat): Node

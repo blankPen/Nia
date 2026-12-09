@@ -252,6 +252,9 @@ pub struct BotSummary {
     /// First line of `SOUL.md` — what this Bot is for, at a glance.
     #[serde(default)]
     pub soul_summary: String,
+    /// Its main chat, where talking to the Bot happens (none: not made yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_chat_id: Option<String>,
     pub project_count: usize,
     pub running_tickets: usize,
     pub todo_tickets: usize,
@@ -324,6 +327,10 @@ pub struct TicketSummary {
     pub alias: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub need_kind: Option<NeedKind>,
+    /// The worker chat running it, while one is (the sidebar groups it
+    /// under its Bot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_chat_id: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 

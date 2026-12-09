@@ -583,6 +583,7 @@ impl BotStore {
                 status: ticket.status,
                 alias: ticket.project.alias,
                 need_kind: ticket.need.as_ref().map(|need| need.kind),
+                worker_chat_id: ticket.worker_chat_id.clone(),
                 updated_at: ticket.updated_at,
             })
             .collect())
