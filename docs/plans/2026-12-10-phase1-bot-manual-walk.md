@@ -17,6 +17,23 @@ env NIA_DATA_DIR=/Users/pz/.nia NIA_IPC_PORT=28654 NIA_CACHE_ROOT=/Volumes/Data2
 - **Bot 的数据在 `~/.nia-staging/profiles/local/`**（`bots.sqlite3` 账本 + `bots/<folder>/` 目录），不在 `~/.nia`。
 - 引擎日志：`~/.nia-staging/logs/nia-engine.log`。
 
+### 走查用的二进制（2026-12-10 01:50 时的 dev 实例）
+
+| 二进制 | 构建时间 | 备注 |
+| --- | --- | --- |
+| `apps/zgx/target/release/nia-zgx` | 01:43 | 含 `ae32cccb`（整条回复去重）、`75aa432f`（侧边栏 Bot 分组）及其之前的全部提交 |
+| `target/debug/nia-engine` | 01:37 | 含 T11 RPC 面、Bot 列表 `send_replace` 修复、agent scope（`691f5fd1`） |
+| dev app 进程 | 01:43:30 起 | 日志 `/tmp/nia-dev.log` |
+
+重编后要更新这张表，别对着旧 build 讨论。重编命令：
+
+```bash
+cd apps/zgx && . ../../scripts/shared-target.sh && nia_use_target "$PWD" \
+  && cargo build --offline --release --bin nia-zgx        # 桌面端，约 2.5 分钟
+cd ../.. && . scripts/shared-target.sh && nia_use_target "$PWD" \
+  && cargo build --offline -p nia --bin nia-engine        # 引擎（二进制属于 nia 包）
+```
+
 ## 1. 建一个 Bot（向导六步）
 
 1. 侧边栏点 **Bot** 那一行 → 右边是 Bot 页（标题「Bot」，页签「Bot / 看板 / 收件箱」）。
