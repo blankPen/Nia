@@ -3904,6 +3904,7 @@ dependencies = [
  "libc",
  "loro",
  "mlua",
+ "nia-bot",
  "nia-client",
  "nia-doc",
  "nia-env",

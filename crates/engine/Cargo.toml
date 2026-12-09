@@ -11,6 +11,7 @@ nia-launch.workspace = true
 # Host-side answers to terminal queries (terminals/replies.rs).
 alacritty_terminal.workspace = true
 nia-preview.workspace = true
+nia-bot.workspace = true
 nia-proto.workspace = true
 nia-theme.workspace = true
 nia-doc.workspace = true
