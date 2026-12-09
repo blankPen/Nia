@@ -2076,10 +2076,13 @@ impl EngineRpc {
                 .map(drop),
             MutateParams::SetChatCwd { chat_id, cwd } => {
                 self.voice.retire_chat(&chat_id);
-                self.workspace
-                    .set_chat_cwd(&chat_id, &cwd)
-                    .map_err(failed)
-                    .map(drop)
+                self.workspace.set_chat_cwd(&chat_id, &cwd).map_err(failed)?;
+                // The remembered run config still names the old folder: a
+                // steer, or a turn-start note, would speak of it while the
+                // row says otherwise. Dispatch reads the row either way —
+                // this keeps what it hears in between from contradicting it.
+                self.sessions.forget_last_request(&chat_id);
+                Ok(())
             }
             MutateParams::SetChatActivity {
                 chat_id,
