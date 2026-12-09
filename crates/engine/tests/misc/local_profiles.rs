@@ -513,7 +513,7 @@ async fn leaving_the_group_does_not_change_the_running_local_profile() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(runtime.workspace_scope(), WorkspaceScope::Local);
     assert!(runtime.core().links().is_none());
-    assert!(Path::new(&upload).starts_with(dir.path().join("profiles/local/uploads")));
+    assert!(Path::new(&upload).starts_with(dir.path().join("workspace/uploads")));
     let requests = edge.requests.lock().expect("requests lock").clone();
     assert!(
         requests.iter().all(|target| {

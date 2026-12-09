@@ -61,7 +61,7 @@ async fn seed_local(data_dir: &std::path::Path) -> (String, String, String) {
     })
     .expect("push message");
     let bytes = doc.export_snapshot().expect("snapshot");
-    let store = nia_sync::DocsStore::open(data_dir.join("profiles").join("local"))
+    let store = nia_sync::DocsStore::open(data_dir.join("workspace"))
         .expect("open local store");
     store
         .save_snapshot_with_cursor("chat-doc", &bytes, 0, 2)
@@ -69,7 +69,7 @@ async fn seed_local(data_dir: &std::path::Path) -> (String, String, String) {
     drop(store);
 
     // Journal + resume budget + tool-output policy as a post-upgrade run leaves them.
-    let journals = data_dir.join("profiles").join("local").join("journals");
+    let journals = data_dir.join("workspace").join("journals");
     std::fs::create_dir_all(&journals).expect("journals dir");
     let files = journal_paths(&journals, "chat-doc").expect("journal paths");
     std::fs::write(&files.events, "{\"seq\":1,\"event\":{}}\n").expect("journal");
@@ -81,7 +81,7 @@ async fn seed_local(data_dir: &std::path::Path) -> (String, String, String) {
     .expect("tool policy");
 
     // A committed attachment under the local uploads root.
-    let uploads = data_dir.join("profiles").join("local").join("uploads");
+    let uploads = data_dir.join("workspace").join("uploads");
     std::fs::create_dir_all(&uploads).expect("uploads dir");
     std::fs::write(uploads.join("ab12cd34-shot.png"), b"png").expect("attachment");
 
@@ -174,7 +174,7 @@ async fn local_work_imports_into_synced_profile_once() {
         .expect("load")
         .expect("imported doc row");
     assert_eq!((cursor, epoch), (0, 2));
-    let source_store = nia_sync::DocsStore::open(dir.path().join("profiles").join("local"))
+    let source_store = nia_sync::DocsStore::open(dir.path().join("workspace"))
         .expect("open source store");
     assert_eq!(
         source_store
@@ -229,7 +229,7 @@ async fn local_work_imports_into_synced_profile_once() {
         .expect("marker grants local uploads root");
     assert_eq!(
         granted,
-        dir.path().join("profiles").join("local").join("uploads")
+        dir.path().join("workspace").join("uploads")
     );
     assert!(
         marker_grants_read_root(dir.path(), "org1", "other-user").is_none(),
@@ -513,8 +513,7 @@ async fn interrupted_tool_policy_copy_never_publishes_partial_file_and_recovers_
 
     let src_policy = dir
         .path()
-        .join("profiles")
-        .join("local")
+        .join("workspace")
         .join("journals")
         .join(format!("{chat_doc}.tool-policy"));
     let dst_journals = dir

@@ -36,6 +36,16 @@ impl GroupFieldCodec {
 }
 
 impl FieldCodec for GroupFieldCodec {
+    /// Whether user content can leave this device sealed right now.
+    ///
+    /// A device that is in no group shares nothing: its values travel as
+    /// they are. A device that is in a group but holds no key cannot seal
+    /// anything, and must not fall back to sending in the clear — a write of
+    /// user content waits for the key instead.
+    fn can_seal(&self) -> bool {
+        !self.source.in_group() || self.source.group_key().is_some()
+    }
+
     fn seal(&self, field: &str, value: &Value) -> Value {
         // No key at all (unpaired, dev mode): no group shares this value, so
         // it travels as it always did. A device that IS in a group but has

@@ -154,7 +154,10 @@ impl LocalImporter {
     }
 
     fn source_root(&self) -> PathBuf {
-        self.inner.data_dir.join("profiles").join("local")
+        // The local store lives in the installation's stable workspace (see
+        // `docs/adr/0003-one-stable-local-workspace.md`); `profiles/local` is
+        // only the name it had before that.
+        crate::profile::workspace_root(&self.inner.data_dir)
     }
 
     fn source_uploads(&self) -> PathBuf {
@@ -619,6 +622,8 @@ pub fn marker_grants_read_root(data_dir: &Path, org_id: &str, user_id: &str) -> 
         .imports
         .iter()
         .any(|e| e.org_id == org_id && e.user_id == user_id);
-    let uploads = data_dir.join("profiles").join("local").join("uploads");
+    // The local profile's uploads live in the stable workspace (see ADR 0003);
+    // `profiles/local` is only its pre-workspace name.
+    let uploads = crate::profile::workspace_root(data_dir).join("uploads");
     (hit && uploads.is_dir()).then_some(uploads)
 }

@@ -209,7 +209,7 @@ GitHub Release 发出去后，`release.yml` 的 `gitcode` job 会把**同一批�
 
 - **进程模型**：桌面 app **不链接引擎**，通过 localhost IPC（发布版 28654 / 开发版 28871）连一个 detached 的后台引擎。关掉 app 不停引擎，引擎空闲后自己退出。`crates/launch`、`apps/zgx/src/engine/manager.rs`。
 - **认证与工作区是两个状态机**：`AuthState`（`SignedOut`/`NeedsOrganization`/`SignedIn`，会变）与 `WorkspaceScope`（`Local`/`Synced`/`Development`，引擎启动时定下，不再变）。引擎不会因为登录状态变化就换存储库或挂上在线传输。
-- **存储**：`~/.nia`（Windows `%LOCALAPPDATA%\Nia`）。`Local` scope 用 `profiles/local/`，`Synced` 用 `orgs/{org_id}/{user_id}/`。会话文档是 Loro CRDT（`crates/doc`）+ SQLite，跨设备同步在 `crates/sync`。
+- **存储**：`~/.nia`（Windows `%LOCALAPPDATA%\Nia`）。**一台安装一个稳定工作区 `workspace/`**，Local 与配对（Synced）共用它，relay 的 group id 只做路由、不进路径（`docs/adr/0003-one-stable-local-workspace.md`）；旧布局 `profiles/local`、`orgs/{org}/{user}`、`groups/<group>/<device>` 在首次打开前被复制进来，旧树保留。会话文档是 Loro CRDT（`crates/doc`）+ SQLite，跨设备同步在 `crates/sync`。registry 的私有字段（标题、路径、预览等）**本地存明文**，只在 push 上线时 seal、收到远端行时 open；跨端摘要 `digestV2` 不覆盖这些值。
 - **协议与文档**：`crates/proto` 是线上类型（引擎与客户端共享）；`crates/doc` 是会话文档与命令载荷。设备间经 relay 传密文。
 - **harness**：`crates/harness` 包装各家代理（Claude Code、Codex、Cursor、Devin、OpenCode、Grok、Hermes、Pi、Antigravity、Muse、Fx、Mock），用它们各自的 MCP / ACP / CLI 协议驱动。
 - **`crates/mcp`**：Nia 反过来给代理的 MCP server —— 代理用它开子会话、看设备、发远程命令。

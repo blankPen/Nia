@@ -165,6 +165,61 @@ the overlay immediately — zero visible gap. Each device seeds the same converg
 idempotently; the old `ws4` rooms are simply never joined again (hibernated, ~zero cost).
 The legacy snapshot is retained for rollback.
 
+## Known limits and follow-ups
+
+Found while reviewing the local-first change (ADR 0003). None of them breaks the
+local-first guarantee: with the relay down, local sessions stay fully usable.
+
+- **A full resync holds the registry lock.** `apply_state` (`crates/doc/src/registry.rs`)
+  opens every incoming row (one AES-GCM open per private field), rebuilds the whole
+  map and computes the re-seed set under a single `std::sync::Mutex`. A few thousand
+  rows means a few hundred milliseconds in which local writes (`mutate`) and list
+  reads wait. It is a pause, not a hang, and it happens on every full hello — the
+  first connect, a reset cursor, or a digest disagreement. Follow-ups, cheapest
+  first:
+  1. Open the incoming rows **outside** the lock — they are parsed outside it already
+     (`parse_pull` runs before the lock is taken) — and keep only the map swap and
+     the seed comparison inside. No wire or storage change.
+  2. Chunk the `state` frame: send `state{full:true, rows:[], total:N}` and then N
+     `rows` frames, each applied under its own short lock, so the sidebar fills in
+     progressively. The seed computation must then run once, at the end — running it
+     per chunk would re-seed rows that are merely on their way.
+  3. UI-only mitigation: publish the list in slices while the apply runs.
+
+  Deferred for now — the cost is a pause on the first sync back from an outage, and
+  it grows with the number of rows, not with the size of a session.
+- **The first boot after the workspace migration copies the whole old store.**
+  `adopt_workspace_store` (`crates/engine/src/profile.rs`) runs synchronously on the
+  engine's start path and byte-copies the tree, so a multi-GB store makes that first
+  start slow — and the user sees no progress, because the app is still waiting for
+  the engine. Accepted for now. The fix is `clonefile` (APFS copy-on-write: instant
+  and free on the same volume) with `std::fs::copy` as the fallback; if the copy has
+  to stay a copy, a `progress` field in `workspace-store.json` would give the app
+  something to show while it waits.
+- **The pending queue is bounded by rows, not by edits.** `coalesce_unsent` merges
+  successive writes to the same row, so the queue grows with the number of distinct
+  rows touched while offline, not with how often they were touched. It is persisted
+  (a restart does not lose it) and chunked to the relay's per-op and per-batch caps.
+  Its one real effect: while the queue is non-empty the digest comparison is skipped,
+  so the window right after a long outage is exactly the window in which a silently
+  dropped row is least likely to be noticed. Deferred.
+- **A `digestV2` drift disables divergence detection.** The two implementations (Rust
+  `digest_rows_with`, TypeScript `digestRowsWith`) are held together by pinned
+  vectors: one single row, plus a whole table (several kinds, a tombstone, a
+  boolean and an array, rows entered out of order) — `the_public_digest_agrees_on_a_full_table`
+  and `relay/test/digest.test.ts` must pin the same values. If they ever disagree,
+  every comparison mismatches: the client re-pulls
+  the full table four times and then stops comparing (`attempt > 3`). No data is
+  lost — the local replica is authoritative and re-seeds the room — but the probe
+  stops being the detector for rows the relay dropped silently, until the next
+  reconnect.
+
+The local-first invariant itself is pinned by
+`local_actions_answer_at_once_while_the_relay_is_a_black_hole`
+(`crates/engine/tests/local_first.rs`): a relay that accepts connections and never
+answers must not slow any local write down, and `PairingStatus` must answer with
+this device's own state within ten seconds.
+
 ## Parity notes
 
 - Presence stays ephemeral: in-memory map in the DO, 15s beats, 45s freshness window,

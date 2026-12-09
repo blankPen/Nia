@@ -629,6 +629,42 @@ describe("revocation", () => {
     );
   });
 
+  it("lets a device leave every group, and keeps its rows", () => {
+    const f = fixture();
+    const a = newDevice();
+    const b = newDevice();
+    pair(f, a, b, G1);
+    // A row A wrote, in the group.
+    f.ctx.db
+      .prepare(
+        `INSERT INTO registry_row (group_id, kind, id, seq, deleted, del_hlc, fields, clocks)
+         VALUES (?, 'chats', 'chat-a', 1, 0, NULL, ?, ?)`,
+      )
+      .run(G1, JSON.stringify({ deviceId: a.deviceId }), JSON.stringify({ deviceId: "1-0-x" }));
+
+    // A leaves on its own — the counterpart of being revoked.
+    const response = f.call("POST", "/pair/leave", { token: f.token(a) });
+    assert.equal(response.status, 200);
+    assert.deepEqual((response.body as { groupIds: string[] }).groupIds, [G1]);
+
+    // The group is B's now; A is no longer a member.
+    const bPeers = f.call("GET", "/pair/peers", { token: f.token(b) }).body as {
+      peers: { deviceId: string }[];
+    };
+    assert.deepEqual(bPeers.peers, [], "A is out of the group");
+
+    // Leaving is not a delete: A's row stays, untombstoned.
+    const row = f.ctx.db
+      .prepare("SELECT deleted FROM registry_row WHERE group_id = ? AND kind = 'chats' AND id = ?")
+      .get(G1, "chat-a") as { deleted: number } | undefined;
+    assert.equal(row?.deleted, 0, "the device's row is kept, not tombstoned");
+
+    // Leaving again is the same answer, not an error.
+    const again = f.call("POST", "/pair/leave", { token: f.token(a) });
+    assert.equal(again.status, 200);
+    assert.deepEqual((again.body as { groupIds: string[] }).groupIds, []);
+  });
+
   it("stops naming a revoked device as the group's key peer", () => {
     const f = fixture();
     const a = newDevice();

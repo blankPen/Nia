@@ -238,6 +238,36 @@ export const rowToSeedOp = (row: Row): Op => {
 
 // ── content digest (mirrors crates/doc/src/registry.rs `digest_rows`) ────────
 
+/** Whether a field of a kind is user content, not routing metadata.
+ *
+ * Mirrors `private_field` in `crates/doc/src/registry.rs`. The relay never
+ * reads the value (it merges whatever the clients send), but it needs the
+ * LIST to compute `digestV2`: a client keeps these values as plaintext on
+ * its own disk while the relay holds their sealed envelopes, so the two
+ * sides can only agree on a digest that leaves the values out. */
+export function privateField(kind: string, field: string): boolean {
+  switch (kind) {
+    case "chats":
+      return (
+        field === "title" ||
+        field === "cwd" ||
+        field === "branch" ||
+        field === "lastMessagePreview" ||
+        field === "harnessSessionId" ||
+        field === "harnessSessionCwd" ||
+        field === "sourceContext" ||
+        field === "checkoutId" ||
+        field === "config"
+      );
+    case "spaces":
+      return field === "path" || field === "name" || field === "githubRepo";
+    case "sessions":
+      return field === "backgroundTasks" || field === "waiting";
+    default:
+      return false;
+  }
+}
+
 /** FNV-1a over a canonical, length-prefixed encoding of the row table.
  *
  * The relay sends this on `state` and `probe-ok`; a client that computes a
@@ -245,6 +275,18 @@ export const rowToSeedOp = (row: Row): Op => {
  * cover, and answers by asking for a full hello. `seq` is deliberately
  * excluded (it names the batch, not the content). */
 export function digestRows(rows: Iterable<Row>): string {
+  return digestRowsWith(rows, false);
+}
+
+/** The digest a plaintext-replica client can agree on: private field values
+ * are excluded (their names and clocks still count), so a client that stores
+ * user content as plaintext and a relay that stores it sealed hash alike.
+ * Sent as `digestV2`; an older client ignores it. */
+export function digestRowsPublic(rows: Iterable<Row>): string {
+  return digestRowsWith(rows, true);
+}
+
+function digestRowsWith(rows: Iterable<Row>, skipPrivateValues: boolean): string {
   const OFFSET = 0xcbf29ce484222325n;
   const PRIME = 0x100000001b3n;
   const MASK = 0xffffffffffffffffn;
@@ -312,7 +354,11 @@ export function digestRows(rows: Iterable<Row>): string {
     feedU64(fields.length);
     for (const [key, value] of fields) {
       feedStr(key);
-      feedValue(value);
+      if (skipPrivateValues && privateField(row.kind, key)) {
+        feed(encoder.encode("p"));
+      } else {
+        feedValue(value);
+      }
     }
     const clocks = Object.entries(row.clocks).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     feedU64(clocks.length);

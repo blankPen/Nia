@@ -604,6 +604,9 @@ fn store_dirs(data_dir: &Path) -> Vec<PathBuf> {
             .unwrap_or_default()
     };
     let mut dirs = vec![data_dir.to_path_buf()];
+    // The stable workspace (`docs/adr/0003-one-stable-local-workspace.md`) is
+    // where every current install keeps its store, local or paired.
+    dirs.push(data_dir.join("workspace"));
     dirs.extend(subdirs(&data_dir.join("profiles")));
     // Account-scoped trees (an installation from before device pairing) and
     // the group trees that replace them.

@@ -5,9 +5,11 @@
 //! time the machine wakes. So:
 //!
 //! - **Sender** ([`DocHost::hold_if_needed`], [`DocHost::run_held_sends`]): the
-//!   send waits in a durable outbox while its bytes go up to the store; only
-//!   then does the message enter the chat, so the host never sees a message
-//!   whose bytes aren't safe. Sends of one chat leave in order.
+//!   message enters the chat at once — a local write like any other — and its
+//!   bytes wait in a durable outbox while they go up to the store. So the host
+//!   never runs a message whose bytes aren't safe: it holds one whose files it
+//!   can't open ([`DocHost::fetch_from_store`]), and the outbox wakes it, once
+//!   the bytes are there, under the message's own id.
 //! - **Host** ([`DocHost::fetch_from_store`]): a Cloud machine holding a message
 //!   whose bytes aren't on its disk looks in the store. Once they are, the same
 //!   re-drain an `UploadCommit` does runs the message, and the object is deleted.
@@ -72,6 +74,15 @@ impl DocHost {
     /// in its doc, then what this device still holds for it.
     pub fn waiting_messages(&self, chat_id: &str) -> Result<Vec<WaitingMessage>, EngineError> {
         let handle = self.open(chat_id)?;
+        // What this device holds is read first: a held message's body is
+        // already in the chat (it entered at once, and only its bytes wait),
+        // and the outbox entry is the better of the two — it also says why
+        // the bytes stopped.
+        let held = self.inner.store.held_sends_for(chat_id)?;
+        let held_ids: std::collections::HashSet<String> = held
+            .iter()
+            .filter_map(|send| send.payload.message_id().map(str::to_owned))
+            .collect();
         let pending: Vec<_> = handle
             .doc
             .read_commands()?
@@ -108,6 +119,12 @@ impl DocHost {
                 if message_id.as_ref().is_some_and(|id| landed.contains(id)) {
                     return None;
                 }
+                if message_id
+                    .as_ref()
+                    .is_some_and(|id| held_ids.contains(id))
+                {
+                    return None;
+                }
                 Some(WaitingMessage {
                     expires_at: Some(c.effective_expiry()),
                     id: c.id,
@@ -121,7 +138,7 @@ impl DocHost {
                 })
             })
             .collect();
-        for send in self.inner.store.held_sends_for(chat_id)? {
+        for send in held {
             let (message_id, prompt) = match &send.payload.body {
                 HeldBody::Row { item } => (
                     Some(item.id.clone()),
@@ -193,21 +210,25 @@ impl DocHost {
         }
     }
 
-    /// Hold this send when its bytes must reach the store first, or when an
-    /// earlier send of the chat is still held (it mustn't be overtaken).
-    /// `Some(id)` = held; the caller writes nothing to the chat.
+    /// Queue this send's bytes for the store; `Some(id)` = its message goes
+    /// into the chat now, under this id, and only the bytes wait
+    /// ([`Self::run_held_sends`] uploads them, then `release_held` lets the
+    /// host take the message).
+    ///
+    /// The send itself is a local write like any other: a relay that is down
+    /// must not keep the message out of the chat — its host holds it there
+    /// until the bytes are safe (`fetch_from_store`). Only the bytes are held.
     pub(super) fn hold_if_needed(
         &self,
         chat_id: &str,
         payload: &SessionCommandPayload,
         transfers: &[AttachmentTransfer],
     ) -> Result<Option<String>, EngineError> {
-        let behind = self.inner.store.has_active_held_send(chat_id)?;
-        if !behind && transfers.is_empty() {
+        if transfers.is_empty() {
             return Ok(None);
         }
         let route = self.attachment_route(chat_id);
-        if !behind && route == AttachmentRoute::Peer {
+        if route == AttachmentRoute::Peer {
             return Ok(None);
         }
         let id = new_id();
@@ -225,6 +246,10 @@ impl DocHost {
 
     /// A queue row waits like a command does: for its own bytes, and behind an
     /// earlier held send, so it keeps its place. `true` = held.
+    ///
+    /// (Rows keep the older layout — the row goes into the queue when its
+    /// bytes are safe — because a row is already a wait: it goes out with the
+    /// next turn, and the queue it would sit in has its own order to keep.)
     pub(super) fn hold_row_if_needed(
         &self,
         chat_id: &str,
@@ -343,6 +368,20 @@ impl DocHost {
             send
         };
         tracing::info!(chat = %chat_id, send = %id, "held send removed by its person");
+        // Its message is already in the chat (only its bytes waited), so
+        // taking the entry out of the outbox must take the message out too —
+        // otherwise the host would run a message whose person withdrew it,
+        // and find no bytes for it.
+        if let HeldBody::Command { .. } = &send.payload.body
+            && let Ok(handle) = self.open(chat_id)
+        {
+            self.resolve_command(
+                &handle,
+                &send.id,
+                SessionCommandStatus::Cancelled,
+                Some("removed by its sender before its files were uploaded"),
+            );
+        }
         self.publish_held_sends();
         self.forget_stored(&send);
         Ok(true)
@@ -388,8 +427,10 @@ impl DocHost {
     }
 
     /// A retried command whose host never got the bytes goes through the store
-    /// again, when this device still has them. (`false`: they were sent from
-    /// elsewhere, or this chat doesn't use the store; carry on as before.)
+    /// again, when this device still has them. `true` = its bytes are held;
+    /// the caller still queues the command, and the outbox wakes the host once
+    /// the bytes are safe. (`false`: they were sent from elsewhere, or this
+    /// chat doesn't use the store; carry on as before.)
     pub(super) fn hold_reissue(
         &self,
         chat_id: &str,
@@ -622,9 +663,12 @@ impl DocHost {
         Ok(also_peer || send.payload.also_peer)
     }
 
-    /// The bytes are safe: the message enters the chat, and that's what the
-    /// host sees and wakes for. Safe to repeat after a crash between the two
-    /// writes: the doc write checks for its own id.
+    /// The bytes are safe: the message's host may take it, and wakes for it.
+    ///
+    /// The message itself went into the chat when it was sent; this only
+    /// finishes the bytes. A send held by an older build's layout (its body
+    /// never reached the doc) has it written here, once. Safe to repeat after
+    /// a crash: both writes check for their own id.
     fn release_held(&self, send: &HeldSend, peer: bool) -> Result<(), EngineError> {
         let gate = lock(&self.inner.held_gate);
         if self.inner.store.held_send(&send.id)?.is_none() {
@@ -650,25 +694,36 @@ impl DocHost {
         match &send.payload.body {
             HeldBody::Command { payload } => {
                 let commands = handle.doc.read_commands()?;
-                if !commands.iter().any(|c| c.id == send.id) {
-                    let now = now_ms();
-                    let based_on = handle.doc.read_entries()?.last().map(|m| CommandBasedOn {
-                        turn_id: Some(m.id.clone()),
-                        frontier: None,
-                    });
-                    let entry = SessionCommandEntry {
-                        id: send.id.clone(),
-                        payload: payload.clone(),
-                        issued_by: self.inner.config.device_id.clone(),
-                        // The clock of a message starts when it goes out.
-                        issued_at: now,
-                        based_on,
-                        expires_at: Some(now + self.command_ttl(&send.chat_id)),
-                        status: SessionCommandStatus::Pending,
-                        resolution: None,
-                    };
-                    handle.doc.queue_command(&entry)?;
-                    escort = Some(entry);
+                match commands.into_iter().find(|c| c.id == send.id) {
+                    // Already in the chat (the send went in at once, only its
+                    // bytes waited): the message's clock started then, not
+                    // now. Only the bytes this device may still have to hand
+                    // over need an escort.
+                    Some(entry) => {
+                        if peer {
+                            escort = Some(entry);
+                        }
+                    }
+                    None => {
+                        let now = now_ms();
+                        let based_on = handle.doc.read_entries()?.last().map(|m| CommandBasedOn {
+                            turn_id: Some(m.id.clone()),
+                            frontier: None,
+                        });
+                        let entry = SessionCommandEntry {
+                            id: send.id.clone(),
+                            payload: payload.clone(),
+                            issued_by: self.inner.config.device_id.clone(),
+                            // The clock of a message starts when it goes out.
+                            issued_at: now,
+                            based_on,
+                            expires_at: Some(now + self.command_ttl(&send.chat_id)),
+                            status: SessionCommandStatus::Pending,
+                            resolution: None,
+                        };
+                        handle.doc.queue_command(&entry)?;
+                        escort = Some(entry);
+                    }
                 }
             }
             HeldBody::Row { item } => {
@@ -748,8 +803,32 @@ impl DocHost {
     /// The wait is over for these refs: forget what the store said.
     pub(super) fn forget_store_looks(&self, refs: &[String]) {
         let mut looks = lock(&self.inner.store_looks);
+        let mut since = lock(&self.inner.store_absent_since);
         for reference in refs {
             looks.remove(reference);
+            since.remove(reference);
+        }
+    }
+
+    /// When the store first said these refs' bytes weren't there. `None`
+    /// while one of them never got that answer.
+    fn store_absent_since(&self, refs: &[String]) -> Option<i64> {
+        let since = lock(&self.inner.store_absent_since);
+        refs.iter()
+            .map(|reference| since.get(reference).copied())
+            .collect::<Option<Vec<i64>>>()
+            .and_then(|times| times.into_iter().max())
+    }
+
+    /// How long these bytes have been known missing: from the store's first
+    /// "not there" when it has said so, else from the send (the peer path's
+    /// clock — nothing on the wire says when those bytes went missing). The
+    /// count starts when the bytes are known to be absent, so a relay that
+    /// was down for an hour doesn't make a message land already expired.
+    pub(super) fn waited_for(&self, refs: &[String], issued_at: i64) -> i64 {
+        match self.store_absent_since(refs) {
+            Some(at) => now_ms().saturating_sub(at),
+            None => now_ms().saturating_sub(issued_at),
         }
     }
 
@@ -800,6 +879,7 @@ impl DocHost {
                             tracing::info!(chat = %chat, upload = %upload_id, bytes = total, %path,
                                 "attachment fetched from the store");
                             lock(&self.inner.store_looks).remove(reference);
+                            lock(&self.inner.store_absent_since).remove(reference);
                             // Its copy is on disk: the store's has done its job.
                             if let Err(err) =
                                 attachment_store::delete(&self.inner.http, &url, &bearer).await
@@ -836,8 +916,14 @@ impl DocHost {
     }
 
     fn note_store_absent(&self, chat: &str, reference: &str) {
+        let at_ms = now_ms();
         lock(&self.inner.store_looks)
-            .insert(reference.to_string(), StoreLook::Absent { at_ms: now_ms() });
+            .insert(reference.to_string(), StoreLook::Absent { at_ms });
+        // The first "not there" is the one the wait cap counts from: later
+        // answers only say the same.
+        lock(&self.inner.store_absent_since)
+            .entry(reference.to_string())
+            .or_insert(at_ms);
         let handle = lock(&self.inner.handles).get(chat).cloned();
         if let Some(handle) = handle {
             let host = self.clone();
@@ -852,7 +938,7 @@ impl DocHost {
     /// and the store says it has nothing (it expired, or was never sent).
     pub(super) fn row_bytes_lost(&self, row: &QueuedMessage, missing: &[String]) -> bool {
         self.fetches_from_store()
-            && now_ms().saturating_sub(row.issued_at) >= super::ATTACHMENT_WAIT_MAX_MS
+            && self.waited_for(missing, row.issued_at) >= super::ATTACHMENT_WAIT_MAX_MS
             && !self.bytes_on_their_way(missing)
     }
 

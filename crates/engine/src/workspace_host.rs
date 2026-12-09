@@ -847,12 +847,15 @@ impl WorkspaceHost {
         &self,
         change: &nia_proto::SidebarPinChange,
     ) -> Result<(), EngineError> {
-        let synced = self.sync_status().is_some_and(|status| status.synced);
-        self.mutate(|doc| {
-            if self.edge_expected() && !synced && doc.sidebar_preferences().is_none() {
-                return Err(EngineError::Other("Pins are still syncing".into()));
-            }
-            Ok(doc.change_sidebar_pin(change)?)
+        // The pin is written to the local replica like any other write: a
+        // relay that has not answered yet must not refuse the person's
+        // action. The room hears about it when the sync reaches it; the
+        // reconcile after a sync (see `publish_lists`) is what keeps the
+        // list honest, and a device with no viewport of its own doesn't
+        // reconcile at all.
+        self.mutate(|doc| -> Result<(), EngineError> {
+            doc.change_sidebar_pin(change)?;
+            Ok(())
         })?;
         if matches!(
             change,
@@ -1549,43 +1552,6 @@ impl WorkspaceHostInner {
         self.changed_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
-    /// The rows of other devices, dropped while this device is in no group.
-    ///
-    /// Being removed from a group is the relay's decision; this device
-    /// learns of it when the pairing refresh finds it out of the group. What
-    /// is left behind then are the group's rows — the other devices'
-    /// conversations and sessions — which are not this device's own work,
-    /// and which it has no business carrying into the next group it joins.
-    ///
-    /// The relay still holds them: a device that joins the group again gets
-    /// them back.
-    fn drop_foreign_rows(&self, doc: &mut RegistryDoc) -> bool {
-        let Some(source) = self
-            .config
-            .edge
-            .as_ref()
-            .and_then(|edge| edge.group_key_source())
-        else {
-            return false;
-        };
-        // A device that was never in a group has no other device's rows to
-        // drop; a device that is still in one keeps them.
-        if !source.group_scoped() || source.in_group() {
-            return false;
-        }
-        let dropped = doc.drop_foreign_rows(&self.config.device_id);
-        if dropped > 0 {
-            tracing::info!(
-                dropped,
-                "registry: this device is in no group; dropped the rows of other devices"
-            );
-            // The rows are gone from the replica: the snapshot has to record
-            // that, or they come back on the next start.
-            self.bump_changed();
-        }
-        dropped > 0
-    }
-
     fn publish(&self) {
         self.publish_lists(false);
     }
@@ -1644,12 +1610,13 @@ impl WorkspaceHostInner {
         let owns_sidebar = self.config.platform != nia_proto::CLOUD_PLATFORM;
         let mut published = lock(&self.published);
         let mut doc = lock(&self.reg);
-        // A device that is in no group shares nothing with anybody: the rows
-        // of other devices are the group's, and the group is not this
-        // device's any more. They leave this device's registry here — so the
-        // workspace shows this device's own work, and so a later pairing
-        // does not carry another device's rows into the next group.
-        self.drop_foreign_rows(&mut doc);
+        // A device that is in no group right now keeps the rows it already
+        // has. "Not in a group" is what an unreachable relay, a relay that
+        // lost its database on an upgrade, a user who unpaired, and a device
+        // removed by a peer all look like; none of them deletes data. Rows
+        // are stored per device id, and severing the association (either way)
+        // leaves the already-downloaded rows in place — the device just stops
+        // syncing. A later re-pair finds them again.
         // Each list is rebuilt only when a row of its kind changed since it
         // was last published; reads re-parse only the rows that changed
         // (`RegistryDoc` keeps them parsed). On a 5-device account the
@@ -1917,47 +1884,48 @@ impl WorkspaceHostInner {
     fn persist(&self, compact: bool) -> Result<usize, EngineError> {
         // Keep export and disk write serialized: an older background snapshot
         // must not overwrite an acknowledged migration's durable snapshot.
-        let mut doc = lock(&self.reg);
+        let mut base = lock(&self.registry_base);
         // Cleared before the export: a write after this point is a new one.
         let had_local = self.local_unsaved.swap(false, Ordering::AcqRel);
-        let mut base = lock(&self.registry_base);
         let failed = |error: nia_sync::StoreError| {
             EngineError::Other(format!("registry snapshot save failed: {error}"))
         };
+        // The replica is locked only long enough to take the snapshot, and
+        // again to record that it was saved: the write itself, and its fsync,
+        // run without it. A save must not make a person's write — or a read of
+        // their sidebar — wait for the disk.
         let saved = (|| -> Result<usize, EngineError> {
             if !compact
-                && let Some(state) = base.as_mut()
-                && state.delta_bytes < state.base_bytes.max(REGISTRY_DELTA_MIN_BUDGET)
-                && state.delta_rows < REGISTRY_DELTA_ROWS
-                && let Some(delta) = doc.delta_bytes()?
+                && base.as_ref().is_some_and(|state| {
+                    state.delta_bytes < state.base_bytes.max(REGISTRY_DELTA_MIN_BUDGET)
+                        && state.delta_rows < REGISTRY_DELTA_ROWS
+                })
             {
-                if self
-                    .store
-                    .append_row_delta(REGISTRY_DOC_ID, state.token, &delta)
-                    .map_err(failed)?
-                {
-                    state.delta_bytes += delta.len();
-                    state.delta_rows += 1;
-                    doc.mark_saved();
-                    return Ok(delta.len());
+                let (delta, mark) = {
+                    let doc = lock(&self.reg);
+                    (doc.delta_bytes()?, doc.unsaved_mark())
+                };
+                if let Some(delta) = delta {
+                    let token = base.as_ref().map_or(0, |state| state.token);
+                    if self
+                        .store
+                        .append_row_delta(REGISTRY_DOC_ID, token, &delta)
+                        .map_err(failed)?
+                    {
+                        lock(&self.reg).mark_saved_at(&mark);
+                        if let Some(state) = base.as_mut() {
+                            state.delta_bytes += delta.len();
+                            state.delta_rows += 1;
+                        }
+                        return Ok(delta.len());
+                    }
+                    // Another full write replaced the base: save whole.
+                } else {
+                    // Only a whole snapshot can record these changes.
+                    return self.save_registry_whole(&mut base);
                 }
-                // Another full write replaced the base: save whole.
             }
-            let bytes = doc.to_bytes()?;
-            let token = self
-                .store
-                .save_snapshot_base(REGISTRY_DOC_ID, &bytes)
-                .map_err(failed)?;
-            *base = Some(RegistryBase {
-                token,
-                base_bytes: bytes.len(),
-                delta_bytes: 0,
-                delta_rows: 0,
-            });
-            doc.mark_saved();
-            #[cfg(test)]
-            self.whole_saves.fetch_add(1, Ordering::Relaxed);
-            Ok(bytes.len())
+            self.save_registry_whole(&mut base)
         })();
         if saved.is_err() && had_local {
             self.local_unsaved.store(true, Ordering::Release);
@@ -1967,6 +1935,35 @@ impl WorkspaceHostInner {
             self.snapshot_saves.fetch_add(1, Ordering::Relaxed);
         }
         saved
+    }
+
+    /// The whole replica to disk, written outside its lock. The snapshot is
+    /// taken under it; `mark_saved_at` then clears only what that snapshot
+    /// carried, so writes made while the disk was writing stay owed.
+    fn save_registry_whole(
+        &self,
+        base: &mut Option<RegistryBase>,
+    ) -> Result<usize, EngineError> {
+        let (bytes, mark) = {
+            let doc = lock(&self.reg);
+            (doc.to_bytes()?, doc.unsaved_mark())
+        };
+        let token = self
+            .store
+            .save_snapshot_base(REGISTRY_DOC_ID, &bytes)
+            .map_err(|error| {
+                EngineError::Other(format!("registry snapshot save failed: {error}"))
+            })?;
+        *base = Some(RegistryBase {
+            token,
+            base_bytes: bytes.len(),
+            delta_bytes: 0,
+            delta_rows: 0,
+        });
+        lock(&self.reg).mark_saved_at(&mark);
+        #[cfg(test)]
+        self.whole_saves.fetch_add(1, Ordering::Relaxed);
+        Ok(bytes.len())
     }
 
     /// Presence heartbeat — a memory-only frame on the room, never a row write.
@@ -3075,16 +3072,21 @@ mod tests {
         assert_eq!(linked_worktree_root(&odd), None);
     }
 
-    /// A device that was removed from its group keeps only its own rows: the
-    /// other devices' conversations and sessions are the group's, and the
-    /// group is not this device's any more.
+    /// A device that is not in a group keeps the rows it already loaded.
+    ///
+    /// "Not in a group" covers a relay that is down, a relay that lost its
+    /// database on an upgrade, a device that was unpaired, and a device a peer
+    /// removed. None of those deletes data: the peers' chats and sessions stay
+    /// on this device (rows are stored per device id, and severing the
+    /// association is not a delete — the user asked for exactly that). A later
+    /// re-pair finds them again.
     #[tokio::test]
-    async fn a_device_in_no_group_shows_only_its_own_rows() {
+    async fn a_device_that_is_in_no_group_keeps_the_rows_it_already_has() {
         use super::*;
         use serde_json::json;
 
-        /// A device that was removed from its group: its workspace is a
-        /// group's, and it is not in one.
+        /// A device that is not in a group: its workspace is a group's, and
+        /// the relay has no group for it right now.
         #[derive(Debug)]
         struct Ungrouped;
         impl nia_sync::cipher::GroupKeySource for Ungrouped {
@@ -3152,17 +3154,17 @@ mod tests {
         let ids: Vec<String> = chats.borrow().iter().map(|c| c.id.clone()).collect();
         assert!(ids.contains(&"mine".to_string()), "this device's own chat is there");
         assert!(
-            !ids.contains(&"theirs".to_string()),
-            "the other device's chat is not: it left with the group"
+            ids.contains(&"theirs".to_string()),
+            "the other device's chat is kept: a relay that is down is not an unpairing"
         );
         assert!(
-            host.watch_session_rows().borrow().is_empty(),
+            !host.watch_session_rows().borrow().is_empty(),
             "and the other device's session with it"
         );
         assert_eq!(
             lock(&host.inner.reg).pending_ops_len(),
             queued_before,
-            "nothing is written to the relay: this is the end of a membership, not a delete"
+            "nothing is written to the relay: keeping rows is a local decision, not a delete"
         );
     }
 }
