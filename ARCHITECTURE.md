@@ -100,6 +100,8 @@ Two persistent doc kinds. When sync is enabled, session docs ride the `chat2` ro
 ### Command plane
 Send/steer/interrupt/respondInput are durable command entries in the session doc (`QueueCommand`), executed by the chat's **host** device (executor gated on chat ownership; mark-processed BEFORE execute; steer with no live run dispatches as the next turn). Offline sends queue in the doc.
 
+A command's `RunRequest.cwd` is the composer's hint — its copy of the chat row, or `~` when that copy had none. The host aligns it with the chat row before dispatching (`DocHost::adopt_chat_cwd`, where harness sessions are cwd-scoped): the row is what says where a chat lives, so a `SetChatCwd` retarget applies from the next turn and a sender's stale folder never moves the chat.
+
 ## 3. Repository & Cargo workspaces
 
 Nia uses **two Cargo workspaces** so `apps/zgx` can carry zgx's `[patch.crates-io]` (`winit`, `wgpu-hal`, `accesskit_*`) without affecting the root workspace (the engine, shared crates, and mobile core):

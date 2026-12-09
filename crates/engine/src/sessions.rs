@@ -1497,6 +1497,15 @@ impl SessionsEngine {
         lock(&self.inner.last_requests).get(chat_id).cloned()
     }
 
+    /// Forget the run configuration remembered for a chat — its row moved to
+    /// another folder, and nothing cached for the old one describes the new
+    /// one. Dispatch re-reads the row's cwd either way; this keeps the
+    /// cached copy from speaking of the old folder to the turn-start and
+    /// steer paths in between.
+    pub fn forget_last_request(&self, chat_id: &str) {
+        lock(&self.inner.last_requests).remove(chat_id);
+    }
+
     /// Subscribe to a chat's live event stream: returns the journal replay after
     /// `after_seq` plus a live receiver. Subscribe-then-replay ordering means overlap
     /// (dedupe by seq) rather than gaps.
@@ -1647,6 +1656,11 @@ impl SessionsEngine {
         stops_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        // The chat row says where the chat lives; the request's cwd is only
+        // the sender's hint (see `DocHost::adopt_chat_cwd`).
+        if let Some(host) = self.inner.doc_host() {
+            host.adopt_chat_cwd(chat_id, &mut request);
+        }
         // Project-less chats store a home-relative cwd (the creating device
         // can't know the host's home); expand it here, on the host, where the
         // run spawns, creating a new chat's scratch folder.
@@ -10466,11 +10480,19 @@ mod tests {
             None,
         )
         .unwrap();
-        core.workspace
-            .create_chat("idle", None, Some(&core.device_id), None, None)
-            .unwrap();
         let mut request = request();
         request.prompt.clear();
+        // The row and the request agree on the folder: this case is about the
+        // idle-startup resume, not about which cwd wins.
+        core.workspace
+            .create_chat(
+                "idle",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(request.cwd.clone()),
+            )
+            .unwrap();
         core.sessions
             .inner
             .remember_harness_session("idle", "old-native-thread", &request.cwd, HarnessId::Codex);
@@ -10664,6 +10686,118 @@ mod tests {
         // holds the run loop's commit guard open on a past deadline.
         sink.flush("dev-test", false);
         assert!(!sink.dirty);
+    }
+
+    /// Records the working directory each run was asked for, then ends the
+    /// turn at once.
+    struct CwdHarness {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Harness for CwdHarness {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Cwd"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> nia_proto::SteeringMode {
+            nia_proto::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[nia_proto::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<nia_proto::Model>, nia_harness::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            _controls: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, nia_harness::HarnessError>>,
+            nia_harness::HarnessError,
+        > {
+            use futures::StreamExt;
+            let n = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(request.cwd.clone());
+                seen.len()
+            };
+            let events = vec![
+                Ok(AgentEvent::SessionStarted {
+                    harness: HarnessId::Mock,
+                    model: "mock".into(),
+                    tools: Vec::new(),
+                    cwd: request.cwd,
+                    session_id: format!("cwd-session-{n}"),
+                    assistant_message_id: format!("cwd-message-{n}"),
+                }),
+                Ok(done(DoneStatus::Completed)),
+            ];
+            Ok(futures::stream::iter(events).boxed())
+        }
+    }
+
+    async fn ran_in(seen: &Arc<Mutex<Vec<String>>>, n: usize) -> String {
+        for _ in 0..300 {
+            if let Some(cwd) = seen.lock().unwrap().get(n - 1) {
+                return cwd.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("run {n} never started; saw {:?}", seen.lock().unwrap());
+    }
+
+    /// A run goes where the chat row says the chat lives, not where the
+    /// turn's sender thought it did. A composer whose copy of the row has no
+    /// cwd sends `~`; following that pinned a chat to the home folder for
+    /// good — harness sessions are cwd-scoped, so nothing brought it back.
+    /// A row retargeted mid-session takes effect on the next turn.
+    #[tokio::test]
+    async fn a_run_goes_where_the_chat_row_says_not_where_the_turn_came_from() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(CwdHarness { seen: seen.clone() }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-cwd-follows-row";
+        core.workspace
+            .create_chat(chat, None, Some(core.device_id.as_str()), None, None)
+            .unwrap();
+        core.workspace.set_chat_cwd(chat, "/tmp/nia-row").unwrap();
+
+        // The stray turn: sent by a composer that had no cwd for this chat.
+        let mut stray = request();
+        stray.cwd = "~".into();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, stray, None)
+            .await
+            .unwrap();
+        assert_eq!(ran_in(&seen, 1).await, "/tmp/nia-row", "the row's cwd, not home");
+        // What dispatch remembers is the row's cwd too: no later turn can
+        // inherit the stray one through the cached config.
+        assert_eq!(
+            core.sessions.last_request(chat).unwrap().cwd,
+            "/tmp/nia-row",
+            "the remembered run config names the row's folder"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        // Retargeted mid-session: the next turn follows the row even though
+        // the sender's request still names the old folder.
+        core.workspace.set_chat_cwd(chat, "/tmp/nia-moved").unwrap();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        assert_eq!(ran_in(&seen, 2).await, "/tmp/nia-moved", "the retarget took effect");
     }
 
     /// Feed-by-hand harness: the test pushes wire events through a channel

@@ -7406,16 +7406,6 @@ impl DocHost {
                     {
                         let _ = ws.rename_chat(chat_id, &plan.title);
                     }
-                    // Older clients send `~` for a projectless run; a chat
-                    // created with a scratch folder runs there instead.
-                    if nia_proto::projectless::is_home_cwd(&request.cwd)
-                        && let Ok(Some(chat)) = ws.chat(chat_id)
-                        && let Some(cwd) = chat.cwd.filter(|cwd| {
-                            chat.space_id.is_none() && nia_proto::projectless::is_scratch_cwd(cwd)
-                        })
-                    {
-                        request.cwd = cwd;
-                    }
                     // A pre-existing row (the client's createChat raced ahead)
                     // still carries the repo folder — repoint it at the fresh
                     // worktree, and stamp the actual `nia/<name>` branch so
@@ -7842,9 +7832,12 @@ impl DocHost {
         sessions: &SessionsEngine,
         chat_id: &str,
         harness: HarnessId,
-        request: nia_proto::RunRequest,
+        mut request: nia_proto::RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        // Aligned before the stamp: the conversation records the checkout the
+        // run will observe, and the row decides where that is.
+        self.adopt_chat_cwd(chat_id, &mut request);
         // Stamped on a task of its own: the drain resolves the command as
         // soon as the run is dispatched, never behind the `git` processes.
         if self.workspace().is_some() {
@@ -8062,6 +8055,50 @@ impl DocHost {
             system_instructions: None,
             disable_native_subagents: false,
         })
+    }
+
+    /// The working directory the chat row holds now, as stored (a
+    /// home-relative `~` is expanded by the dispatcher, not here).
+    ///
+    /// The row is the one authority on where a chat lives: a request's `cwd`
+    /// is only a hint from the composer that sent the turn, and the row can
+    /// be retargeted mid-session. `None` without a workspace host, a row, or
+    /// a cwd on it.
+    pub(crate) fn chat_cwd(&self, chat_id: &str) -> Option<String> {
+        let workspace = self.workspace()?;
+        match workspace.chat(chat_id) {
+            Ok(chat) => chat?.cwd.filter(|cwd| !cwd.trim().is_empty()),
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "workspace chat read failed");
+                None
+            }
+        }
+    }
+
+    /// Point `request.cwd` at the chat row's working directory, when the row
+    /// has one; `true` when it moved the request.
+    ///
+    /// A request's `cwd` is only a hint from the composer that sent the turn
+    /// — its own copy of the row, or `~` when that copy had none — and the
+    /// row can be retargeted mid-session (SetChatCwd). Following the hint is
+    /// how one stray turn pinned a whole chat to the home folder: the
+    /// expanded absolute path then rode every later turn's cached request,
+    /// and harness sessions are cwd-scoped, so the chat never came back.
+    pub(crate) fn adopt_chat_cwd(&self, chat_id: &str, request: &mut nia_proto::RunRequest) -> bool {
+        let Some(cwd) = self.chat_cwd(chat_id) else {
+            return false;
+        };
+        if cwd == request.cwd {
+            return false;
+        }
+        tracing::info!(
+            chat = %chat_id,
+            requested = %request.cwd,
+            adopted = %cwd,
+            "run cwd follows the chat row"
+        );
+        request.cwd = cwd;
+        true
     }
 
     fn save_snapshot(&self, handle: &ChatDocHandle) {
