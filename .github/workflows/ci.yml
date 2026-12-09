@@ -57,6 +57,7 @@ jobs:
           sparse-checkout: |
             scripts/ci
             scripts/tests
+            scripts/gitcode-release.sh
             .github
             crates
             apps/nia
