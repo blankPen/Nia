@@ -24,6 +24,9 @@ required-features = ["native-fixture"]
 [dependencies]
 nia-voice-media.workspace = true
 nia-proto.workspace = true
+# The legacy code pages a Windows console writes in (GBK and the other East
+# Asian ones); no C, no build script.
+encoding_rs = "0.8"
 base64 = "0.22"
 reqwest.workspace = true
 tokio.workspace = true

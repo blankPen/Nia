@@ -734,6 +734,8 @@ end
 local function doc_from(w: Workspace, path: string, f: api.File): Doc
 	set_meta(w, path, { hash = f.hash, checkout = f.checkout, encoding = f.encoding, line_ending = f.line_ending, readonly = f.readonly })
 	local d: Doc = { path = path, state = "ready", size = f.size, absolute = absolute(w, path), status = M.git_of(w)[path] :: any }
+	-- A file the engine will not write back (a GB18030 one) opens to be read.
+	d.readonly = f.readonly ~= nil
 	if IMAGE[ext(path)] then
 		if f.here and w.target.root then
 			d.image = absolute(w, path)

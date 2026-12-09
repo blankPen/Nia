@@ -714,15 +714,21 @@ pub(crate) async fn install_into(
     let stderr = child.stderr.take();
     let drain = async {
         use tokio::io::AsyncReadExt;
-        let mut out = String::new();
-        let mut err = String::new();
+        // The bytes are read whole and decoded (a code page, where the
+        // machine has one): reading them as text stops at the first byte
+        // that is not UTF-8 and loses everything after it.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
         if let Some(mut s) = stdout {
-            let _ = s.read_to_string(&mut out).await;
+            let _ = s.read_to_end(&mut out).await;
         }
         if let Some(mut s) = stderr {
-            let _ = s.read_to_string(&mut err).await;
+            let _ = s.read_to_end(&mut err).await;
         }
-        (out, err)
+        (
+            crate::console::decode(&out, false, false),
+            crate::console::decode(&err, false, false),
+        )
     };
     let ((out, err), status) =
         match tokio::time::timeout(INSTALL_TIMEOUT, async { tokio::join!(drain, child.wait()) })
@@ -750,7 +756,13 @@ pub(crate) async fn install_into(
     }
     let tail: String = if output.len() > 1200 {
         // npm front-loads "npm ERR!" lines; keep the tail where the cause lands.
-        format!("…{}", &output[output.len() - 1200..])
+        // (A byte index can land inside a Chinese character or emoji: start on
+        // a character boundary so the cut never shows as U+FFFD — or panics.)
+        let mut start = output.len() - 1200;
+        while start < output.len() && !output.is_char_boundary(start) {
+            start += 1;
+        }
+        format!("…{}", &output[start..])
     } else {
         output
     };

@@ -1819,6 +1819,66 @@ fn non_text_file(
     }
 }
 
+/// Chinese text in GB18030 (GBK's superset), read from bytes that are not
+/// UTF-8. `None` when the bytes are not Chinese text in it: the caller
+/// falls back to "unsupported encoding" rather than showing noise.
+///
+/// The checks matter more than the decode. GB18030 can turn almost any byte
+/// sequence into CJK characters, so a file that is *not* Chinese (an old
+/// Latin-1 document, a UTF-16 file) would decode into plausible-looking
+/// nonsense. Only bytes that are unambiguously Chinese text are taken.
+fn decode_gb18030(bytes: &[u8]) -> Option<String> {
+    // A UTF-16/32 byte-order mark is not Chinese text, and GB18030 would
+    // read it as CJK noise.
+    if bytes.starts_with(&[0xff, 0xfe])
+        || bytes.starts_with(&[0xfe, 0xff])
+        || bytes.starts_with(&[0xff, 0xfe, 0x00, 0x00])
+        || bytes.starts_with(&[0x00, 0x00, 0xfe, 0xff])
+    {
+        return None;
+    }
+    // Every non-ASCII character in GB18030 takes two bytes (the four-byte
+    // forms carry two ASCII digits), so Chinese text has an even count of
+    // them; a lone accented Latin letter does not.
+    let non_ascii = bytes.iter().filter(|byte| **byte >= 0x80).count();
+    if non_ascii == 0 || non_ascii % 2 != 0 {
+        return None;
+    }
+    let (text, _, had_errors) = encoding_rs::GB18030.decode(bytes);
+    if had_errors {
+        return None;
+    }
+    // Control characters (other than tab and newline) mean this is not text.
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+    {
+        return None;
+    }
+    // And it has to be Chinese (or Japanese, in the same tables) in it: a
+    // Latin-1 document can decode into CJK by accident, and showing that
+    // would be worse than saying the encoding is unsupported.
+    if !text.chars().any(is_cjk) {
+        return None;
+    }
+    Some(text.into_owned())
+}
+
+/// A character from the CJK blocks and the fullwidth forms: what a Chinese
+/// document is made of.
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x2E80..=0x2EFF
+            | 0x3000..=0x303F
+            | 0x3040..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+    )
+}
+
 fn classify_file_text(
     path: String,
     bytes: Vec<u8>,
@@ -1848,6 +1908,29 @@ fn classify_file_text(
         (WorkspaceTextEncoding::Utf8, bytes.as_slice())
     };
     let Ok(source) = std::str::from_utf8(source) else {
+        // Not UTF-8. Chinese text in GB18030 (GBK's superset) is what Chinese
+        // Windows and older Chinese editors write by default, and it is worth
+        // showing rather than refusing — but never writing back: a file
+        // misread as GB18030 would be corrupted by a UTF-8 save.
+        if let Some(text) = decode_gb18030(source) {
+            let line_ending = detect_line_ending(text.as_bytes());
+            let text = match line_ending {
+                WorkspaceLineEnding::Crlf => text.replace("\r\n", "\n"),
+                _ => text,
+            };
+            return WorkspaceFileText {
+                checkout_id: String::new(),
+                path,
+                text: Some(text),
+                content_hash,
+                size,
+                modified_at,
+                encoding: WorkspaceTextEncoding::Gb18030,
+                line_ending: Some(line_ending),
+                read_only_reason: Some(WorkspaceReadOnlyReason::UnsupportedEncoding),
+                truncated: false,
+            };
+        }
         return WorkspaceFileText {
             checkout_id: String::new(),
             path,
@@ -2872,6 +2955,38 @@ mod tests {
             mixed.read_only_reason,
             Some(WorkspaceReadOnlyReason::MixedLineEndings)
         );
+    }
+    #[test]
+    fn read_decodes_chinese_text_in_gb18030() {
+        // Chinese text as Chinese Windows writes it by default.
+        let (encoded, _, _) = encoding_rs::GB18030.encode("你好，世界\n");
+        let read = read_fixture(&encoded);
+        assert_eq!(read.encoding, WorkspaceTextEncoding::Gb18030);
+        assert_eq!(read.text.as_deref(), Some("你好，世界\n"));
+        // It is shown, never written back: a UTF-8 save would corrupt it.
+        assert_eq!(
+            read.read_only_reason,
+            Some(WorkspaceReadOnlyReason::UnsupportedEncoding)
+        );
+        // GB18030 carries the characters UTF-8 does not need to: an emoji
+        // goes in as four bytes and comes back whole.
+        let (emoji, _, _) = encoding_rs::GB18030.encode("中文😀\n");
+        let read = read_fixture(&emoji);
+        assert_eq!(read.encoding, WorkspaceTextEncoding::Gb18030);
+        assert_eq!(read.text.as_deref(), Some("中文😀\n"));
+    }
+    #[test]
+    fn read_leaves_text_that_is_not_chinese_alone() {
+        // UTF-16 with a byte-order mark: not Chinese, so not shown as it.
+        let utf16 = read_fixture(b"\xff\xfe\x4f\x60\x7d\x4e");
+        assert_eq!(utf16.encoding, WorkspaceTextEncoding::Unsupported);
+        assert!(utf16.text.is_none());
+        // A lone accented Latin letter: GB18030 cannot be sure of it, and
+        // guessing would show noise instead of saying the encoding is not
+        // supported.
+        let latin = read_fixture(b"caf\xe9\n");
+        assert_eq!(latin.encoding, WorkspaceTextEncoding::Unsupported);
+        assert!(latin.text.is_none());
     }
 
     #[test]

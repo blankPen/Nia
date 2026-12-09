@@ -45,7 +45,7 @@ export type File = {
 	text: string?,
 	hash: string?,
 	size: number?,
-	-- "utf8", "utf8Bom", "binary", "unsupported".
+	-- "utf8", "utf8Bom", "gb18030", "binary", "unsupported".
 	encoding: string?,
 	line_ending: string?,
 	-- Why it can't be saved: "binary", "tooLarge", "mixedLineEndings", …
