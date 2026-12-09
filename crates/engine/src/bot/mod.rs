@@ -9,6 +9,8 @@
 //! local profile root, a synced one under the account's root. Bots are not
 //! synced across devices in this phase.
 
+pub mod host;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
