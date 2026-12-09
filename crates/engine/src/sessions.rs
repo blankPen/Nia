@@ -699,6 +699,12 @@ impl SessionsEngine {
         self.inner.attach_bot_host(host);
     }
 
+    /// The persona a Bot's main chat runs with: its soul and its memory, as
+    /// they are right now. `None` for an ordinary chat.
+    pub fn bot_persona(&self, chat_id: &str) -> Option<String> {
+        self.inner.bot_persona(chat_id)
+    }
+
     pub fn new(
         device_id: String,
         journal: Arc<RunJournal>,
