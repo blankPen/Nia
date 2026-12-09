@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nia Bot · 新增与设置面板设计</title>
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#12151a; --panel2:#171b21; --panel3:#1b2027; --line:#252b34;
+    --text:#e7eaf0; --muted:#98a2b3; --faint:#6b7480;
+    --new:#57d9a3; --new-line:rgba(87,217,163,.45);
+    --warn:#f2b35c; --danger:#ef6f6f; --done:#7dd3a8; --review:#b795f6; --blue:#8ab4ff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1200px;margin:0 auto;padding:40px 24px 72px}
+  header h1{font-size:26px;line-height:1.3;margin:0 0 10px}
+  header p{margin:0;color:var(--muted);max-width:880px}
+  header .tag{display:inline-block;margin-bottom:18px;padding:5px 10px;border:1px solid var(--new-line);
+    border-radius:999px;color:var(--new);font-size:12px;letter-spacing:.4px}
+  h2{font-size:17px;margin:0 0 6px}
+  h2 .n{color:var(--faint);font-weight:600;margin-right:8px}
+  section{margin-top:44px}
+  .lead{color:var(--muted);font-size:13.5px;margin:0 0 16px}
+  code{font-family:ui-monospace,"SF Mono",Menlo,monospace}
+  /* ---- mock window ---- */
+  .win{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+  .win .chrome{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);
+    background:#0f1216;font-size:12px;color:var(--muted)}
+  .win .chrome .dots{display:flex;gap:5px}
+  .win .chrome .dots i{width:9px;height:9px;border-radius:50%;background:#2b323b;display:block}
+  .win .body{padding:16px}
+  .split{display:grid;grid-template-columns:236px 1fr;min-height:0}
+  .split .left{border-right:1px solid var(--line);background:#0f1216;padding:10px}
+  .split .right{padding:16px;background:var(--panel)}
+  .navitem{display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:8px;font-size:12.5px;color:var(--muted)}
+  .navitem.on{background:rgba(87,217,163,.12);color:var(--text)}
+  .navitem .ic{width:14px;height:14px;border-radius:4px;background:#2f3742;display:inline-block;flex:0 0 auto}
+  .navitem.on .ic{background:var(--new)}
+  .sec{font-size:10.5px;color:var(--faint);letter-spacing:.7px;margin:14px 0 6px;text-transform:uppercase}
+  .h1{font-size:16px;font-weight:600;margin:0 0 3px}
+  .sub{font-size:12px;color:var(--muted);margin:0 0 14px}
+  .row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+  .row:last-child{border-bottom:none}
+  .row .lab{font-size:12.5px}
+  .row .hint{font-size:11px;color:var(--faint)}
+  .grow{flex:1}
+  .field{background:#0f1216;border:1px solid var(--line);border-radius:9px;padding:7px 10px;font-size:12.5px;color:var(--text)}
+  .field.ph{color:var(--faint)}
+  .btn{border:1px solid var(--line);background:var(--panel3);border-radius:8px;padding:5px 11px;font-size:12px;color:var(--text)}
+  .btn.pri{background:var(--new);border-color:var(--new);color:#08210f;font-weight:600}
+  .btn.gho{background:transparent}
+  .btn.dgr{color:var(--danger);border-color:rgba(239,111,111,.4)}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg span{padding:4px 10px;font-size:11.5px;color:var(--muted);border-right:1px solid var(--line)}
+  .seg span:last-child{border-right:none}
+  .seg span.on{background:rgba(87,217,163,.15);color:var(--new)}
+  .toggle{width:30px;height:17px;border-radius:9px;background:#2b323b;position:relative;flex:0 0 auto}
+  .toggle.on{background:var(--new)}
+  .toggle i{position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff;display:block}
+  .toggle.on i{left:15px}
+  .stepnum{width:18px;height:18px;border-radius:50%;border:1px solid var(--line);display:inline-flex;
+    align-items:center;justify-content:center;font-size:10.5px;color:var(--faint);flex:0 0 auto}
+  .stepnum.on{border-color:var(--new);color:var(--new)}
+  .stepnum.done{background:rgba(87,217,163,.15);border-color:var(--new);color:var(--new)}
+  .wiz{display:grid;grid-template-columns:230px 1fr;min-height:0}
+  .wiz .steps{border-right:1px solid var(--line);background:#0f1216;padding:16px 12px}
+  .wiz .pane{padding:18px}
+  .wstep{display:flex;gap:9px;align-items:flex-start;padding:8px 6px;border-radius:8px;opacity:.55}
+  .wstep.on{opacity:1;background:rgba(87,217,163,.08)}
+  .wstep b{display:block;font-size:12.5px;font-weight:600}
+  .wstep span{font-size:11px;color:var(--faint)}
+  .preview{background:#0f1216;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:12px;color:var(--muted)}
+  .mono{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--faint)}
+  .tag{display:inline-block;font-size:10.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+  .tag.n{border-color:var(--new-line);color:var(--new)}
+  .tag.w{border-color:rgba(242,179,92,.45);color:var(--warn)}
+  .tag.d{border-color:rgba(239,111,111,.45);color:var(--danger)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 15px}
+  .card b{display:block;font-size:13.5px;margin-bottom:5px}
+  .card span,.card li{font-size:12.5px;color:var(--muted)}
+  .card ul{margin:0;padding-left:16px}
+  .tbl{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--faint);font-weight:600;font-size:11.5px;letter-spacing:.4px}
+  td code{color:var(--new)}
+  .note{font-size:12.5px;color:var(--faint);margin-top:12px}
+  .warnbox{border:1px solid rgba(242,179,92,.4);background:rgba(242,179,92,.06);border-radius:12px;padding:12px 14px;font-size:12.5px;color:#f6d9a8}
+  .warnbox b{color:var(--warn)}
+  @media (max-width:900px){ .grid2{grid-template-columns:1fr} .split,.wiz{grid-template-columns:1fr} .split .left,.wiz .steps{display:none} }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="tag">UI 设计 · 一期 · 2026-12-09</div>
+  <h1>Bot 的新增与设置面板</h1>
+  <p>两个入口：<b>侧边栏的 Bots 区块</b>（干活的地方：看板、收件箱）和
+  <b>设置 → Bots</b>（管人的地方：建 Bot、改 Bot、看每个 Bot 的状态）。
+  新建走<b>六步向导</b>（全屏，不是小对话框），设置走<b>单页分区</b>，跟 Nia 现有
+  Settings 页一致。</p>
+</header>
+
+<section>
+  <h2><span class="n">01</span>信息架构</h2>
+  <div class="grid2">
+    <div class="win">
+      <div class="chrome"><span class="dots"><i></i><i></i><i></i></span> 侧边栏（Bots 区块）</div>
+      <div class="body" style="padding:0">
+        <div class="split" style="grid-template-columns:200px 1fr">
+          <div class="left">
+            <div class="sec">工作区</div>
+            <div class="navitem"><span class="ic"></span>置顶</div>
+            <div class="navitem"><span class="ic"></span>各项目</div>
+            <div class="sec">Bots</div>
+            <div class="navitem on"><span class="ic"></span>代码管家</div>
+            <div class="navitem"><span class="ic"></span>文档机器人</div>
+            <div class="navitem"><span class="ic"></span>+ 新建 Bot</div>
+          </div>
+          <div class="right">
+            <div class="h1">Bots</div>
+            <div class="sub">看板 · 收件箱</div>
+            <div class="row"><span class="lab">代码管家</span><span class="tag n">在跑 2</span><span class="tag w">待办 1</span></div>
+            <div class="row"><span class="lab">文档机器人</span><span class="tag">空闲</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="win">
+      <div class="chrome"><span class="dots"><i></i><i></i><i></i></span> 设置 → Bots</div>
+      <div class="body" style="padding:0">
+        <div class="split" style="grid-template-columns:200px 1fr">
+          <div class="left">
+            <div class="sec">个人</div>
+            <div class="navitem">通用</div><div class="navitem">外观</div>
+            <div class="sec">设备</div>
+            <div class="navitem">项目</div>
+            <div class="navitem on"><span class="ic"></span>Bots</div>
+          </div>
+          <div class="right">
+            <div class="h1">Bots</div>
+            <div class="sub">管理你建的每一个 Bot</div>
+            <div class="row"><span class="lab grow">代码管家</span><span class="tag n">在跑 2</span><span class="btn gho">设置…</span></div>
+            <div class="row"><span class="lab grow">文档机器人</span><span class="tag">空闲</span><span class="btn gho">设置…</span></div>
+            <div class="row"><span class="lab grow">＋ 新建 Bot</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="note">侧边栏的 Bots 区块按 Bot 分组（主会话 + 它开出去的 worker 会话）；
+  设置页只管配置与状态。两处指向同一份数据（<code>account/bots.luau</code>）。</p>
+</section>
+
+<section>
+  <h2><span class="n">02</span>新建 Bot 向导（六步）</h2>
+  <p class="lead">全屏模态（<code>ds.dialog</code> 里塞不下第 4 步的项目列表，也踩过「对话框要包一层
+  column」的坑）。左边是步骤，右边是当前步；每步都能「上一步/下一步」，最后一步才真正建。</p>
+
+  <div class="win" style="margin-bottom:14px">
+    <div class="chrome"><span class="dots"><i></i><i></i><i></i></span> 步骤 1 / 6 · 名字与图标</div>
+    <div class="body" style="padding:0">
+      <div class="wiz">
+        <div class="steps">
+          <div class="wstep on"><span class="stepnum on">1</span><div><b>名字与图标</b><span>怎么称呼它</span></div></div>
+          <div class="wstep"><span class="stepnum">2</span><div><b>人格</b><span>它是谁、干什么</span></div></div>
+          <div class="wstep"><span class="stepnum">3</span><div><b>大脑</b><span>用哪个 agent</span></div></div>
+          <div class="wstep"><span class="stepnum">4</span><div><b>绑定项目</b><span>能碰哪些仓库</span></div></div>
+          <div class="wstep"><span class="stepnum">5</span><div><b>权限与并发</b><span>能跑多快、能跑多远</span></div></div>
+          <div class="wstep"><span class="stepnum">6</span><div><b>完成</b><span>建主会话、开聊</span></div></div>
+        </div>
+        <div class="pane">
+          <div class="h1">这个 Bot 叫什么？</div>
+          <div class="sub">名字会出现在侧边栏、工单和它的会话标题上。</div>
+          <div class="row">
+            <div class="field grow">代码管家</div>
+            <div class="btn">选图标</div>
+          </div>
+          <div class="row">
+            <div class="field grow ph">一句话说清它负责什么（会写进人格）</div>
+          </div>
+          <div class="row">
+            <span class="lab">数据目录</span>
+            <span class="mono grow">~/.nia/profiles/local/bots/code-jia-guan/</span>
+            <span class="tag">自动生成</span>
+          </div>
+          <div class="row" style="border-top:1px solid var(--line);padding-top:14px;margin-top:14px">
+            <span class="grow"></span>
+            <span class="btn gho">取消</span>
+            <span class="btn pri">下一步</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="win">
+      <div class="chrome"><span class="dots"><i></i><i></i><i></i></span> 步骤 2 · 人格</div>
+      <div class="body">
+        <div class="h1">它是谁？</div>
+        <div class="sub">写进 <code>SOUL.md</code>，每轮进系统提示；随时能回来改，改完下一轮生效。</div>
+        <div class="row" style="padding-top:0"><span class="lab grow">起个模板</span>
+          <span class="seg"><span class="on">空白</span><span>谨慎实现者</span><span>发布守门人</span></span></div>
+        <div class="preview" style="white-space:pre;font-size:11.5px;line-height:1.7"># 代码管家
+
+你是代码管家，一个在 Nia 里干活的 Bot。
+
+## 做什么
+改代码、补测试、写变更说明。
+
+## 不做什么
+- 不自己合并 PR
+- 不动不在项目清单里的仓库
+- 不替人批准权限请求
+
+## 怎么汇报
+结论先行，带 PR 链接，说清还需要人做什么。</div>
+        <div class="row"><span class="mono grow">ds/markdown_edit（源码 / 预览双态）</span><span class="btn gho">在编辑器里打开</span></div>
+      </div>
+    </div>
+
+    <div class="win">
+      <div class="chrome"><span class="dots"><i></i><i></i><i></i></span> 步骤 3 · 大脑</div>
+      <div class="body">
+        <div class="h1">用哪个 agent 干活？</div>
+        <div class="sub">只列本机已登录的账号。</div>
+        <div class="row" style="padding-top:0">
+          <span class="lab grow">Claude Code</span><span class="tag n">已登录</span><span class="btn gho">选</span>
+        </div>
+        <div class="row">
+          <span class="lab grow">Codex</span><span class="tag n">已登录</span><span class="btn gho">选</span>
+        </div>
+        <div class="row">
+          <span class="lab grow">Cursor</span><span class="tag w">未登录</span><span class="btn gho">去登录</span>
+        </div>
+        <div class="row"><span class="lab">模型</span>
+          <span class="field grow">跟随默认（sonnet）</span></div>
+        <div class="note">模型用 <code>ds/model_picker</code>；没有可用账号时这一步给「去登录」而不是空白。</div>
+      </div>
+    </div>
+
+    <div class="win">
+      <div class="chrome"><span class="dots"><i></i><i></i><i></i></span> 步骤 4 · 绑定项目</div>
+      <div class="body">
+        <div class="h1">它能碰哪些项目？</div>
+        <div class="sub">白名单。开单时只能选这里面的项目。</div>
+        <div class="row" style="padding-top:0">
+          <span class="lab grow">nia</span><span class="mono">~/code/nia · main</span>
+          <span class="tag n">每单一个 worktree</span><span class="btn gho">⋯</span>
+        </div>
+        <div class="row">
+          <span class="lab grow">relay</span><span class="mono">~/code/relay · main</span>
+          <span class="tag">同目录串行</span><span class="btn gho">⋯</span>
+        </div>
+        <div class="row"><span class="lab grow" style="color:var(--faint)">＋ 添加项目</span></div>
+        <div class="note">「⋯」里：别名、基分支、工作区模式、项目说明、该项目并发上限、开单前是否要确认。</div>
+      </div>
+    </div>
+
+    <div class="win">
+      <div class="chrome"><span class="dots"><i></i><i></i><i></i></span> 步骤 5 · 权限与并发</div>
+      <div class="body">
+        <div class="h1">它能跑多快、能跑多远？</div>
+        <div class="row" style="padding-top:0"><span class="lab grow">权限档</span>
+          <span class="seg"><span class="on">自动</span><span>每次问我</span></span></div>
+        <div class="row"><span class="lab grow">沙箱</span>
+          <span class="seg"><span>只读</span><span class="on">工作区可写</span><span>完全访问</span></span></div>
+        <div class="row"><span class="lab grow">同时跑几张单</span>
+          <span class="field" style="width:64px;text-align:center">5</span>
+          <span class="hint">默认 5，可改</span></div>
+        <div class="row"><span class="lab grow">开单前要确认</span><span class="toggle"><i></i></span></div>
+        <div class="row"><span class="lab grow">每日预算</span><span class="field ph" style="width:110px">不限</span><span class="hint">二期</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="win" style="margin-top:14px">
+    <div class="chrome"><span class="dots"><i></i><i></i><i></i></span> 步骤 6 · 完成</div>
+    <div class="body">
+      <div class="h1">好了，去派活吧</div>
+      <div class="sub">已经建好主会话，直接说人话就行。</div>
+      <div class="row" style="padding-top:0"><span class="mono grow">~/.nia/profiles/local/bots/code-jia-guan/SOUL.md</span><span class="tag n">已写入</span></div>
+      <div class="row"><span class="mono grow">~/.nia/profiles/local/bots/code-jia-guan/MEMORY.md</span><span class="tag n">已建</span></div>
+      <div class="row"><span class="mono grow">主会话 · 代码管家</span><span class="tag n">已创建</span></div>
+      <div class="row" style="border-top:1px solid var(--line);padding-top:14px;margin-top:14px">
+        <span class="btn gho">先这样</span><span class="grow"></span><span class="btn pri">开始对话</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">03</span>Bot 设置面板（单页分区）</h2>
+  <p class="lead">跟 Nia 现有 Settings 页一个形状：左边是 Bot 列表，右边是这个 Bot 的分区。
+  改什么都是即时保存（右上角显示「已保存」），只有人格编辑器是显式保存。</p>
+
+  <div class="win">
+    <div class="chrome"><span class="dots"><i></i><i></i><i></i></span> 设置 → Bots → 代码管家</div>
+    <div class="body" style="padding:0">
+      <div class="split" style="grid-template-columns:210px 1fr">
+        <div class="left">
+          <div class="sec">你的 Bots</div>
+          <div class="navitem on"><span class="ic"></span>代码管家</div>
+          <div class="navitem"><span class="ic"></span>文档机器人</div>
+          <div class="navitem"><span class="ic"></span>＋ 新建</div>
+          <div class="sec">状态</div>
+          <div class="mono" style="padding:0 6px">在跑 2 · 待办 1<br>记忆 12 条 · 项目 2</div>
+        </div>
+        <div class="right">
+          <div style="display:flex;align-items:center;gap:10px">
+            <div class="grow">
+              <div class="h1">代码管家</div>
+              <div class="sub">改了人格下一轮就生效</div>
+            </div>
+            <span class="tag n">已保存</span>
+            <span class="btn gho">暂停接单</span>
+          </div>
+
+          <div class="sec" style="margin-top:18px">人格</div>
+          <div class="preview" style="white-space:pre;font-size:11.5px;line-height:1.7"># 代码管家
+你是代码管家，一个在 Nia 里干活的 Bot。
+…
+<span style="color:#57d9a3">[ds/markdown_edit · 源码/预览 · ⌘S 保存]</span></div>
+
+          <div class="sec">大脑</div>
+          <div class="row" style="padding-top:0"><span class="lab grow">Claude Code · sonnet</span><span class="btn gho">更换</span></div>
+
+          <div class="sec">项目（2）</div>
+          <div class="row" style="padding-top:0">
+            <span class="lab grow">nia</span><span class="mono">main · 每单一个 worktree</span>
+            <span class="btn gho">编辑</span><span class="btn gho">移除</span>
+          </div>
+          <div class="row">
+            <span class="lab grow">relay</span><span class="mono">main · 同目录串行</span>
+            <span class="btn gho">编辑</span><span class="btn gho">移除</span>
+          </div>
+
+          <div class="sec">策略</div>
+          <div class="row" style="padding-top:0"><span class="lab grow">同时跑几张单</span><span class="field" style="width:64px;text-align:center">5</span></div>
+          <div class="row"><span class="lab grow">未完成单上限</span><span class="field" style="width:64px;text-align:center">20</span></div>
+          <div class="row"><span class="lab grow">权限档</span><span class="seg"><span class="on">自动</span><span>每次问我</span></span></div>
+          <div class="row"><span class="lab grow">沙箱</span><span class="seg"><span>只读</span><span class="on">工作区可写</span><span>完全访问</span></span></div>
+
+          <div class="sec">记忆</div>
+          <div class="row" style="padding-top:0"><span class="lab grow">MEMORY.md（12 条）</span>
+            <span class="btn gho">搜索</span><span class="btn gho">导出</span><span class="btn gho">清空</span></div>
+          <div class="row"><span class="lab grow">文件位置</span>
+            <span class="mono grow">~/.nia/profiles/local/bots/code-jia-guan/</span>
+            <span class="btn gho">在 Finder 打开</span></div>
+
+          <div class="sec">渠道（二期）</div>
+          <div class="row" style="padding-top:0"><span class="lab grow" style="color:var(--faint)">飞书 / Slack</span><span class="tag">还没做</span></div>
+
+          <div class="sec">危险操作</div>
+          <div class="row" style="padding-top:0"><span class="lab grow">删除这个 Bot</span>
+            <span class="btn dgr">删除…</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="warnbox" style="margin-top:14px">
+    <b>删除的确认文案要说清三件事</b>：删掉 <code>bots/&lt;folder&gt;/</code> 整个目录（人格与记忆一起没）、
+    账本里的 Bot 行删掉、<b>主会话与它开出去的会话只归档不删</b>（会话记录还在历史里）。
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">04</span>组件与落点</h2>
+  <div class="tbl">
+    <table>
+      <thead><tr><th style="width:26%">界面块</th><th style="width:26%">用现成的</th><th style="width:24%">文件</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>向导步骤条</td><td><code>ds/stepper</code>（无则用 <code>ds/list_row</code> 手搓）</td><td><code>screens/bots/wizard.luau</code></td><td>左步骤右内容；步骤间不丢已填内容</td></tr>
+        <tr><td>人格编辑器</td><td><code>ds/markdown_edit</code> + <code>ds/markdown</code> 预览</td><td><code>screens/bots/soul_editor.luau</code></td><td>源码/预览双态；⌘S 保存；「在编辑器里打开」给文件路径</td></tr>
+        <tr><td>大脑选择</td><td><code>ds/provider_card</code> + <code>ds/model_picker</code></td><td><code>screens/bots/wizard.luau</code></td><td>只列本机已登录账号</td></tr>
+        <tr><td>项目勾选</td><td><code>ds/list_row</code> + <code>ds/checkbox</code> + <code>ds/dialog</code></td><td><code>screens/bots/projects_pick.luau</code></td><td>对话框内容要包一层 <code>column</code>（长列表 + 每行下拉）</td></tr>
+        <tr><td>档位切换</td><td><code>ds/segmented</code> / <code>ds/select</code></td><td>同页</td><td>权限档、沙箱用分段，工作区模式用下拉</td></tr>
+        <tr><td>设置页分区</td><td><code>ds/settings</code> + <code>ds/section_title</code></td><td><code>screens/settings/bots.luau</code></td><td>注册进 <code>screens/settings/init.luau</code>：<code>add(bots, "bot", "Devices")</code></td></tr>
+        <tr><td>看板 / 收件箱</td><td><code>ds/card</code> + <code>ds/list</code> + <code>ds/status-*</code> 图标</td><td><code>screens/bots/board.luau</code></td><td>独立 screen，走 <code>route.current</code> 的 <code>name="bots"</code></td></tr>
+        <tr><td>数据</td><td><code>account/bots.luau</code></td><td>—</td><td>照 <code>account/sessions.luau</code> 的 <code>now:get()</code> 形状，订阅 <code>WatchBots</code> / <code>WatchTickets</code></td></tr>
+        <tr><td>侧边栏分组</td><td><code>screens/shell/sidebar.luau</code></td><td>—</td><td>Bot 分组：主会话 + worker（缩进）；折叠状态本地存</td></tr>
+        <tr><td>提示与确认</td><td><code>ds/toast</code> + <code>ds/dialog</code></td><td>—</td><td>删除/移除项目用确认对话框；保存用 toast</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">05</span>交互细节与边界</h2>
+  <div class="grid2">
+    <div class="card"><b>保存策略</b>
+      <ul><li>设置页字段：改完即存（<code>UpsertBot</code>），右上角「已保存」闪一下</li>
+      <li>人格编辑器：显式保存（⌘S / 保存按钮），未保存时详情页顶部有一条「有未保存的修改」</li>
+      <li>向导：最后一步一次性提交，前面步骤只存本地</li></ul>
+    </div>
+    <div class="card"><b>「改完多久生效」</b>
+      <ul><li>人格 / 记忆：<b>下一轮</b>生效（引擎每次 run 现读文件）</li>
+      <li>项目清单 / 并发：<b>立刻</b>生效（下一张单就用新的）</li>
+      <li>换大脑：<b>下一张单</b>生效（已在跑的 worker 不换）</li></ul>
+    </div>
+    <div class="card"><b>空状态与错误</b>
+      <ul><li>一个 Bot 都没有：列表页给一张「还没有 Bot」+ 一个「新建 Bot」按钮</li>
+      <li>没勾项目：向导第 4 步不让过（提示「至少绑一个项目」）</li>
+      <li>harness 没登录：向导第 3 步给「去登录」，不让选</li>
+      <li>引擎没起：沿用现有 callout 说法，不显示空白</li></ul>
+    </div>
+    <div class="card"><b>坑</b>
+      <ul><li><code>ds.Dialog</code> 里塞表单必须包一层 <code>column</code>（否则控件不排布）</li>
+      <li>每个设置行别各塞一个 <code>Select</code>（会变成一列下拉，很吵）——用分段或一行一个</li>
+      <li>向导第 4 步的行内下拉要放在对话框里，别放在主页面（会脱离对话框层）</li>
+      <li>Luau 界面测试 fixture 开头要 <code>require("@app/test_english")</code>，Rust 侧用 <code>common::english()</code></li></ul>
+    </div>
+  </div>
+</section>
+
+<p class="note" style="margin-top:40px">详细设计：<code>docs/plans/2026-12-09-phase1-bot-core.md</code> ·
+一期总览：<code>docs/plans/2026-12-09-phase1-plan.html</code></p>
+
+</div>
+</body>
+</html>
