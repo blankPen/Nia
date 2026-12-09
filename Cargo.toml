@@ -12,6 +12,7 @@ members = [
     "crates/theme",
     "crates/audio",
     "crates/proto",
+    "crates/bot",
     "crates/preview",
     "crates/preview-label",
     "crates/doc",
@@ -146,6 +147,8 @@ unicode-width = "0.2"
 # Branch-name fallback: a Chinese (or otherwise non-ASCII) session title
 # becomes a readable ASCII slug instead of `nia/update`.
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
+# NFKD normalization before a Bot's folder slug is derived from its name.
+unicode-normalization = "0.1"
 fontdb = "0.23"
 ttf-parser = "0.25.1"
 # Packaged GUI apps do not inherit shell proxy variables; honor the macOS and
