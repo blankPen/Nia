@@ -230,6 +230,28 @@ When the group already has a key (a later joiner), the joiner waits at
   group's key wrapped to the joiner; every device of the merged-away group gets
   the new key from its introducer.
 
+### The end of a membership (the rows follow their device)
+
+Every registry row carries the `deviceId` of the device that wrote it (the
+field is not sealed: the relay routes rows by it).
+
+- A device that is removed from a group has its chats and sessions
+  **tombstoned**: the group stops listing the work of a machine that is
+  gone, and the devices that stay hear about it from the room. The rows keep
+  their content behind the tombstone — the work was never the group's to
+  throw away.
+- The removed device keeps its **own** rows and drops the other devices' rows
+  from its local registry (they are the group's, and it is out of the group).
+  It keeps the group's key as well: its own rows are sealed with it, and
+  forgetting it would turn every one of them into a row nobody can read.
+- A device that **joins the group again** takes its own rows back: the relay
+  revives exactly the rows it wrote (nobody else's), and the group hears
+  about it, so both sides list the work again.
+
+So: pairing shares the work, unpairing shares none of it, and pairing again
+shares it all back — with no duplicates, because every row says which device
+wrote it.
+
 ### Data model (Node relay)
 
 ```

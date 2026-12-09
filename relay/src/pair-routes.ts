@@ -44,11 +44,12 @@ import {
   touchDevice,
   upsertDevice,
 } from "./db.ts";
+import { RegistryStore } from "./registry-room.ts";
+import type { Row } from "./registry-core.ts";
 import { randomUUID } from "node:crypto";
 
 /** The relay's audience claim; clients sign `aud = "relay"`. */
-export const RELAY_AUDIENCE = "relay";
-/**
+export const RELAY_AUDIENCE = "relay";/**
  * How many match codes may be open (registered, unused, unexpired) at once.
  *
  * Recognising a typed code costs one PBKDF2 per open row — the relay stores
@@ -115,6 +116,22 @@ export interface PairContext {
    * that is no longer a member.
    */
   onDeviceRemoved?: (deviceId: string, groupIds: string[]) => void;
+  /**
+   * Called when a device that had been removed joins a group again and its
+   * own rows come back from the tombstone.
+   *
+   * The group has to hear about it: the rows were tombstoned when the device
+   * left, and a row that comes back is a row the group lists again.
+   */
+  onRowsRevived?: (groupId: string, rows: Row[]) => void;
+  /**
+   * Called when a device is removed from a group and its rows are
+   * tombstoned.
+   *
+   * The group has to hear about it: the rows are the group's to stop
+   * listing, and the devices that stay learn of that from the room.
+   */
+  onRowsRevoked?: (groupId: string, rows: Row[]) => void;
 }
 
 /** In-memory claim throttle (the relay is a single process by design). */
@@ -468,6 +485,20 @@ function replayJoin(ctx: PairContext, row: PairCodeRow, claimerId: string): Resp
 }
 
 /**
+ * The rows a device wrote, back from the tombstone.
+ *
+ * A device that was removed from a group left its conversations and sessions
+ * behind as tombstones: the group stopped listing them, but the work was
+ * never the group's to throw away. When the device joins the group again,
+ * its own work is its own again — and the group hears about it, so it lists
+ * the rows once more.
+ */
+function reviveDeviceRows(ctx: PairContext, groupId: string, deviceId: string): void {
+  const revived = new RegistryStore(ctx.db, groupId).reviveDeviceRows(deviceId);
+  if (revived.length > 0) ctx.onRowsRevived?.(groupId, revived);
+}
+
+/**
  * `POST /pair/join` — a device types a match code and joins the group.
  *
  * There is nobody to approve it: the code is the permission. The joiner is
@@ -547,6 +578,11 @@ function join(ctx: PairContext, request: Request): Response {
   ensureGroup(ctx.db, groupId, now);
   addMember(ctx.db, groupId, claimerId, now);
   addMember(ctx.db, groupId, row.device_id, now);
+
+  // The device's own rows come back with it. They were tombstoned when it
+  // was removed from this group, and they were never the group's to throw
+  // away — they were the device's work, and the device is here again.
+  reviveDeviceRows(ctx, groupId, claimerId);
 
   // The group's key is X25519 over one pair. The first joiner agrees it with
   // the device that opened the group, and the relay says who that is, so
@@ -792,10 +828,16 @@ function revoke(ctx: PairContext, request: Request): Response {
   }
   // The removed device's history leaves the group with it: its sessions and
   // its conversations are tombstoned, so the group stops listing the work
-  // of a machine that is gone — and the rows are cleared, so nothing of
-  // that machine is left in the group's rooms.
+  // of a machine that is gone. The rows keep their content behind the
+  // tombstone — the device that wrote them may join the group again, and
+  // then its own work is its own again — but nothing of that machine is
+  // listed in the group's rooms any more.
   for (const groupId of groupIds) {
-    revokeDeviceRows(ctx.db, groupId, target, ctx.now() * 1000);
+    const revoked = revokeDeviceRows(ctx.db, groupId, target, ctx.now() * 1000);
+    // The group has to hear about it: a row that is tombstoned is a row the
+    // group stops listing, and the devices that stay learn of it from the
+    // room, not from the next poll.
+    if (revoked.length > 0) ctx.onRowsRevoked?.(groupId, revoked);
   }
   // A socket the removed device opened before the removal must not keep
   // carrying frames: the relay is what says who may reach which room.

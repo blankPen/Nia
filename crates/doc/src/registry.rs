@@ -360,10 +360,38 @@ impl RowOp {
     }
 }
 
+/// The device a row belongs to. `deviceId` is not sealed — the relay routes
+/// rows by it — so it survives a tombstone and says who may claim the row
+/// back.
+pub fn owner_of(row: &RegistryRow) -> Option<&str> {
+    match row.fields.get("deviceId") {
+        Some(Value::String(owner)) if !owner.is_empty() => Some(owner.as_str()),
+        _ => None,
+    }
+}
+
 /// Apply one op to a row — the 1:1 mirror of `applyOp` in
 /// `relay/src/registry-core.ts`. Returns the new row (`None` only for an
 /// `update` on a missing row) and whether anything changed.
+///
+/// The pusher is not named: nobody claims a row here. A row that was
+/// tombstoned comes back only from a write that is causally newer than the
+/// tombstone — which is what a peer replaying a frame does.
 pub fn apply_op(row: Option<&RegistryRow>, op: &RowOp) -> (Option<RegistryRow>, bool) {
+    apply_op_by(row, op, None)
+}
+
+/// [`apply_op`] with the device that pushed the op.
+///
+/// `by` is the device that pushed the op: a row the device owns can be taken
+/// back from a tombstone, whatever clock it pushes with — a device that was
+/// removed from the group takes its own rows with it when it joins again, and
+/// nobody else can.
+pub fn apply_op_by(
+    row: Option<&RegistryRow>,
+    op: &RowOp,
+    by: Option<&str>,
+) -> (Option<RegistryRow>, bool) {
     if op.op == OpKind::Delete {
         return match row {
             // Tombstone-on-missing guards against a late create racing the delete.
@@ -381,8 +409,14 @@ pub fn apply_op(row: Option<&RegistryRow>, op: &RowOp) -> (Option<RegistryRow>, 
                     let mut gone = row.clone();
                     gone.deleted = true;
                     gone.del_hlc = Some(op.hlc.clone());
+                    // The owner is routing information, not content: it stays,
+                    // so the tombstone still says whose row this was.
+                    let owner = owner_of(row).map(str::to_string);
                     gone.fields.clear();
                     gone.clocks.clear();
+                    if let Some(owner) = owner {
+                        gone.fields.insert("deviceId".to_string(), Value::String(owner));
+                    }
                     (Some(gone), true)
                 } else {
                     (Some(row.clone()), false)
@@ -407,18 +441,32 @@ pub fn apply_op(row: Option<&RegistryRow>, op: &RowOp) -> (Option<RegistryRow>, 
             }
         }
         Some(row) if row.deleted => {
-            if op.op == OpKind::Update || !hlc_newer(&op.hlc, row.del_hlc.as_deref()) {
+            if op.op == OpKind::Update {
+                return (Some(row.clone()), false);
+            }
+            // A tombstone is lifted by a newer write — or by the device the
+            // row belonged to, pushing it again.
+            let owner = owner_of(row).map(str::to_string);
+            let claims = match (by, owner.as_deref()) {
+                (Some(by), Some(owner)) => by == owner,
+                _ => false,
+            };
+            if !claims && !hlc_newer(&op.hlc, row.del_hlc.as_deref()) {
                 return (Some(row.clone()), false);
             }
             // Revival: the tombstone loses wholesale; the upsert's fields are
             // the row.
+            let mut fields = BTreeMap::new();
+            if let Some(owner) = owner {
+                fields.insert("deviceId".to_string(), Value::String(owner));
+            }
             RegistryRow {
                 kind: row.kind.clone(),
                 id: row.id.clone(),
                 seq: row.seq,
                 deleted: false,
                 del_hlc: row.del_hlc.clone(),
-                fields: BTreeMap::new(),
+                fields,
                 clocks: BTreeMap::new(),
             }
         }
@@ -907,9 +955,56 @@ impl RegistryDoc {
     /// overlay replays, made permanent.
     fn fold_op(&mut self, op: &RowOp) {
         let row = self.authoritative.get(&op.kind).and_then(|m| m.get(&op.id));
-        if let (Some(next), true) = apply_op(row, op) {
+        if let (Some(next), true) = apply_op_by(row, op, Some(self.device_id())) {
             self.put_authoritative(next);
         }
+    }
+
+    /// The rows another device wrote, dropped from this device's registry.
+    ///
+    /// A device that is removed from its group keeps the group's rows in its
+    /// local registry: they were the group's, and the group is not this
+    /// device's any more. They are not this device's work — and they must
+    /// not travel into the next group it joins, because a row the server
+    /// has not seen is re-seeded into whatever group this device talks to
+    /// next.
+    ///
+    /// So they go: the chats and sessions of other devices leave this
+    /// device's registry, and only this device's own rows are left. The
+    /// relay still holds them — a device that joins the group again gets
+    /// them back.
+    ///
+    /// Nothing is written to the relay: this is not a delete, it is the end
+    /// of this device's membership. A delete op would take another
+    /// device's rows away from everybody.
+    pub fn drop_foreign_rows(&mut self, device_id: &str) -> usize {
+        let mut dropped = 0;
+        for kind in [KIND_CHATS, KIND_SESSIONS] {
+            let Some(rows) = self.authoritative.get_mut(kind) else {
+                continue;
+            };
+            let foreign: Vec<String> = rows
+                .iter()
+                .filter(|(_, row)| {
+                    row.fields
+                        .get("deviceId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|owner| owner != device_id)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &foreign {
+                rows.remove(id);
+            }
+            dropped += foreign.len();
+        }
+        if dropped > 0 {
+            // A removal is not a row delta: only a whole snapshot can record
+            // that a row is gone.
+            self.touch_everything();
+            self.generation = self.generation.wrapping_add(1);
+        }
+        dropped
     }
 
     // ── persistence ─────────────────────────────────────────────────────────

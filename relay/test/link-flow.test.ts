@@ -250,10 +250,16 @@ describe("the link flow, end to end", () => {
     const afterRemoval = await rows(host, groupId);
     const stillLive = afterRemoval.filter((row) => row.deleted !== true);
     assert.equal(stillLive.length, 0, "the removed device's rows leave the group");
-    assert.deepEqual(
-      afterRemoval[0]!.fields,
-      {},
-      "and what is left of them is empty: the content goes with the device",
+    assert.equal(afterRemoval[0]!.deleted, true, "and the row is a tombstone");
+    assert.equal(
+      afterRemoval[0]!.fields.deviceId,
+      guest.deviceId,
+      "the tombstone still says whose row it was, so the device can take it back",
+    );
+    assert.equal(
+      afterRemoval[0]!.fields.title,
+      `probe: guest work ${stamp}`,
+      "and the content stays behind it: the work was never the group's to throw away",
     );
 
     // And the removed device is told it was removed, so it stops pushing to

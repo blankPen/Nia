@@ -139,10 +139,75 @@ export class RegistryStore {
   }
 
   /**
+   * The rows a device wrote, back from the tombstone.
+   *
+   * A device that was removed from the group left its rows behind as
+   * tombstones: the group stopped listing them, but they were never the
+   * group's to throw away — they were the device's. When the device joins
+   * the group again, its own work is its own again: the rows come back,
+   * content and all.
+   *
+   * Only the rows that device wrote come back. Everybody else's stay as they
+   * are.
+   *
+   * A row the device DELETED stays deleted: a delete clears the row's clocks,
+   * and a tombstone that still carries them is one the revocation left, not
+   * one the device asked for.
+   */
+  reviveDeviceRows(deviceId: string): Row[] {
+    const rows = this.db
+      .prepare(
+        `SELECT kind, id, seq, deleted, del_hlc, fields, clocks
+           FROM registry_row
+          WHERE group_id = ?
+            AND deleted = 1
+            AND kind IN ('chats', 'sessions')
+            AND json_valid(fields)
+            AND json_extract(fields, '$.deviceId') = ?
+          ORDER BY seq ASC, kind ASC, id ASC`,
+      )
+      .all(this.groupId, deviceId) as {
+      kind: string;
+      id: string;
+      seq: number;
+      deleted: number;
+      del_hlc: string | null;
+      fields: string;
+      clocks: string;
+    }[];
+    if (rows.length === 0) return [];
+    const nextSeq = this.seq() + 1;
+    const revived: Row[] = [];
+    for (const row of rows) {
+      const clocks = JSON.parse(row.clocks) as Row["clocks"];
+      // A row whose clocks are empty is one a device deleted on purpose (a
+      // delete clears them): it stays deleted. A tombstone that still
+      // carries the writes the row had is one the revocation left.
+      if (Object.keys(clocks).length === 0) continue;
+      const live: Row = {
+        kind: row.kind,
+        id: row.id,
+        seq: nextSeq,
+        deleted: false,
+        fields: JSON.parse(row.fields) as Row["fields"],
+        clocks,
+      };
+      this.saveRow(live);
+      revived.push(live);
+    }
+    if (revived.length === 0) return [];
+    this.setSeq(nextSeq);
+    return revived;
+  }
+
+  /**
    * Validate and atomically apply one op batch. The `.mmap` free store is
    * SQLite's transaction; a mid-batch failure rolls the whole batch back.
+   *
+   * `by` is the device that pushed the batch: a row the device owns can be
+   * taken back from a tombstone (see `applyOp`).
    */
-  applyPushBatch(frame: Record<string, unknown>): BatchOutcome {
+  applyPushBatch(frame: Record<string, unknown>, by?: string): BatchOutcome {
     const batch = typeof frame.batch === "string" ? frame.batch : "";
     if (batch === "" || !Array.isArray(frame.ops)) {
       return { ok: false, code: "bad_push", message: "malformed push" };
@@ -166,7 +231,7 @@ export class RegistryStore {
       for (const op of ops) {
         const key = `${op.kind} ${op.id}`;
         const before = touched.get(key) ?? this.loadRow(op.kind, op.id);
-        const { row, changed } = applyOp(before, op);
+        const { row, changed } = applyOp(before, op, by);
         if (!changed || row === undefined) continue;
         applied += 1;
         row.seq = nextSeq;
@@ -326,7 +391,7 @@ export class RegistryHub {
           );
           return;
         }
-        const outcome = store.applyPushBatch(frame);
+        const outcome = store.applyPushBatch(frame, attached.state.device);
         if (!outcome.ok) {
           socket.send(JSON.stringify({ t: "error", code: outcome.code, message: outcome.message }));
           return;
