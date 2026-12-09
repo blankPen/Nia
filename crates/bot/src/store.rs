@@ -27,8 +27,10 @@ pub const LEDGER_FILE: &str = "bots.sqlite3";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// (The driver's words, kept as text: which SQLite this crate uses is its
+    /// own business, not the caller's.)
     #[error("the Bot ledger is unavailable: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sql(String),
     #[error("could not create the Bot ledger at {path}: {source}")]
     Io {
         path: String,
@@ -42,6 +44,12 @@ pub enum StoreError {
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        StoreError::Sql(error.to_string())
+    }
+}
 
 /// The ledger. Cheap to clone-share via `Arc`; internally serialized.
 pub struct BotStore {
@@ -673,7 +681,7 @@ impl BotStore {
                     if matches!(error, rusqlite::Error::SqliteFailure(..)) {
                         StoreError::Invalid(format!("could not search memory: {error}"))
                     } else {
-                        StoreError::Sqlite(error)
+                        StoreError::Sql(error.to_string())
                     }
                 });
             match hits {
