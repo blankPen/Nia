@@ -60,7 +60,6 @@ local function valid(): boolean
 	return if step:get() == 1
 		then name:get() ~= ""
 		elseif step:get() == 2 then soul:get() ~= ""
-		elseif step:get() == 4 then #chosen_projects() > 0
 		elseif step:get() == 5 then n >= 1 and n <= 8
 		else true
 end
@@ -178,7 +177,13 @@ local function step_projects(): Node
 			style = "caption",
 			tone = "secondary",
 		},
-
+		ui.show(function(): boolean
+			return #sessions.projects:get() == 0
+		end, ds.Text {
+			ui.t("bots.wizard.step_projects_empty"):get(),
+			style = "caption",
+			tone = "tertiary",
+		}),
 		ui.each(sessions.projects, function(project: sessions.Project): Node
 			return ds.Checkbox {
 				label = project.name,
@@ -270,6 +275,9 @@ function M.view(): Node
 					else ui.t("bots.wizard.make"):get()
 			end,
 			on_click = advance,
+			-- (Six steps in one dialog: it stays open until the Bot is made
+			-- (the last step closes it) or the person cancels.)
+			keep_open = true,
 			busy = function(): boolean
 				return creating:get()
 			end,
