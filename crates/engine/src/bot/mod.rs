@@ -9,8 +9,10 @@
 //! local profile root, a synced one under the account's root. Bots are not
 //! synced across devices in this phase.
 
+pub mod dispatch;
 pub mod host;
 pub mod prompt;
+pub mod scheduler;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -81,4 +83,17 @@ mod tests {
         assert!(host.root().is_dir());
         assert_eq!(host.folder("alpha"), host.root().join("alpha"));
     }
+}
+
+/// The services a Bot action needs, gathered so the same code serves the
+/// engine core and the RPC seam (which holds the services, not the core).
+///
+/// Every field is a cheap clone of a shared handle.
+#[derive(Clone)]
+pub struct BotDeps {
+    pub bot: BotHost,
+    pub workspace: crate::WorkspaceHost,
+    pub repos: crate::Repos,
+    pub doc_host: crate::DocHost,
+    pub sessions: crate::SessionsEngine,
 }

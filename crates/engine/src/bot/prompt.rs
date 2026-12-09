@@ -8,7 +8,7 @@
 //! are fetched with the `memory_recall` tool.
 
 use nia_bot::{BotFiles, MemoryLine};
-use nia_proto::Bot;
+use nia_proto::{Bot, Ticket};
 
 /// How much of `MEMORY.md` reaches the prompt. The file stays the truth; this
 /// is only the slice small enough to carry on every turn.
@@ -75,6 +75,40 @@ pub fn opening_message(bot: &Bot, files: &BotFiles) -> String {
         bot.name,
         files.root().display()
     )
+}
+
+/// The worker's first message: everything needed to do this ticket and
+/// nothing else. Workers do not read `SOUL.md` or `MEMORY.md` — a packet that
+/// depended on the Bot's files would make two tickets for the same Bot behave
+/// differently after one memory edit.
+pub fn dispatch_packet(bot: &Bot, ticket: &Ticket, files: &BotFiles, cwd: &str) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("[工单] {} · {}\n", ticket.id, ticket.title));
+    out.push_str(&format!(
+        "[项目] {} · 基分支 {} · 工作目录 `{}`\n",
+        ticket.project.alias, ticket.project.base_branch, cwd
+    ));
+    if !ticket.brief.trim().is_empty() {
+        out.push_str(&format!("[目标] {}\n", ticket.brief.trim()));
+    }
+    if !ticket.done_means.trim().is_empty() {
+        out.push_str(&format!("[验收] {}\n", ticket.done_means.trim()));
+    }
+    if !ticket.project.instructions.trim().is_empty() {
+        out.push_str(&format!("[项目说明] {}\n", ticket.project.instructions.trim()));
+    }
+    out.push_str(&format!(
+        "[约束] 只改这个工作目录里的东西；不要动其它仓库、不要发布、不要改版本号。\
+         拿不准的时候停下来问，不要猜。\n"
+    ));
+    out.push_str(&format!(
+        "[回报] 结束时说清楚：做了什么、改了哪些文件、怎么验证的、还有什么没做完。\
+         这一段会原样回传给「{}」的主会话。\n",
+        bot.name
+    ));
+    out.push_str(&format!("\n[请求]\n{}\n", ticket.request.trim()));
+    let _ = files;
+    out
 }
 
 #[cfg(test)]
