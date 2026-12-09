@@ -1456,8 +1456,16 @@ impl RegistryDoc {
     }
 
     /// A save (whole or delta) recorded everything up to now.
+    ///
+    /// This is the caller that holds the lock from the snapshot to the write:
+    /// nothing can have been written in between, so nothing is still owed —
+    /// not even when the snapshot had to be written whole (the previous
+    /// `unsaved` was `None`). Deferring to [`Self::mark_saved_at`] with a
+    /// `None` mark would mean the opposite: that the snapshot was taken
+    /// before the last write and does not carry it.
     pub fn mark_saved(&mut self) {
-        self.mark_saved_at(&None);
+        self.unsaved = Some(HashSet::new());
+        self.mark_plain_saved();
     }
 
     /// The rows a snapshot about to be written carries, for
@@ -1480,12 +1488,16 @@ impl RegistryDoc {
             // after it was taken.
             (Some(now), None) => Some(now.clone()),
         };
+        self.mark_plain_saved();
+    }
+
+    /// The rows the save carried are saved; a row whose plaintext changed
+    /// again since is still owed and goes with the next save.
+    fn mark_plain_saved(&mut self) {
         let mut plain = self
             .plain
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // The rows the save carried are saved; a row whose plaintext changed
-        // again since is still owed and goes with the next save.
         let captured = std::mem::take(&mut plain.captured);
         for (key, version) in captured {
             if plain.versions.get(&key) == Some(&version) {
