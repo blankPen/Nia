@@ -1,6 +1,7 @@
 package sh.nia.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import sh.nia.android.core.AppModel
+import sh.nia.android.core.exceptionMessage
 import sh.nia.android.design.ThemeMode
 import sh.nia.android.design.NIcon
 import sh.nia.android.design.NIcons
@@ -63,6 +65,10 @@ fun SettingsScreen(
     val appearance by model.appearance.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
     var confirmSignOut by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    // The name the other devices see this one by, and the draft being typed.
+    var renaming by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var nameDraft by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val workspace by model.workspace.collectAsState()
     val devices = workspace?.devices.orEmpty()
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -85,7 +91,15 @@ fun SettingsScreen(
             Surface(
                 shape = RoundedCornerShape(32.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    // Tapping the card renames this device: the name the
+                    // other devices see it by.
+                    .clickable {
+                        nameDraft = model.currentDeviceName
+                        renaming = true
+                    },
             ) {
                 Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -257,6 +271,36 @@ fun SettingsScreen(
         }
     }
     StatusBarScrim(list)
+    }
+    if (renaming) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Device name") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it.take(64) },
+                    label = { Text("Name") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    val name = nameDraft
+                    renaming = false
+                    scope.launch {
+                        try {
+                            model.renameDevice(name)
+                        } catch (e: Exception) {
+                            model.toast(exceptionMessage(e))
+                        }
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { renaming = false }) { Text("Cancel") }
+            },
+        )
     }
     if (confirmSignOut) {
         androidx.compose.material3.AlertDialog(

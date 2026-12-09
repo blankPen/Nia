@@ -30,6 +30,8 @@ import uniffi.nia_core.pairingCollect
 import uniffi.nia_core.pairingDevice
 import uniffi.nia_core.pairingJoin
 import uniffi.nia_core.pairingNewCode
+import uniffi.nia_core.pairingRenameDevice
+import uniffi.nia_core.pairingSetDefaultName
 import uniffi.nia_core.ProjectView
 import uniffi.nia_core.SendState
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -105,6 +107,13 @@ class AppModel(private val app: Application) {
     private val main = Handler(Looper.getMainLooper())
     val credentials = CredentialStore(app)
     val wallpaper = WallpaperStore(app)
+
+    init {
+        // The name the other devices see this one by, until the user sets
+        // one: the phone's model. It sits beside the identity, so it is
+        // there before the first pairing reports a name.
+        runCatching { pairingSetDefaultName(identityDir.path, deviceModel()) }
+    }
 
     /** The app-wide voice call (one at a time, outlives screens). */
     val voice: sh.nia.android.voice.VoiceController by lazy {
@@ -383,6 +392,27 @@ class AppModel(private val app: Application) {
 
     private fun deviceName(): String =
         Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
+
+    /** The phone's model ("Pixel 8 Pro"): the name the other devices see this one by. */
+    private fun deviceModel(): String =
+        Build.MODEL.takeIf { it.isNotBlank() }
+            ?: Build.MANUFACTURER.takeIf { it.isNotBlank() }
+            ?: "Android"
+
+    /** This device's name, as the other devices see it. */
+    val currentDeviceName: String
+        get() = pairingStatus()?.name ?: ""
+
+    /**
+     * Rename this device: the name the other devices see it by.
+     *
+     * The relay keeps the name it shows, so the rename has to reach it — the
+     * other devices read the peers list, not each other. The name is kept
+     * beside the identity too, so the next pairing reports it.
+     */
+    suspend fun renameDevice(name: String) {
+        pairingRenameDevice(identityDir.path, edgeUrl, name)
+    }
 
     /** The user signing out: this device forgets the account's local docs. */
     fun signOut() = signOutLocally(forget = true)

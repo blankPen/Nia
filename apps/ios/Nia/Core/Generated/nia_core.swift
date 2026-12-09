@@ -20470,6 +20470,28 @@ public func pairingPeers(identityDir: String, relayUrl: String)async throws  -> 
         )
 }
 /**
+ * The name the other devices see this device by, as the user set it.
+ *
+ * The relay keeps the name it shows, so a rename has to reach it: the other
+ * devices read the peers list, not each other. The name is kept beside the
+ * identity too, so the next pairing reports it — the model's name is only
+ * the default.
+ */
+public func pairingRenameDevice(identityDir: String, relayUrl: String, name: String)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_nia_mobile_fn_func_pairing_rename_device(FfiConverterString.lower(identityDir),FfiConverterString.lower(relayUrl),FfiConverterString.lower(name)
+                )
+            },
+            pollFunc: ffi_nia_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_nia_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_nia_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+/**
  * Remove a device from every shared group, then re-key the ones that
  * remain: a new group key, wrapped to each survivor.
  */
@@ -20486,6 +20508,22 @@ public func pairingRevoke(identityDir: String, relayUrl: String, deviceId: Strin
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+/**
+ * The name this device goes by until the user sets one: the platform's own
+ * name for it (its model), so the other devices see "iPhone 15 Pro" rather
+ * than "device".
+ *
+ * It never replaces a name the user set, and it never fails the app over a
+ * model it cannot make sense of.
+ */
+public func pairingSetDefaultName(identityDir: String, name: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_nia_mobile_fn_func_pairing_set_default_name(
+        FfiConverterString.lower(identityDir),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+}
 }
 /**
  * Leave the group: this device keeps its identity and its local data, and
@@ -20687,7 +20725,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nia_mobile_checksum_func_pairing_peers() != 60209) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nia_mobile_checksum_func_pairing_rename_device() != 54469) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nia_mobile_checksum_func_pairing_revoke() != 25084) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nia_mobile_checksum_func_pairing_set_default_name() != 41347) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_func_pairing_unpair() != 26903) {

@@ -249,6 +249,8 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         case "activity": navigationController?.pushViewController(ActivitySettingsViewController(app: app), animated: true)
         case "providers":
             navigationController?.pushViewController(ProvidersViewController(app: app), animated: true)
+        case "account":
+            renameDevice()
         case let id where id.hasPrefix("appearance:"):
             let style = Int(id.dropFirst(11)) ?? 0
             UserDefaults.standard.set(style, forKey: "appearance")
@@ -305,5 +307,42 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         default:
             break
         }
+    }
+
+    /// Rename this device: the name the other devices see it by.
+    ///
+    /// The relay keeps the name it shows, so the rename has to reach it: the
+    /// other devices read the peers list, not each other.
+    private func renameDevice() {
+        let alert = UIAlertController(
+            title: "Device Name",
+            message: "The name the other devices see this one by.",
+            preferredStyle: .alert
+        )
+        alert.addTextField { [app] field in
+            field.text = app.currentDeviceName
+            field.placeholder = "Device name"
+            field.clearButtonMode = .whileEditing
+            field.autocapitalizationType = .words
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+            guard let self, let text = alert?.textFields?.first?.text else { return }
+            Task { @MainActor in
+                do {
+                    try await app.renameDevice(text)
+                    reload()
+                } catch {
+                    let failure = UIAlertController(
+                        title: "Couldn't rename",
+                        message: CoreMessages.message(error),
+                        preferredStyle: .alert
+                    )
+                    failure.addAction(UIAlertAction(title: "OK", style: .default))
+                    present(failure, animated: true)
+                }
+            }
+        })
+        present(alert, animated: true)
     }
 }
