@@ -80,10 +80,16 @@ Server→client:
 - A field set applies iff its clock > the stored clock for that field. `null` deletes the
   field (still a clocked write).
 - `update` ops never create or revive rows (the old "never invent rows" discipline);
-  `upsert` creates, and revives a tombstone iff newer than `delHlc`.
+  `upsert` creates, and revives a tombstone iff newer than `delHlc` — or iff the pusher
+  is the device the row belonged to (`deviceId`, which is not sealed: the relay routes
+  rows by it). A device that was removed from the group takes its own rows back when it
+  joins again, whatever clock it pushes them with; nobody else can claim them.
 - `delete` tombstones iff newer than every… no: iff newer than `delHlc`; fields/clocks are
-  cleared. Tombstones GC after 30 days (daily alarm); `gcFloor` forces a full resync for
-  cursors older than the horizon.
+  cleared, except the row's owner (`deviceId`) — a tombstone still says whose row it was.
+  Removing a device from a group tombstones its rows and keeps their content behind the
+  tombstone: the device may join the group again, and then its own work is its own again
+  (the relay revives exactly those rows on the join). Tombstones GC after 30 days (daily
+  alarm); `gcFloor` forces a full resync for cursors older than the horizon.
 - Re-applying any op is a no-op (`>` compare) — reconnect re-pushes are idempotent by
   construction.
 

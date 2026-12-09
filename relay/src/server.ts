@@ -307,6 +307,20 @@ export function createRelay(options: RelayOptions = {}): Relay {
       hub.dropDevice(groupIds, deviceId);
       chats.dropDevice(deviceId);
     },
+    // A device that joins a group again brings its own rows back from the
+    // tombstone: the group has to hear about it, or it keeps listing a
+    // machine's work as gone.
+    onRowsRevived: (groupId, rows) => {
+      if (rows.length === 0) return;
+      hub.broadcastRows(groupId, new RegistryStore(db, groupId).seq(), rows);
+    },
+    // A device that is removed from a group takes its work out of the
+    // group's list: the rows are tombstoned, and the devices that stay hear
+    // about it from the room.
+    onRowsRevoked: (groupId, rows) => {
+      if (rows.length === 0) return;
+      hub.broadcastRows(groupId, new RegistryStore(db, groupId).seq(), rows);
+    },
   };
 
   /**
@@ -458,6 +472,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
           }
           const outcome = store.applyPushBatch(
             (body ?? {}) as Record<string, unknown>,
+            deviceId,
           );
           if (!outcome.ok) {
             send(response, 400, { error: outcome.message, code: outcome.code });
