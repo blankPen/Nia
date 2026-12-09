@@ -484,6 +484,36 @@ impl BotStore {
         })
     }
 
+    /// Rewrite a ticket's words — what the Bot learned after talking to the
+    /// person, or a title it sharpened. Status is not touched.
+    pub fn update_ticket_text(
+        &self,
+        ticket_id: &str,
+        title: Option<&str>,
+        brief: Option<&str>,
+        done_means: Option<&str>,
+    ) -> Result<Ticket> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE tickets SET title = COALESCE(?2, title),
+                     brief = COALESCE(?3, brief),
+                     done_means = COALESCE(?4, done_means),
+                     updated_at = ?5
+                 WHERE id = ?1",
+                params![
+                    ticket_id,
+                    title,
+                    brief,
+                    done_means,
+                    Utc::now().timestamp()
+                ],
+            )?;
+            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .optional()?
+                .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))
+        })
+    }
+
     /// Find the ticket a worker chat is running, if it is running one.
     pub fn ticket_for_worker_chat(&self, chat_id: &str) -> Result<Option<Ticket>> {
         self.with(|conn| {

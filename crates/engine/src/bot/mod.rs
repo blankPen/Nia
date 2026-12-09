@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nia_bot::{BotStore, StoreError};
+use nia_proto::bot::{BotSummary, InboxItem, TicketSummary};
+use tokio::sync::watch;
 
 use crate::EngineError;
 
@@ -28,6 +30,12 @@ use crate::EngineError;
 pub struct BotHost {
     store: Arc<BotStore>,
     root: PathBuf,
+    /// The ledger as lists, for the three watch streams. Every mutation calls
+    /// [`BotHost::notify`]; a watcher that missed a frame still reads the
+    /// whole list next time, so a lost send only costs a refresh.
+    bots: watch::Sender<Vec<BotSummary>>,
+    tickets: watch::Sender<Vec<TicketSummary>>,
+    inbox: watch::Sender<Vec<InboxItem>>,
 }
 
 impl std::fmt::Debug for BotHost {
@@ -48,7 +56,18 @@ impl BotHost {
         let store = Arc::new(store);
         let root = store_root.join("bots");
         std::fs::create_dir_all(&root)?;
-        Ok(Self { store, root })
+        let (bots, _) = watch::channel(Vec::new());
+        let (tickets, _) = watch::channel(Vec::new());
+        let (inbox, _) = watch::channel(Vec::new());
+        let host = Self {
+            store,
+            root,
+            bots,
+            tickets,
+            inbox,
+        };
+        host.notify();
+        Ok(host)
     }
 
     /// The ledger (`bots.sqlite3`).
@@ -64,6 +83,54 @@ impl BotHost {
     /// Where one Bot's folder lives.
     pub fn folder(&self, folder: &str) -> PathBuf {
         self.root.join(folder)
+    }
+
+    /// The Bot list the sidebar shows; current value first, then every change.
+    pub fn watch_bots(&self) -> watch::Receiver<Vec<BotSummary>> {
+        self.bots.subscribe()
+    }
+
+    /// Every ticket as a summary row (board and "all tickets" view).
+    pub fn watch_tickets(&self) -> watch::Receiver<Vec<TicketSummary>> {
+        self.tickets.subscribe()
+    }
+
+    /// Tickets waiting on a person, across Bots.
+    pub fn watch_inbox(&self) -> watch::Receiver<Vec<InboxItem>> {
+        self.inbox.subscribe()
+    }
+
+    /// Rebuild the watched lists from the ledger. Cheap enough to call after
+    /// every write; an unreadable ledger keeps the last good lists.
+    pub fn notify(&self) {
+        if let Ok(bots) = self.store.bots() {
+            let summaries = bots
+                .into_iter()
+                .map(|bot| {
+                    let (running, todo) = self.store.ticket_counts(&bot.id).unwrap_or((0, 0));
+                    BotSummary {
+                        soul_summary: nia_bot::BotFiles::new(self.folder(&bot.folder))
+                            .soul_summary(),
+                        project_count: bot.projects.len(),
+                        running_tickets: running as usize,
+                        todo_tickets: todo as usize,
+                        id: bot.id,
+                        name: bot.name,
+                        folder: bot.folder,
+                        harness: bot.harness,
+                        model: bot.model,
+                        paused: bot.paused,
+                    }
+                })
+                .collect();
+            let _ = self.bots.send(summaries);
+        }
+        if let Ok(tickets) = self.store.ticket_summaries(None) {
+            let _ = self.tickets.send(tickets);
+        }
+        if let Ok(inbox) = self.store.inbox_items() {
+            let _ = self.inbox.send(inbox);
+        }
     }
 }
 

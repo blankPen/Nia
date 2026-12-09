@@ -961,6 +961,8 @@ enum MutateParams {
 pub struct EngineRpc {
     voice: crate::voice::VoiceManager,
     sessions: SessionsEngine,
+    /// Bots on this device (absent in bare test assemblies).
+    bot: Option<crate::bot::BotHost>,
     doc_host: DocHost,
     workspace: WorkspaceHost,
     registry: std::sync::Arc<HarnessRegistry>,
@@ -1065,6 +1067,7 @@ impl EngineRpc {
         Self {
             voice: sessions.voice_manager(),
             sessions,
+            bot: None,
             doc_host,
             workspace,
             registry,
@@ -1095,6 +1098,12 @@ impl EngineRpc {
     }
 
     /// Attach the plugins service (the Plugin* methods).
+    /// Attach the Bot host (ledger + folders) so the Bot RPCs answer.
+    pub fn with_bot(mut self, bot: crate::bot::BotHost) -> Self {
+        self.bot = Some(bot);
+        self
+    }
+
     pub fn with_plugins(mut self, plugins: crate::plugins::Plugins) -> Self {
         self.plugins = Some(plugins);
         self
@@ -1212,6 +1221,23 @@ impl EngineRpc {
         self.harness_updates
             .as_ref()
             .ok_or_else(|| RpcError::Failed("agent updates unavailable".into()))
+    }
+
+    fn bot_host(&self) -> Result<crate::bot::BotHost, RpcError> {
+        self.bot
+            .clone()
+            .ok_or_else(|| RpcError::Failed("bots are unavailable on this engine".into()))
+    }
+
+    /// What a Bot action needs, from this seam's services.
+    fn bot_deps(&self) -> Result<crate::bot::BotDeps, RpcError> {
+        Ok(crate::bot::BotDeps {
+            bot: self.bot_host()?,
+            workspace: self.workspace.clone(),
+            repos: self.repos.clone(),
+            doc_host: self.doc_host.clone(),
+            sessions: self.sessions.clone(),
+        })
     }
 
     fn local_importer(&self) -> Result<&crate::local_import::LocalImporter, RpcError> {
@@ -2801,6 +2827,61 @@ where
 
 /// Whether a watch asked for changes only (`{"changes": true}`): opt-in,
 /// so older viewports keep the whole list on every change.
+/// A required string parameter of a Bot RPC.
+fn bot_str(params: &serde_json::Value, key: &str) -> Result<String, RpcError> {
+    params
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| RpcError::Failed(format!("missing {key}")))
+}
+
+/// A structured parameter (`policy`, `projects`, `need`), when given.
+fn bot_section<T: serde::de::DeserializeOwned>(
+    params: &serde_json::Value,
+    key: &str,
+) -> Result<Option<T>, RpcError> {
+    match params.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|error| RpcError::Failed(format!("{key}: {error}"))),
+    }
+}
+
+/// Which project a ticket belongs to: the one named, or the Bot's only one.
+fn pick_project(
+    bot: &nia_proto::Bot,
+    space_id: Option<&str>,
+    alias: Option<&str>,
+) -> Result<nia_proto::ProjectBinding, RpcError> {
+    if let Some(space_id) = space_id {
+        return bot
+            .projects
+            .iter()
+            .find(|project| project.space_id == space_id)
+            .cloned()
+            .ok_or_else(|| RpcError::Failed(format!("bot is not bound to {space_id}")));
+    }
+    if let Some(alias) = alias {
+        return bot
+            .projects
+            .iter()
+            .find(|project| project.alias.eq_ignore_ascii_case(alias))
+            .cloned()
+            .ok_or_else(|| RpcError::Failed(format!("bot has no project called {alias}")));
+    }
+    match bot.projects.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err(RpcError::Failed("bot has no project".into())),
+        many => Err(RpcError::Failed(format!(
+            "bot has {} projects; name one",
+            many.len()
+        ))),
+    }
+}
+
 fn wants_changes(params: &serde_json::Value) -> bool {
     params.get("changes").and_then(|v| v.as_bool()).unwrap_or(false)
 }
@@ -4542,6 +4623,236 @@ impl RpcService for EngineRpc {
             )),
             methods::WATCH_CHATS => {
                 Ok(RpcReply::Stream(watch_stream(self.workspace.watch_chats())))
+            }
+
+            methods::WATCH_BOTS if wants_changes(&params) => Ok(RpcReply::Stream(
+                keyed_changes_stream(self.bot_host()?.watch_bots(), "id"),
+            )),
+            methods::WATCH_BOTS => Ok(RpcReply::Stream(watch_stream(self.bot_host()?.watch_bots()))),
+            methods::LIST_BOTS => {
+                let bots = self
+                    .bot_host()?
+                    .store()
+                    .bots()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(bots))
+            }
+            methods::GET_BOT => {
+                let bot_id = bot_str(&params, "botId")?;
+                let host = self.bot_host()?;
+                let bot = host
+                    .store()
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                RpcReply::value(&serde_json::json!(bot))
+            }
+            methods::CREATE_BOT => {
+                let deps = self.bot_deps()?;
+                let new = crate::bot::host::NewBot {
+                    name: bot_str(&params, "name")?,
+                    soul: params
+                        .get("soul")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    harness: serde_json::from_value(
+                        params
+                            .get("harness")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!("claude-code")),
+                    )
+                    .map_err(|error| RpcError::Failed(format!("harness: {error}")))?,
+                    model: params
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                    policy: bot_section(&params, "policy")?.unwrap_or_default(),
+                    projects: bot_section(&params, "projects")?.unwrap_or_default(),
+                };
+                let bot = crate::bot::host::create_bot(&deps, new)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                deps.bot.notify();
+                RpcReply::value(&serde_json::json!(bot))
+            }
+            methods::UPDATE_BOT => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                let store = deps.bot.store();
+                let mut bot = store
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                if let Some(name) = params.get("name").and_then(serde_json::Value::as_str) {
+                    if !name.trim().is_empty() {
+                        bot.name = name.trim().to_owned();
+                    }
+                }
+                if let Some(policy) = bot_section(&params, "policy")? {
+                    bot.policy = policy;
+                }
+                if let Some(projects) = bot_section(&params, "projects")? {
+                    bot.projects = projects;
+                }
+                if let Some(paused) = params.get("paused").and_then(serde_json::Value::as_bool) {
+                    bot.paused = paused;
+                }
+                if let Some(soul) = params.get("soul").and_then(serde_json::Value::as_str) {
+                    let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
+                    files
+                        .write_soul(soul)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                }
+                bot.updated_at = chrono::Utc::now();
+                store
+                    .upsert_bot(&bot)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                deps.bot.notify();
+                RpcReply::value(&serde_json::json!(bot))
+            }
+            methods::DELETE_BOT => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                crate::bot::host::delete_bot(&deps, &bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                deps.bot.notify();
+                RpcReply::value(&serde_json::json!({ "deleted": true }))
+            }
+            methods::WATCH_TICKETS if wants_changes(&params) => Ok(RpcReply::Stream(
+                keyed_changes_stream(self.bot_host()?.watch_tickets(), "id"),
+            )),
+            methods::WATCH_TICKETS => Ok(RpcReply::Stream(watch_stream(
+                self.bot_host()?.watch_tickets(),
+            ))),
+            methods::WATCH_BOT_INBOX => Ok(RpcReply::Stream(watch_stream(
+                self.bot_host()?.watch_inbox(),
+            ))),
+            methods::LIST_TICKETS => {
+                let bot_id = params.get("botId").and_then(serde_json::Value::as_str);
+                let tickets = self
+                    .bot_host()?
+                    .store()
+                    .ticket_summaries(bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(tickets))
+            }
+            methods::LIST_BOT_INBOX => {
+                let items = self
+                    .bot_host()?
+                    .store()
+                    .inbox_items()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(items))
+            }
+            methods::GET_TICKET => {
+                let ticket_id = bot_str(&params, "ticketId")?;
+                let host = self.bot_host()?;
+                let store = host.store();
+                let ticket = store
+                    .ticket(&ticket_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such ticket: {ticket_id}")))?;
+                let events = store
+                    .events(&ticket_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "ticket": ticket, "events": events }))
+            }
+            methods::CREATE_TICKET => {
+                let deps = self.bot_deps()?;
+                let store = deps.bot.store();
+                let bot_id = bot_str(&params, "botId")?;
+                let bot = store
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                let project = pick_project(
+                    &bot,
+                    params.get("spaceId").and_then(serde_json::Value::as_str),
+                    params.get("alias").and_then(serde_json::Value::as_str),
+                )?;
+                let text = |key: &str| {
+                    params
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                let ticket = store
+                    .create_ticket(&nia_bot::NewTicket {
+                        bot_id: bot.id.clone(),
+                        title: text("title"),
+                        brief: text("brief"),
+                        done_means: text("doneMeans"),
+                        request: text("request"),
+                        project,
+                        requester: params
+                            .get("requester")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned),
+                    })
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                deps.bot.notify();
+                let deps_for_tick = deps.clone();
+                tokio::spawn(async move {
+                    crate::bot::scheduler::dispatch_queued(&deps_for_tick).await;
+                });
+                RpcReply::value(&serde_json::json!(ticket))
+            }
+            methods::UPDATE_TICKET => {
+                let deps = self.bot_deps()?;
+                let store = deps.bot.store();
+                let ticket_id = bot_str(&params, "ticketId")?;
+                let mut ticket = store
+                    .ticket(&ticket_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such ticket: {ticket_id}")))?;
+                if let Some(status) = params.get("status").and_then(serde_json::Value::as_str) {
+                    let status = nia_proto::bot::TicketStatus::from_str_lossy(status)
+                        .ok_or_else(|| RpcError::Failed(format!("unknown status: {status}")))?;
+                    let need: Option<nia_proto::bot::Need> =
+                        bot_section(&params, "need")?.or_else(|| ticket.need.clone());
+                    ticket = store
+                        .set_ticket_status(&ticket_id, status, need, "bot")
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                }
+                let title = params.get("title").and_then(serde_json::Value::as_str);
+                let brief = params.get("brief").and_then(serde_json::Value::as_str);
+                let done_means = params.get("doneMeans").and_then(serde_json::Value::as_str);
+                if title.is_some() || brief.is_some() || done_means.is_some() {
+                    ticket = store
+                        .update_ticket_text(&ticket_id, title, brief, done_means)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                }
+                deps.bot.notify();
+                RpcReply::value(&serde_json::json!(ticket))
+            }
+            methods::CANCEL_TICKET
+            | methods::RETRY_TICKET
+            | methods::CLOSE_TICKET => {
+                let deps = self.bot_deps()?;
+                let store = deps.bot.store();
+                let ticket_id = bot_str(&params, "ticketId")?;
+                let status = if method == methods::CANCEL_TICKET {
+                    nia_proto::bot::TicketStatus::Cancelled
+                } else if method == methods::CLOSE_TICKET {
+                    nia_proto::bot::TicketStatus::Done
+                } else {
+                    nia_proto::bot::TicketStatus::Todo
+                };
+                let ticket = store
+                    .set_ticket_status(&ticket_id, status, None, "owner")
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if method == methods::RETRY_TICKET {
+                    let _ = store.set_ticket_dispatch(&ticket_id, "", None, 0);
+                }
+                deps.bot.notify();
+                if method == methods::RETRY_TICKET {
+                    let deps_for_tick = deps.clone();
+                    tokio::spawn(async move {
+                        crate::bot::scheduler::dispatch_queued(&deps_for_tick).await;
+                    });
+                }
+                RpcReply::value(&serde_json::json!(ticket))
             }
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),

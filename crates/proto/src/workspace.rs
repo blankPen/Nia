@@ -76,6 +76,7 @@ pub mod capabilities {
         ZGX_INTERFACE_V1,
         UPDATE_ABILITY_V1,
         ATTACHMENT_STORE_V1,
+        BOT_V1,
         crate::voice::remote::CAPABILITY,
     ];
 
@@ -197,6 +198,7 @@ mod tests {
                     "zgx-interface-v1",
                     "update-ability-v1",
                     "attachment-store-v1",
+                    "bot-v1",
                     "voice-client-media-v1"
                 ],
             })

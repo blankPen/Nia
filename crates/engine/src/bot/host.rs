@@ -72,6 +72,7 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
         updated_at: now,
     };
     store.upsert_bot(&bot)?;
+    deps.bot.notify();
 
     // The main chat lives in the Bot's home: the only place its file tools
     // may write. Its cwd is absolute so nothing rewrites it into a scratch
@@ -130,6 +131,7 @@ pub fn delete_bot(deps: &BotDeps, bot_id: &str) -> Result<(), EngineError> {
         .remove()
         .map_err(|error| EngineError::Other(format!("remove bot folder: {error}")))?;
     deps.bot.store().delete_bot(bot_id)?;
+    deps.bot.notify();
     Ok(())
 }
 

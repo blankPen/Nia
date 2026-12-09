@@ -39,7 +39,24 @@ pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String) {
 
 /// Apply one event; `true` when nothing more is coming for this ticket.
 fn apply(deps: &BotDeps, ticket_id: &str, chat_id: &str, event: &JournaledEvent) -> bool {
+    let finished = apply_event(deps, ticket_id, chat_id, event);
+    deps.bot.notify();
+    finished
+}
+
+fn apply_event(deps: &BotDeps, ticket_id: &str, chat_id: &str, event: &JournaledEvent) -> bool {
     let store = deps.bot.store();
+    // A ticket the person closed stays closed: a late question from a worker
+    // that is still winding down must not drag it back into waiting.
+    if store
+        .ticket(ticket_id)
+        .ok()
+        .flatten()
+        .is_some_and(|ticket| ticket.status.is_closed())
+        && !matches!(&event.event, AgentEvent::Done { .. })
+    {
+        return false;
+    }
     match &event.event {
         AgentEvent::InputRequested { questions, .. } => {
             let first = questions.first();

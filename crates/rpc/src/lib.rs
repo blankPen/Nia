@@ -185,6 +185,44 @@ pub mod methods {
     /// → `{removed}`. `false`: it already went out, or was already removed.
     pub const REMOVE_HELD_SEND: &str = "RemoveHeldSend";
     pub const WATCH_CHATS: &str = "WatchChats";
+    /// Bots on this device, as `BotSummary` rows: current list first, then
+    /// every change. `{changes:true}` gets keyed diffs (`id`).
+    pub const WATCH_BOTS: &str = "WatchBots";
+    /// One snapshot of the Bot list (a client that does not want a stream).
+    pub const LIST_BOTS: &str = "ListBots";
+    /// `{botId}` → the whole `Bot`, projects included.
+    pub const GET_BOT: &str = "GetBot";
+    /// `{name, soul, harness, model?, policy?, projects?}` → the new `Bot`,
+    /// with its folder written and its main chat opened.
+    pub const CREATE_BOT: &str = "CreateBot";
+    /// `{botId, name?, soul?, policy?, projects?, paused?}` → the `Bot`.
+    /// A changed `soul` rewrites `SOUL.md`; the next turn picks it up.
+    pub const UPDATE_BOT: &str = "UpdateBot";
+    /// `{botId}` → `{deleted}`. The folder is removed; tickets stay.
+    pub const DELETE_BOT: &str = "DeleteBot";
+    /// Tickets as `TicketSummary` rows, `{botId?}`: current list first, then
+    /// every change. `{changes:true}` gets keyed diffs (`id`).
+    pub const WATCH_TICKETS: &str = "WatchTickets";
+    /// `{botId?}` → `TicketSummary` rows.
+    pub const LIST_TICKETS: &str = "ListTickets";
+    /// `{ticketId}` → the whole `Ticket` plus its events.
+    pub const GET_TICKET: &str = "GetTicket";
+    /// `{botId, title, request, brief?, doneMeans?, spaceId?, alias?}` → the
+    /// new `Ticket` (status `todo`).
+    pub const CREATE_TICKET: &str = "CreateTicket";
+    /// `{ticketId, status?, need?, title?, brief?, doneMeans?}` → the `Ticket`.
+    pub const UPDATE_TICKET: &str = "UpdateTicket";
+    /// `{ticketId}` → `Ticket`. Stops the worker if it is running.
+    pub const CANCEL_TICKET: &str = "CancelTicket";
+    /// `{ticketId}` → `Ticket`. Puts a closed or stuck ticket back in `todo`.
+    pub const RETRY_TICKET: &str = "RetryTicket";
+    /// `{ticketId}` → `Ticket`. Marks it done without a worker.
+    pub const CLOSE_TICKET: &str = "CloseTicket";
+    /// Tickets waiting on a person, across Bots: current list first, then
+    /// every change.
+    pub const WATCH_BOT_INBOX: &str = "WatchBotInbox";
+    /// One snapshot of the inbox.
+    pub const LIST_BOT_INBOX: &str = "ListBotInbox";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";

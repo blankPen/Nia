@@ -112,6 +112,7 @@ pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, 
             "branch": branch,
         }),
     })?;
+    deps.bot.notify();
     Ok(ticket)
 }
 
@@ -153,6 +154,7 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
         actor: "auto".into(),
         data: serde_json::json!({ "dispatchFailed": error, "attempt": attempt }),
     })?;
+    deps.bot.notify();
     Ok(())
 }
 
