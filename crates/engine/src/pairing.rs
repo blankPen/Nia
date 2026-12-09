@@ -67,6 +67,13 @@ pub struct PairingStatus {
     pub awaiting_key: bool,
     pub name: String,
     pub relay_url: String,
+    /// Whether the relay answered the last question.
+    ///
+    /// The local state is the truth of what this device knows; the relay
+    /// only adds what it holds (a wrapped key, a membership). A relay that
+    /// is down does not unpair the device — it only means nothing new
+    /// arrived.
+    pub relay_reachable: bool,
 }
 
 /// A match code this device minted, plus when it stops working.
@@ -350,6 +357,9 @@ impl Pairing {
             awaiting_key: state.awaiting_key,
             name: self.name(),
             relay_url: self.relay_url.clone(),
+            // The local state says nothing about the relay; the caller that
+            // asked the relay sets this.
+            relay_reachable: true,
         }
     }
 

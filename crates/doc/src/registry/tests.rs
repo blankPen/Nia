@@ -3437,6 +3437,152 @@ fn an_op_over_the_rooms_per_op_cap_is_dropped_on_its_own() {
 /// what goes on the wire (`seal_ops_for_wire`) is sealed. A repeat write of
 /// the same value is still "no change".
 #[test]
+/// A device that is in a group but holds no key yet cannot seal user
+/// content. It must not send it in the clear — and it must not send it as a
+/// null either: a null is a write, it takes the field's clock with it, and
+/// it would overwrite the good value another device wrote.
+#[test]
+fn a_member_without_the_key_holds_its_user_content_instead_of_writing_a_null() {
+    use std::sync::Arc;
+
+    /// A member of a group whose key has not arrived yet.
+    struct NoKeyYet;
+    impl FieldCodec for NoKeyYet {
+        fn seal(&self, _field: &str, _value: &Value) -> Value {
+            Value::Null
+        }
+        fn open(&self, _field: &str, value: &Value) -> Value {
+            value.clone()
+        }
+        fn can_seal(&self) -> bool {
+            false
+        }
+    }
+
+    let mut doc = RegistryDoc::new("dev-b");
+    doc.set_field_codec(Arc::new(NoKeyYet));
+    doc.upsert_chat(&chat("c1", "dev-b")).expect("upsert");
+
+    // The local replica is plaintext: the title is here, readable.
+    let read_back = doc.chat("c1").expect("read").expect("present");
+    assert_eq!(
+        read_back.title.as_deref(),
+        Some("First chat"),
+        "the local copy keeps the title"
+    );
+
+    // The wire does not carry it — and carries no null either.
+    let batches = doc.take_pushable();
+    let sealed = doc.seal_ops_for_wire(
+        &batches
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    for op in &sealed {
+        let set = op.set.as_ref().expect("a set");
+        for field in ["title", "cwd", "branch"] {
+            assert!(
+                !set.contains_key(field),
+                "the {field} waits for the key instead of travelling as a null"
+            );
+        }
+    }
+    assert!(
+        doc.held_len() > 0,
+        "the write waits for the key rather than being lost"
+    );
+}
+
+/// The key arrives (a member wraps it and the relay carries it): the writes
+/// that waited for it go out, sealed, and nothing was lost on the way.
+#[test]
+fn the_writes_that_waited_for_the_key_go_out_when_it_arrives() {
+    use std::sync::Arc;
+
+    struct NoKeyYet;
+    impl FieldCodec for NoKeyYet {
+        fn seal(&self, _field: &str, _value: &Value) -> Value {
+            Value::Null
+        }
+        fn open(&self, _field: &str, value: &Value) -> Value {
+            value.clone()
+        }
+        fn can_seal(&self) -> bool {
+            false
+        }
+    }
+    struct Marked;
+    impl FieldCodec for Marked {
+        fn seal(&self, field: &str, value: &Value) -> Value {
+            match value.as_str() {
+                Some(text) => json!(format!("sealed:{field}:{text}")),
+                None => value.clone(),
+            }
+        }
+        fn open(&self, field: &str, value: &Value) -> Value {
+            let prefix = format!("sealed:{field}:");
+            match value.as_str().and_then(|text| text.strip_prefix(&prefix)) {
+                Some(rest) => json!(rest),
+                None => value.clone(),
+            }
+        }
+    }
+
+    let mut doc = RegistryDoc::new("dev-b");
+    doc.set_field_codec(Arc::new(NoKeyYet));
+    doc.upsert_chat(&chat("c1", "dev-b")).expect("upsert");
+    assert!(doc.held_len() > 0, "the title waits");
+
+    // The key arrives.
+    doc.set_field_codec(Arc::new(Marked));
+    assert_eq!(doc.held_len(), 0, "the held writes are released");
+
+    let batches = doc.take_pushable();
+    let ops: Vec<RowOp> = batches.iter().flat_map(|b| b.ops.iter().cloned()).collect();
+    let sealed = doc.seal_ops_for_wire(&ops);
+    let title = sealed
+        .iter()
+        .filter_map(|op| op.set.as_ref())
+        .filter_map(|set| set.get("title"))
+        .next()
+        .and_then(Value::as_str)
+        .expect("the title goes out");
+    assert_eq!(title, "sealed:title:First chat", "sealed, not null");
+}
+
+/// The waits are kept across a restart: a device that reboots before the key
+/// arrives must not lose the writes it made.
+#[test]
+fn the_writes_that_wait_for_the_key_survive_a_restart() {
+    use std::sync::Arc;
+
+    struct NoKeyYet;
+    impl FieldCodec for NoKeyYet {
+        fn seal(&self, _field: &str, _value: &Value) -> Value {
+            Value::Null
+        }
+        fn open(&self, _field: &str, value: &Value) -> Value {
+            value.clone()
+        }
+        fn can_seal(&self) -> bool {
+            false
+        }
+    }
+
+    let mut doc = RegistryDoc::new("dev-b");
+    doc.set_field_codec(Arc::new(NoKeyYet));
+    doc.upsert_chat(&chat("c1", "dev-b")).expect("upsert");
+    let bytes = doc.to_bytes().expect("save");
+
+    let (loaded, _clean) = RegistryDoc::from_saved(&bytes, &[], &[], "dev-b").expect("load");
+    assert!(
+        loaded.held_len() > 0,
+        "the write is still waiting after the restart"
+    );
+}
+
 fn sealed_fields_round_trip_and_repeat_writes_stay_quiet() {
     use std::sync::Arc;
 
@@ -3785,4 +3931,95 @@ fn the_public_digest_ignores_private_field_values() {
     // digest.test.ts): the two implementations must stay byte-for-byte
     // identical or every client would force a full resync forever.
     assert_eq!(digest_rows_public([&plain]), 0x6aa5e4a8bbdf68b4);
+}
+
+/// A second pinned vector, shaped like a real table rather than one row: two
+/// kinds with private fields, a tombstone, a boolean and an array, and rows
+/// entered out of order. Pinned together with relay/test/digest.test.ts
+/// (`digestRowsPublic`); both sides must keep agreeing or a client would ask
+/// for a full resync on every change.
+#[test]
+fn the_public_digest_agrees_on_a_full_table() {
+    use crate::registry::digest_rows_public;
+
+    let row = |kind: &str, id: &str, seq: u64, deleted: bool, del_hlc: Option<&str>,
+               fields: &[(&str, serde_json::Value)], clocks: &[(&str, &str)]| RegistryRow {
+        kind: kind.into(),
+        id: id.into(),
+        seq,
+        deleted,
+        del_hlc: del_hlc.map(str::to_string),
+        fields: fields
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), value.clone()))
+            .collect(),
+        clocks: clocks
+            .iter()
+            .map(|(name, clock)| ((*name).to_string(), (*clock).to_string()))
+            .collect(),
+    };
+
+    let c1 = row(
+        "chats",
+        "c1",
+        1,
+        false,
+        None,
+        &[
+            ("id", json!("c1")),
+            ("deviceId", json!("dev-a")),
+            ("title", json!("First chat")),
+            ("cwd", json!("/home/pz/prj")),
+        ],
+        &[
+            ("title", "0000000170000000000-000000-dev-a"),
+            ("cwd", "0000000170000000001-000000-dev-a"),
+        ],
+    );
+    let c2 = row(
+        "chats",
+        "c2",
+        2,
+        true,
+        Some("0000000170000000002-000000-dev-a"),
+        &[("id", json!("c2")), ("deviceId", json!("dev-a"))],
+        &[],
+    );
+    let s1 = row(
+        "spaces",
+        "s1",
+        3,
+        false,
+        None,
+        &[
+            ("id", json!("s1")),
+            ("name", json!("Prj")),
+            ("path", json!("/home/pz/prj")),
+        ],
+        &[("path", "0000000170000000003-000000-dev-a")],
+    );
+    let x1 = row(
+        "sessions",
+        "x1",
+        4,
+        false,
+        None,
+        &[
+            ("id", json!("x1")),
+            ("waiting", json!(true)),
+            ("backgroundTasks", json!(["t1"])),
+        ],
+        &[("waiting", "0000000170000000004-000000-dev-a")],
+    );
+
+    // Pinned with the relay's implementation (relay/test/digest.test.ts).
+    assert_eq!(
+        digest_rows_public([&c1, &c2, &s1, &x1]),
+        0x4103b21c953f0031
+    );
+    assert_eq!(
+        digest_rows_public([&x1, &s1, &c2, &c1]),
+        0x4103b21c953f0031,
+        "the digest reads the table, not the order rows arrived in"
+    );
 }

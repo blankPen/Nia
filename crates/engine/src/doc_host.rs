@@ -527,6 +527,10 @@ struct DocHostInner {
     held_status: watch::Sender<Vec<nia_proto::HeldSendStatus>>,
     /// A Cloud host's looks in the attachment store, by `pending://` ref.
     store_looks: Mutex<HashMap<String, attachment_store::StoreLook>>,
+    /// When the store first said a ref's bytes weren't there, by ref. The
+    /// wait for missing bytes counts from this, not from the send: a relay
+    /// that was down for an hour must not make a message land expired.
+    store_absent_since: Mutex<HashMap<String, i64>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1642,6 +1646,7 @@ impl DocHost {
                 held_kick: tokio::sync::Notify::new(),
                 held_status: watch::channel(Vec::new()).0,
                 store_looks: Mutex::new(HashMap::new()),
+                store_absent_since: Mutex::new(HashMap::new()),
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
@@ -4831,26 +4836,26 @@ impl DocHost {
     ) -> Result<String, EngineError> {
         tracing::debug!(target: "first_word", chat = %chat_id, "queue command");
         let handle = self.open(chat_id)?;
-        // A chat hosted on Cloud: the bytes go to the edge's store first, and
-        // the message enters the chat only once they're there.
-        if matches!(
+        let is_message = matches!(
             payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
-        ) && let Some(id) = self.hold_if_needed(chat_id, &payload, &transfers)?
-        {
-            self.unarchive_on_send(chat_id);
-            return Ok(id);
-        }
-        let id = new_id();
+        );
+        // A chat hosted on Cloud: the bytes go to the edge's store in the
+        // background. The message is a local write like any other and enters
+        // the chat now, under the outbox's id; its host holds it there until
+        // the bytes are safe (`fetch_from_store`). A relay that is down must
+        // not keep a person's message out of their own chat.
+        let held = if is_message {
+            self.hold_if_needed(chat_id, &payload, &transfers)?
+        } else {
+            None
+        };
+        let id = held.clone().unwrap_or_else(new_id);
         let now = now_ms();
         let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
             turn_id: Some(m.id.clone()),
             frontier: None,
         });
-        let is_message = matches!(
-            payload,
-            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
-        );
         let entry = SessionCommandEntry {
             id: id.clone(),
             payload,
@@ -4868,10 +4873,15 @@ impl DocHost {
         if is_message {
             self.unarchive_on_send(chat_id);
         }
-        // The cold host must discover the command even after its room rows
-        // are ACKed. Persist that wake independently and recover it on restart.
-        self.nudge_remote_host(chat_id);
-        self.spawn_command_delivery(chat_id, entry, transfers);
+        // A Cloud machine is billed for waking, and the outbox nudges it once
+        // the bytes are safe: with the bytes still on their way, neither the
+        // wake nor the peer delivery has anything to do yet.
+        if held.is_none() {
+            // The cold host must discover the command even after its room rows
+            // are ACKed. Persist that wake independently and recover it on restart.
+            self.nudge_remote_host(chat_id);
+            self.spawn_command_delivery(chat_id, entry, transfers);
+        }
         Ok(id)
     }
 
@@ -6274,11 +6284,13 @@ impl DocHost {
             tracing::info!(chat = %chat_id, old = %old.id, new = %reissue.id,
                 "retry re-issues a dead send attempt");
             let transfers = command_transfers(&reissue);
-            if self.hold_reissue(chat_id, &reissue, &transfers)? {
-                continue;
-            }
+            // The retry is a local write too: it enters the chat now, under
+            // the outbox's id, and only its bytes wait.
+            let held = self.hold_reissue(chat_id, &reissue, &transfers)?;
             handle.doc.queue_command(&reissue)?;
-            self.spawn_command_delivery(chat_id, reissue, transfers);
+            if !held {
+                self.spawn_command_delivery(chat_id, reissue, transfers);
+            }
         }
         // Locally-hosted (or already-synced) commands: a drain pass is the
         // whole retry.
@@ -7044,7 +7056,7 @@ impl DocHost {
                 let missing = self.missing_attachments(&entry);
                 if !missing.is_empty() {
                     self.fetch_from_store(&handle.chat_id, &missing);
-                    if now_ms().saturating_sub(entry.issued_at) < ATTACHMENT_WAIT_MAX_MS
+                    if self.waited_for(&missing, entry.issued_at) < ATTACHMENT_WAIT_MAX_MS
                         || self.bytes_on_their_way(&missing)
                     {
                         tracing::info!(chat = %handle.chat_id, command = %entry.id,

@@ -847,12 +847,15 @@ impl WorkspaceHost {
         &self,
         change: &nia_proto::SidebarPinChange,
     ) -> Result<(), EngineError> {
-        let synced = self.sync_status().is_some_and(|status| status.synced);
-        self.mutate(|doc| {
-            if self.edge_expected() && !synced && doc.sidebar_preferences().is_none() {
-                return Err(EngineError::Other("Pins are still syncing".into()));
-            }
-            Ok(doc.change_sidebar_pin(change)?)
+        // The pin is written to the local replica like any other write: a
+        // relay that has not answered yet must not refuse the person's
+        // action. The room hears about it when the sync reaches it; the
+        // reconcile after a sync (see `publish_lists`) is what keeps the
+        // list honest, and a device with no viewport of its own doesn't
+        // reconcile at all.
+        self.mutate(|doc| -> Result<(), EngineError> {
+            doc.change_sidebar_pin(change)?;
+            Ok(())
         })?;
         if matches!(
             change,
@@ -1881,47 +1884,48 @@ impl WorkspaceHostInner {
     fn persist(&self, compact: bool) -> Result<usize, EngineError> {
         // Keep export and disk write serialized: an older background snapshot
         // must not overwrite an acknowledged migration's durable snapshot.
-        let mut doc = lock(&self.reg);
+        let mut base = lock(&self.registry_base);
         // Cleared before the export: a write after this point is a new one.
         let had_local = self.local_unsaved.swap(false, Ordering::AcqRel);
-        let mut base = lock(&self.registry_base);
         let failed = |error: nia_sync::StoreError| {
             EngineError::Other(format!("registry snapshot save failed: {error}"))
         };
+        // The replica is locked only long enough to take the snapshot, and
+        // again to record that it was saved: the write itself, and its fsync,
+        // run without it. A save must not make a person's write — or a read of
+        // their sidebar — wait for the disk.
         let saved = (|| -> Result<usize, EngineError> {
             if !compact
-                && let Some(state) = base.as_mut()
-                && state.delta_bytes < state.base_bytes.max(REGISTRY_DELTA_MIN_BUDGET)
-                && state.delta_rows < REGISTRY_DELTA_ROWS
-                && let Some(delta) = doc.delta_bytes()?
+                && base.as_ref().is_some_and(|state| {
+                    state.delta_bytes < state.base_bytes.max(REGISTRY_DELTA_MIN_BUDGET)
+                        && state.delta_rows < REGISTRY_DELTA_ROWS
+                })
             {
-                if self
-                    .store
-                    .append_row_delta(REGISTRY_DOC_ID, state.token, &delta)
-                    .map_err(failed)?
-                {
-                    state.delta_bytes += delta.len();
-                    state.delta_rows += 1;
-                    doc.mark_saved();
-                    return Ok(delta.len());
+                let (delta, mark) = {
+                    let doc = lock(&self.reg);
+                    (doc.delta_bytes()?, doc.unsaved_mark())
+                };
+                if let Some(delta) = delta {
+                    let token = base.as_ref().map_or(0, |state| state.token);
+                    if self
+                        .store
+                        .append_row_delta(REGISTRY_DOC_ID, token, &delta)
+                        .map_err(failed)?
+                    {
+                        lock(&self.reg).mark_saved_at(&mark);
+                        if let Some(state) = base.as_mut() {
+                            state.delta_bytes += delta.len();
+                            state.delta_rows += 1;
+                        }
+                        return Ok(delta.len());
+                    }
+                    // Another full write replaced the base: save whole.
+                } else {
+                    // Only a whole snapshot can record these changes.
+                    return self.save_registry_whole(&mut base);
                 }
-                // Another full write replaced the base: save whole.
             }
-            let bytes = doc.to_bytes()?;
-            let token = self
-                .store
-                .save_snapshot_base(REGISTRY_DOC_ID, &bytes)
-                .map_err(failed)?;
-            *base = Some(RegistryBase {
-                token,
-                base_bytes: bytes.len(),
-                delta_bytes: 0,
-                delta_rows: 0,
-            });
-            doc.mark_saved();
-            #[cfg(test)]
-            self.whole_saves.fetch_add(1, Ordering::Relaxed);
-            Ok(bytes.len())
+            self.save_registry_whole(&mut base)
         })();
         if saved.is_err() && had_local {
             self.local_unsaved.store(true, Ordering::Release);
@@ -1931,6 +1935,35 @@ impl WorkspaceHostInner {
             self.snapshot_saves.fetch_add(1, Ordering::Relaxed);
         }
         saved
+    }
+
+    /// The whole replica to disk, written outside its lock. The snapshot is
+    /// taken under it; `mark_saved_at` then clears only what that snapshot
+    /// carried, so writes made while the disk was writing stay owed.
+    fn save_registry_whole(
+        &self,
+        base: &mut Option<RegistryBase>,
+    ) -> Result<usize, EngineError> {
+        let (bytes, mark) = {
+            let doc = lock(&self.reg);
+            (doc.to_bytes()?, doc.unsaved_mark())
+        };
+        let token = self
+            .store
+            .save_snapshot_base(REGISTRY_DOC_ID, &bytes)
+            .map_err(|error| {
+                EngineError::Other(format!("registry snapshot save failed: {error}"))
+            })?;
+        *base = Some(RegistryBase {
+            token,
+            base_bytes: bytes.len(),
+            delta_bytes: 0,
+            delta_rows: 0,
+        });
+        lock(&self.reg).mark_saved_at(&mark);
+        #[cfg(test)]
+        self.whole_saves.fetch_add(1, Ordering::Relaxed);
+        Ok(bytes.len())
     }
 
     /// Presence heartbeat — a memory-only frame on the room, never a row write.

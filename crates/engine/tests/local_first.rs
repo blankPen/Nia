@@ -779,3 +779,116 @@ async fn online_runtime_shutdown_stops_edge_workers_and_retires_the_graph() {
     );
     edge_task.abort();
 }
+
+/// A relay that accepts connections and then never answers — the worst a
+/// person's network can do to a local-first engine. A refused port fails fast
+/// and is easy to survive; a black hole holds every request until its own
+/// timeout, so it is the shape that turns a missed deadline into a stalled app.
+async fn blackhole_edge() -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        // Held open, never read from and never answered.
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    (url, task)
+}
+
+/// The regression this architecture exists for: with the relay a black hole,
+/// the local layer still answers at once. Creating, renaming, archiving and
+/// pinning a chat and queueing a message are writes to this device's replica;
+/// none of them may wait for the network. Pairing status is the one answer
+/// that does ask the relay — it must give up and report this device's own
+/// state instead of hanging.
+#[tokio::test]
+async fn local_actions_answer_at_once_while_the_relay_is_a_black_hole() {
+    const CHAT: &str = "11111111-1111-4111-8111-111111111111";
+    let (edge_url, edge) = blackhole_edge().await;
+    let dir = tempfile::tempdir().unwrap();
+    pair_with(dir.path(), GROUP);
+    let config = config(dir.path(), edge_url, None);
+    let auth = Engine::build_auth(&config).await;
+    let scope = Engine::initial_workspace_scope(&auth);
+    let profile = Engine::resolve_profile(&config, &auth, scope)
+        .unwrap()
+        .expect("the group resolves without the relay");
+    let runtime = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        Engine::assemble_runtime(&config, auth.clone(), profile),
+    )
+    .await
+    .expect("assembling the runtime must not wait for the relay")
+    .unwrap();
+
+    let client = memory_client(runtime.core().rpc_service());
+    let device = runtime.core().device_id.clone();
+    let call = |method: &'static str, params: serde_json::Value| {
+        let client = &client;
+        async move {
+            let answer = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                client.call(method, params),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{method} waited on the relay"));
+            answer.unwrap_or_else(|error| panic!("{method} failed: {error}"))
+        }
+    };
+
+    call(
+        methods::MUTATE,
+        serde_json::json!({ "op": "createChat", "chatId": CHAT, "deviceId": device }),
+    )
+    .await;
+    call(
+        methods::MUTATE,
+        serde_json::json!({ "op": "renameChat", "chatId": CHAT, "title": "Local first" }),
+    )
+    .await;
+    let pin = serde_json::to_value(nia_proto::SidebarPinChange::Pin {
+        session_id: CHAT.into(),
+        after: None,
+        before: None,
+    })
+    .unwrap();
+    call(
+        methods::MUTATE,
+        serde_json::json!({ "op": "changeSidebarPin", "change": pin }),
+    )
+    .await;
+    call(
+        methods::MUTATE,
+        serde_json::json!({ "op": "setChatArchived", "chatId": CHAT, "archived": true }),
+    )
+    .await;
+    let row: serde_json::Value = call(
+        methods::QUEUE_MESSAGE,
+        serde_json::json!({ "chatId": CHAT, "text": "typed while the relay was gone" }),
+    )
+    .await;
+    assert!(
+        row["id"].as_str().is_some_and(|id| !id.is_empty()),
+        "a queued message keeps its local id while the relay is gone"
+    );
+
+    // The one answer that asks the relay: bounded, and this device's own
+    // state is the answer.
+    let status = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        client.call(methods::PAIRING_STATUS, serde_json::json!({})),
+    )
+    .await
+    .expect("pairing status must not wait on a black hole")
+    .unwrap();
+    assert_eq!(status["relayReachable"], serde_json::json!(false));
+    assert_eq!(status["paired"], serde_json::json!(true));
+    assert!(auth.state().is_signed_in(), "a silent relay is not a group change");
+
+    edge.abort();
+    tokio::time::timeout(std::time::Duration::from_secs(10), runtime.shutdown())
+        .await
+        .expect("shutdown must not wait for the dead relay");
+}

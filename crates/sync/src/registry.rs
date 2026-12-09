@@ -1008,6 +1008,11 @@ impl Actor {
                     if !self.send_probe(&mut pipe, &mut probe_deadline).await {
                         return SessionEnd::Reconnect;
                     }
+                    // The group key may have arrived since the last push: the
+                    // writes that waited for it go out now.
+                    if !self.push_pending(&mut pipe).await {
+                        return SessionEnd::Reconnect;
+                    }
                     // Don't re-arm the quiet timer against the same silence.
                     last_frame = tokio::time::Instant::now();
                 }
@@ -1087,6 +1092,14 @@ impl Actor {
                 for batch in &batches {
                     // Seal at the wire boundary: the local replica is plaintext.
                     let sealed = lock(&doc).seal_ops_for_wire(&batch.ops);
+                    if sealed.is_empty() {
+                        // Every write in this batch is user content this
+                        // device cannot seal yet: the batch goes back to
+                        // waiting for the key, and the rest of the queue
+                        // keeps moving.
+                        lock(&doc).release_batch(&batch.batch);
+                        continue;
+                    }
                     let body =
                         serde_json::json!({ "batch": batch.batch, "ops": sealed }).to_string();
                     match transport.push(body).await {
@@ -1207,6 +1220,14 @@ impl Actor {
             // The replica holds plaintext; only what leaves the device is
             // sealed (see `RegistryDoc::seal_ops_for_wire`).
             let sealed = lock(&self.doc).seal_ops_for_wire(&batch.ops);
+            if sealed.is_empty() {
+                // Every write in this batch is user content this device
+                // cannot seal yet. The room refuses an empty frame and never
+                // retires the batch that carried it, so the batch goes back
+                // to waiting for the key instead.
+                lock(&self.doc).release_batch(&batch.batch);
+                continue;
+            }
             let frame = serde_json::to_string(&ClientFrame::Push {
                 batch: &batch.batch,
                 ops: &sealed,

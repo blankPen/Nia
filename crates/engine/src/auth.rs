@@ -12,12 +12,22 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::EngineError;
 use nia_rpc::TokenError;
+
+/// How long the pairing status may wait for the relay.
+///
+/// The relay is asked three times (attest, collect a wrapped key, list the
+/// peers) and each call carries its own timeout, so a relay that is down
+/// could hold the answer for a minute and a half. Ten seconds is generous
+/// for a relay that answers (it takes a few hundred milliseconds) and short
+/// enough that the pairing panel never looks stuck.
+const PAIRING_STATUS_DEADLINE: Duration = Duration::from_secs(10);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -265,9 +275,31 @@ impl Auth {
 
     /// Local pairing state, collecting any wrapped key / membership the relay
     /// holds for this device (how a joiner learns it was approved).
+    ///
+    /// The relay is asked three times (attest, collect a wrapped key, list
+    /// the peers) and each call has its own timeout, so a relay that is down
+    /// could hold this for a minute and a half — the pairing panel would sit
+    /// there doing nothing. This device's own state is worth more than an
+    /// error that arrives a minute later, so the wait is bounded and the
+    /// local answer is what comes back.
     pub async fn pairing_status(&self) -> Result<crate::pairing::PairingStatus, EngineError> {
         let pairing = self.pairing_service()?;
-        let status = pairing.sync().await.map_err(crate::pairing::engine_error)?;
+        let status = match tokio::time::timeout(PAIRING_STATUS_DEADLINE, pairing.sync()).await
+        {
+            Ok(Ok(status)) => status,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "pairing: the relay did not answer; this device's own state is the answer");
+                let mut status = pairing.status();
+                status.relay_reachable = false;
+                status
+            }
+            Err(_) => {
+                tracing::debug!("pairing: the relay did not answer in time; this device's own state is the answer");
+                let mut status = pairing.status();
+                status.relay_reachable = false;
+                status
+            }
+        };
         self.announce_pairing();
         Ok(status)
     }

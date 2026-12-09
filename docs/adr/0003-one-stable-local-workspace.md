@@ -82,3 +82,14 @@
 - 本地 SQLite 里是明文；relay 与其它设备仍然只看到密文。明文镜像
   （`PlainMirror`）保留，用于读取旧版本留下的、当前 key 打不开的行。
 - 一台设备只服务一个安装；同机多账号的旧 `orgs/` 布局仍按账号分目录。
+- 两处已知开销暂不处理，条目与做法记在 `docs/registry-sync.md`
+  的「Known limits and follow-ups」：全量重拉在 registry 锁内做（几百毫秒的
+  停顿）、首次升级的整树拷贝（第一次启动慢，且没有进度可看）。
+- 不变量本身有一条回归测试：`crates/engine/tests/local_first.rs` 的
+  `local_actions_answer_at_once_while_the_relay_is_a_black_hole` —— relay
+  接上连接却不回话时，建会话、改名、归档、pin、入队一条消息都必须在几秒内
+  返回；唯一会问 relay 的 `PairingStatus` 也必须在 10 秒内给出本机状态。
+- 发给 Cloud 托管会话的带附件消息同样按这条线走：消息和附件引用立刻写进
+  本机会话，字节留在 outbox 里后台传到 relay 的附件库，传完才唤醒托管机器。
+  托管机器等字节的 15 分钟上限从「附件库第一次说没有这份字节」起算，而不是
+  从发送时刻起算——relay 挂一小时后再回来，消息不会一落地就被判过期。

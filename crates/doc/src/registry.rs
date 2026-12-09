@@ -93,6 +93,16 @@ pub trait FieldCodec: Send + Sync {
     /// Decrypt a stored value; anything this codec didn't seal is returned as
     /// it is.
     fn open(&self, field: &str, value: &Value) -> Value;
+    /// Whether this codec can put a private field on the wire right now.
+    ///
+    /// A device that is in a group but holds no key yet cannot seal user
+    /// content. It must not send it in the clear — and it must not send it
+    /// as `null` either: a null is a write, and it would overwrite the good
+    /// value another device wrote, with a newer clock. Such a write waits
+    /// for the key (see [`RegistryDoc::held_len`]).
+    fn can_seal(&self) -> bool {
+        true
+    }
 }
 
 /// No key: every field travels as it is (an unpaired device, dev mode).
@@ -197,6 +207,34 @@ struct PlainState {
 /// for the plaintext it stands for.
 fn really_opened(stored: &Value, opened: &Value) -> bool {
     !opened.is_null() && opened != stored
+}
+
+/// Whether a value is already a sealed envelope.
+///
+/// A value that is sealed travels as it is: sealing it again would bury the
+/// envelope inside a second one, and the reader would open the outer layer
+/// and find the inner envelope instead of the content.
+fn is_sealed_value(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        text.starts_with(SEALED_FIELD_PREFIX_V2) || text.starts_with(SEALED_FIELD_PREFIX)
+    })
+}
+
+/// The same op, carrying only some of its fields (and only their clocks).
+///
+/// Splitting an op in two keeps the write's causality: both halves carry
+/// the same clock, and each field keeps the clock it was written with.
+fn op_with_fields(op: &RowOp, fields: BTreeMap<String, Value>) -> RowOp {
+    let mut out = op.clone();
+    out.clocks = op.clocks.as_ref().map(|clocks| {
+        clocks
+            .iter()
+            .filter(|(field, _)| fields.contains_key(*field))
+            .map(|(field, clock)| (field.clone(), clock.clone()))
+            .collect()
+    });
+    out.set = Some(fields);
+    out
 }
 
 /// Replace a row's sealed private fields with their plaintext, when `codec`
@@ -824,6 +862,10 @@ struct PersistedState {
     local_writes: bool,
     rows: Vec<RegistryRow>,
     pending: Vec<PendingBatch>,
+    /// The writes waiting for the group key (see [`RegistryDoc::held`]).
+    /// Additive — older snapshots default to empty.
+    #[serde(default)]
+    held: Vec<RowOp>,
     /// The plaintext mirror (see [`RegistryDoc::plain`]). Additive — older
     /// snapshots default to empty, and the mirror refills from the rows.
     #[serde(default)]
@@ -844,6 +886,10 @@ struct PersistedDelta {
     local_writes: bool,
     rows: Vec<RegistryRow>,
     pending: Vec<PendingBatch>,
+    /// The writes waiting for the group key — the whole list, like
+    /// `pending` beside it. Additive — older deltas default to empty.
+    #[serde(default)]
+    held: Vec<RowOp>,
     /// The plaintext mirror this delta carries: the rows in `rows`, plus the
     /// rows whose plaintext changed since the last save — the same rows,
     /// their plaintext, so a delta save keeps the local copy readable
@@ -867,6 +913,12 @@ pub struct RegistryDoc {
     /// snapshot held 178k never-acked batches for 289 rows). Runtime mode,
     /// set by the host; not persisted.
     local_only: bool,
+    /// Writes of user content this device cannot seal yet: it is in a group
+    /// but holds no key, so the value must not reach the relay in the clear
+    /// — nor as a null, which would overwrite the good value another device
+    /// wrote. They wait here until the key arrives (see
+    /// [`Self::release_held`]). Persisted: a restart must not lose them.
+    held: Vec<RowOp>,
     /// Writes were folded into `authoritative` that no server has seen. If
     /// an edge ever attaches to this replica, every row re-seeds once (see
     /// [`Self::set_local_only`]). Persisted.
@@ -915,6 +967,7 @@ impl RegistryDoc {
             pending: Vec::new(),
             local_only: false,
             local_writes: false,
+            held: Vec::new(),
             generation: 0,
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
             unsaved: Some(HashSet::new()),
@@ -947,6 +1000,9 @@ impl RegistryDoc {
                 open_row_private_with(codec.as_ref(), row);
             }
         }
+        // A codec that can seal means the key is here: the writes that
+        // waited for it can go out.
+        self.release_held();
         self.touch_everything();
         self.generation = self.generation.wrapping_add(1);
     }
@@ -1364,6 +1420,7 @@ impl RegistryDoc {
             local_writes: self.local_writes,
             rows,
             pending: self.pending.clone(),
+            held: self.held.clone(),
             plain: self.plain_snapshot(),
         };
         Ok(serde_json::to_vec(&state)?)
@@ -1393,13 +1450,36 @@ impl RegistryDoc {
             plain: self.plain_for_save(&rows),
             rows,
             pending: self.pending.clone(),
+            held: self.held.clone(),
         };
         Ok(Some(serde_json::to_vec(&delta)?))
     }
 
     /// A save (whole or delta) recorded everything up to now.
     pub fn mark_saved(&mut self) {
-        self.unsaved = Some(HashSet::new());
+        self.mark_saved_at(&None);
+    }
+
+    /// The rows a snapshot about to be written carries, for
+    /// [`Self::mark_saved_at`]: a save that writes outside this replica's
+    /// lock must clear only what its snapshot held, not what was written to
+    /// the replica while the disk was writing.
+    pub fn unsaved_mark(&self) -> Option<HashSet<(String, String)>> {
+        self.unsaved.clone()
+    }
+
+    /// A save written from a snapshot taken at `mark` recorded everything
+    /// that was unsaved then. What was written after the snapshot is still
+    /// owed, so the next save carries it.
+    pub fn mark_saved_at(&mut self, mark: &Option<HashSet<(String, String)>>) {
+        self.unsaved = match (&self.unsaved, mark) {
+            // Nothing was written while the snapshot was going out.
+            (None, _) => Some(HashSet::new()),
+            (Some(now), Some(then)) => Some(now.difference(then).cloned().collect()),
+            // The snapshot could only be written whole, and rows changed
+            // after it was taken.
+            (Some(now), None) => Some(now.clone()),
+        };
         let mut plain = self
             .plain
             .lock()
@@ -1491,6 +1571,9 @@ impl RegistryDoc {
         for batch in delta.pending {
             self.push_batch_unchecked(batch);
         }
+        // The held writes, like the pending queue, are the whole truth since
+        // the last save: the delta's list replaces this one.
+        self.held = delta.held;
         for row in delta.rows {
             self.put_authoritative(row);
         }
@@ -1532,6 +1615,9 @@ impl RegistryDoc {
         doc.gc_floor = state.gc_floor;
         doc.clock = state.clock;
         doc.local_writes = state.local_writes;
+        // The writes that waited for the group key come back with the
+        // snapshot: a restart must not lose them.
+        doc.held = state.held;
         // The plaintext mirror comes back with the snapshot: the local copy
         // of every private field stays readable without the group key.
         for (kind, ids) in state.plain {
@@ -1730,6 +1816,9 @@ impl RegistryDoc {
 
     /// Batches to push: everything not already in flight on this connection.
     pub fn take_pushable(&mut self) -> Vec<PendingBatch> {
+        // The key may have arrived since the last push: the writes that
+        // waited for it go out now.
+        self.release_held();
         let mut out = Vec::new();
         for batch in &mut self.pending {
             if !batch.in_flight {
@@ -1744,6 +1833,18 @@ impl RegistryDoc {
     pub fn mark_disconnected(&mut self) {
         for batch in &mut self.pending {
             batch.in_flight = false;
+        }
+    }
+
+    /// Put one batch back on the queue.
+    ///
+    /// A batch the wire could not carry — every write in it is user content
+    /// this device cannot seal right now — goes back to waiting instead of
+    /// being pushed as an empty frame (the room refuses those, and a refused
+    /// frame never retires the batch: the queue would stand still for ever).
+    pub fn release_batch(&mut self, batch: &str) {
+        if let Some(found) = self.pending.iter_mut().find(|b| b.batch == batch) {
+            found.in_flight = false;
         }
     }
 
@@ -1809,15 +1910,36 @@ impl RegistryDoc {
         if ops.is_empty() {
             return;
         }
-        self.touch_ops(&ops);
+        // The private half of a write this device cannot seal yet waits for
+        // the key; the public half goes on its way.
+        let (ops, held) = self.split_unsealable(ops);
         if self.local_only {
             self.generation += 1;
             self.local_writes = true;
             for op in &ops {
                 self.fold_op(op);
             }
+            for op in &held {
+                self.fold_op(op);
+            }
             return;
         }
+        if !held.is_empty() {
+            self.touch_ops(&held);
+            self.held.extend(held);
+            tracing::debug!(
+                count = self.held.len(),
+                "registry: user content waits for the group key"
+            );
+        }
+        if ops.is_empty() {
+            // Everything about these writes is user content this device
+            // cannot seal yet. The local replica already holds them; only
+            // the wire waits.
+            self.generation += 1;
+            return;
+        }
+        self.touch_ops(&ops);
         // The registry room rejects any batch over its op cap (500), and a
         // rejected batch is a PERMANENT wedge: error frames carry no batch
         // id, so the client can never retire it — it replays and fails on
@@ -1837,6 +1959,73 @@ impl RegistryDoc {
         self.generation += 1;
         self.chunk_into_batches(ops, MAX_OPS_PER_BATCH);
         self.coalesce_unsent();
+    }
+
+    /// Split the ops this device cannot put on the wire yet.
+    ///
+    /// A private field (a chat's title, a workspace path) can only leave the
+    /// device sealed. A device that is in a group but holds no key yet cannot
+    /// seal it: the value must not reach the relay in the clear, and it must
+    /// not reach it as `null` either — a null is a write, and it would
+    /// overwrite the good value another device wrote, with a newer clock.
+    ///
+    /// The public half of such an op goes on its way; the private half waits
+    /// in [`Self::held`] until the key arrives.
+    fn split_unsealable(&self, ops: Vec<RowOp>) -> (Vec<RowOp>, Vec<RowOp>) {
+        if self.codec.can_seal() {
+            return (ops, Vec::new());
+        }
+        let mut ready = Vec::with_capacity(ops.len());
+        let mut held = Vec::new();
+        for op in ops {
+            let Some(set) = op.set.as_ref() else {
+                ready.push(op);
+                continue;
+            };
+            let mut private = BTreeMap::new();
+            let mut public = BTreeMap::new();
+            for (field, value) in set {
+                if private_field(&op.kind, field) {
+                    private.insert(field.clone(), value.clone());
+                } else {
+                    public.insert(field.clone(), value.clone());
+                }
+            }
+            if private.is_empty() {
+                ready.push(op);
+                continue;
+            }
+            if public.is_empty() {
+                // Every field of this write is user content: the whole op
+                // waits, so the row reaches the room with its content when
+                // the key does.
+                held.push(op);
+                continue;
+            }
+            ready.push(op_with_fields(&op, public));
+            held.push(op_with_fields(&op, private));
+        }
+        (ready, held)
+    }
+
+    /// The writes waiting for the group key.
+    pub fn held_len(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Move the writes that can go on the wire now out of the held list.
+    ///
+    /// The key arrives after the join — a member wraps it and the relay
+    /// carries it — so a device that wrote user content before it had the
+    /// key holds those writes until now. The local replica already holds
+    /// them; this is what finally tells the room.
+    fn release_held(&mut self) {
+        if self.held.is_empty() || !self.codec.can_seal() {
+            return;
+        }
+        let held = std::mem::take(&mut self.held);
+        tracing::info!(count = held.len(), "registry: the group key arrived; the held writes go out");
+        self.enqueue_ops(held);
     }
 
     /// Split `ops` into batches that fit the relay's body cap, and queue
@@ -2062,15 +2251,41 @@ impl RegistryDoc {
     /// see sealed values for user content. This is the one place that runs
     /// the codec on the way OUT — the local row, the local snapshot, and the
     /// local read are all plaintext.
+    ///
+    /// A field this device cannot seal is left OUT, not sent as a null: a
+    /// null is a write, it would take the field's clock with it, and it would
+    /// overwrite the good value another device wrote. The room keeps what it
+    /// had, and the local copy keeps the truth.
     pub fn seal_ops_for_wire(&self, ops: &[RowOp]) -> Vec<RowOp> {
         let mut out = Vec::with_capacity(ops.len());
         for op in ops {
             let mut sealed = op.clone();
             if let Some(set) = sealed.set.as_mut() {
-                for (field, value) in set.iter_mut() {
-                    if private_field(&op.kind, field) {
-                        *value = self.codec.seal(field, value);
+                set.retain(|field, value| {
+                    if !private_field(&op.kind, field) {
+                        return true;
                     }
+                    // Already sealed (a row this device could not open, a
+                    // migrated workspace): it goes as it is.
+                    if is_sealed_value(value) {
+                        return true;
+                    }
+                    if !self.codec.can_seal() {
+                        tracing::warn!(
+                            kind = %op.kind,
+                            id = %op.id,
+                            field = %field,
+                            "registry: a private field is left out of this push; no group key"
+                        );
+                        return false;
+                    }
+                    *value = self.codec.seal(field, value);
+                    true
+                });
+                if set.is_empty() {
+                    // Nothing left to say: an empty op would only put an
+                    // empty row in the room.
+                    continue;
                 }
             }
             out.push(sealed);
@@ -2134,7 +2349,12 @@ impl RegistryDoc {
     // ── overlay reads ───────────────────────────────────────────────────────
 
     fn pending_ops(&self) -> impl Iterator<Item = &RowOp> {
-        self.pending.iter().flat_map(|b| &b.ops)
+        // The held writes (see [`Self::held`]) are local writes too: they are
+        // waiting for the key, not missing. The local replica shows them.
+        self.pending
+            .iter()
+            .flat_map(|b| &b.ops)
+            .chain(self.held.iter())
     }
 
     /// The row with pending ops applied, tombstones included.
