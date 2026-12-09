@@ -40,6 +40,8 @@ export type Props = {
 	-- Settings stand where the page and its panel do: only the top bar's left.
 	away: (() -> boolean)?,
 	settings: (() -> Node)?,
+	-- The Bots screens stand in the page's place, in the chat's.
+	bots: (() -> Node)?,
 }
 
 -- The title bar's height (Nia's): the pages start under it, the
@@ -109,9 +111,6 @@ return function(props: Props): Node
 	-- session (a page swap; another session is the same page, showing it,
 	-- in place).
 	local view = ui.presence(function(): string
-		if on_bots() then
-			return "bots"
-		end
 		if route.chat:get().name == "plugin" then
 			return "none"
 		end
@@ -120,24 +119,6 @@ return function(props: Props): Node
 		-- (A plugin's page is a route of its own: no chat under it.)
 		if kind == "none" then
 			return ui.div {}
-		end
-		if kind == "bots" then
-			return boundary.screen(boundary.named("shell.boundary.screen.bots"), "@app/screens/bots", function(bots): Node
-				return ui.column {
-					id = "shell-bots",
-					w_full = true,
-					h_full = true,
-					overflow = "hidden",
-					on_key = function(e): boolean
-						if e.key == "Escape" then
-							route.leave_bots()
-							return true
-						end
-						return false
-					end,
-					bots.view(),
-				}
-			end)
 		end
 		if kind == "session" then
 			return boundary.screen(boundary.named("shell.boundary.screen.session_page"), "@app/screens/chat", function(chat): Node
@@ -1902,7 +1883,7 @@ return function(props: Props): Node
 		h_full = true,
 		relative = true,
 		hidden = function(): boolean
-			return away()
+			return away() or on_bots()
 		end,
 		on_mount = function(el: any)
 			splits.set_area(el)
@@ -2037,6 +2018,20 @@ return function(props: Props): Node
 					return not away()
 				end,
 				props.settings(),
+			}
+			else nil,
+		-- (The Bots screens, in the page's place: the chats step aside.)
+		if props.bots
+			then ui.column {
+				grow = 1,
+				min_w = 0,
+				h_full = true,
+				overflow = "hidden",
+				pointer_events = "auto",
+				hidden = function(): boolean
+					return not on_bots()
+				end,
+				props.bots(),
 			}
 			else nil,
 		beside,

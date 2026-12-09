@@ -6,9 +6,9 @@
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local bots = require("@account/bots")
-local list = require("@self/list")
-local board = require("@self/board")
-local inbox = require("@self/inbox")
+local list = require("@app/screens/bots/list")
+local board = require("@app/screens/bots/board")
+local inbox = require("@app/screens/bots/inbox")
 
 local M = {}
 
@@ -58,11 +58,31 @@ function M.view(): Node
 	-- (A watch may not have come yet on a cold open: read the lists once,
 	-- so the page isn't empty while it waits for the first frame.)
 	bots.refresh()
-	return ds.Settings.Page {
-		title = "Bots",
-		description = "Each Bot keeps its own folder, persona and tickets. Say what you want done; it opens the tickets and runs the workers.",
-		ui.presence(tab, tabs),
-		ui.presence(tab, body),
+	return ui.column {
+		w_full = true,
+		h_full = true,
+		pt = "$space.4",
+		pb = "$space.4",
+		pl = "$space.5",
+		pr = "$space.5",
+		ui.scroll {
+			grow = 1,
+			min_h = 0,
+			w_full = true,
+			ui.column {
+				w_full = true,
+				max_w = ui.theme.get("nia.settings.measure") :: number?,
+				gap = "$space.3",
+				ds.Text { "Bots", style = "title" },
+				ds.Text {
+					"Each Bot keeps its own folder, persona and tickets. Say what you want done; it opens the tickets and runs the workers.",
+					style = "body",
+					tone = "secondary",
+				},
+				ui.presence(tab, tabs),
+				ui.presence(tab, body),
+			},
+		},
 	}
 end
 

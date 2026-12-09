@@ -6,8 +6,8 @@
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local bots = require("@account/bots")
-local panel = require("@self/panel")
-local wizard = require("@self/wizard")
+local panel = require("@app/screens/bots/panel")
+local wizard = require("@app/screens/bots/wizard")
 
 local M = {}
 

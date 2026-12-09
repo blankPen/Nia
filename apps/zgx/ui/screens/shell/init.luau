@@ -465,6 +465,34 @@ return function(): Node
 				}
 			)
 	end
+	-- The Bots screens, in the chat's place: their own page, the sidebar's
+	-- bot groups beside it, and the way back to the chats (Esc).
+	local function bots_view(): Node
+		return
+		ui.show(
+				in_bots,
+				ui.column {
+					id = "shell-bots",
+					w_full = true,
+					h_full = true,
+					focusable = true,
+					focus = { outline = 0 },
+					on_mount = function(el)
+						el:focus()
+					end,
+					on_key = function(e): boolean
+						if e.key == "Escape" then
+							route.leave_bots()
+							return true
+						end
+						return false
+					end,
+					boundary.screen(boundary.named("shell.boundary.screen.bots"), "@app/screens/bots", function(bots): Node
+						return bots.view()
+					end),
+				}
+			)
+	end
 	local frosted = ui.computed(function(): number
 		return if material.see_through() then 1 else 0
 	end)
@@ -573,10 +601,9 @@ return function(): Node
 					return Page {
 						files = files,
 						width = window_w,
-						away = function(): boolean
-							return in_settings() or in_bots()
-						end,
+						away = in_settings,
 						settings = settings_view,
+						bots = bots_view,
 					}
 				end, { pass = true }),
 			},
