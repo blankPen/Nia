@@ -34,6 +34,10 @@ use super::types::{CoreError, CoreResult};
 /// The pairing state file, next to the device identity.
 const PAIRING_FILE: &str = "pairing.json";
 
+/// The file this device's own name is kept in, next to its identity: the
+/// name the relay and the other devices see — the one the user set.
+const NAME_FILE: &str = "device-name";
+
 /// The file the platform's own name for this device is kept in: its model
 /// ("iPhone 15 Pro"), which is the name until the user sets one.
 const MODEL_FILE: &str = "device-model";
@@ -186,8 +190,17 @@ fn random_group_id() -> String {
 /// The name other devices see for this one: the one the user set, else the
 /// one the platform gave (the phone's model), else the environment's.
 fn device_name(identity_dir: &Path) -> String {
-    model_name(identity_dir)
+    kept_name(identity_dir)
+        .or_else(|| model_name(identity_dir))
         .unwrap_or_else(|| nia_env::var("DEVICE_NAME").unwrap_or_else(|| "device".to_owned()))
+}
+
+/// The name the user set for this device, if they set one.
+fn kept_name(identity_dir: &Path) -> Option<String> {
+    std::fs::read_to_string(identity_dir.join(NAME_FILE))
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|name| !name.is_empty())
 }
 
 /// The name the platform gave this device (its model), if it said one.
@@ -215,6 +228,29 @@ fn write_private(identity_dir: &Path, file: &str, text: &str) -> CoreResult<()> 
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     Ok(())
+}
+
+/// The name as the user wrote it, checked against the relay's rules: the
+/// same ones the desktop engine applies, so a name that works on one works
+/// on the other.
+fn checked_name(name: &str) -> CoreResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CoreError::InvalidArgument {
+            message: "a device needs a name".to_owned(),
+        });
+    }
+    if name.chars().count() > NAME_LEN {
+        return Err(CoreError::InvalidArgument {
+            message: format!("a device's name is at most {NAME_LEN} characters"),
+        });
+    }
+    if name.chars().any(char::is_control) {
+        return Err(CoreError::InvalidArgument {
+            message: "a device's name cannot hold control characters".to_owned(),
+        });
+    }
+    Ok(name.to_owned())
 }
 
 /// A name the platform offered, made fit to be shown: trimmed, without
@@ -315,6 +351,47 @@ pub fn pairing_set_default_name(identity_dir: String, name: String) -> CoreResul
         return Ok(());
     }
     write_private(&dir, MODEL_FILE, &name)
+}
+
+/// The name the other devices see this device by, as the user set it.
+///
+/// The relay keeps the name it shows, so a rename has to reach it: the other
+/// devices read the peers list, not each other. The name is kept beside the
+/// identity too, so the next pairing reports it — the model's name is only
+/// the default.
+#[uniffi::export]
+pub async fn pairing_rename_device(
+    identity_dir: String,
+    relay_url: String,
+    name: String,
+) -> CoreResult<String> {
+    let dir = PathBuf::from(identity_dir);
+    let name = checked_name(&name)?;
+    let device = device(&dir)?;
+    // A device that is in a group has a row at the relay, and that row is
+    // what the other devices read: the rename has to reach it.
+    if read_state(&dir).group_id.is_some() {
+        on_runtime({
+            let device = device.clone();
+            let relay_url = relay_url.clone();
+            let name = name.clone();
+            async move {
+                match zc::pairing::set_name(&relay_url, &device, &name).await {
+                    Ok(()) => Ok(true),
+                    // The relay does not know this device (a row it forgot):
+                    // the name is still worth keeping — it is reported when
+                    // the device pairs again.
+                    Err(zc::pairing::PairingError::Relay { status: 404, .. }) => Ok(false),
+                    Err(err) => Err(zc::ClientError::Auth(format!(
+                        "could not rename the device: {err}"
+                    ))),
+                }
+            }
+        })
+        .await?;
+    }
+    write_private(&dir, NAME_FILE, &name)?;
+    Ok(name)
 }
 
 /// Open a group with a six-digit match code, to read out or type in.
@@ -823,6 +900,44 @@ mod tests {
         let spoken = zc::pairing::MatchCode::parse(&format!(" {} ", code.as_str()))
             .expect("the code parses");
         assert_eq!(spoken, code);
+    }
+
+    /// The platform's name for the phone is the default; a name the user set
+    /// is theirs, and no later default may take it back.
+    #[test]
+    fn the_users_name_outranks_the_models_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().to_string();
+
+        pairing_set_default_name(path.clone(), "iPhone 15 Pro".to_owned())
+            .expect("the model's name");
+        let device = pairing_device(path.clone(), String::new()).expect("the device");
+        assert_eq!(device.name, "iPhone 15 Pro", "the model is the name");
+
+        write_private(dir.path(), NAME_FILE, "小王的 iPhone").expect("the name");
+        let device = pairing_device(path.clone(), String::new()).expect("the device");
+        assert_eq!(device.name, "小王的 iPhone", "the user set this one");
+
+        // A later default does not take it back.
+        pairing_set_default_name(path.clone(), "iPad".to_owned()).expect("the model's name");
+        let device = pairing_device(path, String::new()).expect("the device");
+        assert_eq!(device.name, "小王的 iPhone", "the user's name stays");
+    }
+
+    /// The relay's rules, mirrored: the same name has to work on the phone
+    /// and on the desktop.
+    #[test]
+    fn a_name_has_to_be_something_the_relay_accepts() {
+        assert!(checked_name("  Pixel 8 Pro  ").is_ok(), "the name is trimmed");
+        assert_eq!(checked_name("  Pixel 8 Pro  ").unwrap(), "Pixel 8 Pro");
+        assert!(checked_name("   ").is_err(), "an empty name is no name");
+        assert!(checked_name("").is_err(), "an empty name is no name");
+        assert!(checked_name(&"x".repeat(NAME_LEN)).is_ok(), "64 characters fit");
+        assert!(checked_name(&"x".repeat(NAME_LEN + 1)).is_err(), "65 do not");
+        assert!(
+            checked_name("Pixel\n8").is_err(),
+            "a name cannot hold control characters"
+        );
     }
 
     /// The model's name is a default: it is worth less than the user's, so it

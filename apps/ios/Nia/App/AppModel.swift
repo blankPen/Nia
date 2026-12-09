@@ -353,6 +353,24 @@ final class AppModel {
         try? await pairingCollect(identityDir: Self.identityDir.path, relayUrl: Self.edgeURL)
     }
 
+    /// This device's name, as the other devices see it.
+    var currentDeviceName: String {
+        pairingStatus()?.name ?? ""
+    }
+
+    /// Rename this device: the name the other devices see it by.
+    ///
+    /// The relay keeps the name it shows, so the rename has to reach it — the
+    /// other devices read the peers list, not each other. The name is kept
+    /// beside the identity too, so the next pairing reports it.
+    func renameDevice(_ name: String) async throws {
+        _ = try await pairingRenameDevice(
+            identityDir: Self.identityDir.path,
+            relayUrl: Self.edgeURL,
+            name: name
+        )
+    }
+
     /// Start as a paired device: the identity and the group's key stay in the
     /// identity directory, and the platform never sees them.
     @MainActor
