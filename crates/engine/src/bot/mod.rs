@@ -10,6 +10,7 @@
 //! synced across devices in this phase.
 
 pub mod host;
+pub mod prompt;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

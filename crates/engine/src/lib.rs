@@ -420,6 +420,9 @@ impl EngineCore {
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         let bot = bot::BotHost::open(profile.store_root())?;
+        // Sessions read a Bot's soul through this handle when they build a
+        // chat's instructions.
+        sessions.set_bot_host(bot.clone());
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = nia_preview::PreviewService::new(
             profile.store_root().join("previews.json"),

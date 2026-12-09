@@ -103,12 +103,7 @@ pub fn create_bot(core: &EngineCore, new: NewBot) -> Result<Bot, EngineError> {
     // The first turn: the soul arrives as the chat's own instructions on
     // every run (T7); this message is what makes the Bot introduce itself
     // instead of sitting silent.
-    let opening = format!(
-        "你是「{name}」。我刚刚建好你，你的文件夹在 {}。\n\n\
-         先说说你是谁、按什么守则做事，再说说你现在绑定了哪些项目、能接什么样的工单。\
-         这一轮不用动任何文件。",
-        files.root().display()
-    );
+    let opening = crate::bot::prompt::opening_message(&bot, &files);
     if let Err(error) = core
         .doc_host
         .queue_message_with_behavior(&chat_id, &opening, Vec::new(), false)
