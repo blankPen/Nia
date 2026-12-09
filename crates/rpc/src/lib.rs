@@ -929,6 +929,18 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::UPDATE_THEME
             | methods::DELETE_THEME
             | methods::USE_THEME
+            // A Bot's own tools: its tickets, its projects and its memory.
+            // These reach the engine only from an agent, and the engine
+            // answers them only when the calling chat is that Bot's main
+            // chat (`BotHost`'s scope check): a Bot's tools are its own,
+            // not every session's.
+            | methods::GET_BOT
+            | methods::LIST_TICKETS
+            | methods::GET_TICKET
+            | methods::CREATE_TICKET
+            | methods::UPDATE_TICKET
+            | methods::BOT_MEMORY_REMEMBER
+            | methods::BOT_MEMORY_RECALL
     )
 }
 

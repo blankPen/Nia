@@ -1240,6 +1240,76 @@ impl EngineRpc {
         })
     }
 
+    /// The Bot an agent caller acts for: the Bot whose main chat it is in.
+    /// An agent in an ordinary chat has none, and may not use a Bot's
+    /// tools (the app and the CLI may: they are the person's).
+    fn bot_caller(&self) -> Option<nia_proto::Bot> {
+        let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() else {
+            return None;
+        };
+        self.bot_host()
+            .ok()?
+            .store()
+            .bot_for_home_chat(&chat)
+            .ok()?
+    }
+
+    /// Whether the caller may act for this Bot. The person (the app, the
+    /// CLI) may, for every Bot. An agent may only for the Bot whose main
+    /// chat it is in: a Bot's tools are its own.
+    fn bot_scope(&self, bot_id: &str) -> Result<(), RpcError> {
+        match nia_rpc::caller() {
+            nia_rpc::Caller::Local => Ok(()),
+            nia_rpc::Caller::Peer { .. } => Err(RpcError::Failed(
+                "a Bot's tools are for the Bot's own agent".into(),
+            )),
+            nia_rpc::Caller::Agent { .. } => {
+                let bot = self.bot_caller().ok_or_else(|| {
+                    RpcError::Failed(
+                        "only a Bot's main chat may use a Bot's tools".to_string(),
+                    )
+                })?;
+                if bot.id == bot_id {
+                    Ok(())
+                } else {
+                    Err(RpcError::Failed("that Bot is not yours".into()))
+                }
+            }
+        }
+    }
+
+    /// The same, for a ticket: the Bot that owns it, then that Bot's scope.
+    fn bot_scope_for_ticket(&self, ticket_id: &str) -> Result<(), RpcError> {
+        let bot_id = self
+            .bot_host()?
+            .store()
+            .ticket(ticket_id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            .ok_or_else(|| RpcError::Failed(format!("no such ticket: {ticket_id}")))?
+            .bot_id;
+        self.bot_scope(&bot_id)
+    }
+
+    /// The Bot whose tickets an agent caller may see: its own. An agent in
+    /// a chat that is no Bot's main chat may see none; the person (the app,
+    /// the CLI) may see any (`None` says: as asked).
+    fn bot_caller_id(&self) -> Result<Option<String>, RpcError> {
+        match nia_rpc::caller() {
+            nia_rpc::Caller::Local => Ok(None),
+            nia_rpc::Caller::Peer { .. } => Err(RpcError::Failed(
+                "a Bot's tools are for the Bot's own agent".into(),
+            )),
+            nia_rpc::Caller::Agent { .. } => {
+                let bot = self.bot_caller().ok_or_else(|| {
+                    RpcError::Failed(
+                        "only a Bot's main chat may use a Bot's tools".to_string(),
+                    )
+                })?;
+                Ok(Some(bot.id))
+            }
+        }
+    }
+
     fn local_importer(&self) -> Result<&crate::local_import::LocalImporter, RpcError> {
         self.local_import
             .as_ref()
@@ -4639,6 +4709,7 @@ impl RpcService for EngineRpc {
             }
             methods::GET_BOT => {
                 let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
                 let host = self.bot_host()?;
                 let bot = host
                     .store()
@@ -4734,11 +4805,18 @@ impl RpcService for EngineRpc {
                 self.bot_host()?.watch_inbox(),
             ))),
             methods::LIST_TICKETS => {
-                let bot_id = params.get("botId").and_then(serde_json::Value::as_str);
+                // An agent sees its own Bot's tickets, whichever Bot it
+                // asks for; the person sees the one they asked for.
+                let own = self.bot_caller_id()?;
+                let asked = params
+                    .get("botId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let bot_id = own.or(asked);
                 let tickets = self
                     .bot_host()?
                     .store()
-                    .ticket_summaries(bot_id)
+                    .ticket_summaries(bot_id.as_deref())
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&serde_json::json!(tickets))
             }
@@ -4752,6 +4830,7 @@ impl RpcService for EngineRpc {
             }
             methods::GET_TICKET => {
                 let ticket_id = bot_str(&params, "ticketId")?;
+                self.bot_scope_for_ticket(&ticket_id)?;
                 let host = self.bot_host()?;
                 let store = host.store();
                 let ticket = store
@@ -4767,6 +4846,7 @@ impl RpcService for EngineRpc {
                 let deps = self.bot_deps()?;
                 let store = deps.bot.store();
                 let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
                 let bot = store
                     .bot(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
@@ -4808,6 +4888,7 @@ impl RpcService for EngineRpc {
                 let deps = self.bot_deps()?;
                 let store = deps.bot.store();
                 let ticket_id = bot_str(&params, "ticketId")?;
+                self.bot_scope_for_ticket(&ticket_id)?;
                 let mut ticket = store
                     .ticket(&ticket_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
@@ -4835,6 +4916,7 @@ impl RpcService for EngineRpc {
             methods::BOT_MEMORY_REMEMBER => {
                 let deps = self.bot_deps()?;
                 let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
                 let bot = deps
                     .bot
                     .store()
@@ -4865,6 +4947,7 @@ impl RpcService for EngineRpc {
             methods::BOT_MEMORY_RECALL => {
                 let deps = self.bot_deps()?;
                 let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
                 let bot = deps
                     .bot
                     .store()
