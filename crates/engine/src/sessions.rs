@@ -4219,6 +4219,16 @@ impl Inner {
     }
 
     /// The persona block when `chat_id` is a Bot's main chat.
+    /// The Bot whose main chat this is, when it is one.
+    fn bot_for_chat(&self, chat_id: &str) -> Option<nia_proto::Bot> {
+        let host = self
+            .bot_host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        host.store().bot_for_home_chat(chat_id).ok().flatten()
+    }
+
     fn bot_persona(&self, chat_id: &str) -> Option<String> {
         let host = self
             .bot_host
@@ -4326,6 +4336,7 @@ impl Inner {
                 let origin = nia_mcp::Origin {
                     chat_id: Some(chat_id.to_owned()),
                     device_id: Some(self.device_id.clone()),
+                    bot_id: self.bot_for_chat(chat_id).map(|bot| bot.id),
                     side_chats_only,
                     waits_on_background: waits,
                     delegation,
@@ -4416,6 +4427,13 @@ impl Inner {
         if !allow_external_pool_calls {
             env.insert("NIA_RESTRICT_EXTERNAL_POOL".to_owned(), "1".to_owned());
         }
+        let bot_id = self.bot_for_chat(chat_id).map(|bot| bot.id);
+        if let Some(bot_id) = &bot_id {
+            env.insert(
+                nia_proto::McpServer::BOT_ID_ENV.to_owned(),
+                bot_id.clone(),
+            );
+        }
         let delegation = self.delegation(chat_id);
         if let Some(value) = delegation.env_value() {
             env.insert(
@@ -4428,6 +4446,7 @@ impl Inner {
             let origin = nia_mcp::Origin {
                 chat_id: Some(chat_id.to_owned()),
                 device_id: Some(self.device_id.clone()),
+                bot_id: bot_id.clone(),
                 side_chats_only,
                 waits_on_background: waits,
                 delegation,

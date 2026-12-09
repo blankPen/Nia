@@ -46,6 +46,106 @@ pub struct ToolDef {
     pub input_schema: Value,
 }
 
+
+/// The Bot tools. Only a Bot's main chat is offered them: a worker is told
+/// what to do by its packet, and an ordinary chat has no ledger to write to.
+pub const BOT_TICKET_CREATE: &str = "ticket_create";
+pub const BOT_TICKET_UPDATE: &str = "ticket_update";
+pub const BOT_TICKET_LIST: &str = "ticket_list";
+pub const BOT_TICKET_GET: &str = "ticket_get";
+pub const BOT_PROJECT_LIST: &str = "project_list";
+pub const BOT_MEMORY_REMEMBER: &str = "memory_remember";
+pub const BOT_MEMORY_RECALL: &str = "memory_recall";
+
+/// The Bot tool definitions, appended to the catalog and filtered out for
+/// every other chat.
+fn bot_tools() -> Vec<ToolDef> {
+    vec![
+        ToolDef {
+            name: BOT_TICKET_CREATE,
+            description: "Open a ticket: one piece of work for one worker, in one project. \"The bots do not do the work themselves\" — this is how work starts. Say what done means (`doneMeans`): the worker reads it as its acceptance, and you use it later to decide whether to close the ticket. `project` is an alias or a Space id; omit it when the Bot has exactly one. Give the worker everything it needs in `request` — it does not see this chat or your memory.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "One line, imperative: what the worker should do." },
+                    "brief": { "type": "string", "description": "A paragraph of context for the worker." },
+                    "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
+                    "request": { "type": "string", "description": "The person's own words, quoted. The worker sees this verbatim." },
+                    "project": { "type": "string", "description": "A project alias (`nia`) or Space id. Omit when there is only one." }
+                },
+                "required": ["title", "request"]
+            }),
+        },
+        ToolDef {
+            name: BOT_TICKET_UPDATE,
+            description: "Change a ticket: move its status, leave a note, fill in what was missing. Allowed moves: todo → running (dispatch), todo/waiting/running → waiting (ask the person; `note` is required and is what they see), waiting → running/todo, running/todo/waiting → done (only you judge this — the worker's result met `doneMeans`), anything → cancelled. Closed tickets stay closed. Use `done` when the result is actually what was asked for, not when the worker simply stopped talking.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string", "description": "`tk-12`." },
+                    "status": { "type": "string", "enum": ["todo", "running", "waiting", "done", "cancelled"] },
+                    "note": { "type": "string", "description": "Required for `waiting`: what you need from the person, in one line." },
+                    "question": { "type": "string", "description": "The question itself, when it needs more than a line." },
+                    "options": { "type": "array", "items": { "type": "string" }, "description": "Answers the person can pick." },
+                    "kind": { "type": "string", "enum": ["input", "approval", "review", "unblock"], "description": "Why you are waiting (default input)." },
+                    "title": { "type": "string" },
+                    "brief": { "type": "string" },
+                    "doneMeans": { "type": "string" }
+                },
+                "required": ["ticketId"]
+            }),
+        },
+        ToolDef {
+            name: BOT_TICKET_LIST,
+            description: "This Bot's tickets, newest first: id, title, status, project alias, and what a waiting ticket waits for.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["todo", "running", "waiting", "done", "cancelled"], "description": "Only tickets in this state." }
+                }
+            }),
+        },
+        ToolDef {
+            name: BOT_TICKET_GET,
+            description: "One ticket in full: what was asked, what done means, the project and worktree, the worker chat, and its event history (who moved it to what, when).",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "ticketId": { "type": "string" } },
+                "required": ["ticketId"]
+            }),
+        },
+        ToolDef {
+            name: BOT_PROJECT_LIST,
+            description: "The projects this Bot may dispatch to: alias, Space id, path, base branch, checkout mode, and the per-project instructions (how to test, how to release).",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: BOT_MEMORY_REMEMBER,
+            description: "Write one durable fact about how this Bot's work goes — a preference the person stated, a project's quirk, a lesson from a failed run. One fact per call, phrased so it still makes sense in a month. Pass `topic` for a subject worth its own page (`release`, `testing`); omit it for the index line. Do not store what the ticket or the code already records.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "One fact, under 500 characters." },
+                    "topic": { "type": "string", "description": "A short slug for a topic page, e.g. `release`." }
+                },
+                "required": ["text"]
+            }),
+        },
+        ToolDef {
+            name: BOT_MEMORY_RECALL,
+            description: "Search this Bot's memory index for facts matching the words. Use it before asking the person something they may have told you before.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "description": "Default 10, max 50." }
+                },
+                "required": ["query"]
+            }),
+        },
+    ]
+}
+
 /// Result returned by [`Tools::call_mcp`]: either a structured Nia value
 /// (formatted as text + `structuredContent`) or a native external MCP
 /// `CallToolResult` forwarded intact (preserving image/audio/resource blocks,
@@ -404,6 +504,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(commands::catalog());
     tools.extend(terminals::catalog());
     tools.extend(mcp_servers::catalog());
+    tools.extend(bot_tools());
     tools
 }
 
@@ -1198,6 +1299,7 @@ impl Tools {
 
     pub fn list(&self) -> Vec<ToolDef> {
         let in_chat = self.nia.origin().chat_id.is_some();
+        let is_bot = self.nia.origin().bot_id.is_some();
         let waits = self.waits_on_background();
         let has_pool = self.pool.is_some() && self.allows_external_pool_calls();
         let mut tools = catalog();
@@ -1207,6 +1309,8 @@ impl Tools {
             .filter(|tool| match tool.name {
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
+                BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
+                | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_MEMORY_RECALL => is_bot,
                 mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL => has_pool,
                 _ => true,
             })
@@ -1246,6 +1350,212 @@ impl Tools {
                 .collect());
         }
         Ok(self.list_all().await)
+    }
+
+    /// Whether this server speaks for a Bot's main chat.
+    pub fn is_bot(&self) -> bool {
+        self.nia.origin().bot_id.is_some()
+    }
+
+    fn bot_id(&self) -> anyhow::Result<String> {
+        self.nia
+            .origin()
+            .bot_id
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("this chat is not a bot"))
+    }
+
+    async fn bot_call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+        match self.nia.call_rpc(method, params).await {
+            Ok(value) => Ok(value),
+            Err(nia_rpc::RpcError::UnknownMethod(_)) => anyhow::bail!(
+                "This device's Nia is too old for bots: update Nia and restart it"
+            ),
+            Err(error) => anyhow::bail!("{error}"),
+        }
+    }
+
+    async fn bot_tool(&self, name: &str, args: Value) -> anyhow::Result<Value> {
+        match name {
+            BOT_TICKET_CREATE => self.bot_ticket_create(args).await,
+            BOT_TICKET_UPDATE => self.bot_ticket_update(args).await,
+            BOT_TICKET_LIST => self.bot_ticket_list(args).await,
+            BOT_TICKET_GET => self.bot_ticket_get(args).await,
+            BOT_PROJECT_LIST => self.bot_project_list().await,
+            BOT_MEMORY_REMEMBER => self.bot_memory_remember(args).await,
+            BOT_MEMORY_RECALL => self.bot_memory_recall(args).await,
+            other => anyhow::bail!("unknown tool: {other}"),
+        }
+    }
+
+    async fn bot_ticket_create(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let mut params = json!({ "botId": bot_id });
+        for (from, to) in [
+            ("title", "title"),
+            ("brief", "brief"),
+            ("doneMeans", "doneMeans"),
+            ("request", "request"),
+        ] {
+            if let Some(value) = args.get(from).cloned() {
+                if !value.is_null() {
+                    params[to] = value;
+                }
+            }
+        }
+        if let Some(project) = args.get("project").and_then(Value::as_str) {
+            if project.starts_with("space") {
+                params["spaceId"] = json!(project);
+            } else {
+                params["alias"] = json!(project);
+            }
+        }
+        if params.get("request").is_none() {
+            anyhow::bail!("request is required: quote what the person asked for");
+        }
+        let ticket = self.bot_call(nia_rpc::methods::CREATE_TICKET, params).await?;
+        let number = ticket.get("number").and_then(Value::as_u64).unwrap_or_default();
+        Ok(json!({
+            "ticketId": ticket.get("id").cloned().unwrap_or_default(),
+            "number": number,
+            "status": ticket.get("status").cloned().unwrap_or_default(),
+            "project": ticket.get("project").and_then(|p| p.get("alias")).cloned().unwrap_or_default(),
+        }))
+    }
+
+    async fn bot_ticket_update(&self, args: Value) -> anyhow::Result<Value> {
+        let ticket_id = args
+            .get("ticketId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("ticketId is required"))?;
+        let mut params = json!({ "ticketId": ticket_id });
+        if let Some(status) = args.get("status").and_then(Value::as_str) {
+            params["status"] = json!(status);
+            if status == "waiting" {
+                let note = args
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .filter(|note| !note.trim().is_empty())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("waiting needs a note: the person sees it in the inbox")
+                    })?;
+                params["need"] = json!({
+                    "kind": args.get("kind").and_then(Value::as_str).unwrap_or("input"),
+                    "note": note,
+                    "question": args.get("question").cloned().unwrap_or(Value::Null),
+                    "options": args.get("options").cloned().unwrap_or_else(|| json!([])),
+                });
+            }
+        }
+        for key in ["title", "brief", "doneMeans"] {
+            if let Some(value) = args.get(key).cloned() {
+                if !value.is_null() {
+                    params[key] = value;
+                }
+            }
+        }
+        let ticket = self.bot_call(nia_rpc::methods::UPDATE_TICKET, params).await?;
+        Ok(json!({
+            "ticketId": ticket.get("id").cloned().unwrap_or_default(),
+            "status": ticket.get("status").cloned().unwrap_or_default(),
+        }))
+    }
+
+    async fn bot_ticket_list(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let tickets = self
+            .bot_call(nia_rpc::methods::LIST_TICKETS, json!({ "botId": bot_id }))
+            .await?;
+        let wanted = args.get("status").and_then(Value::as_str);
+        let rows: Vec<Value> = tickets
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| match wanted {
+                None => true,
+                Some(status) => row.get("status").and_then(Value::as_str) == Some(status),
+            })
+            .map(|row| {
+                let mut short = json!({
+                    "ticketId": row.get("id").cloned().unwrap_or_default(),
+                    "title": row.get("title").cloned().unwrap_or_default(),
+                    "status": row.get("status").cloned().unwrap_or_default(),
+                    "project": row.get("alias").cloned().unwrap_or_default(),
+                    "updatedAt": row.get("updatedAt").cloned().unwrap_or_default(),
+                });
+                if let Some(kind) = row.get("needKind") {
+                    short["needKind"] = kind.clone();
+                }
+                short
+            })
+            .collect();
+        Ok(json!({ "tickets": rows }))
+    }
+
+    async fn bot_ticket_get(&self, args: Value) -> anyhow::Result<Value> {
+        let ticket_id = args
+            .get("ticketId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("ticketId is required"))?;
+        self.bot_call(nia_rpc::methods::GET_TICKET, json!({ "ticketId": ticket_id }))
+            .await
+    }
+
+    async fn bot_project_list(&self) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let bot = self
+            .bot_call(nia_rpc::methods::GET_BOT, json!({ "botId": bot_id }))
+            .await?;
+        let projects: Vec<Value> = bot
+            .get("projects")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|project| {
+                json!({
+                    "alias": project.get("alias").cloned().unwrap_or_default(),
+                    "spaceId": project.get("spaceId").cloned().unwrap_or_default(),
+                    "baseBranch": project.get("baseBranch").cloned().unwrap_or_default(),
+                    "checkout": project.get("checkout").cloned().unwrap_or_default(),
+                    "instructions": project.get("instructions").cloned().unwrap_or_default(),
+                })
+            })
+            .collect();
+        Ok(json!({ "projects": projects }))
+    }
+
+    async fn bot_memory_remember(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let text = args
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("text is required"))?;
+        let mut params = json!({ "botId": bot_id, "text": text });
+        if let Some(topic) = args.get("topic").and_then(Value::as_str) {
+            params["topic"] = json!(topic);
+        }
+        self.bot_call(nia_rpc::methods::BOT_MEMORY_REMEMBER, params)
+            .await
+    }
+
+    async fn bot_memory_recall(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("query is required"))?;
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(10)
+            .clamp(1, 50);
+        self.bot_call(
+            nia_rpc::methods::BOT_MEMORY_RECALL,
+            json!({ "botId": bot_id, "query": query, "limit": limit }),
+        )
+        .await
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -1327,6 +1637,17 @@ impl Tools {
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_IMAGE => self.show_image(parse(args)?).await,
             WAIT_ON_BACKGROUND => self.wait_on_background(parse(args)?).await,
+            // The bot tools live in their own future: this match is already
+            // large enough that inlining seven more bodies overflows the
+            // test harness's thread stack.
+            BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
+            | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_MEMORY_RECALL
+                if self.is_bot() =>
+            {
+                return Box::pin(self.bot_tool(name, args))
+                    .await
+                    .map_err(|error| error.to_string());
+            }
             plugins::CREATE_PLUGIN => return self.create_plugin(args).await,
             plugins::LIST_PLUGINS => return self.list_plugins().await,
             plugins::DESCRIBE_ELEMENTS => return self.describe_elements().await,

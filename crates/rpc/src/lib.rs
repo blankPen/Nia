@@ -223,6 +223,11 @@ pub mod methods {
     pub const WATCH_BOT_INBOX: &str = "WatchBotInbox";
     /// One snapshot of the inbox.
     pub const LIST_BOT_INBOX: &str = "ListBotInbox";
+    /// `{botId, text, topic?}` → `{stored}`. Writes one line into `MEMORY.md`
+    /// (or `memory/<topic>.md`); a duplicate is not written twice.
+    pub const BOT_MEMORY_REMEMBER: &str = "BotMemoryRemember";
+    /// `{botId, query, limit?}` → `{lines}`. Searches this Bot's memory.
+    pub const BOT_MEMORY_RECALL: &str = "BotMemoryRecall";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";

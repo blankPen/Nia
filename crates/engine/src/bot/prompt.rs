@@ -7,7 +7,7 @@
 //! first [`MEMORY_IN_PROMPT_LINES`] lines; details live in `memory/*.md` and
 //! are fetched with the `memory_recall` tool.
 
-use nia_bot::{BotFiles, MemoryLine};
+use nia_bot::BotFiles;
 use nia_proto::{Bot, Ticket};
 
 /// How much of `MEMORY.md` reaches the prompt. The file stays the truth; this
