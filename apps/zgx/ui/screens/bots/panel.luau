@@ -45,7 +45,7 @@ function M.open(id: string)
 			projects:set(table.concat(aliases, ", "))
 		end)
 	end, function()
-		toast.show { title = "The Bot couldn't be read", tone = "danger" }
+		toast.show { title = ui.t("bots.panel.toast_read"):get(), tone = "danger" }
 	end)
 end
 
@@ -65,7 +65,7 @@ local function save()
 		bots.refresh()
 	end, function()
 		saving:set(false)
-		toast.show { title = "The change wasn't saved", tone = "danger" }
+		toast.show { title = ui.t("bots.panel.toast_save"):get(), tone = "danger" }
 	end)
 end
 
@@ -80,7 +80,7 @@ local function remove()
 		bots.refresh()
 	end, function()
 		removing:set(false)
-		toast.show { title = "The Bot wasn't removed", tone = "danger" }
+		toast.show { title = ui.t("bots.panel.toast_remove"):get(), tone = "danger" }
 	end)
 end
 
@@ -88,42 +88,42 @@ function M.view(): Node
 	return ds.Sheet {
 		open = open,
 		title = function(): string
-			return if name:get() ~= "" then name:get() else "Bot"
+			return if name:get() ~= "" then name:get() else ui.t("bots.panel.title"):get()
 		end,
-		description = "Its persona, its limits, where it works.",
+		description = ui.t("bots.panel.description"):get(),
 		ui.column {
 			gap = "$space.4",
 			w_full = true,
 			ds.Settings.Group {
 				ds.Settings.Row {
-					label = "Persona",
-					description = "`SOUL.md` — the next turn reads it as it is then.",
+					label = ui.t("bots.panel.persona"):get(),
+					description = ui.t("bots.panel.persona_hint"):get(),
 					stacked = true,
 					control = ds.TextArea {
 						value = soul,
 						rows = 6,
-						name = "Persona",
+						name = ui.t("bots.panel.persona"):get(),
 					},
 				},
 				ds.Settings.Row {
-					label = "Tickets at once",
-					description = "1–8",
+					label = ui.t("bots.panel.concurrency"):get(),
+					description = ui.t("bots.panel.concurrency_hint"):get(),
 					control = ds.TextField {
 						value = concurrency,
 						inputmode = "numeric",
-						name = "Tickets at once",
+						name = ui.t("bots.panel.concurrency"):get(),
 					},
 				},
 				ds.Settings.Row {
-					label = "Paused",
-					description = "No new ticket starts while paused.",
+					label = ui.t("bots.panel.paused"):get(),
+					description = ui.t("bots.panel.paused_hint"):get(),
 					control = ds.Switch {
 						value = paused,
-						label = "Paused",
+						label = ui.t("bots.panel.paused"):get(),
 					},
 				},
 				ds.Settings.Row {
-					label = "Projects",
+					label = ui.t("bots.panel.projects"):get(),
 					description = function(): string
 						return projects:get()
 					end,
@@ -131,8 +131,8 @@ function M.view(): Node
 			},
 			ds.Settings.Group {
 				ds.Settings.Row {
-					label = "Remove this Bot",
-					description = "Its folder and ledger row go; the tickets and their chats stay.",
+					label = ui.t("bots.panel.remove"):get(),
+					description = ui.t("bots.panel.remove_hint"):get(),
 					danger = true,
 					on_click = function()
 						confirm:set(true)
@@ -145,7 +145,7 @@ function M.view(): Node
 			justify = "end",
 			w_full = true,
 			ds.Button {
-				"Close",
+				ui.t("bots.panel.close"):get(),
 				tone = "ghost",
 				size = "sm",
 				on_click = function()
@@ -153,7 +153,7 @@ function M.view(): Node
 				end,
 			},
 			ds.Button {
-				"Save",
+				ui.t("bots.panel.save"):get(),
 				tone = "primary",
 				size = "sm",
 				busy = function(): boolean
@@ -164,11 +164,11 @@ function M.view(): Node
 		},
 		ds.Dialog {
 			open = confirm,
-			title = "Remove this Bot?",
-			body = "Its folder (persona, memory, home) and its ledger row go. The tickets it opened and the chats they ran in stay.",
+			title = ui.t("bots.panel.remove_title"):get(),
+			body = ui.t("bots.panel.remove_body"):get(),
 			tone = "danger",
 			confirm = {
-				label = "Remove",
+				label = ui.t("bots.panel.remove_confirm"):get(),
 				on_click = remove,
 				busy = function(): boolean
 					return removing:get()

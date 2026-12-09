@@ -10,12 +10,20 @@ local bots = require("@account/bots")
 
 local M = {}
 
-local KIND = {
-	input = "Question",
-	approval = "Approval",
-	review = "Review",
-	unblock = "Stuck",
-}
+-- What the worker waits on, in the language shown.
+local function kind_of(kind: string): string
+	if kind == "input" then
+		return ui.t("bots.inbox.kind_input"):get()
+	elseif kind == "approval" then
+		return ui.t("bots.inbox.kind_approval"):get()
+	elseif kind == "review" then
+		return ui.t("bots.inbox.kind_review"):get()
+	elseif kind == "unblock" then
+		return ui.t("bots.inbox.kind_unblock"):get()
+	else
+		return ui.t("bots.inbox.kind_other"):get()
+	end
+end
 
 local function open_chat(item: bots.InboxItem)
 	bots.call("GetTicket", { ticketId = item.ticketId }):after(function(ticket: any)
@@ -31,7 +39,7 @@ local function open_chat(item: bots.InboxItem)
 end
 
 local function row(item: bots.InboxItem): Node
-	local kind = KIND[item.need.kind] or "Waiting"
+	local kind = kind_of(item.need.kind)
 	return ds.Settings.Row {
 		label = string.format("%s · tk-%d · %s", item.botName, item.number, item.title),
 		description = item.need.note,
@@ -44,13 +52,13 @@ end
 
 function M.view(): Node
 	return ds.Settings.Section {
-		title = "Inbox",
+		title = ui.t("bots.inbox.title"):get(),
 		ds.Settings.Group {
 			ui.show(function(): boolean
 				return bots.inbox_now:get().state == "ready" and #bots.inbox:get() == 0
 			end, ds.Settings.Row {
-				label = "Nothing waits on you",
-				description = "When a worker asks something, it comes here.",
+				label = ui.t("bots.inbox.empty_label"):get(),
+				description = ui.t("bots.inbox.empty_body"):get(),
 			}),
 			ui.each(bots.inbox, function(item: bots.InboxItem): Node
 				return row(item)

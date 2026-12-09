@@ -10,12 +10,19 @@ local bots = require("@account/bots")
 local M = {}
 
 local ORDER = { "waiting", "running", "todo", "done" }
-local TITLE = {
-	todo = "To do",
-	running = "Running",
-	waiting = "Waiting on you",
-	done = "Done",
-}
+
+-- The column's name, in the language shown.
+local function title_of(status: string): string
+	if status == "todo" then
+		return ui.t("bots.board.todo"):get()
+	elseif status == "running" then
+		return ui.t("bots.board.running"):get()
+	elseif status == "waiting" then
+		return ui.t("bots.board.waiting"):get()
+	else
+		return ui.t("bots.board.done"):get()
+	end
+end
 
 local function by_group(): { [string]: { bots.TicketSummary } }
 	local groups: { [string]: { bots.TicketSummary } } = {}
@@ -49,7 +56,7 @@ local function row(ticket: bots.TicketSummary): Node
 			gap = "$space.1",
 			items = "center",
 			ds.Button {
-				"Open",
+				ui.t("bots.board.open"):get(),
 				tone = "ghost",
 				size = "sm",
 				disabled = open_chat == nil,
@@ -62,7 +69,7 @@ local function row(ticket: bots.TicketSummary): Node
 			ui.show(function(): boolean
 				return ticket.status == "waiting"
 			end, ds.Button {
-				"Retry",
+				ui.t("bots.board.retry"):get(),
 				tone = "ghost",
 				size = "sm",
 				on_click = function()
@@ -72,7 +79,7 @@ local function row(ticket: bots.TicketSummary): Node
 			ui.show(function(): boolean
 				return ticket.status == "todo" or ticket.status == "running" or ticket.status == "waiting"
 			end, ds.Button {
-				"Cancel",
+				ui.t("bots.board.cancel"):get(),
 				tone = "ghost",
 				size = "sm",
 				on_click = function()
@@ -92,7 +99,7 @@ function M.view(): Node
 		table.insert(sections, ui.show(function(): boolean
 			return #rows:get() > 0
 		end, ds.Settings.Section {
-			title = TITLE[want],
+			title = title_of(want),
 			trail = ds.Text {
 				function(): string
 					return string.format("%d", #rows:get())
@@ -118,10 +125,10 @@ function M.view(): Node
 			return bots.tickets_now:get().state == "ready" and #bots.tickets:get() == 0
 		end, ds.EmptyState {
 			icon = "bot",
-			title = "No tickets yet",
-			body = "Tell a Bot what you want done and it opens a ticket, picks the project and starts a worker.",
+			title = ui.t("bots.board.empty_title"):get(),
+			body = ui.t("bots.board.empty_body"):get(),
 			action = {
-				label = "Go to the Bots",
+				label = ui.t("bots.board.empty_action"):get(),
 				on_click = function()
 					route.bots("bots")
 				end,

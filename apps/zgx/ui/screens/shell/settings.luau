@@ -155,6 +155,7 @@ local TITLE_KEYS: { [string]: { string } } = {
 	providers = { "Providers", "settings.providers.title" },
 	mcp = { "MCP", "settings.mcp.title" },
 	devices = { "Devices", "settings.devices.title" },
+	bots = { "Bots", "settings.bots.title" },
 	projects = { "Projects", "settings.projects.title" },
 	about = { "About & updates", "settings.about.title" },
 	archived = { "Archived", "settings.archived.title" },

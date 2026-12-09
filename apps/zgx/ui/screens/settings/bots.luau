@@ -3,6 +3,7 @@
 -- are where one goes looking for them, beside the other devices.
 
 local ds = require("@ds")
+local search = require("@app/screens/settings/search")
 local list = require("@app/screens/bots/list")
 
 local M = {}
@@ -10,13 +11,15 @@ local M = {}
 M.ID = "bots"
 M.TITLE = "Bots"
 
+search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {})
+
 function M.view(): Node
 	return ui.column {
 		w_full = true,
 		items = "center",
 		ds.Settings.Page {
-			title = "Bots",
-			description = "Each Bot keeps its own folder, its own persona and the tickets it works on. Say what you want done in its chat; it opens the tickets and runs the workers.",
+			title = ui.t("settings.bots.title"),
+			description = ui.t("settings.bots.description"),
 			list.view(),
 		},
 	}

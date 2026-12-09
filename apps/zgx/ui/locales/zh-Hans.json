@@ -2317,6 +2317,11 @@
         "notice_enable": "一个智能体请求开启 {name}",
         "notice_disable": "一个智能体请求关闭 {name}"
       }
+    },
+    "bots": {
+      "title": "Bot",
+      "description": "每个 Bot 有自己的文件夹、人格和它做工单的活。在它的会话里说要做什么，它会开单并派工。",
+      "terms": "bots bot 机器人 智能体 人格 工单 工作树 记忆"
     }
   },
   "common": {
@@ -2494,7 +2499,8 @@
         "settings": "设置",
         "update_watch": "更新监视器",
         "search": "搜索",
-        "new_project": "新建项目"
+        "new_project": "新建项目",
+        "bots": "Bot"
       }
     },
     "title_bar": {
@@ -3731,6 +3737,99 @@
       "skipped": "部分主题未能导入：{names}",
       "imported_toast": "{count, plural, one {已导入主题} other {已导入 # 个主题}}",
       "imported_body": "它在“你的”中。"
+    }
+  },
+  "bots": {
+    "title": "Bot",
+    "description": "每个 Bot 有自己的文件夹、人格和工单。告诉它要做什么，它会开单并派工。",
+    "tab_bots": "Bot",
+    "tab_board": "看板",
+    "tab_inbox": "收件箱",
+    "list": {
+      "title": "Bot",
+      "new": "新建 Bot",
+      "open": "打开",
+      "settings": "设置",
+      "empty_title": "还没有 Bot",
+      "empty_body": "一个 Bot 有自己的文件夹、人格和它做工单的活。建一个，然后告诉它它是干什么的。",
+      "projects": "{n, plural, one {# 个项目} other {# 个项目}}",
+      "running": "{n, plural, one {# 个进行中} other {# 个进行中}}",
+      "todo": "{n, plural, one {# 个待办} other {# 个待办}}",
+      "paused": "已暂停"
+    },
+    "board": {
+      "todo": "待办",
+      "running": "进行中",
+      "waiting": "等你",
+      "done": "完成",
+      "open": "打开",
+      "retry": "重试",
+      "cancel": "取消",
+      "empty_title": "还没有工单",
+      "empty_body": "告诉 Bot 你要做什么，它会开一张工单、挑一个项目、起一个工人会话。",
+      "empty_action": "回到 Bot"
+    },
+    "inbox": {
+      "title": "收件箱",
+      "kind_input": "提问",
+      "kind_approval": "审批",
+      "kind_review": "复核",
+      "kind_unblock": "卡住了",
+      "kind_other": "等待中",
+      "empty_label": "没有人在等你",
+      "empty_body": "工人有问题要问时，会出现在这里。"
+    },
+    "wizard": {
+      "title": "新建 Bot · {n}/{total}",
+      "step_name_title": "它叫什么？",
+      "step_name_label": "名字",
+      "step_name_placeholder": "仓库管家",
+      "step_soul_title": "它是做什么的？",
+      "step_soul_hint": "一两行：它做什么、怎么做、绝不能做什么。这就是它的 `SOUL.md`，之后能在 Bot 的设置里改。",
+      "step_soul_label": "人格",
+      "step_soul_placeholder": "守住 relay 的测试是绿的。在工作树里干活，绝不在 main 上。",
+      "step_brain_title": "用哪个智能体？",
+      "step_brain_model_label": "模型（可选）",
+      "step_brain_model_placeholder": "智能体的默认",
+      "step_projects_title": "哪些项目？",
+      "step_projects_hint": "每张工单都在其中一个项目里开自己的工作树。项目是这个账号的 Space。",
+      "step_projects_empty": "还没有项目。先在「设置 → 项目」里加一个；也可以先建 Bot，之后再绑。",
+      "step_limits_title": "同时能跑几个？",
+      "step_limits_label": "同时进行的工单（1–8）",
+      "step_limits_hint": "工单卡住时会在收件箱里问你；失败的会退回队列，最多三次。",
+      "step_done_title": "好了",
+      "row_name": "名字",
+      "row_agent": "智能体",
+      "row_projects": "项目",
+      "row_at_once": "同时",
+      "failed_title": "没建成",
+      "failed": "没建成",
+      "continue": "继续",
+      "make": "建这个 Bot",
+      "cancel": "取消",
+      "toast_title": "Bot 没建成",
+      "toast_body": "引擎在最后一步说了原因。"
+    },
+    "panel": {
+      "title": "Bot",
+      "description": "它的人格、它的上限、它在哪干活。",
+      "persona": "人格",
+      "persona_hint": "`SOUL.md` —— 下一轮读到的就是它现在的样子。",
+      "concurrency": "同时的工单",
+      "concurrency_hint": "1–8",
+      "paused": "暂停",
+      "paused_hint": "暂停时不开始新的工单。",
+      "projects": "项目",
+      "remove": "删掉这个 Bot",
+      "remove_hint": "它的文件夹和账本行都会没；工单和它们的会话留着。",
+      "close": "关闭",
+      "save": "保存",
+      "remove_title": "删掉这个 Bot？",
+      "remove_body": "它的文件夹（人格、记忆、home）和账本行都会没。它开过的工单和跑过的会话留着。",
+      "remove_confirm": "删掉",
+      "toast_read": "读不到这个 Bot",
+      "toast_save": "没保存上",
+      "toast_remove": "没删掉"
     }
   }
 }

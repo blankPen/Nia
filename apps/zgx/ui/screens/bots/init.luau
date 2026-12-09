@@ -13,9 +13,9 @@ local inbox = require("@app/screens/bots/inbox")
 local M = {}
 
 local TABS = {
-	{ value = "bots", label = "Bots" },
-	{ value = "board", label = "Board" },
-	{ value = "inbox", label = "Inbox" },
+	{ value = "bots" },
+	{ value = "board" },
+	{ value = "inbox" },
 }
 
 local function tab(): string
@@ -27,8 +27,12 @@ local function tabs(which: string): Node
 	local buttons = {}
 	for _, option in TABS do
 		local value = option.value
+		local label = if value == "bots"
+			then ui.t("bots.tab_bots"):get()
+			elseif value == "board" then ui.t("bots.tab_board"):get()
+			else ui.t("bots.tab_inbox"):get()
 		table.insert(buttons, ds.Button {
-			option.label,
+			label,
 			tone = if value == which then "secondary" else "ghost",
 			size = "sm",
 			on_click = function()
@@ -73,9 +77,9 @@ function M.view(): Node
 				w_full = true,
 				max_w = ui.theme.get("nia.settings.measure") :: number?,
 				gap = "$space.3",
-				ds.Text { "Bots", style = "title" },
+				ds.Text { ui.t("bots.title"):get(), style = "title" },
 				ds.Text {
-					"Each Bot keeps its own folder, persona and tickets. Say what you want done; it opens the tickets and runs the workers.",
+					ui.t("bots.description"):get(),
 					style = "body",
 					tone = "secondary",
 				},

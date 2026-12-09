@@ -1794,7 +1794,7 @@ end
 local BOTS_PAGE = "bots"
 local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local sidebar_pages = ui.computed(function(): { any }
-	local out: { any } = { { plugin = BOTS_PAGE, id = "all", title = "Bots", icon = "bot" } }
+	local out: { any } = { { plugin = BOTS_PAGE, id = "all", title = ui.t("bots.title"):get(), icon = "bot" } }
 	for _, page in plugin_pages:get() do
 		if page.plugin ~= BOTS_PAGE then
 			table.insert(out, page)

@@ -99,9 +99,13 @@ local function create()
 	end, function(err: any)
 		ui.batch(function()
 			creating:set(false)
-			failed:set(if type(err) == "table" and err.message then err.message else "couldn't make it")
+			failed:set(if type(err) == "table" and err.message then err.message else ui.t("bots.wizard.failed"):get())
 		end)
-		toast.show { title = "The Bot wasn't made", body = "The engine said why in the last step.", tone = "danger" }
+		toast.show {
+			title = ui.t("bots.wizard.toast_title"):get(),
+			body = ui.t("bots.wizard.toast_body"):get(),
+			tone = "danger",
+		}
 	end)
 end
 
@@ -118,11 +122,11 @@ local function step_name(): Node
 	return ui.column {
 		gap = "$space.3",
 		w_full = true,
-		ds.Text { "What is it called?", style = "heading" },
+		ds.Text { ui.t("bots.wizard.step_name_title"):get(), style = "heading" },
 		ds.TextField {
 			value = name,
-			label = "Name",
-			placeholder = "Repo keeper",
+			label = ui.t("bots.wizard.step_name_label"):get(),
+			placeholder = ui.t("bots.wizard.step_name_placeholder"):get(),
 			autofocus = true,
 		},
 	}
@@ -132,13 +136,17 @@ local function step_soul(): Node
 	return ui.column {
 		gap = "$space.3",
 		w_full = true,
-		ds.Text { "What is it for?", style = "heading" },
-		ds.Text { "A line or two: what it does, how it works, what it must never do. This is its `SOUL.md`, and you can edit it later in the Bot's settings.", style = "caption", tone = "secondary" },
+		ds.Text { ui.t("bots.wizard.step_soul_title"):get(), style = "heading" },
+		ds.Text {
+			ui.t("bots.wizard.step_soul_hint"):get(),
+			style = "caption",
+			tone = "secondary",
+		},
 		ds.TextArea {
 			value = soul,
-			label = "Persona",
+			label = ui.t("bots.wizard.step_soul_label"):get(),
 			rows = 4,
-			placeholder = "Keeps the relay's tests green. Works in worktrees, never on main.",
+			placeholder = ui.t("bots.wizard.step_soul_placeholder"):get(),
 		},
 	}
 end
@@ -147,15 +155,15 @@ local function step_brain(): Node
 	return ui.column {
 		gap = "$space.3",
 		w_full = true,
-		ds.Text { "Which agent?", style = "heading" },
+		ds.Text { ui.t("bots.wizard.step_brain_title"):get(), style = "heading" },
 		ds.Segmented {
 			value = harness,
 			options = HARNESSES,
 		},
 		ds.TextField {
 			value = model,
-			label = "Model (optional)",
-			placeholder = "the agent's default",
+			label = ui.t("bots.wizard.step_brain_model_label"):get(),
+			placeholder = ui.t("bots.wizard.step_brain_model_placeholder"):get(),
 		},
 	}
 end
@@ -164,8 +172,13 @@ local function step_projects(): Node
 	return ui.column {
 		gap = "$space.2",
 		w_full = true,
-		ds.Text { "Which projects?", style = "heading" },
-		ds.Text { "Every ticket gets its own worktree of one of these. Projects are this account's Spaces.", style = "caption", tone = "secondary" },
+		ds.Text { ui.t("bots.wizard.step_projects_title"):get(), style = "heading" },
+		ds.Text {
+			ui.t("bots.wizard.step_projects_hint"):get(),
+			style = "caption",
+			tone = "secondary",
+		},
+
 		ui.each(sessions.projects, function(project: sessions.Project): Node
 			return ds.Checkbox {
 				label = project.name,
@@ -192,13 +205,17 @@ local function step_limits(): Node
 	return ui.column {
 		gap = "$space.3",
 		w_full = true,
-		ds.Text { "How much at once?", style = "heading" },
+		ds.Text { ui.t("bots.wizard.step_limits_title"):get(), style = "heading" },
 		ds.TextField {
 			value = concurrency,
-			label = "Tickets running together (1–8)",
+			label = ui.t("bots.wizard.step_limits_label"):get(),
 			inputmode = "numeric",
 		},
-		ds.Text { "A ticket that blocks asks you in the inbox; one that fails goes back to the queue, three times at most.", style = "caption", tone = "secondary" },
+		ds.Text {
+			ui.t("bots.wizard.step_limits_hint"):get(),
+			style = "caption",
+			tone = "secondary",
+		},
 	}
 end
 
@@ -210,18 +227,21 @@ local function step_done(): Node
 	return ui.column {
 		gap = "$space.3",
 		w_full = true,
-		ds.Text { "Ready", style = "heading" },
+		ds.Text { ui.t("bots.wizard.step_done_title"):get(), style = "heading" },
 		ds.Settings.Group {
-			ds.Settings.Row { label = "Name", description = name },
-			ds.Settings.Row { label = "Agent", description = harness },
-			ds.Settings.Row { label = "Projects", description = table.concat(names, ", ") },
-			ds.Settings.Row { label = "At once", description = concurrency },
+			ds.Settings.Row { label = ui.t("bots.wizard.row_name"):get(), description = name },
+			ds.Settings.Row { label = ui.t("bots.wizard.row_agent"):get(), description = harness },
+			ds.Settings.Row {
+				label = ui.t("bots.wizard.row_projects"):get(),
+				description = if #names > 0 then table.concat(names, ", ") else ui.t("bots.wizard.step_projects_empty"):get(),
+			},
+			ds.Settings.Row { label = ui.t("bots.wizard.row_at_once"):get(), description = concurrency },
 		},
 		ui.show(function(): boolean
 			return failed:get() ~= ""
 		end, ds.Callout {
 			tone = "danger",
-			title = "It wasn't made",
+			title = ui.t("bots.wizard.failed_title"):get(),
 			body = failed,
 		}),
 	}
@@ -240,12 +260,14 @@ function M.view(): Node
 	return ds.Dialog {
 		open = open,
 		title = function(): string
-			return string.format("New Bot · %d of %d", step:get(), STEPS)
+			return ui.t("bots.wizard.title", { n = step:get(), total = STEPS }):get()
 		end,
 		size = "md",
 		confirm = {
 			label = function(): string
-				return if step:get() < STEPS then "Continue" else "Make the Bot"
+				return if step:get() < STEPS
+					then ui.t("bots.wizard.continue"):get()
+					else ui.t("bots.wizard.make"):get()
 			end,
 			on_click = advance,
 			busy = function(): boolean
@@ -255,7 +277,7 @@ function M.view(): Node
 				return not valid()
 			end,
 		},
-		cancel = "Cancel",
+		cancel = ui.t("bots.wizard.cancel"):get(),
 		ui.column { gap = "$space.3", w_full = true, table.unpack(bodies) },
 	}
 end

@@ -13,16 +13,16 @@ local M = {}
 
 local function counts(bot: bots.BotSummary): string
 	local parts = {
-		string.format("%d project%s", bot.projectCount, if bot.projectCount == 1 then "" else "s"),
+		ui.t("bots.list.projects", { n = bot.projectCount }):get(),
 	}
 	if bot.runningTickets > 0 then
-		table.insert(parts, string.format("%d running", bot.runningTickets))
+		table.insert(parts, ui.t("bots.list.running", { n = bot.runningTickets }):get())
 	end
 	if bot.todoTickets > 0 then
-		table.insert(parts, string.format("%d to do", bot.todoTickets))
+		table.insert(parts, ui.t("bots.list.todo", { n = bot.todoTickets }):get())
 	end
 	if bot.paused then
-		table.insert(parts, "paused")
+		table.insert(parts, ui.t("bots.list.paused"):get())
 	end
 	return table.concat(parts, " · ")
 end
@@ -36,7 +36,7 @@ local function row(bot: bots.BotSummary): Node
 			gap = "$space.1",
 			items = "center",
 			ds.Button {
-				"Open",
+				ui.t("bots.list.open"):get(),
 				tone = "ghost",
 				size = "sm",
 				disabled = bot.homeChatId == nil,
@@ -47,7 +47,7 @@ local function row(bot: bots.BotSummary): Node
 				end,
 			},
 			ds.Button {
-				"Settings",
+				ui.t("bots.list.settings"):get(),
 				tone = "ghost",
 				size = "sm",
 				on_click = function()
@@ -63,9 +63,14 @@ function M.view(): Node
 		return bots.now:get().state == "ready"
 	end)
 	return ds.Settings.Section {
-		title = "Bots",
+		title = ui.t("bots.list.title"):get(),
 		trail = ds.Button {
-			ui.row { gap = "$space.2", items = "center", ds.Icon { name = "bot", size = 14 }, "New Bot" },
+			ui.row {
+				gap = "$space.2",
+				items = "center",
+				ds.Icon { name = "bot", size = 14 },
+				ui.t("bots.list.new"):get(),
+			},
 			tone = "primary",
 			size = "sm",
 			on_click = function()
@@ -76,10 +81,10 @@ function M.view(): Node
 			return ready:get() and #bots.bots:get() == 0
 		end, ds.EmptyState {
 			icon = "bot",
-			title = "No Bots yet",
-			body = "A Bot keeps its own folder, its own persona and the tickets it works on. Make one, and say what it is for.",
+			title = ui.t("bots.list.empty_title"):get(),
+			body = ui.t("bots.list.empty_body"):get(),
 			action = {
-				label = "New Bot",
+				label = ui.t("bots.list.new"):get(),
 				on_click = function()
 					wizard.open()
 				end,
