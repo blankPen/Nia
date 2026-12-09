@@ -675,6 +675,7 @@ mod tests {
             peers: Vec::new(),
             key_peer: Some(peer.to_owned()),
             key_seed: Some(seed.to_owned()),
+            revoked_groups: Vec::new(),
         };
 
         // The device that opened the group agrees the key with the one that
