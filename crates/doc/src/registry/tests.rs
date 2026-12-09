@@ -3491,6 +3491,181 @@ fn sealed_fields_round_trip_and_repeat_writes_stay_quiet() {
     );
 }
 
+/// A stand-in for the group-key codec: a value sealed under one key cannot
+/// be opened with another — the shape of a group key that was replaced.
+struct Keyed(u8);
+
+impl FieldCodec for Keyed {
+    fn seal(&self, field: &str, value: &Value) -> Value {
+        match value.as_str() {
+            Some(text) => json!(format!("sealed:{}:{field}:{text}", self.0)),
+            None => value.clone(),
+        }
+    }
+
+    fn open(&self, field: &str, value: &Value) -> Value {
+        let prefix = format!("sealed:{}:{field}:", self.0);
+        match value.as_str().and_then(|text| text.strip_prefix(&prefix)) {
+            Some(rest) => json!(rest),
+            // Not our key (or not sealed at all): there is nothing to show.
+            None => Value::Null,
+        }
+    }
+}
+
+/// A clock far in the future: it beats any clock a local write made.
+const LATER: i64 = 4_000_000_000_000;
+
+/// A chat row as the room sends it: the title sealed under `key`.
+fn sealed_row(id: &str, key: u8, title: &str, at: i64) -> RegistryRow {
+    RegistryRow {
+        kind: "chats".into(),
+        id: id.into(),
+        seq: 1,
+        deleted: false,
+        del_hlc: None,
+        fields: [
+            (
+                "title".to_string(),
+                json!(format!("sealed:{key}:title:{title}")),
+            ),
+            ("id".to_string(), json!(id)),
+            ("deviceId".to_string(), json!("dev-b")),
+        ]
+        .into_iter()
+        .collect(),
+        clocks: [("title".to_string(), hlc_by(at, "dev-b"))]
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// A local write stays readable when the group key is replaced: the row
+/// holds the sealed copy, the device holds the plaintext.
+#[test]
+fn a_local_write_stays_readable_after_the_group_key_changes() {
+    use std::sync::Arc;
+
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.set_field_codec(Arc::new(Keyed(1)));
+    doc.upsert_chat(&chat("c1", "dev-a")).expect("upsert");
+    assert_eq!(
+        doc.chat("c1").expect("read").expect("present").title.as_deref(),
+        Some("First chat")
+    );
+    // The room only ever sees the sealed copy.
+    let batches = doc.take_pushable();
+    let set = batches[0].ops[0].set.as_ref().expect("a set");
+    assert_eq!(
+        set.get("title").and_then(Value::as_str),
+        Some("sealed:1:title:First chat")
+    );
+
+    // The group key is replaced: the sealed copy is unreadable from now on.
+    doc.set_field_codec(Arc::new(Keyed(2)));
+    let read_back = doc.chat("c1").expect("read").expect("present");
+    assert_eq!(
+        read_back.title.as_deref(),
+        Some("First chat"),
+        "a local read must not depend on the group key"
+    );
+    assert_eq!(read_back.cwd.as_deref(), Some("/tmp/repo"));
+}
+
+/// A row the room sent stays readable when the group key is replaced — and
+/// a device that never read it has nothing to fall back on.
+#[test]
+fn a_row_from_the_room_stays_readable_after_the_group_key_changes() {
+    use std::sync::Arc;
+
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.set_field_codec(Arc::new(Keyed(1)));
+    assert!(doc.apply_rows(1, vec![sealed_row("c1", 1, "From the room", 10)]));
+    assert_eq!(
+        doc.chat("c1").expect("read").expect("present").title.as_deref(),
+        Some("From the room")
+    );
+
+    // The key is replaced: the room's bytes are unreadable from now on.
+    doc.set_field_codec(Arc::new(Keyed(2)));
+    assert_eq!(
+        doc.chat("c1").expect("read").expect("present").title.as_deref(),
+        Some("From the room"),
+        "a local read must not depend on the group key"
+    );
+
+    // A device that never held the plaintext has nothing to fall back on:
+    // the value only ever existed under the old key.
+    let mut fresh = RegistryDoc::new("dev-b");
+    fresh.set_field_codec(Arc::new(Keyed(2)));
+    assert!(fresh.apply_rows(1, vec![sealed_row("c1", 1, "From the room", 10)]));
+    assert_eq!(
+        fresh.chat("c1").expect("read").expect("present").title.as_deref(),
+        None
+    );
+}
+
+/// A newer write retires the mirrored plaintext: the stale copy must not
+/// stand in for a value this device cannot read.
+#[test]
+fn a_newer_write_retires_the_mirrored_plaintext() {
+    use std::sync::Arc;
+
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.set_field_codec(Arc::new(Keyed(1)));
+    doc.upsert_chat(&chat("c1", "dev-a")).expect("upsert");
+    assert_eq!(
+        doc.chat("c1").expect("read").expect("present").title.as_deref(),
+        Some("First chat")
+    );
+
+    // The room sends a newer title, sealed under a key this device does not
+    // have.
+    assert!(doc.apply_rows(1, vec![sealed_row("c1", 2, "Newer", LATER)]));
+    assert_eq!(
+        doc.chat("c1").expect("read").expect("present").title.as_deref(),
+        None,
+        "a stale plaintext must not be served in place of a newer value"
+    );
+}
+
+/// The mirror is part of the saved replica: it survives a restart, and with
+/// it the local copy of the history.
+#[test]
+fn the_plaintext_mirror_survives_a_save_and_a_load() {
+    use std::sync::Arc;
+
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.set_field_codec(Arc::new(Keyed(1)));
+    doc.upsert_chat(&chat("c1", "dev-a")).expect("upsert");
+    assert_eq!(
+        doc.chat("c1").expect("read").expect("present").title.as_deref(),
+        Some("First chat")
+    );
+
+    // The whole snapshot carries the plaintext with it; the delta carries
+    // what changed after it.
+    let base = doc.to_bytes().expect("snapshot");
+    doc.mark_saved();
+    doc.upsert_chat(&chat("c2", "dev-a")).expect("upsert");
+    let delta = doc.delta_bytes().expect("delta").expect("a delta");
+    doc.mark_saved();
+
+    let (mut loaded, clean) =
+        RegistryDoc::from_saved(&base, &[delta], &[], "dev-a").expect("load");
+    assert!(clean, "the whole chain applied");
+    // The key is replaced while the app is closed.
+    loaded.set_field_codec(Arc::new(Keyed(2)));
+    for id in ["c1", "c2"] {
+        let read_back = loaded.chat(id).expect("read").expect("present");
+        assert_eq!(
+            read_back.title.as_deref(),
+            Some("First chat"),
+            "{id} lost its title across the restart"
+        );
+    }
+}
+
 /// A device that is removed from its group drops the other devices' rows:
 /// they are the group's, not its own.
 ///

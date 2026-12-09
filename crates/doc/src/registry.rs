@@ -143,6 +143,61 @@ pub fn private_field(kind: &str, field: &str) -> bool {
     }
 }
 
+/// One private field's plaintext, as this device holds it, and the clock of
+/// the write it belongs to.
+///
+/// The plaintext is the LOCAL copy of a value the relay only ever sees
+/// sealed. The clock is what says "this plaintext IS that value": a field
+/// written again (a newer clock) invalidates the old plaintext, so a stale
+/// one is never served in place of a newer value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlainField {
+    /// The value as it reads — the plaintext behind the sealed copy.
+    pub value: Value,
+    /// The per-field clock of the row this plaintext belongs to.
+    pub clock: String,
+}
+
+/// The plaintext mirror: kind → id → field → plaintext.
+///
+/// It exists so that reading a chat's title, path or preview on THIS device
+/// never depends on the group key. The registry's rows hold the sealed
+/// copies (the relay's bytes, which the room's content digest is computed
+/// over); the mirror holds the plaintext this device read out of them, and
+/// keeps it across a key change — the whole point: a key that is replaced,
+/// lost, or held by a device this one does not know about must not take the
+/// local history with it.
+pub type PlainMirror = BTreeMap<String, BTreeMap<String, BTreeMap<String, PlainField>>>;
+
+/// The plaintext mirror, and what a save still owes it.
+///
+/// A save carries the mirror of the rows it carries — and of the rows whose
+/// plaintext changed since the last save (a read that opens a sealed value
+/// mirrors it without changing the row itself). `versions` says which rows
+/// those are, `captured` remembers what the pending save carried, so an
+/// acknowledged save clears exactly those — and only those.
+#[derive(Default)]
+struct PlainState {
+    map: PlainMirror,
+    /// When each row's mirrored copy last changed.
+    versions: std::collections::HashMap<(String, String), u64>,
+    /// Bumped on every change.
+    counter: u64,
+    /// What the pending save carried: row → the version it carried.
+    captured: std::collections::HashMap<(String, String), u64>,
+}
+
+/// Whether `opened` is a value the codec really opened: it differs from the
+/// stored bytes, and it is not "nothing".
+///
+/// The check is semantic on purpose. The seal format is the codec's
+/// business (an envelope prefix today, a marker in the tests), and a codec
+/// that cannot open a value answers with `null` — which must never be taken
+/// for the plaintext it stands for.
+fn really_opened(stored: &Value, opened: &Value) -> bool {
+    !opened.is_null() && opened != stored
+}
 
 // ── HLC ─────────────────────────────────────────────────────────────────────
 
@@ -721,6 +776,10 @@ struct PersistedState {
     local_writes: bool,
     rows: Vec<RegistryRow>,
     pending: Vec<PendingBatch>,
+    /// The plaintext mirror (see [`RegistryDoc::plain`]). Additive — older
+    /// snapshots default to empty, and the mirror refills from the rows.
+    #[serde(default)]
+    plain: PlainMirror,
 }
 
 /// What a save of the changes since the previous one holds (see
@@ -737,6 +796,12 @@ struct PersistedDelta {
     local_writes: bool,
     rows: Vec<RegistryRow>,
     pending: Vec<PendingBatch>,
+    /// The plaintext mirror this delta carries: the rows in `rows`, plus the
+    /// rows whose plaintext changed since the last save — the same rows,
+    /// their plaintext, so a delta save keeps the local copy readable
+    /// without the group key.
+    #[serde(default)]
+    plain: PlainMirror,
 }
 
 /// The local registry replica. Pure data — no I/O, no async; the transport
@@ -775,6 +840,16 @@ pub struct RegistryDoc {
     /// Seals user-content fields before they reach a replica the relay sees;
     /// reads open them again ([`FieldCodec`]).
     codec: Arc<dyn FieldCodec>,
+    /// The plaintext behind every private field this device has read or
+    /// written — the LOCAL copy, so a local read never needs the group key.
+    ///
+    /// The rows hold the sealed copies (the relay's bytes; the room's
+    /// content digest is computed over them). This mirror keeps the
+    /// plaintext next to them, keyed by the clock of the write it belongs
+    /// to, so it survives the key being replaced, lost, or held by a device
+    /// this one does not know about — a local read of an old chat must not
+    /// stop working because the group moved on.
+    plain: std::sync::Mutex<PlainState>,
 }
 
 impl RegistryDoc {
@@ -794,6 +869,7 @@ impl RegistryDoc {
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
             digest_cache: std::sync::Mutex::new(None),
             codec: Arc::new(PlainFields),
+            plain: std::sync::Mutex::new(PlainState::default()),
         }
     }
 
@@ -802,10 +878,184 @@ impl RegistryDoc {
     /// Called once the device holds a group key. Rows already stored stay as
     /// they are (possibly plaintext); the cache is rebuilt so the next read
     /// sees the opened values.
+    ///
+    /// The plaintext mirror is KEPT: a new codec (a new group key) must not
+    /// take the local history with it. What the old key sealed is still
+    /// readable here — the mirror already holds its plaintext.
     pub fn set_field_codec(&mut self, codec: Arc<dyn FieldCodec>) {
         self.codec = codec;
         self.touch_everything();
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    // ── the plaintext mirror ───────────────────────────────────────────────
+
+    /// Remember the plaintext of a private field, with the clock of the
+    /// write it belongs to.
+    fn remember_plain(&self, kind: &str, id: &str, field: &str, value: Value, clock: &str) {
+        let mut plain = self
+            .plain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plain.counter += 1;
+        let version = plain.counter;
+        plain.versions.insert((kind.to_owned(), id.to_owned()), version);
+        plain
+            .map
+            .entry(kind.to_owned())
+            .or_default()
+            .entry(id.to_owned())
+            .or_default()
+            .insert(
+                field.to_owned(),
+                PlainField {
+                    value,
+                    clock: clock.to_owned(),
+                },
+            );
+    }
+
+    /// The plaintext this device holds for a private field — but only when it
+    /// belongs to the very value the row holds (the same clock).
+    fn remembered_plain(
+        &self,
+        kind: &str,
+        id: &str,
+        field: &str,
+        clock: &str,
+    ) -> Option<Value> {
+        let plain = self
+            .plain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plain
+            .map
+            .get(kind)
+            .and_then(|ids| ids.get(id))
+            .and_then(|fields| fields.get(field))
+            .filter(|entry| entry.clock == clock)
+            .map(|entry| entry.value.clone())
+    }
+
+    /// Replace a row's mirrored plaintext wholesale (a save that carries it).
+    fn set_plain_row(&self, kind: &str, id: &str, fields: BTreeMap<String, PlainField>) {
+        let mut plain = self
+            .plain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let by_id = plain.map.entry(kind.to_owned()).or_default();
+        if fields.is_empty() {
+            by_id.remove(id);
+        } else {
+            by_id.insert(id.to_owned(), fields);
+        }
+    }
+
+    /// Forget a row's mirrored plaintext: the row is gone (a delete, or a
+    /// group's rows leaving with its membership) and its content must not
+    /// outlive it on this device.
+    fn forget_plain(&self, kind: &str, id: &str) {
+        let mut plain = self
+            .plain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ids) = plain.map.get_mut(kind) {
+            ids.remove(id);
+            if ids.is_empty() {
+                plain.map.remove(kind);
+            }
+        }
+        plain.versions.remove(&(kind.to_owned(), id.to_owned()));
+    }
+
+    /// The whole mirror, as a whole save carries it.
+    ///
+    /// A whole save carries every row, so everything the mirror holds goes
+    /// with it: the rows it owes are saved with it.
+    fn plain_snapshot(&self) -> PlainMirror {
+        let mut plain = self
+            .plain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plain.captured = plain.versions.clone();
+        plain.map.clone()
+    }
+
+    /// The mirror a delta save carries: the rows it carries, plus the rows
+    /// whose plaintext changed since the last save (a read that opened a
+    /// sealed value mirrors it without changing the row).
+    fn plain_for_save(&self, rows: &[RegistryRow]) -> PlainMirror {
+        let mut plain = self
+            .plain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut keys: HashSet<(String, String)> = rows
+            .iter()
+            .map(|row| (row.kind.clone(), row.id.clone()))
+            .collect();
+        keys.extend(plain.versions.keys().cloned());
+        let mut out = PlainMirror::new();
+        for (kind, id) in keys {
+            let fields = plain
+                .map
+                .get(&kind)
+                .and_then(|ids| ids.get(&id))
+                .cloned()
+                .unwrap_or_default();
+            out.entry(kind).or_default().insert(id, fields);
+        }
+        plain.captured = plain.versions.clone();
+        out
+    }
+
+    /// The value of a private field as this device reads it.
+    ///
+    /// The mirror first: the plaintext this device already holds, when it is
+    /// the very value the row holds. Otherwise the sealed value is opened
+    /// now — with whatever key this device has — and the result is mirrored,
+    /// so the next read (and every later one) needs no key at all.
+    fn private_value(
+        &self,
+        kind: &str,
+        id: &str,
+        field: &str,
+        stored: &Value,
+        clock: &str,
+    ) -> Value {
+        if let Some(value) = self.remembered_plain(kind, id, field, clock) {
+            return value;
+        }
+        let opened = self.codec.open(field, stored);
+        if really_opened(stored, &opened) {
+            self.remember_plain(kind, id, field, opened.clone(), clock);
+        }
+        opened
+    }
+
+    /// Mirror the plaintext behind every sealed private field of a row this
+    /// device can open (with the key it holds now).
+    ///
+    /// A value sealed under a key this device does not have stays
+    /// unreadable — that is the one thing the group key cannot fix. It is
+    /// kept as the sealed envelope, not as a wrong value.
+    fn remember_row_plain(&self, row: &RegistryRow) {
+        for (field, value) in &row.fields {
+            if !private_field(&row.kind, field) {
+                continue;
+            }
+            let clock = row.clocks.get(field).map(String::as_str).unwrap_or("");
+            // Already mirrored for this very write: nothing to open again.
+            if self
+                .remembered_plain(&row.kind, &row.id, field, clock)
+                .is_some()
+            {
+                continue;
+            }
+            let opened = self.codec.open(field, value);
+            if really_opened(value, &opened) {
+                self.remember_plain(&row.kind, &row.id, field, opened, clock);
+            }
+        }
     }
 
     // ── change tracking ─────────────────────────────────────────────────────
@@ -979,6 +1229,7 @@ impl RegistryDoc {
     /// device's rows away from everybody.
     pub fn drop_foreign_rows(&mut self, device_id: &str) -> usize {
         let mut dropped = 0;
+        let mut gone: Vec<(String, String)> = Vec::new();
         for kind in [KIND_CHATS, KIND_SESSIONS] {
             let Some(rows) = self.authoritative.get_mut(kind) else {
                 continue;
@@ -995,8 +1246,13 @@ impl RegistryDoc {
                 .collect();
             for id in &foreign {
                 rows.remove(id);
+                gone.push((kind.to_string(), id.clone()));
             }
             dropped += foreign.len();
+        }
+        // The plaintext behind those rows leaves with them.
+        for (kind, id) in &gone {
+            self.forget_plain(kind, id);
         }
         if dropped > 0 {
             // A removal is not a row delta: only a whole snapshot can record
@@ -1027,6 +1283,7 @@ impl RegistryDoc {
             local_writes: self.local_writes,
             rows,
             pending: self.pending.clone(),
+            plain: self.plain_snapshot(),
         };
         Ok(serde_json::to_vec(&state)?)
     }
@@ -1041,7 +1298,7 @@ impl RegistryDoc {
         let Some(unsaved) = &self.unsaved else {
             return Ok(None);
         };
-        let rows = unsaved
+        let rows: Vec<RegistryRow> = unsaved
             .iter()
             .filter_map(|(kind, id)| self.authoritative.get(kind)?.get(id).cloned())
             .collect();
@@ -1052,6 +1309,7 @@ impl RegistryDoc {
             gc_floor: self.gc_floor,
             clock: self.clock.clone(),
             local_writes: self.local_writes,
+            plain: self.plain_for_save(&rows),
             rows,
             pending: self.pending.clone(),
         };
@@ -1061,6 +1319,18 @@ impl RegistryDoc {
     /// A save (whole or delta) recorded everything up to now.
     pub fn mark_saved(&mut self) {
         self.unsaved = Some(HashSet::new());
+        let mut plain = self
+            .plain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The rows the save carried are saved; a row whose plaintext changed
+        // again since is still owed and goes with the next save.
+        let captured = std::mem::take(&mut plain.captured);
+        for (key, version) in captured {
+            if plain.versions.get(&key) == Some(&version) {
+                plain.versions.remove(&key);
+            }
+        }
     }
 
     /// The replica a whole snapshot plus its saved deltas hold. `chain` is
@@ -1143,6 +1413,12 @@ impl RegistryDoc {
         for row in delta.rows {
             self.put_authoritative(row);
         }
+        // The rows' plaintext, as saved: it outlives the key that sealed it.
+        for (kind, ids) in delta.plain {
+            for (id, fields) in ids {
+                self.set_plain_row(&kind, &id, fields);
+            }
+        }
         self.cache_mut().touch_all();
     }
 
@@ -1175,6 +1451,13 @@ impl RegistryDoc {
         doc.gc_floor = state.gc_floor;
         doc.clock = state.clock;
         doc.local_writes = state.local_writes;
+        // The plaintext mirror comes back with the snapshot: the local copy
+        // of every private field stays readable without the group key.
+        for (kind, ids) in state.plain {
+            for (id, fields) in ids {
+                doc.set_plain_row(&kind, &id, fields);
+            }
+        }
         // A batch in the snapshot was written before the relay's body cap
         // existed (or by a client that did not know it), so it can be over
         // it. Re-chunk it here — see [`RegistryDoc::push_batch_unchecked`].
@@ -1258,6 +1541,13 @@ impl RegistryDoc {
                 if !incoming.get(kind).is_some_and(|m| m.contains_key(id)) {
                     seed.push(row_to_seed_op(row));
                 }
+            }
+        }
+        // The room's rows replace the local ones: mirror their plaintext
+        // while this device can still open them.
+        for rows in incoming.values() {
+            for row in rows.values() {
+                self.remember_row_plain(row);
             }
         }
         self.authoritative = incoming;
@@ -1345,6 +1635,17 @@ impl RegistryDoc {
 
     fn put_authoritative(&mut self, row: RegistryRow) {
         self.touch_row(&row.kind, &row.id);
+        if row.deleted {
+            // A tombstone keeps no content, and neither does the mirror: a
+            // deleted chat must leave nothing of itself on this device.
+            self.forget_plain(&row.kind, &row.id);
+        } else {
+            // A row the room holds arrives sealed: mirror the plaintext
+            // behind it now, while this device can still open it. That
+            // plaintext is what keeps the row readable here after the key
+            // moves on.
+            self.remember_row_plain(&row);
+        }
         self.authoritative
             .entry(row.kind.clone())
             .or_default()
@@ -1620,12 +1921,22 @@ impl RegistryDoc {
         // Local writes carry plaintext; the replica stores what the relay
         // will see, so user content is sealed right here. Remote ops arrive
         // already sealed and are applied untouched.
+        let hlc = self.next_hlc();
         for (field, value) in set.iter_mut() {
             if private_field(kind, field) {
-                *value = self.codec.seal(field, value);
+                let sealed = self.codec.seal(field, value);
+                // The plaintext stays on this device: a local read of it must
+                // not depend on the group key (see `private_value`). Only a
+                // value the codec really sealed needs a copy — one that
+                // travels as it is is already readable in the row, and one
+                // the codec hid (a member without its key) is not in the row
+                // at all.
+                if !sealed.is_null() && sealed != *value {
+                    self.remember_plain(kind, id, field, value.clone(), &hlc);
+                }
+                *value = sealed;
             }
         }
-        let hlc = self.next_hlc();
         self.enqueue_ops(vec![RowOp {
             kind: kind.to_string(),
             id: id.to_string(),
@@ -1659,7 +1970,12 @@ impl RegistryDoc {
                     .unwrap_or(&Value::Null);
                 // Stored values are sealed; compare against the plaintext the
                 // seal represents, or every write would look like a change.
-                let now = self.codec.open(key, stored);
+                let clock = current
+                    .as_ref()
+                    .and_then(|row| row.clocks.get(key))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let now = self.private_value(kind, id, key, stored, clock);
                 !same(key, &now, value)
             })
             .collect();
@@ -1759,7 +2075,8 @@ impl RegistryDoc {
         let mut fields = row.fields.clone();
         for (field, value) in fields.iter_mut() {
             if private_field(kind, field) {
-                *value = self.codec.open(field, value);
+                let clock = row.clocks.get(field).map(String::as_str).unwrap_or("");
+                *value = self.private_value(kind, &row.id, field, value, clock);
             }
         }
         Value::Object(fields.into_iter().collect())
@@ -1802,7 +2119,9 @@ impl RegistryDoc {
                 .overlay_rows(kind)
                 .iter()
                 .filter_map(|row| {
-                    let value = Value::Object(row.fields.clone().into_iter().collect());
+                    // The same read path the cache uses: private fields
+                    // opened (or mirrored), so both sides see one value.
+                    let value = self.row_value(kind, row);
                     serde_json::from_value::<R>(value)
                         .ok()
                         .map(|parsed| format!("{:?}", convert(parsed)))
@@ -2649,12 +2968,23 @@ impl RegistryDoc {
         }
         let count = ops.len();
         // Migrated rows carry the same user content as live ones, so they
-        // leave this device sealed too.
+        // leave this device sealed too — and their plaintext stays here, so
+        // the migrated history is readable without the group key.
         for op in &mut ops {
             if let Some(set) = op.set.as_mut() {
                 for (field, value) in set.iter_mut() {
                     if private_field(&op.kind, field) {
-                        *value = self.codec.seal(field, value);
+                        let sealed = self.codec.seal(field, value);
+                        if !sealed.is_null() && sealed != *value {
+                            self.remember_plain(
+                                &op.kind,
+                                &op.id,
+                                field,
+                                value.clone(),
+                                &op.hlc,
+                            );
+                        }
+                        *value = sealed;
                     }
                 }
             }
