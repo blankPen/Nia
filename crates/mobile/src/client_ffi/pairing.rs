@@ -34,6 +34,13 @@ use super::types::{CoreError, CoreResult};
 /// The pairing state file, next to the device identity.
 const PAIRING_FILE: &str = "pairing.json";
 
+/// The file the platform's own name for this device is kept in: its model
+/// ("iPhone 15 Pro"), which is the name until the user sets one.
+const MODEL_FILE: &str = "device-model";
+
+/// How long a device's name may be (the relay's rule, mirrored).
+const NAME_LEN: usize = 64;
+
 // ── records ────────────────────────────────────────────────────────────────
 
 /// This device's pairing state.
@@ -176,9 +183,55 @@ fn random_group_id() -> String {
     hex_encode(&bytes)
 }
 
-/// The name other devices see for this one.
-fn device_name() -> String {
-    nia_env::var("DEVICE_NAME").unwrap_or_else(|| "device".to_owned())
+/// The name other devices see for this one: the one the user set, else the
+/// one the platform gave (the phone's model), else the environment's.
+fn device_name(identity_dir: &Path) -> String {
+    model_name(identity_dir)
+        .unwrap_or_else(|| nia_env::var("DEVICE_NAME").unwrap_or_else(|| "device".to_owned()))
+}
+
+/// The name the platform gave this device (its model), if it said one.
+fn model_name(identity_dir: &Path) -> Option<String> {
+    std::fs::read_to_string(identity_dir.join(MODEL_FILE))
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+/// Keep a piece of text beside the identity, owner-readable only.
+fn write_private(identity_dir: &Path, file: &str, text: &str) -> CoreResult<()> {
+    let path = identity_dir.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| CoreError::Storage {
+            message: format!("could not create the identity directory: {err}"),
+        })?;
+    }
+    std::fs::write(&path, format!("{text}\n")).map_err(|err| CoreError::Storage {
+        message: format!("could not write {file}: {err}"),
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// A name the platform offered, made fit to be shown: trimmed, without
+/// control characters, and no longer than the relay allows.
+///
+/// Forgiving on purpose: the model is a default, and a default is not worth
+/// failing over.
+fn sanitize_name(name: &str) -> Option<String> {
+    let name: String = name
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    Some(name.chars().take(NAME_LEN).collect())
 }
 
 fn now_secs() -> i64 {
@@ -237,10 +290,31 @@ pub fn pairing_device(identity_dir: String, _relay_url: String) -> CoreResult<Pa
     let state = read_state(&dir);
     Ok(PairingDevice {
         device_id: device.device_id().to_owned(),
-        name: device_name(),
+        name: device_name(&dir),
         paired: state.group_id.is_some() && state.group_key.is_some(),
         group_id: state.group_id.clone(),
     })
+}
+
+/// The name this device goes by until the user sets one: the platform's own
+/// name for it (its model), so the other devices see "iPhone 15 Pro" rather
+/// than "device".
+///
+/// It never replaces a name the user set, and it never fails the app over a
+/// model it cannot make sense of.
+#[uniffi::export]
+pub fn pairing_set_default_name(identity_dir: String, name: String) -> CoreResult<()> {
+    let dir = PathBuf::from(identity_dir);
+    let Some(name) = sanitize_name(&name) else {
+        return Ok(());
+    };
+    // The platform asks on every launch, and the answer only changes when the
+    // hardware does: rewriting an unchanged file every time is a write on
+    // startup for nothing.
+    if model_name(&dir).as_deref() == Some(name.as_str()) {
+        return Ok(());
+    }
+    write_private(&dir, MODEL_FILE, &name)
 }
 
 /// Open a group with a six-digit match code, to read out or type in.
@@ -269,6 +343,7 @@ pub async fn pairing_new_code(
     // code opening a second, orphaned group.
     state.opening_group = Some(group_id.clone());
     write_state(&dir, &state)?;
+    let name = device_name(&dir);
     on_runtime({
         let device = device.clone();
         let code = code.clone();
@@ -280,7 +355,7 @@ pub async fn pairing_new_code(
                 &code,
                 &salt,
                 &group_id,
-                Some(&device_name()),
+                Some(&name),
             )
             .await
             .map_err(|err| {
@@ -321,10 +396,11 @@ pub async fn pairing_join(
             message: format!("that is not a match code: {err}"),
         }
     })?;
+    let name = device_name(&dir);
     let receipt = on_runtime({
         let device = device.clone();
         async move {
-            zc::pairing::join_group(&relay_url, &parsed, &device, Some(&device_name()))
+            zc::pairing::join_group(&relay_url, &parsed, &device, Some(&name))
                 .await
                 .map_err(|err| {
                     // A lost answer is not a refusal: the join may have
@@ -453,7 +529,7 @@ pub async fn pairing_collect(
     }
     Ok(PairingDevice {
         device_id: device.device_id().to_owned(),
-        name: device_name(),
+        name: device_name(&dir),
         paired: state.group_id.is_some() && state.group_key.is_some(),
         group_id: state.group_id.clone(),
     })
@@ -747,5 +823,16 @@ mod tests {
         let spoken = zc::pairing::MatchCode::parse(&format!(" {} ", code.as_str()))
             .expect("the code parses");
         assert_eq!(spoken, code);
+    }
+
+    /// The model's name is a default: it is worth less than the user's, so it
+    /// is made to fit rather than refused.
+    #[test]
+    fn a_models_name_is_made_to_fit() {
+        assert_eq!(sanitize_name("  Pixel 8 Pro  ").as_deref(), Some("Pixel 8 Pro"));
+        assert_eq!(sanitize_name("Pixel\n8").as_deref(), Some("Pixel8"));
+        assert_eq!(sanitize_name("   "), None, "nothing to say");
+        let long = sanitize_name(&"x".repeat(NAME_LEN + 10)).expect("a name");
+        assert_eq!(long.chars().count(), NAME_LEN, "it is cut to fit");
     }
 }

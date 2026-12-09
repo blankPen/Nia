@@ -150,6 +150,10 @@ final class AppModel {
     var isDemo: Bool { client?.isDemo() ?? false }
 
     init() {
+        // The name the other devices see this one by, until the user sets
+        // one: the phone's model. It sits beside the identity, so it is
+        // there before the first pairing reports a name.
+        try? pairingSetDefaultName(identityDir: Self.identityDir.path, name: DeviceModel.name)
         // Online/offline + interface changes cut sync backoff short.
         path.pathUpdateHandler = { [weak self] p in
             // What a direct connection's path depends on: the interfaces in

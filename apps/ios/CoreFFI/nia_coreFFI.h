@@ -1618,6 +1618,11 @@ uint64_t uniffi_nia_mobile_fn_func_pairing_peers(RustBuffer identity_dir, RustBu
 uint64_t uniffi_nia_mobile_fn_func_pairing_revoke(RustBuffer identity_dir, RustBuffer relay_url, RustBuffer device_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_SET_DEFAULT_NAME
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_SET_DEFAULT_NAME
+void uniffi_nia_mobile_fn_func_pairing_set_default_name(RustBuffer identity_dir, RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_UNPAIR
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_UNPAIR
 void uniffi_nia_mobile_fn_func_pairing_unpair(RustBuffer identity_dir, RustCallStatus *_Nonnull out_status
@@ -2036,6 +2041,12 @@ uint16_t uniffi_nia_mobile_checksum_func_pairing_peers(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_REVOKE
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_REVOKE
 uint16_t uniffi_nia_mobile_checksum_func_pairing_revoke(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_SET_DEFAULT_NAME
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_SET_DEFAULT_NAME
+uint16_t uniffi_nia_mobile_checksum_func_pairing_set_default_name(void
     
 );
 #endif

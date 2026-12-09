@@ -20488,6 +20488,22 @@ public func pairingRevoke(identityDir: String, relayUrl: String, deviceId: Strin
         )
 }
 /**
+ * The name this device goes by until the user sets one: the platform's own
+ * name for it (its model), so the other devices see "iPhone 15 Pro" rather
+ * than "device".
+ *
+ * It never replaces a name the user set, and it never fails the app over a
+ * model it cannot make sense of.
+ */
+public func pairingSetDefaultName(identityDir: String, name: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_nia_mobile_fn_func_pairing_set_default_name(
+        FfiConverterString.lower(identityDir),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+}
+}
+/**
  * Leave the group: this device keeps its identity and its local data, and
  * is local-only again.
  */
@@ -20688,6 +20704,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_func_pairing_revoke() != 25084) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nia_mobile_checksum_func_pairing_set_default_name() != 41347) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_func_pairing_unpair() != 26903) {
