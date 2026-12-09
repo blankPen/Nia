@@ -254,14 +254,21 @@ end
 
 local STEPS_VIEW = { step_name, step_soul, step_brain, step_projects, step_limits, step_done }
 
+-- (Every step is the same height: the dialog keeps its size as it goes, so
+-- its buttons stay where they are and a step's key never lands somewhere
+-- else.)
+local BODY_H = 230
+
 function M.view(): Node
-	local bodies = {}
-	for i, view in STEPS_VIEW do
-		local at = i
-		table.insert(bodies, ui.show(function(): boolean
-			return step:get() == at
-		end, view()))
-	end
+	local body = ui.presence(function(): number
+		return step:get()
+	end, function(): Node
+		return ui.column {
+			w_full = true,
+			h = BODY_H,
+			STEPS_VIEW[step:get()](),
+		}
+	end)
 	return ds.Dialog {
 		open = open,
 		title = function(): string
@@ -286,7 +293,7 @@ function M.view(): Node
 			end,
 		},
 		cancel = ui.t("bots.wizard.cancel"):get(),
-		ui.column { gap = "$space.3", w_full = true, table.unpack(bodies) },
+		ui.column { gap = "$space.3", w_full = true, body },
 	}
 end
 
