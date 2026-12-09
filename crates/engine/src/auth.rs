@@ -147,16 +147,6 @@ struct AuthInner {
     /// fresh connection to its room, and each failure an error the user saw
     /// for a link that was working all along.
     announced: Mutex<Option<(Option<String>, Option<Vec<u8>>)>>,
-    /// The boundary of the runtime this auth serves, recorded when that
-    /// runtime was assembled ([`crate::Engine::assemble_runtime`]); `None`
-    /// until then.
-    ///
-    /// Auth can change while a runtime is alive (this device may leave or
-    /// join a group), but the boundary cannot — see [`nia_proto::WorkspaceScope`].
-    /// It lives here so a service that talks to the relay directly, outside
-    /// the (absent) local link, still knows whether it may: see
-    /// [`Auth::may_write_to_relay`].
-    workspace_scope: Mutex<Option<nia_proto::WorkspaceScope>>,
 }
 
 /// The auth service — cheap to clone by `Arc`.
@@ -209,7 +199,6 @@ impl Auth {
                 state_tx,
                 token_tx,
                 announced: Mutex::new(None),
-                workspace_scope: Mutex::new(None),
             }),
         }
     }
@@ -369,47 +358,41 @@ impl Auth {
 
     /// Leave the group on this device (the identity and local data stay).
     ///
-    /// Awaits the relay's leave so its peers learn the device is gone; a relay
-    /// that is unreachable is not fatal — the local leave still happens. A
-    /// local runtime does not write online at all (see
-    /// [`Auth::may_write_to_relay`]).
+    /// The local half lands first and the call returns: clearing the group
+    /// must never wait on the relay. Telling the relay runs detached
+    /// afterwards — leaving the group *is* a relay interaction, so a local
+    /// runtime tells the relay too (decided 2026-12-09); what it must never
+    /// do is let the relay decide how or when the leave finishes. An
+    /// unreachable relay costs a warning, nothing else.
     pub async fn pairing_unpair(&self) -> Result<(), EngineError> {
         let pairing = self.pairing_service()?;
-        if self.may_write_to_relay()
-            && let Err(error) = pairing.notify_leave().await
-        {
-            tracing::warn!(%error, "pairing: the relay did not record this device's leave");
-        }
         pairing.unpair().map_err(crate::pairing::engine_error)?;
         self.announce_pairing();
+        self.notify_leave_in_background();
         Ok(())
     }
 
-    /// Record the boundary of the runtime this auth serves.
+    /// Tell the relay this device left, on its own task.
     ///
-    /// Called once, when the runtime is assembled from the scope
-    /// [`crate::Engine::initial_workspace_scope`] captured; all clones of this
-    /// auth share it.
-    pub fn set_workspace_scope(&self, scope: nia_proto::WorkspaceScope) {
-        *lock(&self.inner.workspace_scope) = Some(scope);
-    }
-
-    /// Whether this auth may write to the relay.
-    ///
-    /// A local runtime may not: it is assembled without a link (every chat
-    /// stays on this device) and must behave as offline for *every* relay
-    /// write, including the ones a service makes over its own HTTP client
-    /// rather than the link. A sign-out that left the group online was
-    /// exactly that leak.
-    ///
-    /// An auth with no recorded boundary is not a captured local runtime —
-    /// `nia logout` builds one and leaves the group in a single command — so
-    /// it keeps telling the relay.
-    fn may_write_to_relay(&self) -> bool {
-        !matches!(
-            *lock(&self.inner.workspace_scope),
-            Some(nia_proto::WorkspaceScope::Local)
-        )
+    /// Best effort by design: no retry queue, no blocking the caller, and the
+    /// request needs no group id (the device's own auth is enough), so it is
+    /// safe to run after the group is already gone from this device. A relay
+    /// that is down or slow — a local runtime's relay often is — only costs a
+    /// warning. This is the one online write a local runtime is allowed to
+    /// make: leaving the group is exactly a conversation with the relay, and
+    /// it must stay a conversation that cannot slow the local leave down.
+    fn notify_leave_in_background(&self) {
+        let Some(pairing) = self.inner.pairing.clone() else {
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            if let Err(error) = pairing.notify_leave().await {
+                tracing::warn!(%error, "pairing: the relay did not record this device's leave");
+            }
+        });
     }
 
     /// Whether this device keeps its chats local while signed in
@@ -472,29 +455,6 @@ impl Auth {
         // Pairing has no session to sign out of: leaving the group is the
         // operation. The identity stays, so re-pairing keeps local data.
         if let Some(pairing) = &self.inner.pairing {
-            // Tell the relay the device is leaving before forgetting the
-            // group locally: another device then learns it is gone. Best
-            // effort — a relay that is down must not stop a sign-out, and the
-            // notification needs no group id (the device's own auth is
-            // enough), so it's safe to run detached.
-            //
-            // Only a runtime that may talk to the relay does this. A local
-            // runtime has no link to the relay and keeps every byte of the
-            // group on this device: it leaves the group locally and stays
-            // offline (see `Auth::may_write_to_relay`).
-            if self.may_write_to_relay()
-                && let Ok(handle) = tokio::runtime::Handle::try_current()
-            {
-                let pairing = pairing.clone();
-                handle.spawn(async move {
-                    if let Err(error) = pairing.notify_leave().await {
-                        tracing::warn!(
-                            %error,
-                            "pairing: the relay did not record this device's leave"
-                        );
-                    }
-                });
-            }
             if let Err(err) = pairing.unpair() {
                 tracing::warn!(error = %err, "pairing: could not clear the group on disk");
             }
@@ -502,6 +462,11 @@ impl Auth {
             self.inner
                 .token_tx
                 .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+            // Tell the relay the device is leaving so another device then
+            // learns it is gone — detached, after the local leave, so a relay
+            // that is down or slow changes nothing here (decided 2026-12-09:
+            // even a local runtime tells the relay, it just never waits on it).
+            self.notify_leave_in_background();
         }
     }
 }

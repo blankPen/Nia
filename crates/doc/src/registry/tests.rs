@@ -3251,6 +3251,40 @@ fn a_full_replace_needs_a_whole_save() {
     assert!(doc.delta_bytes().unwrap().is_some());
 }
 
+/// A save written whole clears only what its snapshot carried: a row written
+/// after the snapshot stays owed and goes with the next delta.
+///
+/// `mark_saved_at(&None)` is the whole-save case — `workspace_host` writes the
+/// replica outside its lock, so a row can change while the disk is writing,
+/// and the save must not claim it (that would drop the write from every
+/// future save until the next full rewrite).
+#[test]
+fn a_whole_save_keeps_rows_written_after_its_snapshot() {
+    let mut doc = RegistryDoc::new("host");
+    // Local writes fold into the authoritative rows at once, so a row write
+    // is a row change here (a grid-held row waits for the room instead).
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("c1", "host")).unwrap();
+    doc.mark_saved();
+    // The save went out whole (`None` mark) and this row landed afterwards.
+    doc.upsert_chat(&chat("c2", "host")).unwrap();
+    doc.mark_saved_at(&None);
+    let owed: std::collections::HashSet<(String, String)> = [("chats".to_string(), "c2".to_string())]
+        .into_iter()
+        .collect();
+    assert_eq!(
+        doc.unsaved_mark(),
+        Some(owed),
+        "a whole save must not claim a row written after its snapshot"
+    );
+    assert!(
+        doc.delta_bytes().unwrap().is_some(),
+        "the later row goes with the next delta"
+    );
+    doc.mark_saved();
+    assert_eq!(doc.unsaved_mark(), Some(std::collections::HashSet::new()));
+}
+
 /// A delta that doesn't decode ends the chain: what follows contributes its
 /// pending writes (nothing else holds them), not its rows or cursor, and
 /// the load says the next save should be whole.
