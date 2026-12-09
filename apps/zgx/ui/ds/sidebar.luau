@@ -2307,7 +2307,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				end
 				return row {
 					name = title,
-					class = "plugin-page-row",
+					-- (A plugin's page, unless it says which row it is: Nia's
+					-- own pages ride this list too.)
+					class = now:peek().class or "plugin-page-row",
 					lead = ui.presence(function(): string
 						return now:get().icon or "widget"
 					end, function(icon: string): Node

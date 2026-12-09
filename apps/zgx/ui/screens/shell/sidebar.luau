@@ -532,20 +532,21 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	-- and the workers its tickets run in stand under it (a chat a Bot owns
 	-- is in its group, wherever its project would put it).
 	local bot_groups: { ds.SidebarProject } = {}
+	local bot_by_id: { [string]: ds.SidebarProject } = {}
 	local bot_of: { [string]: ds.SidebarProject } = {}
 	for _, bot in bots.bots:get() do
 		local group: ds.SidebarProject = { id = `bot:{bot.id}`, name = bot.name, icon = "bot", sessions = {} }
-		bot_groups[bot.id] = group
+		bot_by_id[bot.id] = group
 		table.insert(bot_groups, group)
 	end
 	for _, bot in bots.bots:get() do
-		local group = bot_groups[bot.id]
+		local group = bot_by_id[bot.id]
 		if group and bot.homeChatId then
 			bot_of[bot.homeChatId] = group
 		end
 	end
 	for _, ticket in bots.tickets:get() do
-		local group = bot_groups[ticket.botId]
+		local group = bot_by_id[ticket.botId]
 		if group and ticket.workerChatId then
 			bot_of[ticket.workerChatId] = group
 		end
@@ -1794,7 +1795,7 @@ end
 local BOTS_PAGE = "bots"
 local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local sidebar_pages = ui.computed(function(): { any }
-	local out: { any } = { { plugin = BOTS_PAGE, id = "all", title = ui.t("bots.title"):get(), icon = "bot" } }
+	local out: { any } = { { plugin = BOTS_PAGE, id = "all", class = "bots-page-row", title = ui.t("bots.title"):get(), icon = "bot" } }
 	for _, page in plugin_pages:get() do
 		if page.plugin ~= BOTS_PAGE then
 			table.insert(out, page)
