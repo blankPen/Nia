@@ -1104,6 +1104,10 @@ impl Engine {
         profile: EngineProfile,
         lock: Option<InstanceLock>,
     ) -> anyhow::Result<EngineRuntime> {
+        // The runtime's boundary is fixed here, and services that talk to the
+        // relay directly (the leave notice) read it back from the auth: a
+        // local runtime must not write online at all.
+        auth.set_workspace_scope(profile.scope());
         let edge_enabled = match profile.scope() {
             WorkspaceScope::Local => false,
             WorkspaceScope::Synced => {

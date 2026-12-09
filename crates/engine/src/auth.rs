@@ -147,6 +147,16 @@ struct AuthInner {
     /// fresh connection to its room, and each failure an error the user saw
     /// for a link that was working all along.
     announced: Mutex<Option<(Option<String>, Option<Vec<u8>>)>>,
+    /// The boundary of the runtime this auth serves, recorded when that
+    /// runtime was assembled ([`crate::Engine::assemble_runtime`]); `None`
+    /// until then.
+    ///
+    /// Auth can change while a runtime is alive (this device may leave or
+    /// join a group), but the boundary cannot — see [`nia_proto::WorkspaceScope`].
+    /// It lives here so a service that talks to the relay directly, outside
+    /// the (absent) local link, still knows whether it may: see
+    /// [`Auth::may_write_to_relay`].
+    workspace_scope: Mutex<Option<nia_proto::WorkspaceScope>>,
 }
 
 /// The auth service — cheap to clone by `Arc`.
@@ -199,6 +209,7 @@ impl Auth {
                 state_tx,
                 token_tx,
                 announced: Mutex::new(None),
+                workspace_scope: Mutex::new(None),
             }),
         }
     }
@@ -359,15 +370,46 @@ impl Auth {
     /// Leave the group on this device (the identity and local data stay).
     ///
     /// Awaits the relay's leave so its peers learn the device is gone; a relay
-    /// that is unreachable is not fatal — the local leave still happens.
+    /// that is unreachable is not fatal — the local leave still happens. A
+    /// local runtime does not write online at all (see
+    /// [`Auth::may_write_to_relay`]).
     pub async fn pairing_unpair(&self) -> Result<(), EngineError> {
         let pairing = self.pairing_service()?;
-        if let Err(error) = pairing.notify_leave().await {
+        if self.may_write_to_relay()
+            && let Err(error) = pairing.notify_leave().await
+        {
             tracing::warn!(%error, "pairing: the relay did not record this device's leave");
         }
         pairing.unpair().map_err(crate::pairing::engine_error)?;
         self.announce_pairing();
         Ok(())
+    }
+
+    /// Record the boundary of the runtime this auth serves.
+    ///
+    /// Called once, when the runtime is assembled from the scope
+    /// [`crate::Engine::initial_workspace_scope`] captured; all clones of this
+    /// auth share it.
+    pub fn set_workspace_scope(&self, scope: nia_proto::WorkspaceScope) {
+        *lock(&self.inner.workspace_scope) = Some(scope);
+    }
+
+    /// Whether this auth may write to the relay.
+    ///
+    /// A local runtime may not: it is assembled without a link (every chat
+    /// stays on this device) and must behave as offline for *every* relay
+    /// write, including the ones a service makes over its own HTTP client
+    /// rather than the link. A sign-out that left the group online was
+    /// exactly that leak.
+    ///
+    /// An auth with no recorded boundary is not a captured local runtime —
+    /// `nia logout` builds one and leaves the group in a single command — so
+    /// it keeps telling the relay.
+    fn may_write_to_relay(&self) -> bool {
+        !matches!(
+            *lock(&self.inner.workspace_scope),
+            Some(nia_proto::WorkspaceScope::Local)
+        )
     }
 
     /// Whether this device keeps its chats local while signed in
@@ -435,7 +477,14 @@ impl Auth {
             // effort — a relay that is down must not stop a sign-out, and the
             // notification needs no group id (the device's own auth is
             // enough), so it's safe to run detached.
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            //
+            // Only a runtime that may talk to the relay does this. A local
+            // runtime has no link to the relay and keeps every byte of the
+            // group on this device: it leaves the group locally and stays
+            // offline (see `Auth::may_write_to_relay`).
+            if self.may_write_to_relay()
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
                 let pairing = pairing.clone();
                 handle.spawn(async move {
                     if let Err(error) = pairing.notify_leave().await {
