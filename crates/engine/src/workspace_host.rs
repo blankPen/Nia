@@ -1549,43 +1549,6 @@ impl WorkspaceHostInner {
         self.changed_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
-    /// The rows of other devices, dropped while this device is in no group.
-    ///
-    /// Being removed from a group is the relay's decision; this device
-    /// learns of it when the pairing refresh finds it out of the group. What
-    /// is left behind then are the group's rows — the other devices'
-    /// conversations and sessions — which are not this device's own work,
-    /// and which it has no business carrying into the next group it joins.
-    ///
-    /// The relay still holds them: a device that joins the group again gets
-    /// them back.
-    fn drop_foreign_rows(&self, doc: &mut RegistryDoc) -> bool {
-        let Some(source) = self
-            .config
-            .edge
-            .as_ref()
-            .and_then(|edge| edge.group_key_source())
-        else {
-            return false;
-        };
-        // A device that was never in a group has no other device's rows to
-        // drop; a device that is still in one keeps them.
-        if !source.group_scoped() || source.in_group() {
-            return false;
-        }
-        let dropped = doc.drop_foreign_rows(&self.config.device_id);
-        if dropped > 0 {
-            tracing::info!(
-                dropped,
-                "registry: this device is in no group; dropped the rows of other devices"
-            );
-            // The rows are gone from the replica: the snapshot has to record
-            // that, or they come back on the next start.
-            self.bump_changed();
-        }
-        dropped > 0
-    }
-
     fn publish(&self) {
         self.publish_lists(false);
     }
@@ -1644,12 +1607,13 @@ impl WorkspaceHostInner {
         let owns_sidebar = self.config.platform != nia_proto::CLOUD_PLATFORM;
         let mut published = lock(&self.published);
         let mut doc = lock(&self.reg);
-        // A device that is in no group shares nothing with anybody: the rows
-        // of other devices are the group's, and the group is not this
-        // device's any more. They leave this device's registry here — so the
-        // workspace shows this device's own work, and so a later pairing
-        // does not carry another device's rows into the next group.
-        self.drop_foreign_rows(&mut doc);
+        // A device that is in no group right now keeps the rows it already
+        // has. "Not in a group" is what an unreachable relay, a relay that
+        // lost its database on an upgrade, a user who unpaired, and a device
+        // removed by a peer all look like; none of them deletes data. Rows
+        // are stored per device id, and severing the association (either way)
+        // leaves the already-downloaded rows in place — the device just stops
+        // syncing. A later re-pair finds them again.
         // Each list is rebuilt only when a row of its kind changed since it
         // was last published; reads re-parse only the rows that changed
         // (`RegistryDoc` keeps them parsed). On a 5-device account the
@@ -3075,16 +3039,21 @@ mod tests {
         assert_eq!(linked_worktree_root(&odd), None);
     }
 
-    /// A device that was removed from its group keeps only its own rows: the
-    /// other devices' conversations and sessions are the group's, and the
-    /// group is not this device's any more.
+    /// A device that is not in a group keeps the rows it already loaded.
+    ///
+    /// "Not in a group" covers a relay that is down, a relay that lost its
+    /// database on an upgrade, a device that was unpaired, and a device a peer
+    /// removed. None of those deletes data: the peers' chats and sessions stay
+    /// on this device (rows are stored per device id, and severing the
+    /// association is not a delete — the user asked for exactly that). A later
+    /// re-pair finds them again.
     #[tokio::test]
-    async fn a_device_in_no_group_shows_only_its_own_rows() {
+    async fn a_device_that_is_in_no_group_keeps_the_rows_it_already_has() {
         use super::*;
         use serde_json::json;
 
-        /// A device that was removed from its group: its workspace is a
-        /// group's, and it is not in one.
+        /// A device that is not in a group: its workspace is a group's, and
+        /// the relay has no group for it right now.
         #[derive(Debug)]
         struct Ungrouped;
         impl nia_sync::cipher::GroupKeySource for Ungrouped {
@@ -3152,17 +3121,17 @@ mod tests {
         let ids: Vec<String> = chats.borrow().iter().map(|c| c.id.clone()).collect();
         assert!(ids.contains(&"mine".to_string()), "this device's own chat is there");
         assert!(
-            !ids.contains(&"theirs".to_string()),
-            "the other device's chat is not: it left with the group"
+            ids.contains(&"theirs".to_string()),
+            "the other device's chat is kept: a relay that is down is not an unpairing"
         );
         assert!(
-            host.watch_session_rows().borrow().is_empty(),
+            !host.watch_session_rows().borrow().is_empty(),
             "and the other device's session with it"
         );
         assert_eq!(
             lock(&host.inner.reg).pending_ops_len(),
             queued_before,
-            "nothing is written to the relay: this is the end of a membership, not a delete"
+            "nothing is written to the relay: keeping rows is a local decision, not a delete"
         );
     }
 }

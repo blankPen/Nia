@@ -3293,6 +3293,7 @@ impl RpcService for AuthRpc {
             methods::PAIRING_UNPAIR => {
                 self.auth
                     .pairing_unpair()
+                    .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }

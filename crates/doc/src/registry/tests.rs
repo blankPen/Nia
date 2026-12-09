@@ -3433,9 +3433,9 @@ fn an_op_over_the_rooms_per_op_cap_is_dropped_on_its_own() {
     assert_eq!(batches[0].ops[0].id, "chat-1");
 }
 
-/// Sealing seam: local writes queue the sealed form, reads show plaintext,
-/// and a repeat write of the same value is still "no change" (the comparison
-/// opens the stored value first).
+/// Sealing seam: the local replica holds PLAINTEXT and so does a read; only
+/// what goes on the wire (`seal_ops_for_wire`) is sealed. A repeat write of
+/// the same value is still "no change".
 #[test]
 fn sealed_fields_round_trip_and_repeat_writes_stay_quiet() {
     use std::sync::Arc;
@@ -3468,25 +3468,31 @@ fn sealed_fields_round_trip_and_repeat_writes_stay_quiet() {
     assert_eq!(read_back.branch.as_deref(), Some("main"));
 
     let batches = doc.take_pushable();
+    // The queued op is PLAINTEXT: the local replica never holds a sealed
+    // title, so its snapshot, its reads and its disk are all readable.
     let set = batches[0].ops[0].set.as_ref().expect("a set");
+    assert_eq!(set.get("title").and_then(Value::as_str), Some("First chat"));
+    // Sealing happens only on the way out.
+    let sealed = doc.seal_ops_for_wire(&batches[0].ops);
+    let wire = sealed[0].set.as_ref().expect("a set");
     for field in ["title", "cwd", "branch"] {
-        let stored = set.get(field).and_then(Value::as_str).expect("a string");
+        let stored = wire.get(field).and_then(Value::as_str).expect("a string");
         assert_eq!(stored, format!("sealed:{field}:{}",
             match field { "title" => "First chat", "cwd" => "/tmp/repo", _ => "main" }));
     }
     // Routing metadata stays readable to the room.
-    assert_eq!(set.get("deviceId").and_then(Value::as_str), Some("dev-a"));
+    assert_eq!(wire.get("deviceId").and_then(Value::as_str), Some("dev-a"));
 
-    // Same branch again: the comparison opens the stored value, so an
-    // unchanged write queues nothing.
+    // Same branch again: an unchanged write queues nothing.
     assert!(doc.set_chat_branch("c1", "main").expect("set"));
     assert!(doc.take_pushable().is_empty(), "an unchanged value is not a write");
     assert!(doc.set_chat_branch("c1", "next").expect("set"));
     let batches = doc.take_pushable();
     assert_eq!(batches.len(), 1, "a changed value is one write");
-    let set = batches[0].ops[0].set.as_ref().expect("a set");
+    let sealed = doc.seal_ops_for_wire(&batches[0].ops);
+    let wire = sealed[0].set.as_ref().expect("a set");
     assert_eq!(
-        set.get("branch").and_then(Value::as_str),
+        wire.get("branch").and_then(Value::as_str),
         Some("sealed:branch:next")
     );
 }
@@ -3505,10 +3511,16 @@ impl FieldCodec for Keyed {
 
     fn open(&self, field: &str, value: &Value) -> Value {
         let prefix = format!("sealed:{}:{field}:", self.0);
-        match value.as_str().and_then(|text| text.strip_prefix(&prefix)) {
-            Some(rest) => json!(rest),
-            // Not our key (or not sealed at all): there is nothing to show.
-            None => Value::Null,
+        if let Some(rest) = value.as_str().and_then(|text| text.strip_prefix(&prefix)) {
+            return json!(rest);
+        }
+        // Sealed under another key: there is nothing to show. A value the
+        // codec did not seal at all (local plaintext) passes through, the way
+        // the real codec's `open` does.
+        if value.as_str().is_some_and(|text| text.starts_with("sealed:")) {
+            Value::Null
+        } else {
+            value.clone()
         }
     }
 }
@@ -3555,10 +3567,16 @@ fn a_local_write_stays_readable_after_the_group_key_changes() {
     );
     // The room only ever sees the sealed copy.
     let batches = doc.take_pushable();
-    let set = batches[0].ops[0].set.as_ref().expect("a set");
     assert_eq!(
-        set.get("title").and_then(Value::as_str),
-        Some("sealed:1:title:First chat")
+        batches[0].ops[0].set.as_ref().and_then(|set| set.get("title")).and_then(Value::as_str),
+        Some("First chat"),
+        "the local replica holds the plaintext"
+    );
+    let sealed = doc.seal_ops_for_wire(&batches[0].ops);
+    assert_eq!(
+        sealed[0].set.as_ref().and_then(|set| set.get("title")).and_then(Value::as_str),
+        Some("sealed:1:title:First chat"),
+        "what leaves the device is sealed"
     );
 
     // The group key is replaced: the sealed copy is unreadable from now on.
@@ -3719,4 +3737,52 @@ fn a_device_in_no_group_drops_the_rows_of_other_devices() {
         0,
         "nothing is written to the relay: this is the end of a membership, not a delete"
     );
+}
+
+/// The digest a plaintext replica and a sealed relay can agree on: private
+/// field VALUES are excluded (their names and clocks still count), so a
+/// title stored as plaintext locally hashes the same as its sealed envelope
+/// on the relay. The full digest still distinguishes them, which is why it
+/// can no longer be compared across the wire.
+#[test]
+fn the_public_digest_ignores_private_field_values() {
+    use crate::registry::{digest_rows, digest_rows_public};
+
+    let row = |title: &str| RegistryRow {
+        kind: "chats".into(),
+        id: "c1".into(),
+        seq: 1,
+        deleted: false,
+        del_hlc: None,
+        fields: [
+            ("id".to_string(), json!("c1")),
+            ("deviceId".to_string(), json!("dev-a")),
+            ("title".to_string(), json!(title)),
+        ]
+        .into_iter()
+        .collect(),
+        clocks: [(
+            "title".to_string(),
+            "0000000170000000000-000000-dev-a".to_string(),
+        )]
+        .into_iter()
+        .collect(),
+    };
+
+    let plain = row("First chat");
+    let sealed = row("nseal2:AAAA");
+    assert_eq!(
+        digest_rows_public([&plain]),
+        digest_rows_public([&sealed]),
+        "the value of a private field is not part of the public digest"
+    );
+    assert_ne!(
+        digest_rows([&plain]),
+        digest_rows([&sealed]),
+        "the full digest still sees the value (so it cannot cross the wire)"
+    );
+    // Pinned together with the relay's `digestRowsPublic` (relay/test/
+    // digest.test.ts): the two implementations must stay byte-for-byte
+    // identical or every client would force a full resync forever.
+    assert_eq!(digest_rows_public([&plain]), 0x6aa5e4a8bbdf68b4);
 }

@@ -742,7 +742,9 @@ impl Pairing {
 
     /// Leave the group on this device: forget the key and the membership.
     ///
-    /// The identity stays, so re-pairing does not orphan local data.
+    /// The identity stays, so re-pairing does not orphan local data. This is
+    /// the LOCAL half; [`Self::notify_leave`] tells the relay, so the group
+    /// stops routing to this device and its peers see it is gone.
     pub fn unpair(&self) -> Result<(), PairingError> {
         {
             let mut state = lock(&self.state);
@@ -752,6 +754,18 @@ impl Pairing {
             state.key_delivered.clear();
         }
         self.persist()
+    }
+
+    /// Tell the relay this device is leaving every group it is in.
+    ///
+    /// Best-effort: leaving must work offline too. The relay only severs the
+    /// membership — it never tombstones this device's rows (stored per device
+    /// id), so the data already downloaded here (and there) is kept, and a
+    /// later re-join finds it again.
+    pub async fn notify_leave(&self) -> Result<(), PairingError> {
+        nia_client::pairing::leave(&self.relay_url, &self.device)
+            .await
+            .map(|_| ())
     }
 
     // -- internals --------------------------------------------------------

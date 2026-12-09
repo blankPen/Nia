@@ -311,7 +311,7 @@ async fn an_unpaired_device_serves_local_data_without_a_group() {
             .as_array()
             .is_some_and(|items| !items.is_empty())
     );
-    assert!(dir.path().join("profiles/local").is_dir());
+    assert!(dir.path().join("workspace").is_dir(), "the local store is the stable workspace");
     assert!(!dir.path().join("orgs/dev-org/dev-user").exists());
     assert!(runtime.core().links().is_none());
     runtime.shutdown().await;
@@ -397,8 +397,11 @@ async fn a_paired_device_stays_on_its_group_cache_when_the_relay_refuses() {
     // local, and the group's data stays the workspace.
     assert!(auth.state().is_signed_in());
     assert_eq!(runtime.workspace_scope(), WorkspaceScope::Synced);
-    assert!(dir.path().join("groups").join(GROUP).join(&device).is_dir());
-    assert!(!dir.path().join("profiles/local").exists());
+    assert!(
+        dir.path().join("workspace").is_dir(),
+        "a paired device reads the same workspace; the group is only its routing identity"
+    );
+    assert!(!dir.path().join("groups").join(GROUP).exists());
     assert!(
         runtime.core().links().is_some(),
         "peer routing must recover without restarting the app"
@@ -448,7 +451,7 @@ async fn a_paired_device_that_keeps_chats_local_opens_the_local_workspace() {
         .await
         .unwrap();
     assert_eq!(runtime.workspace_scope(), WorkspaceScope::Local);
-    assert!(dir.path().join("profiles/local").is_dir());
+    assert!(dir.path().join("workspace").is_dir());
     assert!(!dir.path().join("groups").join(GROUP).exists());
 
     // No rooms: the only requests are the public release checks a local
@@ -595,7 +598,7 @@ async fn a_paired_device_keeps_peer_routing_enabled() {
 
     assert_eq!(runtime.workspace_scope(), WorkspaceScope::Synced);
     assert!(runtime.core().links().is_some());
-    assert!(dir.path().join("groups").join(GROUP).join(&device).is_dir());
+    assert!(dir.path().join("workspace").is_dir());
     runtime.shutdown().await;
 }
 

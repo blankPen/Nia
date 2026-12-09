@@ -20,6 +20,18 @@ const LEGACY_UPLOADS_DIR: &str = "uploads";
 const LEGACY_UPLOADS_OWNER_FILE: &str = "legacy-uploads-owner.json";
 /// Marks the one-time `orgs/` → `groups/` move (`docs/plans/2026-12-02-device-pairing.md`).
 const LEGACY_ORGS_MARKER: &str = "orgs-to-groups.json";
+/// The one stable store root of an installation.
+///
+/// It is deliberately NOT keyed by the relay's group id (or by an account):
+/// a group is only the match between devices, and the relay is free to merge
+/// groups, rename them, or lose them on an upgrade. If the local path moved
+/// with the group id, every one of those events would open an empty store and
+/// the device would look as if its chats were gone (field incident,
+/// 2026-12-09). One installation, one store, wherever the relay says the
+/// device belongs.
+const WORKSPACE_DIR: &str = "workspace";
+/// Records that the stable workspace was adopted from a legacy tree.
+const WORKSPACE_MARKER: &str = "workspace-store.json";
 
 /// A resolved, immutable identity and storage boundary for one engine runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +48,7 @@ impl EngineProfile {
     /// Load or create the installation's stable local identity.
     pub fn local(data_dir: &Path) -> Result<Self, EngineError> {
         let profile_id = load_or_create_local_profile_id(data_dir)?;
-        let store_root = data_dir.join("profiles").join("local");
+        let store_root = workspace_root(data_dir);
         Ok(Self {
             scope: WorkspaceScope::Local,
             device_root: data_dir.to_path_buf(),
@@ -52,16 +64,16 @@ impl EngineProfile {
         Self::account_scoped(data_dir, org_id, user_id, WorkspaceScope::Synced)
     }
 
-    /// A paired device's profile: `groups/<group>/<device>/`.
+    /// A paired device's profile: the installation's stable workspace.
     ///
-    /// `docs/plans/2026-12-02-device-pairing.md` replaces the account tree
-    /// (`orgs/<org>/<user>/`) with one directory per group; the device id keeps
-    /// its own profile, so two members of a group never share local state.
+    /// The relay's group id is NOT part of the path. It is the routing
+    /// identity (`org_id`, the registry room URL) and nothing else: the store
+    /// this device reads and writes is the same directory whether it is in a
+    /// group, between groups, offline, or looking at a relay that merged its
+    /// group into another one. Local and paired scopes therefore share one
+    /// directory — pairing adds a transport, it does not move the data.
     pub fn paired(data_dir: &Path, group_id: &str, device_id: &str) -> Self {
-        let store_root = data_dir
-            .join("groups")
-            .join(sanitize_path_id(group_id))
-            .join(sanitize_path_id(device_id));
+        let store_root = workspace_root(data_dir);
         Self {
             scope: WorkspaceScope::Synced,
             device_root: data_dir.to_path_buf(),
@@ -437,12 +449,99 @@ pub fn migrate_legacy_orgs(
     Ok(marker.adopted)
 }
 
-/// Copy this installation's local workspace into the group it just joined.
+/// The installation's one stable store root (see [`WORKSPACE_DIR`]).
+pub fn workspace_root(data_dir: &Path) -> PathBuf {
+    data_dir.join(WORKSPACE_DIR)
+}
+
+/// What the workspace marker records: which legacy tree the stable workspace
+/// was adopted from, and when.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceMarker {
+    version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adopted_from: Option<String>,
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    at_ms: i64,
+}
+
+/// Bring whatever this installation already has into its stable workspace.
 ///
-/// A device that worked locally before pairing has its chats in
-/// `profiles/local`; the group's store starts empty, so a paired workspace
-/// would look as if the chats were lost. The local tree is COPIED, never
-/// moved: it stays where it is, so a mistake is reversible.
+/// Older builds kept the store under the relay's group id
+/// (`groups/<group>/<device>/`), under the account (`orgs/<org>/<user>/`) or
+/// under `profiles/local`. Those trees are COPIED into `workspace/` once,
+/// richest first, and left where they are — reversible, and a relay that
+/// merged the group no longer changes which directory holds this device's
+/// chats.
+///
+/// Returns the legacy root it adopted when it copied one.
+pub fn adopt_workspace_store(data_dir: &Path, device_id: &str) -> std::io::Result<Option<PathBuf>> {
+    let workspace = workspace_root(data_dir);
+    // Once the store has been opened here it holds a database (however empty
+    // of rows), so this stops the copy from ever running twice.
+    if store_holds_content(&workspace) {
+        return Ok(None);
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(data_dir.join("groups")) {
+        for group in entries.flatten() {
+            let candidate = group.path().join(sanitize_path_id(device_id));
+            if candidate.is_dir() {
+                candidates.push(candidate);
+            }
+        }
+    }
+    candidates.push(data_dir.join("profiles").join("local"));
+    if let Ok(entries) = std::fs::read_dir(data_dir.join("orgs")) {
+        for org in entries.flatten() {
+            if let Ok(users) = std::fs::read_dir(org.path()) {
+                for user in users.flatten() {
+                    if user.file_type().is_ok_and(|kind| kind.is_dir()) {
+                        candidates.push(user.path());
+                    }
+                }
+            }
+        }
+    }
+    // Richest first: the old group tree that actually holds the history wins
+    // over the empty one the relay's merge pointed this device at.
+    let mut best: Option<(u64, PathBuf)> = None;
+    for candidate in candidates {
+        let weight = store_weight(&candidate);
+        if weight > best.as_ref().map_or(0, |(w, _)| *w) {
+            best = Some((weight, candidate));
+        }
+    }
+    let Some((weight, source)) = best else {
+        return Ok(None);
+    };
+    let bytes = copy_tree(&source, &workspace)?;
+    let marker = WorkspaceMarker {
+        version: 1,
+        adopted_from: Some(source.display().to_string()),
+        bytes,
+        at_ms: chrono::Utc::now().timestamp_millis(),
+    };
+    if let Ok(raw) = serde_json::to_vec_pretty(&marker) {
+        let _ = std::fs::write(data_dir.join(WORKSPACE_MARKER), raw);
+    }
+    tracing::info!(
+        from = %source.display(),
+        bytes,
+        weight,
+        "adopted this device's existing store into the stable workspace"
+    );
+    Ok(Some(source))
+}
+
+/// Copy this installation's local workspace into a group it just joined.
+///
+/// Kept for the legacy account layout: a synced profile under `orgs/` still
+/// owns its own tree. Pairing profiles share [`workspace_root`] and never
+/// need a copy — the local chats are already there.
 ///
 /// A group store that already holds anything wins: two CRDT stores are not
 /// merged by a copy, and the group's own history is the one that counts.
@@ -463,6 +562,27 @@ pub fn adopt_local_store(
     Ok(Some(bytes))
 }
 
+/// How much a legacy store holds, as a number that ranks one above another.
+///
+/// The registry lives in `docs.sqlite3` (the pre-rename name was
+/// `chats.sqlite3`); journals and uploads carry chat content. A store with no
+/// database but a few journals still counts a little, so an installation
+/// whose only history is a journaled chat is not adopted as "empty".
+fn store_weight(root: &Path) -> u64 {
+    let mut weight = 0;
+    for name in ["docs.sqlite3", "chats.sqlite3"] {
+        if let Ok(meta) = std::fs::metadata(root.join(name)) {
+            weight += meta.len();
+        }
+    }
+    for dir in ["journals", "uploads"] {
+        if let Ok(entries) = std::fs::read_dir(root.join(dir)) {
+            weight += entries.flatten().count() as u64 * 4096;
+        }
+    }
+    weight
+}
+
 /// Whether a store root holds anything worth adopting: a chats database with
 /// content, or uploads.
 fn store_holds_content(root: &Path) -> bool {
@@ -471,13 +591,17 @@ fn store_holds_content(root: &Path) -> bool {
     };
     entries.flatten().any(|entry| {
         let path = entry.path();
-        if entry.file_name() == "chats.sqlite3" {
+        // The registry lives in `docs.sqlite3`; `chats.sqlite3` is the name
+        // the same file had before the rename. Checking only the old name
+        // made every store look empty (and the adoption never run).
+        if entry.file_name() == "docs.sqlite3" || entry.file_name() == "chats.sqlite3" {
             return std::fs::metadata(&path)
                 .map(|meta| meta.len() > 0)
                 .unwrap_or(false);
         }
         if path.is_dir() {
-            // An uploads directory counts only when it holds something.
+            // An uploads (or journals) directory counts only when it holds
+            // something.
             return std::fs::read_dir(&path)
                 .map(|mut entries| entries.next().is_some())
                 .unwrap_or(false);
@@ -561,20 +685,72 @@ mod tests {
     }
 
     #[test]
-    fn paired_profiles_live_under_their_group_and_device() {
+    fn a_paired_profile_lives_in_the_stable_workspace_not_under_its_group() {
         let dir = tempfile::tempdir().unwrap();
-        let profile = EngineProfile::paired(dir.path(), &"ab".repeat(16), &"cd".repeat(16));
+        let group = "ab".repeat(16);
+        let device = "cd".repeat(16);
+        let profile = EngineProfile::paired(dir.path(), &group, &device);
         assert_eq!(profile.scope(), WorkspaceScope::Synced);
-        assert_eq!(profile.org_id(), "ab".repeat(16));
-        assert_eq!(profile.user_id(), "cd".repeat(16));
-        assert_eq!(
-            profile.store_root(),
-            dir.path().join("groups").join("ab".repeat(16)).join("cd".repeat(16))
-        );
-        // Two devices of one group own separate local state.
-        let other = EngineProfile::paired(dir.path(), &"ab".repeat(16), &"ef".repeat(16));
-        assert_ne!(profile.store_root(), other.store_root());
-        assert!(!dir.path().join("orgs").exists());
+        assert_eq!(profile.org_id(), group, "the group stays the routing identity");
+        assert_eq!(profile.user_id(), device);
+        assert_eq!(profile.store_root(), dir.path().join("workspace"));
+        assert_eq!(profile.uploads_root(), dir.path().join("workspace/uploads"));
+
+        // The relay renaming or merging the group (or folding this device
+        // into another one) must not move the store: same installation, same
+        // directory, whatever id the relay hands out.
+        let other_group = EngineProfile::paired(dir.path(), &"ef".repeat(16), &device);
+        assert_eq!(profile.store_root(), other_group.store_root());
+        assert!(!dir.path().join("groups").exists());
+
+        // Local and paired share the one workspace, so pairing does not move
+        // the data either.
+        let local = EngineProfile::local(dir.path()).unwrap();
+        assert_eq!(local.store_root(), profile.store_root());
+    }
+
+    #[test]
+    fn the_richest_legacy_store_is_adopted_into_the_stable_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = "cd".repeat(16);
+        // The group the relay merged away: the real history.
+        let old = dir.path().join("groups").join("11".repeat(16)).join(&device);
+        std::fs::create_dir_all(old.join("journals")).unwrap();
+        std::fs::write(old.join("docs.sqlite3"), vec![b'x'; 4096]).unwrap();
+        std::fs::write(old.join("journals/j1"), b"journal").unwrap();
+        // The group the relay merged INTO: a freshly created, nearly empty
+        // store. It must not win just because it is the current group.
+        let new = dir.path().join("groups").join("00".repeat(16)).join(&device);
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("docs.sqlite3"), b"tiny").unwrap();
+
+        let adopted = adopt_workspace_store(dir.path(), &device).unwrap();
+        assert_eq!(adopted.as_deref(), Some(old.as_path()));
+        let workspace = dir.path().join("workspace");
+        assert_eq!(std::fs::read(workspace.join("docs.sqlite3")).unwrap().len(), 4096);
+        assert!(workspace.join("journals/j1").is_file());
+        assert!(old.join("docs.sqlite3").is_file(), "the old tree is kept");
+        assert!(dir.path().join("workspace-store.json").is_file());
+
+        // Once the workspace holds a store, nothing is adopted again.
+        std::fs::write(new.join("docs.sqlite3"), vec![b'y'; 8192]).unwrap();
+        assert_eq!(adopt_workspace_store(dir.path(), &device).unwrap(), None);
+    }
+
+    #[test]
+    fn a_workspace_is_adopted_even_when_it_is_written_in_the_renamed_database() {
+        // The store's file is `docs.sqlite3` since the rename; the old name
+        // was `chats.sqlite3`. A store check that only knew the old name saw
+        // every real store as empty and never adopted anything.
+        let dir = tempfile::tempdir().unwrap();
+        let device = "cd".repeat(16);
+        let legacy = dir.path().join("profiles").join("local");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("docs.sqlite3"), b"rows").unwrap();
+
+        let adopted = adopt_workspace_store(dir.path(), &device).unwrap();
+        assert_eq!(adopted.as_deref(), Some(legacy.as_path()));
+        assert!(dir.path().join("workspace/docs.sqlite3").is_file());
     }
 
     #[test]
@@ -653,14 +829,14 @@ mod tests {
     }
 
     #[test]
-    fn local_profile_resolves_isolated_store_and_upload_roots() {
+    fn local_profile_resolves_the_stable_workspace_roots() {
         let dir = tempfile::tempdir().unwrap();
         let profile = EngineProfile::local(dir.path()).unwrap();
-        let local_root = dir.path().join("profiles/local");
+        let workspace = dir.path().join("workspace");
 
         assert_eq!(profile.scope(), WorkspaceScope::Local);
-        assert_eq!(profile.store_root(), local_root);
-        assert_eq!(profile.uploads_root(), local_root.join("uploads"));
+        assert_eq!(profile.store_root(), workspace);
+        assert_eq!(profile.uploads_root(), workspace.join("uploads"));
     }
 
     #[test]
@@ -712,9 +888,9 @@ mod tests {
         assert_eq!(core.workspace_scope(), WorkspaceScope::Local);
         assert_eq!(
             core.uploads.dir(),
-            dir.path().join("profiles/local/uploads")
+            dir.path().join("workspace/uploads")
         );
-        assert!(dir.path().join("profiles/local").is_dir());
+        assert!(dir.path().join("workspace").is_dir());
         assert!(!dir.path().join("orgs/dev-org/dev-user").exists());
         core.shutdown().await;
     }

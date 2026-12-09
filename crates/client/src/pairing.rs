@@ -1225,6 +1225,43 @@ pub async fn revoke(
     })
     .await
 }
+
+/// Remove THIS device from every group it is in — the counterpart of
+/// [`revoke`], initiated by the leaver.
+///
+/// The relay severs membership and keeps the device's rows (leaving is not a
+/// delete), so a later re-join finds its own conversations as it left them.
+pub async fn leave(relay_url: &str, device: &DeviceIdentity) -> Result<Leave> {
+    let url = relay_endpoint(relay_url, "pair/leave")?;
+    let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
+    run_pairing(async move {
+        let response = send_pairing(
+            crate::auth::http()
+                .post(url.as_str())
+                .bearer_auth(token),
+            &url,
+            // Leaving twice is the same answer (no groups left): repeatable.
+            true,
+        )
+        .await?;
+        relay_check(response)
+            .await?
+            .json()
+            .await
+            .map_err(|error| relay_net(&url, error))
+    })
+    .await
+}
+
+/// What `/pair/leave` answers: this device and the groups it left.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Leave {
+    pub left: String,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+}
+
 /// A group key another member wrapped for this device.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -199,6 +199,21 @@ fn really_opened(stored: &Value, opened: &Value) -> bool {
     !opened.is_null() && opened != stored
 }
 
+/// Replace a row's sealed private fields with their plaintext, when `codec`
+/// can open them.
+fn open_row_private_with(codec: &dyn FieldCodec, row: &mut RegistryRow) {
+    let kind = row.kind.clone();
+    for (field, value) in row.fields.iter_mut() {
+        if !private_field(&kind, field) {
+            continue;
+        }
+        let opened = codec.open(field, value);
+        if really_opened(value, &opened) {
+            *value = opened;
+        }
+    }
+}
+
 // ── HLC ─────────────────────────────────────────────────────────────────────
 
 /// Encode an HLC string: `{ms:013}-{counter:06}-{device}`. Fixed-width zero
@@ -297,6 +312,29 @@ impl RegistryRow {
 /// Two replicas that hold the same rows must produce the same value or one of
 /// them missed an update the cursor claimed to cover.
 pub fn digest_rows<'a>(rows: impl IntoIterator<Item = &'a RegistryRow>) -> u64 {
+    digest_rows_with(rows, false)
+}
+
+/// The digest the relay and a client agree on WITHOUT the private field
+/// values.
+///
+/// A client now keeps user content in plaintext on its own disk (it seals
+/// only what it pushes), while the relay stores the sealed envelope it was
+/// sent. Hashing the values would therefore always disagree. Hashing the
+/// field NAMES and CLOCKS still catches the divergence the digest exists
+/// for — which rows this replica has, and which write won each field — and
+/// both sides can compute it: the relay knows a private field's clock and
+/// name, the client knows its plaintext's clock and name. The relay sends
+/// this as `digestV2`; a client that has one compares against it, and a
+/// relay that does not (an older build) skips the comparison.
+pub fn digest_rows_public<'a>(rows: impl IntoIterator<Item = &'a RegistryRow>) -> u64 {
+    digest_rows_with(rows, true)
+}
+
+fn digest_rows_with<'a>(
+    rows: impl IntoIterator<Item = &'a RegistryRow>,
+    skip_private_values: bool,
+) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
 
@@ -366,7 +404,14 @@ pub fn digest_rows<'a>(rows: impl IntoIterator<Item = &'a RegistryRow>) -> u64 {
         feed_u64(&mut hash, row.fields.len() as u64);
         for (key, value) in &row.fields {
             feed_str(&mut hash, key);
-            feed_value(&mut hash, value);
+            // A private field contributes its name and (below) its clock,
+            // never its value: locally it is plaintext, on the relay it is a
+            // sealed envelope, and the two must still hash the same.
+            if skip_private_values && private_field(&row.kind, key) {
+                feed(&mut hash, b"p");
+            } else {
+                feed_value(&mut hash, value);
+            }
         }
         feed_u64(&mut hash, row.clocks.len() as u64);
         for (key, clock) in &row.clocks {
@@ -837,6 +882,10 @@ pub struct RegistryDoc {
     /// land on an unchanged table; hashing thousands of rows under the doc
     /// lock each time would stall local writes for no new information.
     digest_cache: std::sync::Mutex<Option<(u64, u64)>>,
+    /// `(generation, digest)` of [`Self::digest_public`] — the digest that
+    /// ignores private field values, which is the one the relay can agree on
+    /// now that the local copy is plaintext.
+    digest_public_cache: std::sync::Mutex<Option<(u64, u64)>>,
     /// Seals user-content fields before they reach a replica the relay sees;
     /// reads open them again ([`FieldCodec`]).
     codec: Arc<dyn FieldCodec>,
@@ -868,6 +917,7 @@ impl RegistryDoc {
             unsaved: Some(HashSet::new()),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
             digest_cache: std::sync::Mutex::new(None),
+            digest_public_cache: std::sync::Mutex::new(None),
             codec: Arc::new(PlainFields),
             plain: std::sync::Mutex::new(PlainState::default()),
         }
@@ -884,6 +934,16 @@ impl RegistryDoc {
     /// readable here — the mirror already holds its plaintext.
     pub fn set_field_codec(&mut self, codec: Arc<dyn FieldCodec>) {
         self.codec = codec;
+        // Rows that came from an older build (or arrived while this device
+        // had no key) hold sealed envelopes. Now that a codec is in hand,
+        // open them: from here on the local replica is plaintext, and the
+        // next save writes it that way.
+        let codec = self.codec.clone();
+        for by_id in self.authoritative.values_mut() {
+            for row in by_id.values_mut() {
+                open_row_private_with(codec.as_ref(), row);
+            }
+        }
         self.touch_everything();
         self.generation = self.generation.wrapping_add(1);
     }
@@ -1127,6 +1187,24 @@ impl RegistryDoc {
             return digest;
         }
         let digest = digest_rows(self.authoritative.values().flat_map(|m| m.values()));
+        *cache = Some((self.generation, digest));
+        digest
+    }
+
+    /// The table digest the relay can agree on: private field values are
+    /// excluded, because this device stores their plaintext and the relay
+    /// stores their sealed envelope.
+    pub fn digest_public(&self) -> u64 {
+        let mut cache = self
+            .digest_public_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((generation, digest)) = *cache
+            && generation == self.generation
+        {
+            return digest;
+        }
+        let digest = digest_rows_public(self.authoritative.values().flat_map(|m| m.values()));
         *cache = Some((self.generation, digest));
         digest
     }
@@ -1529,7 +1607,11 @@ impl RegistryDoc {
         // Full replace — but local-only rows the server never saw (e.g. it
         // GC-jumped our cursor while we held unseeded rows) re-seed too.
         let mut incoming: HashMap<String, HashMap<String, RegistryRow>> = HashMap::new();
-        for row in rows {
+        let codec = self.codec.clone();
+        for mut row in rows {
+            // The room's rows arrive sealed; store them as plaintext, the way
+            // every other write lands on this device.
+            open_row_private_with(codec.as_ref(), &mut row);
             incoming
                 .entry(row.kind.clone())
                 .or_default()
@@ -1633,23 +1715,31 @@ impl RegistryDoc {
         }
     }
 
-    fn put_authoritative(&mut self, row: RegistryRow) {
+    fn put_authoritative(&mut self, mut row: RegistryRow) {
         self.touch_row(&row.kind, &row.id);
         if row.deleted {
             // A tombstone keeps no content, and neither does the mirror: a
             // deleted chat must leave nothing of itself on this device.
             self.forget_plain(&row.kind, &row.id);
         } else {
-            // A row the room holds arrives sealed: mirror the plaintext
-            // behind it now, while this device can still open it. That
-            // plaintext is what keeps the row readable here after the key
-            // moves on.
+            // A row the room holds arrives sealed. Open it here so the local
+            // replica (and every snapshot of it) holds plaintext: the disk a
+            // person owns must not need the group key to be read. A device
+            // that has no key yet keeps the envelope as it is — the plaintext
+            // arrives with the key, not with a wrong value.
+            self.open_row_private(&mut row);
             self.remember_row_plain(&row);
         }
         self.authoritative
             .entry(row.kind.clone())
             .or_default()
             .insert(row.id.clone(), row);
+    }
+
+    /// Replace every sealed private field of `row` with its plaintext, when
+    /// this device's codec can open it.
+    fn open_row_private(&self, row: &mut RegistryRow) {
+        open_row_private_with(self.codec.as_ref(), row);
     }
 
     // ── local writes ────────────────────────────────────────────────────────
@@ -1917,26 +2007,13 @@ impl RegistryDoc {
         folded
     }
 
-    fn write(&mut self, kind: &str, id: &str, op: OpKind, mut set: BTreeMap<String, Value>) {
-        // Local writes carry plaintext; the replica stores what the relay
-        // will see, so user content is sealed right here. Remote ops arrive
-        // already sealed and are applied untouched.
+    fn write(&mut self, kind: &str, id: &str, op: OpKind, set: BTreeMap<String, Value>) {
+        // The local replica holds what this device reads: PLAINTEXT. Sealing
+        // happens once, at the wire boundary (see `seal_ops_for_wire` and the
+        // sync layer's push), so a user's own disk never depends on the group
+        // key — a key that is rotated, lost, or held by a device this one
+        // does not know about must not make the local history unreadable.
         let hlc = self.next_hlc();
-        for (field, value) in set.iter_mut() {
-            if private_field(kind, field) {
-                let sealed = self.codec.seal(field, value);
-                // The plaintext stays on this device: a local read of it must
-                // not depend on the group key (see `private_value`). Only a
-                // value the codec really sealed needs a copy — one that
-                // travels as it is is already readable in the row, and one
-                // the codec hid (a member without its key) is not in the row
-                // at all.
-                if !sealed.is_null() && sealed != *value {
-                    self.remember_plain(kind, id, field, value.clone(), &hlc);
-                }
-                *value = sealed;
-            }
-        }
         self.enqueue_ops(vec![RowOp {
             kind: kind.to_string(),
             id: id.to_string(),
@@ -1945,6 +2022,28 @@ impl RegistryDoc {
             hlc,
             clocks: None,
         }]);
+    }
+
+    /// Seal the private fields of ops about to go on the wire.
+    ///
+    /// The local replica is plaintext; the relay and the peers must only ever
+    /// see sealed values for user content. This is the one place that runs
+    /// the codec on the way OUT — the local row, the local snapshot, and the
+    /// local read are all plaintext.
+    pub fn seal_ops_for_wire(&self, ops: &[RowOp]) -> Vec<RowOp> {
+        let mut out = Vec::with_capacity(ops.len());
+        for op in ops {
+            let mut sealed = op.clone();
+            if let Some(set) = sealed.set.as_mut() {
+                for (field, value) in set.iter_mut() {
+                    if private_field(&op.kind, field) {
+                        *value = self.codec.seal(field, value);
+                    }
+                }
+            }
+            out.push(sealed);
+        }
+        out
     }
 
     /// An `update` carrying only the fields whose value differs from what

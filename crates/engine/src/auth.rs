@@ -325,8 +325,14 @@ impl Auth {
     }
 
     /// Leave the group on this device (the identity and local data stay).
-    pub fn pairing_unpair(&self) -> Result<(), EngineError> {
+    ///
+    /// Awaits the relay's leave so its peers learn the device is gone; a relay
+    /// that is unreachable is not fatal — the local leave still happens.
+    pub async fn pairing_unpair(&self) -> Result<(), EngineError> {
         let pairing = self.pairing_service()?;
+        if let Err(error) = pairing.notify_leave().await {
+            tracing::warn!(%error, "pairing: the relay did not record this device's leave");
+        }
         pairing.unpair().map_err(crate::pairing::engine_error)?;
         self.announce_pairing();
         Ok(())
@@ -392,6 +398,22 @@ impl Auth {
         // Pairing has no session to sign out of: leaving the group is the
         // operation. The identity stays, so re-pairing keeps local data.
         if let Some(pairing) = &self.inner.pairing {
+            // Tell the relay the device is leaving before forgetting the
+            // group locally: another device then learns it is gone. Best
+            // effort — a relay that is down must not stop a sign-out, and the
+            // notification needs no group id (the device's own auth is
+            // enough), so it's safe to run detached.
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let pairing = pairing.clone();
+                handle.spawn(async move {
+                    if let Err(error) = pairing.notify_leave().await {
+                        tracing::warn!(
+                            %error,
+                            "pairing: the relay did not record this device's leave"
+                        );
+                    }
+                });
+            }
             if let Err(err) = pairing.unpair() {
                 tracing::warn!(error = %err, "pairing: could not clear the group on disk");
             }

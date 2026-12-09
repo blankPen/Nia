@@ -46,6 +46,7 @@ pub struct AsyncDelegation {
 fn is_new_install(data_dir: &Path) -> bool {
     // (The device id alone is made before an engine first opens its store.)
     !data_dir.join("orgs").exists()
+        && !data_dir.join("workspace").join("docs.sqlite3").exists()
         && !data_dir.join("profiles").join("local").join("docs.sqlite3").exists()
         && !data_dir.join("docs.sqlite3").exists()
         && !data_dir.join("docs").exists()
