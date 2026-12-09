@@ -124,13 +124,16 @@ impl BotHost {
                     }
                 })
                 .collect();
-            let _ = self.bots.send(summaries);
+            // (`send_replace`, not `send`: a watch channel nobody reads yet
+            // keeps no value, and the first reader would find an empty
+            // list.)
+            self.bots.send_replace(summaries);
         }
         if let Ok(tickets) = self.store.ticket_summaries(None) {
-            let _ = self.tickets.send(tickets);
+            self.tickets.send_replace(tickets);
         }
         if let Ok(inbox) = self.store.inbox_items() {
-            let _ = self.inbox.send(inbox);
+            self.inbox.send_replace(inbox);
         }
     }
 }
