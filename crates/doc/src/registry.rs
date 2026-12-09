@@ -931,6 +931,15 @@ pub struct RegistryDoc {
     /// Authoritative rows changed since the last save; `None` after a change
     /// to every row (a full replace), which only a whole save records.
     unsaved: Option<HashSet<(String, String)>>,
+    /// How many row changes this replica has recorded. While `unsaved` is
+    /// `None` a change leaves no other trace, so this is what tells a whole
+    /// save whether anything landed behind its snapshot (see
+    /// [`Self::mark_saved_at`]). Atomic because taking a snapshot needs
+    /// `&self` (the snapshot is taken under the lock the caller holds, and
+    /// so is recording it saved).
+    rows_touched: std::sync::atomic::AtomicU64,
+    /// `rows_touched` when the last whole snapshot was taken.
+    rows_touched_at_snapshot: std::sync::atomic::AtomicU64,
     /// Rows parsed by typed reads so far (diagnostics and tests).
     rows_parsed: std::sync::atomic::AtomicU64,
     /// `(generation, digest)` — probes ask every minute and most of them
@@ -971,6 +980,8 @@ impl RegistryDoc {
             generation: 0,
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
             unsaved: Some(HashSet::new()),
+            rows_touched: std::sync::atomic::AtomicU64::new(0),
+            rows_touched_at_snapshot: std::sync::atomic::AtomicU64::new(0),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
             digest_cache: std::sync::Mutex::new(None),
             digest_public_cache: std::sync::Mutex::new(None),
@@ -1183,9 +1194,23 @@ impl RegistryDoc {
         self.cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// A row changed: bump what a save reads to tell whether one landed
+    /// behind its snapshot (see [`Self::mark_saved_at`]).
+    fn row_touched(&self) {
+        self.rows_touched
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether a row changed since the last whole snapshot was taken.
+    fn rows_touched_since_snapshot(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.rows_touched.load(Relaxed) != self.rows_touched_at_snapshot.load(Relaxed)
+    }
+
     /// An authoritative row changed: its overlay, and what a save owes.
     fn touch_row(&mut self, kind: &str, id: &str) {
         self.cache_mut().touch(kind, id);
+        self.row_touched();
         if let Some(unsaved) = &mut self.unsaved {
             unsaved.insert((kind.to_owned(), id.to_owned()));
         }
@@ -1207,6 +1232,7 @@ impl RegistryDoc {
     /// Every row may have changed.
     fn touch_everything(&mut self) {
         self.cache_mut().touch_all();
+        self.row_touched();
         self.unsaved = None;
     }
 
@@ -1405,6 +1431,12 @@ impl RegistryDoc {
     // (see PersistedState::resync_epoch)
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, DocError> {
+        // What the snapshot holds, for `mark_saved_at`: a row written after
+        // this point is not in it.
+        self.rows_touched_at_snapshot.store(
+            self.rows_touched.load(std::sync::atomic::Ordering::Relaxed),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let rows = self
             .authoritative
             .values()
@@ -1479,15 +1511,34 @@ impl RegistryDoc {
     /// A save written from a snapshot taken at `mark` recorded everything
     /// that was unsaved then. What was written after the snapshot is still
     /// owed, so the next save carries it.
+    ///
+    /// A snapshot that had to be whole (`unsaved` was `None`) cannot tell
+    /// which rows, if any, landed while it was being written: while the
+    /// ledger is `None` nothing records rows at all ([`Self::touch_row`] only
+    /// records onto a ledger that is `Some`). Answering `Some(HashSet::new())`
+    /// would erase them — they would only reach the disk at the next whole
+    /// rewrite, and be lost if the process died first. So the save stays
+    /// whole instead, and the plaintext mirror is not told it was saved
+    /// either (what it captured is behind this snapshot, not in it).
+    ///
+    /// Staying whole is only owed while a row may have landed behind the
+    /// snapshot. With none, the snapshot holds the replica as it now stands,
+    /// and going back to row-by-row tracking is exact — without that, one
+    /// full replace would leave every later save whole.
     pub fn mark_saved_at(&mut self, mark: &Option<HashSet<(String, String)>>) {
-        self.unsaved = match (&self.unsaved, mark) {
-            // Nothing was written while the snapshot was going out.
-            (None, _) => Some(HashSet::new()),
-            (Some(now), Some(then)) => Some(now.difference(then).cloned().collect()),
+        let Some(now) = self.unsaved.clone() else {
+            if !self.rows_touched_since_snapshot() {
+                self.unsaved = Some(HashSet::new());
+                self.mark_plain_saved();
+            }
+            return;
+        };
+        self.unsaved = Some(match mark {
+            Some(then) => now.difference(then).cloned().collect(),
             // The snapshot could only be written whole, and rows changed
             // after it was taken.
-            (Some(now), None) => Some(now.clone()),
-        };
+            None => now,
+        });
         self.mark_plain_saved();
     }
 
