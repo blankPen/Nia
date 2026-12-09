@@ -144,7 +144,6 @@ end
 local pairing = ui.state("settings_pairing", nil :: any)
 local pairing_shown = ui.state("settings_pairing_enabled", false)
 local pairing_code_state = ui.state("settings_pairing_code", nil :: any)
-local pairing_joined = ui.state("settings_pairing_joined", nil :: any)
 local pairing_peers = ui.state("settings_pairing_peers", {} :: { any })
 local pairing_busy = ui.state("settings_pairing_busy", false)
 local pairing_join = ui.state("settings_pairing_join", "")
@@ -235,12 +234,11 @@ local function pairing_join_code()
 		return
 	end
 	pairing_busy:set(true)
-	pairing_call("PairingJoin", { code = text }):after(function(answer: any)
+	pairing_call("PairingJoin", { code = text }):after(function(_: any)
 		ui.batch(function()
 			pairing_busy:set(false)
 			pairing_join:set("")
 			pairing_join_error:set("")
-			pairing_joined:set(answer)
 			join_open:set(false)
 		end)
 		pairing_refresh()
@@ -999,15 +997,18 @@ local function devices_section(): Node
 				},
 			},
 			-- (A device that joined a group which already had a key waits for
-			-- a member to hand it over.)
+			-- a member to hand it over. The engine is the one that knows: it
+			-- says so while the key is missing, and stops saying so the
+			-- moment the key arrives. A join that agreed a key of its own
+			-- has nothing to wait for, so nothing is shown then.)
 			ui.show(function(): boolean
-				return pairing_joined:get() ~= nil
+				local status = pairing:get() or {}
+				return status.awaitingKey == true
 			end, ds.Callout {
 				tone = "info",
 				title = ui.t("settings.pairing.waiting_label"),
 				body = function(): string
-					local joined = pairing_joined:get() or {}
-					return ui.t("settings.pairing.waiting_hint", { left = left(joined.expiresAt) }):get()
+					return ui.t("settings.pairing.waiting_hint"):get()
 				end,
 			}),
 		}),

@@ -1760,7 +1760,7 @@
       "revoke_confirm": "Revoke pairing",
       "couldnt_revoke": "Couldn't revoke the pairing",
       "waiting_label": "Waiting for the group key",
-      "waiting_hint": "That group already had a key; a member hands it over. {left} left.",
+      "waiting_hint": "That group already had a key; a member hands it over.",
       "failed": "Pairing didn't work",
       "relay_unreachable": "Nia is running, but it can't reach the relay at {relay}. Check the address under Relay, then try again.",
       "relay_answer_lost": "Nia reached the relay at {relay}, but its answer didn't come back. The change may already have gone through — check the device list in a moment before trying again.",
