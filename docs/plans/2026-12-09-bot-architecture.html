@@ -267,17 +267,17 @@
 
 <section>
   <h2><span class="n">04</span>工单的四个状态</h2>
-  <p class="lead">状态就是队列：没有单独的调度表，扫「谁该动」就是扫状态。提问 / 审批 / 验收 / 卡住这四种等待靠 <code>need.kind</code> 区分，不各占一个状态。</p>
+  <p class="lead">状态就是队列：没有单独的调度表，扫「谁该动」就是扫状态。提问 / 审批 / 请过目 / 卡住这四种等待靠 <code>need.kind</code> 区分，不各占一个状态。</p>
   <div class="states">
     <div class="st todo"><b>Todo</b><code>排队中</code><p>已接单，等并发空位或等人确认。不建会话、不起进程。</p></div>
     <div class="st running"><b>Running</b><code>在跑</code><p>worker 会话正在干活。</p></div>
-    <div class="st wait"><b>Waiting</b><code>等人</code><p>必须带一句「需要你做什么」：提问 / 审批 / 验收 / 卡住。</p></div>
+    <div class="st wait"><b>Waiting</b><code>等人</code><p>必须带一句「需要你做什么」：提问 / 审批 / 请过目 / 卡住。</p></div>
     <div class="st done"><b>Done</b><code>完成</code><p>结论、PR、产物都进了账本；PR 还开着不许进。</p></div>
     <div class="st cancel"><b>Cancelled</b><code>取消</code><p>人关的单；保留审计，不删记录。</p></div>
   </div>
   <ul class="rules">
     <li>主路径：Todo → Running → Done；Running ↔ Waiting 是回环。</li>
-    <li>Bot 自己不能把单标成 Done，只能交到 Waiting/Done 由人验收；PR 未合不许 Done。</li>
+    <li>Done 由 Bot 自己判定（对照开单时写的验收标准），不设人工验收；想要人看一眼时用 Waiting 的「请过目」。</li>
     <li>只有 TicketEngine 能改状态；桌面端、worker、渠道都提「意图」，不直接写库。</li>
   </ul>
 </section>
