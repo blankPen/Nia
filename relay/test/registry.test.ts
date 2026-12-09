@@ -280,6 +280,49 @@ describe("registry room protocol", () => {
     assert.equal(row.fields.title, "new");
   });
 
+  it("names rows an update could not reach, so the writer can re-seed them", async () => {
+    // An `update` never creates a row. Dropping it silently retired the
+    // writer's optimistic batch: the change flashed and came back (restored
+    // conversations could not be archived). The ack now names the row.
+    const orphan = {
+      kind: "chats",
+      id: "c-orphan",
+      op: "update",
+      hlc: hlc(NOW * 1000, 0, current!.a.deviceId),
+      set: { archived: true },
+    };
+    const lost = await push(current!.base, current!.a, [orphan]);
+    assert.equal(lost.status, 200);
+    const lostAck = (await lost.json()) as {
+      applied: number;
+      missing?: { kind: string; id: string }[];
+    };
+    assert.equal(lostAck.applied, 0);
+    assert.deepEqual(lostAck.missing, [{ kind: "chats", id: "c-orphan" }]);
+
+    // What the client sends back: the whole row as an upsert, clocks intact.
+    const seed = {
+      kind: "chats",
+      id: "c-orphan",
+      op: "upsert",
+      hlc: hlc(NOW * 1000, 0, current!.a.deviceId),
+      set: { archived: true, title: "restored", deviceId: current!.a.deviceId },
+      clocks: { archived: hlc(NOW * 1000, 0, current!.a.deviceId) },
+    };
+    const created = (await (await push(current!.base, current!.a, [seed])).json()) as {
+      applied: number;
+      missing?: unknown[];
+    };
+    assert.equal(created.applied, 1);
+    assert.deepEqual(created.missing, []);
+
+    // The same update is no longer a lost write: the row exists now.
+    const again = (await (await push(current!.base, current!.a, [orphan])).json()) as {
+      missing?: unknown[];
+    };
+    assert.deepEqual(again.missing, []);
+  });
+
   it("rejects an invalid op without changing the room", async () => {
     const before = (
       (await (

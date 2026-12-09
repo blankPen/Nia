@@ -421,7 +421,9 @@ impl Commands {
         let start = ring.bytes.len().saturating_sub(MAX_READ);
         let newest: Vec<u8> = ring.bytes.range(start..).copied().collect();
         Ok(nia_proto::BackgroundTaskOutput {
-            text: String::from_utf8_lossy(&newest).into_owned(),
+            // The window may begin or end inside a multi-byte character:
+            // drop the half rather than show it as U+FFFD.
+            text: lossy_window(&newest, true, true),
             truncated: ring.written > newest.len() as u64,
         })
     }
@@ -656,6 +658,12 @@ impl ShellKind {
                      exit 0\n"
                 )
             }
+            // cmd writes its builtins' and native console programs' output in
+            // the console's OEM code page — GBK on a Chinese Windows — which
+            // read back as UTF-8 is mojibake (Latin/Cyrillic-looking letters
+            // and U+FFFD). Switch the page to UTF-8 first, as the PowerShell
+            // branch does; the command's own exit code comes back unchanged.
+            (Self::Cmd, _) => format!("chcp 65001>nul & {command}"),
             _ => command.to_owned(),
         }
     }
@@ -796,6 +804,19 @@ fn forget_ended(commands: &mut HashMap<String, Arc<Background>>) -> bool {
     commands.len() != before
 }
 
+/// Lossy text of a byte window a stream was cut at. When the cut fell inside
+/// a character, the leftover bytes are dropped rather than shown as U+FFFD:
+/// trimming them keeps a Chinese (three-byte) or emoji (four-byte) character
+/// from showing as a diamond merely because a window ended there.
+/// `cut_start` / `cut_end` say which edges lie inside a character (the bytes
+/// beyond them were left out of the window), so only those edges are trimmed.
+///
+/// Bytes that are not UTF-8 at all — a Windows console writing in the
+/// machine's code page — are read in that code page instead.
+fn lossy_window(bytes: &[u8], cut_start: bool, cut_end: bool) -> String {
+    nia_harness::console::decode(bytes, cut_start, cut_end)
+}
+
 /// A run's output within [`HEAD`] + [`TAIL`] bytes: the first bytes, the
 /// last bytes, and a count of the rest.
 #[derive(Default)]
@@ -824,12 +845,19 @@ impl Capped {
     }
 
     fn finish(self) -> (String, u64) {
-        let head = String::from_utf8_lossy(&self.head).into_owned();
-        let tail: Vec<u8> = self.tail.into();
-        let tail = String::from_utf8_lossy(&tail).into_owned();
         if self.omitted == 0 {
-            return (head + &tail, 0);
+            // Head and tail are one run with nothing left out: decode them
+            // whole, so a character split at the window boundary (a Chinese
+            // or emoji character, several bytes) is not two U+FFFD.
+            let mut whole = self.head;
+            whole.extend(self.tail);
+            return (lossy_window(&whole, false, false), 0);
         }
+        // The pieces are separated by left-out bytes, so a character the
+        // window cut short at either seam is dropped, never shown as U+FFFD.
+        let head = lossy_window(&self.head, false, true);
+        let tail: Vec<u8> = self.tail.into();
+        let tail = lossy_window(&tail, true, true);
         (
             format!(
                 "{head}\n… {} bytes of output left out …\n{tail}",
@@ -870,7 +898,9 @@ impl Ring {
         let start = (from - kept_from) as usize;
         let unread: Vec<u8> = self.bytes.range(start..).copied().collect();
         self.read = self.written;
-        (String::from_utf8_lossy(&unread).into_owned(), omitted)
+        // The window's start may fall inside a character whose first bytes
+        // were already read or dropped: drop that half rather than show it.
+        (lossy_window(&unread, true, true), omitted)
     }
 }
 
@@ -1199,6 +1229,46 @@ mod tests {
         let (output, omitted) = capped.finish();
         assert_eq!(omitted, 13);
         assert!(output.starts_with(&"a".repeat(HEAD)) && output.ends_with("bend"));
+    }
+
+    #[test]
+    fn capped_keeps_a_character_straddling_the_seam_whole() {
+        // A three-byte Chinese character whose bytes cross the head/tail
+        // boundary, with nothing left out: decoded as one run, never two
+        // U+FFFD.
+        let mut capped = Capped::default();
+        capped.push(&vec![b'a'; HEAD - 1]);
+        capped.push("中".as_bytes());
+        assert_eq!(capped.head.len(), HEAD);
+        let (output, omitted) = capped.finish();
+        assert_eq!(omitted, 0);
+        assert!(output.ends_with("a中"), "{output:?}");
+        assert!(!output.contains('\u{FFFD}'), "{output:?}");
+    }
+
+    #[test]
+    fn capped_drops_a_character_cut_at_a_kept_edge() {
+        // With output left out, a character cut short at the head's end or
+        // the tail's start is dropped, not shown as U+FFFD.
+        let mut capped = Capped::default();
+        capped.push(&vec![b'a'; HEAD - 1]);
+        capped.push("中".as_bytes());
+        capped.push(&vec![b'b'; TAIL + 10]);
+        let (output, omitted) = capped.finish();
+        assert!(omitted > 0);
+        assert!(!output.contains('\u{FFFD}'), "{output:?}");
+    }
+
+    #[test]
+    fn a_window_cut_inside_a_character_drops_the_half() {
+        // "中" is E4 B8 AD. A window beginning at its second byte, or ending
+        // at its first, shows the whole neighbours and no diamond.
+        let text = "ab中cd";
+        let bytes = text.as_bytes();
+        assert_eq!(lossy_window(&bytes[3..], true, false), "cd");
+        assert_eq!(lossy_window(&bytes[..4], false, true), "ab");
+        // A window that holds it whole keeps it.
+        assert_eq!(lossy_window(&bytes[2..5], true, true), "中");
     }
 
     #[test]

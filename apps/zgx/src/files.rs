@@ -950,6 +950,12 @@ impl Files {
         let mut params = self.params(arg.field("target")).await?;
         let encoding = match text(arg.field("encoding")).as_str() {
             "utf8Bom" => "utf8Bom",
+            // A file in an encoding the engine reads but never writes back
+            // (GB18030): saving it as UTF-8 would rewrite the file in
+            // another encoding, so it is refused instead.
+            "gb18030" => {
+                return Err("this file is in GB18030 and cannot be saved back".into());
+            }
             _ => "utf8",
         };
         let line_ending = match text(arg.field("line_ending")).as_str() {

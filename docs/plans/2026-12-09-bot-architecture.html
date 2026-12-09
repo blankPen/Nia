@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nia Bot · 改造方案架构</title>
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#12151a; --panel2:#171b21; --line:#252b34;
+    --text:#e7eaf0; --muted:#98a2b3; --faint:#6b7480;
+    --new:#57d9a3; --new-dim:rgba(87,217,163,.12); --new-line:rgba(87,217,163,.45);
+    --old:#8ab4ff; --old-dim:rgba(138,180,255,.08);
+    --warn:#f2b35c; --danger:#ef6f6f; --done:#7dd3a8; --review:#b795f6;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1180px;margin:0 auto;padding:40px 24px 72px}
+  header h1{font-size:26px;line-height:1.3;margin:0 0 10px;letter-spacing:.2px}
+  header p{margin:0;color:var(--muted);max-width:840px}
+  header .tag{display:inline-block;margin-bottom:18px;padding:5px 10px;border:1px solid var(--new-line);
+    border-radius:999px;color:var(--new);font-size:12px;letter-spacing:.4px}
+  h2{font-size:17px;margin:0 0 6px;letter-spacing:.2px}
+  h2 .n{color:var(--faint);font-weight:600;margin-right:8px}
+  section{margin-top:44px}
+  .lead{color:var(--muted);font-size:13.5px;margin:0 0 16px}
+  .legend{display:flex;gap:18px;flex-wrap:wrap;margin:14px 0 8px;font-size:12.5px;color:var(--muted)}
+  .legend span{display:inline-flex;align-items:center;gap:7px}
+  .swatch{width:22px;height:0;border-top:2px dashed var(--new)}
+  .swatch.solid{border-top:2px solid var(--old);opacity:.8}
+  .diagram{overflow-x:auto;border:1px solid var(--line);border-radius:16px;background:
+    radial-gradient(1200px 420px at 50% -10%, rgba(87,217,163,.06), transparent 60%), var(--panel);padding:6px}
+  .diagram svg{display:block;min-width:980px;width:100%;height:auto}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-top:16px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 15px}
+  .card b{display:block;font-size:13.5px;margin-bottom:4px}
+  .card span{font-size:12.5px;color:var(--muted)}
+  .card .k{color:var(--new);font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11.5px}
+  .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch}
+  .step{flex:1 1 128px;min-width:128px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:11px 12px}
+  .step .num{font-size:10.5px;color:var(--new);letter-spacing:.6px;font-family:ui-monospace,Menlo,monospace}
+  .step p{margin:4px 0 0;font-size:12.5px;color:var(--text);line-height:1.45}
+  .step small{display:block;margin-top:3px;color:var(--faint);font-size:11px}
+  .states{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+  .st{border-radius:12px;padding:12px 13px;border:1px solid var(--line);background:var(--panel)}
+  .st b{display:block;font-size:13px}
+  .st code{font-size:11px;color:var(--faint);font-family:ui-monospace,Menlo,monospace}
+  .st p{margin:6px 0 0;font-size:11.5px;color:var(--muted)}
+  .st.todo{border-color:#3a4250} .st.todo b{color:#c3ccda}
+  .st.running{border-color:rgba(138,180,255,.4)} .st.running b{color:var(--old)}
+  .st.wait{border-color:rgba(242,179,92,.45)} .st.wait b{color:var(--warn)}
+  .st.done{border-color:rgba(125,211,168,.45)} .st.done b{color:var(--done)}
+  .st.cancel{border-color:#2c333d} .st.cancel b{color:var(--faint)}
+  .rules{margin:14px 0 0;padding:0;list-style:none;display:grid;gap:8px}
+  .rules li{font-size:12.5px;color:var(--muted);padding-left:16px;position:relative}
+  .rules li:before{content:"—";position:absolute;left:0;color:var(--faint)}
+  .ms{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px}
+  .m{min-width:152px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px}
+  .m .p{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--new);letter-spacing:.5px}
+  .m b{display:block;margin:4px 0 4px;font-size:13px}
+  .m span{font-size:11.5px;color:var(--muted)}
+  .m.later{opacity:.5}
+  .m.phase2{border-color:rgba(242,179,92,.4)} .m.phase2 .p{color:var(--warn)}
+  code{font-family:ui-monospace,"SF Mono",Menlo,monospace}
+  .note{margin-top:12px;font-size:12.5px;color:var(--faint)}
+  .tree{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12.5px;line-height:1.9;color:#c3ccda;
+    overflow-x:auto;white-space:pre}
+  .tree .c{color:var(--faint)}
+  .tree .g{color:var(--new)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:820px){ .grid2{grid-template-columns:1fr} }
+  @media (max-width:640px){
+    .wrap{padding:28px 16px 56px}
+    header h1{font-size:21px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="tag">方案草案 v2 · 2026-12-09 · Nia 3.3.0</div>
+  <h1>Bot：在 Nia 上加一层调度，不动下面的执行</h1>
+  <p>Nia 已经拥有执行你想要的东西的全部能力——会话、委派、worktree、消息队列、权限审批。
+  缺的只有「谁来决定做什么」：一个能长期记事、把事拆成工单、并按项目派出去盯住跑完的东西。
+  <b>第一期</b>只做两件事：<b>把 Bot 组织起来</b>、<b>把工单派到正确的项目上</b>；
+  飞书等渠道是第二期的消息入口，手机 App 第一版不做。</p>
+</header>
+
+<section>
+  <h2><span class="n">01</span>整体架构</h2>
+  <p class="lead">上面是新增的入口与大脑，下面是已有的手脚。绿色虚线框内全部是新增代码（<code>crates/bot</code> + 少量 RPC），
+  蓝色实线框内全部复用。第一期的入口只有桌面端。</p>
+
+  <div class="legend">
+    <span><i class="swatch"></i>新增</span>
+    <span><i class="swatch solid"></i>现有（复用）</span>
+    <span>箭头：数据 / 控制流</span>
+  </div>
+
+  <div class="diagram">
+  <svg viewBox="0 0 1100 620" role="img" aria-label="Bot 架构分层图">
+    <defs>
+      <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#57d9a3"/>
+      </marker>
+      <marker id="arm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#5a6472"/>
+      </marker>
+    </defs>
+
+    <!-- ===== 入口 ===== -->
+    <text x="60" y="22" fill="#6b7480" font-size="11" letter-spacing="1.5">入口</text>
+
+    <rect x="60" y="36" width="300" height="52" rx="11" fill="#171b21" stroke="#2c333d"/>
+    <text x="76" y="57" fill="#e7eaf0" font-size="13" font-weight="600">桌面端 · 跟 Bot 主会话说话</text>
+    <text x="76" y="75" fill="#98a2b3" font-size="11">第一期唯一的入口 · 走现有会话队列</text>
+
+    <rect x="400" y="36" width="280" height="52" rx="11" fill="none" stroke="#2c333d" stroke-dasharray="4 4"/>
+    <text x="416" y="57" fill="#98a2b3" font-size="12.5" font-weight="600">第二期：飞书 / Slack</text>
+    <text x="416" y="75" fill="#6b7480" font-size="11">只是消息渠道，核心不依赖它</text>
+
+    <rect x="720" y="36" width="320" height="52" rx="11" fill="none" stroke="#2c333d" stroke-dasharray="4 4"/>
+    <text x="736" y="57" fill="#98a2b3" font-size="12.5" font-weight="600">更后面：GitHub · cron · webhook</text>
+    <text x="736" y="75" fill="#6b7480" font-size="11">非对话事件源</text>
+
+    <line x1="210" y1="88" x2="210" y2="120" stroke="#57d9a3" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="219" y="109" fill="#7f8b9c" font-size="10.5">请求 in</text>
+    <line x1="540" y1="88" x2="540" y2="120" stroke="#5a6472" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#arm)"/>
+    <line x1="880" y1="88" x2="880" y2="120" stroke="#5a6472" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#arm)"/>
+
+    <!-- ===== bot host ===== -->
+    <rect x="40" y="126" width="1020" height="222" rx="16" fill="rgba(87,217,163,.045)" stroke="rgba(87,217,163,.45)" stroke-dasharray="6 5"/>
+    <text x="60" y="152" fill="#57d9a3" font-size="13" font-weight="700" letter-spacing=".3">Bot Host</text>
+    <text x="132" y="152" fill="#98a2b3" font-size="11.5">新增 · crates/bot · 跑在 nia-engine 里，关掉窗口也活着</text>
+
+    <!-- pipeline -->
+    <rect x="60" y="166" width="196" height="50" rx="10" fill="#141a1f" stroke="#2f3a3a"/>
+    <text x="76" y="187" fill="#e7eaf0" font-size="12.5" font-weight="600">准入 Admission</text>
+    <text x="76" y="204" fill="#98a2b3" font-size="11">项目白名单 · 成员 · 去重</text>
+
+    <line x1="256" y1="191" x2="278" y2="191" stroke="#57d9a3" stroke-width="1.4" marker-end="url(#ar)"/>
+
+    <rect x="282" y="166" width="196" height="50" rx="10" fill="#141a1f" stroke="#2f3a3a"/>
+    <text x="298" y="187" fill="#e7eaf0" font-size="12.5" font-weight="600">路由 Router</text>
+    <text x="298" y="204" fill="#98a2b3" font-size="11">确定性规则在前，LLM 在后</text>
+
+    <line x1="478" y1="191" x2="500" y2="191" stroke="#57d9a3" stroke-width="1.4" marker-end="url(#ar)"/>
+
+    <rect x="504" y="166" width="196" height="50" rx="10" fill="#141a1f" stroke="#2f3a3a"/>
+    <text x="520" y="187" fill="#e7eaf0" font-size="12.5" font-weight="600">工单引擎 TicketEngine</text>
+    <text x="520" y="204" fill="#98a2b3" font-size="11">四态状态机 · 唯一写入口</text>
+
+    <line x1="700" y1="191" x2="722" y2="191" stroke="#57d9a3" stroke-width="1.4" marker-end="url(#ar)"/>
+
+    <rect x="726" y="166" width="196" height="50" rx="10" fill="#141a1f" stroke="#2f3a3a"/>
+    <text x="742" y="187" fill="#e7eaf0" font-size="12.5" font-weight="600">派发 Dispatch</text>
+    <text x="742" y="204" fill="#98a2b3" font-size="11">项目 → worktree → worker 会话</text>
+
+    <rect x="940" y="166" width="106" height="50" rx="10" fill="#141a1f" stroke="#2f3a3a"/>
+    <text x="956" y="187" fill="#e7eaf0" font-size="12.5" font-weight="600">调度 Scheduler</text>
+    <text x="956" y="204" fill="#98a2b3" font-size="11">并发 · 队列 · 预算 · 巡检</text>
+
+    <!-- second row -->
+    <rect x="60" y="232" width="248" height="54" rx="10" fill="#141a1f" stroke="#2f3a3a"/>
+    <text x="76" y="253" fill="#e7eaf0" font-size="12.5" font-weight="600">Bot 目录</text>
+    <text x="76" y="271" fill="#98a2b3" font-size="11" font-family="ui-monospace,Menlo,monospace">~/.nia/bots/&lt;folder&gt;/</text>
+
+    <rect x="326" y="232" width="248" height="54" rx="10" fill="#141a1f" stroke="#2f3a3a"/>
+    <text x="342" y="253" fill="#e7eaf0" font-size="12.5" font-weight="600">项目清单</text>
+    <text x="342" y="271" fill="#98a2b3" font-size="11">Space · 别名 · 基分支 · 并发</text>
+
+    <rect x="592" y="232" width="248" height="54" rx="10" fill="#141a1f" stroke="#2f3a3a"/>
+    <text x="608" y="253" fill="#e7eaf0" font-size="12.5" font-weight="600">工单账本 + 收件箱</text>
+    <text x="608" y="271" fill="#98a2b3" font-size="11">tickets.sqlite · ticket_events</text>
+
+    <rect x="858" y="232" width="188" height="54" rx="10" fill="#141a1f" stroke="#2f3a3a"/>
+    <text x="874" y="253" fill="#e7eaf0" font-size="12.5" font-weight="600">Bot 主会话</text>
+    <text x="874" y="271" fill="#98a2b3" font-size="11">普通 chat · 定期换脑</text>
+
+    <text x="60" y="326" fill="#7f8b9c" font-size="11.5">所有动作都带 <tspan fill="#57d9a3" font-family="ui-monospace,Menlo,monospace">BotIdentity { bot_id, device_id }</tspan>，走 agent_gate 同款能力上限：不能升权限、不能替人批准、不能碰白名单外的项目。</text>
+
+    <!-- bridge -->
+    <line x1="550" y1="348" x2="550" y2="382" stroke="#57d9a3" stroke-width="1.8" marker-end="url(#ar)"/>
+    <text x="562" y="374" fill="#98a2b3" font-size="11">create_chat / queue_message / create_worktree（带身份，走权限闸门）</text>
+
+    <!-- ===== existing ===== -->
+    <rect x="40" y="388" width="1020" height="196" rx="16" fill="rgba(138,180,255,.045)" stroke="rgba(138,180,255,.30)"/>
+    <text x="60" y="414" fill="#8ab4ff" font-size="13" font-weight="700" letter-spacing=".3">现有 Nia 执行层</text>
+    <text x="188" y="414" fill="#98a2b3" font-size="11.5">复用 · 这些代码不动，Bot 只是新的调用者</text>
+
+    <rect x="60" y="428" width="230" height="52" rx="10" fill="#14171d" stroke="#2a3240"/>
+    <text x="76" y="450" fill="#e7eaf0" font-size="12.5" font-weight="600">Sessions + Delegation</text>
+    <text x="76" y="467" fill="#98a2b3" font-size="11">一个 chat 同时只跑一个 run</text>
+
+    <rect x="312" y="428" width="230" height="52" rx="10" fill="#14171d" stroke="#2a3240"/>
+    <text x="328" y="450" fill="#e7eaf0" font-size="12.5" font-weight="600">Worktree</text>
+    <text x="328" y="467" fill="#98a2b3" font-size="11">每张工单一个分支、一份目录</text>
+
+    <rect x="564" y="428" width="230" height="52" rx="10" fill="#14171d" stroke="#2a3240"/>
+    <text x="580" y="450" fill="#e7eaf0" font-size="12.5" font-weight="600">消息队列</text>
+    <text x="580" y="467" fill="#98a2b3" font-size="11">steering · held sends</text>
+
+    <rect x="816" y="428" width="230" height="52" rx="10" fill="#14171d" stroke="#2a3240"/>
+    <text x="832" y="450" fill="#e7eaf0" font-size="12.5" font-weight="600">agent_gate + harness</text>
+    <text x="832" y="467" fill="#98a2b3" font-size="11">Auto 档 · 越级要人批</text>
+
+    <rect x="60" y="496" width="986" height="42" rx="9" fill="#101318" stroke="#252b34"/>
+    <text x="76" y="522" fill="#98a2b3" font-size="11.5">Loro CRDT 会话文档 · SQLite · relay 设备同步 ——— 工单与主会话可跨设备看；记忆只在本机</text>
+
+    <text x="60" y="564" fill="#6b7480" font-size="11">「一个 chat 一条活 run」与「引擎没有全局并发闸门」是既有约束：所以并发控制必须放在新的 Bot Scheduler 里，而不是改 Sessions。</text>
+  </svg>
+  </div>
+
+  <div class="cards">
+    <div class="card"><span class="k">01</span><b>Bot 实体</b><span>人格、大脑、项目清单、策略；第一版就支持多个，互不串台。</span></div>
+    <div class="card"><span class="k">02</span><b>项目与派发</b><span>选项目 → 建 worktree → 起 worker 会话；每单一个独立工作区。</span></div>
+    <div class="card"><span class="k">03</span><b>工单账本</b><span>四态状态机是唯一写入口；waiting 必须带原因，PR 没合不许 Done。</span></div>
+    <div class="card"><span class="k">04</span><b>长期记忆</b><span>Markdown 文件是真相，SQLite FTS 只是派生索引；人可以直接改。</span></div>
+    <div class="card"><span class="k">05</span><b>调度与汇报</b><span>并发上限、队列、预算、静默巡检、收件箱；渠道回执走 Outbox。</span></div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">02</span>怎么把一个 Bot 组织起来</h2>
+  <p class="lead">照 Orca 的形状：一个 Bot = 一个文件夹 + 一条账本记录 + 一个主会话。文件夹是人能读能改的事实，账本只是索引。</p>
+  <div class="grid2">
+    <div class="tree">
+~/.nia/bots/&lt;folder&gt;/
+├── <span class="g">SOUL.md</span>            <span class="c"># 人格与守则（唯一真相）</span>
+├── <span class="g">MEMORY.md</span>          <span class="c"># 一行一条事实（≤200 行进 prompt）</span>
+├── memory/
+│   ├── &lt;topic&gt;.md     <span class="c"># 细节（每主题 ≤3000 字）</span>
+│   └── archive.md         <span class="c"># 被淘汰的行</span>
+└── memory/history.jsonl  <span class="c"># 变更历史 90 天，可 Undo</span>
+    </div>
+    <div class="cards" style="margin-top:0">
+      <div class="card"><b>建 Bot 的六步</b><span>名字与图标 → 人格 → 大脑（harness/model）→ 绑定项目 → 权限档与并发 → 建主会话。</span></div>
+      <div class="card"><b>改名/搬家</b><span>目录 slug 由名字派生（NFKD → 小写 → 非字母数字转 -），撞名加后缀；改名只改 slug，账本行不动。</span></div>
+      <div class="card"><b>隔离</b><span>目录各归各，账本多行，主会话各一个；唯一共享的是「全部工单」视图与审计。</span></div>
+      <div class="card"><b>为什么文件即事实</b><span>人能用任何编辑器改 Bot 的性格与记忆，不被产品 UI 绑死；索引坏了删掉重扫即可。</span></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">03</span>怎么派发到不同项目</h2>
+  <p class="lead">「项目」就是 Nia 的 Space，Bot 只引用它、不自己维护仓库清单——项目在 Nia 里只有一份真相。</p>
+  <div class="flow">
+    <div class="step"><div class="num">01</div><p>解析项目</p><small>消息点名 → 唯一绑定 → 模型在候选里选 → 问人</small></div>
+    <div class="step"><div class="num">02</div><p>解析分支</p><small>消息指定 &gt; 项目默认 base_branch</small></div>
+    <div class="step"><div class="num">03</div><p>建 worktree</p><small>CreateWorktree → nia/tk-12-xxx</small></div>
+    <div class="step"><div class="num">04</div><p>起 worker 会话</p><small>顶层 chat + cwd=worktree + access/sandbox</small></div>
+    <div class="step"><div class="num">05</div><p>发派工包</p><small>目标 / 验收 / 约束 / 回报格式</small></div>
+    <div class="step"><div class="num">06</div><p>订阅会话状态</p><small>Worker→Idle / AwaitingInput / Errored</small></div>
+    <div class="step"><div class="num">07</div><p>推进工单状态</p><small>Todo→Running→Waiting/Done</small></div>
+    <div class="step"><div class="num">08</div><p>汇报 + 收尾</p><small>结论 / PR / 改动摘要；worktree 留 7 天</small></div>
+  </div>
+  <ul class="rules">
+    <li>默认每张工单一个独立 worktree —— 同一个 Bot 同时开 10 单也不会互相踩工作区。</li>
+    <li>并行只受 Bot 的全局 <code>max_concurrent_tickets</code>（默认 3）限制；同项目还可再压。</li>
+    <li>模型只能在项目白名单里挑；挑不出来就问人，不猜。</li>
+  </ul>
+</section>
+
+<section>
+  <h2><span class="n">04</span>工单的四个状态</h2>
+  <p class="lead">状态就是队列：没有单独的调度表，扫「谁该动」就是扫状态。提问 / 审批 / 验收 / 卡住这四种等待靠 <code>need.kind</code> 区分，不各占一个状态。</p>
+  <div class="states">
+    <div class="st todo"><b>Todo</b><code>排队中</code><p>已接单，等并发空位或等人确认。不建会话、不起进程。</p></div>
+    <div class="st running"><b>Running</b><code>在跑</code><p>worker 会话正在干活。</p></div>
+    <div class="st wait"><b>Waiting</b><code>等人</code><p>必须带一句「需要你做什么」：提问 / 审批 / 验收 / 卡住。</p></div>
+    <div class="st done"><b>Done</b><code>完成</code><p>结论、PR、产物都进了账本；PR 还开着不许进。</p></div>
+    <div class="st cancel"><b>Cancelled</b><code>取消</code><p>人关的单；保留审计，不删记录。</p></div>
+  </div>
+  <ul class="rules">
+    <li>主路径：Todo → Running → Done；Running ↔ Waiting 是回环。</li>
+    <li>Bot 自己不能把单标成 Done，只能交到 Waiting/Done 由人验收；PR 未合不许 Done。</li>
+    <li>只有 TicketEngine 能改状态；桌面端、worker、渠道都提「意图」，不直接写库。</li>
+  </ul>
+</section>
+
+<section>
+  <h2><span class="n">05</span>落地顺序</h2>
+  <p class="lead">第一期 = 组织 Bot + 派发到项目（0–4）；第二期 = 接渠道（5）；6、7 是后面。</p>
+  <div class="ms">
+    <div class="m"><div class="p">PHASE 0</div><b>骨架</b><span>crates/bot、四态状态机、BotIdentity</span></div>
+    <div class="m"><div class="p">PHASE 1</div><b>组织 Bot</b><span>向导、人格文件、项目清单、主会话</span></div>
+    <div class="m"><div class="p">PHASE 2</div><b>派发到项目</b><span>worktree、worker 会话、看板、收件箱</span></div>
+    <div class="m"><div class="p">PHASE 3</div><b>记忆</b><span>文件 + FTS、显式工具、夜间整理</span></div>
+    <div class="m"><div class="p">PHASE 4</div><b>调度</b><span>并发、队列、预算、巡检、换脑</span></div>
+    <div class="m phase2"><div class="p">PHASE 5 · 第二期</div><b>渠道</b><span>飞书事件、出站、卡片、群绑定</span></div>
+    <div class="m later"><div class="p">PHASE 6</div><b>多设备</b><span>托管租约、常开托管</span></div>
+    <div class="m later"><div class="p">PHASE 7</div><b>扩展</b><span>Slack、GitHub/cron/webhook</span></div>
+  </div>
+  <p class="note">详细设计：<code>docs/plans/2026-12-09-bot-capabilities.md</code> ·
+一期总览：<code>2026-12-09-phase1-plan.html</code> ·
+一期实现口径：<code>2026-12-09-phase1-bot-core.md</code> ·
+新增与设置面板：<code>2026-12-09-phase1-bot-ui.html</code></p>
+</section>
+
+</div>
+</body>
+</html>

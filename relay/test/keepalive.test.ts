@@ -199,18 +199,42 @@ describe("the transport keepalive", () => {
 });
 
 describe("the registry rows over HTTPS", () => {
-  it("says whether the rows are the whole state", async () => {
+  it("answers since=0 with the whole state", async () => {
     const response = await fetch(`${current.base}/registry/${GROUP}/rows?since=0`, {
       headers: { authorization: `Bearer ${token(current.a)}` },
     });
     assert.equal(response.status, 200);
     const body = (await response.json()) as { seq: number; full: boolean; rows: unknown[] };
-    // (The client's pull body needs this field: without it the pull cannot be
-    // read at all, and the HTTPS fallback was dead.)
+    // `since=0` is a replica with nothing applied asking for the whole table
+    // (its digest-repair path zeroes the cursor). Answering it as a delta
+    // made that repair a no-op: the client could never learn which local
+    // rows the room lacks and never re-seeded them. The client's pull body
+    // needs this field: without it the pull cannot be read at all.
     assert.equal(typeof body.full, "boolean");
-    assert.equal(body.full, false);
+    assert.equal(body.full, true);
     assert.equal(typeof body.seq, "number");
     assert.ok(Array.isArray(body.rows));
+  });
+
+  it("answers a cursor the room has reached with a delta", async () => {
+    const hlc = `${String(NOW * 1000).padStart(13, "0")}-000000-${current.a.deviceId.slice(0, 8)}`;
+    const pushed = await fetch(`${current.base}/registry/${GROUP}/push`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token(current.a)}`,
+      },
+      body: JSON.stringify({
+        batch: "b-delta",
+        ops: [{ kind: "chats", id: "delta-chat", op: "upsert", hlc, set: { title: "x" } }],
+      }),
+    });
+    assert.equal(pushed.status, 200);
+    const response = await fetch(`${current.base}/registry/${GROUP}/rows?since=1`, {
+      headers: { authorization: `Bearer ${token(current.a)}` },
+    });
+    const body = (await response.json()) as { full: boolean };
+    assert.equal(body.full, false);
   });
 
   it("says the state is whole when the cursor is ahead of the room", async () => {

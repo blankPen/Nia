@@ -191,6 +191,14 @@ gh run watch $(gh run list --workflow release.yml --limit 10 --json databaseId,h
 
 发完核对：GitHub Release 页面有桌面产物与 APK；`latest.txt` 与 `manifest.json` 的版本对得上；npm 上 `nia-relay` 的版本是它（relay 内容变了才有；`npm view nia-relay versions`）。
 
+### GitCode 镜像
+
+GitHub Release 发出去后，`release.yml` 的 `gitcode` job 会把**同一批附件**复制到 GitCode 上的同名 release（`2401_85238660/Nia`，国内用户从那边下载）。它需要仓库 secret `GITCODE_TOKEN`（GitCode 私人令牌）；**没配就跳过这一步**，GitHub 那边的发布不受影响。要换镜像仓库路径，用仓库变量 `GITCODE_REPO`。
+
+- 脚本：`scripts/gitcode-release.sh`（幂等——release 已在就不重建，附件已在就跳过，失败后重跑安全）。
+- 镜像的 tag 落后于 GitHub 时会等 5 分钟（`--wait-tag`）；还没有就用 `target_commitish` 让 GitCode 建 tag，失败会说明是「镜像没同步」还是「权限不够」。
+- 上传完会复核附件的大小与 SHA-256，对不上就算失败——传一半的 release 比没有更糟。
+
 ### 别的版本号
 
 - **Android**：`versionName` 来自 workspace 版本；`versionCode` 由 release.yml 从版本号推出来（`10000000 + major*100000 + minor*1000 + patch`），不用手改。

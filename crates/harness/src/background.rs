@@ -327,11 +327,12 @@ fn read_tail(path: &std::path::Path, max: usize) -> std::io::Result<(String, boo
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::with_capacity((len - start) as usize);
     file.take(max as u64).read_to_end(&mut bytes)?;
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    if start > 0
-        && let Some(newline) = text.find('\n')
-    {
-        text.drain(..=newline);
+    let mut text = crate::console::decode(&bytes, start > 0, false);
+    if start > 0 {
+        // (A whole first line, when there is one, goes too.)
+        if let Some(newline) = text.find('\n') {
+            text.drain(..=newline);
+        }
     }
     Ok((text, start > 0))
 }
@@ -432,6 +433,22 @@ mod tests {
         assert!(output.truncated);
         assert!(output.text.starts_with("line "), "{}", &output.text[..20]);
         assert!(output.text.ends_with("line 3999"));
+    }
+
+    #[test]
+    fn file_output_tail_drops_a_character_it_begins_inside() {
+        // One long line, so there's no earlier newline to cut at: the newest
+        // bytes begin on 中's second byte. The half is dropped, not shown as
+        // U+FFFD.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.output");
+        let body = format!("{}中tail", "a".repeat(10));
+        std::fs::write(&path, &body).unwrap();
+        // 17 bytes; `中` is at 10..13, so a 6-byte tail starts at its 2nd byte.
+        let (text, truncated) = read_tail(&path, 6).unwrap();
+        assert!(truncated);
+        assert_eq!(text, "tail");
+        assert!(!text.contains('\u{FFFD}'));
     }
 
     #[test]

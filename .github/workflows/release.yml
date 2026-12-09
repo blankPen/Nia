@@ -271,3 +271,53 @@ jobs:
           # replaced. Keep the ones already there, so re-running this job
           # after a failed upload gets past this step.
           overwrite_files: false
+
+  gitcode:
+    # The same release, mirrored to the GitCode copy of the repo
+    # (2401_85238660/Nia) — the one Chinese users can reach directly. The
+    # GitHub release is the original; this job copies the very same files
+    # over, so both sides carry the same attachments.
+    #
+    # It needs the GITCODE_TOKEN secret (a GitCode personal access token).
+    # Without it the script skips itself: the mirror is a copy of a release
+    # that is already out, and a broken mirror must not fail the release
+    # that worked.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: the GitHub release's files (the ones to copy over)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The release's own assets, not the build artifacts: whatever the
+          # GitHub release carries is what GitCode must carry.
+          gh release download "${GITHUB_REF_NAME}" \
+            --dir "$RUNNER_TEMP/assets" --repo "$GITHUB_REPOSITORY"
+          ls -l "$RUNNER_TEMP/assets"
+      - name: publish the same files to GitCode
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          # The mirror's path on GitCode. A repository variable can point it
+          # somewhere else; the default is the mirror of this repo.
+          GITCODE_REPO: ${{ vars.GITCODE_REPO || '2401_85238660/Nia' }}
+        run: |
+          cat >"$RUNNER_TEMP/body.md" <<EOF
+          This release mirrors the GitHub release of the same version:
+          https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME
+
+          The files are the same ones. The Android build is the arm64 APK
+          (\`nia-*-android-arm64.apk\`), for phones on Android 10 and later;
+          its SHA-256 is beside it.
+          EOF
+          scripts/gitcode-release.sh \
+            --tag "${GITHUB_REF_NAME}" \
+            --dir "$RUNNER_TEMP/assets" \
+            --name "Nia ${GITHUB_REF_NAME}" \
+            --commit "${GITHUB_SHA}" \
+            --body "$(cat "$RUNNER_TEMP/body.md")" \
+            --wait-tag 300
+

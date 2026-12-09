@@ -5924,11 +5924,35 @@ fn wire_login_child(mut child: nia_harness::process::Child) -> LoginChildHandles
             use tokio::io::AsyncReadExt;
             let mut pipe = pipe;
             let mut buf = [0u8; 4096];
-            while let Ok(n) = pipe.read(&mut buf).await {
-                if n == 0 {
-                    break;
+            // A read can end inside a multi-byte character (a Chinese name,
+            // an emoji): hold its bytes back until the rest arrives rather
+            // than show the half as U+FFFD.
+            let mut pending: Vec<u8> = Vec::new();
+            loop {
+                let n = match pipe.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                pending.extend_from_slice(&buf[..n]);
+                let valid = match std::str::from_utf8(&pending) {
+                    Ok(_) => pending.len(),
+                    Err(error) => error.valid_up_to(),
+                };
+                if valid > 0 {
+                    if let Ok(text) = std::str::from_utf8(&pending[..valid]) {
+                        lock(&sink).push_str(text);
+                    }
+                    pending.drain(..valid);
                 }
-                lock(&sink).push_str(&String::from_utf8_lossy(&buf[..n]));
+                // Bytes that cannot become UTF-8 (not merely an incomplete
+                // tail): take them lossily so the stream keeps moving.
+                if pending.len() >= 4 {
+                    lock(&sink).push_str(&String::from_utf8_lossy(&pending));
+                    pending.clear();
+                }
+            }
+            if !pending.is_empty() {
+                lock(&sink).push_str(&String::from_utf8_lossy(&pending));
             }
         });
     }
