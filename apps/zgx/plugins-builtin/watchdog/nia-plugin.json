@@ -1,0 +1,15 @@
+{
+  "id": "watchdog",
+  "name": "Watchdog",
+  "version": "1.0.0",
+  "description": "Watches for chats that run long: it quietly asks a running chat how far it has got, and tells you only when a chat looks stuck.",
+  "entry": "init.luau",
+  "service": "service.luau",
+  "permissions": ["service", "sessions.read", "notifications", "messages.send"],
+  "settings_description": "How long a chat may run before it is asked how far it has got, and how long it may stay silent before you are told.",
+  "settings": [
+    { "id": "quiet", "kind": "number", "section": "Watching", "label": "Ask after", "description": "How long a chat may run before it is asked how far it has got. The question is quiet: no notification.", "min": 1, "max": 120, "unit": "minutes", "default": 10 },
+    { "id": "stuck", "kind": "number", "section": "Watching", "label": "Call it stuck after", "description": "How long a chat may stay silent after being asked before you are told. You are told once per turn.", "min": 1, "max": 120, "unit": "minutes", "default": 10 },
+    { "id": "nudges", "kind": "number", "section": "Watching", "label": "Ask at most", "description": "How many times one chat is asked before it is only watched. Zero asks nothing and reports every long turn.", "min": 0, "max": 10, "default": 3 }
+  ]
+}
