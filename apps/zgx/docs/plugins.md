@@ -557,6 +557,32 @@ end)
 
 `plugins-dev/keep-going` is this whole: its service sends "continue" to a chat whose turn ends with the line `[continue]`, with no window open, and its window says so in a toast.
 
+### Watching a chat that runs long
+
+A turn that runs long says nothing: the agent is working, and the chat looks the same as it did a minute ago. `plugins-builtin/watchdog` watches for that, from a service with no window open:
+
+```lua
+-- service.luau ("service", "sessions.read", "notifications", "messages.send")
+local turns = {}
+
+nia.on("turn.started", function(e) turns[e.chat] = os.time() end)
+nia.on("turn.finished", function(e) turns[e.chat] = nil end)
+
+nia.every(30, function()
+	for chat, started in turns do
+		if os.time() - started >= 600 then
+			-- Ask it how far it has got: a steer into the running turn.
+			-- Quietly: nothing is notified.
+			nia.send_message({ chat = chat, text = "How far have you got?", mode = "steer" }):await()
+		end
+	end
+end)
+```
+
+Two things to know about it: a service cannot read the plugin's own settings (the window hands them over with `nia.service():call`), and it cannot see a tool call — a chat running one long command looks the same as a chat that has stopped. Say "may be stuck" rather than anything stronger.
+
+Watchdog is one of Nia's own plugins (`plugins-builtin/`), so it ships inside the app, is on unless you turn it off, and needs no permission from you: how long a chat may run before it is asked, and how long it may stay silent before you are told, are its settings (Settings → Plugins → Watchdog).
+
 ## Settings
 
 Declare settings in the manifest; Nia draws their page. While your plugin is on, it has a page of its own in Settings, under "Plugins", titled with its name and built from Nia's own rows, so it looks native in every theme and template. You never draw it, and no plugin can draw into it. Settings search finds each one.
