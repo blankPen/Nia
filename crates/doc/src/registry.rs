@@ -753,8 +753,11 @@ pub enum StateOutcome {
 
 /// Bump to force every client ONE full resync on its next boot (persisted
 /// snapshots below this epoch zero their cursor on load). 1 = the
-/// cursor-jump healing (ack/gap fixes below).
-const CURRENT_RESYNC_EPOCH: u32 = 1;
+/// cursor-jump healing (ack/gap fixes below). 2 = rooms that lost rows under
+/// an intact seq: a full hello/re-pull is the only way a replica notices its
+/// local-only rows and re-seeds them (field incident: restored chats that
+/// could not be archived because the room never had their rows).
+const CURRENT_RESYNC_EPOCH: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1526,8 +1529,13 @@ impl RegistryDoc {
             }
             return StateOutcome::Reseeded;
         }
-        // Full replace — but local-only rows the server never saw (e.g. it
-        // GC-jumped our cursor while we held unseeded rows) re-seed too.
+        // Full replace — but local rows the server never saw (e.g. it
+        // GC-jumped our cursor while we held unseeded rows) re-seed too, and
+        // so does a row whose local clocks are NEWER than the room's copy:
+        // that is the room having lost (or rolled back) a row this replica
+        // already wrote, and replacing it silently would roll the device back
+        // to the room's stale copy for good. Per-field clocks make the seed a
+        // merge, not an overwrite, so no room field is lost.
         let mut incoming: HashMap<String, HashMap<String, RegistryRow>> = HashMap::new();
         for row in rows {
             incoming
@@ -1538,7 +1546,8 @@ impl RegistryDoc {
         let mut seed: Vec<RowOp> = Vec::new();
         for (kind, by_id) in &self.authoritative {
             for (id, row) in by_id {
-                if !incoming.get(kind).is_some_and(|m| m.contains_key(id)) {
+                let room = incoming.get(kind).and_then(|m| m.get(id));
+                if room.is_none_or(|room| row.max_clock() > room.max_clock()) {
                     seed.push(row_to_seed_op(row));
                 }
             }
@@ -1612,6 +1621,29 @@ impl RegistryDoc {
         } else {
             false
         }
+    }
+
+    /// Re-seed rows the room does not have, as the room asked us to.
+    ///
+    /// A push ack lists every `update` the room could not apply because it
+    /// never saw the row (an `update` never creates one). Retiring that batch
+    /// as usual would take the optimistic value with it — the write "flashes
+    /// and comes back", the field incident of restored chats that could not be
+    /// archived. The row goes back out as ONE upsert carrying this device's
+    /// view of it (pending writes included) and its ORIGINAL per-field clocks,
+    /// so the value on screen is the value the room keeps and no other device's
+    /// newer write is overwritten. Returns how many rows were queued.
+    pub fn reseed_rows(&mut self, rows: &[(String, String)]) -> usize {
+        let seeds: Vec<RowOp> = rows
+            .iter()
+            .filter_map(|(kind, id)| self.overlay_row_or_tombstone(kind, id))
+            .map(|row| row_to_seed_op(&row))
+            .collect();
+        let queued = seeds.len();
+        if queued > 0 {
+            self.enqueue_ops(seeds);
+        }
+        queued
     }
 
     /// Batches to push: everything not already in flight on this connection.

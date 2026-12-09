@@ -109,6 +109,13 @@ enum ClientFrame<'a> {
     Probe,
 }
 
+/// One row named in a push ack's `missing` list (see [`ServerFrame::Ack`]).
+#[derive(Deserialize)]
+struct MissingRow {
+    kind: String,
+    id: String,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 enum ServerFrame {
@@ -134,6 +141,11 @@ enum ServerFrame {
         seq: u64,
         #[allow(dead_code)]
         applied: u64,
+        /// Rows the room does not have: an `update` that named them was
+        /// dropped (the room never invents a row). The writer re-sends each
+        /// one as a full upsert. Absent from older relays.
+        #[serde(default)]
+        missing: Vec<MissingRow>,
     },
     Presence {
         device: String,
@@ -426,6 +438,7 @@ impl RegistryClient {
             events: events.clone(),
             shutdown: shutdown_rx,
             nudge_rx,
+            nudge: nudge_tx.clone(),
             probe_rx,
             redial_rx,
             presence_rx,
@@ -559,6 +572,10 @@ struct Actor {
     events: broadcast::Sender<RegistryEvent>,
     shutdown: watch::Receiver<bool>,
     nudge_rx: mpsc::Receiver<()>,
+    /// The other end of `nudge_rx`: a frame handler that queues new work
+    /// (re-seeding rows an ack reported missing) pushes it without waiting
+    /// for the host's next write.
+    nudge: mpsc::Sender<()>,
     probe_rx: mpsc::Receiver<()>,
     redial_rx: mpsc::Receiver<()>,
     presence_rx: mpsc::Receiver<i64>,
@@ -831,6 +848,12 @@ impl Actor {
                 Some(cursor)
             }
         };
+        // Asking from cursor 0 is asking for the whole table: relays answer
+        // it with every row (only `full` labelling differed, and older relays
+        // did not even do that). Read it as the full state either way, so a
+        // replica whose room lost rows re-seeds them instead of trusting a
+        // cursor the room's content disagrees with.
+        let asked_full = cursor.is_none_or(|cursor| cursor == 0);
         let hello = serde_json::to_string(&ClientFrame::Hello {
             cursor,
             device: &self.device_id,
@@ -869,8 +892,8 @@ impl Actor {
         };
         {
             let mut doc = lock(&self.doc);
-            let outcome = doc.apply_state(seq, full, gc_floor, rows);
-            if full {
+            let outcome = doc.apply_state(seq, full || asked_full, gc_floor, rows);
+            if full || asked_full {
                 self.stats.full_resyncs.fetch_add(1, Relaxed);
             }
             if outcome == StateOutcome::Reseeded {
@@ -1039,21 +1062,34 @@ impl Actor {
         let digest_attempts = self.digest_attempts.clone();
         let busy = self.sync_busy.clone();
         tokio::spawn(async move {
-            let batches: Vec<PendingBatch> = lock(&doc).take_pushable();
             let mut push_failed = false;
-            for batch in &batches {
-                let body =
-                    serde_json::json!({ "batch": batch.batch, "ops": batch.ops }).to_string();
-                match transport.push(body).await {
-                    Ok(ack) => {
-                        let parsed = serde_json::from_str::<serde_json::Value>(&ack)
-                            .ok()
-                            .and_then(|v| {
-                                Some((v["batch"].as_str()?.to_owned(), v["seq"].as_u64()?))
-                            });
-                        match parsed {
-                            Some((b, seq)) => {
-                                lock(&doc).ack_batch(&b, seq);
+            // An ack may report rows the room lacks; re-seeding them queues a
+            // new batch, which this loop picks up on its next round.
+            for _round in 0..3 {
+                let batches: Vec<PendingBatch> = lock(&doc).take_pushable();
+                if batches.is_empty() {
+                    break;
+                }
+                let mut reseeded = false;
+                for batch in &batches {
+                    let body =
+                        serde_json::json!({ "batch": batch.batch, "ops": batch.ops }).to_string();
+                    match transport.push(body).await {
+                        Ok(ack) => match parse_push_ack(&ack) {
+                            Some(ack) => {
+                                let mut d = lock(&doc);
+                                if !ack.missing.is_empty() {
+                                    let queued = d.reseed_rows(&ack.missing);
+                                    if queued > 0 {
+                                        reseeded = true;
+                                        tracing::warn!(
+                                            rows = queued,
+                                            "registry: room lacks rows this device wrote; sending them back whole"
+                                        );
+                                    }
+                                }
+                                d.ack_batch(&ack.batch, ack.seq);
+                                drop(d);
                                 stats.last_ack_ms.store(epoch_ms(), Relaxed);
                                 let _ = events.send(RegistryEvent::Applied);
                             }
@@ -1068,13 +1104,16 @@ impl Actor {
                                 push_failed = true;
                                 break;
                             }
+                        },
+                        Err(err) => {
+                            tracing::warn!(error = %err, "registry: http push failed; will retry");
+                            push_failed = true;
+                            break;
                         }
                     }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "registry: http push failed; will retry");
-                        push_failed = true;
-                        break;
-                    }
+                }
+                if push_failed || !reseeded {
+                    break;
                 }
             }
             if push_failed {
@@ -1090,7 +1129,9 @@ impl Actor {
                         let expected = pull.digest.as_deref().and_then(parse_digest);
                         let (resync, local_digest, cursor) = {
                             let mut d = lock(&doc);
-                            d.apply_state(pull.seq, pull.full, pull.gc_floor, pull.rows);
+                            // `since == 0` asked for the whole table; the body
+                            // is the full state whatever `full` says.
+                            d.apply_state(pull.seq, pull.full || since == 0, pull.gc_floor, pull.rows);
                             let comparable = d.pending_len() == 0 && !d.local_writes();
                             let mismatch = comparable
                                 && expected.is_some_and(|expected| {
@@ -1183,8 +1224,37 @@ impl Actor {
                     return false;
                 }
             }
-            ServerFrame::Ack { batch, seq, .. } => {
-                lock(&self.doc).ack_batch(&batch, seq);
+            ServerFrame::Ack {
+                batch,
+                seq,
+                missing,
+                ..
+            } => {
+                let had_missing = !missing.is_empty();
+                let mut doc = lock(&self.doc);
+                if had_missing {
+                    // The room dropped `update`s for rows it never saw. The
+                    // optimistic values would vanish the moment this ack
+                    // retires their batch: re-seed those rows from the local
+                    // view (pending included) as whole upserts.
+                    let targets: Vec<(String, String)> = missing
+                        .into_iter()
+                        .map(|row| (row.kind, row.id))
+                        .collect();
+                    let queued = doc.reseed_rows(&targets);
+                    if queued > 0 {
+                        tracing::warn!(
+                            rows = queued,
+                            "registry: room lacks rows this device wrote; sending them back whole"
+                        );
+                    }
+                }
+                doc.ack_batch(&batch, seq);
+                drop(doc);
+                if had_missing {
+                    // Queued after the batch went in flight; push it now.
+                    let _ = self.nudge.try_send(());
+                }
                 self.stats.last_ack_ms.store(epoch_ms(), Relaxed);
                 let _ = self.events.send(RegistryEvent::Applied);
             }
@@ -1291,6 +1361,34 @@ impl Actor {
 
 fn parse_digest(text: &str) -> Option<u64> {
     u64::from_str_radix(text.trim(), 16).ok()
+}
+
+/// A push ack as the client needs it: the batch to retire, the seq it landed
+/// at, and the rows the room says it does not have (see [`MissingRow`]).
+struct PushAck {
+    batch: String,
+    seq: u64,
+    missing: Vec<(String, String)>,
+}
+
+fn parse_push_ack(body: &str) -> Option<PushAck> {
+    #[derive(Deserialize)]
+    struct Body {
+        batch: String,
+        seq: u64,
+        #[serde(default)]
+        missing: Vec<MissingRow>,
+    }
+    let body: Body = serde_json::from_str(body).ok()?;
+    Some(PushAck {
+        batch: body.batch,
+        seq: body.seq,
+        missing: body
+            .missing
+            .into_iter()
+            .map(|row| (row.kind, row.id))
+            .collect(),
+    })
 }
 
 #[cfg(any(test, feature = "mock-server"))]

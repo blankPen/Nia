@@ -64,9 +64,9 @@ Server→client:
 
 | frame | shape |
 |---|---|
-| state | `{t:"state", seq, full, rows, gcFloor, digest, presence}` — hello reply; `full=false` ⇒ rows are the `seq > cursor` delta |
+| state | `{t:"state", seq, full, rows, gcFloor, digest, presence}` — hello reply; `full=false` ⇒ rows are the `seq > cursor` delta. `cursor: 0` (and the HTTPS `since=0`) means "the whole table": the relay answers `full=true`, and the client reads the body as full state even if an older relay said otherwise |
 | rows | `{t:"rows", seq, rows}` — merged full rows for every touched row, broadcast to all sockets |
-| ack | `{t:"ack", batch, seq, applied}` |
+| ack | `{t:"ack", batch, seq, applied, missing}` — `missing` lists `{kind, id}` for every `update` the room could not apply because it has no such row (it never invents one); the writer re-sends those rows as full upserts, or its optimistic batch would retire and the change vanish |
 | presence | `{t:"presence", device, at}` |
 | probe-ok | `{t:"probe-ok", seq, digest}` |
 
@@ -101,8 +101,14 @@ Server→client:
 - Server behind the client (`state.seq < cursor`, e.g. wiped DO storage): the client keeps
   its rows and re-seeds the server from them with **original per-field clocks** (`clocks`
   on the op) — the ws4 manual repair recipe, automated and lossless.
-- Local-only rows on a full resync re-seed the same way; unpushed writes always live in
-  the pending queue and replay over whatever the server returns.
+- Local-only rows on a full resync re-seed the same way, and so does a row whose local
+  clocks are NEWER than the room's copy (the room lost or rolled back a row this replica
+  already wrote — a plain replace would keep the stale copy for good). Unpushed writes
+  always live in the pending queue and replay over whatever the server returns.
+- A write the room could not apply because it lacks the row (`ack.missing`) re-seeds that
+  row immediately, from the local view including the write that triggered it. This is the
+  case a cursor/digest check cannot catch while the workspace is busy: restored chats
+  whose rows never reached the room used to "flash and come back" on archive.
 
 ## Divergence detection
 
@@ -120,6 +126,9 @@ The 60 s quiet-room probe is a checkpoint, not just a liveness ping:
 - Comparison is skipped while local writes are queued (the room cannot hold rows this
   replica has not pushed) and after four consecutive failed full resyncs, which is a
   version/hash mismatch rather than a lost row.
+- A room that lost rows while its `seq` kept moving is invisible to every cursor check.
+  Each `CURRENT_RESYNC_EPOCH` bump zeroes the persisted cursor once, so the next boot's
+  full hello re-seeds every local-only row (epoch 2 = the restored-chats incident).
 
 ## Write cost
 
