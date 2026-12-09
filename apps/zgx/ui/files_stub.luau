@@ -194,6 +194,10 @@ stub.read = function(target: api.Target, path: string): any
 	if string.find(path, "%.png$") then
 		return settle({ checkout = "c1", path = path, hash = hash(text), size = #text, encoding = "binary", truncated = false, here = false })
 	end
+	-- (Chinese text in GB18030: read and shown, never written back.)
+	if path == "gbk.txt" then
+		return settle({ checkout = "c1", path = path, text = text, hash = hash(text), size = #text, encoding = "gb18030", readonly = "unsupportedEncoding", line_ending = "lf", truncated = false, here = true })
+	end
 	return settle({ checkout = "c1", path = path, text = text, hash = hash(text), size = #text, encoding = "utf8", line_ending = "lf", truncated = false, here = true })
 end
 stub.image = function(_target: api.Target, path: string, checkout: string): any
@@ -499,4 +503,12 @@ end
 
 -- (`note`: a call of the app's own recorded with the host's, as the
 -- fixture's Add to Chat.)
-return { settle = settle, note = note }
+return {
+	settle = settle,
+	note = note,
+	-- A file a fixture adds to the disk before the pane is mounted (one in
+	-- an encoding the engine reads but will not write back).
+	add_file = function(path: string, text: string)
+		disk[path] = text
+	end,
+}

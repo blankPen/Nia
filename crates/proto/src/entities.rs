@@ -1207,6 +1207,11 @@ pub struct WorkspaceFileText {
 pub enum WorkspaceTextEncoding {
     Utf8,
     Utf8Bom,
+    /// Chinese text in GB18030 (GBK's superset) — what Chinese Windows and
+    /// older Chinese editors write by default. It is read and shown, never
+    /// written back: a file misread as GB18030 would be corrupted by a UTF-8
+    /// save, so it opens read-only.
+    Gb18030,
     Binary,
     Unsupported,
 }

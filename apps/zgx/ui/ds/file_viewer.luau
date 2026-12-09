@@ -87,6 +87,9 @@ export type Doc = {
 	-- Deleted on disk while it had unsaved edits: they're kept, and it
 	-- asks whether to save them (making the file again) or let them go.
 	deleted: boolean?,
+	-- The file is one the engine will not write back (its encoding is not
+	-- one it saves in): it opens to be read, not edited.
+	readonly: boolean?,
 }
 export type Props = {
 	doc: State<Doc?> | () -> Doc?,
@@ -1554,14 +1557,16 @@ local function component(props: Props): Node
 	})
 
 	-- The code, in the editor.
-	local function code(language: string?, path: string): Node
+	local function code(language: string?, path: string, file_readonly: boolean): Node
 		return CodeEditor {
 			value = text,
 			saved = base,
 			dirty = dirty,
 			commands = editor_commands,
 			language = language,
-			readonly = readonly,
+			-- Read-only as the file says: one the engine will not write back (a
+			-- GB18030 one) opens to be read, not edited.
+			readonly = readonly or file_readonly,
 			wrap = wrap,
 			find_open = find_open,
 			status = true,
@@ -1613,6 +1618,9 @@ local function component(props: Props): Node
 		end
 		local doc_: Doc = d
 		local name = base_name(doc_.path)
+		-- A file the engine will not write back (a GB18030 one) opens to be
+		-- read, not edited: the editor and the things around it follow.
+		local file_readonly = doc_.readonly == true
 		if k == "loading" then
 			return loading()
 		elseif k == "binary" then
@@ -1725,7 +1733,7 @@ local function component(props: Props): Node
 								-- A task's box: the text's own `[ ]` ticked, an edit
 								-- like any (saved as one is). Not in a file that
 								-- can't be saved.
-								task = if readonly
+								task = if readonly or file_readonly
 									then nil
 									else function(k: number, done: boolean)
 										text:set(tick_task(text:peek(), k, done))
@@ -1734,7 +1742,7 @@ local function component(props: Props): Node
 						},
 					} }
 				end
-				return code("markdown", doc_.path)
+				return code("markdown", doc_.path, file_readonly)
 			end, {
 				w_full = true,
 				h_full = true,
@@ -1743,7 +1751,7 @@ local function component(props: Props): Node
 				mode = "wait",
 			})
 		end
-		return code(language, doc_.path)
+		return code(language, doc_.path, file_readonly)
 	end, {
 		w_full = true,
 		grow = 1,
