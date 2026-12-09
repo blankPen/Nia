@@ -3285,6 +3285,89 @@ fn a_whole_save_keeps_rows_written_after_its_snapshot() {
     assert_eq!(doc.unsaved_mark(), Some(std::collections::HashSet::new()));
 }
 
+/// The ledger is `None` for as long as a full replace is owed, and a row
+/// written while it is leaves no trace at all (`touch_row` records only onto
+/// a ledger that is `Some`). So a whole save taken then cannot say what its
+/// snapshot missed: claiming nothing is owed would drop that row until the
+/// next full rewrite. It stays whole instead — the price is one more whole
+/// save, and the row goes with it.
+#[test]
+fn a_whole_save_keeps_being_whole_when_it_cannot_tell_what_changed() {
+    let mut doc = RegistryDoc::new("host");
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("c1", "host")).unwrap();
+    doc.mark_saved();
+    // A full replace (a resync, say) makes the whole replica owed.
+    let _ = doc.apply_state(5, true, 0, Vec::new());
+    let mark = doc.unsaved_mark();
+    assert!(mark.is_none(), "a full replace can only be written whole");
+    // The whole snapshot goes out, and this row lands while the disk writes.
+    let _ = doc.to_bytes().unwrap();
+    doc.upsert_chat(&chat("c2", "host")).unwrap();
+    doc.mark_saved_at(&mark);
+    assert_eq!(
+        doc.unsaved_mark(),
+        None,
+        "a whole save must not claim a row it could not see"
+    );
+    assert!(
+        doc.delta_bytes().unwrap().is_none(),
+        "the next save is whole again, and carries the row"
+    );
+}
+
+/// The plaintext mirror is not told it was saved either when the whole save
+/// cannot tell what changed: what it captured is behind that snapshot, not in
+/// it.
+#[test]
+fn a_whole_save_that_cannot_see_its_window_does_not_save_the_mirror() {
+    let mut doc = RegistryDoc::new("host");
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("c1", "host")).unwrap();
+    doc.mark_saved();
+    // The mirror owes a plaintext — `remember_plain` is what a read records
+    // when it opens a sealed value.
+    doc.remember_plain("chats", "c1", "title", serde_json::json!("First chat"), "clock-1");
+    let _ = doc.apply_state(5, true, 0, Vec::new());
+    let mark = doc.unsaved_mark();
+    assert!(mark.is_none());
+    // The whole save's snapshot: it carries the mirror as it stands.
+    let _ = doc.to_bytes().unwrap();
+    doc.upsert_chat(&chat("c2", "host")).unwrap();
+    doc.mark_saved_at(&mark);
+    let plain = doc.plain.lock().unwrap();
+    assert!(
+        !plain.versions.is_empty(),
+        "the mirror was told its plaintext was saved, but it is behind this snapshot"
+    );
+}
+
+/// The other side of the same rule: a whole save with nothing written behind
+/// it holds the replica as it now stands, so the ledger goes back to tracking
+/// rows one by one. Without that, one full replace would leave every later
+/// save whole — the whole point of the delta path.
+#[test]
+fn a_whole_save_with_nothing_behind_it_owes_nothing() {
+    let mut doc = RegistryDoc::new("host");
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("c1", "host")).unwrap();
+    let _ = doc.apply_state(5, true, 0, Vec::new());
+    let mark = doc.unsaved_mark();
+    assert!(mark.is_none());
+    let _ = doc.to_bytes().unwrap();
+    doc.mark_saved_at(&mark);
+    assert_eq!(
+        doc.unsaved_mark(),
+        Some(std::collections::HashSet::new()),
+        "nothing landed behind the snapshot, so nothing is owed"
+    );
+    doc.upsert_chat(&chat("c2", "host")).unwrap();
+    assert!(
+        doc.delta_bytes().unwrap().is_some(),
+        "the next write is a delta, not the whole table"
+    );
+}
+
 /// A delta that doesn't decode ends the chain: what follows contributes its
 /// pending writes (nothing else holds them), not its rows or cursor, and
 /// the load says the next save should be whole.
