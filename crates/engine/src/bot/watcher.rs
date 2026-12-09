@@ -127,7 +127,7 @@ fn apply_event(deps: &BotDeps, ticket_id: &str, chat_id: &str, event: &Journaled
                 }
                 DoneStatus::Errored => {
                     let reason = error.clone().unwrap_or_else(|| "worker 报错结束".into());
-                    crate::bot::dispatch::note_failure(deps, ticket_id, &reason);
+                    let _ = crate::bot::dispatch::note_failure(deps, ticket_id, &reason);
                 }
                 DoneStatus::Interrupted => {
                     // Interrupts are usually the person stopping the chat; put
