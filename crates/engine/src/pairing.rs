@@ -208,6 +208,16 @@ impl nia_sync::cipher::GroupKeySource for PairingKeySource {
             .and_then(|pairing| pairing.group_id())
             .is_some()
     }
+
+    /// This device's workspace is a group's, so the rows of other devices
+    /// are in it — and stop being there the moment the group does.
+    ///
+    /// A device without a pairing identity (dev mode, a local profile) has
+    /// no group: everything in its registry is its own, and nothing of
+    /// another device's is ever in it.
+    fn group_scoped(&self) -> bool {
+        self.pairing.is_some()
+    }
 }
 
 impl Pairing {
@@ -611,10 +621,8 @@ impl Pairing {
                     // concerned, and keeping it is worse than forgetting it:
                     // the device would keep pushing to a room it is not in,
                     // every answer would refuse it, and the interface would
-                    // show an error that never clears. Forget the group — and
-                    // the key with it, or the device would seal its rows
-                    // under a key the group no longer uses — so the device
-                    // says "not paired" and can be paired again.
+                    // show an error that never clears. Forget the group — so
+                    // the device says "not paired" and can be paired again.
                     let removed = view.revoked_groups.iter().any(|group| group == &current);
                     if removed {
                         tracing::warn!(
@@ -628,7 +636,20 @@ impl Pairing {
                     {
                         let mut state = lock(&self.state);
                         state.group_id = None;
-                        state.group_key = None;
+                        // The KEY stays, and that is deliberate: the rows
+                        // this device wrote are sealed with it, and they are
+                        // the device's own work. Forgetting the key with the
+                        // membership would turn every one of them into a row
+                        // nobody can read — a sidebar full of "New chat" for
+                        // the device's own conversations, which is exactly
+                        // what it wrote. The group is not rotated when a
+                        // device is removed (the relay cannot rotate a key
+                        // it never had), so the key it keeps is the group's
+                        // own, and it opens nothing it could not open a
+                        // moment ago.
+                        //
+                        // The group id is what says where this device may
+                        // push, and that is gone: the device is out.
                         state.awaiting_key = false;
                         state.key_from_delivery = false;
                         state.key_delivered.clear();
@@ -835,7 +856,15 @@ impl Pairing {
     /// it is not part of the pair of — which means the key is wrong.
     fn holds_a_self_derived_key_for_another_pair(&self, view: &Peers) -> bool {
         let state = lock(&self.state);
-        state.group_key.is_some() && !state.key_from_delivery && !self.is_pair_member(view)
+        state.group_key.is_some()
+            // A device that is in no group keeps the key of the group it was
+            // removed from: its own rows are sealed with it, and they are
+            // its own work. A key for a group this device is IN, though, and
+            // that it did not get from the group, is a key the group cannot
+            // open — that one is wrong, and it goes.
+            && state.group_id.is_some()
+            && !state.key_from_delivery
+            && !self.is_pair_member(view)
     }
 
     /// The group key agreed with `partner`, if that device's key-agreement
@@ -1200,6 +1229,44 @@ mod tests {
             nia_sync::cipher::GroupKeySource::group_key(&source),
             Some(*key.as_bytes()),
             "the group's key is what the sync layer seals with"
+        );
+    }
+
+    /// A device that was removed from its group keeps the key: the rows it
+    /// wrote are sealed with it, and they are its own work.
+    ///
+    /// Forgetting the key with the membership would leave the device unable
+    /// to read a single one of them — a sidebar full of unreadable rows for
+    /// the conversations it wrote itself. The group is not rotated when a
+    /// device is removed, so the key it keeps is the group's own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_device_keeps_the_key_of_its_own_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let group = "aa".repeat(16);
+        let peers = serde_json::json!({
+            "deviceId": "dev-a",
+            "groups": [],
+            "peers": [],
+            "revokedGroups": [group],
+        })
+        .to_string();
+        let (relay, _recorded) = mock_relay(vec![
+            ("/pair/attest".into(), 204, String::new()),
+            ("/pair/keys".into(), 200, "{\"deliveries\":[]}".into()),
+            ("/pair/peers".into(), 200, peers),
+        ])
+        .await;
+        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
+        let key = GroupKey::random();
+        pairing.adopt(&group, &key).unwrap();
+
+        let status = pairing.sync().await.unwrap();
+        assert_eq!(status.group_id, None, "the group is forgotten");
+        assert!(!status.paired, "and the device says it is not paired");
+        assert_eq!(
+            pairing.group_key().map(|held| *held.as_bytes()),
+            Some(*key.as_bytes()),
+            "but the key stays: the device's own rows are sealed with it"
         );
     }
 

@@ -106,6 +106,14 @@ export const validateOp = (op: Op): string | null => {
 /** The choices a `cloudAgents` row holds for its agent on Cloud. */
 const CLOUD_AGENT_FIELDS = new Set(["nativeSubagents", "codeMode", "niaMcpOnly"]);
 
+/** The device a row belongs to. `deviceId` is not sealed — the relay routes
+ * rows by it — so it survives a tombstone and says who may claim the row
+ * back. */
+export const ownerOf = (row: Row): string | undefined => {
+  const owner = row.fields["deviceId"];
+  return typeof owner === "string" && owner.length > 0 ? owner : undefined;
+};
+
 export interface ApplyResult {
   /** Undefined only for an `update` op on a missing row (nothing to store). */
   row: Row | undefined;
@@ -119,11 +127,15 @@ export interface ApplyResult {
  * Rules (docs/registry-sync.md):
  * - field write applies iff clock > stored clock for that field;
  * - `update` never creates or revives a row ("never invent rows");
- * - `upsert` creates, and revives a tombstone iff newer than `delHlc`;
- * - `delete` tombstones iff newer than `delHlc`, clearing fields/clocks;
+ * - `upsert` creates, and revives a tombstone iff newer than `delHlc` — or
+ *   iff the pusher is the device the row belonged to (`by`): a device that
+ *   was removed from the group takes its own rows back when it joins again,
+ *   and nobody else can;
+ * - `delete` tombstones iff newer than `delHlc`, clearing fields/clocks but
+ *   keeping the row's owner, so a tombstone still says whose row this was;
  * - re-applying any op is a no-op (strict `>`), so re-pushes are idempotent.
  */
-export const applyOp = (row: Row | undefined, op: Op): ApplyResult => {
+export const applyOp = (row: Row | undefined, op: Op, by?: string): ApplyResult => {
   const clockFor = (field: string): Hlc => op.clocks?.[field] ?? op.hlc;
 
   if (op.op === "delete") {
@@ -135,8 +147,17 @@ export const applyOp = (row: Row | undefined, op: Op): ApplyResult => {
       };
     }
     if (row.deleted ? hlcNewer(op.hlc, row.delHlc) : hlcNewer(op.hlc, maxClock(row))) {
+      // The owner is routing information, not content: it stays, so the
+      // tombstone still says whose row this was.
+      const owner = ownerOf(row);
       return {
-        row: { ...row, deleted: true, delHlc: op.hlc, fields: {}, clocks: {} },
+        row: {
+          ...row,
+          deleted: true,
+          delHlc: op.hlc,
+          fields: owner === undefined ? {} : { deviceId: owner },
+          clocks: {}
+        },
         changed: true
       };
     }
@@ -149,9 +170,22 @@ export const applyOp = (row: Row | undefined, op: Op): ApplyResult => {
     base = { kind: op.kind, id: op.id, seq: 0, deleted: false, fields: {}, clocks: {} };
   } else if (row.deleted) {
     if (op.op === "update") return { row, changed: false };
-    if (!hlcNewer(op.hlc, row.delHlc)) return { row, changed: false };
+    // A tombstone is lifted by a newer write — or by the device the row
+    // belonged to, pushing it again: a device that was removed from the
+    // group and joins it back takes its own rows with it.
+    const owner = ownerOf(row);
+    const claims = by !== undefined && owner !== undefined && owner === by;
+    if (!claims && !hlcNewer(op.hlc, row.delHlc)) return { row, changed: false };
     // Revival: the tombstone loses wholesale; the upsert's fields are the row.
-    base = { kind: row.kind, id: row.id, seq: row.seq, deleted: false, delHlc: row.delHlc, fields: {}, clocks: {} };
+    base = {
+      kind: row.kind,
+      id: row.id,
+      seq: row.seq,
+      deleted: false,
+      delHlc: row.delHlc,
+      fields: owner === undefined ? {} : { deviceId: owner },
+      clocks: {}
+    };
   } else {
     base = row;
   }

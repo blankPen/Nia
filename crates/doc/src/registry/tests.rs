@@ -3665,3 +3665,58 @@ fn the_plaintext_mirror_survives_a_save_and_a_load() {
         );
     }
 }
+
+/// A device that is removed from its group drops the other devices' rows:
+/// they are the group's, not its own.
+///
+/// Nothing is written to the relay about it — a delete op would take another
+/// device's rows away from everybody, and the relay still holds them: a
+/// device that joins the group again gets them back.
+#[test]
+fn a_device_in_no_group_drops_the_rows_of_other_devices() {
+    let mut doc = RegistryDoc::new("dev-a");
+    let row = |kind: &str, id: &str, seq: u64, owner: &str| RegistryRow {
+        kind: kind.into(),
+        id: id.into(),
+        seq,
+        deleted: false,
+        del_hlc: None,
+        fields: [
+            ("id".to_string(), json!(id)),
+            ("deviceId".to_string(), json!(owner)),
+            ("title".to_string(), json!("Work")),
+            ("chatId".to_string(), json!("chat-1")),
+            ("status".to_string(), json!("idle")),
+            ("updatedAt".to_string(), json!(2_000)),
+        ]
+        .into_iter()
+        .collect(),
+        clocks: BTreeMap::new(),
+    };
+    doc.apply_rows(
+        3,
+        vec![
+            row("chats", "mine", 1, "dev-a"),
+            row("chats", "theirs", 2, "dev-b"),
+            row("sessions", "their-session", 3, "dev-b"),
+        ],
+    );
+    assert_eq!(doc.read_chats().unwrap().len(), 2, "both devices' chats are here");
+    assert_eq!(doc.read_sessions().unwrap().len(), 1);
+
+    let dropped = doc.drop_foreign_rows("dev-a");
+    assert_eq!(dropped, 2, "the other device's chat and session leave");
+
+    let chats = doc.read_chats().unwrap();
+    assert_eq!(chats.len(), 1, "only this device's own chat is left");
+    assert_eq!(chats[0].id, "mine");
+    assert!(
+        doc.read_sessions().unwrap().is_empty(),
+        "and the other device's session is gone with it"
+    );
+    assert_eq!(
+        doc.pending_ops_len(),
+        0,
+        "nothing is written to the relay: this is the end of a membership, not a delete"
+    );
+}

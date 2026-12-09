@@ -181,6 +181,17 @@ pub trait GroupKeySource: Send + Sync + std::fmt::Debug {
     fn in_group(&self) -> bool {
         self.group_key().is_some()
     }
+
+    /// Whether this device's workspace is shared with other devices' rows.
+    ///
+    /// A device that is removed from its group keeps the group's rows in its
+    /// local registry: they were the group's, and the group is not this
+    /// device's any more. A device that never shared a workspace (dev mode,
+    /// a local profile) has no group rows to lose, and everything in its
+    /// registry is its own.
+    fn group_scoped(&self) -> bool {
+        false
+    }
 }
 
 /// A fixed key (tests, dev, one-shot callers).

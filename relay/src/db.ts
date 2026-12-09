@@ -6,6 +6,8 @@
 
 import { DatabaseSync } from "node:sqlite";
 
+import type { Row } from "./registry-core.ts";
+
 export const SCHEMA_VERSION = 1;
 
 export function openDatabase(path = ":memory:"): DatabaseSync {
@@ -616,17 +618,23 @@ export function tombstoneClock(after: string | undefined, nowMs: number, device:
  * Clear a removed device's history out of the group.
  *
  * A device that is removed from a group leaves its conversations and its
- * sessions behind: the rows are the group's, the device wrote them, and
- * nobody owns them any more. They stay in the registry for ever — the
- * removed device cannot delete them (it is out of the group), and the
- * devices that stay do not know they are stale. The group ends up listing
- * the sessions of a machine that is gone, and it goes on listing them long
- * after the machine's data is gone from the machine itself.
+ * sessions behind: the group listed them, and the machine that wrote them
+ * is gone. They stay in the registry for ever — the removed device cannot
+ * delete them (it is out of the group), and the devices that stay do not
+ * know they are stale. The group ends up listing the sessions of a machine
+ * that is gone, and it goes on listing them long after the machine's data
+ * is gone from the machine itself.
  *
- * So the rows are tombstoned here, at the source of truth: the content is
- * cleared, the rows stay as tombstones (the registry keeps those, so a
- * client that still holds a row cannot bring it back), and the group's
- * sequence moves on, so every device learns of it on its next pull.
+ * So the rows are tombstoned here, at the source of truth: the rows stay as
+ * tombstones (the registry keeps those, so a client that still holds a row
+ * cannot bring it back), and the group's sequence moves on, so every device
+ * learns of it on its next pull. The devices that stay do not list the rows
+ * any more — a tombstone is not a row.
+ *
+ * The rows keep their content, though: the device that wrote them may join
+ * the group again, and then its own work is its own again (see
+ * `reviveDeviceRows`). Only the devices that stay stop seeing them, which is
+ * what removing a device means.
  *
  * The project's own row (`spaces`) is kept: a project is a place the group
  * works in, and the other devices' conversations live in it.
@@ -636,7 +644,7 @@ export function revokeDeviceRows(
   groupId: string,
   deviceId: string,
   nowMs: number,
-): number {
+): Row[] {
   const kinds = DEVICE_OWNED_KINDS.map((kind) => `'${kind}'`).join(",");
   const rows = db
     .prepare(
@@ -656,14 +664,18 @@ export function revokeDeviceRows(
     fields: string;
     clocks: string;
   }[];
-  if (rows.length === 0) return 0;
+  if (rows.length === 0) return [];
 
-  let seq = groupSeq(db, groupId);
+  // One sequence number for the whole batch, like any other batch: the
+  // clients read the table by sequence, and a gap in it (one number per
+  // row) would send every device on a resync instead of a delta.
+  const seq = groupSeq(db, groupId) + 1;
   const update = db.prepare(
     `UPDATE registry_row
-        SET seq = ?, deleted = 1, del_hlc = ?, fields = '{}', clocks = '{}'
+        SET seq = ?, deleted = 1, del_hlc = ?, clocks = clocks
       WHERE group_id = ? AND kind = ? AND id = ?`,
   );
+  const tombstoned: Row[] = [];
   for (const row of rows) {
     // The clock the row's own writes carry — a tombstone has to beat them.
     let newest = row.del_hlc ?? undefined;
@@ -676,11 +688,22 @@ export function revokeDeviceRows(
       /* a row whose clocks do not parse is tombstoned all the same */
     }
     const clock = tombstoneClock(newest, nowMs, deviceId);
-    seq += 1;
+    // The row keeps its content: the device that wrote it may join the group
+    // again, and then its own work is its own again. What the group stops
+    // seeing is the tombstone, not the data behind it.
     update.run(seq, clock, groupId, row.kind, row.id);
+    tombstoned.push({
+      kind: row.kind,
+      id: row.id,
+      seq,
+      deleted: true,
+      delHlc: clock,
+      fields: JSON.parse(row.fields) as Row["fields"],
+      clocks: JSON.parse(row.clocks) as Row["clocks"],
+    });
   }
   setGroupSeq(db, groupId, seq);
-  return rows.length;
+  return tombstoned;
 }
 
 /**

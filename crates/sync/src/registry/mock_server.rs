@@ -15,7 +15,7 @@ use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use nia_doc::registry::digest_rows;
-use nia_doc::{RegistryRow, RowOp, apply_op};
+use nia_doc::{RegistryRow, RowOp, apply_op_by};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -247,7 +247,8 @@ async fn serve(
                                     .iter()
                                     .find(|r| r.kind == op.kind && r.id == op.id)
                                     .or_else(|| state.rows.get(&key));
-                                let (next, changed) = apply_op(before, op);
+                                let (next, changed) =
+                                    apply_op_by(before, op, Some(device.as_str()));
                                 let Some(mut next) = next else { continue };
                                 if !changed {
                                     continue;
