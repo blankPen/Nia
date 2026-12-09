@@ -20,9 +20,25 @@ export interface SocketState {
   device: string;
 }
 
+/** A row an `update` named but the room does not have. The writer owns the
+ * whole row, so it can send it again as an upsert; the room never invents one
+ * from a field write. */
+export interface MissingRow {
+  kind: string;
+  id: string;
+}
+
 export type BatchOutcome =
   | { ok: false; code: string; message: string }
-  | { ok: true; batch: string; seq: number; applied: number };
+  | {
+      ok: true;
+      batch: string;
+      seq: number;
+      applied: number;
+      /** Every `update` the room could not apply because it has no such row.
+       * Empty for a normal batch. */
+      missing: MissingRow[];
+    };
 
 /** Storage for one group's registry rows. */
 export class RegistryStore {
@@ -225,12 +241,18 @@ export class RegistryStore {
 
     const nextSeq = this.seq() + 1;
     const touched = new Map<string, Row>();
+    const missing = new Map<string, MissingRow>();
     let applied = 0;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const op of ops) {
         const key = `${op.kind} ${op.id}`;
         const before = touched.get(key) ?? this.loadRow(op.kind, op.id);
+        // An `update` on a row the room has never seen is dropped (never
+        // invent rows). Say so in the ack: the writer's optimistic state
+        // would otherwise be retired with the batch and silently vanish,
+        // which is how restored conversations became unarchivable.
+        if (before === undefined && op.op === "update") missing.set(key, { kind: op.kind, id: op.id });
         const { row, changed } = applyOp(before, op, by);
         if (!changed || row === undefined) continue;
         applied += 1;
@@ -246,7 +268,7 @@ export class RegistryStore {
     }
 
     const seq = applied > 0 ? nextSeq : this.seq();
-    return { ok: true, batch, seq, applied };
+    return { ok: true, batch, seq, applied, missing: [...missing.values()] };
   }
 }
 
@@ -364,7 +386,12 @@ export class RegistryHub {
         const gcFloor = store.gcFloor();
         const cursor =
           typeof frame.cursor === "number" && frame.cursor >= 0 ? frame.cursor : null;
-        const full = cursor === null || cursor < gcFloor || cursor > seq;
+        // `cursor: 0` is a replica that has applied nothing — the client asks
+        // for the whole table by zeroing its cursor to repair a digest
+        // disagreement. Answering it as a delta made that repair a no-op:
+        // the client never learned which local rows the room lacks, so it
+        // could never re-seed them.
+        const full = cursor === null || cursor === 0 || cursor < gcFloor || cursor > seq;
         // The digest covers the WHOLE table, not the delta: it is the only
         // cheap way for a client to notice that its cursor and the room's
         // content disagree without shipping every row again.
@@ -404,7 +431,13 @@ export class RegistryHub {
           this.broadcast(groupId, { t: "rows", seq: outcome.seq, rows });
         }
         socket.send(
-          JSON.stringify({ t: "ack", batch: outcome.batch, seq: outcome.seq, applied: outcome.applied }),
+          JSON.stringify({
+            t: "ack",
+            batch: outcome.batch,
+            seq: outcome.seq,
+            applied: outcome.applied,
+            missing: outcome.missing,
+          }),
         );
         return;
       }

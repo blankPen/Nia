@@ -451,7 +451,10 @@ export function createRelay(options: RelayOptions = {}): Relay {
           // about another's rows while its socket is down — was dead.
           const seq = store.seq();
           const gcFloor = store.gcFloor();
-          const full = cursor < gcFloor || cursor > seq;
+          // `since=0` is the client asking for the whole table (its repair
+          // path zeroes its cursor): answer it as full state so local-only
+          // rows re-seed, exactly as the WS hello does.
+          const full = cursor === 0 || cursor < gcFloor || cursor > seq;
           send(response, 200, {
             seq,
             gcFloor,
@@ -485,6 +488,7 @@ export function createRelay(options: RelayOptions = {}): Relay {
             batch: outcome.batch,
             seq: outcome.seq,
             applied: outcome.applied,
+            missing: outcome.missing,
           });
           return;
         }
