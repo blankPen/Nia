@@ -8,7 +8,8 @@
 ### 0.1 一期做
 
 1. **Bot 实体与目录**：建/改/删 Bot；`~/.nia/profiles/local/bots/<folder>/` 下的
-   `SOUL.md`、`MEMORY.md`、`memory/`、`memory/history.jsonl`；账本 `bots.sqlite3`。
+   `SOUL.md`、`MEMORY.md`、`memory/`、`memory/history.jsonl`、`home/`（主会话的 cwd，
+   也是它唯一能写的地方）；账本 `bots.sqlite3`。
 2. **人格注入**：`SOUL.md`（+ `MEMORY.md` 摘要）每轮进主会话的 system instructions，
    改文件下一轮即生效。
 3. **项目清单**：Bot 绑定若干 Nia Space（项目），带别名、基分支、工作区模式、项目说明。
@@ -17,6 +18,7 @@
 6. **派工**：Bot 选项目 → 建独立 worktree → 起 worker 会话（顶层 chat）→ 发派工包；
    并发默认 5 张同时跑，超出的排队。
 7. **状态推进与汇报**：worker 会话状态 → 工单状态；完成后在主会话里给一条汇总。
+   工单的 `done` 由 **Bot 自己判定**（对照开单时的 `done_means`），不设人工验收。
 8. **记忆工具**：`memory_remember` / `memory_recall`（Bot 主动写、人也能直接改文件）。
 9. **桌面端界面**：Bots 列表 / 新建向导 / 设置面板 / 工单看板 / 收件箱；侧边栏按 Bot 分组。
 
@@ -30,7 +32,7 @@
 | 预算、日预算截断 | 调度期 | 一期并发闸门够用 |
 | 静默巡检（10 分钟无进展） | 调度期 | 一期靠会话事件推进 |
 | 主会话「换脑」 | 调度期 | 一期主会话还短 |
-| PR 门禁（PR 未合不许 Done） | 二期 | 一期靠人验收 |
+| PR 门禁（PR 未合不许 Done） | 二期 | 一期 `Done` 由 Bot 判定 |
 | 多设备托管租约、常开托管 | 多设备期 | 一期单机 |
 | 非对话事件源（GitHub/cron/webhook） | 扩展期 | — |
 | Bot 之间通信（handoff/question） | 扩展期 | — |
@@ -257,8 +259,13 @@ CREATE VIRTUAL TABLE memory_fts USING fts5(
 ├── memory/
 │   ├── <topic>.md       # 细节
 │   └── archive.md       # 淘汰归档（一期只写不整理）
-└── memory/history.jsonl # 每次写入一行：{at, by, op, line, topic}
+├── memory/history.jsonl # 每次写入一行：{at, by, op, line, topic}
+└── home/                # 主会话的 cwd（专门的工作目录，见 3.1）
 ```
+
+`home/` 是**主会话唯一能写的地方**：会话的 cwd 指向它，`workspace-write` 沙箱把可写根
+限在 cwd，于是 agent 用文件工具只能在自己这一亩地里折腾，改不到上层的 `SOUL.md` /
+`MEMORY.md`。人格与记忆的写入只走 `memory_*` 工具（引擎侧直接写文件，见 4）。
 
 `<folder>` 规则照 Orca 的 `botFolderName`（`shared/bots/bot-folder-name.js`）：
 NFKD → 小写 → 非字母数字转 `-` → 去首尾 `-` → 截 40 字符；撞名加 `-2`、`-3`。
@@ -312,17 +319,22 @@ crates/engine/src/bot/
 顺序（任一步失败就回滚已写的文件）：
 
 1. 校验名字（≤40 字符、非空）；算 `folder`（撞名加后缀）。
-2. `mkdir -p ~/.nia/.../bots/<folder>/memory`，写 `SOUL.md`（模板 + 名字）、`MEMORY.md`
+2. `mkdir -p ~/.nia/.../bots/<folder>/{memory,home}`，写 `SOUL.md`（模板 + 名字）、`MEMORY.md`
    （`# Memory` 头）。
 3. `bots.sqlite3` 插 `bots` 行（事务）。
 4. 建主会话：`workspace.create_chat_hosted(chat_id, None, Some(device_id), None, config,
    Some(cwd), None, None)`。
-   - `cwd` = Bot 自己的目录（`~/.nia/.../bots/<folder>/`）——这样主会话的 agent 在
-     `workspace-write` 沙箱下就能直接读写自己的 `SOUL.md` / `MEMORY.md`；
+   - `cwd` = **`~/.nia/.../bots/<folder>/home/`**（Bot 目录下的子目录，不是 Bot 目录本身）。
+     主会话拿 `workspace-write` 沙箱，可写根=cwd，所以它只能写 `home/` 里的东西；
+     上层的 `SOUL.md` / `MEMORY.md` 读得到、写不了（写由 `memory_*` 工具代劳）。
+     这样主会话有个干净的工作区放临时文件，又不会顺手改掉自己的人格。
    - `space_id = None` + `device_id = Some(本机)`，走「无项目会话」那条路
-     （`crates/engine/src/workspace_host.rs:1205` 的 `projectless` 分支）。Bot 目录既不是
+     （`crates/engine/src/workspace_host.rs:1205` 的 `projectless` 分支）。`home/` 既不是
      `~` 也不是 scratch 路径，所以不会被 projectless 逻辑改写成临时目录
-     （`crates/proto/src/projectless.rs:47`）；
+     （`crates/proto/src/projectless.rs:47`）——**这一点要在 T6 里写断言钉住**。
+   - 待 T6 实测确认：沙箱把可写根定在 cwd（而不是更宽的目录），且不影响 `nia-mcp`
+     子进程写 `SOUL.md` / `MEMORY.md`。两条都成立就是完整防线；任一条不成立就退回
+     「提示词约束 + 记忆格式容错」，并在 §9 记一笔。
    - 之后把 `chat_id` 写回 `bots.home_chat_id`，并把会话标题设成 Bot 名。
 5. 主会话的第一条消息由系统发：`[Bot 已就位]` + 人格摘要（让人一眼看到它被创建了）。
 
@@ -441,9 +453,15 @@ let (replay, rx) = sessions.subscribe(&chat_id, 0)?;   // 事件流 + 历史
 | run 开始 | `todo → running` | 派工成功 |
 | `AwaitingInput` | `running → waiting`（`need.kind=input`） | 问题进收件箱 |
 | 审批问题 | `running → waiting`（`need.kind=approval`） | Bot 不代签，人来批 |
-| run 结束（成功） | `running → done` | 结果写进账本 |
+| run 结束（成功） | 停在 `running`，结果投给主会话 | Bot 看过结果再表态，见下 |
 | run 结束（失败 / `Errored`） | `running → todo`（`attempt+1`） | 重排；超上限转 `waiting{unblock}` |
 | 人取消 | 任意 → `cancelled` | |
+
+**谁把单标成 done**：`done` 由 **Bot 自己判定**，不设人工验收。成功结束后 watcher 只做两件事：
+把结果摘要投进主会话、保持工单 `running`。Bot 在那一轮里调 `ticket_update(status=done)`
+（或觉得没做完就退回 `todo` 并说明缺什么）。**兜底**：主会话那一轮结束时工单仍是
+`running`，watcher 按 `done` 收尾并在 `ticket_events` 里记 `actor=auto`——这样 Bot 就算
+那一轮只说了句「收到」，工单也不会永远挂着。
 
 收件箱 = 所有 `status=waiting` 的工单，按 `need.kind` 分组。
 
@@ -458,7 +476,7 @@ let (replay, rx) = sessions.subscribe(&chat_id, 0)?;   // 事件流 + 历史
 ### 3.7 汇报（`reporter.rs`）
 
 - worker 结束 → 更新工单 → **在主会话发一条**消息：
-  `[工单 #12 完成] 把登录超时改成 30 秒 · 改了 2 个文件 · PR: … · 还需要人验收`。
+  `[工单 #12 完成] 把登录超时改成 30 秒 · 改了 2 个文件 · PR: … · 验收标准：affected 通过`。
 - 一期不做「进展汇报」（进度合并、90s 节奏那套留调度期）。
 - 主会话收到的是**普通消息**，不是唤醒——Bot Host 直接调 `send_message` 到主会话。
 
@@ -474,8 +492,14 @@ let (replay, rx) = sessions.subscribe(&chat_id, 0)?;   // 事件流 + 历史
 | `memory_remember` | text, topic? | — | 写一行进 `MEMORY.md`（或 `memory/<topic>.md`） |
 | `memory_recall` | query, limit? | 若干条 | FTS 检索（派生索引） |
 
-**约束**：这些工具只能把状态改到状态机允许的目标；`ticket_update(status=done)` 在
-「PR 还开着」时一期**不检查**（二期加）；Bot 不能改自己的 `access` / `sandbox`。
+**约束**：这些工具只能把状态改到状态机允许的目标；**`done` 由 Bot 自己判定**——
+worker 跑完、Bot 评估结果符合 `done_means` 就直接 `done`，不设人工验收环节。
+「PR 还开着就当没做完」这类外部校验一期**不做**（二期加）；Bot 不能改自己的
+`access` / `sandbox`。人想复核的时候仍然可以看账本里的 `ticket_events`（谁在什么时候
+把单推到了什么状态），审计链是完整的。
+
+`need.kind = review` 保留，但降级为**可选**：Bot 觉得「这版方案想让人看一眼」时才用，
+不是每张单的必经步骤。
 
 ## 5. RPC 面
 
@@ -631,20 +655,21 @@ T9 → T10 → T12。T12 可以在 T9 之前先出「只读看板」的壳。
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| 主会话的 cwd 在 `~/.nia` 里，agent 会看到自己的人格文件 | 可能被改坏 | 主会话默认 `read-only` 沙箱？—— 一期先给 `workspace-write`，但**记忆只允许通过工具写**（沙箱不阻止直接改文件，所以改成：主会话 cwd 指向 Bot 目录，工具写文件；提示词里说明「别手改这两个文件」。若发现被改坏，二期给主会话换独立 cwd） |
+| 主会话能读到自己的人格与记忆文件 | 可能被改坏 | `cwd` 指向 Bot 目录下的 `home/`，`workspace-write` 的可写根就是 `home/`，`SOUL.md` / `MEMORY.md` 在上层、只能读不能写；写入只走 `memory_*` 工具（引擎侧写文件）。再叠一条提示词约束 + 读 `MEMORY.md` 时坏行跳过 |
+| 沙箱的可写根比 cwd 宽，或反过来把 `nia-mcp` 子进程一起关掉 | 「写不了人格」或「记忆工具写失败」 | T6 实测两条断言：会话里写 `../SOUL.md` 失败、`memory_remember` 成功。任一条不成立就退回「提示词约束 + 记忆格式容错」 |
+| Bot 自己判定 `done`，判断偏乐观 | 看板上出现「说做完了其实没做完」 | 账本 `ticket_events` 保留每次迁移的 actor 与时间；`done_means` 在开单时写死验收口径；二期加「PR 未合并不算完成」这类外部校验 |
 | worktree 分支名冲突 | 派工失败 | 分支名带工单号 `nia/tk-<n>-<slug>`；`create_worktree_named` 自己会编号（`-2`、`-3`），冲突不是问题 |
 | worker 用了不支持 `Auto` 的 harness | 权限降级 | 引擎按 `list_harnesses` 的能力降级到 `Supervised`，并在工单上记录实际档位 |
 | 状态机事件与真实会话状态不同步 | 工单卡在 `running` | 一期不做巡检；二期加「10 分钟无事件 → `waiting{unblock}`」 |
 | 并发 5 张单把机器打满 | 卡 | 一期并发数可配（默认 5）；二期加预算与巡检 |
 
-**两个待拍板的点**（不影响开工，但开工前最好定）：
+**已定（2026-12-09）**：
 
-1. **主会话的 cwd**：放在 Bot 自己的目录（能读写记忆，方便但有被改坏的风险），
-   还是放在 `~`（干净，但 Bot 读不到自己的文件，只能靠工具）？
-   —— 建议先放 Bot 目录，靠提示词约束，工具写文件是正规路径。
-2. **`ticket_update(status=done)` 要不要人确认**：一期 Bot 可以自己把单标成 done
-   （省事），还是必须人点一下（更稳）？—— 建议一期 Bot 只能把单推到 `waiting{review}`，
-   人点一下才 `done`。
+1. **主会话的 cwd = `bots/<folder>/home/`**（Bot 目录下的专用工作目录）。不放 Bot 目录本身，
+   是为了让 agent 的文件工具只能写自己这一亩地；不放 `~`，是因为主会话要读得到自己的
+   人格与记忆，也不能让「看下 README」落到家目录去。
+2. **`done` 由 Bot 自己判定**，不设人工验收。复核靠账本事件与开单时写死的 `done_means`；
+   `need.kind = review` 降级为可选（Bot 主动请人看时才用）。
 
 ## 10. 参考
 

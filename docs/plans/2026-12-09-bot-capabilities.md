@@ -470,7 +470,7 @@ sequenceDiagram
   U->>H: 点「不改」
   H->>W: respond_to_input
   W-->>H: 结束（带 PR 链接）
-  H->>H: Ticket → Waiting(验收) → Done
+  H->>H: Ticket → Done（Bot 判定满足 done_means）
   H->>U: 汇报「#12 完成，PR #123」
 ```
 
@@ -627,14 +627,17 @@ stateDiagram-v2
   Running --> Waiting: 需要人（提问 / 审批 / 验收 / 卡住）
   Waiting --> Running: 人回答了 → 继续跑
   Waiting --> Todo: 人驳回 → 重新排队（attempt+1）
-  Running --> Done: 交付完成且验收条件满足
+  Running --> Done: Bot 判定「满足 done_means」
   Running --> Todo: 跑挂了 → 重新排队（attempt+1，超限转 Waiting）
   Waiting --> Cancelled: 人放弃
   Done --> [*]
   Cancelled --> [*]
 ```
 
-约束：**PR 仍 open 时不允许 `Done`**（照 router-agent）；`Waiting` 必须带 `need.note`，
+约束：**`Done` 由 Bot 自己判定**——worker 跑完，Bot 看结果满足 `done_means` 就 `Done`，
+不设人工验收环节；`need.kind = Review` 保留但降级为可选（Bot 主动请人看时才用）。
+真正的状态迁移都进 `ticket_events`（谁、什么时候、从什么到什么），复核靠它。
+**PR 仍 open 时不允许 `Done`** 那条外部校验放二期。`Waiting` 必须带 `need.note`，
 否则收件箱里出现一条「不知道要你干什么」的工单。
 
 四个状态够不够用：提问、审批、验收、卡住这四种等待的区别，靠 `need.kind` 表达，
@@ -700,7 +703,7 @@ memory_index(
 ```text
 [Bot] 代码管家 · 大脑 claude-code · 权限 auto
 [项目清单] nia(main) · relay(main) · router-agent(main)
-[当前工单] #12 running · #13 waiting(需要人验收)
+[当前工单] #12 running · #13 waiting(需要人审批)
 [记忆命中] nia 仓库验证用 scripts/dev.sh affected；张三负责后端
 [消息] 把登录超时改成 30 秒
 ```
@@ -836,8 +839,13 @@ Bot 主会话迟早会撑满上下文。规则（照 Orca 的 Home Chat 轮换�
 ├── memory/
 │   ├── <topic>.md     # 细节（每个主题 ≤3000 字）
 │   └── archive.md     # 被淘汰的行
-└── memory/history.jsonl  # 变更历史（90 天，可 Undo）
+├── memory/history.jsonl  # 变更历史（90 天，可 Undo）
+└── home/              # 主会话的 cwd：唯一可写的地方
 ```
+
+`home/` 是主会话的工作目录。会话的 `cwd` 指向它，`workspace-write` 沙箱的可写根就是
+它——agent 用文件工具只能在 `home/` 里折腾，**改不到上层的 `SOUL.md` / `MEMORY.md`**
+（读得到，写不了）。人格与记忆的写入只走 `memory_*` 工具（引擎侧直接写文件）。
 
 `<folder>` 由名字派生（NFKD → 小写 → 非字母数字转 `-` → 截 40 字符，撞名加后缀），
 跟 Orca 的 `botFolderName` 同一套规则，避免中文名与大小写造成目录混乱。
@@ -846,10 +854,11 @@ Bot 主会话迟早会撑满上下文。规则（照 Orca 的 Home Chat 轮换�
 
 1. 写 `SOUL.md` 模板：名字、用途、工作守则、禁止事项、汇报偏好；默认模板给的是
    「一个干什么的 Bot」的骨架，人可以马上改。
-2. 写空的 `MEMORY.md`（`# Memory` + 一行提示）与 `memory/` 目录。
+2. 写空的 `MEMORY.md`（`# Memory` + 一行提示）、`memory/` 目录与 `home/` 工作目录。
 3. 在 `bots.sqlite3` 的 `bots` 表插一行：`id`（`bot_<ulid>`）、`name`、`folder`、
    `harness`、`model`、`home_chat_id`、`host_device_id`、`policy`、`created_at`。
-4. 建主会话：一个顶层 chat（`bot_id = bot_<ulid>`），标题就是 Bot 名字。
+4. 建主会话：一个顶层 chat（`bot_id = bot_<ulid>`），标题就是 Bot 名字，`cwd` 指向
+   `bots/<folder>/home/`。
 5. 第一条系统消息把 `SOUL.md` 与空的 `MEMORY.md` 注入进去——之后每轮都注入（所以改
    `SOUL.md` 下一轮就生效，不用重建会话）。
 
@@ -1193,7 +1202,7 @@ trait ChannelAdapter: Send + Sync {
 1. **工单看板**：按 `Todo / Running / Waiting / Done` 四列，卡片显示标题、项目、耗时、
    需要人做的事；`Waiting` 列里按 `need.kind` 再分小标（提问 / 审批 / 验收 / 卡住）。
    点开卡片就是 worker 会话。默认按 Bot 过滤，可切到「全部 Bot」。
-2. **收件箱**：Bot 需要人处理的全部事项（等待回答、等待审批、等待验收、失败需重试），
+2. **收件箱**：Bot 需要人处理的全部事项（等待回答、等待审批、Bot 请你过目、失败需重试），
    一键跳转；跨 Bot 合并成一条流，按 Bot 分组。
 3. **Bot 列表**：每行一个 Bot（图标、名字、人格首句、在跑数、待办数）；新建 / 暂停 / 删除。
 
@@ -1340,6 +1349,8 @@ trait ChannelAdapter: Send + Sync {
 | 记忆同步 | **只在本机**，不随设备组同步（配置与工单账本仍可跨设备看） |
 | 权限档位 | **全部 `Auto`**：用 agent 自己的分类器放行安全动作，升级到人问；harness 不支持 `Auto` 时退回 `Supervised` |
 | 主会话位置 | **固定在会话列表顶部**，带 Bot 图标；worker 缩进在它下面 |
+| 主会话 cwd | **`bots/<folder>/home/`**（Bot 目录下的专用工作目录）：`workspace-write` 的可写根就是它，改不到上层的 `SOUL.md` / `MEMORY.md`；人格与记忆的写入只走 `memory_*` 工具 |
+| 工单完成判定 | **Bot 自己判定 `done`**（开单时写死 `done_means`），不设人工验收；`Review` 降级为可选。主会话那一轮结束仍未表态，watcher 按 `done` 收尾并记 `actor=auto` |
 | Worker 会话 | **顶层会话**，不挂在主会话下——子会话不能再建会话，会限制 worker 自己拆活；关联记在账本（`bots.home_chat_id` / `tickets.worker_chat_id`），**不改 `Chat` 结构** |
 | Bot 的入口 | **两处**：侧边栏 Bots 区块（干活：主会话 + worker）与 设置 → Bots（管人）；同一份数据 |
 | 新建 Bot | **全屏六步向导**（不是对话框）：名字图标 → 人格 → 大脑 → 绑定项目 → 权限与并发 → 完成并建主会话；最后一步一次事务提交 |
@@ -1356,6 +1367,8 @@ trait ChannelAdapter: Send + Sync {
 - **换脑不影响在跑的工单**（7.9）：worker 是顶层会话，换脑只是换一个主会话。
 - **Bot 不代签审批**，`Auto` 档下该问的仍然问（见第 10 节第 4 条）。
 - **记忆不跨设备同步**，换机器要导出/导入。
+- **`done` 是 Bot 的判断**，可能乐观：接受，靠开单时写死的 `done_means` 与
+  `ticket_events` 的完整轨迹兜底；「PR 没合就不算完成」这类外部校验二期再加。
 - **worktree 不自动删**：工单收尾后留 7 天并提示，避免删掉没推上去的改动。
 
 
