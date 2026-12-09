@@ -12,7 +12,9 @@
 pub mod dispatch;
 pub mod host;
 pub mod prompt;
+pub mod reporter;
 pub mod scheduler;
+pub mod watcher;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

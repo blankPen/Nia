@@ -99,6 +99,7 @@ pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, 
         return Err(error);
     }
     let ticket = store.set_ticket_status(ticket_id, TicketStatus::Running, None, "bot")?;
+    crate::bot::watcher::spawn(deps.clone(), ticket_id.to_string(), chat_id.clone());
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,
         ticket_id: ticket_id.to_string(),
