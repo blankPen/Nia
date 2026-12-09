@@ -18,6 +18,7 @@ pub mod ids;
 pub mod model;
 pub mod project;
 pub mod state;
+pub mod store;
 
 pub use files::{BotFiles, FileError, HistoryEntry, MemoryLine, soul_template};
 pub use ids::{folder_slug, new_bot_id, new_ulid, ticket_id, unique_folder_slug};
@@ -28,3 +29,4 @@ pub use model::{
 };
 pub use project::{ProjectCandidate, ProjectResolution};
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
+pub use store::{BotStore, StoreError, LEDGER_FILE};
