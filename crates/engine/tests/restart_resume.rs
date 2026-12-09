@@ -1276,6 +1276,11 @@ async fn a_crash_recovers_the_conversation_through_a_symlinked_folder() {
     core.shutdown().await;
 }
 
+/// Harness sessions are cwd-scoped, and since cfd6d723 the cwd that counts
+/// is the chat row's — not the one a composer put in the request. So a turn
+/// runs where its chat lives (a request naming another folder is only a
+/// hint), and the chat only changes folders when the row is retargeted; that
+/// move is what starts a fresh harness conversation.
 #[tokio::test]
 async fn resume_is_cwd_scoped() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1292,8 +1297,8 @@ async fn resume_is_cwd_scoped() {
             fail_starts: Default::default(),
         },
     );
-    // Same chat, different launch directory: claude session stores are keyed
-    // by cwd, so the stored id must NOT be injected.
+    // The chat stays in /tmp, so a request that says /elsewhere is adopted
+    // back to /tmp: same folder, so the stored session is reused.
     queue_run(
         &core,
         "now from another project",
@@ -1305,8 +1310,31 @@ async fn resume_is_cwd_scoped() {
         "cross-cwd turn to complete",
     )
     .await;
+    let second = requests.lock().unwrap()[1].clone();
     assert_eq!(
-        requests.lock().unwrap()[1].resume,
+        second.cwd, "/tmp",
+        "a run happens where the chat row says, not where the request asked"
+    );
+    assert_eq!(
+        second.resume.as_deref(),
+        Some("hs-cwd-1"),
+        "same folder, same harness conversation"
+    );
+
+    // Retargeting the row is the move: the next turn runs in /elsewhere, and
+    // claude session stores are keyed by cwd, so the stored id must NOT be
+    // injected.
+    core.workspace
+        .set_chat_cwd(CHAT, "/elsewhere")
+        .expect("retarget the chat");
+    queue_run(&core, "now in the moved chat", "/elsewhere", "msg-user-3");
+    wait_for(
+        || complete_assistant_count(&core) == 3,
+        "moved turn to complete",
+    )
+    .await;
+    assert_eq!(
+        requests.lock().unwrap()[2].resume,
         None,
         "a session created under /tmp must not resume from /elsewhere"
     );
