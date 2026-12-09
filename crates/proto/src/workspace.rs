@@ -51,6 +51,11 @@ pub mod capabilities {
     /// peer link, as they always did.
     pub const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
 
+    /// The host manages Bots: their folders, their home chats and the ticket
+    /// ledger (`ListBots`, `ListTickets`, …). Older hosts don't have it, so a
+    /// client treats the Bot surfaces as absent rather than broken.
+    pub const BOT_V1: &str = "bot-v1";
+
     /// This device's agents delegate in the background (Settings → General).
     /// A device set up later follows the account's others by it; advertised
     /// only while it's on, so not in [`CURRENT`].
