@@ -540,8 +540,16 @@ return function(): Node
 				(panel.focus_moved :: any)()
 			end
 		end,
-		-- The window's glass, or (opaque) its colour.
-		bg = ui.tween(frosted, { from = "$nia.window", to = "$background", duration = 320, ease = "outQuad" }),
+		-- The window's glass, or (opaque) its colour: at once in full
+		-- screen (the window's glass goes there at once, src/main.rs, and a
+		-- fade over it would show the desktop sharp on the way), eased back
+		-- on leaving it.
+		bg = ui.tween(frosted, {
+			from = "$nia.window",
+			to = "$background",
+			duration = if material.in_full_screen() then 1 else 320,
+			ease = "outQuad",
+		}),
 		-- The chats: the sidebar, the page (its composer, a session's files),
 		-- the rail and the title bar. Kept while settings shows, out of
 		-- sight and out of the way, so they come back as they were (scroll,
