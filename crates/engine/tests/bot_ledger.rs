@@ -43,7 +43,7 @@ async fn a_bot_is_made_kept_and_found_again() {
     let folder = bot["folder"].as_str().unwrap().to_owned();
     assert!(id.starts_with("bot_"), "{bot}");
     assert!(!folder.is_empty(), "{bot}");
-    // Its main chat, whose cwd is its own home.
+    // Its main chat, whose cwd is the Bot's own folder.
     let home = bot["homeChatId"].as_str().expect("a main chat").to_owned();
 
     // Its folder: the persona as it was written, an empty memory, a home.
@@ -53,17 +53,15 @@ async fn a_bot_is_made_kept_and_found_again() {
     assert!(root.join("MEMORY.md").is_file());
     assert!(root.join("home").is_dir());
 
-    // The chat the desktop would open is the Bot's, in its home.
+    // The chat the desktop would open is the Bot's, in that folder.
     let main = core
         .workspace
         .chat(&home)
         .unwrap()
         .unwrap_or_else(|| panic!("no main chat {home}"));
-    assert!(
-        main.cwd
-            .as_deref()
-            .unwrap_or_default()
-            .ends_with(&format!("bots/{folder}/home")),
+    assert_eq!(
+        main.cwd.as_deref().unwrap_or_default(),
+        root.to_string_lossy(),
         "{main:?}"
     );
 

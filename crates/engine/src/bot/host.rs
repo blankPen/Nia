@@ -74,8 +74,10 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
     store.upsert_bot(&bot)?;
     deps.bot.notify();
 
-    // The main chat lives in the Bot's home: the only place its file tools
-    // may write. Its cwd is absolute so nothing rewrites it into a scratch
+    // The main chat is bound to the Bot's own folder — where its `SOUL.md`,
+    // `MEMORY.md` and `memory/` live — the way a session is bound to a
+    // project: a fixed directory, chosen once, not a path passed in a
+    // message. Its cwd is absolute so nothing rewrites it into a scratch
     // directory on the way through.
     let chat_id = uuid::Uuid::new_v4().to_string();
     let config = ChatConfig {
@@ -87,7 +89,7 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
         access: bot.policy.access,
         plan: false,
     };
-    let cwd = files.home_dir().to_string_lossy().to_string();
+    let cwd = files.root().to_string_lossy().to_string();
     deps.workspace.create_chat_hosted(
         &chat_id,
         None,
