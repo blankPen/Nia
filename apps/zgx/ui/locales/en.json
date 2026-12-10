@@ -1937,6 +1937,12 @@
         "off": "Try the next Nia early. Needs macOS {version} or later.",
         "off_any": "Try the next Nia early."
       },
+      "agents": {
+        "label": "Agents and devices",
+        "terms": "agents devices claude code codex cursor opencode grok hermes pi antigravity muse update other devices",
+        "description": "Claude Code, Codex, and Nia on your other devices.",
+        "up_to_date": "Up to date"
+      },
       "updates_self_description": "Nia updates itself: a new version downloads in the background and installs when you restart.",
       "version_info": {
         "label": "Version info",

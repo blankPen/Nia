@@ -1,5 +1,7 @@
--- The top bar's update button (screens/shell/updates): only with something to
--- say, three marks at most, and its list by device with what each row can do.
+-- The update button and its list (screens/shell/updates), where they live
+-- now: in Settings, under About & updates: only with something to say, three
+-- marks at most, and its list by device with what each row can do. (Where
+-- they're shown: tests/updates_in_settings.test.luau.)
 
 local function row(device: string, name: string, harness: string, action: string?, connected: boolean?): any
 	return {

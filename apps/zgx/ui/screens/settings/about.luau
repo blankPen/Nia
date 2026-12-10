@@ -21,6 +21,7 @@ local ds = require("@ds")
 local host = require("@app/screens/settings/host")
 local search = require("@app/screens/settings/search")
 local locale = require("@ds/locale")
+local updates = require("@app/screens/shell/updates")
 
 local M = {}
 
@@ -49,6 +50,12 @@ search.index(M.ID, ui.t("settings.about.title"), ui.t("settings.about.terms"), {
 		title = ui.t("settings.about.beta.label"),
 		section = ui.t("settings.about.updates_section"),
 		terms = ui.t("settings.about.beta.terms"),
+	},
+	{
+		key = "agents",
+		title = ui.t("settings.about.agents.label"),
+		section = ui.t("settings.about.updates_section"),
+		terms = ui.t("settings.about.agents.terms"),
 	},
 	{ key = "website", title = ui.t("settings.about.website.label"), section = ui.t("settings.about.links_section"), terms = ui.t("settings.about.website.terms") },
 	{ key = "copy_version", title = ui.t("settings.about.copy_version.label"), terms = ui.t("settings.about.copy_version.terms") },
@@ -388,6 +395,25 @@ function M.view(): Node
 						}),
 					}),
 				},
+			},
+			-- The agents on every device, and the Nia on the others: what there
+			-- is to update, and what each can do. (The button and its list, that
+			-- used to sit on the top bar.)
+			ds.Settings.Group {
+				row("agents", {
+					label = ui.t("settings.about.agents.label"),
+					description = ui.t("settings.about.agents.description"),
+					control = ui.row {
+						items = "center",
+						-- (Only with something to say: the button is the list.)
+						ui.show(updates.shown, updates.Button {}),
+						ui.show(function(): boolean
+							return not updates.shown()
+						end, fact(function(): string
+							return ui.t("settings.about.agents.up_to_date"):get()
+						end)),
+					},
+				}),
 			},
 		},
 		ds.Settings.Section {

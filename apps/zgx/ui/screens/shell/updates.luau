@@ -1,11 +1,11 @@
--- What there is to update, wherever: on the top bar, beside the panel toggle,
--- a button that only shows when there's something, wearing the marks of what's
+-- What there is to update, wherever: in Settings, under About & updates, a
+-- button that only shows when there's something, wearing the marks of what's
 -- waiting (three at most) and the download glyph; pressed, the list, by device,
 -- each with what it can do. Nia itself is in it, this Mac's (`about`) and any
 -- other device's (src/updates.rs), and so is every agent on every device.
 --
 --   Updates.Button {}    the button and its panel
---   Updates.width()      how much of the bar it takes (0 with nothing to say)
+--   Updates.shown()      whether there's anything to say
 --
 -- What each row offers is as the shipping app's agent list has it
 -- (crates/ui/src/shell/harness_updates.rs): Update, View steps, Cancel, Retry
@@ -211,10 +211,6 @@ end)
 
 local function stack_w(): number
 	return TILE + STEP * (math.max(#marks:get(), 1) - 1)
-end
-
-function M.width(): number
-	return if shown() then INSET_L + stack_w() + GAP + GLYPH + INSET_R else 0
 end
 
 -- What the button's glyph says of them all.
