@@ -1,33 +1,31 @@
 #!/usr/bin/env python3
-"""Make every platform's app icon from the art in dist/icon.
+"""Make every platform's app icon from the character art in assets/brand.
 
-    scripts/make-app-icons.py     (needs rsvg-convert, Pillow and Xcode 26+)
+    scripts/make-app-icons.py     (needs Pillow and Xcode 26+ for the .icon)
 
-dist/icon holds the two finished macOS icons (Default and Dark) and the mark
-alone in ink and ivory. Where a platform can follow the system it gets both
-looks; where it can't (Windows, Linux, macOS before 26) it gets Dark, which
-reads on any taskbar. It also writes the logo the apps draw themselves, the
-mark alone, as each one's nia-logo.svg.
+The icon is the character from assets/brand/logo_cool_black.png on a black
+rounded tile — the art the brand ships for dark places, so a launcher and the
+app never show two different faces. Where a platform can follow the system it
+gets both light and dark; where it can't (Windows, Linux) it gets the dark tile,
+which reads on any taskbar. It also writes the logo the apps draw themselves:
+the mark alone, because that one has to follow the UI's tint.
 
 The results are committed, so packaging needs none of this. Run it when the art
 changes. dist/macos/Nia.icon/icon.json and the Android colours are written by
-hand; icon.json is tuned to render like the two finished icons. Android is flat
-on purpose: ink and ivory, with the mark and tile as separate layers.
+hand; icon.json is tuned to render this art in Icon Composer.
 """
 
 import io
 import re
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 ART = ROOT / "dist/icon"
+BRAND = ROOT / "assets/brand"
+CHARACTER = BRAND / "logo_cool_black.png"
 DOCUMENT = ROOT / "dist/macos/Nia.icon"
-ICTOOL = "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool"
 
 INK = "#141418"
 IVORY = "#F4F1EA"
@@ -45,31 +43,62 @@ LOGO = re.sub(
 
 CORNER_OVER_TILE = 185.4 / 824
 
+# The tile behind the character: solid black everywhere, so the figure's white
+# outline is what reads and no platform shows a gradient the others don't.
+TILE = (0, 0, 0)
+# How much of the tile the character's bounding box covers, and how far up from
+# the centre it sits (a fraction of the tile's side) — the shoulders run off the
+# bottom edge, as a bust should.
+ART_OVER_TILE = 0.82
+ART_LIFT = 0.01
+# Windows and favicons get a frame too small for a bust: the same head, zoomed.
+HEAD_OVER_TILE = 0.78
+HEAD_SHARE = 0.6
+
 # The mark's squares, by row, and where the finished icon has a square in each.
 GRID = ("11101", "11011", "10111")
 ROW_CENTRES = (370, 512, 655)
 FIRST_SQUARE_X, MARK_LEFT, MARK_TOP, MARK_BOTTOM = 225, 162, 306, 718
 
-# icon.json's gradients, for what's behind iOS's corners.
-LIGHT_TILE = ((252, 252, 249), (233, 229, 222))
-DARK_TILE = ((37, 37, 43), (9, 9, 12))
 
 
-def rsvg(svg, size):
-    png = subprocess.run(
-        ["rsvg-convert", "-w", str(size), "-h", str(size)],
-        input=svg.encode(),
-        capture_output=True,
-        check=True,
-    ).stdout
-    return Image.open(io.BytesIO(png)).convert("RGBA")
+def character():
+    """The character alone: the art with its clear margin cut off."""
+    art = Image.open(CHARACTER).convert("RGBA")
+    return art.crop(art.getchannel("A").getbbox())
 
 
-def logo_svg(fill):
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {TIGHT} {TIGHT}">'
-        f'<path fill="{fill}" d="{LOGO}"/></svg>\n'
-    )
+def head(art):
+    """The top of the character — ears and face — for a frame too small for a
+    bust: at 16 pixels the whole figure is a smudge, the face still reads."""
+    return art.crop((0, 0, art.width, round(art.height * HEAD_SHARE)))
+
+
+def solid(size, color):
+    return Image.new("RGBA", (size, size), tuple(color) + (255,))
+
+
+def rounded(size, radius):
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size - 1, size - 1), radius=radius, fill=255)
+    return mask
+
+
+def tile(size, art, tile_side=None, frac=ART_OVER_TILE, lift=ART_LIFT):
+    """The character on its black tile, clear outside the rounded corners."""
+    tile_side = tile_side or size
+    at = (size - tile_side) // 2
+    mask = rounded(tile_side, round(tile_side * CORNER_OVER_TILE))
+    icon = Image.new("RGBA", (size, size))
+    icon.paste(solid(tile_side, TILE), (at, at), mask)
+    height = round(tile_side * frac)
+    figure = art.resize((round(art.width * height / art.height), height), Image.LANCZOS)
+    placed = Image.new("RGBA", (size, size))
+    placed.alpha_composite(figure, ((size - figure.width) // 2, round((size - height) / 2 - lift * tile_side)))
+    inside = Image.new("L", (size, size), 0)
+    inside.paste(mask, (at, at))
+    icon.alpha_composite(Image.composite(placed, Image.new("RGBA", (size, size)), inside))
+    return icon
 
 
 def inset(icon, size, tile):
@@ -81,83 +110,64 @@ def inset(icon, size, tile):
     return canvas
 
 
-def macos_before_26(dark):
+def macos_before_26(art):
     # Apple's grid: an 824 tile on 1024, shadow baked in. The dmg shows it too.
-    shadow = rsvg(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
-        '<filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="14"/></filter>'
-        f'<rect x="100" y="112" width="824" height="824" rx="{824 * CORNER_OVER_TILE}" '
-        'fill="#000" fill-opacity=".35" filter="url(#s)"/></svg>',
-        1024,
+    size, tile_side = 1024, 824
+    shadow = Image.new("RGBA", (size, size))
+    cast = Image.new("RGBA", (size, size))
+    ImageDraw.Draw(cast).rounded_rectangle(
+        (100, 112, 100 + tile_side, 112 + tile_side),
+        radius=tile_side * CORNER_OVER_TILE,
+        fill=(0, 0, 0, 90),
     )
-    shadow.alpha_composite(inset(dark, 1024, 824))
+    shadow.alpha_composite(cast.filter(ImageFilter.GaussianBlur(14)))
+    shadow.alpha_composite(tile(size, art, tile_side))
     return shadow
 
 
-def snapped(dark, size, tile, cell):
-    """A frame too small for the art: the same tile, with its squares redrawn
-    on whole pixels. Scaled down, the 1 pixel gaps between them go grey."""
-    frame = inset(dark, size, tile)
-    at = (size - tile) // 2
-    scale = tile / dark.width
-    # Clear the mark from the tile, keeping the tile's gradient behind it.
-    left = max(at + int(MARK_LEFT * scale) - 2, 1)
-    for y in range(at + int(MARK_TOP * scale) - 1, at + int(MARK_BOTTOM * scale) + 2):
-        colour = frame.getpixel((left, y))
-        for x in range(left, size - left):
-            frame.putpixel((x, y), colour)
-    pitch = cell + 1
-    x0 = (size - (len(GRID[0]) * pitch - 1)) // 2
-    y0 = (size - (len(GRID) * pitch - 1)) // 2
-    squares = "".join(
-        f'<rect x="{x0 + col * pitch}" y="{y0 + r * pitch}" width="{cell}" height="{cell}" rx="{cell * 0.25}" '
-        f'fill="#{"%02x%02x%02x" % dark.getpixel((FIRST_SQUARE_X, ROW_CENTRES[r]))[:3]}"/>'
-        for r, row in enumerate(GRID)
-        for col, on in enumerate(row)
-        if on == "1"
-    )
-    frame.alpha_composite(
-        rsvg(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">{squares}</svg>', size)
-    )
-    return frame
+def head_tile(size, art, tile_side):
+    """The face on its tile, for a frame too small for a bust."""
+    at = (size - tile_side) // 2
+    mask = rounded(tile_side, round(tile_side * CORNER_OVER_TILE))
+    icon = Image.new("RGBA", (size, size))
+    icon.paste(solid(tile_side, TILE), (at, at), mask)
+    face = head(art)
+    height = round(tile_side * HEAD_OVER_TILE)
+    face = face.resize((round(face.width * height / face.height), height), Image.LANCZOS)
+    placed = Image.new("RGBA", (size, size))
+    placed.alpha_composite(face, ((size - face.width) // 2, round((size - height) / 2 + 0.02 * tile_side)))
+    inside = Image.new("L", (size, size), 0)
+    inside.paste(mask, (at, at))
+    icon.alpha_composite(Image.composite(placed, Image.new("RGBA", (size, size)), inside))
+    return icon
 
 
-def windows_ico(dark, path):
-    # Size → the square's side in whole pixels; larger frames scale the art.
-    small = {16: 2, 24: 3, 32: 4, 48: 6}
+def windows_ico(path):
+    """`frames`: the head for the three sizes a taskbar draws, the bust above."""
+    art = character()
     frames = []
     for size in (16, 24, 32, 48, 64, 128, 256):
-        tile = size - 2 * round(size / 32)
-        frames.append(snapped(dark, size, tile, small[size]) if size in small else inset(dark, size, tile))
-    frames[-1].save(
-        path,
-        format="ICO",
-        sizes=[f.size for f in frames],
-        append_images=frames[:-1],
-        bitmap_format="png",
-    )
+        tile_side = size - 2 * round(size / 32)
+        if size <= 32:
+            frames.append(head_tile(size, art, tile_side))
+        else:
+            frames.append(inset(tile(tile_side, art), size, tile_side))
+    frames[-1].save(path, format="ICO", sizes=[f.size for f in frames], append_images=frames[:-1], bitmap_format="png")
 
 
-def ios_render(rendition, tile, work):
-    """iOS draws its own corners, so its icons are square and opaque: Apple's
-    render, with the tile's gradient carried out behind its rounded corners."""
-    out = Path(work) / f"{rendition}.png"
-    subprocess.run(
-        [ICTOOL, str(DOCUMENT), "--export-image", "--output-file", str(out), "--platform", "iOS",
-         "--rendition", rendition, "--width", "1024", "--height", "1024", "--scale", "1"],
-        capture_output=True,
-        check=True,
-    )
-    top, bottom = tile
-    ramp = Image.new("RGBA", (1, 1024))
-    for y in range(1024):
-        ramp.putpixel((0, y), tuple(round(a + (b - a) * y / 1023) for a, b in zip(top, bottom)) + (255,))
-    square = ramp.resize((1024, 1024))
-    square.alpha_composite(Image.open(out).convert("RGBA"))
-    # The render's edge has a light rim baked in, and iOS draws its own. A little
-    # larger puts this one outside the system's mask.
-    larger = square.resize((1075, 1075), Image.LANCZOS)
-    return larger.crop((25, 25, 1049, 1049)).convert("RGB")
+def ios_icon(art, tinted=False):
+    """iOS draws its own corners, so its icons are square and opaque: the tile's
+    black run out past them, and the figure on top. Tinted is grayscale on
+    black, which the system colours itself."""
+    size = 1024
+    square = solid(size, TILE)
+    height = round(size * ART_OVER_TILE)
+    figure = art.resize((round(art.width * height / art.height), height), Image.LANCZOS)
+    square.alpha_composite(figure, ((size - figure.width) // 2, round((size - height) / 2 - ART_LIFT * size)))
+    if tinted:
+        gray = square.convert("L").point(lambda v: min(255, round(v * 1.15)))
+        return Image.merge("RGB", (gray, gray, gray))
+    return square.convert("RGB")
 
 
 def adaptive_favicon():
@@ -173,63 +183,79 @@ def adaptive_favicon():
     )
 
 
-def android_foreground():
-    """The adaptive icon's foreground, flat, its colour from values/ and
-    values-night/. The mark takes the same share of the 72dp a launcher shows as
-    of the 1024 canvas, and so stays well inside the 66dp safe circle."""
-    scale = round(72 / 1024, 5)
-    at = round((108 - 1024 * scale) / 2, 4)
+def android_foreground(size, art=None, silhouette=False):
+    """The adaptive icon's foreground: the figure on a clear 108dp canvas, so the
+    black tile stays the background layer's, and the mark stays inside the 66dp
+    safe circle a launcher crops to. `silhouette` is the monochrome layer, which
+    the system tints itself."""
+    art = character() if art is None else art
+    inside = Image.new("RGBA", (size, size))
+    height = round(size * 0.47)
+    figure = art.resize((round(art.width * height / art.height), height), Image.LANCZOS)
+    if silhouette:
+        figure = Image.merge("RGBA", (Image.new("L", figure.size, 255),) * 3 + (figure.getchannel("A"),))
+    inside.alpha_composite(figure, ((size - figure.width) // 2, (size - height) // 2))
+    return inside
+
+
+def logo_svg(fill):
     return (
-        '<?xml version="1.0" encoding="utf-8"?>\n'
-        "<!-- Written by scripts/make-app-icons.py. -->\n"
-        '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
-        '    android:width="108dp"\n'
-        '    android:height="108dp"\n'
-        '    android:viewportWidth="108"\n'
-        '    android:viewportHeight="108">\n'
-        f'    <group android:translateX="{at}" android:translateY="{at}" android:scaleX="{scale}" android:scaleY="{scale}">\n'
-        "        <path\n"
-        '            android:fillColor="@color/icon_foreground"\n'
-        f'            android:pathData="{MARK}" />\n'
-        "    </group>\n"
-        "</vector>\n"
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {TIGHT} {TIGHT}">'
+        f'<path fill="{fill}" d="{LOGO}"/></svg>\n'
+    )
+
+
+def svg_with_png(png, size):
+    """An SVG that carries the raster tile, so the file stands on its own."""
+    data = io.BytesIO()
+    png.save(data, format="PNG", optimize=True)
+    import base64
+
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+        f'width="1024" height="1024" viewBox="0 0 1024 1024">\n'
+        f'<image width="1024" height="1024" href="data:image/png;base64,{base64.b64encode(data.getvalue()).decode()}"/>\n'
+        "</svg>\n"
     )
 
 
 def main():
-    dark = Image.open(ART / "nia-solid-macos-Dark.png").convert("RGBA")
+    art = character()
 
-    # macOS.
+    # macOS. The Icon Composer document carries the figure alone; icon.json
+    # paints the tile under it.
     (DOCUMENT / "Assets").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ART / "nia-mark-solid-ink.svg", DOCUMENT / "Assets/mark.svg")
-    macos_before_26(dark).save(ROOT / "dist/macos/icon-1024.png")
+    for stale in ("Assets/mark.svg",):
+        (DOCUMENT / stale).unlink(missing_ok=True)
+    layer = Image.new("RGBA", (1024, 1024))
+    height = round(1024 * ART_OVER_TILE)
+    figure = art.resize((round(art.width * height / art.height), height), Image.LANCZOS)
+    layer.alpha_composite(figure, ((1024 - figure.width) // 2, round((1024 - height) / 2 - ART_LIFT * 1024)))
+    layer.save(DOCUMENT / "Assets/character.png", optimize=True)
+    macos_before_26(art).save(ROOT / "dist/macos/icon-1024.png")
 
     # Linux and Windows.
-    inset(dark, 1024, 896).save(ROOT / "dist/nia.png")
-    windows_ico(dark, ROOT / "dist/windows/nia.ico")
-    (ROOT / "dist/nia.svg").write_text(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">\n'
-        f'<rect x="100" y="100" width="824" height="824" rx="{824 * CORNER_OVER_TILE}" fill="{INK}"/>\n'
-        f'<path fill="{IVORY}" transform="translate(512 512) scale(.8047) translate(-512 -512)" d="{MARK}"/>\n'
-        "</svg>\n"
-    )
+    linux = inset(tile(896, art), 1024, 896)
+    linux.save(ROOT / "dist/nia.png")
+    (ROOT / "dist/nia.svg").write_text(svg_with_png(inset(tile(512, art), 512, 512), 1024))
+    windows_ico(ROOT / "dist/windows/nia.ico")
 
-    # iOS. Tinted is grayscale on black, which the system colours itself.
+    # iOS.
     ios = ROOT / "apps/ios/Nia/Assets.xcassets/AppIcon.appiconset"
-    with tempfile.TemporaryDirectory() as work:
-        light_icon = ios_render("Default", LIGHT_TILE, work)
-        dark_icon = ios_render("Dark", DARK_TILE, work)
-    light_icon.save(ios / "AppIcon1024.png")
-    dark_icon.save(ios / "AppIcon1024-dark.png")
-    tinted = rsvg(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
-        f'<rect width="1024" height="1024" fill="#000"/><path fill="#fff" d="{MARK}"/></svg>',
-        1024,
-    )
-    tinted.convert("RGB").save(ios / "AppIcon1024-tinted.png")
+    ios_icon(art).save(ios / "AppIcon1024.png")
+    ios_icon(art).save(ios / "AppIcon1024-dark.png")
+    ios_icon(art, tinted=True).save(ios / "AppIcon1024-tinted.png")
 
-    # Android.
-    (ROOT / "apps/android/app/src/main/res/drawable/ic_launcher_foreground.xml").write_text(android_foreground())
+    # Android. The foreground is a bitmap at each density; the background colour
+    # and the tile's gradient live in res/drawable and res/values.
+    res = ROOT / "apps/android/app/src/main/res"
+    for stale in ("drawable/ic_launcher_foreground.xml",):
+        (res / stale).unlink(missing_ok=True)
+    for density, size in (("mdpi", 108), ("hdpi", 162), ("xhdpi", 216), ("xxhdpi", 324), ("xxxhdpi", 432)):
+        out = res / f"drawable-{density}"
+        out.mkdir(parents=True, exist_ok=True)
+        android_foreground(size, art).save(out / "ic_launcher_foreground.png", optimize=True)
+        android_foreground(size, art, silhouette=True).save(out / "ic_launcher_monochrome.png", optimize=True)
 
     # The logo the apps draw themselves. Desktop and zgx tint it, iOS and Android
     # take its shape only. After changing it, run apps/zgx/tools/icon_svgs.py.
@@ -240,8 +266,8 @@ def main():
 
     # zgx's sample project pictures: Nia's, and the iOS app's.
     favicons = ROOT / "apps/zgx/ui/assets/favicons"
-    inset(dark, 64, 60).save(favicons / "nia.png")
-    light_icon.resize((64, 64), Image.LANCZOS).save(favicons / "ios.png")
+    inset(tile(60, art), 64, 60).save(favicons / "nia.png")
+    ios_icon(art).resize((64, 64), Image.LANCZOS).save(favicons / "ios.png")
 
 
 if __name__ == "__main__":
