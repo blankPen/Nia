@@ -63,6 +63,7 @@ local control = require("@self/control")
 local Quote = require("@self/quote")
 local SelectionMenu = require("@self/selection_menu")
 local Rail = require("@self/rail")
+local Ruler = require("@self/ruler")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
 
@@ -318,6 +319,11 @@ local TAIL = 32
 -- a prompt's under the switch seam over it.
 local TURN_GAP = 16
 local SEAM_GAP = 6
+
+-- The room the ruler's ticks keep at the view's trailing edge (ds/ruler:
+-- its INSET, its strip and a little air), so a conversation as wide as the
+-- view's ends beside them rather than under them.
+local RULER_ROOM = 34
 
 -- `NIA_ZGX_TRACE_TRANSCRIPT=1`: the transcript's hover and layout, a line
 -- each to the app's output (off, nothing is made or printed).
@@ -1586,6 +1592,44 @@ local function Transcript(props: Props): Node
 		return known + math.max(0, count:get() - seen_n) * ESTIMATE
 	end
 
+	-- Where the person's own messages stand, for the ruler (ds/ruler): a row's
+	-- index, the content's length above it, and its words. Over the rows as
+	-- the list has them measured, the estimate until then, so a mark holds
+	-- still as the reply under it is written (nothing before it moved).
+	local marks = ui.computed(function(): { { index: number, at: number, text: string } }
+		sized:get()
+		local n = count:get()
+		local out = {}
+		local y = 0
+		for i = 1, n do
+			local m = messages:at(i)
+			if m == nil then
+				break
+			end
+			if m.role == "user" then
+				out[#out + 1] = { index = i, at = y, text = m.text }
+			end
+			y += sizes[m.id] or (if m.role == "wake" then 0 else ESTIMATE)
+		end
+		return out
+	end)
+
+	-- The message the view is at: the one under the view's middle (the
+	-- ruler's long tick, ds/ruler). The person's own messages are the ones
+	-- the ruler shows, so it is one of those.
+	local function current_mark(): number?
+		local mid = offset:get() + (list.height or 0) / 2
+		local best: number? = nil
+		for _, m in marks:get() do
+			if m.at <= mid then
+				best = m.index
+			else
+				break
+			end
+		end
+		return best
+	end
+
 	-- The runway. The last reply's row (its foot's room included) is always
 	-- at least as tall as the view less its prompt's row (and any provider
 	-- switch seam directly above it), so the turn fills the view exactly: at
@@ -2242,11 +2286,17 @@ local function Transcript(props: Props): Node
 			end_held = true
 		end
 	end)
+	-- The message the person picked on the ruler (ds/ruler): the tick they
+	-- chose stands out while they are there.
+	local picked = ui.use_state(nil :: number?)
 	-- When a person last scrolled the list (a wheel or trackpad over its
 	-- rows, heard before the list takes it): what tells their scroll from
 	-- the list moving itself as rows measure.
 	local function wheeled(): boolean?
 		wheeled_at = ui.now()
+		-- (The person took the view somewhere of their own: the tick they
+		-- had picked is theirs no longer.)
+		picked:set(nil)
 		-- (Taken somewhere of their own: a place still to come back to is
 		-- let go.)
 		waiting = nil
@@ -2265,6 +2315,29 @@ local function Transcript(props: Props): Node
 			gliding:set(false)
 		end
 		return nil
+	end
+	-- A prompt picked on the ruler (ds/ruler): the view goes to its message,
+	-- the message's top at the view's top. The person's move, as a wheel's:
+	-- a glide under way stops, and the end is let go at once, so a reply
+	-- landing (or rows measured under it) can't pull the view back there.
+	-- Told twice, as the rows between measure for the first time.
+	local function pick(index: number)
+		local el = list:peek()
+		if not el then
+			return
+		end
+		wheeled()
+		end_held = false
+		here = nil
+		-- (The tick they picked stands out now, and while they stay there.)
+		picked:set(index)
+		el:scroll_to_row(index, { align = "start" })
+		ui.after(32, function()
+			local now = list:peek()
+			if now then
+				now:scroll_to_row(index, { align = "start" })
+			end
+		end)
 	end
 	-- When focus last came to something in the list (Tab, ⇧Tab to a row's
 	-- control): taken there, the reader is somewhere of their own.
@@ -2704,7 +2777,19 @@ local function Transcript(props: Props): Node
 			w_full = true,
 			justify = "center",
 			items = "start",
-			px = if props.side then ui.raw(props.side, "a little wider than the composer") else "$space.5",
+			-- Its own side on the left, the same on the right: and there the
+			-- ruler's room too, when the column is wide enough to come near
+			-- it (a centred column's right edge is at (view + measure) / 2,
+			-- so only one that wide is over the ticks).
+			pl = if props.side then ui.raw(props.side, "a little wider than the composer") else "$space.5",
+			pr = function(): number
+				local side = if type(props.side) == "number" then props.side :: number else 0
+				local w = list.width or 0
+				if w > 0 and measure() > w - 2 * RULER_ROOM then
+					return ui.raw(side + RULER_ROOM, "its side, and the ruler's room")
+				end
+				return ui.raw(side, "its side")
+			end,
 			pt = function(): number
 				return ui.raw(pt(), "Nia's gaps over a message (transcript.rs top_gap_for)")
 			end,
@@ -3027,6 +3112,25 @@ local function Transcript(props: Props): Node
 			track = function(): number
 				return list.height or 0
 			end,
+		},
+		-- The ruler, just inside the scrollbar: a tick for each of the
+		-- person's messages, in the order they were sent, the one being read
+		-- the longer, a click on one taking the view to it.
+		Ruler {
+			id = "transcript-ruler",
+			marks = function(): { any }
+				return marks:get()
+			end,
+			current = current_mark,
+			-- (The tick the person picked: it stands out while they are
+			-- there, until they scroll away.)
+			selected = function(): number?
+				return picked:get()
+			end,
+			track = function(): number
+				return list.height or 0
+			end,
+			on_pick = pick,
 		},
 		-- What a selection offers.
 		ui.presence(function()

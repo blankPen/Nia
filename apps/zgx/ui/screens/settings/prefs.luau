@@ -97,6 +97,26 @@ M.CODE_FONT_SIZES = { 11, 12, 13, 14, 15, 16 }
 -- `nia.prose.measure`).
 M.CONVERSATION_WIDTH = { min = 560, max = 1200, step = 20 }
 M.conversation_width = ui.persist("settings_conversation_width", 660)
+-- How wide the conversation goes, as the title bar's three quick picks
+-- (screens/shell/title_bar): the setting's own width ("default"), a step
+-- wider ("wide"), or the whole column the page gives it ("full": the
+-- window's room, the panel's beside it if open). Kept across chats and
+-- launches; the setting still says what "default" is, so its slider and the
+-- picks never overwrite each other.
+M.WIDE_STEP, M.FULL_WIDTH = 280, 4000
+M.CHAT_WIDTHS = { "default", "wide", "full" }
+M.chat_width = ui.persist("shell_chat_width", "default")
+-- The widest a message and the composer go, as the picks have it now.
+function M.conversation_measure(): number
+	local mode = M.chat_width:get()
+	if mode == "wide" then
+		return M.conversation_width:get() + M.WIDE_STEP
+	end
+	if mode == "full" then
+		return M.FULL_WIDTH
+	end
+	return M.conversation_width:get()
+end
 
 -- The chimes: all of them, then each (each counts only while all are on).
 M.sounds = ui.persist("settings_sounds", true)
