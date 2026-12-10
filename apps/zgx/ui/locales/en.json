@@ -1854,6 +1854,80 @@
       "nothing_found_body": "Try another name or folder.",
       "offline_title": "Can't show your projects"
     },
+    "workspaces": {
+      "title": "Workspace cleanup",
+      "terms": "cleanup worktrees workspaces disk space merged unchanged inactive remove delete",
+      "description": "Remove workspaces you no longer need. Before anything is removed, Nia checks again that there is no unsaved work in it.",
+      "manual": {
+        "label": "Manual cleanup",
+        "terms": "check list pick choose delete remove",
+        "row_label": "Check workspaces",
+        "row_description": "See every workspace and choose which ones to delete.",
+        "button": "Check workspaces"
+      },
+      "auto": {
+        "label": "Automatic cleanup",
+        "terms": "automatic timer schedule rules interval",
+        "row_label": "Clean up on its own",
+        "on": "On",
+        "off": "Off",
+        "next_run": "Next run in {n} minutes",
+        "next_run_now": "Running now"
+      },
+      "run_now": {
+        "label": "Run the rules now",
+        "description": "Apply the rules once, right now.",
+        "button": "Run now"
+      },
+      "merged": {
+        "label": "Delete merged workspaces",
+        "terms": "merged pull request default branch recommended",
+        "description": "The pull request is merged, and everything in the workspace is already in it.",
+        "badge": "Recommended"
+      },
+      "unchanged": {
+        "label": "Delete unchanged workspaces",
+        "terms": "unchanged no commits no edits",
+        "description": "No new commits against the default branch, and no edits either."
+      },
+      "inactive": {
+        "label": "Delete inactive workspaces",
+        "terms": "inactive days quiet idle",
+        "description": "Nothing has happened in the workspace for a while."
+      },
+      "preview": {
+        "button": "Preview matches",
+        "title": "Workspaces the rules match",
+        "empty": "No workspace matches this rule."
+      },
+      "agent": {
+        "label": "Workspaces of automations and agents",
+        "terms": "agent bot automation worker",
+        "description": "Let the workspaces an agent asked for take part. Off by default: an agent may still be working in one."
+      },
+      "note": {
+        "label": "Branches",
+        "description": "Merged branches go with the workspace; unmerged ones are kept."
+      },
+      "dialog": {
+        "note": "{n} workspaces",
+        "confirm": "Delete the selected"
+      },
+      "candidate": {
+        "detail": "{branch} · {size} · {when}",
+        "rules": "Matches: {rules}",
+        "activity": "Last activity {when}",
+        "no_activity": "No activity yet",
+        "busy": "A session is running in it",
+        "dirty": "It has unsaved changes",
+        "agent": "Made by an agent"
+      },
+      "toast": {
+        "deleted": "Deleted {n} workspaces",
+        "kept": "{n} kept",
+        "couldnt_preview": "Couldn't read the workspaces"
+      }
+    },
     "about": {
       "title": "About & updates",
       "terms": "about version build updates upgrade release",

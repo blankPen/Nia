@@ -1854,6 +1854,80 @@
       "nothing_found_body": "试试其他名称或文件夹。",
       "offline_title": "无法显示你的项目"
     },
+    "workspaces": {
+      "title": "工作区清理",
+      "terms": "清理 工作区 磁盘 空间 合并 无改动 不活跃 删除",
+      "description": "移除你不再需要的工作区。在移除任何内容之前，Nia 会再次检查是否有未保存的工作。",
+      "manual": {
+        "label": "手动清理",
+        "terms": "检查 列表 挑选 删除",
+        "row_label": "检查工作区",
+        "row_description": "查看所有工作区，并选择要删除哪些。",
+        "button": "检查工作区"
+      },
+      "auto": {
+        "label": "自动清理",
+        "terms": "自动 定时 规则 间隔",
+        "row_label": "自动清理",
+        "on": "已开启",
+        "off": "已关闭",
+        "next_run": "下次运行：{n} 分钟后",
+        "next_run_now": "正在运行"
+      },
+      "run_now": {
+        "label": "立即运行规则",
+        "description": "现在就按规则走一遍。",
+        "button": "立即运行"
+      },
+      "merged": {
+        "label": "删除已合并的工作区",
+        "terms": "合并 拉取请求 默认分支 推荐",
+        "description": "拉取请求已合并，且工作区中的所有内容都已包含在其中。",
+        "badge": "推荐"
+      },
+      "unchanged": {
+        "label": "删除无改动的工作区",
+        "terms": "无改动 没有提交 没有编辑",
+        "description": "相对默认分支没有新提交，也没有任何编辑。"
+      },
+      "inactive": {
+        "label": "删除不活跃的工作区",
+        "terms": "不活跃 天数 安静",
+        "description": "工作区已经有一阵子没有动静了。"
+      },
+      "preview": {
+        "button": "预览命中",
+        "title": "规则命中的工作区",
+        "empty": "没有工作区命中这条规则。"
+      },
+      "agent": {
+        "label": "自动化和编排工作者的工作区",
+        "terms": "代理 bot 自动化 工作者",
+        "description": "让 agent 要来的工作区也参与清理。默认关闭：agent 可能正在里面干活。"
+      },
+      "note": {
+        "label": "分支",
+        "description": "已合并的分支会随工作区一起删除，未合并的分支会保留。"
+      },
+      "dialog": {
+        "note": "{n} 个工作区",
+        "confirm": "删除所选"
+      },
+      "candidate": {
+        "detail": "{branch} · {size} · {when}",
+        "rules": "命中：{rules}",
+        "activity": "最后活动：{when}",
+        "no_activity": "还没有动静",
+        "busy": "有会话正在里面跑",
+        "dirty": "有未保存的改动",
+        "agent": "agent 建的"
+      },
+      "toast": {
+        "deleted": "删了 {n} 个工作区",
+        "kept": "保留了 {n} 个",
+        "couldnt_preview": "读不到工作区"
+      }
+    },
     "about": {
       "title": "关于与更新",
       "terms": "关于 版本 构建 更新 升级 发布 about version build updates upgrade release",

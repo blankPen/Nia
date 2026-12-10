@@ -65,6 +65,22 @@ local engine: { [string]: any } = {
 		defaultDirectory = "~/.nia/worktrees",
 		effectiveDirectory = "~/.nia/worktrees",
 	},
+	-- The worktree cleanup (Settings → Workspace cleanup): the rules, and
+	-- when they next run.
+	GetWorktreeCleanup = {
+		settings = {
+			enabled = false,
+			merged = true,
+			unchanged = true,
+			inactive = false,
+			inactiveDays = 30,
+			intervalMinutes = 60,
+			includeAgentWorktrees = false,
+		},
+		nextRunAt = nil,
+		lastRunAt = nil,
+		lastRun = nil,
+	},
 	GetTitleSettings = {},
 	GetNativeSubagents = { switchable = { "claude-code" }, off = {} },
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
@@ -162,6 +178,62 @@ local answers: { [string]: (arg: any) -> any } = {
 				return r
 			end
 			return settled({ revoked = id, groupIds = { "0123456789abcdef" }, delivered = 0 })
+		end
+		-- The worktree cleanup: the rules, what they would take, and the
+		-- taking. (The preview never removes anything.)
+		if m == "SetWorktreeCleanup" then
+			local r = change(nil)
+			if r.error then
+				return r
+			end
+			local cur = engine.GetWorktreeCleanup
+			engine.GetWorktreeCleanup = {
+				settings = arg.params.settings,
+				nextRunAt = cur.nextRunAt,
+				lastRunAt = cur.lastRunAt,
+				lastRun = cur.lastRun,
+			}
+			return settled(engine.GetWorktreeCleanup)
+		end
+		if m == "PreviewWorktreeCleanup" then
+			return settled({
+				scanned = 2,
+				candidates = {
+					{
+						path = "/Users/ada/.nia/worktrees/nia/feature-login",
+						repoPath = "/Users/ada/code/nia",
+						repoName = "nia",
+						branch = "nia/feature-login",
+						name = "feature-login",
+						defaultBranch = "origin/main",
+						rules = { "merged" },
+						dirty = false,
+						sizeBytes = 10485760,
+						lastActivityAt = os.time() - 86400,
+						busy = false,
+						agentCreated = false,
+						chatCount = 2,
+					},
+					{
+						path = "/Users/ada/.nia/worktrees/nia/feature-search",
+						repoPath = "/Users/ada/code/nia",
+						repoName = "nia",
+						branch = "nia/feature-search",
+						name = "feature-search",
+						defaultBranch = "origin/main",
+						rules = {},
+						dirty = true,
+						sizeBytes = 5242880,
+						lastActivityAt = os.time() - 3600,
+						busy = true,
+						agentCreated = true,
+						chatCount = 1,
+					},
+				},
+			})
+		end
+		if m == "RunWorktreeCleanup" or m == "DeleteWorktrees" then
+			return settled({ deleted = {}, kept = {}, failed = {} })
 		end
 		if string.sub(m, 1, 3) == "Set" then
 			local r = change(nil)
