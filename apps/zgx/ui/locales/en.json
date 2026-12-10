@@ -1869,7 +1869,7 @@
       "manual": {
         "label": "Manual cleanup",
         "terms": "check list pick choose delete remove",
-        "row_label": "Check workspaces",
+        "row_label": "Delete the workspaces you select",
         "row_description": "See every workspace and choose which ones to delete.",
         "button": "Check workspaces"
       },
@@ -1900,7 +1900,9 @@
       "inactive": {
         "label": "Delete inactive workspaces",
         "terms": "inactive days quiet idle",
-        "description": "Nothing has happened in the workspace for a while."
+        "description": "Nothing has happened in the workspace for a while.",
+        "days": "Inactive after",
+        "days_unit": "{n} d"
       },
       "matching": "{n} matching now",
       "matching_none": "Nothing matches right now.",
@@ -1920,7 +1922,7 @@
         "title": "Check workspaces",
         "scanned": "Scanned {when}",
         "scanning": "Scanning…",
-        "search": "Search by name, repo, branch, or path…",
+        "search": "Search workspaces",
         "refresh": "Refresh",
         "tab": {
           "clean": "No local content",

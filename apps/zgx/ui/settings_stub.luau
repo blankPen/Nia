@@ -28,6 +28,9 @@ local about_next = ui.state("settings_stub_about_next", "ok")
 local relay_url = "http://127.0.0.1:28641"
 local relay_source = "default"
 local relay_reach = "relay"
+-- What the worktree cleanup answers: "full" (the two workspaces below),
+-- "empty" (nothing to clean), or "fails" (the scan can't read the disk).
+local workspaces = ui.state("settings_stub_workspaces", "full")
 
 local function log(entry: string)
 	calls:push(entry)
@@ -189,13 +192,19 @@ local answers: { [string]: (arg: any) -> any } = {
 			local cur = engine.GetWorktreeCleanup
 			engine.GetWorktreeCleanup = {
 				settings = arg.params.settings,
-				nextRunAt = cur.nextRunAt,
+				nextRunAt = if arg.params.settings.enabled then os.time() + 600 else nil,
 				lastRunAt = cur.lastRunAt,
 				lastRun = cur.lastRun,
 			}
 			return settled(engine.GetWorktreeCleanup)
 		end
 		if m == "PreviewWorktreeCleanup" then
+			if workspaces:peek() == "fails" then
+				return settled(nil, "the worktrees directory could not be read")
+			end
+			if workspaces:peek() == "empty" then
+				return settled({ scanned = 0, candidates = {} })
+			end
 			return settled({
 				scanned = 2,
 				candidates = {
@@ -232,8 +241,21 @@ local answers: { [string]: (arg: any) -> any } = {
 				},
 			})
 		end
-		if m == "RunWorktreeCleanup" or m == "DeleteWorktrees" then
-			return settled({ deleted = {}, kept = {}, failed = {} })
+		if m == "RunWorktreeCleanup" then
+			log(`settings.engine:{m}:{arg.params.rule or "all"}`)
+			return settled({
+				deleted = { { path = "/Users/ada/.nia/worktrees/nia/feature-login", branch = "nia/feature-login", rules = { "merged" }, deleted = true } },
+				kept = {},
+				failed = {},
+			})
+		end
+		if m == "DeleteWorktrees" then
+			log(`settings.engine:{m}:{table.concat(arg.params.paths, ",")}`)
+			local deleted = {}
+			for _, path in ipairs(arg.params.paths) do
+				table.insert(deleted, { path = path, branch = "", rules = {}, deleted = true })
+			end
+			return settled({ deleted = deleted, kept = {}, failed = {} })
 		end
 		if string.sub(m, 1, 3) == "Set" then
 			local r = change(nil)
@@ -523,6 +545,20 @@ ui.command {
 			accented_ink = ui.theme.get("nia.accented.ink"),
 			accent_ink = ui.theme.get("accent"),
 		})
+	end,
+}
+ui.command {
+	id = "settings_stub.workspaces_empty",
+	title = "No workspaces to clean",
+	run = function()
+		workspaces:set("empty")
+	end,
+}
+ui.command {
+	id = "settings_stub.workspaces_fail",
+	title = "The scan fails",
+	run = function()
+		workspaces:set("fails")
 	end,
 }
 ui.command {

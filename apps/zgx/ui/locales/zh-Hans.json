@@ -1869,7 +1869,7 @@
       "manual": {
         "label": "手动清理",
         "terms": "检查 列表 挑选 删除",
-        "row_label": "检查工作区",
+        "row_label": "删除你选择的工作区",
         "row_description": "查看所有工作区，并选择要删除哪些。",
         "button": "检查工作区"
       },
@@ -1900,7 +1900,9 @@
       "inactive": {
         "label": "删除不活跃的工作区",
         "terms": "不活跃 天数 安静",
-        "description": "工作区已经有一阵子没有动静了。"
+        "description": "工作区已经有一阵子没有动静了。",
+        "days": "超过",
+        "days_unit": "{n} 天"
       },
       "matching": "当前命中 {n} 个",
       "matching_none": "现在没有命中的工作区。",
@@ -1920,7 +1922,7 @@
         "title": "检查工作区",
         "scanned": "{when}扫描过",
         "scanning": "正在扫描…",
-        "search": "搜索名称、仓库、分支或路径…",
+        "search": "搜索工作区",
         "refresh": "重新扫描",
         "tab": {
           "clean": "无本地内容",

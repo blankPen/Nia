@@ -72,6 +72,8 @@ type Status = {
 }
 
 local status = ui.state("settings_workspaces_status", nil :: Status?)
+-- What the scan said when it could not read the disk, said in the panel.
+local scan_error = ui.state("settings_workspaces_scan_error", nil :: string?)
 -- What the engine says it can see right now, every workspace in it: the
 -- rules' counts, the panel's list, and nothing removed by it.
 local scan = ui.state("settings_workspaces_scan", nil :: Preview?)
@@ -98,6 +100,15 @@ local function says(word: string?): Message
 	return ui.t("common.something_went_wrong")
 end
 
+-- What the engine said, as words: a bridge answer is a table with a message,
+-- a script's own refusal is the string itself.
+local function why(err: any): string
+	if type(err) == "table" then
+		return tostring(err.message or err)
+	end
+	return tostring(err)
+end
+
 local function load()
 	engine("GetWorktreeCleanup"):after(function(v: any)
 		status:set(v)
@@ -112,13 +123,15 @@ end
 -- the panel read this one answer.
 local function rescan()
 	scanned_at:set(nil)
+	scan_error:set(nil)
 	engine("PreviewWorktreeCleanup", { all = true }):after(function(v: any)
 		scan:set(v)
 		scanned_at:set(os.time())
 	end, function(err: any)
+		scan_error:set(why(err))
 		toast.show {
 			title = ui.t("settings.workspaces.toast.couldnt_preview"):get(),
-			body = says(err.message):get(),
+			body = why(err),
 			tone = "danger",
 		}
 	end)
@@ -137,7 +150,7 @@ local function change(next: Settings)
 		end
 	end, function(err: any)
 		status:set(before)
-		toast.show { title = ui.t("settings.engine.couldnt_save"):get(), body = says(err.message):get(), tone = "danger" }
+		toast.show { title = ui.t("settings.engine.couldnt_save"):get(), body = why(err), tone = "danger" }
 	end)
 end
 
@@ -178,7 +191,7 @@ end
 
 local function chosen(): { string }
 	local out: { string } = {}
-	for path, on in pairs(picked:peek()) do
+	for path, on in pairs(picked:get()) do
 		if on then
 			table.insert(out, path)
 		end
@@ -212,7 +225,7 @@ local function delete_chosen()
 	end, function(err: any)
 		toast.show {
 			title = ui.t("settings.workspaces.toast.couldnt_preview"):get(),
-			body = says(err.message):get(),
+			body = why(err),
 			tone = "danger",
 		}
 	end)
@@ -273,7 +286,7 @@ end
 local function bucket(candidate: Candidate): Tab
 	if candidate.busy or candidate.blocked ~= nil then
 		return "blocked"
-	elseif candidate.dirty then
+	elseif candidate.dirty or #candidate.rules == 0 then
 		return "files"
 	end
 	return "clean"
@@ -418,17 +431,17 @@ end
 
 -- Whether the cleanup stands on (the word beside its name).
 local function auto_badge(): Node
-	return ui.component(function(): Node
+	local function stands(): boolean
 		local current = status:get()
-		local on = current ~= nil and current.settings.enabled == true
-		local word: Message = ui.t("settings.workspaces.auto.off")
-		local tone = "neutral"
-		if on then
-			word = ui.t("settings.workspaces.auto.on")
-			tone = "success"
-		end
-		return ds.Badge { word, tone = tone, size = "sm", dot = on }
-	end)({})
+		return current ~= nil and current.settings.enabled == true
+	end
+	return ui.row {
+		items = "center",
+		ui.show(stands, ds.Badge { ui.t("settings.workspaces.auto.on"), tone = "success", size = "sm", dot = true }),
+		ui.show(function(): boolean
+			return not stands()
+		end, ds.Badge { ui.t("settings.workspaces.auto.off"), tone = "neutral", size = "sm" }),
+	}
 end
 
 -- When the rules run themselves next, in words (or what stands instead of it).
@@ -506,14 +519,19 @@ local function matching(rule: Rule): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.1",
-		FoldButton {
-			label = function(): string
-				return ui.t("settings.workspaces.matching", { n = #hits(rule) }):get()
-			end,
-			open = is_open,
-			on_click = function()
-				fold:set(toggled(fold:peek(), rule))
-			end,
+		-- A row of its own, so the chip hugs its words instead of the card.
+		ui.row {
+			w_full = true,
+			items = "center",
+			FoldButton {
+				label = function(): string
+					return ui.t("settings.workspaces.matching", { n = #hits(rule) }):get()
+				end,
+				open = is_open,
+				on_click = function()
+					fold:set(toggled(fold:peek(), rule))
+				end,
+			},
 		},
 		ui.show(is_open, hits_list(rule)),
 	}
@@ -553,6 +571,53 @@ local function name_and_word(name: Message, word: Message, ...: Child): Node
 	}
 end
 
+-- How long "inactive" means, in days: a few chips rather than a field, so
+-- it is one click to the usual answers.
+local DAY_CHOICES: { number } = { 7, 14, 30, 60, 90 }
+
+local function day_chip(days: number): Node
+	local function chosen(): boolean
+		local now = status:get()
+		return now ~= nil and now.settings.inactiveDays == days
+	end
+	local function pick()
+		local now = status:peek()
+		if now == nil then
+			return
+		end
+		local next = copy_settings(now.settings)
+		next.inactiveDays = days
+		change(next)
+	end
+	local word = locale.s("settings.workspaces.inactive.days_unit", { n = days })
+	return ui.row {
+		items = "center",
+		ui.show(chosen, ds.Button { word, tone = "accent", size = "xs", on_click = pick }),
+		ui.show(function(): boolean
+			return not chosen()
+		end, ds.Button { word, tone = "ghost", size = "xs", on_click = pick }),
+	}
+end
+
+local function days_row(): Node
+	local chips: { Node } = {}
+	for _, days in DAY_CHOICES do
+		table.insert(chips, day_chip(days))
+	end
+	return ui.row {
+		items = "center",
+		gap = "$space.1",
+		mt = "$space.1",
+		ui.text {
+			ui.t("settings.workspaces.inactive.days"),
+			text_size = "$font.size.sm",
+			color = "$text.secondary",
+			mr = "$space.1",
+		},
+		table.unpack(chips),
+	}
+end
+
 local function rule_row(rule: Rule, description: Message, badge: Node?): Node
 	return ui.column {
 		w_full = true,
@@ -584,6 +649,7 @@ local function rule_row(rule: Rule, description: Message, badge: Node?): Node
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
 				},
+				ui.show(rule == "inactive", days_row()),
 			},
 			rule_switch(rule),
 		},
@@ -801,6 +867,16 @@ local function panel_body(): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
+		-- A scan that failed says so in place, above the list.
+		ui.show(function(): boolean
+			return scan_error:get() ~= nil
+		end, ds.Callout {
+			tone = "danger",
+			title = ui.t("settings.workspaces.toast.couldnt_preview"),
+			body = function(): string
+				return scan_error:get() or ""
+			end,
+		}),
 		-- The tabs, and the field over them.
 		ui.row {
 			w_full = true,
@@ -864,6 +940,17 @@ local function panel_body(): Node
 				text_size = "$font.size.sm",
 				color = "$text.secondary",
 			},
+			-- Taking every pick back, in words, beside the count.
+			ui.show(function(): boolean
+				return selected:get() > 0
+			end, ds.Button {
+				ui.t("settings.workspaces.check.clear"),
+				tone = "ghost",
+				size = "xs",
+				on_click = function()
+					picked:set({})
+				end,
+			}),
 			ui.div { grow = 1 },
 			ui.text {
 				ui.t("settings.workspaces.check.sort"),
@@ -918,12 +1005,6 @@ local function check_panel(): Node
 			end,
 		},
 		cancel = ui.t("settings.workspaces.check.close"),
-		aside = {
-			label = ui.t("settings.workspaces.check.clear"),
-			on_click = function()
-				picked:set({})
-			end,
-		},
 		panel_body(),
 	}
 end
@@ -976,12 +1057,13 @@ local function auto_head(): Node
 					end, function(err: any)
 						toast.show {
 							title = ui.t("settings.workspaces.toast.couldnt_preview"):get(),
-							body = says(err.message):get(),
+							body = why(err),
 							tone = "danger",
 						}
 					end)
 				end,
 			},
+			auto_switch(),
 		},
 	}
 end
@@ -1082,11 +1164,9 @@ function M.view(): Node
 						tone = "secondary",
 						size = "md",
 						on_click = function()
-							if scan:peek() == nil then
-								rescan()
-							end
 							picked:set({})
 							panel:set(true)
+							rescan()
 						end,
 					},
 				},
