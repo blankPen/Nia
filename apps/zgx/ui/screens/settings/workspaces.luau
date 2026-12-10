@@ -520,15 +520,74 @@ local function matching(rule: Rule): Node
 end
 
 -- A rule's own row: what it means, how many it hits, its switch.
+-- A block's name over what it names: the same inset as the card's own text,
+-- so it stands over the rows it belongs to.
+local function section_label(...: Child): Node
+	return ui.row {
+		w_full = true,
+		items = "center",
+		gap = "$space.2",
+		px = "$space.5",
+		...
+	}
+end
+
+-- A line of a block: a name, a word under it, and whatever sits at its right.
+local function name_and_word(name: Message, word: Message, ...: Child): Node
+	return ui.column {
+		grow = 1,
+		min_w = 0,
+		gap = "$space.1",
+		ui.text {
+			name,
+			text_size = "$font.size.lg",
+			weight = "$font.weight.semibold",
+			color = "$text.primary",
+		},
+		ui.text {
+			word,
+			text_size = "$font.size.sm",
+			color = "$text.secondary",
+		},
+		...
+	}
+end
+
 local function rule_row(rule: Rule, description: Message, badge: Node?): Node
-	return ds.Settings.Row {
-		label = function(): string
-			return rule_name(rule)
-		end,
-		description = description,
-		badge = badge,
-		under = matching(rule),
-		control = rule_switch(rule),
+	return ui.column {
+		w_full = true,
+		gap = "$space.3",
+		px = "$space.5",
+		pt = "$space.5",
+		pb = "$space.5",
+		ui.row {
+			w_full = true,
+			items = "start",
+			gap = "$space.3",
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$space.1",
+				ui.row {
+					items = "center",
+					gap = "$space.2",
+					ui.text {
+						rule_name(rule),
+						text_size = "$font.size.lg",
+						weight = "$font.weight.semibold",
+						color = "$text.primary",
+					},
+					badge,
+				},
+				ui.text {
+					description,
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
+				},
+			},
+			rule_switch(rule),
+		},
+		matching(rule),
 	}
 end
 
@@ -602,9 +661,14 @@ local function panel_row(candidate: Candidate): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.2",
-		rounded = "$radius.lg",
-		px = "$space.3",
-		py = "$space.2",
+		px = "$space.4",
+		py = "$space.3",
+		bg = function(): string?
+			if picked:get()[candidate.path] == true then
+				return "$nia.settings.tint"
+			end
+			return nil
+		end,
 		ui.row {
 			w_full = true,
 			items = "center",
@@ -632,24 +696,29 @@ local function panel_row(candidate: Candidate): Node
 				ui.text {
 					candidate.name,
 					text_size = "$font.size.md",
-					weight = "$font.weight.medium",
+					weight = "$font.weight.semibold",
 					color = "$text.primary",
 					truncate = true,
 				},
 				ui.row {
 					items = "center",
 					gap = "$space.1",
+					mt = "$space.1",
+					px = "$space.2",
+					py = "$space.1",
+					rounded = "$radius.md",
+					bg = "$nia.settings.tint",
 					ds.Icon { name = "folder", size = 12, color = "$text.tertiary" },
 					ui.text {
 						candidate.repoName,
 						text_size = "$font.size.xs",
-						color = "$text.tertiary",
+						color = "$text.secondary",
 					},
 				},
 			},
 			ui.text {
 				activity_text(candidate),
-				text_size = "$font.size.xs",
+				text_size = "$font.size.sm",
 				color = "$text.tertiary",
 			},
 			ui.show(away, ds.IconButton {
@@ -771,7 +840,7 @@ local function panel_body(): Node
 				icon = "search",
 				size = "sm",
 				name = ui.t("settings.workspaces.check.search"),
-				w = 280,
+				w = 320,
 			},
 			ds.IconButton {
 				icon = "refresh",
@@ -865,20 +934,36 @@ local function auto_head(): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.1",
-		px = ds.Settings.inset(),
+		px = "$space.5",
 		ui.row {
 			w_full = true,
 			items = "center",
-			gap = "$space.2",
-			ds.SectionTitle {
-				ui.t("settings.workspaces.auto.label"),
+			gap = "$space.3",
+			ui.column {
 				grow = 1,
+				min_w = 0,
+				gap = "$space.1",
+				ui.row {
+					items = "center",
+					gap = "$space.2",
+					ui.text {
+						ui.t("settings.workspaces.auto.label"),
+						text_size = "$font.size.lg",
+						weight = "$font.weight.semibold",
+						color = "$text.primary",
+					},
+					auto_badge(),
+				},
+				ui.text {
+					next_run(),
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
+				},
 			},
-			auto_badge(),
 			ds.Button {
 				ui.t("settings.workspaces.run_now.button"),
 				tone = "secondary",
-				size = "sm",
+				size = "md",
 				on_click = function()
 					engine("RunWorktreeCleanup"):after(function(result: any)
 						local deleted = result and result.deleted and #result.deleted or 0
@@ -898,34 +983,54 @@ local function auto_head(): Node
 				end,
 			},
 		},
-		ui.text {
-			next_run(),
-			text_size = "$font.size.sm",
-			color = "$text.tertiary",
-		},
 	}
 end
 
 -- The folded foot of the card: the workspaces an agent asked for, which the
 -- rules leave alone unless this says otherwise.
 local function advanced_row(): Node
+	local function opened(): boolean
+		return advanced:get()
+	end
 	return ui.column {
 		w_full = true,
-		ds.Settings.Row {
-			label = function(): string
-				return ui.t("settings.workspaces.advanced.label"):get()
-			end,
-			description = ui.t("settings.workspaces.advanced.description"),
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			px = "$space.5",
+			pt = "$space.4",
+			pb = "$space.4",
+			role = "button",
+			label = ui.t("settings.workspaces.advanced.label"),
 			on_click = function()
 				advanced:set(not advanced:peek())
 			end,
+			ui.text {
+				ui.t("settings.workspaces.advanced.label"),
+				text_size = "$font.size.lg",
+				weight = "$font.weight.semibold",
+				color = "$text.primary",
+			},
+			ds.Icon { name = "alt-arrow-right", size = 12, color = "$text.tertiary" },
+			ui.text {
+				ui.t("settings.workspaces.advanced.description"),
+				text_size = "$font.size.sm",
+				color = "$text.secondary",
+			},
 		},
-		ds.Settings.Later(function(): boolean
-			return advanced:get()
-		end, ds.Settings.Row {
-			label = ui.t("settings.workspaces.agent.label"),
-			description = ui.t("settings.workspaces.agent.description"),
-			control = agent_switch(),
+		ds.Settings.Later(opened, ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.3",
+			px = "$space.5",
+			pt = "$space.3",
+			pb = "$space.5",
+			name_and_word(
+				ui.t("settings.workspaces.agent.label"),
+				ui.t("settings.workspaces.agent.description")
+			),
+			agent_switch(),
 		}),
 	}
 end
@@ -950,31 +1055,48 @@ function M.view(): Node
 			end,
 		}),
 		-- Manual: the panel, where the person picks.
-		ds.Settings.Section {
-			title = ui.t("settings.workspaces.manual.label"),
+		ui.column {
+			w_full = true,
+			gap = "$space.3",
+			section_label(ui.text {
+				ui.t("settings.workspaces.manual.label"),
+				text_size = "$font.size.lg",
+				weight = "$font.weight.semibold",
+				color = "$text.primary",
+			}),
 			ds.Settings.Group {
-				ds.Settings.Row {
-					label = ui.t("settings.workspaces.manual.row_label"),
-					description = ui.t("settings.workspaces.manual.row_description"),
-					control = ds.Button {
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.4",
+					px = "$space.5",
+					pt = "$space.5",
+					pb = "$space.5",
+					name_and_word(
+						ui.t("settings.workspaces.manual.row_label"),
+						ui.t("settings.workspaces.manual.row_description")
+					),
+					ds.Button {
 						ds.Icon { name = "list", size = 14 },
 						ui.t("settings.workspaces.manual.button"),
 						tone = "secondary",
-						size = "sm",
+						size = "md",
 						on_click = function()
 							if scan:peek() == nil then
 								rescan()
 							end
+							picked:set({})
 							panel:set(true)
 						end,
 					},
 				},
 			},
 		},
-		-- Automatic: the rules, each with its switch and what it hits now.
+		-- Automatic: the rules, each with its switch, its chip of what it
+		-- hits now, and the note that says what goes with a workspace.
 		ui.column {
 			w_full = true,
-			gap = "$space.2",
+			gap = "$space.3",
 			auto_head(),
 			ds.Settings.Group {
 				rule_row(
@@ -985,12 +1107,14 @@ function M.view(): Node
 				rule_row("unchanged", ui.t("settings.workspaces.unchanged.description"), nil),
 				rule_row("inactive", ui.t("settings.workspaces.inactive.description"), nil),
 				advanced_row(),
-			},
-			ui.text {
-				ui.t("settings.workspaces.note.description"),
-				text_size = "$font.size.xs",
-				color = "$text.tertiary",
-				px = ds.Settings.inset(),
+				ui.text {
+					ui.t("settings.workspaces.note.description"),
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
+					px = "$space.5",
+					pt = "$space.4",
+					pb = "$space.4",
+				},
 			},
 		},
 		check_panel(),
