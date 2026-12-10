@@ -14,16 +14,18 @@ env NIA_DATA_DIR=/Users/pz/.nia NIA_IPC_PORT=28654 NIA_CACHE_ROOT=/Volumes/Data2
 ```
 
 - app 自己起引擎：`target/debug/nia-engine`，端口 28871，数据目录 `~/.nia-staging`。
-- **Bot 的数据在 `~/.nia-staging/profiles/local/`**（`bots.sqlite3` 账本 + `bots/<folder>/` 目录），不在 `~/.nia`。
+- **Bot 的数据在 `<数据目录>/workspace/`**（`bots.sqlite3` 账本 + `bots/<folder>/` 目录），不在 `~/.nia`。
+  main 的本地优先改造把本地 scope 的 store_root 从 `profiles/local/` 挪到了 `workspace/`
+  （`crates/engine/src/profile.rs` 的 `WORKSPACE_DIR`）：`profiles/local/` 下那份是旧路径的遗留。
 - 引擎日志：`~/.nia-staging/logs/nia-engine.log`。
 
-### 走查用的二进制（2026-12-10 01:50 时的 dev 实例）
+### 走查用的二进制（2026-12-11 01:00 时的 dev 实例）
 
 | 二进制 | 构建时间 | 备注 |
 | --- | --- | --- |
-| `apps/zgx/target/release/nia-zgx` | 01:43 | 含 `ae32cccb`（整条回复去重）、`75aa432f`（侧边栏 Bot 分组）及其之前的全部提交 |
-| `target/debug/nia-engine` | 01:37 | 含 T11 RPC 面、Bot 列表 `send_replace` 修复、agent scope（`691f5fd1`） |
-| dev app 进程 | 01:43:30 起 | 日志 `/tmp/nia-dev.log` |
+| `apps/zgx/target/release/nia-zgx` | 12-11 00:38 | 含 `574222bc` 及之前的全部提交（已合并 `origin/main`） |
+| `target/debug/nia-engine` | 12-11 00:21 | 同上 |
+| dev app 进程 | 12-11 00:42 起 | 端口 28873，数据 `~/.nia-staging-walk`，日志 `/tmp/walk-app.log` |
 
 重编后要更新这张表，别对着旧 build 讨论。重编命令：
 
@@ -95,9 +97,34 @@ cd ../.. && . scripts/shared-target.sh && nia_use_target "$PWD" \
 ## 引擎侧的自查（不用屏幕）
 
 ```bash
-sqlite3 ~/.nia-staging/profiles/local/bots.sqlite3 \
+sqlite3 ~/.nia-staging/workspace/bots.sqlite3 \
   "select id,name,folder,harness,home_chat_id from bots; select count(*) from tickets;"
 ```
+
+## 走查结果（2026-12-11，合并 main 之后）
+
+合并 `origin/main` 后重编引擎与桌面端，在**隔离的** dev 实例上重新走了一遍
+（端口 28873、数据目录 `~/.nia-staging-walk`，不占 28871／28654）：
+
+```bash
+cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging-walk" \
+  NIA_ZGX_ENGINE_BIN=<仓库>/target/debug/nia-engine ./target/release/nia-zgx main
+```
+
+| 步骤 | 结果 | 证据 |
+| --- | --- | --- |
+| 0 起隔离实例 | 过 | app 自己起引擎，`nia-zgx: engine: connected`；引擎打的是 `~/.nia-staging-walk/workspace/bots.sqlite3`（**main 的新 store_root 生效**，旧数据被采纳） |
+| 1 建 Bot 弹窗 | **未重走**（屏幕锁定中断） | 由 `bots_wizard.test.luau` 的「one dialog holds the whole Bot」「a template fills the persona in」覆盖，14/14 过 |
+| 1b Bot 设置页 | **未重走**（同上） | 由 `bots_settings.test.luau` 覆盖，随 `bots:` 那 14 条一起过 |
+| 2 主会话 | 过 | 打开就是「走查管家」的主会话，历史、工单回报卡片都在；侧边栏与顶栏都不给关 |
+| 3 开单 | 未重开（复用 12-10 的 tk-1） | 账本里 `tk-1` 仍是 `done`，见下「看板」 |
+| 4 看板 | 过 | `工单` → 看板：「完成」组 1 条 `tk-1 · 在 README.md 末尾追加一行 hello from the bot`，行尾「打开」 |
+| 5 收件箱 | 过（空态） | 「没有人在等你／工人有问题了要问时，会出现在这里。」 |
+| 6 重启后还在 | 过 | 这条实例本身就是**新进程 + 新引擎**读旧数据目录：两个 Bot（代码管家／走查管家）与 tk-1 全在，说明 `workspace/` 采纳与重启持久化都没问题 |
+
+没走到的两步（新建 Bot 弹窗、Bot 设置面板）原因只有一个：走查途中 macOS 锁屏，
+`IOConsoleLocked=Yes`，cua-driver 对锁屏期间的窗口一律拒绝输入（不是 app 的问题）。
+解锁后按 §1／§1b 补走那两屏即可，其余结论不受影响。
 
 ## 走查结果（2026-12-10，dev 版）
 
