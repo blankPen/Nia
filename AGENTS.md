@@ -198,6 +198,8 @@ GitHub Release 发出去后，`release.yml` 的 `gitcode` job 会把**同一批�
 - 脚本：`scripts/gitcode-release.sh`（幂等——release 已在就不重建，附件已在就跳过，失败后重跑安全）。
 - 镜像的 tag 落后于 GitHub 时会等 5 分钟（`--wait-tag`）；还没有就用 `target_commitish` 让 GitCode 建 tag，失败会说明是「镜像没同步」还是「权限不够」。
 - 上传完会复核附件的大小与 SHA-256，对不上就算失败——传一半的 release 比没有更糟。
+- **GitCode 的读接口不都回 200**：`GET /repos/{repo}/tags` 实测是 201 Created（AtomGit 系 API 的老规矩）。脚本里「成功」一律按 2xx 判，只认 200 会在第一步就退出，release 和附件一个都传不出去。
+- **tag 推出去就改不动，脚本修好后没法靠重发 tag 生效**（tag 指向旧 commit）。补发用 `.github/workflows/gitcode-mirror.yml`：手动触发（workflow_dispatch）填 tag，它从 GitHub Release 下载附件再传一遍。要在默认分支上才能触发，所以脚本得先合进 main。
 
 ### 别的版本号
 

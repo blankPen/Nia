@@ -109,8 +109,11 @@ tag_present() {
   local page=1 count
   while :; do
     api_get "/repos/$repo/tags" "per_page" "100" "page" "$page"
+    # GitCode 的读接口不总是回 200：tags 列表实测是 201 Created（Gitee 系 API
+    # 的老规矩）。所以「成功」= 2xx，别只认 200——不然第一步就 die，release
+    # 根本没建出来，还以为镜像同步失败。
     case "$HTTP_CODE" in
-      200) ;;
+      2??) ;;
       401|403) die "GitCode refused the token ($HTTP_CODE): $(json_error)" ;;
       *) die "listing GitCode's tags failed ($HTTP_CODE): $(json_error)" ;;
     esac
@@ -118,7 +121,11 @@ tag_present() {
       return 0
     fi
     count="$(jq 'length' "$HTTP_BODY" 2>/dev/null || echo 0)"
-    [ "$count" -lt 100 ] && return 1
+    # 别写成 `[ "$count" -lt 100 ] && return 1`：条件为假时整行退出码是非零，
+    # set -e 之下会静默把脚本掐掉（标签攒到 100 个时才踩到）。
+    if [ "$count" -lt 100 ]; then
+      return 1
+    fi
     page=$((page + 1))
   done
 }
@@ -152,9 +159,6 @@ fi
 # 2) release 已经在了吗？在了就不重建（GitCode 的 release 不能替换）。
 api_get "/repos/$repo/releases/tags/$tag"
 case "$HTTP_CODE" in
-  200)
-    say "the GitCode release for ${tag} already exists — reusing it"
-    ;;
   404)
     payload="$(jq -n \
       --arg tag "$tag" \
@@ -164,9 +168,14 @@ case "$HTTP_CODE" in
       '{tag_name: $tag, name: $name, body: $body, release_status: "latest"}
        + (if $commit == "" then {} else {target_commitish: $commit} end)')"
     api_post "/repos/$repo/releases" "$payload"
-    [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ] \
-      || die "creating the GitCode release failed ($HTTP_CODE): $(json_error)"
+    case "$HTTP_CODE" in
+      2??) ;;
+      *) die "creating the GitCode release failed ($HTTP_CODE): $(json_error)" ;;
+    esac
     say "created the GitCode release for ${tag}"
+    ;;
+  2??)
+    say "the GitCode release for ${tag} already exists — reusing it"
     ;;
   401|403)
     die "GitCode refused the token ($HTTP_CODE): $(json_error)"
@@ -190,8 +199,10 @@ for file in "${files[@]}"; do
     continue
   fi
   api_get "/repos/$repo/releases/$tag/upload_url" "file_name" "$base"
-  [ "$HTTP_CODE" = "200" ] \
-    || die "asking for the upload URL of $base failed ($HTTP_CODE): $(json_error)"
+  case "$HTTP_CODE" in
+    2??) ;;
+    *) die "asking for the upload URL of $base failed ($HTTP_CODE): $(json_error)" ;;
+  esac
   url="$(jq -r '.url' "$HTTP_BODY")"
   [ -n "$url" ] && [ "$url" != "null" ] || die "no upload URL for $base"
 
@@ -210,7 +221,10 @@ done
 
 # 4) 复核：附件都在、大小一致、校验和一致。传一半的 release 比没有更糟。
 api_get "/repos/$repo/releases/tags/$tag"
-[ "$HTTP_CODE" = "200" ] || die "re-reading the GitCode release failed ($HTTP_CODE)"
+case "$HTTP_CODE" in
+  2??) ;;
+  *) die "re-reading the GitCode release failed ($HTTP_CODE)" ;;
+esac
 for file in "${files[@]}"; do
   base="$(basename "$file")"
   want_size="$(wc -c <"$file" | tr -d ' ')"
@@ -218,8 +232,13 @@ for file in "${files[@]}"; do
   row="$(jq -r --arg n "$base" '.assets[]? | select(.name == $n)' "$HTTP_BODY")"
   [ -n "$row" ] || die "$base is missing from the GitCode release"
   got_size="$(printf '%s' "$row" | jq -r '.size // 0')"
-  got_sha="$(printf '%s' "$row" | jq -r '.digest // ""' | grep -oE '[0-9a-f]{64}' | head -1)"
-  if [ "$got_size" != "$want_size" ]; then
+  # pipefail 下 grep 没匹配到就返回 1，会让整条命令替换失败——set -e 之下
+  # 脚本会静默退出（退出码 1，什么都不说）。GitCode 的附件不一定带 digest，
+  # 所以这里把「没校验和」当成正常情况。
+  got_sha="$(printf '%s' "$row" | jq -r '.digest // ""' | grep -oE '[0-9a-f]{64}' | head -1 || true)"
+  # GitCode 的附件列表不一定带 size；没有这个字段时拿 0 当大小会误判成
+  # 「传坏了」，把一次成功的同步报成失败。字段在才比大小。
+  if [ "$got_size" != "0" ] && [ "$got_size" != "$want_size" ]; then
     die "$base is $got_size bytes on GitCode, $want_size here"
   fi
   if [ -n "$got_sha" ] && [ "$got_sha" != "$want_sha" ]; then
