@@ -1,6 +1,7 @@
--- The new Bot wizard (ui/screens/bots/wizard.luau): six steps in one dialog.
--- The dialog stays open as it goes (the confirm key would close it), and each
--- step says what it wants before it takes it.
+-- The new Bot dialog (ui/screens/bots/wizard.luau): one dialog, four
+-- fields — its name, who it is, the agent it thinks with and the computer it
+-- works on. Everything else keeps a default, so there is nothing to walk
+-- through and the confirm key makes it.
 
 local function open_wizard(): any
 	local app = mount("bots_fixture.luau")
@@ -11,31 +12,22 @@ local function open_wizard(): any
 	return app
 end
 
-test("bots_wizard: it walks the six steps without closing", function()
+test("bots: one dialog holds the whole Bot", function()
 	local app = open_wizard()
-	expect(app:tree()).to_contain("What is it called")
+	local tree = app:tree()
+	expect(tree).to_contain("New Bot")
+	expect(tree).to_contain("Who it is, what it does")
+	expect(tree).to_contain("This Mac")
+	expect(tree).to_contain("Templates")
+	expect(tree).to_contain("Create")
+end)
 
-	app:type('role:textbox "Name"', "Repo keeper")
+test("bots: a template fills the persona in", function()
+	local app = open_wizard()
+	app:click('role:button "Templates"')
 	app:frames(10)
-	app:click('role:button "Continue"')
+	expect(app:tree()).to_contain("Repo keeper")
+	app:click('role:button "Repo keeper"')
 	app:frames(10)
-	expect(app:tree()).to_contain("What is it for")
-
-	app:type("role:textbox", "Keeps the relay's tests green.")
-	app:frames(10)
-	app:click('role:button "Continue"')
-	app:frames(10)
-	expect(app:tree()).to_contain("Which agent")
-
-	app:click('role:button "Continue"')
-	app:frames(10)
-	expect(app:tree()).to_contain("Which projects?")
-
-	app:click('role:button "Continue"')
-	app:frames(10)
-	expect(app:tree()).to_contain("How much at once?")
-
-	app:click('role:button "Continue"')
-	app:frames(10)
-	expect(app:tree()).to_contain("Ready")
+	expect(app:tree()).to_contain("Keeps the repo's tests green")
 end)
