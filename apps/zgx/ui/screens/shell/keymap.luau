@@ -45,13 +45,17 @@ export type Rule = {
 local M = {}
 
 M.RULES = {
-	{ id = "shell.new_chat", title = "New chat", key = "cmd+n", group = "Sessions", menu = "File", reserved = true },
-	{ id = "shell.new_project", title = "New project", key = "cmd+shift+n", group = "Sessions", menu = "File", reserved = true },
+	{ id = "shell.new_chat", title = "New chat", key = "cmd+shift+n", group = "Sessions", menu = "File", reserved = true },
+	-- (The project picked first, its machine named: ⌘N. ⌘⇧N takes the one this
+	-- window is in, or none.)
+	{ id = "shell.new_chat_in", title = "New chat in…", key = "cmd+n", group = "Sessions", menu = "File", reserved = true },
+	-- (No key of its own now: Settings → Shortcuts can give it one.)
+	{ id = "shell.new_project", title = "New project", key = "", group = "Sessions", menu = "File", reserved = true },
 	{ id = "shell.archive", title = "Archive session", key = "cmd+shift+a", group = "Sessions", menu = "File", reserved = true },
-	{ id = "shell.pin", title = "Pin or unpin this session", key = "cmd+shift+p", group = "Sessions", menu = "File", reserved = true },
+	{ id = "shell.pin", title = "Pin or unpin this session", key = "cmd+alt+p", group = "Sessions", menu = "File", reserved = true },
 	{ id = "shell.model_picker", title = "Choose model", key = "cmd+/", group = "Sessions", menu = "View", reserved = true },
 	{ id = "shell.toggle_sidebar", title = "Toggle sidebar", key = "cmd+b", group = "Panels", menu = "View", reserved = true },
-	{ id = "shell.toggle_files", title = "Toggle panel", key = "cmd+r", group = "Panels", menu = "View", reserved = true },
+	{ id = "shell.toggle_files", title = "Toggle panel", key = "cmd+l", group = "Panels", menu = "View", reserved = true },
 	{ id = "shell.toggle_files_tab", title = "Toggle files", key = "cmd+e", group = "Panels", menu = "View", reserved = true },
 	{ id = "shell.toggle_terminal", title = "Toggle terminal", key = "cmd+j", group = "Panels", menu = "View", reserved = true },
 	-- (The browser tab's own commands, screens/panel/browser: listed here so
@@ -59,7 +63,9 @@ M.RULES = {
 	-- browser tab shows.)
 	{ id = "panel.annotate", title = "Annotate Element", key = "cmd+shift+i", group = "Panels", menu = "View", elsewhere = true },
 	{ id = "panel.new_browser_tab", title = "New Browser Tab", key = "cmd+t", group = "Panels", menu = "File", elsewhere = true },
-	{ id = "panel.focus_address", title = "Open Location", key = "cmd+l", group = "Panels", menu = "View", elsewhere = true },
+	-- (⌘L where the page has the keyboard, as a browser's is; elsewhere ⌘L
+	-- toggles the panel.)
+	{ id = "panel.focus_address", title = "Open Location", key = "cmd+l", group = "Panels", menu = "View", elsewhere = true, when = "browserFocus" },
 	{ id = "panel.reload_page", title = "Reload Page", key = "cmd+shift+r", group = "Panels", menu = "View", elsewhere = true },
 	-- (The page's zoom, made by the browser tab too: its key was a literal
 	-- there, so no other could take it and Settings never showed it.)
@@ -76,6 +82,10 @@ end
 for _, k in
 	{
 		{ id = "shell.palette", title = "Search", key = "cmd+k", group = "App", menu = "File", reserved = true },
+		-- (One card, three scopes: ⌘K's everything, ⌘P's files, ⌘⇧P's
+		-- settings. Pressed with it open, they move it and its search stays.)
+		{ id = "shell.search_files", title = "Search Files", key = "cmd+p", group = "App", menu = "File", reserved = true },
+		{ id = "shell.search_settings", title = "Search Settings", key = "cmd+shift+p", group = "App", menu = "File", reserved = true },
 		-- (The application menu's, over Services, as Nia's was: macOS's
 		-- first menu. `Application` is zgx-desktop's APPLICATION_MENU.)
 		{ id = "shell.check_updates", title = "Check for Updates…", key = "", group = "App", menu = "Application", rule = true },
@@ -84,6 +94,9 @@ for _, k in
 		-- (Held: screens/chat/dictation makes its command.)
 		{ id = "shell.dictate", title = "Hold to dictate", key = "cmd+d", group = "App", menu = "Edit", elsewhere = true },
 		{ id = "shell.close", title = "Close", key = "cmd+w", group = "App", menu = "File", reserved = true },
+		-- (⌃⌘F, macOS's own way in and out of full screen. Only there: on the
+		-- platforms where `cmd` is Control the same string reads as ⌘F's.)
+		{ id = "shell.full_screen", title = "Toggle Full Screen", key = "ctrl+cmd+f", group = "App", menu = "View", reserved = true, when = "isMac" },
 		-- (No key of their own: Settings → Shortcuts can give them one.)
 		{ id = "shell.reload", title = "Reload Nia", key = "", group = "App", menu = "View" },
 		{ id = "shell.reload_interface", title = "Reload interface", key = "", group = "App", menu = "View" },

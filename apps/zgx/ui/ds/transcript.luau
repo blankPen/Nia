@@ -323,7 +323,7 @@ local SEAM_GAP = 6
 -- The room the ruler's ticks keep at the view's trailing edge (ds/ruler:
 -- its INSET, its strip and a little air), so a conversation as wide as the
 -- view's ends beside them rather than under them.
-local RULER_ROOM = 34
+local RULER_ROOM = 48
 
 -- `NIA_ZGX_TRACE_TRANSCRIPT=1`: the transcript's hover and layout, a line
 -- each to the app's output (off, nothing is made or printed).

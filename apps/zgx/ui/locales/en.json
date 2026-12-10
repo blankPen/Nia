@@ -490,7 +490,8 @@
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
       "activity": "Activity",
       "working": "Working",
-      "asleep": "Asleep"
+      "asleep": "Asleep",
+      "draft": "Draft"
     },
     "git": {
       "pull_request": "Pull request",
@@ -709,6 +710,10 @@
         "timed-out_hint": "The agent's reviewer didn't decide in time, so this didn't run.",
         "risk": "Risk: {risk}"
       }
+    },
+    "ruler": {
+      "earlier": "Earlier messages",
+      "later": "Later messages",
     },
     "transcript": {
       "copy_message": "Copy message",
@@ -2496,7 +2501,8 @@
         "delete": "Delete…",
         "rename": "Rename…",
         "remove": "Remove…",
-        "edit_project": "Edit project…"
+        "edit_project": "Edit project…",
+        "delete_draft": "Delete draft"
       },
       "project": {
         "rename_title": "Rename project",
@@ -2638,6 +2644,10 @@
         "shell_previous_session": "Previous session",
         "session_n": "Session {i}",
         "shell_palette": "Search",
+        "shell_new_chat_in": "New chat in…",
+        "shell_search_files": "Search files",
+        "shell_search_settings": "Search settings",
+        "shell_full_screen": "Toggle Full Screen",
         "shell_check_updates": "Check for Updates…",
         "shell_settings": "Settings",
         "shell_find": "Find",

@@ -490,7 +490,8 @@
       "empty_projects": "{n, plural, other {# 个空项目}}",
       "activity": "动态",
       "working": "进行中",
-      "asleep": "已休眠"
+      "asleep": "已休眠",
+      "draft": "草稿"
     },
     "git": {
       "pull_request": "拉取请求",
@@ -709,6 +710,10 @@
         "timed-out_hint": "智能体的审查未能及时做出判断，此操作没有执行。",
         "risk": "风险：{risk}"
       }
+    },
+    "ruler": {
+      "earlier": "更早的消息",
+      "later": "更新的消息",
     },
     "transcript": {
       "copy_message": "拷贝消息",
@@ -2496,7 +2501,8 @@
         "delete": "删除…",
         "rename": "重命名…",
         "remove": "移除…",
-        "edit_project": "编辑项目…"
+        "edit_project": "编辑项目…",
+        "delete_draft": "删除草稿"
       },
       "project": {
         "rename_title": "重命名项目",
@@ -2638,6 +2644,10 @@
         "shell_previous_session": "上一个会话",
         "session_n": "会话 {i}",
         "shell_palette": "搜索",
+        "shell_new_chat_in": "在以下位置新建对话…",
+        "shell_search_files": "搜索文件",
+        "shell_search_settings": "搜索设置",
+        "shell_full_screen": "切换全屏",
         "shell_check_updates": "检查更新…",
         "shell_settings": "设置",
         "shell_find": "查找",

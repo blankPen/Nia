@@ -33,6 +33,10 @@ local ds_session_row = require("@ds/session_row")
 -- (A title cut to 200 characters, never to 200 bytes of one.)
 local text_cut = require("@ds/text_cut")
 local activity = require("@app/screens/shell/activity")
+-- The drafts (the new page's words, left behind) and the composer's drafts
+-- (a draft chosen goes back onto its page).
+local Drafts = require("@app/screens/chat/drafts")
+local chat_shared = require("@app/screens/chat/shared")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -216,6 +220,20 @@ ui.effect(function()
 		return
 	end
 	if id and id ~= route.chat:peek().session then
+		-- A draft chosen: its words back on the new page, and gone from the
+		-- list (they're the page's now), to go on with there. (The page's
+		-- own words, if it showed some: a draft of theirs first.)
+		local draft = Drafts.by_id(id)
+		if draft then
+			shared.selected:set(nil)
+			if chat_shared.showing() == "" then
+				chat_shared.leave_new_chat(nil, nil)
+			end
+			Drafts.remove(draft.id)
+			chat_shared.restore_draft(draft)
+			route.new_chat(draft.project, draft.device)
+			return
+		end
 		route.open_session(id)
 	end
 end)
@@ -552,6 +570,31 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		if not listed[group] and not archived[group] and group ~= just_group then
 			group.unused = true
 		end
+	end
+	-- The drafts (the new page's words, left behind: screens/chat/drafts).
+	-- They stand with their project's chats, the newest first (the list
+	-- sorts by when each moved), and they're gone once sent or thrown away.
+	-- (Their group has sessions listed: a draft is one to show, not an
+	-- empty project. A status filter's off them: a draft has no state.)
+	for _, d in Drafts.all() do
+		if only then
+			continue
+		end
+		if just and not (just_group and d.project and by[d.project] == just_group) then
+			continue
+		end
+		local group = (d.project and by[d.project]) or loose
+		listed[group] = true
+		group.empty = nil
+		group.unused = nil
+		table.insert(group.sessions, kept({
+			id = d.id,
+			title = d.title,
+			time = d.updated,
+			created = d.created,
+			device = if d.device then (names[d.device] or locale.s("shell.sidebar.unknown_device")) else nil,
+			draft = true,
+		}) :: any)
 	end
 	for _, c in now.chats do
 		if just and not (just_group and c.project and by[c.project] == just_group) then
@@ -1345,6 +1388,22 @@ end
 -- Of several (`wanted`, picked out together), without what is one session's
 -- own: rename, copy, plugins' items, and the keys, which act on the one open.
 local function menu_of(wanted: { string }): { any }?
+	-- A draft's: thrown away, and nothing else (it's no chat yet).
+	if #wanted == 1 then
+		local draft = Drafts.by_id(wanted[1])
+		if draft then
+			return {
+				{
+					label = locale.s("shell.sidebar.menu.delete_draft"),
+					icon = "trash-bin-minimalistic",
+					danger = true,
+					on_select = function()
+						Drafts.remove(draft.id)
+					end,
+				},
+			}
+		end
+	end
 	local ids: { string } = {}
 	local chats: { sessions.Chat } = {}
 	local busy = 0

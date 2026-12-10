@@ -1691,7 +1691,9 @@ Page = ui.component(function(props: Props): Node
 			-- ⌘F finds in the page while the panel has the keyboard (the
 			-- chat's Find is the shell's, holding ⌘F everywhere else: its
 			-- rule's `when`, screens/shell/keymap).
-			if e.cmd and not (e.shift or e.alt) and string.lower(e.key) == "f" then
+			-- (⌘F, not ⌃⌘F: that one is the Mac's full screen, which the shell's
+			-- command takes.)
+			if e.cmd and not (e.meta and e.ctrl) and not (e.shift or e.alt) and string.lower(e.key) == "f" then
 				local t = tab()
 				if t and can_leave() then
 					M.open_find(t)

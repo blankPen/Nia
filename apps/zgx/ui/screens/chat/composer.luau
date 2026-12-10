@@ -770,6 +770,23 @@ local function Composer(): Node
 		end,
 	}
 	local end_edit = edits.finish
+	-- The new page's project and device, kept as they change there: where
+	-- its words were to be sent, when they're left behind as a draft.
+	local left_project = ui.state("chat_new_left_project", nil :: string?)
+	local left_device = ui.state("chat_new_left_device", nil :: string?)
+	ui.effect(function()
+		if session_id:get() ~= nil then
+			return
+		end
+		local p = project:get()
+		if left_project:peek() ~= p then
+			left_project:set(p)
+		end
+		local d = device:get()
+		if left_device:peek() ~= d then
+			left_device:set(d)
+		end
+	end)
 	-- Moving to another chat: an edit under way is left as it was (its
 	-- displaced draft back in place), then the draft shown is put away
 	-- under the chat left and the next chat's own comes out (shared.show),
@@ -777,13 +794,20 @@ local function Composer(): Node
 	-- (Only a real move: a reload, the same chat shown, keeps the edit.)
 	ui.effect(function()
 		local key = session_id:get() or ""
-		if shared.showing() == key then
+		local was = shared.showing()
+		if was == key then
 			return
 		end
 		if editing:peek() then
 			end_edit("cancel")
 		end
 		shared.show(key)
+		-- The new page's words, left behind with it: a draft of their own in
+		-- the sidebar, to come back to. (The new chat is empty as it's
+		-- come back to: what was there is a draft now, not the next one.)
+		if was == "" and key ~= "" then
+			shared.leave_new_chat(left_project:peek(), left_device:peek())
+		end
 	end)
 
 	-- Arriving on a chat (another session or a new chat shown: a sidebar or
@@ -1297,6 +1321,9 @@ local function Composer(): Node
 			branch_fixed = branch_fixed,
 			cargo = shared.cargo,
 			on_remove_cargo = shared.remove_cargo,
+			-- (A chip deleted from the draft takes what it carries with it;
+			-- undo gives both back: screens/chat/shared `note_atoms`.)
+			on_atoms = shared.note_atoms,
 			cargo_chip = Carried.chip_spec,
 			on_attach = function()
 				ui.open_files({ title = ui.t("chat.composer.attach_files"):get(), multiple = true }):after(function(files: any)
@@ -1312,11 +1339,13 @@ local function Composer(): Node
 			end,
 			-- A picture pasted (a screenshot): written out by the host, then
 			-- carried as an image, as one dropped is, named as Nia names
-			-- it (attachments.rs `stage_clipboard_image`).
-			on_paste_image = function(): boolean
+			-- it (attachments.rs `stage_clipboard_image`) — and its chip put
+			-- where the caret was, so the draft shows the picture it's about
+			-- to send.
+			on_paste_image = function(at: number?): boolean
 				store.paste_image():after(function(path: string?)
 					if type(path) == "string" and path ~= "" then
-						shared.attach_pasted_image(path)
+						shared.paste_image(path, nil, nil, at)
 					end
 				end, function() end)
 				return true
