@@ -711,6 +711,10 @@
         "risk": "风险：{risk}"
       }
     },
+    "ruler": {
+      "earlier": "更早的消息",
+      "later": "更新的消息",
+    },
     "transcript": {
       "copy_message": "拷贝消息",
       "switched": "已从 {from} 切换到 {to}",

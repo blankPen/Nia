@@ -711,6 +711,10 @@
         "risk": "Risk: {risk}"
       }
     },
+    "ruler": {
+      "earlier": "Earlier messages",
+      "later": "Later messages",
+    },
     "transcript": {
       "copy_message": "Copy message",
       "switched": "Switched from {from} to {to}",
