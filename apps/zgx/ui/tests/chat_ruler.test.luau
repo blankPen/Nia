@@ -1,7 +1,8 @@
--- The transcript's ruler (ds/ruler.luau): a tick for each message sent, where
--- it stands in the conversation, and a click on one takes the transcript to
--- that message. On the chat page's fixture (ui/chat_fixture.luau, the engine
--- stubbed), whose session s1 is thirty questions with a reply each.
+-- The transcript's ruler (ds/ruler.luau): a tick for each message sent, a
+-- window of them at a time, and a click on one takes the transcript to that
+-- message. On the chat page's fixture (ui/chat_fixture.luau, the engine
+-- stubbed), whose session s1 is thirty questions with a reply each -- so
+-- the ticks stand on the odd rows (a question's row, never a reply's).
 
 local function settle(app: any)
 	app:frames(30)
@@ -12,7 +13,7 @@ local function open(app: any, id: string)
 	settle(app)
 end
 
--- The ticks the ruler keeps, by their message's index.
+-- The ticks the ruler keeps, by their message's row.
 local function ticks(app: any): { number }
 	local out = {}
 	for index in app:tree():gmatch("#ruler%-tick%-(%d+)") do
@@ -21,7 +22,7 @@ local function ticks(app: any): { number }
 	return out
 end
 
--- The ticks as they stand: the message's index, where the tick is, and how
+-- The ticks as they stand: the message's row, where the tick is, and how
 -- long it is.
 local function ladder(app: any): { { index: number, y: number, w: number } }
 	local out = {}
@@ -53,17 +54,23 @@ test("a chat with one question shows no ruler", function()
 	expect(#ticks(app)).to_be(0)
 end)
 
-test("the ruler keeps a tick for each question sent, and a click goes to it", function()
+test("the ruler shows a window of ticks, and a click goes to one", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s1")
 	expect(app:wait('~"Question number 30"', { timeout_ms = 2000 })).to_be(true)
-	-- A tick a question (never a reply): the thirty of them, the last showing.
+
+	-- A window of them at a time (24), never the whole conversation.
 	local kept = ticks(app)
-	expect(#kept > 0).to_be(true)
-	expect(#kept <= 30).to_be(true)
-	expect(app:has("#ruler-tick-1")).to_be(true)
-	expect(app:has("#ruler-tick-2")).to_be(false)
+	expect(#kept).to_be(24)
+	-- The window sits around the one being read: the newest is shown.
+	expect(kept[#kept]).to_be(59)
+	expect(kept[1]).to_be(13)
+
+	-- Arrows at the ends: the conversation runs on past the window.
+	expect(app:has("#ruler-earlier")).to_be(true)
+	expect(app:has("#ruler-later")).to_be(false)
+
 	-- The strip is the ladder's own box, not the whole column beside the
 	-- conversation: the pointer's room is where the ticks are.
 	local strip = box_of(app, "transcript-ruler")
@@ -96,11 +103,10 @@ test("the ruler keeps a tick for each question sent, and a click goes to it", fu
 	expect(even).to_be(true)
 	expect(longer).to_be(1)
 
-	-- Up the conversation: the first question is in view, the last is not.
-	app:click("#ruler-tick-1")
+	-- A click on a tick goes to that message.
+	app:click("#ruler-tick-13")
 	settle(app)
-	expect(app:wait('~"Question number 1:"', { timeout_ms = 2000 })).to_be(true)
-	expect(app:has('~"Question number 30"')).to_be(false)
+	expect(app:wait('~"Question number 7:"', { timeout_ms = 2000 })).to_be(true)
 	-- And the tick they picked stands out -- the one they picked, not the
 	-- one the view happens to be at.
 	local longest, longest_at = 0, -1
@@ -109,5 +115,26 @@ test("the ruler keeps a tick for each question sent, and a click goes to it", fu
 			longest, longest_at = r.w, r.index
 		end
 	end
-	expect(longest_at).to_be(1)
+	expect(longest_at).to_be(13)
+	-- The ladder follows the tick picked: it stands around it now, and the
+	-- messages after it run past the window.
+	local after = ticks(app)
+	expect(after[1]).to_be(1)
+	expect(after[#after]).to_be(47)
+	expect(app:has("#ruler-later")).to_be(true)
+	expect(app:has("#ruler-earlier")).to_be(false)
+
+	-- An arrow turns the ladder to the messages after.
+	app:click("#ruler-later")
+	settle(app)
+	local turned = ticks(app)
+	expect(turned[1]).to_be(13)
+	expect(#turned).to_be(24)
+
+	-- A drag walks it: pulled down, it shows the messages before.
+	app:drag("#ruler-tick-13", "#ruler-tick-27")
+	settle(app)
+	local dragged = ticks(app)
+	expect(#dragged).to_be(24)
+	expect(dragged[1] < turned[1]).to_be(true)
 end)
