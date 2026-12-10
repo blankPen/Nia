@@ -426,7 +426,6 @@ local function remove_row(): Node
 		pt = "$space.4",
 		pb = "$space.6",
 		ds.Button {
-			ui.t("bots.settings.remove"):get(),
 			tone = "ghost",
 			size = "sm",
 			ui.text { ui.t("bots.settings.remove"):get(), color = "$danger" },
