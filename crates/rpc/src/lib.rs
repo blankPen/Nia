@@ -192,6 +192,9 @@ pub mod methods {
     pub const LIST_BOTS: &str = "ListBots";
     /// `{botId}` → the whole `Bot`, projects included.
     pub const GET_BOT: &str = "GetBot";
+    /// `{botId}` → the projects this Bot may work in: the device's
+    /// spaces, with what it needs to choose one by meaning.
+    pub const LIST_BOT_PROJECTS: &str = "ListBotProjects";
     /// `{name, soul, harness, model?, policy?, projects?}` → the new `Bot`,
     /// with its folder written and its main chat opened.
     pub const CREATE_BOT: &str = "CreateBot";
@@ -935,6 +938,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // chat (`BotHost`'s scope check): a Bot's tools are its own,
             // not every session's.
             | methods::GET_BOT
+            | methods::LIST_BOT_PROJECTS
             | methods::LIST_TICKETS
             | methods::GET_TICKET
             | methods::CREATE_TICKET

@@ -1254,6 +1254,80 @@ impl EngineRpc {
             .ok()?
     }
 
+    /// The projects a Bot may work in: the spaces this device knows, plus
+    /// whatever the Bot was bound to before (older rows). A Bot picks its
+    /// own project by name, so the pool is a list, not a binding set.
+    fn bot_project_pool(
+        &self,
+        bot: &nia_proto::Bot,
+    ) -> Result<Vec<nia_proto::ProjectBinding>, RpcError> {
+        let mut pool: Vec<nia_proto::ProjectBinding> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for project in &bot.projects {
+            if !seen.contains(&project.space_id) {
+                seen.push(project.space_id.clone());
+                pool.push(project.clone());
+            }
+        }
+        let device_id = self.engine_info.device_id.clone();
+        let spaces = self
+            .workspace
+            .read_spaces()
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        for space in spaces {
+            // A project on another device is not one this Bot can work in.
+            if space.device_id != device_id || seen.contains(&space.id) {
+                continue;
+            }
+            seen.push(space.id.clone());
+            let alias = space
+                .name
+                .clone()
+                .unwrap_or_else(|| space.path.rsplit('/').next().unwrap_or("project").to_owned());
+            pool.push(nia_proto::ProjectBinding {
+                space_id: space.id.clone(),
+                alias,
+                base_branch: "main".to_owned(),
+                checkout: nia_proto::bot::CheckoutMode::Worktree,
+                instructions: String::new(),
+                max_concurrent: None,
+            });
+        }
+        Ok(pool)
+    }
+
+    /// The same pool, with what the Bot needs to choose by meaning: where
+    /// the project is and what it holds.
+    fn bot_project_rows(
+        &self,
+        bot: &nia_proto::Bot,
+    ) -> Result<Vec<serde_json::Value>, RpcError> {
+        let pool = self.bot_project_pool(bot)?;
+        let spaces = self
+            .workspace
+            .read_spaces()
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        Ok(pool
+            .iter()
+            .map(|project| {
+                let space = spaces.iter().find(|space| space.id == project.space_id);
+                serde_json::json!({
+                    "spaceId": project.space_id,
+                    "alias": project.alias,
+                    "path": space.map(|space| space.path.clone()).unwrap_or_default(),
+                    "git": space.map(|space| space.git_detected).unwrap_or(false),
+                    "repository": space
+                        .and_then(|space| space.repository_id.clone())
+                        .unwrap_or_default(),
+                    "baseBranch": project.base_branch,
+                    "checkout": project.checkout,
+                    "instructions": project.instructions,
+                    "bound": bot.projects.iter().any(|bound| bound.space_id == project.space_id),
+                })
+            })
+            .collect())
+    }
+
     /// Whether the caller may act for this Bot. The person (the app, the
     /// CLI) may, for every Bot. An agent may only for the Bot whose main
     /// chat it is in: a Bot's tools are its own.
@@ -2920,35 +2994,83 @@ fn bot_section<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// Which project a ticket belongs to: the one named, or the Bot's only one.
+/// Which project a ticket belongs to, out of the pool the Bot may work in.
+///
+/// The pool is every project this device knows (its spaces) plus whatever
+/// the Bot was bound to before: a Bot picks its own project by name, so
+/// naming one is enough — no binding required. Ambiguity is an error the
+/// Bot can answer by naming one of the candidates (it asked for a list).
 fn pick_project(
-    bot: &nia_proto::Bot,
+    pool: &[nia_proto::ProjectBinding],
     space_id: Option<&str>,
-    alias: Option<&str>,
+    named: Option<&str>,
 ) -> Result<nia_proto::ProjectBinding, RpcError> {
     if let Some(space_id) = space_id {
-        return bot
-            .projects
+        return pool
             .iter()
             .find(|project| project.space_id == space_id)
             .cloned()
-            .ok_or_else(|| RpcError::Failed(format!("bot is not bound to {space_id}")));
+            .ok_or_else(|| RpcError::Failed(project_error(pool, Some(space_id))));
     }
-    if let Some(alias) = alias {
-        return bot
-            .projects
+    if let Some(named) = named {
+        // A space id, or the name it goes by: either names one project.
+        if let Some(project) = pool
             .iter()
-            .find(|project| project.alias.eq_ignore_ascii_case(alias))
-            .cloned()
-            .ok_or_else(|| RpcError::Failed(format!("bot has no project called {alias}")));
+            .find(|project| project.space_id == named)
+            .or_else(|| {
+                pool.iter()
+                    .find(|project| project.alias.eq_ignore_ascii_case(named))
+            })
+        {
+            return Ok(project.clone());
+        }
+        // A name that fits more than one: the Bot named it loosely, so
+        // take it only when it fits exactly one.
+        let loose: Vec<&nia_proto::ProjectBinding> = pool
+            .iter()
+            .filter(|project| {
+                project
+                    .alias
+                    .to_lowercase()
+                    .contains(&named.to_lowercase())
+            })
+            .collect();
+        match loose.as_slice() {
+            [only] => Ok((*only).clone()),
+            [] => Err(RpcError::Failed(project_error(pool, Some(named)))),
+            _ => Err(RpcError::Failed(format!(
+                "{} fits several projects; name one of: {}",
+                named,
+                names(pool)
+            ))),
+        }
+    } else {
+        match pool {
+            [only] => Ok(only.clone()),
+            [] => Err(RpcError::Failed(
+                "this device has no projects yet; add a repository folder in Settings first"
+                    .into(),
+            )),
+            many => Err(RpcError::Failed(format!(
+                "name one of: {}",
+                names(many)
+            ))),
+        }
     }
-    match bot.projects.as_slice() {
-        [only] => Ok(only.clone()),
-        [] => Err(RpcError::Failed("bot has no project".into())),
-        many => Err(RpcError::Failed(format!(
-            "bot has {} projects; name one",
-            many.len()
-        ))),
+}
+
+/// The pool's names, for an error that says what there is to choose from.
+fn names(pool: &[nia_proto::ProjectBinding]) -> String {
+    pool.iter()
+        .map(|project| project.alias.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn project_error(pool: &[nia_proto::ProjectBinding], wanted: Option<&str>) -> String {
+    match wanted {
+        Some(wanted) => format!("no project called {wanted}; there are: {}", names(pool)),
+        None => format!("there are: {}", names(pool)),
     }
 }
 
@@ -4718,11 +4840,23 @@ impl RpcService for EngineRpc {
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
                 // Its persona as its file holds it now (the Bot's settings
                 // edits it; every turn reads the file, not this).
-                let soul_text =
-                    nia_bot::BotFiles::new(host.folder(&bot.folder)).read_soul().unwrap_or_default();
+                let files = nia_bot::BotFiles::new(host.folder(&bot.folder));
+                let soul_text = files.read_soul().unwrap_or_default();
                 let mut body = serde_json::json!(bot);
                 body["soulText"] = serde_json::Value::String(soul_text);
                 RpcReply::value(&body)
+            }
+            methods::LIST_BOT_PROJECTS => {
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let host = self.bot_host()?;
+                let bot = host
+                    .store()
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                let rows = self.bot_project_rows(&bot)?;
+                RpcReply::value(&serde_json::json!(rows))
             }
             methods::CREATE_BOT => {
                 let deps = self.bot_deps()?;
@@ -4851,10 +4985,15 @@ impl RpcService for EngineRpc {
                     .bot(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                let pool = self.bot_project_pool(&bot)?;
+                let named = params
+                    .get("project")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| params.get("alias").and_then(serde_json::Value::as_str));
                 let project = pick_project(
-                    &bot,
+                    &pool,
                     params.get("spaceId").and_then(serde_json::Value::as_str),
-                    params.get("alias").and_then(serde_json::Value::as_str),
+                    named,
                 )?;
                 let text = |key: &str| {
                     params

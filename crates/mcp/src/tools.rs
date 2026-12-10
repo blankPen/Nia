@@ -63,7 +63,7 @@ fn bot_tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: BOT_TICKET_CREATE,
-            description: "Open a ticket: one piece of work for one worker, in one project. \"The bots do not do the work themselves\" — this is how work starts. Say what done means (`doneMeans`): the worker reads it as its acceptance, and you use it later to decide whether to close the ticket. `project` is an alias or a Space id; omit it when the Bot has exactly one. Give the worker everything it needs in `request` — it does not see this chat or your memory.",
+            description: "Open a ticket: one piece of work for one worker, in one project. \"The bots do not do the work themselves\" — this is how work starts. Say what done means (`doneMeans`): the worker reads it as its acceptance, and you use it later to decide whether to close the ticket. `project` is a project name or Space id out of `project_list` — you choose it; when the request names a repository, pick that one and say in `brief` which one you picked and why. Give the worker everything it needs in `request` — it does not see this chat or your memory.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -71,7 +71,7 @@ fn bot_tools() -> Vec<ToolDef> {
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
                     "request": { "type": "string", "description": "The person's own words, quoted. The worker sees this verbatim." },
-                    "project": { "type": "string", "description": "A project alias (`nia`) or Space id. Omit when there is only one." }
+                    "project": { "type": "string", "description": "A project name or Space id from `project_list`. Omit when there is only one." }
                 },
                 "required": ["title", "request"]
             }),
@@ -116,7 +116,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_PROJECT_LIST,
-            description: "The projects this Bot may dispatch to: alias, Space id, path, base branch, checkout mode, and the per-project instructions (how to test, how to release).",
+            description: "The projects this Bot may work in: this device's repositories — name, Space id, path, whether it is a git checkout, base branch and checkout mode. Read it before opening a ticket, and pick the one the request is about.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
@@ -1404,11 +1404,9 @@ impl Tools {
             }
         }
         if let Some(project) = args.get("project").and_then(Value::as_str) {
-            if project.starts_with("space") {
-                params["spaceId"] = json!(project);
-            } else {
-                params["alias"] = json!(project);
-            }
+            // A space id or the project's name: the engine resolves either
+            // against the pool this Bot may work in.
+            params["project"] = json!(project);
         }
         if params.get("request").is_none() {
             anyhow::bail!("request is required: quote what the person asked for");
@@ -1504,12 +1502,16 @@ impl Tools {
 
     async fn bot_project_list(&self) -> anyhow::Result<Value> {
         let bot_id = self.bot_id()?;
-        let bot = self
-            .bot_call(nia_rpc::methods::GET_BOT, json!({ "botId": bot_id }))
+        // The pool the Bot chooses from: this device's projects, with where
+        // they are and what they hold — not a fixed binding set.
+        let rows = self
+            .bot_call(
+                nia_rpc::methods::LIST_BOT_PROJECTS,
+                json!({ "botId": bot_id }),
+            )
             .await?;
-        let projects: Vec<Value> = bot
-            .get("projects")
-            .and_then(Value::as_array)
+        let projects: Vec<Value> = rows
+            .as_array()
             .cloned()
             .unwrap_or_default()
             .into_iter()
@@ -1517,6 +1519,8 @@ impl Tools {
                 json!({
                     "alias": project.get("alias").cloned().unwrap_or_default(),
                     "spaceId": project.get("spaceId").cloned().unwrap_or_default(),
+                    "path": project.get("path").cloned().unwrap_or_default(),
+                    "git": project.get("git").cloned().unwrap_or_default(),
                     "baseBranch": project.get("baseBranch").cloned().unwrap_or_default(),
                     "checkout": project.get("checkout").cloned().unwrap_or_default(),
                     "instructions": project.get("instructions").cloned().unwrap_or_default(),
