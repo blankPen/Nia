@@ -35,7 +35,6 @@ import {
   isMember,
   mergeGroups,
   revokeDevice,
-  revokeDeviceRows,
   revokedGroupsOf,
   setGroupHasKey,
   setGroupKeyPeer,
@@ -476,8 +475,11 @@ function replayJoin(ctx: PairContext, row: PairCodeRow, claimerId: string): Resp
     status: 200,
     body: {
       groupId,
-      peerKexPub: null,
-      peerDeviceId: null,
+      // No peer to name: written as empty strings, not null — a client
+      // that reads them into a plain string fails to decode a null, which
+      // turns a join that took effect into a "pairing failed" error.
+      peerKexPub: "",
+      peerDeviceId: "",
       needsKey: true,
       expiresAt: row.expires_at,
     },
@@ -640,8 +642,8 @@ function join(ctx: PairContext, request: Request): Response {
       status: 200,
       body: {
         groupId,
-        peerKexPub: other?.kex_pub ?? null,
-        peerSignPub: other?.sign_pub ?? null,
+        peerKexPub: other?.kex_pub ?? "",
+        peerSignPub: other?.sign_pub ?? "",
         peerKexSig: other?.kex_sig ?? null,
         peerDeviceId: pairEnd,
         needsKey: false,
@@ -666,8 +668,11 @@ function join(ctx: PairContext, request: Request): Response {
     status: 200,
     body: {
       groupId,
-      peerKexPub: null,
-      peerDeviceId: null,
+      // No peer to name: written as empty strings, not null — a client
+      // that reads them into a plain string fails to decode a null, which
+      // turns a join that took effect into a "pairing failed" error.
+      peerKexPub: "",
+      peerDeviceId: "",
       needsKey: true,
       expiresAt: row.expires_at,
     },
@@ -826,21 +831,12 @@ function revoke(ctx: PairContext, request: Request): Response {
   for (const groupId of groupIds) {
     clearStaleGroupKeyPointers(ctx.db, groupId);
   }
-  // The removed device's history leaves the group with it: its sessions and
-  // its conversations are tombstoned, so the group stops listing the work
-  // of a machine that is gone. The rows keep their content behind the
-  // tombstone — the device that wrote them may join the group again, and
-  // then its own work is its own again — but nothing of that machine is
-  // listed in the group's rooms any more.
-  for (const groupId of groupIds) {
-    const revoked = revokeDeviceRows(ctx.db, groupId, target, ctx.now() * 1000);
-    // The group has to hear about it: a row that is tombstoned is a row the
-    // group stops listing, and the devices that stay learn of it from the
-    // room, not from the next poll.
-    if (revoked.length > 0) ctx.onRowsRevoked?.(groupId, revoked);
-  }
-  // A socket the removed device opened before the removal must not keep
-  // carrying frames: the relay is what says who may reach which room.
+  // The removed device's history STAYS in the group: rows are stored per
+  // device id, and leaving (whether revoked or on its own) only severs the
+  // membership — it is not a delete. A device that joins again finds its own
+  // conversations exactly as it left them, and the devices that stay keep
+  // whatever they had already downloaded. The relay only stops routing to a
+  // device that is no longer a member.
   ctx.onDeviceRemoved?.(target, groupIds);
 
   const remaining = new Map<
@@ -866,6 +862,33 @@ function revoke(ctx: PairContext, request: Request): Response {
       groupIds: groupIds.sort(),
       members: [...remaining.values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId)),
     },
+  };
+}
+
+/**
+ * `POST /pair/leave` — a device removes ITSELF from every group it is in.
+ *
+ * The symmetric counterpart of `/pair/revoke`: the same membership removal,
+ * just initiated by the leaver instead of a peer. `revokeDevice` with the
+ * caller as both the requester and the target resolves to every group the
+ * device is an active member of, because the join is on the group id alone.
+ *
+ * Like a revoke, this severs membership and nothing else: the device's rows
+ * stay in the group (they are stored per device id, and leaving is not a
+ * delete), so a later re-join finds its own conversations as it left them.
+ */
+function leave(ctx: PairContext, request: Request): Response {
+  const deviceId = authenticate(ctx, request);
+  const groupIds = revokeDevice(ctx.db, deviceId, deviceId, ctx.now());
+  for (const groupId of groupIds) {
+    clearStaleGroupKeyPointers(ctx.db, groupId);
+  }
+  if (groupIds.length > 0) {
+    ctx.onDeviceRemoved?.(deviceId, groupIds);
+  }
+  return {
+    status: 200,
+    body: { left: deviceId, groupIds: groupIds.sort() },
   };
 }
 
@@ -986,6 +1009,7 @@ const ROUTES: Record<string, (ctx: PairContext, request: Request) => Response> =
   "POST /pair/name": setName,
   "POST /pair/attest": attest,
   "POST /pair/revoke": revoke,
+  "POST /pair/leave": leave,
   "POST /pair/key": deliverKeys,
   "GET /pair/keys": fetchKeys,
 };

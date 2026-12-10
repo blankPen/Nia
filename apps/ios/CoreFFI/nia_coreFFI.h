@@ -1603,6 +1603,11 @@ RustBuffer uniffi_nia_mobile_fn_func_pairing_device(RustBuffer identity_dir, Rus
 uint64_t uniffi_nia_mobile_fn_func_pairing_join(RustBuffer identity_dir, RustBuffer relay_url, RustBuffer code
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_LEAVE
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_LEAVE
+uint64_t uniffi_nia_mobile_fn_func_pairing_leave(RustBuffer identity_dir, RustBuffer relay_url
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_NEW_CODE
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_NEW_CODE
 uint64_t uniffi_nia_mobile_fn_func_pairing_new_code(RustBuffer identity_dir, RustBuffer relay_url
@@ -1613,9 +1618,19 @@ uint64_t uniffi_nia_mobile_fn_func_pairing_new_code(RustBuffer identity_dir, Rus
 uint64_t uniffi_nia_mobile_fn_func_pairing_peers(RustBuffer identity_dir, RustBuffer relay_url
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_RENAME_DEVICE
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_RENAME_DEVICE
+uint64_t uniffi_nia_mobile_fn_func_pairing_rename_device(RustBuffer identity_dir, RustBuffer relay_url, RustBuffer name
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_REVOKE
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_REVOKE
 uint64_t uniffi_nia_mobile_fn_func_pairing_revoke(RustBuffer identity_dir, RustBuffer relay_url, RustBuffer device_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_SET_DEFAULT_NAME
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_SET_DEFAULT_NAME
+void uniffi_nia_mobile_fn_func_pairing_set_default_name(RustBuffer identity_dir, RustBuffer name, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_FN_FUNC_PAIRING_UNPAIR
@@ -2021,6 +2036,12 @@ uint16_t uniffi_nia_mobile_checksum_func_pairing_join(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_LEAVE
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_LEAVE
+uint16_t uniffi_nia_mobile_checksum_func_pairing_leave(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_NEW_CODE
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_NEW_CODE
 uint16_t uniffi_nia_mobile_checksum_func_pairing_new_code(void
@@ -2033,9 +2054,21 @@ uint16_t uniffi_nia_mobile_checksum_func_pairing_peers(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_RENAME_DEVICE
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_RENAME_DEVICE
+uint16_t uniffi_nia_mobile_checksum_func_pairing_rename_device(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_REVOKE
 #define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_REVOKE
 uint16_t uniffi_nia_mobile_checksum_func_pairing_revoke(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_SET_DEFAULT_NAME
+#define UNIFFI_FFIDEF_UNIFFI_NIA_MOBILE_CHECKSUM_FUNC_PAIRING_SET_DEFAULT_NAME
+uint16_t uniffi_nia_mobile_checksum_func_pairing_set_default_name(void
     
 );
 #endif

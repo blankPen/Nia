@@ -1,6 +1,7 @@
 package sh.nia.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import sh.nia.android.core.AppModel
+import sh.nia.android.core.exceptionMessage
 import sh.nia.android.design.ThemeMode
 import sh.nia.android.design.NIcon
 import sh.nia.android.design.NIcons
@@ -63,6 +65,14 @@ fun SettingsScreen(
     val appearance by model.appearance.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
     var confirmSignOut by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var confirmLeave by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    // A paired phone has no account to sign out of: its way out is leaving
+    // the group.
+    val paired = model.isPaired
+    // The name the other devices see this one by, and the draft being typed.
+    var renaming by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var nameDraft by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val workspace by model.workspace.collectAsState()
     val devices = workspace?.devices.orEmpty()
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -85,7 +95,15 @@ fun SettingsScreen(
             Surface(
                 shape = RoundedCornerShape(32.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    // Tapping the card renames this device: the name the
+                    // other devices see it by.
+                    .clickable {
+                        nameDraft = model.currentDeviceName
+                        renaming = true
+                    },
             ) {
                 Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -248,15 +266,72 @@ fun SettingsScreen(
                     supportingContent = { Text("Nia for Android · core ${coreVersion()}") },
                 ) { Text("Version") }
                 SegmentedListItem(
-                    onClick = { if (model.isDemo) model.signOut() else confirmSignOut = true },
+                    onClick = {
+                        when {
+                            model.isDemo -> model.signOut()
+                            paired -> confirmLeave = true
+                            else -> confirmSignOut = true
+                        }
+                    },
                     shapes = segmentedShapes(1, 2),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(NIcons.Logout, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer) },
-                ) { Text(if (model.isDemo) "Leave demo" else "Sign out", color = MaterialTheme.colorScheme.error) }
+                ) { Text(if (model.isDemo) "Leave demo" else if (paired) "Leave pairing" else "Sign out", color = MaterialTheme.colorScheme.error) }
             }
         }
     }
     StatusBarScrim(list)
+    }
+    if (renaming) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Device name") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it.take(64) },
+                    label = { Text("Name") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    val name = nameDraft
+                    renaming = false
+                    scope.launch {
+                        try {
+                            model.renameDevice(name)
+                        } catch (e: Exception) {
+                            model.toast(exceptionMessage(e))
+                        }
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { renaming = false }) { Text("Cancel") }
+            },
+        )
+    }
+    if (confirmLeave) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            icon = { NIcon(NIcons.Logout, null) },
+            title = { Text("Leave pairing?") },
+            text = { Text("This phone leaves the group and removes its local copy. Pairing again brings it back; the other devices keep their own copy.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmLeave = false
+                    scope.launch {
+                        try {
+                            model.leavePairing()
+                        } catch (e: Exception) {
+                            model.toast(exceptionMessage(e))
+                        }
+                    }
+                }) { Text("Leave pairing", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmLeave = false }) { Text("Cancel") } },
+        )
     }
     if (confirmSignOut) {
         androidx.compose.material3.AlertDialog(

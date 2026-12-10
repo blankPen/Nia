@@ -122,3 +122,34 @@ fn a_match_code_and_a_peer_render() {
         "the peer row's own menu rendered:\n{tree}"
     );
 }
+
+/// The wait for a group key is the engine's to say, not the page's: a device
+/// whose key is still missing is told so, and one whose key arrived is not.
+#[test]
+fn the_wait_for_the_group_key_follows_the_engine() {
+    let mut app = devices();
+    set(&mut app, "settings_pairing_enabled", r#"true"#);
+    set(
+        &mut app,
+        "settings_pairing",
+        r#"{"deviceId":"ab12","groupId":"cd34","paired":false,"awaitingKey":true,
+            "name":"Test Mac","relayUrl":"http://x"}"#,
+    );
+    let tree = app.tree();
+    assert!(
+        tree.contains("Waiting for the group key"),
+        "a device waiting for the key is told so:\n{tree}"
+    );
+    // The key arrived: the wait is over, and the page says nothing.
+    set(
+        &mut app,
+        "settings_pairing",
+        r#"{"deviceId":"ab12","groupId":"cd34","paired":true,"awaitingKey":false,
+            "name":"Test Mac","relayUrl":"http://x"}"#,
+    );
+    let tree = app.tree();
+    assert!(
+        !tree.contains("Waiting for the group key"),
+        "a device that holds the key is not told to wait:\n{tree}"
+    );
+}

@@ -493,6 +493,13 @@ async fn spaces_task(
 ) {
     // On the beat grid (`nia_sync::wake`): it wakes with the sockets' pings.
     let mut repair = nia_sync::wake::beat_interval(REPAIR_INTERVAL);
+    // Claims made before this boot's registry applied left their chats without
+    // a project (see `WorkspaceHost::space_for_path`); the first apply is when
+    // they can be filed, so watch for it rather than wait out the repair tick.
+    let mut synced_rx = {
+        let Some(inner) = inner.upgrade() else { return };
+        inner.workspace.watch_registry_synced()
+    };
     {
         let Some(inner) = inner.upgrade() else { return };
         let spaces = spaces_rx.borrow().clone();
@@ -501,6 +508,16 @@ async fn spaces_task(
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
+            changed = synced_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                if !*synced_rx.borrow_and_update() {
+                    continue;
+                }
+                let Some(inner) = inner.upgrade() else { break };
+                adopt_deferred(&inner);
+            }
             changed = spaces_rx.changed() => {
                 if changed.is_err() {
                     break;
@@ -516,9 +533,18 @@ async fn spaces_task(
                 for entry in lock(&inner.entries).values() {
                     let _ = entry.kick_tx.send(());
                 }
+                adopt_deferred(&inner);
                 sweep_orphans(&inner);
             }
         }
+    }
+}
+
+/// File the chats this boot claimed before the registry applied. A no-op when
+/// none is waiting (`WorkspaceHost::adopt_deferred_spaces`).
+fn adopt_deferred(inner: &Arc<SpacesSyncInner>) {
+    if let Err(err) = inner.workspace.adopt_deferred_spaces() {
+        tracing::warn!(error = %err, "spaces: deferring a claim failed");
     }
 }
 

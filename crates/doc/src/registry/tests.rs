@@ -3251,6 +3251,123 @@ fn a_full_replace_needs_a_whole_save() {
     assert!(doc.delta_bytes().unwrap().is_some());
 }
 
+/// A save written whole clears only what its snapshot carried: a row written
+/// after the snapshot stays owed and goes with the next delta.
+///
+/// `mark_saved_at(&None)` is the whole-save case — `workspace_host` writes the
+/// replica outside its lock, so a row can change while the disk is writing,
+/// and the save must not claim it (that would drop the write from every
+/// future save until the next full rewrite).
+#[test]
+fn a_whole_save_keeps_rows_written_after_its_snapshot() {
+    let mut doc = RegistryDoc::new("host");
+    // Local writes fold into the authoritative rows at once, so a row write
+    // is a row change here (a grid-held row waits for the room instead).
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("c1", "host")).unwrap();
+    doc.mark_saved();
+    // The save went out whole (`None` mark) and this row landed afterwards.
+    doc.upsert_chat(&chat("c2", "host")).unwrap();
+    doc.mark_saved_at(&None);
+    let owed: std::collections::HashSet<(String, String)> = [("chats".to_string(), "c2".to_string())]
+        .into_iter()
+        .collect();
+    assert_eq!(
+        doc.unsaved_mark(),
+        Some(owed),
+        "a whole save must not claim a row written after its snapshot"
+    );
+    assert!(
+        doc.delta_bytes().unwrap().is_some(),
+        "the later row goes with the next delta"
+    );
+    doc.mark_saved();
+    assert_eq!(doc.unsaved_mark(), Some(std::collections::HashSet::new()));
+}
+
+/// The ledger is `None` for as long as a full replace is owed, and a row
+/// written while it is leaves no trace at all (`touch_row` records only onto
+/// a ledger that is `Some`). So a whole save taken then cannot say what its
+/// snapshot missed: claiming nothing is owed would drop that row until the
+/// next full rewrite. It stays whole instead — the price is one more whole
+/// save, and the row goes with it.
+#[test]
+fn a_whole_save_keeps_being_whole_when_it_cannot_tell_what_changed() {
+    let mut doc = RegistryDoc::new("host");
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("c1", "host")).unwrap();
+    doc.mark_saved();
+    // A full replace (a resync, say) makes the whole replica owed.
+    let _ = doc.apply_state(5, true, 0, Vec::new());
+    let mark = doc.unsaved_mark();
+    assert!(mark.is_none(), "a full replace can only be written whole");
+    // The whole snapshot goes out, and this row lands while the disk writes.
+    let _ = doc.to_bytes().unwrap();
+    doc.upsert_chat(&chat("c2", "host")).unwrap();
+    doc.mark_saved_at(&mark);
+    assert_eq!(
+        doc.unsaved_mark(),
+        None,
+        "a whole save must not claim a row it could not see"
+    );
+    assert!(
+        doc.delta_bytes().unwrap().is_none(),
+        "the next save is whole again, and carries the row"
+    );
+}
+
+/// The plaintext mirror is not told it was saved either when the whole save
+/// cannot tell what changed: what it captured is behind that snapshot, not in
+/// it.
+#[test]
+fn a_whole_save_that_cannot_see_its_window_does_not_save_the_mirror() {
+    let mut doc = RegistryDoc::new("host");
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("c1", "host")).unwrap();
+    doc.mark_saved();
+    // The mirror owes a plaintext — `remember_plain` is what a read records
+    // when it opens a sealed value.
+    doc.remember_plain("chats", "c1", "title", serde_json::json!("First chat"), "clock-1");
+    let _ = doc.apply_state(5, true, 0, Vec::new());
+    let mark = doc.unsaved_mark();
+    assert!(mark.is_none());
+    // The whole save's snapshot: it carries the mirror as it stands.
+    let _ = doc.to_bytes().unwrap();
+    doc.upsert_chat(&chat("c2", "host")).unwrap();
+    doc.mark_saved_at(&mark);
+    let plain = doc.plain.lock().unwrap();
+    assert!(
+        !plain.versions.is_empty(),
+        "the mirror was told its plaintext was saved, but it is behind this snapshot"
+    );
+}
+
+/// The other side of the same rule: a whole save with nothing written behind
+/// it holds the replica as it now stands, so the ledger goes back to tracking
+/// rows one by one. Without that, one full replace would leave every later
+/// save whole — the whole point of the delta path.
+#[test]
+fn a_whole_save_with_nothing_behind_it_owes_nothing() {
+    let mut doc = RegistryDoc::new("host");
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("c1", "host")).unwrap();
+    let _ = doc.apply_state(5, true, 0, Vec::new());
+    let mark = doc.unsaved_mark();
+    assert!(mark.is_none());
+    let _ = doc.to_bytes().unwrap();
+    doc.mark_saved_at(&mark);
+    assert_eq!(
+        doc.unsaved_mark(),
+        Some(std::collections::HashSet::new()),
+        "nothing landed behind the snapshot, so nothing is owed"
+    );
+    doc.upsert_chat(&chat("c2", "host")).unwrap();
+    assert!(
+        doc.delta_bytes().unwrap().is_some(),
+        "the next write is a delta, not the whole table"
+    );
+}
+
 /// A delta that doesn't decode ends the chain: what follows contributes its
 /// pending writes (nothing else holds them), not its rows or cursor, and
 /// the load says the next save should be whole.
@@ -3433,10 +3550,156 @@ fn an_op_over_the_rooms_per_op_cap_is_dropped_on_its_own() {
     assert_eq!(batches[0].ops[0].id, "chat-1");
 }
 
-/// Sealing seam: local writes queue the sealed form, reads show plaintext,
-/// and a repeat write of the same value is still "no change" (the comparison
-/// opens the stored value first).
+/// Sealing seam: the local replica holds PLAINTEXT and so does a read; only
+/// what goes on the wire (`seal_ops_for_wire`) is sealed. A repeat write of
+/// the same value is still "no change".
 #[test]
+/// A device that is in a group but holds no key yet cannot seal user
+/// content. It must not send it in the clear — and it must not send it as a
+/// null either: a null is a write, it takes the field's clock with it, and
+/// it would overwrite the good value another device wrote.
+#[test]
+fn a_member_without_the_key_holds_its_user_content_instead_of_writing_a_null() {
+    use std::sync::Arc;
+
+    /// A member of a group whose key has not arrived yet.
+    struct NoKeyYet;
+    impl FieldCodec for NoKeyYet {
+        fn seal(&self, _field: &str, _value: &Value) -> Value {
+            Value::Null
+        }
+        fn open(&self, _field: &str, value: &Value) -> Value {
+            value.clone()
+        }
+        fn can_seal(&self) -> bool {
+            false
+        }
+    }
+
+    let mut doc = RegistryDoc::new("dev-b");
+    doc.set_field_codec(Arc::new(NoKeyYet));
+    doc.upsert_chat(&chat("c1", "dev-b")).expect("upsert");
+
+    // The local replica is plaintext: the title is here, readable.
+    let read_back = doc.chat("c1").expect("read").expect("present");
+    assert_eq!(
+        read_back.title.as_deref(),
+        Some("First chat"),
+        "the local copy keeps the title"
+    );
+
+    // The wire does not carry it — and carries no null either.
+    let batches = doc.take_pushable();
+    let sealed = doc.seal_ops_for_wire(
+        &batches
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    for op in &sealed {
+        let set = op.set.as_ref().expect("a set");
+        for field in ["title", "cwd", "branch"] {
+            assert!(
+                !set.contains_key(field),
+                "the {field} waits for the key instead of travelling as a null"
+            );
+        }
+    }
+    assert!(
+        doc.held_len() > 0,
+        "the write waits for the key rather than being lost"
+    );
+}
+
+/// The key arrives (a member wraps it and the relay carries it): the writes
+/// that waited for it go out, sealed, and nothing was lost on the way.
+#[test]
+fn the_writes_that_waited_for_the_key_go_out_when_it_arrives() {
+    use std::sync::Arc;
+
+    struct NoKeyYet;
+    impl FieldCodec for NoKeyYet {
+        fn seal(&self, _field: &str, _value: &Value) -> Value {
+            Value::Null
+        }
+        fn open(&self, _field: &str, value: &Value) -> Value {
+            value.clone()
+        }
+        fn can_seal(&self) -> bool {
+            false
+        }
+    }
+    struct Marked;
+    impl FieldCodec for Marked {
+        fn seal(&self, field: &str, value: &Value) -> Value {
+            match value.as_str() {
+                Some(text) => json!(format!("sealed:{field}:{text}")),
+                None => value.clone(),
+            }
+        }
+        fn open(&self, field: &str, value: &Value) -> Value {
+            let prefix = format!("sealed:{field}:");
+            match value.as_str().and_then(|text| text.strip_prefix(&prefix)) {
+                Some(rest) => json!(rest),
+                None => value.clone(),
+            }
+        }
+    }
+
+    let mut doc = RegistryDoc::new("dev-b");
+    doc.set_field_codec(Arc::new(NoKeyYet));
+    doc.upsert_chat(&chat("c1", "dev-b")).expect("upsert");
+    assert!(doc.held_len() > 0, "the title waits");
+
+    // The key arrives.
+    doc.set_field_codec(Arc::new(Marked));
+    assert_eq!(doc.held_len(), 0, "the held writes are released");
+
+    let batches = doc.take_pushable();
+    let ops: Vec<RowOp> = batches.iter().flat_map(|b| b.ops.iter().cloned()).collect();
+    let sealed = doc.seal_ops_for_wire(&ops);
+    let title = sealed
+        .iter()
+        .filter_map(|op| op.set.as_ref())
+        .filter_map(|set| set.get("title"))
+        .next()
+        .and_then(Value::as_str)
+        .expect("the title goes out");
+    assert_eq!(title, "sealed:title:First chat", "sealed, not null");
+}
+
+/// The waits are kept across a restart: a device that reboots before the key
+/// arrives must not lose the writes it made.
+#[test]
+fn the_writes_that_wait_for_the_key_survive_a_restart() {
+    use std::sync::Arc;
+
+    struct NoKeyYet;
+    impl FieldCodec for NoKeyYet {
+        fn seal(&self, _field: &str, _value: &Value) -> Value {
+            Value::Null
+        }
+        fn open(&self, _field: &str, value: &Value) -> Value {
+            value.clone()
+        }
+        fn can_seal(&self) -> bool {
+            false
+        }
+    }
+
+    let mut doc = RegistryDoc::new("dev-b");
+    doc.set_field_codec(Arc::new(NoKeyYet));
+    doc.upsert_chat(&chat("c1", "dev-b")).expect("upsert");
+    let bytes = doc.to_bytes().expect("save");
+
+    let (loaded, _clean) = RegistryDoc::from_saved(&bytes, &[], &[], "dev-b").expect("load");
+    assert!(
+        loaded.held_len() > 0,
+        "the write is still waiting after the restart"
+    );
+}
+
 fn sealed_fields_round_trip_and_repeat_writes_stay_quiet() {
     use std::sync::Arc;
 
@@ -3468,25 +3731,31 @@ fn sealed_fields_round_trip_and_repeat_writes_stay_quiet() {
     assert_eq!(read_back.branch.as_deref(), Some("main"));
 
     let batches = doc.take_pushable();
+    // The queued op is PLAINTEXT: the local replica never holds a sealed
+    // title, so its snapshot, its reads and its disk are all readable.
     let set = batches[0].ops[0].set.as_ref().expect("a set");
+    assert_eq!(set.get("title").and_then(Value::as_str), Some("First chat"));
+    // Sealing happens only on the way out.
+    let sealed = doc.seal_ops_for_wire(&batches[0].ops);
+    let wire = sealed[0].set.as_ref().expect("a set");
     for field in ["title", "cwd", "branch"] {
-        let stored = set.get(field).and_then(Value::as_str).expect("a string");
+        let stored = wire.get(field).and_then(Value::as_str).expect("a string");
         assert_eq!(stored, format!("sealed:{field}:{}",
             match field { "title" => "First chat", "cwd" => "/tmp/repo", _ => "main" }));
     }
     // Routing metadata stays readable to the room.
-    assert_eq!(set.get("deviceId").and_then(Value::as_str), Some("dev-a"));
+    assert_eq!(wire.get("deviceId").and_then(Value::as_str), Some("dev-a"));
 
-    // Same branch again: the comparison opens the stored value, so an
-    // unchanged write queues nothing.
+    // Same branch again: an unchanged write queues nothing.
     assert!(doc.set_chat_branch("c1", "main").expect("set"));
     assert!(doc.take_pushable().is_empty(), "an unchanged value is not a write");
     assert!(doc.set_chat_branch("c1", "next").expect("set"));
     let batches = doc.take_pushable();
     assert_eq!(batches.len(), 1, "a changed value is one write");
-    let set = batches[0].ops[0].set.as_ref().expect("a set");
+    let sealed = doc.seal_ops_for_wire(&batches[0].ops);
+    let wire = sealed[0].set.as_ref().expect("a set");
     assert_eq!(
-        set.get("branch").and_then(Value::as_str),
+        wire.get("branch").and_then(Value::as_str),
         Some("sealed:branch:next")
     );
 }
@@ -3505,10 +3774,16 @@ impl FieldCodec for Keyed {
 
     fn open(&self, field: &str, value: &Value) -> Value {
         let prefix = format!("sealed:{}:{field}:", self.0);
-        match value.as_str().and_then(|text| text.strip_prefix(&prefix)) {
-            Some(rest) => json!(rest),
-            // Not our key (or not sealed at all): there is nothing to show.
-            None => Value::Null,
+        if let Some(rest) = value.as_str().and_then(|text| text.strip_prefix(&prefix)) {
+            return json!(rest);
+        }
+        // Sealed under another key: there is nothing to show. A value the
+        // codec did not seal at all (local plaintext) passes through, the way
+        // the real codec's `open` does.
+        if value.as_str().is_some_and(|text| text.starts_with("sealed:")) {
+            Value::Null
+        } else {
+            value.clone()
         }
     }
 }
@@ -3555,10 +3830,16 @@ fn a_local_write_stays_readable_after_the_group_key_changes() {
     );
     // The room only ever sees the sealed copy.
     let batches = doc.take_pushable();
-    let set = batches[0].ops[0].set.as_ref().expect("a set");
     assert_eq!(
-        set.get("title").and_then(Value::as_str),
-        Some("sealed:1:title:First chat")
+        batches[0].ops[0].set.as_ref().and_then(|set| set.get("title")).and_then(Value::as_str),
+        Some("First chat"),
+        "the local replica holds the plaintext"
+    );
+    let sealed = doc.seal_ops_for_wire(&batches[0].ops);
+    assert_eq!(
+        sealed[0].set.as_ref().and_then(|set| set.get("title")).and_then(Value::as_str),
+        Some("sealed:1:title:First chat"),
+        "what leaves the device is sealed"
     );
 
     // The group key is replaced: the sealed copy is unreadable from now on.
@@ -3719,4 +4000,218 @@ fn a_device_in_no_group_drops_the_rows_of_other_devices() {
         0,
         "nothing is written to the relay: this is the end of a membership, not a delete"
     );
+}
+
+/// The digest a plaintext replica and a sealed relay can agree on: private
+/// field VALUES are excluded (their names and clocks still count), so a
+/// title stored as plaintext locally hashes the same as its sealed envelope
+/// on the relay. The full digest still distinguishes them, which is why it
+/// can no longer be compared across the wire.
+#[test]
+fn the_public_digest_ignores_private_field_values() {
+    use crate::registry::{digest_rows, digest_rows_public};
+
+    let row = |title: &str| RegistryRow {
+        kind: "chats".into(),
+        id: "c1".into(),
+        seq: 1,
+        deleted: false,
+        del_hlc: None,
+        fields: [
+            ("id".to_string(), json!("c1")),
+            ("deviceId".to_string(), json!("dev-a")),
+            ("title".to_string(), json!(title)),
+        ]
+        .into_iter()
+        .collect(),
+        clocks: [(
+            "title".to_string(),
+            "0000000170000000000-000000-dev-a".to_string(),
+        )]
+        .into_iter()
+        .collect(),
+    };
+
+    let plain = row("First chat");
+    let sealed = row("nseal2:AAAA");
+    assert_eq!(
+        digest_rows_public([&plain]),
+        digest_rows_public([&sealed]),
+        "the value of a private field is not part of the public digest"
+    );
+    assert_ne!(
+        digest_rows([&plain]),
+        digest_rows([&sealed]),
+        "the full digest still sees the value (so it cannot cross the wire)"
+    );
+    // Pinned together with the relay's `digestRowsPublic` (relay/test/
+    // digest.test.ts): the two implementations must stay byte-for-byte
+    // identical or every client would force a full resync forever.
+    assert_eq!(digest_rows_public([&plain]), 0x6aa5e4a8bbdf68b4);
+}
+
+/// A second pinned vector, shaped like a real table rather than one row: two
+/// kinds with private fields, a tombstone, a boolean and an array, and rows
+/// entered out of order. Pinned together with relay/test/digest.test.ts
+/// (`digestRowsPublic`); both sides must keep agreeing or a client would ask
+/// for a full resync on every change.
+#[test]
+fn the_public_digest_agrees_on_a_full_table() {
+    use crate::registry::digest_rows_public;
+
+    let row = |kind: &str, id: &str, seq: u64, deleted: bool, del_hlc: Option<&str>,
+               fields: &[(&str, serde_json::Value)], clocks: &[(&str, &str)]| RegistryRow {
+        kind: kind.into(),
+        id: id.into(),
+        seq,
+        deleted,
+        del_hlc: del_hlc.map(str::to_string),
+        fields: fields
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), value.clone()))
+            .collect(),
+        clocks: clocks
+            .iter()
+            .map(|(name, clock)| ((*name).to_string(), (*clock).to_string()))
+            .collect(),
+    };
+
+    let c1 = row(
+        "chats",
+        "c1",
+        1,
+        false,
+        None,
+        &[
+            ("id", json!("c1")),
+            ("deviceId", json!("dev-a")),
+            ("title", json!("First chat")),
+            ("cwd", json!("/home/pz/prj")),
+        ],
+        &[
+            ("title", "0000000170000000000-000000-dev-a"),
+            ("cwd", "0000000170000000001-000000-dev-a"),
+        ],
+    );
+    let c2 = row(
+        "chats",
+        "c2",
+        2,
+        true,
+        Some("0000000170000000002-000000-dev-a"),
+        &[("id", json!("c2")), ("deviceId", json!("dev-a"))],
+        &[],
+    );
+    let s1 = row(
+        "spaces",
+        "s1",
+        3,
+        false,
+        None,
+        &[
+            ("id", json!("s1")),
+            ("name", json!("Prj")),
+            ("path", json!("/home/pz/prj")),
+        ],
+        &[("path", "0000000170000000003-000000-dev-a")],
+    );
+    let x1 = row(
+        "sessions",
+        "x1",
+        4,
+        false,
+        None,
+        &[
+            ("id", json!("x1")),
+            ("waiting", json!(true)),
+            ("backgroundTasks", json!(["t1"])),
+        ],
+        &[("waiting", "0000000170000000004-000000-dev-a")],
+    );
+
+    // Pinned with the relay's implementation (relay/test/digest.test.ts).
+    assert_eq!(
+        digest_rows_public([&c1, &c2, &s1, &x1]),
+        0x4103b21c953f0031
+    );
+    assert_eq!(
+        digest_rows_public([&x1, &s1, &c2, &c1]),
+        0x4103b21c953f0031,
+        "the digest reads the table, not the order rows arrived in"
+    );
+}
+
+// ── a folder the registry holds twice ───────────────────────────────────────
+
+/// One folder the registry holds twice: the row from before, and the one a
+/// replica minted before it had heard from the room (2026-12-09 — the boot's
+/// claim won the race, then the room's row arrived next to it). Rows merge by
+/// id, so the merge never collapses them; reads must.
+fn folder_held_twice(doc: &mut RegistryDoc) {
+    let device = doc.device_id().to_owned();
+    let mut older = space("sp-old", &device, "/Volumes/Data2/workspace/nia");
+    older.created_at = ts(1_000);
+    let mut newer = space("sp-new", &device, "/Volumes/Data2/workspace/nia");
+    newer.created_at = ts(2_000);
+    doc.upsert_space(&older).unwrap();
+    doc.upsert_space(&newer).unwrap();
+}
+
+fn filed_under(doc: &mut RegistryDoc, chat_id: &str, space_id: &str) {
+    let mut chat = chat(chat_id, &doc.device_id().to_owned());
+    chat.space_id = Some(space_id.into());
+    doc.upsert_chat(&chat).unwrap();
+}
+
+#[test]
+fn a_folder_the_registry_holds_twice_reads_as_one_project() {
+    let mut doc = RegistryDoc::new("dev-a");
+    folder_held_twice(&mut doc);
+    let spaces = doc.read_spaces().unwrap();
+    assert_eq!(spaces.len(), 1);
+    // The older row stands: it carries the sessions the user already made.
+    assert_eq!(spaces[0].id, "sp-old");
+    assert_eq!(doc.space("sp-new").unwrap().unwrap().id, "sp-old");
+    // ...and a rename lands where every device can see it.
+    assert!(doc.rename_space("sp-new", Some("Nia")).unwrap());
+    assert_eq!(doc.space("sp-old").unwrap().unwrap().name.as_deref(), Some("Nia"));
+}
+
+#[test]
+fn a_session_of_a_copy_reads_under_the_project_that_stands() {
+    let mut doc = RegistryDoc::new("dev-a");
+    folder_held_twice(&mut doc);
+    filed_under(&mut doc, "chat-1", "sp-new");
+    assert_eq!(
+        doc.chat("chat-1").unwrap().unwrap().space_id.as_deref(),
+        Some("sp-old")
+    );
+    let chats = doc.read_chats().unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0].space_id.as_deref(), Some("sp-old"));
+}
+
+#[test]
+fn deleting_a_folder_the_registry_holds_twice_takes_both_rows_and_their_sessions() {
+    let mut doc = RegistryDoc::new("dev-a");
+    folder_held_twice(&mut doc);
+    filed_under(&mut doc, "chat-1", "sp-new");
+    filed_under(&mut doc, "chat-2", "sp-old");
+    // Either id deletes the one project: leaving the copy behind would bring
+    // the project back on the next read.
+    let deleted = doc.delete_space("sp-new").unwrap();
+    assert!(deleted.existed);
+    assert_eq!(deleted.chat_ids, vec!["chat-1".to_string(), "chat-2".to_string()]);
+    assert!(doc.read_spaces().unwrap().is_empty());
+    assert!(doc.read_chats().unwrap().is_empty());
+}
+
+#[test]
+fn two_devices_at_one_path_are_two_projects() {
+    // The same folder on two devices is two spaces, not a copy: only one
+    // device can claim a path.
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.upsert_space(&space("sp-a", "dev-a", "/srv/app")).unwrap();
+    doc.upsert_space(&space("sp-b", "dev-b", "/srv/app")).unwrap();
+    assert_eq!(doc.read_spaces().unwrap().len(), 2);
 }

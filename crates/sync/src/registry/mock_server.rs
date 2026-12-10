@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-use nia_doc::registry::digest_rows;
+use nia_doc::registry::{digest_rows, digest_rows_public};
 use nia_doc::{RegistryRow, RowOp, apply_op_by};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -112,12 +112,22 @@ impl MockRegistryServer {
 
     /// Change a stored row's content with no broadcast (and no seq bump) —
     /// the divergence shape the whole-table digest exists to catch.
+    ///
+    /// Bumps the field's clock too: `digestV2` leaves private field VALUES
+    /// out (they are plaintext here, sealed on the relay), so a value changed
+    /// at the SAME clock would be invisible to it. A genuinely divergent
+    /// write always carries a newer clock, and the clock is hashed, so this
+    /// models what reconciliation can actually see.
     pub fn set_field_silently(&self, kind: &str, id: &str, field: &str, value: Value) {
         if let Some(row) = lock(&self.state)
             .rows
             .get_mut(&(kind.to_string(), id.to_string()))
         {
             row.fields.insert(field.to_string(), value);
+            row.clocks.insert(
+                field.to_string(),
+                "9999999999999-000000-tamper".to_string(),
+            );
         }
     }
 
@@ -204,12 +214,20 @@ async fn serve(
                                 .filter(|r| full || r.seq > cursor.unwrap_or(0))
                                 .collect();
                             let digest = format!("{:016x}", digest_rows(state.rows.values()));
+                            // The digestV2 a plaintext-replica client compares
+                            // against: private values excluded (see
+                            // `nia_doc::registry::digest_rows_public`). The real
+                            // relay sends both; the mock must too, or the
+                            // reconciliation it exists to exercise never runs.
+                            let digest_v2 =
+                                format!("{:016x}", digest_rows_public(state.rows.values()));
                             json!({
                                 "t": "state",
                                 "seq": state.seq,
                                 "full": full,
                                 "gcFloor": state.gc_floor,
                                 "digest": digest,
+                                "digestV2": digest_v2,
                                 "rows": rows,
                                 "presence": state.presence,
                             })
@@ -304,16 +322,18 @@ async fn serve(
                         ));
                     }
                     Some("probe") => {
-                        let (seq, digest) = {
+                        let (seq, digest, digest_v2) = {
                             let state = lock(&state);
                             (
                                 state.seq,
                                 format!("{:016x}", digest_rows(state.rows.values())),
+                                format!("{:016x}", digest_rows_public(state.rows.values())),
                             )
                         };
                         if sink
                             .send(WsMessage::Text(
-                                json!({"t":"probe-ok","seq":seq,"digest":digest}).to_string(),
+                                json!({"t":"probe-ok","seq":seq,"digest":digest,"digestV2":digest_v2})
+                                    .to_string(),
                             ))
                             .await
                             .is_err()

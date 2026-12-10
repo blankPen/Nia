@@ -34,6 +34,17 @@ use super::types::{CoreError, CoreResult};
 /// The pairing state file, next to the device identity.
 const PAIRING_FILE: &str = "pairing.json";
 
+/// The file this device's own name is kept in, next to its identity: the
+/// name the relay and the other devices see — the one the user set.
+const NAME_FILE: &str = "device-name";
+
+/// The file the platform's own name for this device is kept in: its model
+/// ("iPhone 15 Pro"), which is the name until the user sets one.
+const MODEL_FILE: &str = "device-model";
+
+/// How long a device's name may be (the relay's rule, mirrored).
+const NAME_LEN: usize = 64;
+
 // ── records ────────────────────────────────────────────────────────────────
 
 /// This device's pairing state.
@@ -176,9 +187,87 @@ fn random_group_id() -> String {
     hex_encode(&bytes)
 }
 
-/// The name other devices see for this one.
-fn device_name() -> String {
-    nia_env::var("DEVICE_NAME").unwrap_or_else(|| "device".to_owned())
+/// The name other devices see for this one: the one the user set, else the
+/// one the platform gave (the phone's model), else the environment's.
+fn device_name(identity_dir: &Path) -> String {
+    kept_name(identity_dir)
+        .or_else(|| model_name(identity_dir))
+        .unwrap_or_else(|| nia_env::var("DEVICE_NAME").unwrap_or_else(|| "device".to_owned()))
+}
+
+/// The name the user set for this device, if they set one.
+fn kept_name(identity_dir: &Path) -> Option<String> {
+    std::fs::read_to_string(identity_dir.join(NAME_FILE))
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+/// The name the platform gave this device (its model), if it said one.
+fn model_name(identity_dir: &Path) -> Option<String> {
+    std::fs::read_to_string(identity_dir.join(MODEL_FILE))
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+/// Keep a piece of text beside the identity, owner-readable only.
+fn write_private(identity_dir: &Path, file: &str, text: &str) -> CoreResult<()> {
+    let path = identity_dir.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| CoreError::Storage {
+            message: format!("could not create the identity directory: {err}"),
+        })?;
+    }
+    std::fs::write(&path, format!("{text}\n")).map_err(|err| CoreError::Storage {
+        message: format!("could not write {file}: {err}"),
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// The name as the user wrote it, checked against the relay's rules: the
+/// same ones the desktop engine applies, so a name that works on one works
+/// on the other.
+fn checked_name(name: &str) -> CoreResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CoreError::InvalidArgument {
+            message: "a device needs a name".to_owned(),
+        });
+    }
+    if name.chars().count() > NAME_LEN {
+        return Err(CoreError::InvalidArgument {
+            message: format!("a device's name is at most {NAME_LEN} characters"),
+        });
+    }
+    if name.chars().any(char::is_control) {
+        return Err(CoreError::InvalidArgument {
+            message: "a device's name cannot hold control characters".to_owned(),
+        });
+    }
+    Ok(name.to_owned())
+}
+
+/// A name the platform offered, made fit to be shown: trimmed, without
+/// control characters, and no longer than the relay allows.
+///
+/// Forgiving on purpose: the model is a default, and a default is not worth
+/// failing over.
+fn sanitize_name(name: &str) -> Option<String> {
+    let name: String = name
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    Some(name.chars().take(NAME_LEN).collect())
 }
 
 fn now_secs() -> i64 {
@@ -237,10 +326,72 @@ pub fn pairing_device(identity_dir: String, _relay_url: String) -> CoreResult<Pa
     let state = read_state(&dir);
     Ok(PairingDevice {
         device_id: device.device_id().to_owned(),
-        name: device_name(),
+        name: device_name(&dir),
         paired: state.group_id.is_some() && state.group_key.is_some(),
         group_id: state.group_id.clone(),
     })
+}
+
+/// The name this device goes by until the user sets one: the platform's own
+/// name for it (its model), so the other devices see "iPhone 15 Pro" rather
+/// than "device".
+///
+/// It never replaces a name the user set, and it never fails the app over a
+/// model it cannot make sense of.
+#[uniffi::export]
+pub fn pairing_set_default_name(identity_dir: String, name: String) -> CoreResult<()> {
+    let dir = PathBuf::from(identity_dir);
+    let Some(name) = sanitize_name(&name) else {
+        return Ok(());
+    };
+    // The platform asks on every launch, and the answer only changes when the
+    // hardware does: rewriting an unchanged file every time is a write on
+    // startup for nothing.
+    if model_name(&dir).as_deref() == Some(name.as_str()) {
+        return Ok(());
+    }
+    write_private(&dir, MODEL_FILE, &name)
+}
+
+/// The name the other devices see this device by, as the user set it.
+///
+/// The relay keeps the name it shows, so a rename has to reach it: the other
+/// devices read the peers list, not each other. The name is kept beside the
+/// identity too, so the next pairing reports it — the model's name is only
+/// the default.
+#[uniffi::export]
+pub async fn pairing_rename_device(
+    identity_dir: String,
+    relay_url: String,
+    name: String,
+) -> CoreResult<String> {
+    let dir = PathBuf::from(identity_dir);
+    let name = checked_name(&name)?;
+    let device = device(&dir)?;
+    // A device that is in a group has a row at the relay, and that row is
+    // what the other devices read: the rename has to reach it.
+    if read_state(&dir).group_id.is_some() {
+        on_runtime({
+            let device = device.clone();
+            let relay_url = relay_url.clone();
+            let name = name.clone();
+            async move {
+                match zc::pairing::set_name(&relay_url, &device, &name).await {
+                    Ok(()) => Ok(true),
+                    // The relay does not know this device (a row it forgot):
+                    // the name is still worth keeping — it is reported when
+                    // the device pairs again.
+                    Err(zc::pairing::PairingError::Relay { status: 404, .. }) => Ok(false),
+                    Err(err) => Err(zc::ClientError::Auth(format!(
+                        "could not rename the device: {err}"
+                    ))),
+                }
+            }
+        })
+        .await?;
+    }
+    write_private(&dir, NAME_FILE, &name)?;
+    Ok(name)
 }
 
 /// Open a group with a six-digit match code, to read out or type in.
@@ -269,6 +420,7 @@ pub async fn pairing_new_code(
     // code opening a second, orphaned group.
     state.opening_group = Some(group_id.clone());
     write_state(&dir, &state)?;
+    let name = device_name(&dir);
     on_runtime({
         let device = device.clone();
         let code = code.clone();
@@ -280,7 +432,7 @@ pub async fn pairing_new_code(
                 &code,
                 &salt,
                 &group_id,
-                Some(&device_name()),
+                Some(&name),
             )
             .await
             .map_err(|err| {
@@ -321,10 +473,11 @@ pub async fn pairing_join(
             message: format!("that is not a match code: {err}"),
         }
     })?;
+    let name = device_name(&dir);
     let receipt = on_runtime({
         let device = device.clone();
         async move {
-            zc::pairing::join_group(&relay_url, &parsed, &device, Some(&device_name()))
+            zc::pairing::join_group(&relay_url, &parsed, &device, Some(&name))
                 .await
                 .map_err(|err| {
                     // A lost answer is not a refusal: the join may have
@@ -453,7 +606,7 @@ pub async fn pairing_collect(
     }
     Ok(PairingDevice {
         device_id: device.device_id().to_owned(),
-        name: device_name(),
+        name: device_name(&dir),
         paired: state.group_id.is_some() && state.group_key.is_some(),
         group_id: state.group_id.clone(),
     })
@@ -555,8 +708,36 @@ pub async fn pairing_revoke(
     Ok(())
 }
 
+/// Leave the group on this device: the relay stops routing to it, and the
+/// key and membership are forgotten here.
+///
+/// The identity stays, so pairing again finds this device's own
+/// conversations (the relay keeps a device's rows; leaving is not a delete
+/// there). The local copy is the platform's to keep or drop. The relay is
+/// told first, but an unreachable one must not keep the user in a group they
+/// asked to leave: the local state goes either way.
+#[uniffi::export]
+pub async fn pairing_leave(identity_dir: String, relay_url: String) -> CoreResult<()> {
+    let dir = PathBuf::from(identity_dir);
+    let device = device(&dir)?;
+    // Best-effort, like the engine's `notify_leave`.
+    let _ = on_runtime({
+        let device = device.clone();
+        async move {
+            zc::pairing::leave(&relay_url, &device)
+                .await
+                .map_err(|err| zc::ClientError::Auth(format!("could not leave the group: {err}")))
+        }
+    })
+    .await;
+    write_state(&dir, &PairingFile::default())
+}
+
 /// Leave the group: this device keeps its identity and its local data, and
 /// is local-only again.
+///
+/// Local only — [`pairing_leave`] also tells the relay, so the group stops
+/// routing here and the other devices see this one gone.
 #[uniffi::export]
 pub fn pairing_unpair(identity_dir: String) -> CoreResult<()> {
     let dir = PathBuf::from(identity_dir);
@@ -747,5 +928,54 @@ mod tests {
         let spoken = zc::pairing::MatchCode::parse(&format!(" {} ", code.as_str()))
             .expect("the code parses");
         assert_eq!(spoken, code);
+    }
+
+    /// The platform's name for the phone is the default; a name the user set
+    /// is theirs, and no later default may take it back.
+    #[test]
+    fn the_users_name_outranks_the_models_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().to_string();
+
+        pairing_set_default_name(path.clone(), "iPhone 15 Pro".to_owned())
+            .expect("the model's name");
+        let device = pairing_device(path.clone(), String::new()).expect("the device");
+        assert_eq!(device.name, "iPhone 15 Pro", "the model is the name");
+
+        write_private(dir.path(), NAME_FILE, "小王的 iPhone").expect("the name");
+        let device = pairing_device(path.clone(), String::new()).expect("the device");
+        assert_eq!(device.name, "小王的 iPhone", "the user set this one");
+
+        // A later default does not take it back.
+        pairing_set_default_name(path.clone(), "iPad".to_owned()).expect("the model's name");
+        let device = pairing_device(path, String::new()).expect("the device");
+        assert_eq!(device.name, "小王的 iPhone", "the user's name stays");
+    }
+
+    /// The relay's rules, mirrored: the same name has to work on the phone
+    /// and on the desktop.
+    #[test]
+    fn a_name_has_to_be_something_the_relay_accepts() {
+        assert!(checked_name("  Pixel 8 Pro  ").is_ok(), "the name is trimmed");
+        assert_eq!(checked_name("  Pixel 8 Pro  ").unwrap(), "Pixel 8 Pro");
+        assert!(checked_name("   ").is_err(), "an empty name is no name");
+        assert!(checked_name("").is_err(), "an empty name is no name");
+        assert!(checked_name(&"x".repeat(NAME_LEN)).is_ok(), "64 characters fit");
+        assert!(checked_name(&"x".repeat(NAME_LEN + 1)).is_err(), "65 do not");
+        assert!(
+            checked_name("Pixel\n8").is_err(),
+            "a name cannot hold control characters"
+        );
+    }
+
+    /// The model's name is a default: it is worth less than the user's, so it
+    /// is made to fit rather than refused.
+    #[test]
+    fn a_models_name_is_made_to_fit() {
+        assert_eq!(sanitize_name("  Pixel 8 Pro  ").as_deref(), Some("Pixel 8 Pro"));
+        assert_eq!(sanitize_name("Pixel\n8").as_deref(), Some("Pixel8"));
+        assert_eq!(sanitize_name("   "), None, "nothing to say");
+        let long = sanitize_name(&"x".repeat(NAME_LEN + 10)).expect("a name");
+        assert_eq!(long.chars().count(), NAME_LEN, "it is cut to fit");
     }
 }

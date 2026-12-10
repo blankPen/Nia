@@ -245,21 +245,21 @@ describe("the link flow, end to end", () => {
     });
     assert.equal(revoked.status, 200, JSON.stringify(revoked.body));
 
-    // The removed device's history leaves the group with it: the group
-    // stops listing the work of a machine that is gone.
+    // Leaving severs the membership, not the data: the removed device's rows
+    // STAY in the group (stored per device id), so the machine that wrote them
+    // (and everyone still here) keeps what was already downloaded.
     const afterRemoval = await rows(host, groupId);
     const stillLive = afterRemoval.filter((row) => row.deleted !== true);
-    assert.equal(stillLive.length, 0, "the removed device's rows leave the group");
-    assert.equal(afterRemoval[0]!.deleted, true, "and the row is a tombstone");
+    assert.equal(stillLive.length, 1, "the removed device's rows stay in the group");
     assert.equal(
       afterRemoval[0]!.fields.deviceId,
       guest.deviceId,
-      "the tombstone still says whose row it was, so the device can take it back",
+      "the row still says whose it was",
     );
     assert.equal(
       afterRemoval[0]!.fields.title,
       `probe: guest work ${stamp}`,
-      "and the content stays behind it: the work was never the group's to throw away",
+      "and keeps its content: leaving is not a delete",
     );
 
     // And the removed device is told it was removed, so it stops pushing to
@@ -277,7 +277,7 @@ describe("the link flow, end to end", () => {
       true,
       "the group has a key: the newcomer waits for a member to hand it over",
     );
-    assert.equal(second.peerKexPub, null, "and it is not given a key of its own");
+    assert.equal(second.peerKexPub, "", "and it is not given a key of its own");
 
     // The host hands the group's key over — the very key it holds.
     const delivered = await call("POST", "/pair/key", {
@@ -307,12 +307,8 @@ describe("the link flow, end to end", () => {
       { kind: "sessions", id: "sess-newcomer", op: "upsert", hlc: hlc(newcomer, 0), set: { title: `probe: newcomer work ${stamp}`, deviceId: newcomer.deviceId } },
     ]);
     const hostSeesAgain = await liveRows(host, groupId);
-    assert.equal(hostSeesAgain.length, 1, "the host sees the newcomer's session");
-    assert.equal(hostSeesAgain[0].fields.title, `probe: newcomer work ${stamp}`);
-    assert.equal(
-      hostSeesAgain[0].fields.title,
-      `probe: newcomer work ${stamp}`,
-      "and the row is readable: it was sealed with the group's one key",
-    );
+    const newcomerRow = hostSeesAgain.find((row) => row.fields.deviceId === newcomer.deviceId);
+    assert.equal(hostSeesAgain.length, 2, "the host sees the newcomer's row and keeps the guest's");
+    assert.equal(newcomerRow?.fields.title, `probe: newcomer work ${stamp}`);
   });
 });

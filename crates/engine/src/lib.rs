@@ -453,7 +453,14 @@ impl EngineCore {
         let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
         let codex_home = agent_accounts_config.codex_home.clone();
         sessions.set_generated_images(uploads.clone(), codex_home.join("generated_images"));
-        let local_import = (profile.scope() == WorkspaceScope::Synced).then(|| {
+        // The one-shot local→account import exists for the legacy account
+        // layout, whose store lives under `orgs/<org>/<user>`. A pairing
+        // profile reads the same workspace the local profile does — there is
+        // nothing to import, and importing from a store into itself is not a
+        // thing to do.
+        let local_import = (profile.scope() == WorkspaceScope::Synced
+            && profile.store_root() != crate::profile::workspace_root(data_dir))
+        .then(|| {
             local_import::LocalImporter::new(
                 data_dir,
                 &device_id,
@@ -957,7 +964,13 @@ impl Engine {
         scope: WorkspaceScope,
     ) -> Result<Option<EngineProfile>, EngineError> {
         match scope {
-            WorkspaceScope::Local => EngineProfile::local(&config.data_dir).map(Some),
+            WorkspaceScope::Local => {
+                // The store root does not move with the relay: whatever this
+                // device had under the old layout is brought into the stable
+                // workspace before it is opened (once; a copy).
+                Self::adopt_workspace(&config.data_dir);
+                EngineProfile::local(&config.data_dir).map(Some)
+            }
             WorkspaceScope::Development => {
                 let dev_token_org = config
                     .edge_token
@@ -984,8 +997,8 @@ impl Engine {
                         "captured synced session no longer exposes its user identity".into(),
                     ));
                 };
-                // A paired device stores under `groups/<group>/<device>`;
-                // the legacy account modes keep `orgs/<org>/<user>/`.
+                // A paired device reads the installation's one stable
+                // workspace; the legacy account modes keep `orgs/<org>/<user>/`.
                 if auth.pairing_enabled() {
                     // The group is what the device is in, whether or not the
                     // key has arrived: a device waiting for a member to hand
@@ -995,30 +1008,14 @@ impl Engine {
                     let Some(org_id) = auth.pairing().and_then(|p| p.member_group_id()) else {
                         return Ok(None);
                     };
-                    // A device that worked locally before pairing has its
-                    // chats in `profiles/local`; the group's store starts
-                    // empty, so the local tree is copied into the group —
-                    // a copy, and only into a store that holds nothing.
-                    match crate::profile::adopt_local_store(
-                        &config.data_dir,
-                        &org_id,
-                        &user.id,
-                    ) {
-                        Ok(Some(bytes)) => {
-                            tracing::info!(
-                                group = org_id,
-                                bytes,
-                                "adopted this device's local workspace into the group"
-                            );
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            tracing::warn!(
-                                error = %error,
-                                "could not adopt the local workspace into the group"
-                            );
-                        }
-                    }
+                    // A paired device now reads the installation's one stable
+                    // workspace; the group id is only what the relay routes
+                    // on. Whatever an older build left under
+                    // `groups/<group>/<device>` (or `profiles/local`, or
+                    // `orgs/`) is adopted before the store is opened, richest
+                    // tree first — a relay that merged or renamed the group
+                    // can no longer point this device at an empty directory.
+                    Self::adopt_workspace(&config.data_dir);
                     return Ok(Some(EngineProfile::paired(
                         &config.data_dir,
                         &org_id,
@@ -1033,6 +1030,34 @@ impl Engine {
                     org_id,
                     &user.id,
                 )))
+            }
+        }
+    }
+
+    /// Bring an older layout's store into the installation's stable workspace.
+    ///
+    /// This runs before a store is opened, so a profile always points at
+    /// whichever tree actually holds this device's chats — `groups/<group>/
+    /// <device>` from a build that keyed the path by the relay's group id,
+    /// `profiles/local`, or an account tree under `orgs/`. The old tree is
+    /// copied, never moved, and left in place. One installation has one
+    /// store: pairing, unpairing, or the relay renaming/merging its group no
+    /// longer changes where the data lives.
+    fn adopt_workspace(data_dir: &Path) {
+        let device_id = match device_identity(data_dir) {
+            Ok(identity) => identity.id,
+            Err(error) => {
+                tracing::warn!(%error, "workspace: no device identity; skipping store adoption");
+                return;
+            }
+        };
+        match crate::profile::adopt_workspace_store(data_dir, &device_id) {
+            Ok(Some(from)) => {
+                tracing::info!(from = %from.display(), "workspace: adopted the store an older layout left behind");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "workspace: could not adopt the older store");
             }
         }
     }

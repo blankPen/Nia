@@ -150,6 +150,10 @@ final class AppModel {
     var isDemo: Bool { client?.isDemo() ?? false }
 
     init() {
+        // The name the other devices see this one by, until the user sets
+        // one: the phone's model. It sits beside the identity, so it is
+        // there before the first pairing reports a name.
+        try? pairingSetDefaultName(identityDir: Self.identityDir.path, name: DeviceModel.name)
         // Online/offline + interface changes cut sync backoff short.
         path.pathUpdateHandler = { [weak self] p in
             // What a direct connection's path depends on: the interfaces in
@@ -349,6 +353,24 @@ final class AppModel {
         try? await pairingCollect(identityDir: Self.identityDir.path, relayUrl: Self.edgeURL)
     }
 
+    /// This device's name, as the other devices see it.
+    var currentDeviceName: String {
+        pairingStatus()?.name ?? ""
+    }
+
+    /// Rename this device: the name the other devices see it by.
+    ///
+    /// The relay keeps the name it shows, so the rename has to reach it — the
+    /// other devices read the peers list, not each other. The name is kept
+    /// beside the identity too, so the next pairing reports it.
+    func renameDevice(_ name: String) async throws {
+        _ = try await pairingRenameDevice(
+            identityDir: Self.identityDir.path,
+            relayUrl: Self.edgeURL,
+            name: name
+        )
+    }
+
     /// Start as a paired device: the identity and the group's key stay in the
     /// identity directory, and the platform never sees them.
     @MainActor
@@ -365,6 +387,17 @@ final class AppModel {
         voice.stop()
         forgetOnSignOut = true
         onSignOut?()
+    }
+
+    /// Leave the group: this phone stops syncing and is local-only again.
+    ///
+    /// The relay is told so the other devices see this one gone (best effort:
+    /// leaving must work offline), and the local copy goes with it — pairing
+    /// again fetches it back from the relay, which keeps the device's rows.
+    /// The identity stays, so that fetch finds this phone's own history.
+    @MainActor func leavePairing() async {
+        try? await pairingLeave(identityDir: Self.identityDir.path, relayUrl: Self.edgeURL)
+        signOut()
     }
 
     /// Set only by a sign-out the user asked for. An expired session keeps its

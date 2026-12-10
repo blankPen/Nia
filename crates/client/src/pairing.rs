@@ -956,6 +956,17 @@ pub struct Revocation {
     pub members: Vec<GroupMember>,
 }
 
+/// Reads a string the relay may write as `null` (there is no peer to name)
+/// as empty. `#[serde(default)]` alone only covers a missing field: a null
+/// in a `String` fails to decode, which used to turn a successful join into
+/// an error message.
+fn string_or_empty<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// What the relay answers when a device joins with a match code.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -967,16 +978,16 @@ pub struct JoinReceipt {
     ///
     /// Empty when the group already has a key: the joiner cannot agree it,
     /// so a member hands it over instead.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_empty")]
     pub peer_kex_pub: String,
     /// The opener's signing key and its signature over `peer_kex_pub`. The
     /// key is only usable when both check out.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_empty")]
     pub peer_sign_pub: String,
     #[serde(default)]
     pub peer_kex_sig: Option<String>,
     /// The device that showed the code.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_empty")]
     pub peer_device_id: String,
     /// True when the group already had a key and this joiner has to be given
     /// it by a member.
@@ -1225,6 +1236,43 @@ pub async fn revoke(
     })
     .await
 }
+
+/// Remove THIS device from every group it is in — the counterpart of
+/// [`revoke`], initiated by the leaver.
+///
+/// The relay severs membership and keeps the device's rows (leaving is not a
+/// delete), so a later re-join finds its own conversations as it left them.
+pub async fn leave(relay_url: &str, device: &DeviceIdentity) -> Result<Leave> {
+    let url = relay_endpoint(relay_url, "pair/leave")?;
+    let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
+    run_pairing(async move {
+        let response = send_pairing(
+            crate::auth::http()
+                .post(url.as_str())
+                .bearer_auth(token),
+            &url,
+            // Leaving twice is the same answer (no groups left): repeatable.
+            true,
+        )
+        .await?;
+        relay_check(response)
+            .await?
+            .json()
+            .await
+            .map_err(|error| relay_net(&url, error))
+    })
+    .await
+}
+
+/// What `/pair/leave` answers: this device and the groups it left.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Leave {
+    pub left: String,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+}
+
 /// A group key another member wrapped for this device.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1481,6 +1529,42 @@ mod tests {
     }
 
     // --- encodings -------------------------------------------------------
+
+    // A join into a group that already has a key names no peer: the relay
+    // writes null for the fields it has nothing to put in. The join itself
+    // took effect, so decoding must not turn it into a failure (it used to:
+    // `invalid type: null, expected a string`, shown as a red "pairing
+    // failed" that then paired a few seconds later).
+    #[test]
+    fn a_join_into_a_keyed_group_reads_its_null_peer_as_empty() {
+        let body = r#"{
+            "groupId": "00112233445566778899aabbccddeeff",
+            "peerKexPub": null,
+            "peerDeviceId": null,
+            "needsKey": true,
+            "expiresAt": 1796932800
+        }"#;
+        let receipt: JoinReceipt = serde_json::from_str(body).unwrap();
+        assert!(receipt.needs_key);
+        assert_eq!(receipt.peer_kex_pub, "");
+        assert_eq!(receipt.peer_sign_pub, "");
+        assert_eq!(receipt.peer_device_id, "");
+        assert!(receipt.peer_kex_sig.is_none());
+
+        let full = r#"{
+            "groupId": "00112233445566778899aabbccddeeff",
+            "peerKexPub": "aa",
+            "peerSignPub": "bb",
+            "peerKexSig": "cc",
+            "peerDeviceId": "dd",
+            "needsKey": false,
+            "expiresAt": 1796932800
+        }"#;
+        let receipt: JoinReceipt = serde_json::from_str(full).unwrap();
+        assert!(!receipt.needs_key);
+        assert_eq!(receipt.peer_kex_pub, "aa");
+        assert_eq!(receipt.peer_device_id, "dd");
+    }
 
     // A transport failure has two very different meanings, and the engine
     // acts on which one it is: a lost answer may have been applied by the

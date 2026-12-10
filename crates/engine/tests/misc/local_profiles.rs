@@ -463,12 +463,20 @@ async fn leaving_the_group_does_not_change_the_running_local_profile() {
     assert!(runtime.core().links().is_none());
 
     // The device leaves its group mid-session. The captured runtime keeps
-    // its identity-based local storage; no room or online write appears.
+    // its identity-based local storage, and the local half of the leave is
+    // already done when `sign_out` returns.
+    //
+    // 2026-12-09, decided: leaving the group *is* a relay interaction, so a
+    // local runtime tells the relay too — what it must never do is wait for
+    // the relay or let it shape the local result. (The rule before this
+    // banned every online write from a local runtime, which also silenced
+    // this notice.)
     auth.sign_out();
     assert!(matches!(
         auth.state(),
         AuthState::SignedIn { org_id: None, .. }
     ));
+    assert!(!auth.in_a_group(), "the local leave must be done synchronously");
 
     runtime
         .core()
@@ -513,16 +521,131 @@ async fn leaving_the_group_does_not_change_the_running_local_profile() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(runtime.workspace_scope(), WorkspaceScope::Local);
     assert!(runtime.core().links().is_none());
-    assert!(Path::new(&upload).starts_with(dir.path().join("profiles/local/uploads")));
+    assert!(Path::new(&upload).starts_with(dir.path().join("workspace/uploads")));
+    // The leave reached the relay even though this runtime is Local: the
+    // notice runs on its own task and lands after the call already returned.
+    wait_for(
+        || {
+            edge.requests
+                .lock()
+                .expect("requests lock")
+                .iter()
+                .any(|target| target == "/pair/leave")
+        },
+        "the local leave never reached the relay",
+    )
+    .await;
+    // The rest of the local-runtime rule stands: the link is absent, so no
+    // registry / session / device / attachment traffic — and the relay's 404
+    // on the leave undid nothing above.
     let requests = edge.requests.lock().expect("requests lock").clone();
     assert!(
         requests.iter().all(|target| {
-            !["/registry/", "/session/", "/device/", "/attachments/", "/pair/"]
+            !["/registry/", "/session/", "/device/", "/attachments/"]
                 .iter()
                 .any(|prefix| target.starts_with(prefix))
         }),
-        "the captured local runtime attempted an online write: {requests:?}"
+        "the captured local runtime pulled the link into the leave: {requests:?}"
     );
+
+    runtime.shutdown().await;
+}
+
+/// Poll `check` until it holds: the leave notice runs on its own task, so it
+/// lands after the call that started it returned.
+async fn wait_for(mut check: impl FnMut() -> bool, what: &str) {
+    for _ in 0..250 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("{what}");
+}
+
+/// A relay that reads the request and then says nothing at all: reachable,
+/// but a black hole for anything that waits on an answer.
+struct SilentEdge {
+    url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for SilentEdge {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl SilentEdge {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind silent edge");
+        let url = format!("http://{}", listener.local_addr().expect("edge addr"));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                if let Some((target, _body)) = read_request(&mut stream).await {
+                    seen.lock().expect("requests lock").push(target);
+                }
+                // Never answer: a leave that waits on this would hang.
+                held.push(stream);
+            }
+        });
+        Self {
+            url,
+            requests,
+            task,
+        }
+    }
+}
+
+/// The leave must not wait on the relay, not even one that accepts and then
+/// says nothing. The local half lands at once; the notice takes its own task
+/// and gives up on its own (the pairing client lets it hang for 30s).
+#[tokio::test]
+async fn a_local_leave_answers_at_once_while_the_relay_is_a_black_hole() {
+    let edge = SilentEdge::start().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("pairing.json"),
+        format!(r#"{{"groupId":"{}","groupKey":"{}"}}"#, "aa".repeat(16), "11".repeat(32)),
+    )
+    .expect("pairing state");
+    nia_proto::set_keep_chats_local(dir.path(), true).expect("keep chats local");
+    let config = config(dir.path(), edge.url.clone(), None);
+    let auth = Engine::build_auth(&config).await;
+    let scope = Engine::initial_workspace_scope(&auth);
+    assert_eq!(scope, WorkspaceScope::Local);
+    let profile = Engine::resolve_profile(&config, &auth, scope)
+        .expect("resolve local profile")
+        .expect("local profile is ready");
+    let runtime = Engine::assemble_runtime(&config, auth.clone(), profile)
+        .await
+        .expect("assemble local runtime");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), auth.pairing_unpair())
+        .await
+        .expect("the local leave waited on a relay that never answers")
+        .expect("leave the group");
+    assert!(!auth.in_a_group(), "the group is still on disk");
+    wait_for(
+        || {
+            edge.requests
+                .lock()
+                .expect("requests lock")
+                .iter()
+                .any(|target| target == "/pair/leave")
+        },
+        "the local leave never reached the relay",
+    )
+    .await;
 
     runtime.shutdown().await;
 }

@@ -712,10 +712,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end,
 		on_paste_image = if split
 			then nil
-			else function(): boolean
+			else function(at: number?): boolean
 				store.paste_image():after(function(path: string?)
 					if type(path) == "string" and path ~= "" then
-						Shared.attach_pasted_image(path, chat)
+						Shared.paste_image(path, chat, { text = draft, atoms = atoms }, at)
 						focus:add(1)
 					end
 				end, function() end)
@@ -1219,7 +1219,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		-- (A split's pane reads as the chat page: a little wider than its
 		-- composer, running under its head and past its foot, faded.)
 		measure = function(): number
-			return prefs.conversation_width:get() + (if split then 24 else 0)
+			return prefs.conversation_measure() + (if split then 24 else 0)
 		end,
 		side = if split then 20 else nil,
 		fade_lead = if split then 12 else nil,

@@ -198,6 +198,8 @@ GitHub Release 发出去后，`release.yml` 的 `gitcode` job 会把**同一批�
 - 脚本：`scripts/gitcode-release.sh`（幂等——release 已在就不重建，附件已在就跳过，失败后重跑安全）。
 - 镜像的 tag 落后于 GitHub 时会等 5 分钟（`--wait-tag`）；还没有就用 `target_commitish` 让 GitCode 建 tag，失败会说明是「镜像没同步」还是「权限不够」。
 - 上传完会复核附件的大小与 SHA-256，对不上就算失败——传一半的 release 比没有更糟。
+- **GitCode 的读接口不都回 200**：`GET /repos/{repo}/tags` 实测是 201 Created（AtomGit 系 API 的老规矩）。脚本里「成功」一律按 2xx 判，只认 200 会在第一步就退出，release 和附件一个都传不出去。
+- **tag 推出去就改不动，脚本修好后没法靠重发 tag 生效**（tag 指向旧 commit）。补发用 `.github/workflows/gitcode-mirror.yml`：手动触发（workflow_dispatch）填 tag，它从 GitHub Release 下载附件再传一遍。要在默认分支上才能触发，所以脚本得先合进 main。
 
 ### 别的版本号
 
@@ -205,11 +207,86 @@ GitHub Release 发出去后，`release.yml` 的 `gitcode` job 会把**同一批�
 - **iOS**：`apps/ios/Nia.xcodeproj` 里的 `MARKETING_VERSION` 是另一条线（现在 1.0.2），只在发 TestFlight 时改，不跟 app 的版本号走。
 - **relay 的历史版本**：`relay/DEPLOY.md` 记着老版本的行为变化（配对码那次改动尤其要注意升级顺序）。relay 代码没改也要照改版本号——版本号必须与 app 一致；npm 上则不一定要有这个号（内容没变就跳过发布）。
 
+## 提交信息
+
+仓库的提交信息是**中文的**：一条「范围 + 动宾短语」，底下几段中文说明为什么这么做。照着这个格式写，历史上就是这么写的。
+
+### 主题行
+
+```
+<范围>：<动宾结构的一句话，说清做了什么>
+```
+
+- **不用** `feat:` / `fix:` / `chore:` 这类英文类型前缀 —— 本仓库一律不用。
+- 主题行 **≤ 30 个汉字**，不写句号，不写「修复了」「更新了」这类空话。
+- 英文标识符（relay、scope、Bot、MCP、SOUL.md、`crates/proto`）**保持原样**，不翻译、不加引号。
+- 范围词**从下面这张表里挑一个**，不要自造同义词（历史上 `界面`/`桌面端`/`页面`、`relay`/`Relay`/`中继` 混着用，读起来像不同的东西）。
+
+| 范围 | 用在什么时候 |
+| --- | --- |
+| 界面 | `apps/zgx/ui` 里的 Luau：页面、组件、交互、视觉 |
+| 桌面端 | `apps/zgx` 的 Rust：窗口、引擎接入、构建脚本 |
+| 引擎 | `crates/engine` |
+| 客户端 | `crates/client` |
+| 协议 | `crates/proto`（线上类型） |
+| 文档层 | `crates/doc`：会话文档、账本、registry |
+| 同步 | `crates/sync` |
+| 移动端 | `crates/mobile`、`apps/ios`、`apps/android` |
+| relay | `relay/` 目录 |
+| harness | `crates/harness`：各家代理的适配 |
+| MCP | `crates/mcp` |
+| 配对 | 配对码、加组、退组、重连 |
+| 会话 | 会话的生命周期、标题、标签、标签页 |
+| 项目 | 项目、工作区、仓库的绑定与扫描 |
+| 认证 | 登录、登出、凭据、组密钥 |
+| 记忆 | 记忆与知识 |
+| 发布 | 发版流程、产物打包 |
+| CI | 流水线与 `scripts/ci/` |
+| 文档 | 仓库文档（`AGENTS.md`、`docs/`） |
+| Nia | **全仓库级**的事：全面改名、依赖 bump、仓库杂项。别的提交不要用 |
+
+一个提交同时动了好几层：挑**主要那层**当范围，其余写进正文。
+
+### 正文
+
+正文是**中文短段落**，不是 bullet 清单（`git log` 里读起来是一段一段的，这是仓库的习惯）。三段以内：
+
+1. **为什么做** —— 背景、触发的问题、为什么值得改。
+2. **怎么做** —— 关键决定与落点，带上文件路径（`crates/doc/src/registry.rs` 这样）。
+3. **可选：取舍与已知限制** —— 有什么没做、有什么坑、留给以后的是什么。
+
+有取舍就写出来，别把「没做的部分」藏起来。
+
+### 拆分
+
+- **一个提交一件事**。界面 + 引擎 + 文档三件事，就分三个提交。
+- 按任务切分的（比如 Bot 一期的 T1–T12），主题里带上任务号：`Bot：一期 T1 crates/bot 骨架与状态机`。
+- 「先改坏再改好」的两步要**分两个提交**，不要凑成一个。
+
+### 特殊提交
+
+- **版本号**：`Nia: 版本升到 X.Y.Z` —— 由 `scripts/release.sh` 那条流程产出，不要手写。
+- **合并提交**由 GitHub 生成，**不要手写** `Merge pull request …`。
+- **依赖 bump**：`Nia: bump zgx rev：<为什么>`；rev 一变桌面端要全量重编，PR 描述里写清这一点。
+- **破坏性改动**（线上协议、存储格式）：正文第一句写「破坏性：」，紧接着写迁移方式。
+
+### PR
+
+- PR 标题与主题行同一风格：`<范围>：<一句话>`。
+- PR 描述写三块：改了什么、为什么、怎么验证。
+
+### 提交前自检
+
+- 主题行有范围词吗？在上面那张表里吗？
+- 主题行是不是一句话就说清「做了什么」？
+- 正文讲清「为什么」了吗？取舍写出来了吗？
+- 这一个提交里是不是只做了一件事？
+
 ## 架构要点
 
 - **进程模型**：桌面 app **不链接引擎**，通过 localhost IPC（发布版 28654 / 开发版 28871）连一个 detached 的后台引擎。关掉 app 不停引擎，引擎空闲后自己退出。`crates/launch`、`apps/zgx/src/engine/manager.rs`。
 - **认证与工作区是两个状态机**：`AuthState`（`SignedOut`/`NeedsOrganization`/`SignedIn`，会变）与 `WorkspaceScope`（`Local`/`Synced`/`Development`，引擎启动时定下，不再变）。引擎不会因为登录状态变化就换存储库或挂上在线传输。
-- **存储**：`~/.nia`（Windows `%LOCALAPPDATA%\Nia`）。`Local` scope 用 `profiles/local/`，`Synced` 用 `orgs/{org_id}/{user_id}/`。会话文档是 Loro CRDT（`crates/doc`）+ SQLite，跨设备同步在 `crates/sync`。
+- **存储**：`~/.nia`（Windows `%LOCALAPPDATA%\Nia`）。**一台安装一个稳定工作区 `workspace/`**，Local 与配对（Synced）共用它，relay 的 group id 只做路由、不进路径（`docs/adr/0003-one-stable-local-workspace.md`）；旧布局 `profiles/local`、`orgs/{org}/{user}`、`groups/<group>/<device>` 在首次打开前被复制进来，旧树保留。会话文档是 Loro CRDT（`crates/doc`）+ SQLite，跨设备同步在 `crates/sync`。registry 的私有字段（标题、路径、预览等）**本地存明文**，只在 push 上线时 seal、收到远端行时 open；跨端摘要 `digestV2` 不覆盖这些值。
 - **协议与文档**：`crates/proto` 是线上类型（引擎与客户端共享）；`crates/doc` 是会话文档与命令载荷。设备间经 relay 传密文。
 - **harness**：`crates/harness` 包装各家代理（Claude Code、Codex、Cursor、Devin、OpenCode、Grok、Hermes、Pi、Antigravity、Muse、Fx、Mock），用它们各自的 MCP / ACP / CLI 协议驱动。
 - **`crates/mcp`**：Nia 反过来给代理的 MCP server —— 代理用它开子会话、看设备、发远程命令。

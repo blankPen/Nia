@@ -67,6 +67,13 @@ pub struct PairingStatus {
     pub awaiting_key: bool,
     pub name: String,
     pub relay_url: String,
+    /// Whether the relay answered the last question.
+    ///
+    /// The local state is the truth of what this device knows; the relay
+    /// only adds what it holds (a wrapped key, a membership). A relay that
+    /// is down does not unpair the device — it only means nothing new
+    /// arrived.
+    pub relay_reachable: bool,
 }
 
 /// A match code this device minted, plus when it stops working.
@@ -350,6 +357,9 @@ impl Pairing {
             awaiting_key: state.awaiting_key,
             name: self.name(),
             relay_url: self.relay_url.clone(),
+            // The local state says nothing about the relay; the caller that
+            // asked the relay sets this.
+            relay_reachable: true,
         }
     }
 
@@ -742,7 +752,9 @@ impl Pairing {
 
     /// Leave the group on this device: forget the key and the membership.
     ///
-    /// The identity stays, so re-pairing does not orphan local data.
+    /// The identity stays, so re-pairing does not orphan local data. This is
+    /// the LOCAL half; [`Self::notify_leave`] tells the relay, so the group
+    /// stops routing to this device and its peers see it is gone.
     pub fn unpair(&self) -> Result<(), PairingError> {
         {
             let mut state = lock(&self.state);
@@ -752,6 +764,18 @@ impl Pairing {
             state.key_delivered.clear();
         }
         self.persist()
+    }
+
+    /// Tell the relay this device is leaving every group it is in.
+    ///
+    /// Best-effort: leaving must work offline too. The relay only severs the
+    /// membership — it never tombstones this device's rows (stored per device
+    /// id), so the data already downloaded here (and there) is kept, and a
+    /// later re-join finds it again.
+    pub async fn notify_leave(&self) -> Result<(), PairingError> {
+        nia_client::pairing::leave(&self.relay_url, &self.device)
+            .await
+            .map(|_| ())
     }
 
     // -- internals --------------------------------------------------------

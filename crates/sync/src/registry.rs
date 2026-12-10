@@ -128,6 +128,12 @@ enum ServerFrame {
         /// from older relays.
         #[serde(default)]
         digest: Option<String>,
+        /// The digest a client whose local copy is plaintext can agree on:
+        /// private field values excluded (see
+        /// [`nia_doc::registry::digest_rows_public`]). Absent from older
+        /// relays; a client then skips the comparison.
+        #[serde(rename = "digestV2", default)]
+        digest_v2: Option<String>,
         rows: Vec<RegistryRow>,
         #[serde(default)]
         presence: HashMap<String, i64>,
@@ -156,6 +162,8 @@ enum ServerFrame {
         seq: u64,
         #[serde(default)]
         digest: Option<String>,
+        #[serde(rename = "digestV2", default)]
+        digest_v2: Option<String>,
     },
     Error {
         code: String,
@@ -299,6 +307,8 @@ struct PullBody {
     gc_floor: u64,
     #[serde(default)]
     digest: Option<String>,
+    #[serde(default)]
+    digest_v2: Option<String>,
     rows: Vec<RegistryRow>,
     #[serde(default)]
     presence: HashMap<String, i64>,
@@ -310,6 +320,7 @@ struct Pull {
     full: bool,
     gc_floor: u64,
     digest: Option<String>,
+    digest_v2: Option<String>,
     rows: Vec<RegistryRow>,
     presence: HashMap<String, i64>,
 }
@@ -328,6 +339,7 @@ fn parse_pull(body: &str, since: u64) -> Result<Pull, serde_json::Error> {
         full,
         gc_floor: pull.gc_floor,
         digest: pull.digest,
+        digest_v2: pull.digest_v2,
         rows: pull.rows,
         presence: pull.presence,
     })
@@ -882,7 +894,8 @@ impl Actor {
             seq,
             full,
             gc_floor,
-            digest,
+            digest: _,
+            digest_v2,
             rows,
             presence,
         })) = state
@@ -900,7 +913,7 @@ impl Actor {
                 tracing::info!("registry: server behind local state; re-seeding");
             }
         }
-        if !self.check_server_view(seq, digest.as_deref()) {
+        if !self.check_server_view(seq, digest_v2.as_deref()) {
             return SessionEnd::Reconnect;
         }
         {
@@ -995,6 +1008,11 @@ impl Actor {
                     if !self.send_probe(&mut pipe, &mut probe_deadline).await {
                         return SessionEnd::Reconnect;
                     }
+                    // The group key may have arrived since the last push: the
+                    // writes that waited for it go out now.
+                    if !self.push_pending(&mut pipe).await {
+                        return SessionEnd::Reconnect;
+                    }
                     // Don't re-arm the quiet timer against the same silence.
                     last_frame = tokio::time::Instant::now();
                 }
@@ -1072,8 +1090,18 @@ impl Actor {
                 }
                 let mut reseeded = false;
                 for batch in &batches {
+                    // Seal at the wire boundary: the local replica is plaintext.
+                    let sealed = lock(&doc).seal_ops_for_wire(&batch.ops);
+                    if sealed.is_empty() {
+                        // Every write in this batch is user content this
+                        // device cannot seal yet: the batch goes back to
+                        // waiting for the key, and the rest of the queue
+                        // keeps moving.
+                        lock(&doc).release_batch(&batch.batch);
+                        continue;
+                    }
                     let body =
-                        serde_json::json!({ "batch": batch.batch, "ops": batch.ops }).to_string();
+                        serde_json::json!({ "batch": batch.batch, "ops": sealed }).to_string();
                     match transport.push(body).await {
                         Ok(ack) => match parse_push_ack(&ack) {
                             Some(ack) => {
@@ -1126,7 +1154,7 @@ impl Actor {
             match transport.fetch(since).await {
                 Ok(body) => match parse_pull(&body, since) {
                     Ok(pull) => {
-                        let expected = pull.digest.as_deref().and_then(parse_digest);
+                        let expected = pull.digest_v2.as_deref().and_then(parse_digest);
                         let (resync, local_digest, cursor) = {
                             let mut d = lock(&doc);
                             // `since == 0` asked for the whole table; the body
@@ -1135,7 +1163,7 @@ impl Actor {
                             let comparable = d.pending_len() == 0 && !d.local_writes();
                             let mismatch = comparable
                                 && expected.is_some_and(|expected| {
-                                    d.cursor() != pull.seq || d.digest() != expected
+                                    d.cursor() != pull.seq || d.digest_public() != expected
                                 });
                             if mismatch {
                                 // A second full pull is the repair (the GET's
@@ -1155,7 +1183,7 @@ impl Actor {
                             } else if comparable {
                                 digest_attempts.store(0, Relaxed);
                             }
-                            (mismatch, d.digest(), d.cursor())
+                            (mismatch, d.digest_public(), d.cursor())
                         };
                         let now = tokio::time::Instant::now();
                         let mut map = lock(&presence);
@@ -1189,9 +1217,20 @@ impl Actor {
     async fn push_pending(&self, pipe: &mut TextPipe) -> bool {
         let batches: Vec<PendingBatch> = lock(&self.doc).take_pushable();
         for batch in batches {
+            // The replica holds plaintext; only what leaves the device is
+            // sealed (see `RegistryDoc::seal_ops_for_wire`).
+            let sealed = lock(&self.doc).seal_ops_for_wire(&batch.ops);
+            if sealed.is_empty() {
+                // Every write in this batch is user content this device
+                // cannot seal yet. The room refuses an empty frame and never
+                // retires the batch that carried it, so the batch goes back
+                // to waiting for the key instead.
+                lock(&self.doc).release_batch(&batch.batch);
+                continue;
+            }
             let frame = serde_json::to_string(&ClientFrame::Push {
                 batch: &batch.batch,
-                ops: &batch.ops,
+                ops: &sealed,
             })
             .expect("push serializes");
             if pipe.tx.send(frame).await.is_err() {
@@ -1262,7 +1301,7 @@ impl Actor {
                 lock(&self.presence).insert(device, (at, tokio::time::Instant::now()));
                 let _ = self.events.send(RegistryEvent::Presence);
             }
-            ServerFrame::ProbeOk { seq, digest } => {
+            ServerFrame::ProbeOk { seq, digest: _, digest_v2 } => {
                 self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
                 // probe-ok is the room's periodic "here is everything the
                 // delta stream should have produced" checkpoint. A seq the
@@ -1270,7 +1309,7 @@ impl Actor {
                 // digest that disagrees at the same seq is a merge/apply
                 // divergence. Either one is repaired by a full hello, not by
                 // waiting for the next quiet minute.
-                if !self.check_server_view(seq, digest.as_deref()) {
+                if !self.check_server_view(seq, digest_v2.as_deref()) {
                     return false;
                 }
             }
@@ -1278,7 +1317,8 @@ impl Actor {
                 seq,
                 full,
                 gc_floor,
-                digest,
+                digest: _,
+                digest_v2,
                 rows,
                 presence,
             } => {
@@ -1293,7 +1333,7 @@ impl Actor {
                     map.insert(device, (at, now));
                 }
                 let _ = self.events.send(RegistryEvent::Applied);
-                if !self.check_server_view(seq, digest.as_deref()) {
+                if !self.check_server_view(seq, digest_v2.as_deref()) {
                     return false;
                 }
             }
@@ -1314,13 +1354,18 @@ impl Actor {
     /// hold rows this replica has not pushed yet.
     fn check_server_view(&self, seq: u64, digest: Option<&str>) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
+        // `digest` is the room's `digestV2` — the one that excludes private
+        // field values, because this replica keeps them as plaintext while
+        // the room keeps their sealed envelopes. A relay that does not send
+        // it (an older build) leaves nothing the two sides can agree on, so
+        // the comparison is skipped.
         let Some(expected) = digest.and_then(parse_digest) else {
             return true;
         };
         let (local_digest, cursor, comparable) = {
             let doc = lock(&self.doc);
             (
-                doc.digest(),
+                doc.digest_public(),
                 doc.cursor(),
                 doc.pending_len() == 0 && !doc.local_writes(),
             )

@@ -521,3 +521,63 @@ async fn messages_the_keep_going_example_continues_a_turn_that_asks() {
     assert_eq!(delivered(&f)[0].1, "continue");
     assert_eq!(delivered(&f)[0].3, agents::Delivery::Run);
 }
+
+/// Nia's own Watchdog plugin (plugins-builtin/watchdog), as it ships: it is
+/// allowed what it asks without a decision, and with no window open its
+/// service watches the chats' turns — it listens for the five turns it
+/// cares about, and keeps the timer that asks a chat that runs long how far
+/// it has got.
+#[tokio::test]
+async fn the_watchdog_plugin_watches_from_its_service() {
+    let f = fixture();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/zgx/plugins-builtin/watchdog");
+    // Nia's own plugins ship in the app's folder of them.
+    let shipped = f.plugins.plugins_dir().parent().unwrap().join("app-plugins");
+    let dir = shipped.join("watchdog");
+    std::fs::create_dir_all(dir.join("locales")).unwrap();
+    for file in ["nia-plugin.json", "init.luau", "service.luau", "nia.luau"] {
+        std::fs::copy(source.join(file), dir.join(file)).unwrap();
+    }
+    for file in ["en.json", "zh-Hans.json"] {
+        std::fs::copy(source.join("locales").join(file), dir.join("locales").join(file)).unwrap();
+    }
+    call(
+        &f.plugins,
+        methods::SET_BUILTIN_PLUGINS,
+        json!({ "dir": shipped.display().to_string() }),
+    )
+    .await;
+    let list = call(&f.plugins, methods::LIST_PLUGINS, json!({})).await;
+    let theirs = list["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "watchdog")
+        .expect("Nia's")
+        .clone();
+    assert_eq!(theirs["builtin"], true, "{theirs}");
+    // On without a decision, and allowed everything it asks.
+    assert_eq!(theirs["status"], "on", "{theirs}");
+    assert_eq!(theirs["ask"], json!([]), "{theirs}");
+    until("its service is watching", || {
+        let status = f.plugins.inner.services.status("watchdog");
+        status["listeners"].as_array().is_some_and(|l| l.len() == 5)
+            && status["timers"].as_array().is_some_and(|t| t.len() == 1)
+    })
+    .await;
+    // The window hands the thresholds and the words over ("configure"):
+    // they take, and they come back as they were given.
+    let configured = call(
+        &f.plugins,
+        methods::CALL_PLUGIN_SERVICE,
+        json!({ "plugin": "watchdog", "method": "configure", "args": {
+            "quiet": 30, "stuck": 45, "nudges": 2, "words": { "title": "会话可能卡住了" },
+        } }),
+    )
+    .await;
+    let value = &configured["value"];
+    assert_eq!(value["quiet"], 30, "{configured}");
+    assert_eq!(value["stuck"], 45, "{configured}");
+    assert_eq!(value["nudges"], 2, "{configured}");
+    assert_eq!(value["title"], "会话可能卡住了", "{configured}");
+}

@@ -1,13 +1,11 @@
-// A device that leaves the group and comes back takes its own rows with it.
+// A device that leaves a group keeps its rows; coming back finds them.
 //
 // The registry holds CURRENT STATE: a row belongs to the device that wrote
 // it, and the `deviceId` field says so (it is not sealed — the relay routes
-// rows by it). Removing a device from a group tombstones its rows, so the
-// group stops listing the work of a machine that is gone.
-//
-// But "gone" is not "erased": the rows were never the group's to throw away.
-// When the device joins the group again, its rows are its own again — and
-// nobody else's rows move.
+// rows by it). Removing a device from a group is a membership change, not a
+// delete: the rows stay, so the work is never the group's to throw away, and
+// the device that wrote them (or any device that already downloaded them)
+// keeps them.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -72,7 +70,7 @@ async function pair(a: TestDevice, b: TestDevice, groupId: string, code: string)
 }
 
 describe("a row belongs to the device that wrote it", () => {
-  it("comes back with its owner, and stays gone for everyone else", async () => {
+  it("keeps a departing device's rows, with their owner", async () => {
     const relay = createRelay({ db: openDatabase(":memory:"), now: () => clock });
     base = await relay.listen();
     try {
@@ -96,34 +94,36 @@ describe("a row belongs to the device that wrote it", () => {
       ]);
       assert.equal((await rows(host, groupId)).filter((row) => row.deleted !== true).length, 1);
 
-      // The host removes the guest: the group stops listing its work.
+      // The host removes the guest: leaving severs membership, not data. The
+      // guest's row stays (rows are stored per device id), so both the guest
+      // and everyone still in the group keep what was already downloaded.
       clock += 10;
       const revoked = await call("POST", "/pair/revoke", {
         device: host,
         body: { device_id: guest.deviceId },
       });
       assert.equal(revoked.status, 200, JSON.stringify(revoked.body));
-      const tombstone = (await rows(host, groupId))[0]!;
-      assert.equal(tombstone.deleted, true, "the row is tombstoned");
+      const kept = (await rows(host, groupId))[0]!;
+      assert.notEqual(kept.deleted, true, "the row is kept, not tombstoned");
       assert.equal(
-        tombstone.fields.deviceId,
+        kept.fields.deviceId,
         guest.deviceId,
         "and it still says whose it was",
       );
+      assert.equal(kept.fields.title, "guest work", "with its content");
       assert.equal(
         (await rows(host, groupId)).filter((row) => row.deleted !== true).length,
-        0,
-        "the group lists no work of the machine that is gone",
+        1,
+        "the group keeps the work of the machine that left",
       );
 
-      // The guest joins the group again.
+      // The guest joins the group again: its work was never deleted, so it is
+      // simply there — no push needed.
       clock += 10;
       await pair(host, guest, groupId, "472914");
 
-      // Its rows come back with it — no push needed: the rows were the
-      // guest's, and the guest is here again.
       const back = (await rows(host, groupId))[0]!;
-      assert.equal(back.deleted, false, "the row is back");
+      assert.notEqual(back.deleted, true, "the row is still live");
       assert.equal(back.fields.title, "guest work", "with its content");
 
       // And it stays back when the guest pushes it again with the clock it
@@ -142,7 +142,8 @@ describe("a row belongs to the device that wrote it", () => {
       assert.equal(revived.deleted, false, "the row is back");
       assert.equal(revived.fields.title, "guest work", "with its content");
 
-      // Nobody else may take it: a tombstone is not a free-for-all.
+      // Another device cannot rewrite the row with a stale clock: the owner
+      // and the content stay the guest's.
       clock += 10;
       const removed = await call("POST", "/pair/revoke", {
         device: host,
@@ -160,8 +161,9 @@ describe("a row belongs to the device that wrote it", () => {
         },
       ]);
       const stolen = (await rows(host, groupId))[0]!;
-      assert.equal(stolen.deleted, true, "another device cannot claim the row");
-      assert.equal(stolen.fields.title, "guest work", "and it learns nothing new of it");
+      assert.notEqual(stolen.deleted, true, "the row is still there");
+      assert.equal(stolen.fields.title, "guest work", "a stale write changes nothing");
+      assert.equal(stolen.fields.deviceId, guest.deviceId, "it is still the guest's row");
     } finally {
       await relay.close();
     }

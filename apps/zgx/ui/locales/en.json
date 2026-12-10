@@ -490,7 +490,8 @@
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
       "activity": "Activity",
       "working": "Working",
-      "asleep": "Asleep"
+      "asleep": "Asleep",
+      "draft": "Draft"
     },
     "git": {
       "pull_request": "Pull request",
@@ -709,6 +710,10 @@
         "timed-out_hint": "The agent's reviewer didn't decide in time, so this didn't run.",
         "risk": "Risk: {risk}"
       }
+    },
+    "ruler": {
+      "earlier": "Earlier messages",
+      "later": "Later messages",
     },
     "transcript": {
       "copy_message": "Copy message",
@@ -1760,7 +1765,7 @@
       "revoke_confirm": "Revoke pairing",
       "couldnt_revoke": "Couldn't revoke the pairing",
       "waiting_label": "Waiting for the group key",
-      "waiting_hint": "That group already had a key; a member hands it over. {left} left.",
+      "waiting_hint": "That group already had a key; a member hands it over.",
       "failed": "Pairing didn't work",
       "relay_unreachable": "Nia is running, but it can't reach the relay at {relay}. Check the address under Relay, then try again.",
       "relay_answer_lost": "Nia reached the relay at {relay}, but its answer didn't come back. The change may already have gone through — check the device list in a moment before trying again.",
@@ -1936,6 +1941,12 @@
         "on": "You're getting beta updates. Turn this off to go back to Stable.",
         "off": "Try the next Nia early. Needs macOS {version} or later.",
         "off_any": "Try the next Nia early."
+      },
+      "agents": {
+        "label": "Agents and devices",
+        "terms": "agents devices claude code codex cursor opencode grok hermes pi antigravity muse update other devices",
+        "description": "Claude Code, Codex, and Nia on your other devices.",
+        "up_to_date": "Up to date"
       },
       "updates_self_description": "Nia updates itself: a new version downloads in the background and installs when you restart.",
       "version_info": {
@@ -2401,7 +2412,8 @@
         "delete": "Delete…",
         "rename": "Rename…",
         "remove": "Remove…",
-        "edit_project": "Edit project…"
+        "edit_project": "Edit project…",
+        "delete_draft": "Delete draft"
       },
       "project": {
         "rename_title": "Rename project",
@@ -2507,7 +2519,12 @@
       "hide_details": "Hide session details",
       "show_details": "Show session details",
       "panel": "Panel",
-      "panel_tooltip": "Panel  {key}"
+      "panel_tooltip": "Panel  {key}",
+      "settings": "Conversation settings",
+      "width": "Conversation width",
+      "width_default": "Default",
+      "width_wide": "Wide",
+      "width_full": "Full"
     },
     "session_tab": {
       "new_chat": "New chat"
@@ -2539,6 +2556,10 @@
         "shell_previous_session": "Previous session",
         "session_n": "Session {i}",
         "shell_palette": "Search",
+        "shell_new_chat_in": "New chat in…",
+        "shell_search_files": "Search files",
+        "shell_search_settings": "Search settings",
+        "shell_full_screen": "Toggle Full Screen",
         "shell_check_updates": "Check for Updates…",
         "shell_settings": "Settings",
         "shell_find": "Find",

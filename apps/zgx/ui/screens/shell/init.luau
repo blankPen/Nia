@@ -141,15 +141,54 @@ return function(): Node
 	-- ⌘N: the new chat, its composer given the keys in the same step (one
 	-- composer, its draft now the new chat's), so a key typed straight after
 	-- is the new chat's, never the one left.
+	-- ⌘⇧N: the new chat, its composer given the keys in the same step (one
+	-- composer, its draft now the new chat's), so a key typed straight after
+	-- is the new chat's, never the one left. In the project this window is in
+	-- (the chat open's, or the one the new chat's composer picked); in none,
+	-- where the window is in none.
 	runs["shell.new_chat"] = function()
-		route.new_chat()
+		route.new_chat_here()
 		local shared: any = boundary.load("@app/screens/chat/shared")
 		if shared and shared.focus then
 			shared.focus:add(1)
 		end
 	end
+	-- ⌘N: the projects, listed as the palette's own page of them (its search
+	-- over them, each row naming the machine it is on): the one picked opens
+	-- the new chat in it.
+	runs["shell.new_chat_in"] = function()
+		view.palette_scope:set("all")
+		view.palette_start:set("projects")
+		view.palette:set(true)
+	end
+	-- ⌘K: the card, closed where it is open; opened on everything.
 	runs["shell.palette"] = function()
-		view.palette:set(not view.palette:peek())
+		if view.palette:peek() then
+			view.palette:set(false)
+			return
+		end
+		view.palette_scope:set("all")
+		view.palette_start:set(nil)
+		view.palette:set(true)
+	end
+	-- ⌘P and ⌘⇧P: the same card, its search kept as it is, its scope moved to
+	-- files and to settings (and back to the card's own where ⌘K opens it).
+	runs["shell.search_files"] = function()
+		view.palette_scope:set("files")
+		view.palette_start:set(nil)
+		view.palette:set(true)
+	end
+	runs["shell.search_settings"] = function()
+		view.palette_scope:set("settings")
+		view.palette_start:set(nil)
+		view.palette:set(true)
+	end
+	-- ⌃⌘F: macOS's own full screen, in or out (the host's `window.full_screen`;
+	-- the window's word on it is what it toggles from).
+	runs["shell.full_screen"] = function()
+		local material: any = boundary.load("@app/ds/material")
+		local full = material ~= nil and material.in_full_screen ~= nil and (material.in_full_screen :: any)() == true
+		ui.invoke("window.full_screen", not full)
 	end
 	runs["shell.settings"] = function()
 		route.settings()
@@ -573,8 +612,16 @@ return function(): Node
 				(panel.focus_moved :: any)()
 			end
 		end,
-		-- The window's glass, or (opaque) its colour.
-		bg = ui.tween(frosted, { from = "$nia.window", to = "$background", duration = 320, ease = "outQuad" }),
+		-- The window's glass, or (opaque) its colour: at once in full
+		-- screen (the window's glass goes there at once, src/main.rs, and a
+		-- fade over it would show the desktop sharp on the way), eased back
+		-- on leaving it.
+		bg = ui.tween(frosted, {
+			from = "$nia.window",
+			to = "$background",
+			duration = if material.in_full_screen() then 1 else 320,
+			ease = "outQuad",
+		}),
 		-- The chats: the sidebar, the page (its composer, a session's files),
 		-- the rail and the title bar. Kept while settings shows, out of
 		-- sight and out of the way, so they come back as they were (scroll,

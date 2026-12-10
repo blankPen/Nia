@@ -1,0 +1,8 @@
+{
+  "watch": {
+    "title": "The chat may be stuck",
+    "body": "This chat has been silent for {n} minutes (after being asked how far it had got).",
+    "ask": "It has been {n} minutes. Please report in a sentence or two how far you have got: what you are doing, where you are stuck, what is left. If all is well, carry on.",
+    "toast": "The chat \"{title}\" may be stuck."
+  }
+}

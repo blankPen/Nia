@@ -233,6 +233,11 @@ struct WorkspaceHostInner {
     /// Chats whose row this host claimed for a command that outran their
     /// `createChat` ([`WorkspaceHost::claim_chat`]).
     claimed: Mutex<std::collections::HashSet<String>>,
+    /// Chats claimed while this boot's registry hadn't applied yet: they carry
+    /// a cwd but no project, because [`WorkspaceHost::space_for_path`] refuses
+    /// to mint one it can't tell apart from one the room already has. Filed
+    /// once the registry applies ([`WorkspaceHost::adopt_deferred_spaces`]).
+    deferred: Mutex<std::collections::HashSet<String>>,
     /// Called with a device id whenever its presence heartbeat proves it alive —
     /// wired to `LinkCache::reset_cooldown` so a peer that comes back is dialed
     /// immediately instead of waiting out the failure backoff.
@@ -466,6 +471,7 @@ impl WorkspaceHost {
                 changed_tx,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
                 claimed: Mutex::default(),
+                deferred: Mutex::default(),
                 peer_alive: Mutex::new(None),
                 presence_watch: Mutex::new(PresenceWatch::default()),
                 room_joined_at: std::sync::atomic::AtomicI64::new(0),
@@ -847,12 +853,15 @@ impl WorkspaceHost {
         &self,
         change: &nia_proto::SidebarPinChange,
     ) -> Result<(), EngineError> {
-        let synced = self.sync_status().is_some_and(|status| status.synced);
-        self.mutate(|doc| {
-            if self.edge_expected() && !synced && doc.sidebar_preferences().is_none() {
-                return Err(EngineError::Other("Pins are still syncing".into()));
-            }
-            Ok(doc.change_sidebar_pin(change)?)
+        // The pin is written to the local replica like any other write: a
+        // relay that has not answered yet must not refuse the person's
+        // action. The room hears about it when the sync reaches it; the
+        // reconcile after a sync (see `publish_lists`) is what keeps the
+        // list honest, and a device with no viewport of its own doesn't
+        // reconcile at all.
+        self.mutate(|doc| -> Result<(), EngineError> {
+            doc.change_sidebar_pin(change)?;
+            Ok(())
         })?;
         if matches!(
             change,
@@ -980,15 +989,23 @@ impl WorkspaceHost {
             return Ok(());
         }
         let now = Utc::now();
+        let mut deferred = false;
         let (cwd, space_id) = match cwd {
             Some(cwd) if projectless::is_projectless_cwd(Some(cwd)) => {
                 (Some(new_projectless_cwd(chat_id, Some(cwd), now)), None)
             }
-            Some(cwd) => (Some(cwd.to_string()), Some(self.space_for_path(cwd)?)),
+            Some(cwd) => {
+                let space_id = self.space_for_path(cwd)?;
+                deferred = space_id.is_none();
+                (Some(cwd.to_string()), space_id)
+            }
             None => (None, None),
         };
         self.mutate(|doc| doc.claim_chat(chat_id, cwd.as_deref(), space_id.as_deref(), now));
         lock(&self.inner.claimed).insert(chat_id.to_owned());
+        if deferred {
+            lock(&self.inner.deferred).insert(chat_id.to_owned());
+        }
         Ok(())
     }
 
@@ -998,14 +1015,21 @@ impl WorkspaceHost {
     /// A linked-worktree cwd resolves to the checkout root FIRST: claiming at
     /// the worktree path itself minted a phantom sidebar space named after the
     /// worktree folder ("clever-ember") next to the project's real space.
-    fn space_for_path(&self, path: &str) -> Result<String, EngineError> {
+    ///
+    /// `None` (nothing minted) when this boot's registry hasn't applied yet: a
+    /// replica that hasn't heard from the room can't tell "this folder has no
+    /// project" from "I haven't been told about it yet", and minting there is
+    /// how one folder became two projects — the boot's fresh row, then the
+    /// room's (2026-12-09). The caller claims the chat without a project and
+    /// [`Self::adopt_deferred_spaces`] files it once the registry applies.
+    fn space_for_path(&self, path: &str) -> Result<Option<String>, EngineError> {
         let device_id = &self.inner.config.device_id;
         let spaces = self.read(|doc| doc.read_spaces())?;
         if let Some(space) = spaces
             .iter()
             .find(|s| s.device_id == *device_id && s.path == path)
         {
-            return Ok(space.id.clone());
+            return Ok(Some(space.id.clone()));
         }
         let root = linked_worktree_root(std::path::Path::new(path));
         if let Some(root) = root.as_deref()
@@ -1014,7 +1038,14 @@ impl WorkspaceHost {
                     && (s.path == root || same_file::is_same_file(&s.path, root).unwrap_or(false))
             })
         {
-            return Ok(space.id.clone());
+            return Ok(Some(space.id.clone()));
+        }
+        if !self.registry_synced() {
+            tracing::info!(
+                path,
+                "spaces: claim deferred (registry not yet synced this boot; minting none)"
+            );
+            return Ok(None);
         }
         let space = Space {
             id: crate::new_id(),
@@ -1030,7 +1061,48 @@ impl WorkspaceHost {
             created_at: Utc::now(),
         };
         self.mutate(|doc| doc.upsert_space(&space))?;
-        Ok(space.id)
+        Ok(Some(space.id))
+    }
+
+    /// File the chats this boot claimed before its registry had applied: their
+    /// rows carry a cwd and no project, and now the project can be told apart
+    /// from one the room already had ([`Self::space_for_path`]). Cheap and
+    /// idempotent — no deferred chat, nothing to do.
+    pub fn adopt_deferred_spaces(&self) -> Result<(), EngineError> {
+        if lock(&self.inner.deferred).is_empty() {
+            return Ok(());
+        }
+        if !self.registry_synced() {
+            return Ok(());
+        }
+        let deferred: Vec<String> = lock(&self.inner.deferred).drain().collect();
+        let device_id = self.inner.config.device_id.clone();
+        for chat_id in deferred {
+            let Some(chat) = self.read(|doc| doc.chat(&chat_id))? else {
+                continue;
+            };
+            if chat.device_id != device_id || chat.space_id.is_some() {
+                continue;
+            }
+            let Some(cwd) = chat.cwd.clone() else {
+                continue;
+            };
+            if projectless::is_projectless_cwd(Some(&cwd)) {
+                continue;
+            }
+            match self.space_for_path(&cwd)? {
+                Some(space_id) => {
+                    if self.mutate(|doc| doc.set_chat_space(&chat_id, &space_id)) {
+                        tracing::info!(chat_id, space_id, "spaces: deferred claim filed");
+                    }
+                }
+                // Lost the room again in between: keep it for the next pass.
+                None => {
+                    lock(&self.inner.deferred).insert(chat_id);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The chat's configured harness/model row, when present (RunRequest harness
@@ -1549,43 +1621,6 @@ impl WorkspaceHostInner {
         self.changed_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
-    /// The rows of other devices, dropped while this device is in no group.
-    ///
-    /// Being removed from a group is the relay's decision; this device
-    /// learns of it when the pairing refresh finds it out of the group. What
-    /// is left behind then are the group's rows — the other devices'
-    /// conversations and sessions — which are not this device's own work,
-    /// and which it has no business carrying into the next group it joins.
-    ///
-    /// The relay still holds them: a device that joins the group again gets
-    /// them back.
-    fn drop_foreign_rows(&self, doc: &mut RegistryDoc) -> bool {
-        let Some(source) = self
-            .config
-            .edge
-            .as_ref()
-            .and_then(|edge| edge.group_key_source())
-        else {
-            return false;
-        };
-        // A device that was never in a group has no other device's rows to
-        // drop; a device that is still in one keeps them.
-        if !source.group_scoped() || source.in_group() {
-            return false;
-        }
-        let dropped = doc.drop_foreign_rows(&self.config.device_id);
-        if dropped > 0 {
-            tracing::info!(
-                dropped,
-                "registry: this device is in no group; dropped the rows of other devices"
-            );
-            // The rows are gone from the replica: the snapshot has to record
-            // that, or they come back on the next start.
-            self.bump_changed();
-        }
-        dropped > 0
-    }
-
     fn publish(&self) {
         self.publish_lists(false);
     }
@@ -1644,12 +1679,13 @@ impl WorkspaceHostInner {
         let owns_sidebar = self.config.platform != nia_proto::CLOUD_PLATFORM;
         let mut published = lock(&self.published);
         let mut doc = lock(&self.reg);
-        // A device that is in no group shares nothing with anybody: the rows
-        // of other devices are the group's, and the group is not this
-        // device's any more. They leave this device's registry here — so the
-        // workspace shows this device's own work, and so a later pairing
-        // does not carry another device's rows into the next group.
-        self.drop_foreign_rows(&mut doc);
+        // A device that is in no group right now keeps the rows it already
+        // has. "Not in a group" is what an unreachable relay, a relay that
+        // lost its database on an upgrade, a user who unpaired, and a device
+        // removed by a peer all look like; none of them deletes data. Rows
+        // are stored per device id, and severing the association (either way)
+        // leaves the already-downloaded rows in place — the device just stops
+        // syncing. A later re-pair finds them again.
         // Each list is rebuilt only when a row of its kind changed since it
         // was last published; reads re-parse only the rows that changed
         // (`RegistryDoc` keeps them parsed). On a 5-device account the
@@ -1917,47 +1953,48 @@ impl WorkspaceHostInner {
     fn persist(&self, compact: bool) -> Result<usize, EngineError> {
         // Keep export and disk write serialized: an older background snapshot
         // must not overwrite an acknowledged migration's durable snapshot.
-        let mut doc = lock(&self.reg);
+        let mut base = lock(&self.registry_base);
         // Cleared before the export: a write after this point is a new one.
         let had_local = self.local_unsaved.swap(false, Ordering::AcqRel);
-        let mut base = lock(&self.registry_base);
         let failed = |error: nia_sync::StoreError| {
             EngineError::Other(format!("registry snapshot save failed: {error}"))
         };
+        // The replica is locked only long enough to take the snapshot, and
+        // again to record that it was saved: the write itself, and its fsync,
+        // run without it. A save must not make a person's write — or a read of
+        // their sidebar — wait for the disk.
         let saved = (|| -> Result<usize, EngineError> {
             if !compact
-                && let Some(state) = base.as_mut()
-                && state.delta_bytes < state.base_bytes.max(REGISTRY_DELTA_MIN_BUDGET)
-                && state.delta_rows < REGISTRY_DELTA_ROWS
-                && let Some(delta) = doc.delta_bytes()?
+                && base.as_ref().is_some_and(|state| {
+                    state.delta_bytes < state.base_bytes.max(REGISTRY_DELTA_MIN_BUDGET)
+                        && state.delta_rows < REGISTRY_DELTA_ROWS
+                })
             {
-                if self
-                    .store
-                    .append_row_delta(REGISTRY_DOC_ID, state.token, &delta)
-                    .map_err(failed)?
-                {
-                    state.delta_bytes += delta.len();
-                    state.delta_rows += 1;
-                    doc.mark_saved();
-                    return Ok(delta.len());
+                let (delta, mark) = {
+                    let doc = lock(&self.reg);
+                    (doc.delta_bytes()?, doc.unsaved_mark())
+                };
+                if let Some(delta) = delta {
+                    let token = base.as_ref().map_or(0, |state| state.token);
+                    if self
+                        .store
+                        .append_row_delta(REGISTRY_DOC_ID, token, &delta)
+                        .map_err(failed)?
+                    {
+                        lock(&self.reg).mark_saved_at(&mark);
+                        if let Some(state) = base.as_mut() {
+                            state.delta_bytes += delta.len();
+                            state.delta_rows += 1;
+                        }
+                        return Ok(delta.len());
+                    }
+                    // Another full write replaced the base: save whole.
+                } else {
+                    // Only a whole snapshot can record these changes.
+                    return self.save_registry_whole(&mut base);
                 }
-                // Another full write replaced the base: save whole.
             }
-            let bytes = doc.to_bytes()?;
-            let token = self
-                .store
-                .save_snapshot_base(REGISTRY_DOC_ID, &bytes)
-                .map_err(failed)?;
-            *base = Some(RegistryBase {
-                token,
-                base_bytes: bytes.len(),
-                delta_bytes: 0,
-                delta_rows: 0,
-            });
-            doc.mark_saved();
-            #[cfg(test)]
-            self.whole_saves.fetch_add(1, Ordering::Relaxed);
-            Ok(bytes.len())
+            self.save_registry_whole(&mut base)
         })();
         if saved.is_err() && had_local {
             self.local_unsaved.store(true, Ordering::Release);
@@ -1967,6 +2004,35 @@ impl WorkspaceHostInner {
             self.snapshot_saves.fetch_add(1, Ordering::Relaxed);
         }
         saved
+    }
+
+    /// The whole replica to disk, written outside its lock. The snapshot is
+    /// taken under it; `mark_saved_at` then clears only what that snapshot
+    /// carried, so writes made while the disk was writing stay owed.
+    fn save_registry_whole(
+        &self,
+        base: &mut Option<RegistryBase>,
+    ) -> Result<usize, EngineError> {
+        let (bytes, mark) = {
+            let doc = lock(&self.reg);
+            (doc.to_bytes()?, doc.unsaved_mark())
+        };
+        let token = self
+            .store
+            .save_snapshot_base(REGISTRY_DOC_ID, &bytes)
+            .map_err(|error| {
+                EngineError::Other(format!("registry snapshot save failed: {error}"))
+            })?;
+        *base = Some(RegistryBase {
+            token,
+            base_bytes: bytes.len(),
+            delta_bytes: 0,
+            delta_rows: 0,
+        });
+        lock(&self.reg).mark_saved_at(&mark);
+        #[cfg(test)]
+        self.whole_saves.fetch_add(1, Ordering::Relaxed);
+        Ok(bytes.len())
     }
 
     /// Presence heartbeat — a memory-only frame on the room, never a row write.
@@ -3075,16 +3141,21 @@ mod tests {
         assert_eq!(linked_worktree_root(&odd), None);
     }
 
-    /// A device that was removed from its group keeps only its own rows: the
-    /// other devices' conversations and sessions are the group's, and the
-    /// group is not this device's any more.
+    /// A device that is not in a group keeps the rows it already loaded.
+    ///
+    /// "Not in a group" covers a relay that is down, a relay that lost its
+    /// database on an upgrade, a device that was unpaired, and a device a peer
+    /// removed. None of those deletes data: the peers' chats and sessions stay
+    /// on this device (rows are stored per device id, and severing the
+    /// association is not a delete — the user asked for exactly that). A later
+    /// re-pair finds them again.
     #[tokio::test]
-    async fn a_device_in_no_group_shows_only_its_own_rows() {
+    async fn a_device_that_is_in_no_group_keeps_the_rows_it_already_has() {
         use super::*;
         use serde_json::json;
 
-        /// A device that was removed from its group: its workspace is a
-        /// group's, and it is not in one.
+        /// A device that is not in a group: its workspace is a group's, and
+        /// the relay has no group for it right now.
         #[derive(Debug)]
         struct Ungrouped;
         impl nia_sync::cipher::GroupKeySource for Ungrouped {
@@ -3152,17 +3223,116 @@ mod tests {
         let ids: Vec<String> = chats.borrow().iter().map(|c| c.id.clone()).collect();
         assert!(ids.contains(&"mine".to_string()), "this device's own chat is there");
         assert!(
-            !ids.contains(&"theirs".to_string()),
-            "the other device's chat is not: it left with the group"
+            ids.contains(&"theirs".to_string()),
+            "the other device's chat is kept: a relay that is down is not an unpairing"
         );
         assert!(
-            host.watch_session_rows().borrow().is_empty(),
+            !host.watch_session_rows().borrow().is_empty(),
             "and the other device's session with it"
         );
         assert_eq!(
             lock(&host.inner.reg).pending_ops_len(),
             queued_before,
-            "nothing is written to the relay: this is the end of a membership, not a delete"
+            "nothing is written to the relay: keeping rows is a local decision, not a delete"
+        );
+    }
+
+    fn space_at(id: &str, device_id: &str, path: &str, created_ms: i64) -> nia_proto::Space {
+        nia_proto::Space {
+            id: id.into(),
+            device_id: device_id.into(),
+            path: path.into(),
+            name: None,
+            git_detected: false,
+            git_checked_at: None,
+            checkout_id: None,
+            repository_id: None,
+            github_repo: None,
+            icon: None,
+            created_at: chrono::DateTime::from_timestamp_millis(created_ms).unwrap_or_default(),
+        }
+    }
+
+    /// A boot whose registry hasn't applied yet can't tell a folder with no
+    /// project from one whose project the other devices already have: claiming
+    /// there minted a second row for one folder (2026-12-09). The claim files
+    /// the chat without a project instead, and adopting it waits for the room.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claim_before_the_registry_applies_mints_no_project() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let host = WorkspaceHost::open(
+            Arc::new(DocsStore::open(dir.path()).unwrap()),
+            WorkspaceHostConfig {
+                device_id: "test-device".into(),
+                device_name: "Test device".into(),
+                platform: "macos".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                // Unreachable edge: the room never applies this boot.
+                edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
+                local_only: false,
+            },
+        )
+        .unwrap();
+        assert!(!host.registry_synced(), "the room is out of reach by construction");
+
+        host.claim_chat("chat-1", Some("/srv/app")).unwrap();
+
+        assert!(
+            host.read_spaces().unwrap().is_empty(),
+            "no project minted on a replica that hasn't heard from the room"
+        );
+        let chat = host.chat("chat-1").unwrap().expect("the claimed row");
+        assert_eq!(chat.cwd.as_deref(), Some("/srv/app"));
+        assert_eq!(chat.space_id, None, "filed once the registry applies");
+
+        // Still unsynced: adopting changes nothing and keeps the chat waiting.
+        host.adopt_deferred_spaces().unwrap();
+        assert!(host.read_spaces().unwrap().is_empty());
+        assert_eq!(host.chat("chat-1").unwrap().unwrap().space_id, None);
+    }
+
+    /// The registry already holds one folder twice (a claim from an earlier
+    /// boot, then the room's row): every reader sees one project, the host's
+    /// own create adds nothing, and a claim joins the row that stands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_the_registry_holds_twice_stays_one_project() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let host = WorkspaceHost::open(
+            Arc::new(DocsStore::open(dir.path()).unwrap()),
+            WorkspaceHostConfig {
+                device_id: "test-device".into(),
+                device_name: "Test device".into(),
+                platform: "macos".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        host.mutate(|doc| {
+            doc.upsert_space(&space_at("older", "test-device", "/srv/app", 1_000))
+                .unwrap();
+            doc.upsert_space(&space_at("newer", "test-device", "/srv/app", 2_000))
+                .unwrap();
+        });
+
+        let spaces = host.read_spaces().unwrap();
+        assert_eq!(spaces.len(), 1, "one folder, one project");
+        assert_eq!(spaces[0].id, "older");
+
+        // The host's own create is the no-op backstop it always was.
+        host.create_space("third", "test-device", "/srv/app", None, false).unwrap();
+        assert_eq!(host.read_spaces().unwrap().len(), 1);
+
+        // A new session joins the row that stands, not its copy.
+        host.claim_chat("chat-1", Some("/srv/app")).unwrap();
+        assert_eq!(
+            host.chat("chat-1").unwrap().unwrap().space_id.as_deref(),
+            Some("older")
         );
     }
 }

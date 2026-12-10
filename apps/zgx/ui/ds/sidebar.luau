@@ -101,6 +101,9 @@ export type Session = {
 	rank: number?,
 	-- An archived one's project, by its id (the rest are under theirs).
 	project: string?,
+	-- A draft: the new page's words, left behind (no chat yet: it wears a
+	-- draft's mark where a chat's state and agent would be).
+	draft: boolean?,
 }
 export type PullRequest = { number: number, state: ("open" | "merged" | "closed" | "draft")?, title: string? }
 -- (`src`: its own artwork, a picture chosen for it or its favicon, in place
@@ -1588,6 +1591,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				end,
 				extra = {
 					if s.pr then ui.show(details.pr, pr_badge(s.pr)) else ui.div { shrink = 0 },
+					SessionRow.draft(function(): boolean
+						return cur().draft == true
+					end),
 					subagents_pill(function(): number
 						return cur().subagents or 0
 					end),

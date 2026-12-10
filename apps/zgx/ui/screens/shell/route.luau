@@ -680,6 +680,15 @@ function M.choose_project(id: string?)
 	chosen:set(id)
 end
 
+-- The new chat this window's own (⌘⇧N, and the palette's "New chat"): in the
+-- project it is in (the chat open's, or the one the new chat's composer
+-- picked), in none where it is in none. Not where the list is narrowed to, as
+-- a new chat asked for in no project starts.
+function M.new_chat_here()
+	local project = M.project:peek()
+	M.new_chat(if project then project.id else "none", if project then project.device else nil)
+end
+
 local function reopened(): string
 	local list: any = (require :: any)("@app/screens/shell/settings")
 	local shown = settings_page:peek()

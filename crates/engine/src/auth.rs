@@ -12,12 +12,22 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::EngineError;
 use nia_rpc::TokenError;
+
+/// How long the pairing status may wait for the relay.
+///
+/// The relay is asked three times (attest, collect a wrapped key, list the
+/// peers) and each call carries its own timeout, so a relay that is down
+/// could hold the answer for a minute and a half. Ten seconds is generous
+/// for a relay that answers (it takes a few hundred milliseconds) and short
+/// enough that the pairing panel never looks stuck.
+const PAIRING_STATUS_DEADLINE: Duration = Duration::from_secs(10);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -265,9 +275,31 @@ impl Auth {
 
     /// Local pairing state, collecting any wrapped key / membership the relay
     /// holds for this device (how a joiner learns it was approved).
+    ///
+    /// The relay is asked three times (attest, collect a wrapped key, list
+    /// the peers) and each call has its own timeout, so a relay that is down
+    /// could hold this for a minute and a half — the pairing panel would sit
+    /// there doing nothing. This device's own state is worth more than an
+    /// error that arrives a minute later, so the wait is bounded and the
+    /// local answer is what comes back.
     pub async fn pairing_status(&self) -> Result<crate::pairing::PairingStatus, EngineError> {
         let pairing = self.pairing_service()?;
-        let status = pairing.sync().await.map_err(crate::pairing::engine_error)?;
+        let status = match tokio::time::timeout(PAIRING_STATUS_DEADLINE, pairing.sync()).await
+        {
+            Ok(Ok(status)) => status,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "pairing: the relay did not answer; this device's own state is the answer");
+                let mut status = pairing.status();
+                status.relay_reachable = false;
+                status
+            }
+            Err(_) => {
+                tracing::debug!("pairing: the relay did not answer in time; this device's own state is the answer");
+                let mut status = pairing.status();
+                status.relay_reachable = false;
+                status
+            }
+        };
         self.announce_pairing();
         Ok(status)
     }
@@ -325,11 +357,42 @@ impl Auth {
     }
 
     /// Leave the group on this device (the identity and local data stay).
-    pub fn pairing_unpair(&self) -> Result<(), EngineError> {
+    ///
+    /// The local half lands first and the call returns: clearing the group
+    /// must never wait on the relay. Telling the relay runs detached
+    /// afterwards — leaving the group *is* a relay interaction, so a local
+    /// runtime tells the relay too (decided 2026-12-09); what it must never
+    /// do is let the relay decide how or when the leave finishes. An
+    /// unreachable relay costs a warning, nothing else.
+    pub async fn pairing_unpair(&self) -> Result<(), EngineError> {
         let pairing = self.pairing_service()?;
         pairing.unpair().map_err(crate::pairing::engine_error)?;
         self.announce_pairing();
+        self.notify_leave_in_background();
         Ok(())
+    }
+
+    /// Tell the relay this device left, on its own task.
+    ///
+    /// Best effort by design: no retry queue, no blocking the caller, and the
+    /// request needs no group id (the device's own auth is enough), so it is
+    /// safe to run after the group is already gone from this device. A relay
+    /// that is down or slow — a local runtime's relay often is — only costs a
+    /// warning. This is the one online write a local runtime is allowed to
+    /// make: leaving the group is exactly a conversation with the relay, and
+    /// it must stay a conversation that cannot slow the local leave down.
+    fn notify_leave_in_background(&self) {
+        let Some(pairing) = self.inner.pairing.clone() else {
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            if let Err(error) = pairing.notify_leave().await {
+                tracing::warn!(%error, "pairing: the relay did not record this device's leave");
+            }
+        });
     }
 
     /// Whether this device keeps its chats local while signed in
@@ -399,6 +462,11 @@ impl Auth {
             self.inner
                 .token_tx
                 .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+            // Tell the relay the device is leaving so another device then
+            // learns it is gone — detached, after the local leave, so a relay
+            // that is down or slow changes nothing here (decided 2026-12-09:
+            // even a local runtime tells the relay, it just never waits on it).
+            self.notify_leave_in_background();
         }
     }
 }
