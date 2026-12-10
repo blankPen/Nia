@@ -3856,6 +3856,16 @@
       "cancel": "Cancel"
     },
     "tickets_row": "Tickets",
-    "panel_tab": "Settings"
+    "panel_tab": "Settings",
+    "menu": {
+      "settings": "Bot settings…",
+      "pause": "Pause bot",
+      "resume": "Resume bot",
+      "copy_path": "Copy path",
+      "copy_path_none": "Nowhere yet",
+      "unread": "Mark as unread",
+      "mute": "Mute notifications",
+      "delete": "Delete bot"
+    }
   }
 }

@@ -3856,6 +3856,16 @@
       "cancel": "取消"
     },
     "tickets_row": "工单",
-    "panel_tab": "设置"
+    "panel_tab": "设置",
+    "menu": {
+      "settings": "Bot 设置…",
+      "pause": "暂停 bot",
+      "resume": "恢复 bot",
+      "copy_path": "复制路径",
+      "copy_path_none": "还没有路径",
+      "unread": "标记为未读",
+      "mute": "静音通知",
+      "delete": "删除 bot"
+    }
   }
 }

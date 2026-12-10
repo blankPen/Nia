@@ -686,6 +686,23 @@ if lanes_card then
 	lanes_card.opener = M.open_lane_tab
 end
 
+-- A Bot's settings in front, for its own chat's panel (a tab that is always
+-- there: opened where it isn't yet, then chosen).
+function M.open_bot_tab(session: string, bot: string)
+	local k = state.key(session, nil)
+	if not k then
+		return
+	end
+	local id = state.ensure(k, "bot", { bot = bot })
+	if id then
+		state.activate(k, id)
+	end
+	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+	if set_files then
+		set_files(true)
+	end
+end
+
 -- What a tab's menu has after Close and its kin: a side chat's, the
 -- sidebar's menu for its chat (rename, copy, archive, delete), once it's
 -- made; none for the rest (a subagent's has nothing of its own to do).
@@ -848,13 +865,18 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		let_go(tab)
 	end
+	-- A tab that is not the person's to close: a Bot's settings, there for as
+	-- long as its chat is (it goes when the Bot does).
+	local function fixed(tab: Tab): boolean
+		return tab.kind == "bot"
+	end
 	local function close(id: string)
 		local k = key:peek()
 		if not k then
 			return
 		end
 		local tab = state.find(k, id)
-		if not tab then
+		if not tab or fixed(tab) then
 			return
 		end
 		local title, dirty = title_of(tab)
@@ -1000,21 +1022,22 @@ M.Panel = ui.component(function(props: Props): Node
 			ring = "$radius.lg",
 			shrink = 0,
 			items = function(): { any }
-				local entries: { any } = {
-					-- (Strings: the menu types ahead through them.)
-					{ label = ui.t("panel.tab.close"):get(), icon = "close-thin", shortcut = "cmd+w", on_select = function()
+				local entries: { any } = {}
+				-- (A Bot's settings is not closed, so it offers no Close.)
+				if not fixed(tab) then
+					table.insert(entries, { label = ui.t("panel.tab.close"):get(), icon = "close-thin", shortcut = "cmd+w", on_select = function()
 						close(id)
-					end },
-					{ label = ui.t("panel.tab.close_others"):get(), on_select = function()
-						close_many(others(nil))
-					end },
-					{ label = ui.t("panel.tab.close_left"):get(), on_select = function()
-						close_many(others("left"))
-					end },
-					{ label = ui.t("panel.tab.close_right"):get(), on_select = function()
-						close_many(others("right"))
-					end },
-				}
+					end })
+				end
+				table.insert(entries, { label = ui.t("panel.tab.close_others"):get(), on_select = function()
+					close_many(others(nil))
+				end })
+				table.insert(entries, { label = ui.t("panel.tab.close_left"):get(), on_select = function()
+					close_many(others("left"))
+				end })
+				table.insert(entries, { label = ui.t("panel.tab.close_right"):get(), on_select = function()
+					close_many(others("right"))
+				end })
 				local more = M.tab_menu(tab)
 				if #more > 0 then
 					table.insert(entries, { separator = true })
@@ -1138,7 +1161,7 @@ M.Panel = ui.component(function(props: Props): Node
 					items = "center",
 					justify = "center",
 					ui.presence(function(): string
-						if hovered:get() then
+						if hovered:get() and not fixed(tab) then
 							return "close"
 						elseif dirty() then
 							return "dirty"

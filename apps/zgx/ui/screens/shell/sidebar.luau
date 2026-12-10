@@ -1362,6 +1362,50 @@ local function ask_delete(ids: { string })
 	end
 end
 
+-- A Bot's main chat's menu (Orca's, as the card's): rename it, its own
+-- settings, pausing the Bot, copying where it works, marking it unread, its
+-- notifications, and taking the Bot away. No archive and no delete of the
+-- chat: the chat goes with the Bot, and only the Bot can be deleted.
+local function bot_menu(chat: sessions.Chat, bot: bots.BotSummary): { any }
+	local paused = bot.paused == true
+	local function call(method: string, params: any)
+		bots.call(method, params):after(function()
+			bots.refresh()
+		end, function()
+			ds.toast.show { title = ui.t("bots.settings.toast_save"):get(), tone = "danger" }
+		end)
+	end
+	return {
+		{ label = locale.s("common.rename"), icon = "pen", on_select = function()
+			M.rename(chat.id)
+		end },
+		{ label = ui.t("bots.menu.settings"):get(), icon = "settings-minimalistic", on_select = function()
+			require("@app/screens/panel").open_bot_tab(chat.id, bot.id)
+		end },
+		{ label = ui.t(if paused then "bots.menu.resume" else "bots.menu.pause"):get(), icon = if paused then "action-play" else "stop", on_select = function()
+			call("UpdateBot", { botId = bot.id, paused = not paused })
+		end },
+		{ separator = true },
+		{ label = ui.t("bots.menu.copy_path"):get(), icon = "copy", disabled = if chat.cwd then nil else ui.t("bots.menu.copy_path_none"):get(), on_select = function()
+			if chat.cwd then
+				ui.clipboard.write(chat.cwd)
+			end
+		end },
+		{ label = ui.t("bots.menu.unread"):get(), icon = "chat-round-line", on_select = function()
+			local m = table.clone(shared.marked:peek())
+			m[chat.id] = true
+			shared.marked:set(m)
+		end },
+		{ label = ui.t("bots.menu.mute"):get(), icon = "bell", disabled = ui.t("bots.settings.soon"):get(), on_select = function() end },
+		{ separator = true },
+		{ label = ui.t("bots.menu.delete"):get(), icon = "trash-bin-minimalistic", danger = true, on_select = function()
+			bot_delete:set({ id = bot.id, name = bot.name })
+		end },
+	}
+end
+local bot_delete = ui.state("shell_bot_delete", nil :: { id: string, name: string }?)
+local bot_deleting = ui.state("shell_bot_deleting", false)
+
 -- A session's menu, as the gallery's (Nia's sidebar chat menu): rename,
 -- pin, copy, move into one of your sections, archive (kept: Settings →
 -- Archived lists it), delete (for good, asked once more); then plugins'
@@ -1385,6 +1429,14 @@ local function menu_of(wanted: { string }): { any }?
 		return nil
 	end
 	local one = if #ids == 1 then chats[1] else nil
+	-- (A Bot's own chat's: the Bot's menu, not a chat's.)
+	if one then
+		for _, bot in bots.bots:get() do
+			if bot.homeChatId == one.id then
+				return bot_menu(one, bot)
+			end
+		end
+	end
 	-- (A side chat's: without what doesn't apply to it.)
 	local side = one ~= nil and is_side(one.id)
 	local pinned = all_in(ids, shared.places:peek().pinned)
@@ -1797,6 +1849,41 @@ local sidebar_pages = ui.computed(function(): { any }
 	return out
 end)
 
+-- A Bot taken away, asked once: its folder and its ledger row go; the
+-- tickets it opened and the chats they ran in stay.
+local function bot_dialog(): Node
+	local open = ui.computed(function(): boolean
+		return bot_delete:get() ~= nil
+	end)
+	return ds.Dialog {
+		open = open,
+		title = ui.t("bots.settings.remove_title"):get(),
+		size = "sm",
+		tone = "danger",
+		body = ui.t("bots.settings.remove_body"):get(),
+		confirm = {
+			label = ui.t("bots.settings.remove_confirm"):get(),
+			busy = bot_deleting,
+			on_click = function()
+				local which = bot_delete:peek()
+				if which == nil then
+					return
+				end
+				bot_deleting:set(true)
+				bots.call("DeleteBot", { botId = which.id }):after(function()
+					bot_deleting:set(false)
+					bot_delete:set(nil)
+					bots.refresh()
+				end, function()
+					bot_deleting:set(false)
+					ds.toast.show { title = ui.t("bots.settings.toast_remove"):get(), tone = "danger" }
+				end)
+			end,
+		},
+		cancel = ui.t("bots.settings.cancel"):get(),
+	}
+end
+
 M.Sidebar = ui.component(function(props: Props): Node
 	-- (Made again, a reload: no row is rested on yet.)
 	if not props.island then
@@ -1928,6 +2015,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 	table.insert(holder, bar)
 	table.insert(holder, rename_dialog())
 	table.insert(holder, delete_dialog())
+	table.insert(holder, bot_dialog())
 	table.insert(holder, sleep_dialog())
 	table.insert(holder, project_dialogs())
 	return ui.div(holder)
