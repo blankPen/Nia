@@ -222,14 +222,19 @@ export type Props = {
 	-- cargo attachments), and how a cargo chip becomes an inline chip on drag.
 	atoms: State<{ ComposerAtoms.AtomEntry }>?,
 	cargo_chip: ((item: cargo.Item) -> ComposerAtoms.ChipSpec?)?,
+	-- The editor's atoms as they change (a chip added, deleted, undone):
+	-- whatever the caller keeps beside them hears it.
+	on_atoms: ((change: any) -> ())?,
 	-- Text pasted in: true takes it (the caller made a chip of it).
 	on_paste_text: ((text: string) -> boolean)?,
 	-- A paste with no text (a picture on the clipboard): the caller's to
-	-- read, true taking it. Files copied in a file manager go to
+	-- read, true taking it; `at` is the caret it was pasted at, as bytes
+	-- (nil when the composer couldn't say). Files copied in a file
+	-- manager go to
 	-- `on_paste_files` (the caller's to copy them into a folder of its own
 	-- first, so they're still there when the message goes), or to
 	-- `on_files` where the caller has none.
-	on_paste_image: (() -> boolean)?,
+	on_paste_image: ((at: number?) -> boolean)?,
 	on_paste_files: ((files: { any }) -> ())?,
 	-- Files dropped on the pill.
 	on_files: ((files: { any }) -> ())?,
@@ -2131,6 +2136,7 @@ return ui.component(function(props: Props): Node
 				ref = field,
 				value = value,
 				atoms = props.atoms,
+				on_atoms = props.on_atoms,
 				atom_style = if props.atoms
 					then { bg = "$nia.chip.bg", color = "$text.primary", padding = { 2, 7, 2.4 }, radius = 5 }
 					else nil,
@@ -2263,7 +2269,17 @@ return ui.component(function(props: Props): Node
 						return props.on_paste_text(e.text)
 					end
 					if e.text == nil and props.on_paste_image then
-						return props.on_paste_image()
+						-- (Where the caret was: a pasted picture's chip goes
+						-- there, as any editor puts what's pasted into it.)
+						local at = nil
+						local el = field:peek()
+						if el then
+							local _, caret = el:selection_bytes()
+							if type(caret) == "number" then
+								at = caret
+							end
+						end
+						return props.on_paste_image(at)
 					end
 					return false
 				end,

@@ -2262,6 +2262,16 @@ ui.command {
 		require("@app/screens/chat/shared").mention_chat("s1")
 	end,
 }
+-- A picture pasted with the clipboard (⌘V's own path, the host's write-out
+-- stubbed above): carried, and chipped in this chat's draft where the caret
+-- was, as screens/chat/composer's `on_paste_image` has it.
+ui.command {
+	id = "paste_picture",
+	title = "Paste a picture",
+	run = function()
+		require("@app/screens/chat/shared").paste_image("assets/favicons/zgx.png")
+	end,
+}
 for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9" } do
 	ui.command {
 		id = `go_{id}`,
