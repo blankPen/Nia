@@ -113,7 +113,7 @@ export type PullRequest = { number: number, state: ("open" | "merged" | "closed"
 -- `details.empty_projects` off, not listed at all. A project with none at
 -- all, just added, isn't: a new chat starts in it. `unused` says so, and it's
 -- listed with the rest, until `details.empty_projects` is off.)
-export type Project = { id: string, name: string, hue: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
+export type Project = { id: string, name: string, hue: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, flat: boolean?, sessions: { Session } }
 -- You: your name, and an id your avatar is drawn from.
 export type User = { id: string?, name: string, avatar: string? }
 -- How its sessions are grouped (Nia's Organize), as a key: its levels
@@ -2101,6 +2101,12 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local groups = level_groups(levels[1], nil, "")
 			if levels[2] then
 				for _, g in groups do
+					-- (A project that says it isn't split — the Bots, one section
+					-- wherever their chats were started — keeps its sessions.)
+					local p = if g.project then ix.by_project[g.project] else nil
+					if p and p.flat then
+						continue
+					end
 					local subset: { [string]: boolean } = {}
 					for _, s in listed(g.sessions) do
 						subset[s.id] = true

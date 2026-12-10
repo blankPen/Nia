@@ -534,7 +534,14 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	-- The Bots' fold: one group above the projects, holding every Bot's main
 	-- chat (a Bot's own chat stands under it, wherever its project would put
 	-- it). Its header's "+" makes a Bot.
-	local bot_group: ds.SidebarProject = { id = BOTS_GROUP, name = ui.t("bots.title"):get(), icon = "bot", sessions = {} }
+	local bot_group: ds.SidebarProject = {
+		id = BOTS_GROUP,
+		name = ui.t("bots.title"):get(),
+		icon = "bot",
+		-- (One section, whatever device each chat was started on.)
+		flat = true,
+		sessions = {},
+	}
 	local bot_of: { [string]: ds.SidebarProject } = {}
 	for _, bot in bots.bots:get() do
 		if bot.homeChatId then

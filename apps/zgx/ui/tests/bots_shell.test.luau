@@ -54,3 +54,25 @@ test("bots: the fold folds its Bots away, and the way back is the header", funct
 	-- (Folded, its chats are away; the page is not opened — a fold, not a route.)
 	expect(app:state("shell_route_path")).to_be("/")
 end)
+
+test("bots: one Bots section, whatever device its chats were started on", function()
+	local app = open()
+	app:set_state("bots", {
+		state = "ready",
+		bots = {
+			{ id = "bot_1", name = "Keeper", homeChatId = "a1" },
+			{ id = "bot_2", name = "Scribe", homeChatId = "b1" },
+		},
+	} :: any)
+	app:frames(40)
+	-- (The two chats run on different devices; the section stays one.)
+	local heads = 0
+	for line in app:tree(SIDE):gmatch("[^\n]+") do
+		if line:find(' button "Bots"', 1, true) then
+			heads = heads + 1
+		end
+	end
+	expect(heads).to_be(1)
+	expect(top(app, "Fix the build") < top(app, "Atlas")).to_be(true)
+	expect(top(app, "Ship the release") < top(app, "Atlas")).to_be(true)
+end)
