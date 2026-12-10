@@ -6,7 +6,11 @@
 -- What draws reads `material.see_through()`: frosted, unless the system
 -- asks for no transparency (macOS's Reduce transparency; Windows'
 -- Transparency effects off, which the host reports, src/transparency.rs),
--- when every glass turns solid whatever the setting says.
+-- or the window is in the Mac's own full screen (nothing behind it worth
+-- blurring; src/main.rs takes the window's glass away with it), when every
+-- glass turns solid whatever the setting says.
+
+local locale = require("@self/locale")
 
 local prefers = require("@self/prefers")
 
@@ -69,18 +73,46 @@ local system_solid: State<boolean>? = if ok then shared :: any else nil
 local ok_blur, popups_blur = pcall(ui.shared, "system.popups_blur", true)
 local menus_blur: State<boolean>? = if ok_blur then popups_blur :: any else nil
 
+-- Whether the window fills the screen (macOS's own full screen: the green
+-- button, ⌃⌘F, Mission Control), as the host says (src/main.rs
+-- `window_full_screen`, `ui.window` `full_screen`); nil where it doesn't.
+-- (Maximized is not full screen: the glass stays.)
+local ok_screen, screen = pcall(function(): any
+	return (ui :: any).window.full_screen
+end)
+local full_screen: State<boolean>? = if ok_screen then screen :: any else nil
+
+-- The setting and the system's own word on glass, which every glass follows.
+local function wished(): boolean
+	return M.frosted:get() and not prefers.reduced_transparency:get() and not (system_solid ~= nil and system_solid:get())
+end
+
 -- Whether glass shows what's behind it: read where a surface picks its
 -- tint and blur, in a binding (it follows the setting and the system).
 function M.see_through(): boolean
-	return M.frosted:get() and not prefers.reduced_transparency:get() and not (system_solid ~= nil and system_solid:get())
+	return wished() and not M.in_full_screen()
+end
+
+-- The window's full screen, where it means no glass: a window filling the
+-- screen has nothing behind it but the desktop's blur, so every glass turns
+-- solid there, as Reduce transparency makes it. The Mac's alone (Windows and
+-- Linux keep the glass their hosts draw them), and the system's word on the
+-- window (`ui.window` `full_screen`, a maximized window counted apart).
+function M.in_full_screen(): boolean
+	if full_screen == nil or locale.platform() ~= "macos" then
+		return false
+	end
+	return full_screen:get() == true
 end
 
 -- The same for the menus' glass (ds/glass `menu`: menus, popovers, tooltips,
 -- hover cards, toasts), which stands in popups of its own: solid, too,
 -- where a popup can't blur (translucent with nothing blurred, what's behind
--- shows through sharp).
+-- shows through sharp). Full screen leaves them frosted, as the Mac's own
+-- menus stand over a full-screen app: they stand in front of the window,
+-- not the desktop.
 function M.menus_see_through(): boolean
-	return M.see_through() and not (menus_blur ~= nil and menus_blur:get() == false)
+	return wished() and not (menus_blur ~= nil and menus_blur:get() == false)
 end
 
 -- A fill that follows `see_through()`: `tint` frosted, `solid` opaque (`bg =

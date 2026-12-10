@@ -1137,10 +1137,29 @@ fn serve_with(
             told.set(Value::from(if square { 0. } else { radius.get() }));
         })
     });
-    let keep = RefCell::new(Some((host, devtools, commands, corner)));
+    // The window's glass, taken away while the window fills the screen (the
+    // Mac's own full screen: `fullscreen`, which a maximized window is not):
+    // a window over the whole screen has the desktop's blur alone behind it
+    // and nothing worth blurring, so it goes solid with the scripts
+    // (ui/ds/material.luau `in_full_screen`), and gets its glass back on
+    // leaving. macOS's alone.
+    let glass = cfg!(target_os = "macos").then(|| {
+        let fullscreen = cx.window_info.fullscreen.clone();
+        let window = cx.window.clone();
+        let mut shown = Some(fullscreen.with_untracked(|full| *full));
+        cx.ui.runtime.effect(move || {
+            let full = fullscreen.get();
+            if shown == Some(full) {
+                return;
+            }
+            shown = Some(full);
+            window.set_glass(if full { None } else { Some(nia_glass()) });
+        })
+    });
+    let keep = RefCell::new(Some((host, devtools, commands, corner, glass)));
     cx.on_closed(move || {
         reloading.borrow_mut().take();
-        if let Some((host, devtools, commands, corner)) = keep.borrow_mut().take() {
+        if let Some((host, devtools, commands, corner, glass)) = keep.borrow_mut().take() {
             // The scripts' last word before what they saved is written: a
             // save still waiting on a timer (the new chat's draft,
             // ui/screens/chat/shared.luau) goes now, as no timer fires
@@ -1151,6 +1170,7 @@ fn serve_with(
             drop(devtools);
             drop(commands);
             drop(corner);
+            drop(glass);
         }
     });
     handle
