@@ -191,7 +191,7 @@ local function card(): Node
 		ui.row {
 			w_full = true,
 			gap = "$space.3",
-			align = "center",
+			items = "center",
 			pt = "$space.2",
 			pb = "$space.2",
 			pl = "$space.3",
@@ -200,7 +200,7 @@ local function card(): Node
 				kind = "sunken",
 				w = 36,
 				h = 36,
-				align = "center",
+				items = "center",
 				justify = "center",
 				ds.Icon { name = "bot", size = 20, color = "$text.secondary" },
 			},
@@ -216,6 +216,7 @@ local function agent_rows(): Node
 		ds.Settings.Row {
 			icon = "bot",
 			label = ui.t("bots.settings.harness"):get(),
+			truncate = true,
 			control = ds.Select {
 				value = harness,
 				options = (function(): { { value: string, label: string } }
@@ -236,6 +237,7 @@ local function agent_rows(): Node
 		ds.Settings.Row {
 			icon = "shield-check",
 			label = ui.t("bots.settings.access"):get(),
+			truncate = true,
 			control = ds.Select {
 				value = access,
 				options = access_options(),
@@ -283,6 +285,7 @@ local function item_rows(): Node
 		ds.Settings.Row {
 			icon = "list",
 			label = ui.t("bots.settings.concurrency"):get(),
+			truncate = true,
 			description = ui.t("bots.settings.concurrency_hint"):get(),
 			control = ds.Select {
 				value = concurrency,
@@ -298,6 +301,7 @@ local function item_rows(): Node
 		ds.Settings.Row {
 			icon = "list",
 			label = ui.t("bots.settings.open_tickets"):get(),
+			truncate = true,
 			description = ui.t("bots.settings.open_tickets_hint"):get(),
 			control = ds.Select {
 				value = open_tickets,
@@ -328,29 +332,35 @@ local function soul_rows(): Node
 				end,
 			},
 		},
-		ui.show(editing_soul, ui.column {
+		ui.show(editing_soul, ds.Surface {
+			kind = "sunken",
 			w_full = true,
-			pb = "$space.2",
-			ds.TextArea {
-				value = soul,
-				rows = 8,
-				placeholder = ui.t("bots.settings.soul_hint"):get(),
-				on_submit = function()
-					save()
-				end,
-			},
-			ui.row {
+			ui.column {
+				w_full = true,
 				gap = "$space.2",
-				justify = "end",
-				pt = "$space.2",
-				ds.Button {
-					ui.t("bots.settings.save"):get(),
-					tone = "primary",
-					size = "sm",
-					busy = saving,
-					on_click = function()
+				p = "$space.3",
+				ds.TextArea {
+					value = soul,
+					w_full = true,
+					rows = 8,
+					placeholder = ui.t("bots.settings.soul_hint"):get(),
+					on_submit = function()
 						save()
 					end,
+				},
+				ui.row {
+					w_full = true,
+					gap = "$space.2",
+					justify = "end",
+					ds.Button {
+						ui.t("bots.settings.save"):get(),
+						tone = "primary",
+						size = "sm",
+						busy = saving,
+						on_click = function()
+							save()
+						end,
+					},
 				},
 			},
 		}),

@@ -4,7 +4,7 @@
 -- through and the confirm key makes it.
 
 local function open_wizard(): any
-	local app = mount("bots_fixture.luau")
+	local app = mount("bots_wizard_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
 	app:click('role:button "New Bot"')

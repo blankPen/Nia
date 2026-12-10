@@ -1,7 +1,10 @@
--- The Bots in the sidebar: one fold above the projects holding every Bot's
--- main chat (its header folds them away, its "+" makes a Bot), and the row
--- under them that opens the tickets' board and the inbox. On the shell in
--- ui/shell_fixture.luau.
+-- The Bots in the sidebar, as Orca keeps them: a line of their own above the
+-- projects saying "Bots", a "+" at its right that makes a Bot, and under it
+-- each Bot's card (its face, its name, a line of what it is for). Choosing a
+-- card opens that Bot's main chat, which is not listed again below.
+--
+-- And the row under them that opens the tickets' board and the inbox. On the
+-- shell in ui/shell_fixture.luau.
 
 local SIDE = "#shell-sidebar"
 
@@ -33,46 +36,36 @@ test("bots: the tickets' row opens the board, where the chats were", function()
 	expect((app:tree("#shell-page"):match("[^\n]+")) :: string).to_contain(" hidden")
 end)
 
-test("bots: a Bot's main chat stands in the Bots fold, ahead of the projects", function()
+test("bots: a Bot is a card above the projects, and its chat is not listed twice", function()
 	local app = open()
 	app:set_state("bots", { state = "ready", bots = { { id = "bot_1", name = "Keeper", homeChatId = "a1" } } } :: any)
 	app:frames(40)
-	-- Its main chat, gathered above the projects it would otherwise stand in.
-	expect(top(app, "Bots") < top(app, "Fix the build")).to_be(true)
-	expect(top(app, "Fix the build") < top(app, "Atlas")).to_be(true)
+	-- (Its card stands above the projects; its chat is that card's, not a row
+	-- of Atlas's.)
+	expect(top(app, "Keeper") < top(app, "Atlas")).to_be(true)
+	expect(app:tree(SIDE):find(' button "Fix the build"', 1, true)).to_be(nil)
 	-- (A chat no Bot owns stays where its project puts it.)
 	expect(top(app, "Write the docs") > top(app, "Atlas")).to_be(true)
 end)
 
-test("bots: the fold folds its Bots away, and the way back is the header", function()
+test("bots: the Bots line folds its cards away, and the way back is the line", function()
 	local app = open()
 	app:set_state("bots", { state = "ready", bots = { { id = "bot_1", name = "Keeper", homeChatId = "a1" } } } :: any)
 	app:frames(40)
-	expect(top(app, "Fix the build") > 0).to_be(true)
+	expect(top(app, "Keeper") > 0).to_be(true)
 	app:click('#shell-sidebar >> "Bots"')
 	app:frames(20)
-	-- (Folded, its chats are away; the page is not opened — a fold, not a route.)
+	-- (Folded, its cards are away; the page is not opened — a fold, not a route.)
 	expect(app:state("shell_route_path")).to_be("/")
+	expect(app:tree(SIDE):find(' button "Keeper"', 1, true)).to_be(nil)
 end)
 
-test("bots: one Bots section, whatever device its chats were started on", function()
+test("bots: one Bots block, empty or not", function()
 	local app = open()
-	app:set_state("bots", {
-		state = "ready",
-		bots = {
-			{ id = "bot_1", name = "Keeper", homeChatId = "a1" },
-			{ id = "bot_2", name = "Scribe", homeChatId = "b1" },
-		},
-	} :: any)
+	-- (The engine has answered: there are none.)
+	app:set_state("bots", { state = "ready", bots = {} } :: any)
 	app:frames(40)
-	-- (The two chats run on different devices; the section stays one.)
-	local heads = 0
-	for line in app:tree(SIDE):gmatch("[^\n]+") do
-		if line:find(' button "Bots"', 1, true) then
-			heads = heads + 1
-		end
-	end
-	expect(heads).to_be(1)
-	expect(top(app, "Fix the build") < top(app, "Atlas")).to_be(true)
-	expect(top(app, "Ship the release") < top(app, "Atlas")).to_be(true)
+	-- (No Bot yet: the line and the way in are there all the same.)
+	expect(top(app, "Bots") > 0).to_be(true)
+	expect(app:tree(SIDE):find("No Bots yet", 1, true) ~= nil).to_be(true)
 end)

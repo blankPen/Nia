@@ -295,7 +295,6 @@ end
 local NO_PROJECT = "none"
 -- The Bots' fold: one group above the projects, its header's "+" making a Bot
 -- (a project group's, so the "+" comes with it).
-local BOTS_GROUP = "bot:bots"
 -- What an agent asks of you, by chat (the chat page's, `chat.asks`): it
 -- says which of "input" a session waiting on you is, an approval or a
 -- question.
@@ -531,21 +530,12 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		by[id] = made[group]
 	end
 	local loose = made[NO_PROJECT]
-	-- The Bots' fold: one group above the projects, holding every Bot's main
-	-- chat (a Bot's own chat stands under it, wherever its project would put
-	-- it). Its header's "+" makes a Bot.
-	local bot_group: ds.SidebarProject = {
-		id = BOTS_GROUP,
-		name = ui.t("bots.title"):get(),
-		icon = "bot",
-		-- (One section, whatever device each chat was started on.)
-		flat = true,
-		sessions = {},
-	}
-	local bot_of: { [string]: ds.SidebarProject } = {}
+	-- (The Bots stand over the projects, as their own block: see
+	-- screens/bots/section. Their main chats are not listed again below.)
+	local bot_homes: { [string]: boolean } = {}
 	for _, bot in bots.bots:get() do
 		if bot.homeChatId then
-			bot_of[bot.homeChatId] = bot_group
+			bot_homes[bot.homeChatId] = true
 		end
 	end
 	-- (Which have sessions listed, and which archived ones.)
@@ -578,7 +568,10 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
-		local group = bot_of[c.id] or (c.project and by[c.project]) or loose
+		if bot_homes[c.id] then
+			continue
+		end
+		local group = (c.project and by[c.project]) or loose
 		-- (Waiting on you beats working: an approval, then a question.)
 		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
 		-- (The Activity view's: woken from sleep and not looked at since, the
@@ -609,10 +602,6 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			-- lanes' badge counts them: screens/chat/lanes.)
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 		}) :: any)
-	end
-	-- The Bots' fold goes first (a Bot's own chat is gathered there).
-	if #bot_group.sessions > 0 then
-		table.insert(out, 1, bot_group)
 	end
 	if #loose.sessions > 0 then
 		table.insert(out, loose)
@@ -1924,10 +1913,6 @@ M.Sidebar = ui.component(function(props: Props): Node
 		card = card,
 		-- (A device's "+", inside a project's group: on that device too.)
 		on_new = function(project: string?, device: string?)
-			if project == BOTS_GROUP then
-				require("@app/screens/bots/wizard").open()
-				return
-			end
 			route.new_chat(if device then project else checkout_here(project), if device then device_named(device, project) else nil)
 		end,
 		on_archive = M.archive,
@@ -1966,7 +1951,15 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$nia.list.gap", project_filter(), filter_notice() },
+			else ui.column {
+				w_full = true,
+				gap = "$nia.list.gap",
+				-- (The Bots, as Orca keeps them: a block of their own at the
+				-- top of the sidebar, above the projects.)
+				require("@app/screens/bots/section").view(),
+				project_filter(),
+				filter_notice(),
+			},
 		tip = if props.island then nil else foot_notes(),
 		-- (The rail has no list to scroll, and its own folds.)
 		offset = if props.island then nil else shared.offset,

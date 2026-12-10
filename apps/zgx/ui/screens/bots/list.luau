@@ -86,7 +86,6 @@ function M.view(): Node
 				end,
 			}),
 		},
-		wizard.view(),
 	}
 end
 

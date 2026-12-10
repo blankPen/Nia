@@ -3866,6 +3866,11 @@
       "unread": "Mark as unread",
       "mute": "Mute notifications",
       "delete": "Delete bot"
+    },
+    "section": {
+      "none_title": "No Bots yet",
+      "none_body": "Make one to keep a persona and hand it work.",
+      "title": "Bots"
     }
   }
 }

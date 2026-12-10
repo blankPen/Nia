@@ -781,6 +781,11 @@ return function(): Node
 			boundary.screen(boundary.named("shell.boundary.screen.new_project"), "@app/screens/shell/add_project", function(AddProject): Node
 				return AddProject()
 			end),
+			-- A Bot's, made from the sidebar's "+" whatever the page shows
+			-- (it draws nothing while shut).
+			boundary.screen(boundary.named("shell.boundary.screen.bot_wizard"), "@app/screens/bots/wizard", function(Wizard): Node
+				return Wizard.view()
+			end),
 		},
 	}
 end

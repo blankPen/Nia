@@ -3866,6 +3866,11 @@
       "unread": "标记为未读",
       "mute": "静音通知",
       "delete": "删除 bot"
+    },
+    "section": {
+      "none_title": "还没有 Bot",
+      "none_body": "建一个，给它人格，也把活交给它。",
+      "title": "Bots"
     }
   }
 }
