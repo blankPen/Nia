@@ -410,6 +410,31 @@ function M.subagents(n: () -> number): Node
 	)
 end
 
+--- A draft's mark, on its title's line: not a chat yet, only words waiting
+--- to go, kept on this device (screens/chat/drafts).
+function M.draft(draft: () -> boolean): Node
+	return ui.show(
+		draft,
+		ui.row {
+			shrink = 0,
+			h = 16,
+			px = "$space.1",
+			items = "center",
+			rounded = "$radius.full",
+			bg = "$surface.raised",
+			label = function(): string
+				return locale.s("ds.sidebar.draft")
+			end,
+			ui.text {
+				locale.s("ds.sidebar.draft"),
+				text_size = "$font.size.xs",
+				weight = "$font.weight.medium",
+				color = "$text.tertiary",
+			},
+		}
+	)
+end
+
 -- A group's tree, as Nia's transcript draws its tools: a hairline trunk
 -- down from under the group's tile (`trunk`: how far in), and at each row
 -- a rounded elbow off it toward the row. `last`: the trunk ends there.

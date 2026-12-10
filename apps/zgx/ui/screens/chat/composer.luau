@@ -770,6 +770,23 @@ local function Composer(): Node
 		end,
 	}
 	local end_edit = edits.finish
+	-- The new page's project and device, kept as they change there: where
+	-- its words were to be sent, when they're left behind as a draft.
+	local left_project = ui.state("chat_new_left_project", nil :: string?)
+	local left_device = ui.state("chat_new_left_device", nil :: string?)
+	ui.effect(function()
+		if session_id:get() ~= nil then
+			return
+		end
+		local p = project:get()
+		if left_project:peek() ~= p then
+			left_project:set(p)
+		end
+		local d = device:get()
+		if left_device:peek() ~= d then
+			left_device:set(d)
+		end
+	end)
 	-- Moving to another chat: an edit under way is left as it was (its
 	-- displaced draft back in place), then the draft shown is put away
 	-- under the chat left and the next chat's own comes out (shared.show),
@@ -777,13 +794,20 @@ local function Composer(): Node
 	-- (Only a real move: a reload, the same chat shown, keeps the edit.)
 	ui.effect(function()
 		local key = session_id:get() or ""
-		if shared.showing() == key then
+		local was = shared.showing()
+		if was == key then
 			return
 		end
 		if editing:peek() then
 			end_edit("cancel")
 		end
 		shared.show(key)
+		-- The new page's words, left behind with it: a draft of their own in
+		-- the sidebar, to come back to. (The new chat is empty as it's
+		-- come back to: what was there is a draft now, not the next one.)
+		if was == "" and key ~= "" then
+			shared.leave_new_chat(left_project:peek(), left_device:peek())
+		end
 	end)
 
 	-- Arriving on a chat (another session or a new chat shown: a sidebar or

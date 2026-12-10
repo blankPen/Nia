@@ -117,7 +117,8 @@ test("each chat keeps its own draft; the composer stays one node with the keys",
 	-- Back to s1: its draft again.
 	open(app, "s1")
 	expect(app:text('role:textbox "Message"')).to_be("Draft for one")
-	-- A new chat: its own, empty; typed in, kept as its own.
+	-- A new chat: its own, empty; typed in, left with it, a draft of its own
+	-- (the page comes back empty: what was there is a draft now).
 	app:command("go_home")
 	settle(app)
 	expect(`field @{node(app, "textbox")}`).to_be(`field @{field}`)
@@ -128,7 +129,10 @@ test("each chat keeps its own draft; the composer stays one node with the keys",
 	expect(app:text('role:textbox "Message"')).to_be("Draft for two")
 	app:command("go_home")
 	settle(app)
-	expect(app:text('role:textbox "Message"')).to_be("A new idea")
+	expect(app:text('role:textbox "Message"')).to_be("")
+	local drafts = app:state("chat_drafts") or {}
+	expect(#drafts).to_be(1)
+	expect(drafts[1].text).to_be("A new idea")
 	-- Sending clears only that chat's: s1's stays.
 	open(app, "s2")
 	app:key("Enter")
