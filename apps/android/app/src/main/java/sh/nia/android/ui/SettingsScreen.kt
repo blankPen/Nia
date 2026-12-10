@@ -65,6 +65,10 @@ fun SettingsScreen(
     val appearance by model.appearance.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
     var confirmSignOut by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var confirmLeave by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    // A paired phone has no account to sign out of: its way out is leaving
+    // the group.
+    val paired = model.isPaired
     // The name the other devices see this one by, and the draft being typed.
     var renaming by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var nameDraft by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
@@ -262,11 +266,17 @@ fun SettingsScreen(
                     supportingContent = { Text("Nia for Android · core ${coreVersion()}") },
                 ) { Text("Version") }
                 SegmentedListItem(
-                    onClick = { if (model.isDemo) model.signOut() else confirmSignOut = true },
+                    onClick = {
+                        when {
+                            model.isDemo -> model.signOut()
+                            paired -> confirmLeave = true
+                            else -> confirmSignOut = true
+                        }
+                    },
                     shapes = segmentedShapes(1, 2),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(NIcons.Logout, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer) },
-                ) { Text(if (model.isDemo) "Leave demo" else "Sign out", color = MaterialTheme.colorScheme.error) }
+                ) { Text(if (model.isDemo) "Leave demo" else if (paired) "Leave pairing" else "Sign out", color = MaterialTheme.colorScheme.error) }
             }
         }
     }
@@ -300,6 +310,27 @@ fun SettingsScreen(
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = { renaming = false }) { Text("Cancel") }
             },
+        )
+    }
+    if (confirmLeave) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            icon = { NIcon(NIcons.Logout, null) },
+            title = { Text("Leave pairing?") },
+            text = { Text("This phone leaves the group and removes its local copy. Pairing again brings it back; the other devices keep their own copy.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmLeave = false
+                    scope.launch {
+                        try {
+                            model.leavePairing()
+                        } catch (e: Exception) {
+                            model.toast(exceptionMessage(e))
+                        }
+                    }
+                }) { Text("Leave pairing", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmLeave = false }) { Text("Cancel") } },
         )
     }
     if (confirmSignOut) {

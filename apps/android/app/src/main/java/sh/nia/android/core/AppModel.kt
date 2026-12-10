@@ -29,6 +29,7 @@ import uniffi.nia_core.PairingJoinView
 import uniffi.nia_core.pairingCollect
 import uniffi.nia_core.pairingDevice
 import uniffi.nia_core.pairingJoin
+import uniffi.nia_core.pairingLeave
 import uniffi.nia_core.pairingNewCode
 import uniffi.nia_core.pairingRenameDevice
 import uniffi.nia_core.pairingSetDefaultName
@@ -414,8 +415,24 @@ class AppModel(private val app: Application) {
         pairingRenameDevice(identityDir.path, edgeUrl, name)
     }
 
+    /** Whether this device is in a pairing group (a phone usually is, with no account). */
+    val isPaired: Boolean get() = pairingStatus()?.paired == true
+
     /** The user signing out: this device forgets the account's local docs. */
     fun signOut() = signOutLocally(forget = true)
+
+    /**
+     * Leave the group: this phone stops syncing and is local-only again.
+     *
+     * The relay is told so the other devices see this one gone (best effort:
+     * leaving must work offline), and the local copy goes with it — pairing
+     * again fetches it back from the relay, which keeps the device's rows.
+     * The identity stays, so that fetch finds this phone's own history.
+     */
+    suspend fun leavePairing() {
+        pairingLeave(identityDir.path, edgeUrl)
+        signOut()
+    }
 
     /**
      * Drop the client. Only a sign-out the user asked for deletes the store:

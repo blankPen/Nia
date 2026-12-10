@@ -237,7 +237,8 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             Row(id: "archived", title: "Archived Sessions", symbol: "archivebox"),
         ])
         s.appendSections([" "])
-        s.appendItems([Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
+        // A paired phone has no account: its way out is leaving the group.
+        s.appendItems([Row(id: "signout", title: app.pairingStatus()?.paired == true ? "Leave Pairing" : "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
         dataSource.apply(s, animatingDifferences: false)
     }
 
@@ -299,8 +300,18 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         case "archived":
             navigationController?.pushViewController(FolderViewController(app: app, folder: FolderRowVM(id: "archived", name: "Archived", count: 0, symbol: "archivebox")), animated: true)
         case "signout":
-            let alert = UIAlertController(title: "Sign out?", message: "Local drafts stay on this device.", preferredStyle: .actionSheet)
-            alert.addAction(UIAlertAction(title: "Sign Out", style: .destructive) { [weak self] _ in self?.app.signOut() })
+            let paired = app.pairingStatus()?.paired == true
+            let alert = paired
+                ? UIAlertController(title: "Leave pairing?", message: "This phone leaves the group and removes its local copy. Pairing again brings it back; the other devices keep their own copy.", preferredStyle: .actionSheet)
+                : UIAlertController(title: "Sign out?", message: "Local drafts stay on this device.", preferredStyle: .actionSheet)
+            alert.addAction(UIAlertAction(title: paired ? "Leave Pairing" : "Sign Out", style: .destructive) { [weak self] _ in
+                guard let self else { return }
+                if paired {
+                    Task { await self.app.leavePairing() }
+                } else {
+                    self.app.signOut()
+                }
+            })
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
             alert.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
             present(alert, animated: true)
