@@ -3079,7 +3079,8 @@ local function component(props: Props): Node
 			-- One Tab stop: Tab lands on the row last moved to.
 			focus_group = "vertical",
 			on_key = function(e): boolean?
-				if (e.key == "/" or (e.cmd and e.key == "f")) and not e.editing then
+				-- (⌘F, not ⌃⌘F: the Mac's full screen takes the two together.)
+				if (e.key == "/" or (e.cmd and e.key == "f" and not (e.meta and e.ctrl))) and not e.editing then
 					local f = filter_ref:peek()
 					if f then
 						f:focus()
