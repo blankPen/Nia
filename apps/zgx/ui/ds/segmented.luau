@@ -109,6 +109,12 @@ return function(props: Props): Node
 			ui.div {
 				ref = ref,
 				role = "radio",
+				-- (What it says, for a reader: the label's own words, even
+				-- where a short track shows the icon alone.)
+				label = if type(option.label) == "string"
+					then option.label
+					elseif typeof(option.label) == "MessageUd" then (option.label :: any):get()
+					else nil,
 				checked = chosen,
 				focusable = true,
 				variants = recipe { chosen = chosen },

@@ -2507,7 +2507,12 @@
       "hide_details": "隐藏会话详情",
       "show_details": "显示会话详情",
       "panel": "面板",
-      "panel_tooltip": "面板  {key}"
+      "panel_tooltip": "面板  {key}",
+      "settings": "会话设置",
+      "width": "会话宽度",
+      "width_default": "默认",
+      "width_wide": "宽",
+      "width_full": "全宽"
     },
     "session_tab": {
       "new_chat": "新会话"

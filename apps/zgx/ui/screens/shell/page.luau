@@ -24,6 +24,7 @@ local appearance = require("@app/screens/shell/appearance")
 local art = require("@app/screens/shell/art")
 local boundary = require("@app/screens/shell/boundary")
 local splits = require("@app/screens/shell/split")
+local prefs = require("@app/screens/settings/prefs")
 local session_tabs = require("@app/screens/shell/session_tabs")
 local lanes = require("@app/screens/chat/lanes")
 local LaneTab = require("@app/screens/chat/lane_tab")
@@ -667,6 +668,9 @@ return function(props: Props): Node
 	-- Whether a step (opening, closing, expanding, a column beside it going
 	-- or coming) is under way: its edge is out of reach until it lands.
 	local stepping = ui.use_state(false)
+	-- The conversation's own settings, at its top right: whether their menu
+	-- is open (it closes itself on a pick, and on the way out of a chat).
+	local settings_open = ui.state("shell_chat_settings_open", false)
 	-- (Open for this session, and the window has room for it: hidden for
 	-- room, it stays open, and comes back as the window widens.)
 	-- (A plugin's page has a panel of its own too: its plugin's tabs.)
@@ -1274,7 +1278,9 @@ return function(props: Props): Node
 			right = function(): number
 				return ui.raw(WINDOW_EDGE + open_w:get() + gap_before:get() / 2 - seam.REACH, "the seam's reach past the gap's middle")
 			end,
-			top = ui.raw(TOP_BAR, "as the panel's top"),
+			top = function(): number
+				return ui.raw(TOP_BAR, "as the panel's top")
+			end,
 			bottom = ui.raw(WINDOW_EDGE, "the window's edge"),
 			w = function(): number
 				return if expanded() then 0 else ui.raw(2 * seam.REACH, "the seam's reach either side")
@@ -1981,7 +1987,9 @@ return function(props: Props): Node
 		min_w = 0,
 		h_full = true,
 		relative = true,
-		pt = ui.raw(TOP_BAR, "room for the top bar"),
+		pt = function(): number
+			return ui.raw(TOP_BAR, "room for the top bar")
+		end,
 		-- (The window's edges a little more than the gap between cards: the
 		-- same to the eye.)
 		pb = ui.raw(WINDOW_EDGE, "the window's edge"),
@@ -2068,6 +2076,83 @@ return function(props: Props): Node
 					ds.Icon { name = if which == "collapse" then "collapse-arrows" else "expand-arrows", size = 14, glyph_stroke = true },
 				}
 			end),
+		}),
+		-- The conversation's own settings, at its top right, in the page's top
+		-- bar (the title bar's own right end is the sessions' strip's): a
+		-- button opening a menu of how the chat is. For now the menu says
+		-- one thing -- how wide the conversation goes (screens/settings/prefs
+		-- keeps the pick): the setting's own width, a step wider, or the
+		-- whole column the page gives the chat. Its room is there for the
+		-- rest of the conversation's settings to come.
+		ui.show(function(): boolean
+			return in_session() and not expanded()
+		end, ui.div {
+			id = "page-conversation-settings",
+			absolute = true,
+			-- (At the chat's own right: the files panel's card stands there
+			-- when it's open, so the button keeps clear of it.)
+			right = function(): number
+				return ui.raw((if shown:get() then open_w:get() + gap_before:get() else 0) + 12, "the chat's own side")
+			end,
+			-- (Over the chat's own top right, on top of it: it floats there,
+			-- and the cards keep their own room under the top bar. As far
+			-- from the chat's top as from its side.)
+			top = ui.raw(TOP_BAR + 12, "the chat's own top right"),
+			pointer_events = "auto",
+			ui.popover(ds.Menu.panel {
+				id = "conversation-settings-menu",
+				open = settings_open,
+				anchor = ds.IconButton {
+					id = "conversation-settings",
+					icon = "settings",
+					size = "sm",
+					label = ui.t("shell.title_bar.settings"),
+					-- (Lit while its menu is open: it is what is open.)
+					lit = function(): boolean
+						return settings_open:get()
+					end,
+					on_click = function()
+						settings_open:set(not settings_open:peek())
+					end,
+				},
+				-- (Below the button, from its end: the chat's own edge.)
+				placement = { side = "bottom", align = "end", offset = 6 },
+				w = 232,
+				build = function(): Node
+					local function chosen(value: string): () -> boolean
+						return function(): boolean
+							return prefs.chat_width:get() == value
+						end
+					end
+					local function choose(value: string): () -> ()
+						return function()
+							prefs.chat_width:set(value)
+							settings_open:set(false)
+						end
+					end
+					return ds.Menu.Group {
+						heading = ui.t("shell.title_bar.width"),
+						ds.Menu.Row {
+							icon = "collapse-arrows",
+							label = ui.t("shell.title_bar.width_default"),
+							checked = chosen("default"),
+							on_click = choose("default"),
+						},
+						ds.Menu.Row {
+							icon = "split-columns",
+							label = ui.t("shell.title_bar.width_wide"),
+							checked = chosen("wide"),
+							on_click = choose("wide"),
+						},
+						ds.Menu.Row {
+							icon = "expand-arrows",
+							label = ui.t("shell.title_bar.width_full"),
+							checked = chosen("full"),
+							on_click = choose("full"),
+						},
+					}
+				end,
+			}),
 		}),
 	}
 end

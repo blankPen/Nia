@@ -2507,7 +2507,12 @@
       "hide_details": "Hide session details",
       "show_details": "Show session details",
       "panel": "Panel",
-      "panel_tooltip": "Panel  {key}"
+      "panel_tooltip": "Panel  {key}",
+      "settings": "Conversation settings",
+      "width": "Conversation width",
+      "width_default": "Default",
+      "width_wide": "Wide",
+      "width_full": "Full"
     },
     "session_tab": {
       "new_chat": "New chat"
