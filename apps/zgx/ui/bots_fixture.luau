@@ -5,7 +5,30 @@
 require("@app/test_english")
 
 local bots = require("@account/bots")
-bots.call = function(_method: string, _params: any?): any
+bots.call = function(method: string, params: any?): any
+	-- (The engine answers GetBot; everything else stays on its way, as the
+	-- engine's would while the screens are drawn.)
+	if method == "GetBot" and params and params.botId == "bot_01" then
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok({
+					id = "bot_01",
+					name = "Repo keeper",
+					harness = "claude-code",
+					soulText = "Keeps the relay's tests green.",
+					paused = false,
+					memoryFiles = 2,
+					memoryLines = 12,
+					policy = {
+						maxConcurrentTickets = 5,
+						maxOpenTickets = 20,
+						access = "full-access",
+						sandbox = "workspace-write",
+					},
+				})
+			end,
+		}
+	end
 	return { after = function() end }
 end
 

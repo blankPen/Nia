@@ -100,7 +100,6 @@ function M.view(): Node
 			}),
 		},
 		wizard.view(),
-		panel.view(),
 	}
 end
 

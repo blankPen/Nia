@@ -4842,8 +4842,12 @@ impl RpcService for EngineRpc {
                 // edits it; every turn reads the file, not this).
                 let files = nia_bot::BotFiles::new(host.folder(&bot.folder));
                 let soul_text = files.read_soul().unwrap_or_default();
+                let memory_lines = files.read_memory().map(|lines| lines.len()).unwrap_or(0);
+                let memory_files = files.topic_files().len();
                 let mut body = serde_json::json!(bot);
                 body["soulText"] = serde_json::Value::String(soul_text);
+                body["memoryLines"] = serde_json::Value::from(memory_lines);
+                body["memoryFiles"] = serde_json::Value::from(memory_files);
                 RpcReply::value(&body)
             }
             methods::LIST_BOT_PROJECTS => {
@@ -4907,6 +4911,21 @@ impl RpcService for EngineRpc {
                 }
                 if let Some(paused) = params.get("paused").and_then(serde_json::Value::as_bool) {
                     bot.paused = paused;
+                }
+                if let Some(harness) = params.get("harness").and_then(serde_json::Value::as_str) {
+                    // Which agent it thinks with: the same set the app offers
+                    // elsewhere, so a bad name is refused rather than stored.
+                    let parsed = nia_proto::HarnessId::from_slug(harness).ok_or_else(|| {
+                        RpcError::Failed(format!("no such agent: {harness}"))
+                    })?;
+                    bot.harness = parsed;
+                }
+                if let Some(model) = params.get("model").and_then(serde_json::Value::as_str) {
+                    bot.model = if model.trim().is_empty() {
+                        None
+                    } else {
+                        Some(model.trim().to_owned())
+                    };
                 }
                 if let Some(soul) = params.get("soul").and_then(serde_json::Value::as_str) {
                     let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
