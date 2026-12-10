@@ -114,7 +114,7 @@ local function load()
 		status:set(v)
 		failed:set(nil)
 	end, function(err: any)
-		failed:set(err.message)
+		failed:set(why(err))
 	end)
 end
 
@@ -127,6 +127,23 @@ local function rescan()
 	engine("PreviewWorktreeCleanup", { all = true }):after(function(v: any)
 		scan:set(v)
 		scanned_at:set(os.time())
+		-- Picks and folds of a workspace that is gone (deleted, or removed
+		-- elsewhere) would otherwise stay in the maps for ever.
+		local here: { [string]: boolean } = {}
+		for _, candidate in (v :: Preview).candidates or {} do
+			here[candidate.path] = true
+		end
+		local function only_live(map: { [string]: any }): { [string]: any }
+			local kept: { [string]: any } = {}
+			for path, value in map do
+				if here[path] then
+					kept[path] = value
+				end
+			end
+			return kept
+		end
+		picked:set(only_live(picked:peek()))
+		opened:set(only_live(opened:peek()))
 	end, function(err: any)
 		scan_error:set(why(err))
 		toast.show {
