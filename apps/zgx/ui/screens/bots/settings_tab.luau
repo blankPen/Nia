@@ -204,9 +204,19 @@ local function card(): Node
 				justify = "center",
 				ds.Icon { name = "bot", size = 20, color = "$text.secondary" },
 			},
-			ds.Text { function(): string
-				return name:get()
-			end, style = "heading" },
+			-- (One line, fading: a long name must not wrap under the face and
+			-- push it out of line.)
+			ds.FadeText {
+				function(): string
+					return name:get()
+				end,
+				grow = 1,
+				min_w = 0,
+				text_size = "$font.size.lg",
+				line_height = "$font.line.lg",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			},
 		},
 	}
 end

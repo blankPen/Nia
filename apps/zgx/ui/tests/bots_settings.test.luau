@@ -43,3 +43,58 @@ test("bots: taking it away is at the bottom", function()
 	local tree = app:tree()
 	expect(tree).to_contain("Delete this Bot")
 end)
+
+-- The panel at its least width (the right pane never narrows past 360), where
+-- Orca's card and rows still have to hold: face and name on one line, each
+-- control on its row's line instead of folded under the words, and the soul
+-- editor inset from the panel's edges.
+
+local function place(app: any, needle: string, after_y: number): (number, number, number, number)
+	for line in app:tree():gmatch("[^\n]+") do
+		local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)$")
+		if x and (tonumber(y) :: number) >= after_y and line:find(needle, 1, true) then
+			return tonumber(x) :: number, tonumber(y) :: number, tonumber(w) :: number, tonumber(h) :: number
+		end
+	end
+	error(`no "{needle}" in the tree`)
+end
+
+local function middle(app: any, needle: string, after_y: number): number
+	local _, y, _, h = place(app, needle, after_y)
+	return y + h / 2
+end
+
+test("bots: at its least width the card and its rows hold", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(360, 900)
+	app:frames(30)
+
+	-- (Its face and its name stand on one line, and the name stays one line.)
+	local face = middle(app, " img ", 0)
+	local name_x, name_y, name_w, name_h = place(app, '"Repo keeper"', 0)
+	expect(math.abs(face - (name_y + name_h / 2)) <= 3).to_be(true)
+	expect(name_h < 30).to_be(true)
+	expect(name_x + name_w <= 360).to_be(true)
+
+	-- (Each row's control is on its name's line — nothing folded under it.)
+	for _, row in ipairs {
+		{ 'button "Agent"', 'text "Agent"', 100 },
+		{ 'button "Permission"', 'text "Permission"', 150 },
+		{ 'button "Tickets at once"', 'text "Tickets at once"', 500 },
+		{ 'button "Open tickets kept"', 'text "Open tickets kept"', 560 },
+	} do
+		local control_x, control_y, control_w, _ = place(app, row[1], row[3])
+		local _, said_y, _, said_h = place(app, row[2], row[3])
+		-- (It starts on its name's line rather than under the words.)
+		expect(control_y < said_y + said_h).to_be(true)
+		expect(control_x + control_w <= 344).to_be(true)
+	end
+
+	-- (The soul editor sits inside the panel with air on every side.)
+	app:click('role:button "Edit"')
+	app:frames(10)
+	local box_x, box_y, box_w, box_h = place(app, "textbox", 0)
+	expect(box_x >= 24).to_be(true)
+	expect(box_x + box_w <= 336).to_be(true)
+	expect(box_y > 0 and box_h >= 120).to_be(true)
+end)
