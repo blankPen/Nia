@@ -705,6 +705,9 @@ local function title_of(tab: Tab): (string, boolean)
 	if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 		return Lanes.title(tab), false
 	end
+	if tab.kind == "bot" then
+		return ui.t("bots.panel_tab"):get(), false
+	end
 	if tab.kind == "plugin" then
 		return tab.title or ui.t("panel.tab.plugin"):get(), false
 	end
@@ -747,6 +750,23 @@ M.Panel = ui.component(function(props: Props): Node
 	end
 	local key = ui.computed(function(): string?
 		return state.key(read(session), read(project), read(page)) or (if props.no_project then state.NO_PROJECT else nil)
+	end)
+	-- A Bot's own chat keeps its settings tab: there whenever its panel opens,
+	-- opened once per chat (closing it leaves it closed until the chat is shown
+	-- again).
+	local Bots = require("@account/bots")
+	local bot_tab_done: { [string]: boolean } = {}
+	ui.effect(function()
+		local k = key:get()
+		if k == nil or bot_tab_done[k] or string.sub(k, 1, 5) ~= "chat:" then
+			return
+		end
+		local bot = Bots.for_chat(string.sub(k, 6))
+		if bot == nil then
+			return
+		end
+		bot_tab_done[k] = true
+		state.ensure(k, "bot", { bot = bot.id })
 	end)
 	-- The last tab closed, closing the panel with it: still shown, its
 	-- chip and its view, until the panel has eased shut (or opens again,
@@ -913,6 +933,7 @@ M.Panel = ui.component(function(props: Props): Node
 					end
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
+			elseif tab.kind == "bot" then Icon { name = "bot", size = 14 }
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
@@ -1439,6 +1460,10 @@ M.Panel = ui.component(function(props: Props): Node
 	local function body(k: string, tab: Tab): Node
 		if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 			return Lanes.Tab { tab = tab }
+		end
+		if tab.kind == "bot" then
+			local SettingsTab = require("@app/screens/bots/settings_tab")
+			return SettingsTab.view(tab.bot or "")
 		end
 		if tab.kind == "plugin" then
 			-- What its plugin fills, by selector (`.plugin-tab`): until then,

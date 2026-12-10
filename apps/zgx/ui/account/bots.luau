@@ -96,6 +96,16 @@ M.STATUS = {
 	cancelled = "取消",
 }
 
+-- The Bot whose main chat this is, if it is one's.
+function M.for_chat(chat_id: string): BotSummary?
+	for _, bot in M.bots:get() do
+		if bot.homeChatId == chat_id then
+			return bot
+		end
+	end
+	return nil
+end
+
 function M.call(method: string, params: any?): any
 	return ui.call("bots.call", { method = method, params = params or {} })
 end

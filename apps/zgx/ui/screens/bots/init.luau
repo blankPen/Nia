@@ -9,7 +9,6 @@ local bots = require("@account/bots")
 local list = require("@app/screens/bots/list")
 local board = require("@app/screens/bots/board")
 local inbox = require("@app/screens/bots/inbox")
-local panel = require("@app/screens/bots/panel")
 
 local M = {}
 
@@ -59,19 +58,6 @@ local function body(which: string): Node
 	return list.view()
 end
 
--- (A Bot's own settings take the page over: they are a page of their own,
--- with their groups down the side.)
-local function page_key(): string
-	local which = tab()
-	if which == "bots" then
-		local picked = panel.selected()
-		if picked ~= "" then
-			return `bot:{picked}`
-		end
-	end
-	return which
-end
-
 function M.view(): Node
 	-- (A watch may not have come yet on a cold open: read the lists once,
 	-- so the page isn't empty while it waits for the first frame.)
@@ -79,10 +65,7 @@ function M.view(): Node
 	return ui.column {
 		w_full = true,
 		h_full = true,
-		ui.presence(page_key, function(which: string): Node
-			if which:sub(1, 4) == "bot:" then
-				return panel.view()
-			end
+		ui.presence(tab, function(which: string): Node
 			return ui.column {
 				w_full = true,
 				h_full = true,

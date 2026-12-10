@@ -27,7 +27,6 @@ local shortcuts = require("@app/screens/settings/shortcuts")
 local voice = require("@app/screens/settings/voice")
 local appshots = require("@app/screens/settings/appshots")
 local about = require("@app/screens/settings/about")
-local bots_page = require("@app/screens/settings/bots")
 
 type Module = { ID: string, TITLE: string, view: () -> Node }
 
@@ -70,9 +69,6 @@ add(providers, "widget", "Devices")
 add(mcp_page, "remote-server", "Devices")
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
--- The Bots: their own screen beside the chats, and here too, under the
--- devices they work for.
-add(bots_page, "bot", "Devices")
 -- Last, under Nia's own heading (the shipping app's About and its
 -- updates, in its app menu): after everything, Archived too.
 settings.add {

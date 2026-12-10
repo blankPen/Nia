@@ -17,7 +17,7 @@
 
 local M = {}
 
-export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent"
+export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent" | "bot"
 export type Tab = {
 	id: string,
 	kind: Kind,
@@ -48,6 +48,8 @@ export type Tab = {
 	-- A lane's (a side chat, a subagent: screens/chat/lane_tab): the chat
 	-- it shows (a side chat's id, a subagent's doc).
 	chat: string?,
+	-- A Bot's settings (screens/bots/settings_tab): which Bot.
+	bot: string?,
 }
 export type Session = { tabs: { Tab }, active: string?, visited: { string } }
 
@@ -180,6 +182,9 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	if (kind == "side_chat" or kind == "subagent") and extra then
 		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data
 	end
+	if kind == "bot" and extra then
+		tab.bot = extra.bot
+	end
 	if kind == "terminal" and extra then
 		-- (A run action's: its name, and what runs it.)
 		tab.title, tab.run = extra.title, extra.run
@@ -201,6 +206,23 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	visit(s, id)
 	write(key, s)
 	M.want_keys(key, id)
+	return id
+end
+
+-- A tab that is there whatever the person does (a Bot's settings): opened
+-- once per session key, and the tab that was showing goes on showing.
+function M.ensure(key: string, kind: Kind, extra: { [string]: any }?): string?
+	local s = peek(key)
+	for _, t in s.tabs do
+		if t.kind == kind and (extra == nil or extra.bot == nil or t.bot == extra.bot) then
+			return t.id
+		end
+	end
+	local was = s.active
+	local id = M.open(key, kind, extra)
+	if was then
+		M.activate(key, was)
+	end
 	return id
 end
 
