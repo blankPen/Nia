@@ -1297,6 +1297,9 @@ local function Composer(): Node
 			branch_fixed = branch_fixed,
 			cargo = shared.cargo,
 			on_remove_cargo = shared.remove_cargo,
+			-- (A chip deleted from the draft takes what it carries with it;
+			-- undo gives both back: screens/chat/shared `note_atoms`.)
+			on_atoms = shared.note_atoms,
 			cargo_chip = Carried.chip_spec,
 			on_attach = function()
 				ui.open_files({ title = ui.t("chat.composer.attach_files"):get(), multiple = true }):after(function(files: any)
@@ -1312,11 +1315,13 @@ local function Composer(): Node
 			end,
 			-- A picture pasted (a screenshot): written out by the host, then
 			-- carried as an image, as one dropped is, named as Nia names
-			-- it (attachments.rs `stage_clipboard_image`).
-			on_paste_image = function(): boolean
+			-- it (attachments.rs `stage_clipboard_image`) — and its chip put
+			-- where the caret was, so the draft shows the picture it's about
+			-- to send.
+			on_paste_image = function(at: number?): boolean
 				store.paste_image():after(function(path: string?)
 					if type(path) == "string" and path ~= "" then
-						shared.attach_pasted_image(path)
+						shared.paste_image(path, nil, nil, at)
 					end
 				end, function() end)
 				return true

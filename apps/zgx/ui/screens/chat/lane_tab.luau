@@ -712,10 +712,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end,
 		on_paste_image = if split
 			then nil
-			else function(): boolean
+			else function(at: number?): boolean
 				store.paste_image():after(function(path: string?)
 					if type(path) == "string" and path ~= "" then
-						Shared.attach_pasted_image(path, chat)
+						Shared.paste_image(path, chat, { text = draft, atoms = atoms }, at)
 						focus:add(1)
 					end
 				end, function() end)
