@@ -20431,6 +20431,30 @@ public func pairingJoin(identityDir: String, relayUrl: String, code: String)asyn
         )
 }
 /**
+ * Leave the group on this device: the relay stops routing to it, and the
+ * key and membership are forgotten here.
+ *
+ * The identity stays, so pairing again finds this device's own
+ * conversations (the relay keeps a device's rows; leaving is not a delete
+ * there). The local copy is the platform's to keep or drop. The relay is
+ * told first, but an unreachable one must not keep the user in a group they
+ * asked to leave: the local state goes either way.
+ */
+public func pairingLeave(identityDir: String, relayUrl: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_nia_mobile_fn_func_pairing_leave(FfiConverterString.lower(identityDir),FfiConverterString.lower(relayUrl)
+                )
+            },
+            pollFunc: ffi_nia_mobile_rust_future_poll_void,
+            completeFunc: ffi_nia_mobile_rust_future_complete_void,
+            freeFunc: ffi_nia_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+/**
  * Open a group with a six-digit match code, to read out or type in.
  *
  * The code is registered with the relay, which keeps only its stretched
@@ -20528,6 +20552,9 @@ public func pairingSetDefaultName(identityDir: String, name: String)throws   {tr
 /**
  * Leave the group: this device keeps its identity and its local data, and
  * is local-only again.
+ *
+ * Local only — [`pairing_leave`] also tells the relay, so the group stops
+ * routing here and the other devices see this one gone.
  */
 public func pairingUnpair(identityDir: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
         uniffiCallStatus in
@@ -20719,6 +20746,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nia_mobile_checksum_func_pairing_join() != 60410) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nia_mobile_checksum_func_pairing_leave() != 17491) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nia_mobile_checksum_func_pairing_new_code() != 44453) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -20734,7 +20764,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nia_mobile_checksum_func_pairing_set_default_name() != 41347) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nia_mobile_checksum_func_pairing_unpair() != 26903) {
+    if (uniffi_nia_mobile_checksum_func_pairing_unpair() != 50775) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nia_mobile_checksum_func_agent_login_rules() != 16943) {

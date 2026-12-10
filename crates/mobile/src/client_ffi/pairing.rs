@@ -708,8 +708,36 @@ pub async fn pairing_revoke(
     Ok(())
 }
 
+/// Leave the group on this device: the relay stops routing to it, and the
+/// key and membership are forgotten here.
+///
+/// The identity stays, so pairing again finds this device's own
+/// conversations (the relay keeps a device's rows; leaving is not a delete
+/// there). The local copy is the platform's to keep or drop. The relay is
+/// told first, but an unreachable one must not keep the user in a group they
+/// asked to leave: the local state goes either way.
+#[uniffi::export]
+pub async fn pairing_leave(identity_dir: String, relay_url: String) -> CoreResult<()> {
+    let dir = PathBuf::from(identity_dir);
+    let device = device(&dir)?;
+    // Best-effort, like the engine's `notify_leave`.
+    let _ = on_runtime({
+        let device = device.clone();
+        async move {
+            zc::pairing::leave(&relay_url, &device)
+                .await
+                .map_err(|err| zc::ClientError::Auth(format!("could not leave the group: {err}")))
+        }
+    })
+    .await;
+    write_state(&dir, &PairingFile::default())
+}
+
 /// Leave the group: this device keeps its identity and its local data, and
 /// is local-only again.
+///
+/// Local only — [`pairing_leave`] also tells the relay, so the group stops
+/// routing here and the other devices see this one gone.
 #[uniffi::export]
 pub fn pairing_unpair(identity_dir: String) -> CoreResult<()> {
     let dir = PathBuf::from(identity_dir);

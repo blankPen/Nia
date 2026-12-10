@@ -389,6 +389,17 @@ final class AppModel {
         onSignOut?()
     }
 
+    /// Leave the group: this phone stops syncing and is local-only again.
+    ///
+    /// The relay is told so the other devices see this one gone (best effort:
+    /// leaving must work offline), and the local copy goes with it — pairing
+    /// again fetches it back from the relay, which keeps the device's rows.
+    /// The identity stays, so that fetch finds this phone's own history.
+    @MainActor func leavePairing() async {
+        try? await pairingLeave(identityDir: Self.identityDir.path, relayUrl: Self.edgeURL)
+        signOut()
+    }
+
     /// Set only by a sign-out the user asked for. An expired session keeps its
     /// store (the outbox may hold unsent messages); the `.owner` marker still
     /// keeps a different account out of it.

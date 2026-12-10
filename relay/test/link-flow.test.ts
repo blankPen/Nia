@@ -277,7 +277,7 @@ describe("the link flow, end to end", () => {
       true,
       "the group has a key: the newcomer waits for a member to hand it over",
     );
-    assert.equal(second.peerKexPub, null, "and it is not given a key of its own");
+    assert.equal(second.peerKexPub, "", "and it is not given a key of its own");
 
     // The host hands the group's key over — the very key it holds.
     const delivered = await call("POST", "/pair/key", {

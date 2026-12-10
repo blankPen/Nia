@@ -475,8 +475,11 @@ function replayJoin(ctx: PairContext, row: PairCodeRow, claimerId: string): Resp
     status: 200,
     body: {
       groupId,
-      peerKexPub: null,
-      peerDeviceId: null,
+      // No peer to name: written as empty strings, not null — a client
+      // that reads them into a plain string fails to decode a null, which
+      // turns a join that took effect into a "pairing failed" error.
+      peerKexPub: "",
+      peerDeviceId: "",
       needsKey: true,
       expiresAt: row.expires_at,
     },
@@ -639,8 +642,8 @@ function join(ctx: PairContext, request: Request): Response {
       status: 200,
       body: {
         groupId,
-        peerKexPub: other?.kex_pub ?? null,
-        peerSignPub: other?.sign_pub ?? null,
+        peerKexPub: other?.kex_pub ?? "",
+        peerSignPub: other?.sign_pub ?? "",
         peerKexSig: other?.kex_sig ?? null,
         peerDeviceId: pairEnd,
         needsKey: false,
@@ -665,8 +668,11 @@ function join(ctx: PairContext, request: Request): Response {
     status: 200,
     body: {
       groupId,
-      peerKexPub: null,
-      peerDeviceId: null,
+      // No peer to name: written as empty strings, not null — a client
+      // that reads them into a plain string fails to decode a null, which
+      // turns a join that took effect into a "pairing failed" error.
+      peerKexPub: "",
+      peerDeviceId: "",
       needsKey: true,
       expiresAt: row.expires_at,
     },

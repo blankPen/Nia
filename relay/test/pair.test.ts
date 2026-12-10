@@ -323,9 +323,9 @@ describe("pairing a second device", () => {
     register(f, a, G1, "112233");
     const joined = f.call("POST", "/pair/join", { body: joinBody(c, "112233") });
     assert.equal(joined.status, 200);
-    const receipt = joined.body as { needsKey: boolean; peerKexPub: string | null };
+    const receipt = joined.body as { needsKey: boolean; peerKexPub: string };
     assert.equal(receipt.needsKey, true);
-    assert.equal(receipt.peerKexPub, null);
+    assert.equal(receipt.peerKexPub, "", "no peer to name: never null, which would not decode");
 
     // A lost answer replays the same receipt, needsKey included.
     const again = f.call("POST", "/pair/join", { body: joinBody(c, "112233") });
@@ -547,9 +547,9 @@ describe("auto-grouping (star membership)", () => {
     register(f, a, G1, "333333");
     const response = f.call("POST", "/pair/join", { body: joinBody(c, "333333") });
     assert.equal(response.status, 200, JSON.stringify(response.body));
-    const body = response.body as { needsKey: boolean; peerKexPub: string | null };
+    const body = response.body as { needsKey: boolean; peerKexPub: string };
     assert.equal(body.needsKey, true, "a member holds the key and hands it over");
-    assert.equal(body.peerKexPub, null, "there is no key to agree with C");
+    assert.equal(body.peerKexPub, "", "there is no key to agree with C");
   });
 
   it("keeps the group's key when both ends of the pair are gone", () => {
@@ -573,14 +573,14 @@ describe("auto-grouping (star membership)", () => {
 
     const response = f.call("POST", "/pair/join", { body: joinBody(c, "333333") });
     assert.equal(response.status, 200, JSON.stringify(response.body));
-    const body = response.body as { needsKey: boolean; peerKexPub: string | null };
+    const body = response.body as { needsKey: boolean; peerKexPub: string };
     // The group has a key, and the rows in its rooms are sealed with it.
     // A newcomer cannot agree that key — nobody can — but the group must
     // not be given a second one either: two keys in one group means two
     // sets of rows that no single key opens, and the group's history turns
     // into noise. So the newcomer waits for a member to hand the key over.
     assert.equal(body.needsKey, true, "the group keeps its one key");
-    assert.equal(body.peerKexPub, null, "there is no key to agree with C");
+    assert.equal(body.peerKexPub, "", "there is no key to agree with C");
   });
 });
 
