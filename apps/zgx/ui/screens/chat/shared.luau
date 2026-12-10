@@ -22,6 +22,7 @@ local Draft = require("@ds/draft_text")
 local ComposerAtoms = require("@ds/composer_atoms")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
+local Drafts = require("@app/screens/chat/drafts")
 local M = {}
 
 -- The draft, what it carries, the options picked in a question being
@@ -333,6 +334,75 @@ function M.take(): (string, { any }, string, { ComposerAtoms.AtomEntry })
 		save_new()
 	end
 	return text, cargo, raw, atoms
+end
+
+-- The new chat's words, left behind (its page was left with them): a draft
+-- of its own, in the sidebar, to come back to. The new chat starts empty,
+-- always — what was in it is a draft now, not the next new chat's.
+-- `project` and `device` are where it was to be sent. Whether it left
+-- anything behind: nothing typed and nothing carried is no draft.
+function M.leave_new_chat(project: string?, device: string?): boolean
+	-- (The page still showing: its words are the composer's own; one left,
+	-- they're the draft put away under "" as any move puts it away.)
+	local live = here:peek() == ""
+	local text, atoms, cargo, quotes
+	if live then
+		text, atoms, cargo, quotes = M.text:peek(), ComposerAtoms.live(M.atoms), M.cargo:peek(), M.quotes:peek()
+	else
+		local put = kept:peek()[""]
+		if not put then
+			return false
+		end
+		text, atoms, cargo, quotes = put.text or "", put.atoms or {}, put.cargo or {}, put.quotes or {}
+	end
+	if text == "" and #cargo == 0 then
+		return false
+	end
+	ui.batch(function()
+		if live then
+			M.text:set("")
+			M.atoms:set({})
+			M.cargo:set({})
+			M.quotes:set({})
+			M.chosen:set({})
+		else
+			kept:set_key("", nil)
+		end
+		-- (The launch's saved copy goes too: a relaunch must not bring the
+		-- words back into a new chat's page after they've become a draft.)
+		if saved_new:peek() ~= nil then
+			saved_new:set(nil)
+		end
+		Drafts.add({
+			text = text,
+			atoms = atoms,
+			cargo = cargo,
+			quotes = quotes,
+			project = project,
+			device = device,
+		})
+	end)
+	return true
+end
+
+-- A draft put back on the new chat's page, to go on with: its words, chips
+-- and passages out, waiting for its project to be opened (the caller asks
+-- for it). What the page then holds is the new chat's own draft again
+-- (put away as the page is left, as any draft is).
+function M.restore_draft(d: Drafts.Draft)
+	local atoms = ComposerAtoms.restyle(d.atoms)
+	if here:peek() == "" then
+		-- (The page already shows a new chat: its words come out here.)
+		ui.batch(function()
+			ComposerAtoms.apply(M.text, M.atoms, d.text, atoms)
+			M.cargo:set(d.cargo or {})
+			M.quotes:set(d.quotes or {})
+			M.chosen:set({})
+		end)
+	else
+		kept:set_key("", { text = d.text, atoms = atoms, cargo = d.cargo, quotes = d.quotes, chosen = {} })
+	end
+	M.focus:add(1)
 end
 
 -- The draft shown, lifted out whole to be put back later (a plugin's

@@ -490,7 +490,8 @@
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
       "activity": "Activity",
       "working": "Working",
-      "asleep": "Asleep"
+      "asleep": "Asleep",
+      "draft": "Draft"
     },
     "git": {
       "pull_request": "Pull request",
@@ -2402,7 +2403,8 @@
         "delete": "Delete…",
         "rename": "Rename…",
         "remove": "Remove…",
-        "edit_project": "Edit project…"
+        "edit_project": "Edit project…",
+        "delete_draft": "Delete draft"
       },
       "project": {
         "rename_title": "Rename project",
