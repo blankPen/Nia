@@ -3844,7 +3844,18 @@
       "remove_confirm": "删掉",
       "toast_read": "读不到这个 Bot",
       "toast_save": "没保存上",
-      "toast_remove": "没删掉"
-    }
+      "toast_remove": "没删掉",
+      "group_plan": "计划",
+      "patrol": "巡视",
+      "memory_upkeep": "记忆维护",
+      "soon": "二期",
+      "soul_edit": "编辑",
+      "group_notice": "通知",
+      "mute": "静音通知",
+      "when_done": "做完时",
+      "cancel": "取消"
+    },
+    "tickets_row": "工单",
+    "panel_tab": "设置"
   }
 }

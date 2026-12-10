@@ -293,6 +293,9 @@ end
 -- stay on the Archived shelf, as everyone's do, so Show → Archived changes
 -- nothing here.
 local NO_PROJECT = "none"
+-- The Bots' fold: one group above the projects, its header's "+" making a Bot
+-- (a project group's, so the "+" comes with it).
+local BOTS_GROUP = "bot:bots"
 -- What an agent asks of you, by chat (the chat page's, `chat.asks`): it
 -- says which of "input" a session waiting on you is, an approval or a
 -- question.
@@ -528,27 +531,14 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		by[id] = made[group]
 	end
 	local loose = made[NO_PROJECT]
-	-- The Bots' groups: one for each Bot, above the projects — its main chat
-	-- and the workers its tickets run in stand under it (a chat a Bot owns
-	-- is in its group, wherever its project would put it).
-	local bot_groups: { ds.SidebarProject } = {}
-	local bot_by_id: { [string]: ds.SidebarProject } = {}
+	-- The Bots' fold: one group above the projects, holding every Bot's main
+	-- chat (a Bot's own chat stands under it, wherever its project would put
+	-- it). Its header's "+" makes a Bot.
+	local bot_group: ds.SidebarProject = { id = BOTS_GROUP, name = ui.t("bots.title"):get(), icon = "bot", sessions = {} }
 	local bot_of: { [string]: ds.SidebarProject } = {}
 	for _, bot in bots.bots:get() do
-		local group: ds.SidebarProject = { id = `bot:{bot.id}`, name = bot.name, icon = "bot", sessions = {} }
-		bot_by_id[bot.id] = group
-		table.insert(bot_groups, group)
-	end
-	for _, bot in bots.bots:get() do
-		local group = bot_by_id[bot.id]
-		if group and bot.homeChatId then
-			bot_of[bot.homeChatId] = group
-		end
-	end
-	for _, ticket in bots.tickets:get() do
-		local group = bot_by_id[ticket.botId]
-		if group and ticket.workerChatId then
-			bot_of[ticket.workerChatId] = group
+		if bot.homeChatId then
+			bot_of[bot.homeChatId] = bot_group
 		end
 	end
 	-- (Which have sessions listed, and which archived ones.)
@@ -613,13 +603,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 		}) :: any)
 	end
-	-- The Bots' groups go first (a Bot's chats are its own, gathered).
-	local first = 1
-	for _, group in bot_groups do
-		if #group.sessions > 0 then
-			table.insert(out, first, group)
-			first = first + 1
-		end
+	-- The Bots' fold goes first (a Bot's own chat is gathered there).
+	if #bot_group.sessions > 0 then
+		table.insert(out, 1, bot_group)
 	end
 	if #loose.sessions > 0 then
 		table.insert(out, loose)
@@ -1795,7 +1781,7 @@ end
 local BOTS_PAGE = "bots"
 local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local sidebar_pages = ui.computed(function(): { any }
-	local out: { any } = { { plugin = BOTS_PAGE, id = "all", class = "bots-page-row", title = ui.t("bots.title"):get(), icon = "bot" } }
+	local out: { any } = { { plugin = BOTS_PAGE, id = "board", class = "bots-page-row", title = ui.t("bots.tickets_row"):get(), icon = "list" } }
 	for _, page in plugin_pages:get() do
 		if page.plugin ~= BOTS_PAGE then
 			table.insert(out, page)
@@ -1844,6 +1830,10 @@ M.Sidebar = ui.component(function(props: Props): Node
 		card = card,
 		-- (A device's "+", inside a project's group: on that device too.)
 		on_new = function(project: string?, device: string?)
+			if project == BOTS_GROUP then
+				require("@app/screens/bots/wizard").open()
+				return
+			end
 			route.new_chat(if device then project else checkout_here(project), if device then device_named(device, project) else nil)
 		end,
 		on_archive = M.archive,
@@ -1861,7 +1851,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		pages = sidebar_pages,
 		on_page = function(page: any)
 			if page.plugin == BOTS_PAGE then
-				route.bots("bots")
+				route.bots(page.id or "board")
 				return
 			end
 			route.plugin_page(page.plugin, page.id)

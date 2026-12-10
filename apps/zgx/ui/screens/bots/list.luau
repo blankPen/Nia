@@ -1,12 +1,11 @@
 -- Bots: every Bot the account has (one folder, one main chat, one persona),
 -- with what it is doing — its tickets running and waiting, its projects.
--- A row opens its main chat (talking to it there opens tickets); its ⋯
--- opens the Bot's own settings, and takes it away.
+-- A row opens its main chat (talking to it there opens tickets); a Bot's own
+-- settings live in its chat's panel, a tab that is always there.
 
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local bots = require("@account/bots")
-local panel = require("@app/screens/bots/panel")
 local wizard = require("@app/screens/bots/wizard")
 
 local M = {}
@@ -32,28 +31,16 @@ local function row(bot: bots.BotSummary): Node
 	return ds.Settings.Row {
 		label = bot.name,
 		description = about,
-		control = ui.row {
-			gap = "$space.1",
-			items = "center",
-			ds.Button {
-				ui.t("bots.list.open"):get(),
-				tone = "ghost",
-				size = "sm",
-				disabled = bot.homeChatId == nil,
-				on_click = function()
-					if bot.homeChatId then
-						route.open_session(bot.homeChatId)
-					end
-				end,
-			},
-			ds.Button {
-				ui.t("bots.list.settings"):get(),
-				tone = "ghost",
-				size = "sm",
-				on_click = function()
-					panel.open(bot.id)
-				end,
-			},
+		control = ds.Button {
+			ui.t("bots.list.open"):get(),
+			tone = "ghost",
+			size = "sm",
+			disabled = bot.homeChatId == nil,
+			on_click = function()
+				if bot.homeChatId then
+					route.open_session(bot.homeChatId)
+				end
+			end,
 		},
 	}
 end

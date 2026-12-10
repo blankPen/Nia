@@ -3844,7 +3844,18 @@
       "remove_confirm": "Delete",
       "toast_read": "The Bot couldn't be read",
       "toast_save": "The change wasn't saved",
-      "toast_remove": "The Bot wasn't deleted"
-    }
+      "toast_remove": "The Bot wasn't deleted",
+      "group_plan": "Plan",
+      "patrol": "Patrol",
+      "memory_upkeep": "Memory upkeep",
+      "soon": "Not yet",
+      "soul_edit": "Edit",
+      "group_notice": "Notifications",
+      "mute": "Mute notifications",
+      "when_done": "When it finishes",
+      "cancel": "Cancel"
+    },
+    "tickets_row": "Tickets",
+    "panel_tab": "Settings"
   }
 }
