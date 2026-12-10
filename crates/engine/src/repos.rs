@@ -58,6 +58,44 @@ pub const GIT_HISTORY_MAX_LIMIT: usize = 200;
 /// The namespace a branch lives under when nothing else names one.
 pub const DEFAULT_BRANCH_NAMESPACE: &str = "nia";
 
+/// Where each worktree's origin is remembered: `{data_dir}/worktree-origins.json`.
+const WORKTREE_ORIGINS_FILE: &str = "worktree-origins.json";
+
+/// Who asked for a worktree. The cleanup treats the two differently: a
+/// worktree an agent's run materialized may still be that agent's, so only a
+/// person's own checkouts take part unless the advanced rule is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorktreeOrigin {
+    /// Made by the person (the Projects page, `CreateWorktree`).
+    User,
+    /// Made for a chat's run — an agent or an automation asked for it.
+    Agent,
+}
+
+/// A linked worktree this device manages, with the repository it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedWorktree {
+    pub repo_path: PathBuf,
+    pub repo_name: String,
+    pub path: PathBuf,
+    pub name: String,
+}
+
+/// The repository a linked worktree belongs to, read from its `.git` file:
+/// git writes `gitdir: <repo>/.git/worktrees/<name>` there. `None` for a
+/// directory that is not a linked worktree (or one half-written by git).
+fn main_repo_of(worktree: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(worktree.join(".git")).ok()?;
+    let gitdir = raw.lines().next()?.strip_prefix("gitdir:")?.trim();
+    let dot_git = Path::new(gitdir).parent()?.parent()?;
+    if dot_git.file_name()? != ".git" {
+        return None;
+    }
+    dot_git.parent().map(Path::to_path_buf)
+}
+
+
 /// Namespaces a branch may live under besides [`DEFAULT_BRANCH_NAMESPACE`].
 /// A titling model picks one of these (`feat/…`, `fix/…`) so a worktree reads
 /// like the change it carries. `feature` is folded into `feat`.
@@ -171,6 +209,9 @@ struct ReposInner {
     /// changes, so the full first-parent walk runs once per HEAD, not on
     /// every spaces repair pass.
     trunk_roots: std::sync::Mutex<HashMap<String, String>>,
+    /// Who asked for each worktree (see [`WorktreeOrigin`]), kept in
+    /// `{data_dir}/worktree-origins.json`. Only the cleanup reads it.
+    origins: std::sync::Mutex<HashMap<String, WorktreeOrigin>>,
 }
 
 #[derive(Clone)]
@@ -219,6 +260,10 @@ impl Repos {
         worktrees_root: PathBuf,
         environment_override: Option<PathBuf>,
     ) -> Self {
+        let origins = std::fs::read(data_dir.join(WORKTREE_ORIGINS_FILE))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<HashMap<String, WorktreeOrigin>>(&raw).ok())
+            .unwrap_or_default();
         Self {
             inner: std::sync::Arc::new(ReposInner {
                 data_dir: data_dir.to_path_buf(),
@@ -235,6 +280,7 @@ impl Repos {
                     .unwrap_or_else(|_| reqwest::Client::new()),
                 github_avatars: std::sync::Mutex::new(HashMap::new()),
                 trunk_roots: std::sync::Mutex::new(HashMap::new()),
+                origins: std::sync::Mutex::new(origins),
                 github_avatar_pages: std::sync::Mutex::new(HashSet::new()),
                 workspace_search: WorkspaceSearch::new(),
             }),
@@ -250,6 +296,116 @@ impl Repos {
         settings: nia_proto::WorktreeSettings,
     ) -> Result<nia_proto::WorktreeSettingsStatus, EngineError> {
         self.inner.worktrees.set(settings).await
+    }
+
+    // ── worktree origins ────────────────────────────────────────────────────
+
+    /// Where the worktree root is *right now* (the custom location, the
+    /// environment override, or the default). Existing checkouts never move.
+    pub fn worktrees_root(&self) -> PathBuf {
+        self.inner.worktrees.root()
+    }
+
+    /// Who asked for the worktree at `path`. Unknown reads as the person's
+    /// own: every checkout made before origins were recorded predates the
+    /// agents that would have made one.
+    pub fn origin_of(&self, path: &Path) -> WorktreeOrigin {
+        let key = path.to_string_lossy();
+        self.lock_origins()
+            .get(key.as_ref())
+            .copied()
+            .unwrap_or(WorktreeOrigin::User)
+    }
+
+    fn lock_origins(&self) -> std::sync::MutexGuard<'_, HashMap<String, WorktreeOrigin>> {
+        self.inner
+            .origins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn record_origin(&self, path: &Path, origin: WorktreeOrigin) {
+        {
+            let mut origins = self.lock_origins();
+            if origins.insert(path.to_string_lossy().into_owned(), origin) == Some(origin) {
+                return;
+            }
+        }
+        self.save_origins();
+    }
+
+    fn forget_origin(&self, path: &Path) {
+        let removed = self
+            .lock_origins()
+            .remove(path.to_string_lossy().as_ref())
+            .is_some();
+        if removed {
+            self.save_origins();
+        }
+    }
+
+    fn save_origins(&self) {
+        let json = {
+            let origins = self.lock_origins();
+            match serde_json::to_vec(&*origins) {
+                Ok(json) => json,
+                Err(err) => {
+                    tracing::warn!(error = %err, "worktree origins not saved");
+                    return;
+                }
+            }
+        };
+        let path = self.inner.data_dir.join(WORKTREE_ORIGINS_FILE);
+        let tmp = self
+            .inner
+            .data_dir
+            .join(format!(".{WORKTREE_ORIGINS_FILE}.{}.tmp", std::process::id()));
+        let written = std::fs::create_dir_all(&self.inner.data_dir)
+            .and_then(|()| std::fs::write(&tmp, json))
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(err) = written {
+            tracing::warn!(error = %err, "worktree origins not saved");
+        }
+    }
+
+    /// Every linked worktree under this device's worktree root, across all
+    /// projects. A directory that is not a linked worktree (a stray folder, a
+    /// half-written checkout) is not one of ours and is left out.
+    ///
+    /// The walk is one directory level deep twice — `<root>/<repo>/<name>` —
+    /// so it stays cheap however many files a checkout holds.
+    pub fn managed_worktrees(&self) -> Vec<ManagedWorktree> {
+        let root = self.worktrees_root();
+        let Ok(repos) = std::fs::read_dir(&root) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for repo in repos.flatten() {
+            if !repo.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let repo_name = repo.file_name().to_string_lossy().into_owned();
+            let Ok(worktrees) = std::fs::read_dir(repo.path()) else {
+                continue;
+            };
+            for entry in worktrees.flatten() {
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let path = entry.path();
+                let Some(repo_path) = main_repo_of(&path) else {
+                    continue;
+                };
+                found.push(ManagedWorktree {
+                    repo_path,
+                    repo_name: repo_name.clone(),
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    path,
+                });
+            }
+        }
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        found
     }
 
     // ── registry (repos.json) ───────────────────────────────────────────────
@@ -284,7 +440,11 @@ impl Repos {
     // ── git plumbing ────────────────────────────────────────────────────────
 
     /// Run `git <args>` (optionally under `cwd`), returning trimmed stdout.
-    async fn git(&self, args: &[&str], cwd: Option<&Path>) -> Result<String, EngineError> {
+    pub(crate) async fn git(
+        &self,
+        args: &[&str],
+        cwd: Option<&Path>,
+    ) -> Result<String, EngineError> {
         let mut cmd = tokio::process::Command::new("git");
         #[cfg(windows)]
         {
@@ -1431,7 +1591,19 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<Worktree, EngineError> {
-        self.create_worktree_inner(repo_path, branch, None).await
+        self.create_worktree_inner(repo_path, branch, None, WorktreeOrigin::User)
+            .await
+    }
+
+    /// [`Self::create_worktree`] for a checkout an agent's run asked for. The
+    /// cleanup leaves those alone unless the person opts them in.
+    pub async fn create_agent_worktree(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+    ) -> Result<Worktree, EngineError> {
+        self.create_worktree_inner(repo_path, branch, None, WorktreeOrigin::Agent)
+            .await
     }
 
     /// `git worktree add` an isolated checkout named after the work itself: the
@@ -1444,7 +1616,8 @@ impl Repos {
         branch: &str,
         name: &BranchName,
     ) -> Result<Worktree, EngineError> {
-        self.create_worktree_inner(repo_path, branch, Some(name)).await
+        self.create_worktree_inner(repo_path, branch, Some(name), WorktreeOrigin::Agent)
+            .await
     }
 
     async fn create_worktree_inner(
@@ -1452,6 +1625,7 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
         hint: Option<&BranchName>,
+        origin: WorktreeOrigin,
     ) -> Result<Worktree, EngineError> {
         let repo_name = repo_path
             .file_name()
@@ -1553,6 +1727,7 @@ impl Repos {
         )
         .await?;
         let checkout = self.checkout_identity(&path).await?;
+        self.record_origin(&path, origin);
         Ok(Worktree {
             repo_path: repo_path.to_string_lossy().to_string(),
             path: path.to_string_lossy().to_string(),
@@ -1762,6 +1937,7 @@ impl Repos {
         if is_nia_branch(&branch, &folder) {
             let _ = self.git(&["branch", "-D", &branch], Some(repo_path)).await;
         }
+        self.forget_origin(worktree_path);
         Ok(())
     }
 

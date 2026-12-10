@@ -917,6 +917,170 @@ pub struct WorktreeSettingsStatus {
     pub environment_override: Option<String>,
 }
 
+/// One rule of the worktree cleanup (Settings → Workspaces).
+///
+/// The rules are ids, not free text: the engine answers a rule id with the
+/// worktrees it matches, and the app names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeCleanupRule {
+    /// The branch's content is already in the repository's default branch
+    /// (a merged pull request, however it was merged), and the checkout holds
+    /// no uncommitted work.
+    Merged,
+    /// The branch carries no commits of its own relative to the default
+    /// branch, and the checkout holds no uncommitted work.
+    Unchanged,
+    /// Nothing happened in the worktree for a while: no commit, no edit, no
+    /// message in its sessions.
+    Inactive,
+}
+
+impl WorktreeCleanupRule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Merged => "merged",
+            Self::Unchanged => "unchanged",
+            Self::Inactive => "inactive",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "merged" => Some(Self::Merged),
+            "unchanged" => Some(Self::Unchanged),
+            "inactive" => Some(Self::Inactive),
+            _ => None,
+        }
+    }
+}
+
+/// The cleanup rules of this device, and when they run.
+///
+/// Device-local: a worktree lives on the disk of the device that made it, so
+/// only that device may delete it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorktreeCleanupSettings {
+    /// The automatic cleanup is off until the person turns it on.
+    pub enabled: bool,
+    /// Delete worktrees whose branch content is already in the default branch.
+    pub merged: bool,
+    /// Delete worktrees with no commits and no edits of their own.
+    pub unchanged: bool,
+    /// Delete worktrees nobody touched for a while.
+    pub inactive: bool,
+    /// How many days of silence make a worktree inactive.
+    pub inactive_days: u32,
+    /// How many minutes between two automatic runs.
+    pub interval_minutes: u32,
+    /// Whether worktrees an agent asked for take part. Off by default: an
+    /// agent may still be working in one.
+    pub include_agent_worktrees: bool,
+}
+
+impl Default for WorktreeCleanupSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            merged: true,
+            unchanged: true,
+            inactive: false,
+            inactive_days: 30,
+            interval_minutes: 60,
+            include_agent_worktrees: false,
+        }
+    }
+}
+
+/// The cleanup settings plus what the engine knows about the last run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCleanupStatus {
+    pub settings: WorktreeCleanupSettings,
+    /// When the next automatic run is due (epoch seconds). `None` while the
+    /// cleanup is off.
+    pub next_run_at: Option<i64>,
+    /// When the last run was (epoch seconds).
+    pub last_run_at: Option<i64>,
+    pub last_run: Option<WorktreeCleanupRunResult>,
+}
+
+/// One worktree the cleanup looked at, with the rules it matched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCleanupCandidate {
+    /// The worktree folder on this device.
+    pub path: String,
+    /// The repository it is a checkout of.
+    pub repo_path: String,
+    pub repo_name: String,
+    /// The branch checked out in it.
+    pub branch: String,
+    /// The worktree folder's name.
+    pub name: String,
+    /// The branch the rules compare against (`origin/main` and the like).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    /// The rules this worktree matches. Empty: it matches nothing.
+    pub rules: Vec<WorktreeCleanupRule>,
+    /// The checkout holds uncommitted changes.
+    pub dirty: bool,
+    /// How much disk the folder takes.
+    pub size_bytes: u64,
+    /// The last thing that happened here (commit, edit, or message), in
+    /// epoch seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<i64>,
+    /// A session is running or waiting in this worktree.
+    pub busy: bool,
+    /// The worktree was made for an agent run, not by the person.
+    pub agent_created: bool,
+    /// Why the cleanup would not delete it even if a rule matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    /// How many sessions point at this worktree.
+    pub chat_count: usize,
+}
+
+/// What a preview found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCleanupPreview {
+    /// The worktrees that match at least one rule.
+    pub candidates: Vec<WorktreeCleanupCandidate>,
+    /// How many worktrees were looked at.
+    pub scanned: usize,
+}
+
+/// What happened to one worktree in a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCleanupOutcome {
+    pub path: String,
+    pub branch: String,
+    /// The rules it matched.
+    pub rules: Vec<WorktreeCleanupRule>,
+    /// Removed, kept, or failed.
+    pub deleted: bool,
+    /// Why it was kept, or why the removal failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One cleanup run.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCleanupRunResult {
+    /// Removed.
+    pub deleted: Vec<WorktreeCleanupOutcome>,
+    /// Matched a rule but held back (a session is running, the checkout is
+    /// dirty, the worktree belongs to an agent).
+    pub kept: Vec<WorktreeCleanupOutcome>,
+    /// The removal failed. One failure never stops the others.
+    pub failed: Vec<WorktreeCleanupOutcome>,
+}
+
 /// `SearchHomeFolders`: folders anywhere under the host's home whose names
 /// match `query`, for the new-project picker. An empty query only starts the
 /// host's home search index.

@@ -7911,7 +7911,7 @@ impl DocHost {
             }
             None => {
                 repos
-                    .create_worktree(std::path::Path::new(&spec.repo_path), &spec.base)
+                    .create_agent_worktree(std::path::Path::new(&spec.repo_path), &spec.base)
                     .await?
             }
         };
