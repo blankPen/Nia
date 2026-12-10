@@ -1937,6 +1937,12 @@
         "off": "抢先试用下一版 Nia。需要 macOS {version} 或更高版本。",
         "off_any": "抢先试用下一版 Nia。"
       },
+      "agents": {
+        "label": "代理与其他设备",
+        "terms": "代理 设备 claude code codex cursor opencode grok hermes pi antigravity muse 更新 其他设备",
+        "description": "Claude Code、Codex，以及其他设备上的 Nia。",
+        "up_to_date": "已是最新"
+      },
       "updates_self_description": "Nia 会自动更新：新版本在后台下载，重新启动时安装。",
       "version_info": {
         "label": "版本信息",

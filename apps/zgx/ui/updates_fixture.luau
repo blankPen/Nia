@@ -1,4 +1,5 @@
 -- The update button and its list, alone: the rows as src/updates.rs gives them.
+-- (Where the button sits: Settings, under About & updates.)
 require("@app/test_english")
 
 ui.theme.strict("warn")
