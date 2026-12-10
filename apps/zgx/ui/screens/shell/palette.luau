@@ -31,6 +31,13 @@ local recent = ui.persist("shell_palette_recent", {} :: { string })
 
 type Item = any
 
+-- A command's own key, as the card shows it at a row's end (none, where it
+-- has none: New project's is given by whoever wants one).
+local function combo(id: string): string?
+	local key = keymap.combo(id)
+	return if key ~= "" then key else nil
+end
+
 -- A chat as the palette lists it: its glyph, state, project, branch and
 -- where it runs, as the sidebar's regular row says it.
 local function session_items(): { Item }
@@ -99,6 +106,12 @@ local function projects_page(): any
 		placeholder = locale.s("shell.palette.search_projects"),
 		items = function(): { Item }
 			local out: { Item } = {}
+			-- The machine each project is on, named at its row's end: projects
+			-- of the same name on two machines are not one.
+			local machines: { [string]: string } = {}
+			for _, d in sessions.devices:get() do
+				machines[d.id] = d.name
+			end
 			for _, p in sessions.projects:get() do
 				table.insert(out, {
 					id = `project:{p.id}`,
@@ -109,6 +122,7 @@ local function projects_page(): any
 					src = (route.look(p.id) or {}).src,
 					emoji = (route.look(p.id) or {}).emoji,
 					keywords = p.path,
+					hint = machines[p.device],
 					verb = locale.s("shell.palette.start"),
 					run = function()
 						route.new_chat(p.id)
@@ -424,19 +438,19 @@ local function root(): { Item }
 			label = locale.s("shell.palette.new_chat"),
 			section = locale.s("shell.palette.actions"),
 			icon = "pen-new-square",
-			shortcut = "cmd+n",
+			shortcut = combo("shell.new_chat"),
 			keywords = "session start",
 			run = function()
-				route.new_chat()
+				route.new_chat_here()
 			end,
 		},
-		{ id = "a-new-in", label = locale.s("shell.palette.new_chat_in"), section = locale.s("shell.palette.actions"), icon = "folder", keywords = "project session start", page = projects_page },
+		{ id = "a-new-in", label = locale.s("shell.palette.new_chat_in"), section = locale.s("shell.palette.actions"), icon = "folder", shortcut = combo("shell.new_chat_in"), keywords = "project session start", page = projects_page },
 		{
 			id = "a-project",
 			label = locale.s("shell.palette.new_project"),
 			section = locale.s("shell.palette.actions"),
 			icon = "folder",
-			shortcut = "cmd+shift+n",
+			shortcut = combo("shell.new_project"),
 			keywords = "add folder repository clone",
 			-- Its steps a page of this palette, as "New chat in…": it slides
 			-- there, and Back comes back.
@@ -450,7 +464,7 @@ local function root(): { Item }
 			label = locale.s("shell.palette.toggle_sidebar"),
 			section = locale.s("shell.palette.actions"),
 			icon = "list",
-			shortcut = "cmd+b",
+			shortcut = combo("shell.toggle_sidebar"),
 			run = function()
 				-- (As ⌘B: hidden for room, it comes back.)
 				fit.toggle_sidebar()
@@ -555,6 +569,15 @@ return function(): Node
 		CommandPalette {
 			open = view.palette,
 			recent = recent,
+			-- (One card, three keys: ⌘K's everything, ⌘P's files, ⌘⇧P's
+			-- settings. Its scope is the shell's, so a key pressed with the
+			-- card open moves it and the search stays as it was.)
+			scope = view.palette_scope,
+			-- (⌘N opens it on the projects themselves; Back returns to the
+			-- root under them.)
+			start = function(): any
+				return if view.palette_start:peek() == "projects" then projects_page() else nil
+			end,
 			-- (Its placeholder read as it's drawn: the locale shown then.)
 			root = setmetatable({ id = "root", title = "Nia", items = root, search = search_files, scopes = true }, {
 				__index = function(_, field: string): any
