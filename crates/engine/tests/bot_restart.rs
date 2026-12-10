@@ -67,7 +67,13 @@ async fn the_bot_its_memory_and_its_soul_survive_a_restart() {
     let folder = bots[0]["folder"].as_str().expect("a folder").to_owned();
 
     // Its memory is still on disk.
-    let files = nia_bot::BotFiles::new(dir.path().join("profiles/local/bots").join(&folder));
+    let files = nia_bot::BotFiles::new(
+        EngineProfile::local(dir.path())
+            .unwrap()
+            .store_root()
+            .join("bots")
+            .join(&folder),
+    );
     let memory = files.read_memory().unwrap();
     assert!(
         memory.iter().any(|line| line.text.contains("pin 被拒过一次")),

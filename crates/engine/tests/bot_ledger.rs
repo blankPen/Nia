@@ -47,7 +47,12 @@ async fn a_bot_is_made_kept_and_found_again() {
     let home = bot["homeChatId"].as_str().expect("a main chat").to_owned();
 
     // Its folder: the persona as it was written, an empty memory, a home.
-    let root = dir.path().join("profiles/local/bots").join(&folder);
+    // The folder sits under the profile's store root, wherever that is.
+    let root = EngineProfile::local(dir.path())
+        .unwrap()
+        .store_root()
+        .join("bots")
+        .join(&folder);
     let soul = std::fs::read_to_string(root.join("SOUL.md")).unwrap();
     assert!(soul.contains("Keeps the relay's tests green."), "{soul}");
     assert!(root.join("MEMORY.md").is_file());
