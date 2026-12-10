@@ -34,19 +34,27 @@ cd ../.. && . scripts/shared-target.sh && nia_use_target "$PWD" \
   && cargo build --offline -p nia --bin nia-engine        # 引擎（二进制属于 nia 包）
 ```
 
-## 1. 建一个 Bot（向导六步）
+## 1. 建一个 Bot（一个弹窗）
 
 1. 侧边栏点 **Bot** 那一行 → 右边是 Bot 页（标题「Bot」，页签「Bot / 看板 / 收件箱」）。
-2. 点 **新建 Bot** → 弹出「新建 Bot · 1/6」。
-3. 逐步：
-   - 1/6 **它叫什么？** 填「代码管家」→ **继续**
-   - 2/6 **它是做什么的？** 填「守住 relay 的测试是绿的。在工作树里干活，绝不在 main 上。」→ **继续**
-   - 3/6 **用哪个智能体？** 选 Claude Code，模型可留空 → **继续**
-   - 4/6 **哪些项目？** 勾一个（项目来自账号的 Nia Space；没有项目也能建，Bot 之后再绑）→ **继续**
-   - 5/6 **一次跑几张？** 填 5 → **继续**
-   - 6/6 **最后看一眼** → **建这个 Bot**
-4. 期望：对话框关掉，列表里多一行「代码管家」，右边有「打开 / 设置」两个按钮。
-5. 不对时看：向导的每一步高度固定（`BODY_H`），点「继续」没反应多半是旧版本；引擎日志里应有 `CreateBot` 的记录。
+2. 点 **新建 Bot** → 弹出「新建 Bot」。
+3. 填两项就够：
+   - **名称** 填「代码管家」；
+   - **它是谁，负责做什么** 填「守住 relay 的测试是绿的。在工作树里干活，绝不在 main 上。」
+     （点 **模板** 可以挑一个现成的填进去）；
+   - **智能体** 选 Claude Code（默认已是它），**电脑**写死「这台 Mac」。
+4. 点 **创建**。
+5. 期望：对话框关掉，列表里多一行「代码管家」，右边有「打开 / 设置」两个按钮。
+6. 不对时看：引擎日志里应有 `CreateBot` 的记录；`bots.sqlite3` 里应有这一行。
+   项目与并发不在这里问——项目由 Bot 自己挑（见 §3），并发默认 5，之后在设置页改。
+
+## 1b. Bot 设置页
+
+1. 列表里点 **设置** → 整页换成 Bot 设置（标题「‹ 代码管家 · 设置」，左上返回）。
+2. 左边四组：**智能体**（智能体 / 权限 / 电脑 / 启用）、**事项**（同时跑的工单 / 同时开工单上限）、
+   **灵魂与记忆**（人格即 `SOUL.md`、记忆条数）、**访问权限**（谁能找它 / 工具数）；
+   最底一行红色的 **删掉这个 Bot**。
+3. 改动即时保存；人格改完下一轮对话就生效（每轮重读 `SOUL.md`）。
 
 ## 2. 打开 Bot 的主会话（人格注入）
 
@@ -59,8 +67,13 @@ cd ../.. && . scripts/shared-target.sh && nia_use_target "$PWD" \
 ## 3. 让 Bot 开一张工单
 
 1. 在输入框里说：「帮我开一张工单：把 relay 的单元测试跑通并修好」，回车。
-2. 期望：agent 调 `ticket_create` 工具（工具调用行显示 ticket_create），工单出现在 Bot 页的 **看板**。
-3. 不对时看：引擎日志有没有 `refused an agent's call outside its scope`（有＝scope 还没修好）；app 终端里 MCP 工具的报错。
+2. 期望：agent 先调 `project_list` 看有哪些项目，自己挑一个再调 `ticket_create`
+   （工具调用行显示这两个工具），工单出现在 Bot 页的 **看板**。
+   派工包里会写明「我选了 X，因为 Y」——选错了就在看板上取消重派。
+3. 不对时看：
+   - 引擎日志有没有 `refused an agent's call outside its scope`（有＝scope 还没修好）；
+   - `no projects on this device` / `this device has no projects yet`（这台机器一个项目都没有）；
+   - app 终端里 MCP 工具的报错。
 
 ## 4. 看板（工单状态）
 
@@ -86,10 +99,51 @@ sqlite3 ~/.nia-staging/profiles/local/bots.sqlite3 \
   "select id,name,folder,harness,home_chat_id from bots; select count(*) from tickets;"
 ```
 
+## 走查结果（2026-12-10，dev 版）
+
+屏幕解锁后按上面各节走过一遍，另有五条引擎侧集成用例（`crates/engine/tests/bot_*.rs`）
+把不看界面的部分钉住。结论：**机制全通，界面有四处不顺**（下面「没过 / 不顺」一节）。
+
+### 过了的
+
+| 步骤 | 证据 |
+| --- | --- |
+| 建 Bot（当时的六步向导） | 列表出现「走查管家」；`bots.sqlite3` 里 `bot_01M9EQ69…｜走查管家｜zou-cha-guan-jia｜claude-code`；目录 `bots/zou-cha-guan-jia/` 下 `SOUL.md`／`MEMORY.md`／`memory/`／`home/` 齐全 |
+| 主会话人格注入 | 主会话 journal 里 agent 自述「Also SOUL.md is given」；改 `SOUL.md` 后下一轮读到新的 |
+| Bot 的 MCP 工具可见可用 | agent 自己调 `project_list`／`ticket_list`／`memory_recall` 都拿到 schema 与结果（普通会话调 `GetBot` 仍被拒） |
+| 记忆往返 | `memory_remember{text,topic:"relay-pairing"}` 回 `{"stored":true}`，落 `memory/relay-pairing.md`；`memory_recall{"query":"relay 配对码"}` 命中 |
+| 开单 → 派工 → 完成 | `ticket_create` 后账本 `tk-1` 走 `created → todo → running → dispatched → done`；worktree 落在 `~/.nia/worktrees/target/tk-1-zai-readme-md-mo-wei-zhui-jia-yi`，分支 `nia/tk-1-zai-readme-md-mo-wei-zhui-jia-yi`，worker 提交 `8fd1207b README：末尾追加一行 hello from the bot`；走查完 worktree 与分支已删 |
+| 看板 | 空态「还没有工单 / 告诉 Bot 你想做什么…」正常 |
+| 重启后还在 | 重启 dev app 后 Bot 列表里两个 Bot 都在，人格摘要也在 |
+| 引擎侧五条用例 | `bot_dispatch`（真派工：worktree／分支／worker cwd／派工包／Done／主会话回报）、`bot_inbox`（worker 提问 → waiting → 回答 → Done）、`bot_restart`（重启后 Bot／记忆／人格还在）、`bot_scope`（工具只对 Bot 主会话开放）、`bot_ledger`（建 Bot 落盘与记忆） |
+
+### 没过 / 不顺（走查中发现，已修的标「已修」）
+
+1. **向导第 3 步点「继续」没反应**（已修）：对话框高度随步骤变化后，按钮中心落在滞后的命中区里。
+   现在向导整个换成单弹窗（见 §1），这条路径不再存在。
+2. **点开 Bot 主会话时 app panic**（已修）：`duplicate virtual list child key` —— 引擎文档里同 id 的
+   两个 part 让整条回复的行撞了 key。`ae32cccb` 在整条回复这一层也去重，重编后日志 0 次。
+3. **重启后 Bot 列表是空的**（已修）：`BotHost::notify()` 用 `watch::send`，没人订阅时不留值。
+   改 `send_replace`（`e3ae4de0`）。
+4. **Bot 的 MCP 工具被引擎拒**（已修）：`agent_allowed` 白名单 + 引擎侧按调用者判定
+   「是不是 Bot 自己的主会话」（`691f5fd1`）。
+5. **带 topic 的记忆不进下一轮 prompt**（**未修，二期**）：`memory_remember{topic}` 只写
+   `memory/<topic>.md`，而人格注入只读 `MEMORY.md` 前 200 行。
+   现象：`memory_recall` 能搜到，下一轮对话里 agent 却不知道。影响：带 topic 的记忆只在
+   被主动检索时有效。二期把写入收口到引擎时一并解决（或让 `persona_block` 也拼 `memory/*.md`）。
+6. **侧边栏点「当前正在看的那个会话」不跳转**：route 的 held chat 已经是它，`open_session` 判定
+   无需跳转。看起来像没反应，实际是对的；点别的会话正常。
+
+### 截图
+
+走查过程的截图（`01-dev-app-bot-chat.png` … `07-bots-list-created.png`）拍的是**六步向导那版界面**，
+单弹窗重排后已过时，因此没有进仓库，也没留 `.gitignore` 条目（目录已删）。要看界面请按本文
+§1／§1b 在 dev 版里走一遍；需要留证据时再拍。
+
 ## 与方案的三处偏差
 
 一期实现与 `2026-12-09-phase1-bot-core.md` / `2026-12-09-bot-capabilities.md` 有三处
-有意不一致，另外两处小增补记在末尾。
+有意不一致，另外三处小增补记在末尾。
 
 ### 1. 桌面端的入口：侧边栏一行，不是 Settings 里的一页
 
@@ -131,9 +185,11 @@ sqlite3 ~/.nia-staging/profiles/local/bots.sqlite3 \
   若日后对齐到它的 CJK 处理，只改 `folder_slug` 一处；已有 Bot 的 folder 不改名
   （改目录要迁移，属于不可逆操作）。
 
-### 两处小增补（不改语义）
+### 三处小增补（不改语义）
 
-- `GetBot` 多回一个 `soulText`：Bot 设置面板要编辑 SOUL.md，而它是文件不是账本行；
-  少了它面板得为「读文件」再开一个方法。
-- 向导第四步不再要求至少选一个项目：没有项目的账号也能先把 Bot 建出来，之后再绑；
-  没有项目时那一页显示 `bots.wizard.step_projects_empty` 的提示。
+- `GetBot` 多回 `soulText` / `memoryFiles` / `memoryLines`：设置页要编辑 SOUL.md（它是文件不是
+  账本行）并显示记忆条数；少了它们，界面得为「读文件」再开一个方法。
+- 新建弹窗不问项目：项目由 Bot 按语义自己挑（见 `2026-12-10-bot-ux-rework.md` 的项目池一节），
+  所以 `CreateBot` 的 `projects` 可以为空；`CreateTicket` 时引擎按池子解析项目名。
+- `UpdateBot` 接受 `harness` / `model`：设置页能改智能体；坏名字直接报
+  `no such agent: <名字>`，不落库。
