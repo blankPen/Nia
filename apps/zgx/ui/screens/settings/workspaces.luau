@@ -5,11 +5,13 @@
 -- and removes the folders. This page asks the engine what would go and shows
 -- it — the person picks, or lets the rules run.
 --
--- Nothing is removed without being said first: the preview lists what
--- matches, and the removal is a second word.
+-- Nothing is removed without being said first: a rule says how many it hits
+-- now (and, opened, which), the panel lists every workspace with the ones it
+-- can't take set apart, and the removal is a second word.
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
+local FoldButton = require("@ds/fold_button").FoldButton
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local search = require("@app/screens/settings/search")
@@ -30,6 +32,7 @@ search.index(M.ID, ui.t("settings.workspaces.title"), ui.t("settings.workspaces.
 })
 
 type Rule = "merged" | "unchanged" | "inactive"
+type Tab = "clean" | "files" | "blocked"
 
 type Settings = {
 	enabled: boolean,
@@ -69,9 +72,17 @@ type Status = {
 }
 
 local status = ui.state("settings_workspaces_status", nil :: Status?)
-local preview = ui.state("settings_workspaces_preview", nil :: Preview?)
-local preview_open = ui.state("settings_workspaces_preview_open", false)
+-- What the engine says it can see right now, every workspace in it: the
+-- rules' counts, the panel's list, and nothing removed by it.
+local scan = ui.state("settings_workspaces_scan", nil :: Preview?)
+local scanned_at = ui.state("settings_workspaces_scanned_at", nil :: number?)
+local panel = ui.state("settings_workspaces_panel", false)
+local tab = ui.state("settings_workspaces_tab", "clean" :: Tab)
+local query = ui.state("settings_workspaces_query", "")
 local picked = ui.state("settings_workspaces_picked", {} :: { [string]: boolean })
+local opened = ui.state("settings_workspaces_opened", {} :: { [string]: boolean })
+local fold = ui.state("settings_workspaces_fold", {} :: { [string]: boolean })
+local advanced = ui.state("settings_workspaces_advanced", false)
 local failed = ui.state("settings_workspaces_failed", nil :: string?)
 
 local function engine(method: string, params: { [string]: any }?): any
@@ -93,6 +104,23 @@ local function load()
 		failed:set(nil)
 	end, function(err: any)
 		failed:set(err.message)
+	end)
+end
+
+-- What the engine can see, asked again: every workspace it knows, whether the
+-- rules take it, whether something stands in the way. The page's counts and
+-- the panel read this one answer.
+local function rescan()
+	scanned_at:set(nil)
+	engine("PreviewWorktreeCleanup", { all = true }):after(function(v: any)
+		scan:set(v)
+		scanned_at:set(os.time())
+	end, function(err: any)
+		toast.show {
+			title = ui.t("settings.workspaces.toast.couldnt_preview"):get(),
+			body = says(err.message):get(),
+			tone = "danger",
+		}
 	end)
 end
 
@@ -139,26 +167,13 @@ local function with_rule(current: Settings, rule: Rule, on: boolean): Settings
 	return next
 end
 
--- What the rules would take: the list, and the picks in it.
-local function look(rule: Rule?, all: boolean)
-	local params: { [string]: any } = {}
-	if rule ~= nil then
-		params.rule = rule
+local function toggled(map: { [string]: boolean }, key: string): { [string]: boolean }
+	local next: { [string]: boolean } = {}
+	for name, value in pairs(map) do
+		next[name] = value
 	end
-	if all then
-		params.all = true
-	end
-	engine("PreviewWorktreeCleanup", params):after(function(v: any)
-		preview:set(v)
-		picked:set({})
-		preview_open:set(true)
-	end, function(err: any)
-		toast.show {
-			title = ui.t("settings.workspaces.toast.couldnt_preview"):get(),
-			body = says(err.message):get(),
-			tone = "danger",
-		}
-	end)
+	next[key] = not map[key]
+	return next
 end
 
 local function chosen(): { string }
@@ -178,16 +193,21 @@ local function delete_chosen()
 		return
 	end
 	engine("DeleteWorktrees", { paths = paths }):after(function(result: any)
-		preview_open:set(false)
+		panel:set(false)
 		picked:set({})
 		local deleted = result and result.deleted and #result.deleted or 0
 		local kept = result and result.kept and #result.kept or 0
-		local failed_count = result and result.failed and #result.failed or 0
+		local refused = result and result.failed and #result.failed or 0
+		local tone = "success"
+		if refused > 0 then
+			tone = "danger"
+		end
 		toast.show {
 			title = ui.t("settings.workspaces.toast.deleted", { n = deleted }):get(),
 			body = locale.s("settings.workspaces.toast.kept", { n = kept }),
-			tone = if failed_count > 0 then "danger" else "success",
+			tone = tone,
 		}
+		rescan()
 		load()
 	end, function(err: any)
 		toast.show {
@@ -229,6 +249,95 @@ local function activity_text(candidate: Candidate): string
 	end
 	return locale.s("settings.workspaces.candidate.activity", { when = locale.ago(os.time() - at) })
 end
+
+local function hits(rule: Rule): { Candidate }
+	local out: { Candidate } = {}
+	local list = scan:get()
+	if not list then
+		return out
+	end
+	for _, candidate in list.candidates do
+		for _, hit in candidate.rules do
+			if hit == rule then
+				table.insert(out, candidate)
+				break
+			end
+		end
+	end
+	return out
+end
+
+-- A workspace's place in the panel: what the person can take, what they
+-- can't, and what they'd lose — kept apart so a busy one is never beside a
+-- free one without saying so.
+local function bucket(candidate: Candidate): Tab
+	if candidate.busy or candidate.blocked ~= nil then
+		return "blocked"
+	elseif candidate.dirty then
+		return "files"
+	end
+	return "clean"
+end
+
+local function matches(candidate: Candidate, where: Tab, words: string): boolean
+	if bucket(candidate) ~= where then
+		return false
+	end
+	local needle = string.lower(words)
+	if needle == "" then
+		return true
+	end
+	local hay = string.lower(
+		candidate.name .. "\n" .. candidate.repoName .. "\n" .. candidate.branch .. "\n" .. candidate.path
+	)
+	return string.find(hay, needle, 1, true) ~= nil
+end
+
+local function oldest_first(a: Candidate, b: Candidate): boolean
+	return (a.lastActivityAt or 0) < (b.lastActivityAt or 0)
+end
+
+-- What the panel shows: the tab's own, narrowed by the search words.
+local visible = ui.computed(function(): { Candidate }
+	local out: { Candidate } = {}
+	local list = scan:get()
+	if not list then
+		return out
+	end
+	local here = tab:get()
+	local words = query:get()
+	for _, candidate in list.candidates do
+		if matches(candidate, here, words) then
+			table.insert(out, candidate)
+		end
+	end
+	table.sort(out, oldest_first)
+	return out
+end)
+
+-- How many each tab stands over.
+local counts = ui.computed(function(): { [string]: number }
+	local out: { [string]: number } = { clean = 0, files = 0, blocked = 0 }
+	local list = scan:get()
+	if list then
+		for _, candidate in list.candidates do
+			out[bucket(candidate)] += 1
+		end
+	end
+	return out
+end)
+
+-- How many of what shows are chosen.
+local selected = ui.computed(function(): number
+	local map = picked:get()
+	local n = 0
+	for _, candidate in visible:get() do
+		if map[candidate.path] == true then
+			n += 1
+		end
+	end
+	return n
+end)
 
 -- A switch on one of the rules: it follows what the engine says, and a flip
 -- goes to it.
@@ -307,176 +416,27 @@ local function agent_switch(): Node
 	end)({})
 end
 
--- One row of the list in the dialog: its box, its name, what says for and
--- against removing it.
-local function candidate_row(candidate: Candidate): Node
-	local notes: { string } = {}
-	if candidate.busy then
-		table.insert(notes, locale.s("settings.workspaces.candidate.busy"))
-	end
-	if candidate.dirty then
-		table.insert(notes, locale.s("settings.workspaces.candidate.dirty"))
-	end
-	if candidate.agentCreated then
-		table.insert(notes, locale.s("settings.workspaces.candidate.agent"))
-	end
-	local rules: { string } = {}
-	for _, rule in candidate.rules do
-		table.insert(rules, rule_name(rule))
-	end
-	return ui.row {
-		w_full = true,
-		gap = "$space.2",
-		items = "start",
-		ui.component(function(): Node
-			local on = ui.use_state(false)
-			ui.effect(function()
-				local map = picked:get()
-				local value = map[candidate.path] == true
-				if value ~= on:peek() then
-					on:set(value)
-				end
-			end)
-			return ds.Checkbox {
-				value = on,
-				disabled = candidate.busy,
-				name = candidate.name,
-				on_change = function(value: boolean)
-					local map = picked:peek()
-					map[candidate.path] = value
-					local next: { [string]: boolean } = {}
-					for path, on in pairs(map) do
-						next[path] = on
-					end
-					next[candidate.path] = value
-					picked:set(next)
-				end,
-			}
-		end)({}),
-		ui.column {
-			gap = "$space.1",
-			ui.text {
-				candidate.name,
-				text_size = "$font.size.md",
-				weight = "$font.weight.medium",
-				color = "$text.primary",
-			},
-			ui.text {
-				candidate.path,
-				text_size = "$font.size.xs",
-				color = "$text.tertiary",
-			},
-			ui.text {
-				locale.s("settings.workspaces.candidate.detail", {
-					branch = candidate.branch,
-					size = size_text(candidate.sizeBytes),
-					when = activity_text(candidate),
-				}),
-				text_size = "$font.size.xs",
-				color = "$text.secondary",
-			},
-			ui.show(#rules > 0, ui.text {
-				locale.s("settings.workspaces.candidate.rules", { rules = table.concat(rules, ", ") }),
-				text_size = "$font.size.xs",
-				color = "$text.secondary",
-			}),
-			ui.show(#notes > 0, ui.text {
-				table.concat(notes, " · "),
-				text_size = "$font.size.xs",
-				color = "$danger",
-			}),
-		},
-	}
-end
-
--- The dialog: what matches, with a box beside each.
--- What the dialog lists. Its own component, because the dialog's body is
--- built as it opens: what the engine answers lands a beat later, and this is
--- what follows it.
-local PreviewList = ui.component(function(): Node
-	local list = preview:get()
-	local candidates = list and list.candidates or {}
-	local rows: { Node } = {}
-	for _, candidate in candidates do
-		table.insert(rows, candidate_row(candidate))
-	end
-	if #rows == 0 then
-		table.insert(rows, ds.EmptyState {
-			icon = "inbox",
-			title = ui.t("settings.workspaces.preview.empty"),
-			size = "sm",
-		})
-	end
-	return ui.column {
-		w_full = true,
-		gap = "$space.3",
-		ui.text {
-			locale.s("settings.workspaces.dialog.note", { n = #candidates }),
-			text_size = "$font.size.sm",
-			color = "$text.secondary",
-		},
-		table.unpack(rows),
-	}
-end)
-
-local function preview_dialog(): Node
-	return ds.Dialog {
-		open = preview_open,
-		title = ui.t("settings.workspaces.preview.title"),
-		size = "lg",
-		w = 640,
-		confirm = {
-			label = ui.t("settings.workspaces.dialog.confirm"),
-			on_click = delete_chosen,
-			disabled = function()
-				return #chosen() == 0
-			end,
-		},
-		cancel = ui.t("common.cancel"),
-		PreviewList({}),
-	}
-end
-
--- A rule's own row: what it means, its switch, and what it would take.
-local function rule_row(rule: Rule, description: Message, badge: Node?): Node
-	return ds.Settings.Row {
-		label = function(): string
-			return rule_name(rule)
-		end,
-		description = description,
-		badge = badge,
-		control_wide = true,
-		control = ui.row {
-			w_full = true,
-			gap = "$space.2",
-			items = "center",
-			rule_switch(rule),
-			ds.Button {
-				label = ui.t("settings.workspaces.preview.button"),
-				size = "sm",
-				tone = "secondary",
-				on_click = function()
-					look(rule, false)
-				end,
-			},
-		},
-	}
-end
-
-function M.view(): Node
-	visits.once("workspaces", function()
-		load()
-	end)
-
-	-- What the timer will do next, in words. A computed holds plain values,
-	-- so the words are fetched here, not later.
-	local auto_description = ui.computed(function(): string
+-- Whether the cleanup stands on (the word beside its name).
+local function auto_badge(): Node
+	return ui.component(function(): Node
 		local current = status:get()
-		if not current then
-			return ui.t("settings.workspaces.auto.off"):get()
+		local on = current ~= nil and current.settings.enabled == true
+		local word: Message = ui.t("settings.workspaces.auto.off")
+		local tone = "neutral"
+		if on then
+			word = ui.t("settings.workspaces.auto.on")
+			tone = "success"
 		end
-		if not current.settings.enabled then
-			return ui.t("settings.workspaces.auto.off"):get()
+		return ds.Badge { word, tone = tone, size = "sm", dot = on }
+	end)({})
+end
+
+-- When the rules run themselves next, in words (or what stands instead of it).
+local function next_run(): () -> string
+	return function(): string
+		local current = status:get()
+		if not current or not current.settings.enabled then
+			return ui.t("settings.workspaces.auto.off_description"):get()
 		end
 		local next_at = current.nextRunAt
 		if next_at == nil then
@@ -487,11 +447,509 @@ function M.view(): Node
 			return ui.t("settings.workspaces.auto.next_run_now"):get()
 		end
 		return ui.t("settings.workspaces.auto.next_run", { n = minutes }):get()
+	end
+end
+
+-- One workspace, said small: its name, its branch, when it last moved.
+local function small_row(candidate: Candidate): Node
+	return ui.row {
+		w_full = true,
+		items = "center",
+		gap = "$space.2",
+		ds.Icon { name = "worktree", size = 14, color = "$text.tertiary" },
+		ui.text {
+			candidate.name,
+			text_size = "$font.size.sm",
+			color = "$text.primary",
+			grow = 1,
+			truncate = true,
+		},
+		ui.text {
+			activity_text(candidate),
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+	}
+end
+
+-- What a rule hits, opened under its row. Its own component: the answer to
+-- the scan lands a beat after the page asked.
+local function hits_list(rule: Rule): Node
+	return ui.component(function(): Node
+		local found = hits(rule)
+		local rows: { Node } = {}
+		for _, candidate in found do
+			table.insert(rows, small_row(candidate))
+		end
+		if #rows == 0 then
+			table.insert(rows, ui.text {
+				locale.s("settings.workspaces.matching_none"),
+				text_size = "$font.size.sm",
+				color = "$text.tertiary",
+			})
+		end
+		return ui.column {
+			w_full = true,
+			gap = "$space.1",
+			py = "$space.2",
+			table.unpack(rows),
+		}
+	end)({})
+end
+
+-- The chip under a rule: how many it hits now, and the list on a click.
+local function matching(rule: Rule): Node
+	local function is_open(): boolean
+		local map = fold:get()
+		return map[rule] == true
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$space.1",
+		FoldButton {
+			label = function(): string
+				return ui.t("settings.workspaces.matching", { n = #hits(rule) }):get()
+			end,
+			open = is_open,
+			on_click = function()
+				fold:set(toggled(fold:peek(), rule))
+			end,
+		},
+		ui.show(is_open, hits_list(rule)),
+	}
+end
+
+-- A rule's own row: what it means, how many it hits, its switch.
+local function rule_row(rule: Rule, description: Message, badge: Node?): Node
+	return ds.Settings.Row {
+		label = function(): string
+			return rule_name(rule)
+		end,
+		description = description,
+		badge = badge,
+		under = matching(rule),
+		control = rule_switch(rule),
+	}
+end
+
+-- One workspace in the panel: its box, its name, its repo, when it last
+-- moved, and — opened — everything that says for or against it.
+local function panel_row(candidate: Candidate): Node
+	local notes: { string } = {}
+	if candidate.busy then
+		table.insert(notes, locale.s("settings.workspaces.candidate.busy"))
+	end
+	if candidate.dirty then
+		table.insert(notes, locale.s("settings.workspaces.candidate.dirty"))
+	end
+	if candidate.agentCreated then
+		table.insert(notes, locale.s("settings.workspaces.candidate.agent"))
+	end
+	if candidate.blocked ~= nil then
+		table.insert(notes, candidate.blocked)
+	end
+	local rules: { string } = {}
+	for _, rule in candidate.rules do
+		table.insert(rules, rule_name(rule))
+	end
+
+	local details: { Node } = {
+		ui.text {
+			locale.s("settings.workspaces.candidate.path", { path = candidate.path }),
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+		ui.text {
+			locale.s("settings.workspaces.candidate.detail", {
+				branch = candidate.branch,
+				size = size_text(candidate.sizeBytes),
+				when = activity_text(candidate),
+			}),
+			text_size = "$font.size.xs",
+			color = "$text.secondary",
+		},
+		ui.text {
+			locale.s("settings.workspaces.candidate.chats", { n = candidate.chatCount }),
+			text_size = "$font.size.xs",
+			color = "$text.secondary",
+		},
+	}
+	if #rules > 0 then
+		table.insert(details, ui.text {
+			locale.s("settings.workspaces.candidate.rules", { rules = table.concat(rules, ", ") }),
+			text_size = "$font.size.xs",
+			color = "$text.secondary",
+		})
+	end
+	if #notes > 0 then
+		table.insert(details, ui.text {
+			table.concat(notes, " · "),
+			text_size = "$font.size.xs",
+			color = "$danger",
+		})
+	end
+
+	local function is_open(): boolean
+		return opened:get()[candidate.path] == true
+	end
+	local function away(): boolean
+		return not is_open()
+	end
+	local function turn()
+		opened:set(toggled(opened:peek(), candidate.path))
+	end
+
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		rounded = "$radius.lg",
+		px = "$space.3",
+		py = "$space.2",
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.3",
+			ds.Checkbox {
+				value = function(): boolean
+					return picked:get()[candidate.path] == true
+				end,
+				disabled = candidate.busy,
+				bare = true,
+				name = candidate.name,
+				on_change = function(value: boolean)
+					local next: { [string]: boolean } = {}
+					for path, on in pairs(picked:peek()) do
+						next[path] = on
+					end
+					next[candidate.path] = value
+					picked:set(next)
+				end,
+			},
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$nia.space.hair",
+				ui.text {
+					candidate.name,
+					text_size = "$font.size.md",
+					weight = "$font.weight.medium",
+					color = "$text.primary",
+					truncate = true,
+				},
+				ui.row {
+					items = "center",
+					gap = "$space.1",
+					ds.Icon { name = "folder", size = 12, color = "$text.tertiary" },
+					ui.text {
+						candidate.repoName,
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
+				},
+			},
+			ui.text {
+				activity_text(candidate),
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			},
+			ui.show(away, ds.IconButton {
+				icon = "alt-arrow-right",
+				size = "sm",
+				label = locale.s("settings.workspaces.check.details"),
+				on_click = turn,
+			}),
+			ui.show(is_open, ds.IconButton {
+				icon = "alt-arrow-down",
+				size = "sm",
+				label = locale.s("settings.workspaces.check.details"),
+				on_click = turn,
+			}),
+		},
+		ui.show(is_open, ui.column {
+			w_full = true,
+			gap = "$space.1",
+			pl = "$space.5",
+			table.unpack(details),
+		}),
+	}
+end
+
+-- The box over the list: all of what shows, some of it, or none.
+local function all_box(): Node
+	return ds.Checkbox {
+		value = function(): boolean
+			local shown = visible:get()
+			if #shown == 0 then
+				return false
+			end
+			local map = picked:get()
+			for _, candidate in shown do
+				if map[candidate.path] ~= true then
+					return false
+				end
+			end
+			return true
+		end,
+		mixed = function(): boolean
+			local shown = visible:get()
+			local map = picked:get()
+			local on = 0
+			for _, candidate in shown do
+				if map[candidate.path] == true then
+					on += 1
+				end
+			end
+			return on > 0 and on < #shown
+		end,
+		bare = true,
+		name = "all",
+		on_change = function(value: boolean)
+			local next: { [string]: boolean } = {}
+			for path, on in pairs(picked:peek()) do
+				next[path] = on
+			end
+			for _, candidate in visible:peek() do
+				if not candidate.busy then
+					next[candidate.path] = value
+				end
+			end
+			picked:set(next)
+		end,
+	}
+end
+
+-- The panel's body: the tabs, the box, and the list they stand over. Every
+-- part of it reads what it shows in a computed of its own, so a change to any
+-- of them redraws that part and nothing else.
+local function panel_body(): Node
+	local rows = ui.each(visible, function(candidate: Candidate): Node
+		return panel_row(candidate)
+	end, {
+		key = function(candidate: Candidate): string
+			return candidate.path
+		end,
+	})
+	return ui.column {
+		w_full = true,
+		gap = "$space.3",
+		-- The tabs, and the field over them.
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.4",
+			ds.Tabs {
+				value = tab,
+				look = "underline",
+				size = "sm",
+				options = {
+					{
+						value = "clean",
+						label = ui.t("settings.workspaces.check.tab.clean"),
+						count = function(): number
+							return counts:get().clean
+						end,
+					},
+					{
+						value = "files",
+						label = ui.t("settings.workspaces.check.tab.files"),
+						count = function(): number
+							return counts:get().files
+						end,
+					},
+					{
+						value = "blocked",
+						label = ui.t("settings.workspaces.check.tab.blocked"),
+						count = function(): number
+							return counts:get().blocked
+						end,
+					},
+				},
+			},
+			ds.TextField {
+				value = query,
+				placeholder = ui.t("settings.workspaces.check.search"),
+				icon = "search",
+				size = "sm",
+				name = ui.t("settings.workspaces.check.search"),
+				w = 280,
+			},
+			ds.IconButton {
+				icon = "refresh",
+				size = "sm",
+				label = ui.t("settings.workspaces.check.refresh"),
+				on_click = function()
+					rescan()
+				end,
+			},
+		},
+		-- The box over the list, what is chosen, and how the list is ordered.
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			all_box(),
+			ui.text {
+				function(): string
+					return locale.s("settings.workspaces.check.selected", { n = selected:get() })
+				end,
+				text_size = "$font.size.sm",
+				color = "$text.secondary",
+			},
+			ui.div { grow = 1 },
+			ui.text {
+				ui.t("settings.workspaces.check.sort"),
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			},
+		},
+		ui.show(function(): boolean
+			return #visible:get() > 0
+		end, ui.column {
+			w_full = true,
+			gap = "$space.1",
+			rows,
+		}),
+		ui.show(function(): boolean
+			return #visible:get() == 0
+		end, ds.EmptyState {
+			icon = "inbox",
+			title = ui.t("settings.workspaces.check.empty"),
+			size = "sm",
+		}),
+	}
+end
+
+-- The panel: every workspace on this device, the ones that can't go set
+-- apart, a box beside each.
+local function check_panel(): Node
+	return ds.Dialog {
+		open = panel,
+		title = ui.t("settings.workspaces.check.title"),
+		body = function(): string
+			local at = scanned_at:get()
+			if at == nil then
+				return ui.t("settings.workspaces.check.scanning"):get()
+			end
+			return ui.t("settings.workspaces.check.scanned", { when = locale.ago(os.time() - at) }):get()
+		end,
+		size = "lg",
+		w = 880,
+		tone = "danger",
+		confirm = {
+			label = function(): string
+				local n = #chosen()
+				if n == 1 then
+					return ui.t("settings.workspaces.check.confirm_one"):get()
+				end
+				return ui.t("settings.workspaces.check.confirm", { n = n }):get()
+			end,
+			on_click = delete_chosen,
+			disabled = function(): boolean
+				return #chosen() == 0
+			end,
+		},
+		cancel = ui.t("settings.workspaces.check.close"),
+		aside = {
+			label = ui.t("settings.workspaces.check.clear"),
+			on_click = function()
+				picked:set({})
+			end,
+		},
+		panel_body(),
+	}
+end
+
+-- The automatic half's head: its name, whether it stands, when it runs next,
+-- and the word to run it now — over the card of its rules.
+local function auto_head(): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.1",
+		px = ds.Settings.inset(),
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			ds.SectionTitle {
+				ui.t("settings.workspaces.auto.label"),
+				grow = 1,
+			},
+			auto_badge(),
+			ds.Button {
+				ui.t("settings.workspaces.run_now.button"),
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					engine("RunWorktreeCleanup"):after(function(result: any)
+						local deleted = result and result.deleted and #result.deleted or 0
+						toast.show {
+							title = ui.t("settings.workspaces.toast.deleted", { n = deleted }):get(),
+							tone = "success",
+						}
+						rescan()
+						load()
+					end, function(err: any)
+						toast.show {
+							title = ui.t("settings.workspaces.toast.couldnt_preview"):get(),
+							body = says(err.message):get(),
+							tone = "danger",
+						}
+					end)
+				end,
+			},
+		},
+		ui.text {
+			next_run(),
+			text_size = "$font.size.sm",
+			color = "$text.tertiary",
+		},
+	}
+end
+
+-- The folded foot of the card: the workspaces an agent asked for, which the
+-- rules leave alone unless this says otherwise.
+local function advanced_row(): Node
+	return ui.column {
+		w_full = true,
+		ds.Settings.Row {
+			label = function(): string
+				return ui.t("settings.workspaces.advanced.label"):get()
+			end,
+			description = ui.t("settings.workspaces.advanced.description"),
+			on_click = function()
+				advanced:set(not advanced:peek())
+			end,
+		},
+		ds.Settings.Later(function(): boolean
+			return advanced:get()
+		end, ds.Settings.Row {
+			label = ui.t("settings.workspaces.agent.label"),
+			description = ui.t("settings.workspaces.agent.description"),
+			control = agent_switch(),
+		}),
+	}
+end
+
+function M.view(): Node
+	visits.once("workspaces", function()
+		load()
+		rescan()
 	end)
 
 	return ds.Settings.Page {
 		title = ui.t("settings.workspaces.title"),
 		description = ui.t("settings.workspaces.description"),
+		-- A page that couldn't ask the engine says so where it stands.
+		ui.show(function(): boolean
+			return failed:get() ~= nil
+		end, ds.Callout {
+			tone = "danger",
+			title = ui.t("settings.workspaces.failed.title"),
+			body = function(): string
+				return says(failed:get()):get()
+			end,
+		}),
+		-- Manual: the panel, where the person picks.
 		ds.Settings.Section {
 			title = ui.t("settings.workspaces.manual.label"),
 			ds.Settings.Group {
@@ -499,51 +957,26 @@ function M.view(): Node
 					label = ui.t("settings.workspaces.manual.row_label"),
 					description = ui.t("settings.workspaces.manual.row_description"),
 					control = ds.Button {
-						label = ui.t("settings.workspaces.manual.button"),
-						size = "sm",
+						ds.Icon { name = "list", size = 14 },
+						ui.t("settings.workspaces.manual.button"),
 						tone = "secondary",
+						size = "sm",
 						on_click = function()
-							look(nil, true)
+							if scan:peek() == nil then
+								rescan()
+							end
+							panel:set(true)
 						end,
 					},
 				},
 			},
 		},
-		ds.Settings.Section {
-			title = ui.t("settings.workspaces.auto.label"),
+		-- Automatic: the rules, each with its switch and what it hits now.
+		ui.column {
+			w_full = true,
+			gap = "$space.2",
+			auto_head(),
 			ds.Settings.Group {
-				ds.Settings.Row {
-					label = ui.t("settings.workspaces.auto.row_label"),
-					description = function(): string
-						return auto_description:get()
-					end,
-					control = auto_switch(),
-				},
-				ds.Settings.Row {
-					label = ui.t("settings.workspaces.run_now.label"),
-					description = ui.t("settings.workspaces.run_now.description"),
-					control = ds.Button {
-						label = ui.t("settings.workspaces.run_now.button"),
-						size = "sm",
-						tone = "secondary",
-						on_click = function()
-							engine("RunWorktreeCleanup"):after(function(result: any)
-								local deleted = result and result.deleted and #result.deleted or 0
-								toast.show {
-									title = ui.t("settings.workspaces.toast.deleted", { n = deleted }):get(),
-									tone = "success",
-								}
-								load()
-							end, function(err: any)
-								toast.show {
-									title = ui.t("settings.workspaces.toast.couldnt_preview"):get(),
-									body = says(err.message):get(),
-									tone = "danger",
-								}
-							end)
-						end,
-					},
-				},
 				rule_row(
 					"merged",
 					ui.t("settings.workspaces.merged.description"),
@@ -551,18 +984,16 @@ function M.view(): Node
 				),
 				rule_row("unchanged", ui.t("settings.workspaces.unchanged.description"), nil),
 				rule_row("inactive", ui.t("settings.workspaces.inactive.description"), nil),
-				ds.Settings.Row {
-					label = ui.t("settings.workspaces.agent.label"),
-					description = ui.t("settings.workspaces.agent.description"),
-					control = agent_switch(),
-				},
-				ds.Settings.Row {
-					label = ui.t("settings.workspaces.note.label"),
-					description = ui.t("settings.workspaces.note.description"),
-				},
+				advanced_row(),
+			},
+			ui.text {
+				ui.t("settings.workspaces.note.description"),
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+				px = ds.Settings.inset(),
 			},
 		},
-		preview_dialog(),
+		check_panel(),
 	}
 end
 

@@ -1858,6 +1858,9 @@
       "title": "Workspace cleanup",
       "terms": "cleanup worktrees workspaces disk space merged unchanged inactive remove delete",
       "description": "Remove workspaces you no longer need. Before anything is removed, Nia checks again that there is no unsaved work in it.",
+      "failed": {
+        "title": "Couldn't read the workspaces"
+      },
       "manual": {
         "label": "Manual cleanup",
         "terms": "check list pick choose delete remove",
@@ -1871,18 +1874,17 @@
         "row_label": "Clean up on its own",
         "on": "On",
         "off": "Off",
+        "off_description": "Off. Nothing runs on its own.",
         "next_run": "Next run in {n} minutes",
         "next_run_now": "Running now"
       },
       "run_now": {
-        "label": "Run the rules now",
-        "description": "Apply the rules once, right now.",
-        "button": "Run now"
+        "button": "Run rules now"
       },
       "merged": {
         "label": "Delete merged workspaces",
         "terms": "merged pull request default branch recommended",
-        "description": "The pull request is merged, and everything in the workspace is already in it.",
+        "description": "The branch's work is already in the default branch, and the workspace has nothing unsaved.",
         "badge": "Recommended"
       },
       "unchanged": {
@@ -1895,10 +1897,11 @@
         "terms": "inactive days quiet idle",
         "description": "Nothing has happened in the workspace for a while."
       },
-      "preview": {
-        "button": "Preview matches",
-        "title": "Workspaces the rules match",
-        "empty": "No workspace matches this rule."
+      "matching": "{n} matching now",
+      "matching_none": "Nothing matches right now.",
+      "advanced": {
+        "label": "Advanced",
+        "description": "Workspaces of automations and orchestration workers"
       },
       "agent": {
         "label": "Workspaces of automations and agents",
@@ -1906,15 +1909,32 @@
         "description": "Let the workspaces an agent asked for take part. Off by default: an agent may still be working in one."
       },
       "note": {
-        "label": "Branches",
         "description": "Merged branches go with the workspace; unmerged ones are kept."
       },
-      "dialog": {
-        "note": "{n} workspaces",
-        "confirm": "Delete the selected"
+      "check": {
+        "title": "Check workspaces",
+        "scanned": "Scanned {when}",
+        "scanning": "Scanning…",
+        "search": "Search by name, repo, branch, or path…",
+        "refresh": "Refresh",
+        "tab": {
+          "clean": "No local content",
+          "files": "Has local files",
+          "blocked": "Can't delete"
+        },
+        "selected": "{n} selected",
+        "clear": "Clear",
+        "sort": "Sorted by oldest activity",
+        "confirm": "Delete {n} workspaces",
+        "confirm_one": "Delete 1 workspace",
+        "close": "Close",
+        "details": "Details",
+        "empty": "Nothing in this list."
       },
       "candidate": {
         "detail": "{branch} · {size} · {when}",
+        "path": "{path}",
+        "chats": "{n} sessions point here",
         "rules": "Matches: {rules}",
         "activity": "Last activity {when}",
         "no_activity": "No activity yet",

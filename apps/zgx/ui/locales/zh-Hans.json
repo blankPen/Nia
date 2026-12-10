@@ -1858,6 +1858,9 @@
       "title": "工作区清理",
       "terms": "清理 工作区 磁盘 空间 合并 无改动 不活跃 删除",
       "description": "移除你不再需要的工作区。在移除任何内容之前，Nia 会再次检查是否有未保存的工作。",
+      "failed": {
+        "title": "读不到工作区"
+      },
       "manual": {
         "label": "手动清理",
         "terms": "检查 列表 挑选 删除",
@@ -1871,18 +1874,17 @@
         "row_label": "自动清理",
         "on": "已开启",
         "off": "已关闭",
+        "off_description": "已关闭，不会自己运行。",
         "next_run": "下次运行：{n} 分钟后",
         "next_run_now": "正在运行"
       },
       "run_now": {
-        "label": "立即运行规则",
-        "description": "现在就按规则走一遍。",
-        "button": "立即运行"
+        "button": "立即运行规则"
       },
       "merged": {
         "label": "删除已合并的工作区",
         "terms": "合并 拉取请求 默认分支 推荐",
-        "description": "拉取请求已合并，且工作区中的所有内容都已包含在其中。",
+        "description": "分支里的内容已经都在默认分支里，工作区也没有未保存的改动。",
         "badge": "推荐"
       },
       "unchanged": {
@@ -1895,10 +1897,11 @@
         "terms": "不活跃 天数 安静",
         "description": "工作区已经有一阵子没有动静了。"
       },
-      "preview": {
-        "button": "预览命中",
-        "title": "规则命中的工作区",
-        "empty": "没有工作区命中这条规则。"
+      "matching": "当前命中 {n} 个",
+      "matching_none": "现在没有命中的工作区。",
+      "advanced": {
+        "label": "高级",
+        "description": "自动化和编排工作者的工作区"
       },
       "agent": {
         "label": "自动化和编排工作者的工作区",
@@ -1906,17 +1909,34 @@
         "description": "让 agent 要来的工作区也参与清理。默认关闭：agent 可能正在里面干活。"
       },
       "note": {
-        "label": "分支",
         "description": "已合并的分支会随工作区一起删除，未合并的分支会保留。"
       },
-      "dialog": {
-        "note": "{n} 个工作区",
-        "confirm": "删除所选"
+      "check": {
+        "title": "检查工作区",
+        "scanned": "{when}扫描过",
+        "scanning": "正在扫描…",
+        "search": "搜索名称、仓库、分支或路径…",
+        "refresh": "重新扫描",
+        "tab": {
+          "clean": "无本地内容",
+          "files": "有本地文件",
+          "blocked": "无法删除"
+        },
+        "selected": "已选 {n} 个",
+        "clear": "清除",
+        "sort": "按最久未活动排序",
+        "confirm": "删除 {n} 个工作区",
+        "confirm_one": "删除 1 个工作区",
+        "close": "关闭",
+        "details": "详情",
+        "empty": "这个列表里没有工作区。"
       },
       "candidate": {
         "detail": "{branch} · {size} · {when}",
+        "path": "{path}",
+        "chats": "{n} 个会话指向这里",
         "rules": "命中：{rules}",
-        "activity": "最后活动：{when}",
+        "activity": "最后活动 {when}",
         "no_activity": "还没有动静",
         "busy": "有会话正在里面跑",
         "dirty": "有未保存的改动",
