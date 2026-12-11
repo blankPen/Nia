@@ -428,7 +428,7 @@ impl EdgeChatTransport {
         Box::pin(async move {
             let _permit = nia_sync::budget::shared().http(priority).await?;
             let bearer = edge.bearer().await.map_err(SyncError::from)?;
-            let mut request = http
+            let request = http
                 .get(&url)
                 .query(&[("after", after.to_string()), ("device", device)])
                 .bearer_auth(&bearer);
