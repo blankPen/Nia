@@ -381,7 +381,7 @@ flowchart LR
 | **Channel 绑定** | 「哪个群/私聊、谁能用、默认项目、@ 规则」（第二期） | 新增 |
 | **工单 Ticket** | 一个有边界的工作单元（目标、项目、分支、验收、状态、产物） | 新增账本 + 一个 worker chat |
 | **Worker 会话** | 执行工单的 chat，**顶层**会话，带 `bot_id` + `ticket_id` | `Chat`（`parent_chat_id=None`） |
-| **记忆条目** | 一条可检索的事实/偏好/决策/经验 | 新增（`MEMORY.md` 一行 + FTS 派生索引） |
+| **记忆条目** | 一条事实/偏好/决策/经验 | 文件（`MEMORY.md` 一行 + `memory/<topic>.md`） |
 | **入站事件** | 一条请求（第一期=桌面端对话；第二期=IM 消息/卡片回调） | 新增 |
 
 **为什么 worker 不挂在主会话下**：Nia 的子会话（`parent_chat_id` 有值）会被限制成
@@ -647,18 +647,7 @@ Bot 自己在跑（Running）、等着 Bot 有空（Todo）、等着人（Waitin
 ### 6.4 记忆条目
 
 记忆**不是表**，是文件（见第 8 节）：`MEMORY.md` 一行一条事实，`memory/<topic>.md` 放
-长笔记。SQLite 里只有一张派生索引供检索：
-
-```sql
-memory_index(
-  bot_id, line_id,          -- line_id = 行内容的稳定哈希
-  text, topic,              -- topic = memory/ 下的文件名
-  source,                   -- "ticket:tk-12" / "channel:feishu:oc_xxx" / "owner"
-  created_at, last_used_at
-)
-```
-
-索引在文件变化时增量重建；坏了删掉重扫即可，**文件永远是真相**。
+长笔记。账本里不存记忆，也就没有索引要维护——**文件永远是真相**。
 
 ### 6.5 存储与同步
 
@@ -666,7 +655,7 @@ memory_index(
 | --- | --- | --- |
 | Bot 配置、项目清单、策略、Channel 绑定 | `bots.sqlite3` 的 `bots`/`project_bindings`/`channel_bindings` | 参与设备同步（小、可合并） |
 | 工单账本 | `bots.sqlite3` 的 `tickets`/`ticket_events` | 参与同步（按行 + LWW） |
-| 人格与记忆 | `~/.nia/bots/<folder>/` 的 `SOUL.md` + `MEMORY.md` + `memory/*.md`；索引在 `bots.sqlite3` | 人格随 Bot 配置同步；记忆默认**只在本机**（`memory.sync=true` 时按行同步） |
+| 人格与记忆 | `~/.nia/bots/<folder>/` 的 `SOUL.md` + `MEMORY.md` + `memory/*.md` | 人格随 Bot 配置同步；记忆默认**只在本机**（`memory.sync=true` 时按行同步） |
 | Bot 主会话 transcript | 现有会话文档（Loro + SQLite） | 现有机制 |
 | Worker 会话 | 同上 | 同上 |
 | Outbox | `outbox.sqlite3` | 不跨设备（谁托管谁发） |
@@ -840,12 +829,14 @@ Bot 主会话迟早会撑满上下文。规则（照 Orca 的 Home Chat 轮换�
 │   ├── <topic>.md     # 细节（每个主题 ≤3000 字）
 │   └── archive.md     # 被淘汰的行
 ├── memory/history.jsonl  # 变更历史（90 天，可 Undo）
-└── home/              # 主会话的 cwd：唯一可写的地方
+├── .agents/skills/workspace/SKILL.md  # Agent 改这些文件的规矩
+└── home/              # 放临时文件的地方
 ```
 
-`home/` 是主会话的工作目录。会话的 `cwd` 指向它，`workspace-write` 沙箱的可写根就是
-它——agent 用文件工具只能在 `home/` 里折腾，**改不到上层的 `SOUL.md` / `MEMORY.md`**
-（读得到，写不了）。人格与记忆的写入只走 `memory_*` 工具（引擎侧直接写文件）。
+主会话的 `cwd` 就是 Bot 目录本身，`workspace-write` 沙箱的可写根也是它——agent 用文件
+工具能**直接改** `SOUL.md` / `MEMORY.md` / `memory/<主题>.md`。规矩写在
+`.agents/skills/workspace/SKILL.md`（同一份内容也放进 `.claude/skills/workspace/SKILL.md`），
+人格块每轮指向它。`bot_memory_remember` 是便捷写法，不是唯一入口。
 
 `<folder>` 由名字派生（NFKD → 小写 → 非字母数字转 `-` → 截 40 字符，撞名加后缀），
 跟 Orca 的 `botFolderName` 同一套规则，避免中文名与大小写造成目录混乱。
@@ -854,11 +845,12 @@ Bot 主会话迟早会撑满上下文。规则（照 Orca 的 Home Chat 轮换�
 
 1. 写 `SOUL.md` 模板：名字、用途、工作守则、禁止事项、汇报偏好；默认模板给的是
    「一个干什么的 Bot」的骨架，人可以马上改。
-2. 写空的 `MEMORY.md`（`# Memory` + 一行提示）、`memory/` 目录与 `home/` 工作目录。
+2. 写空的 `MEMORY.md`（`# Memory` + 一行提示）、`memory/` 目录、`home/` 目录与
+   `.agents/skills/workspace/SKILL.md` 操作手册。
 3. 在 `bots.sqlite3` 的 `bots` 表插一行：`id`（`bot_<ulid>`）、`name`、`folder`、
    `harness`、`model`、`home_chat_id`、`host_device_id`、`policy`、`created_at`。
 4. 建主会话：一个顶层 chat（`bot_id = bot_<ulid>`），标题就是 Bot 名字，`cwd` 指向
-   `bots/<folder>/home/`。
+   `bots/<folder>/`。
 5. 第一条系统消息把 `SOUL.md` 与空的 `MEMORY.md` 注入进去——之后每轮都注入（所以改
    `SOUL.md` 下一轮就生效，不用重建会话）。
 
@@ -998,7 +990,7 @@ struct ProjectBinding {
 
 ```text
 ~/.nia/bots/<folder>/
-  SOUL.md            # 人格与守则（人写，Bot 不主动改）
+  SOUL.md            # 人格与守则（人写；Bot 也能改，规矩见 .agents/skills/workspace/SKILL.md）
   MEMORY.md          # 一行一条事实，最新的在上
   memory/<topic>.md  # 长笔记（按项目 / 人 / 主题分文件）
   memory/archive.md  # 整理时迁出的旧行
@@ -1012,18 +1004,20 @@ struct ProjectBinding {
 - 2026-12-08 张三负责后端，接口变更要先找他 · from: 群"研发"
 ```
 
-会话启动时只注入 `MEMORY.md` 的**前 200 行**（约 2–4k token），其余靠 `bot_memory_recall`
-按需取。SQLite 只做**派生索引**（`memory_fts`，FTS5）：引擎在文件变化时重建对应行，
-用于检索与桌面端展示；索引坏了删掉重建即可。
+会话启动时只注入 `MEMORY.md` 的**前 200 行**（约 2–4k token），其余临时直接读
+`memory/<主题>.md`。文件就是全部，没有派生索引——检索由 Bot 自己读文件，索引漂移的问题
+就不存在了。
 
 ### 8.3 写入
 
 三条路：
 
-1. **Bot 直接编辑文件**：它本来就有文件工具。引擎在 turn 结束时扫描 `MEMORY.md` /
-   `memory/*.md` 的 diff，给新增行打上 `from:` 来源（哪一个工单 / 哪一条消息）。
-2. **显式工具**：`bot_memory_remember { text, topic? }` 追加一行并立即重建索引；
-   `memory_forget { text | query }` 删除或替换（照 Orca：只有它能删掉被「放回」的行）。
+1. **Bot 直接编辑文件**：它本来就有文件工具，主会话的 cwd 就是 Bot 目录，`SOUL.md` /
+   `MEMORY.md` / `memory/*.md` 都能直接改。规矩写在 `.agents/skills/workspace/SKILL.md`
+   （`SOUL.md` 怎么改、`MEMORY.md` 一行一条的格式、主题文件写完要在索引里留指针）。
+2. **显式工具**：`bot_memory_remember { text, topic? }` 追加一行（带 `topic` 时写进
+   `memory/<topic>.md` 并在 `MEMORY.md` 顶部留一行指针）；`memory_forget { text | query }`
+   删除或替换（照 Orca：只有它能删掉被「放回」的行）。
 3. **工单终态总结**：工单进入 `Done` / `Cancelled` 时跑一次**无工具**的轻量 turn，产出
    一句话结论（进工单）与 0–3 条事实（进记忆）。工单结论本身留在 `ticket_events`，
    只有提炼出的「经验」才进记忆。
@@ -1034,16 +1028,21 @@ struct ProjectBinding {
 
 ### 8.4 检索
 
-`bot_memory_recall { query, topic?, limit? }`：
+一期没有检索：`MEMORY.md` 的前 200 行直接进 prompt，细节由 Bot 自己打开
+`memory/<主题>.md` 看（这正是 OpenClaw 的做法——文件是索引也是内容，没有旁路索引要维护）。
+`bot_memory_recall` 工具已移除。
+
+等夜里整理（8.5）落地、记忆有整批写入路径之后再考虑检索；那时若要召回，仍是同一套
+原设计：
 
 ```text
 score = bm25(match) + 0.3 * topic_match + 0.2 * recency
 ```
 
 开单与研判时召回 top-8，拼进上下文并标明来源（「你之前记下的」），避免模型把记忆当成
-用户当前指令。命中写 `last_used_at`，长期不用的行在整理时降权并考虑归档。
+用户当前指令。
 
-第一期不做向量检索（没有 embedding 依赖），FTS + 主题文件足够；接口留出
+第一期不做向量检索（没有 embedding 依赖），主题文件足够；接口留出
 `MemoryIndex` trait，之后可以换成本地 embedding。
 
 ### 8.5 整理与历史
@@ -1053,16 +1052,15 @@ score = bm25(match) + 0.3 * topic_match + 0.2 * recency
   人）移到 `archive.md`、输出 learned / replaced / filed / moved / merged 摘要。
 - **可撤销**：每次整理写 `history.jsonl`，桌面端可一键 Undo。
 - **人工入口**：桌面端记忆页**完全可编辑**——直接在 `MEMORY.md` / `memory/*.md` 上增删改
-  （也支持在编辑器里打开原文件），引擎监听文件变化后重扫索引；另有搜索、整库导出与
-  「清空」。所有变更都带作者与时间。
+  （也支持在编辑器里打开原文件）；另有整库导出与「清空」。所有变更都带作者与时间。
 - **密钥防护**：写入前扫描（token / 私钥 / 完整邮箱手机号），命中就拒绝并提示；含疑似
   密钥的行在历史里打码且不可 Undo。
 
 ### 8.6 隐私
 
 - 记忆默认**只在本机**，不随设备同步（`memory.sync` 默认关，打开后按行同步）。
-- 删除是**真删**：`memory_forget` 同时删文件行、索引行与历史里的正文（保留一条
-  「已删除」占位用于审计）。
+- 删除是**真删**：`memory_forget` 删文件里的那一行（没有旁路索引要同步），历史里保留一条
+  「已删除」占位用于审计。
 - Bot 目录在桌面端可整体导出 / 清空。
 
 ## 9. Channel 设计（第二期）
@@ -1288,7 +1286,7 @@ trait ChannelAdapter: Send + Sync {
 | `bot_ticket_update` | 改状态/补充信息/附产物/记需要人做的事 | 一期 |
 | `bot_ticket_list` / `bot_ticket_get` | 查询账本与单张工单 | 一期 |
 | `ticket_close` | 终态（人确认或 Bot 判定） | 一期 |
-| `bot_memory_remember` / `bot_memory_recall` / `memory_forget` | 记忆 | 三期 |
+| `bot_memory_remember` / `memory_forget` | 记忆 | 三期 |
 | `channel_reply` | 往当前 Channel（或指定绑定）发消息/卡片 | 二期 |
 
 **注意**：worker 会话不拿这些工具（沿用 `NIA_SIDE_CHATS_ONLY` 的思路），避免工单
@@ -1310,7 +1308,7 @@ trait ChannelAdapter: Send + Sync {
 | **0 骨架** | `crates/bot`（类型 + 工单账本 + 四态状态机 + Outbox 内存实现）；`BotIdentity` 进 `agent_gate`；Bot 配置与工单走 engine 内部 API | 单测：状态机全覆盖；Bot 身份拿不到超出策略的能力；账本可增删改查 |
 | **1 组织 Bot**（第一期上半） | 新建 Bot 向导（人格 / 大脑 / 权限档）；`~/.nia/bots/<folder>/` 落盘（`SOUL.md`、`MEMORY.md`、`memory/`）；Bot 主会话；**项目绑定**（勾 Spaces、默认分支、每项目说明）；Bots 列表、新建六步向导、Bot 设置面板 | 建 3 个 Bot，各自有独立人格、项目清单与主会话；改 `SOUL.md` 后下一轮生效 |
 | **2 派发到项目**（第一期下半） | 开单 → 项目解析 → **每个工单一个独立 worktree** → worker 顶层会话 → 状态推进 → 汇报 → 看板与收件箱 | 同一个 Bot 绑 3 个项目，丢 10 件事：每件事落在正确项目、互不踩工作区、看板四列正确、worker 跑完自动汇报；两张单不共用 worktree |
-| **3 记忆** | `MEMORY.md` / `memory/*.md` + FTS 索引 + 显式工具 + 工单结束总结 + 夜间整理 | 重启后记住约定；整理可 Undo；召回命中率人工抽检 |
+| **3 记忆** | `MEMORY.md` / `memory/*.md` + Agent 直接改文件 + 显式工具 + 工单结束总结 + 夜间整理 | 重启后记住约定；整理可 Undo |
 | **4 调度** | 并发上限、排队、预算、静默巡检、失败重试、主会话换脑 | 一次丢 10 件事，串行上限生效，失败可见可重试 |
 | **5 渠道（第二期）** | `lark-cli` 事件消费 + 出站 + 卡片回调；群绑定与成员准入。核心引擎只依赖 `InboundEvent`/`Outbox` 抽象，不依赖飞书 | 真群里 @ 机器人开单、追问、收 PR 链接；把飞书适配器摘掉，桌面端流程照常 |
 | **6 多设备** | 托管租约、其他设备只读、常开托管、工单与会话同步 | 两台机器同时在线，只有一台回消息 |
@@ -1349,7 +1347,7 @@ trait ChannelAdapter: Send + Sync {
 | 记忆同步 | **只在本机**，不随设备组同步（配置与工单账本仍可跨设备看） |
 | 权限档位 | **全部 `Auto`**：用 agent 自己的分类器放行安全动作，升级到人问；harness 不支持 `Auto` 时退回 `Supervised` |
 | 主会话位置 | **固定在会话列表顶部**，带 Bot 图标；worker 缩进在它下面 |
-| 主会话 cwd | **`bots/<folder>/home/`**（Bot 目录下的专用工作目录）：`workspace-write` 的可写根就是它，改不到上层的 `SOUL.md` / `MEMORY.md`；人格与记忆的写入只走 `memory_*` 工具 |
+| 主会话 cwd | **`bots/<folder>/`**（Bot 目录本身）：`workspace-write` 的可写根就是它，agent 能直接改 `SOUL.md` / `MEMORY.md` / `memory/`；规矩写在 `.agents/skills/workspace/SKILL.md`，人格块每轮指向它 |
 | 工单完成判定 | **Bot 自己判定 `done`**（开单时写死 `done_means`），不设人工验收；`Review` 降级为可选。主会话那一轮结束仍未表态，watcher 按 `done` 收尾并记 `actor=auto` |
 | Worker 会话 | **顶层会话**，不挂在主会话下——子会话不能再建会话，会限制 worker 自己拆活；关联记在账本（`bots.home_chat_id` / `tickets.worker_chat_id`），**不改 `Chat` 结构** |
 | Bot 的入口 | **两处**：侧边栏 Bots 区块（干活：主会话 + worker）与 设置 → Bots（管人）；同一份数据 |

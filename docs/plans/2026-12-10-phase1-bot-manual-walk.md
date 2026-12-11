@@ -183,8 +183,8 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
 | --- | --- |
 | 建 Bot（当时的六步向导） | 列表出现「走查管家」；`bots.sqlite3` 里 `bot_01M9EQ69…｜走查管家｜zou-cha-guan-jia｜claude-code`；目录 `bots/zou-cha-guan-jia/` 下 `SOUL.md`／`MEMORY.md`／`memory/`／`home/` 齐全 |
 | 主会话人格注入 | 主会话 journal 里 agent 自述「Also SOUL.md is given」；改 `SOUL.md` 后下一轮读到新的 |
-| Bot 的 MCP 工具可见可用 | agent 自己调 `bot_project_list`／`bot_ticket_list`／`bot_memory_recall` 都拿到 schema 与结果（普通会话调 `GetBot` 仍被拒） |
-| 记忆往返 | `bot_memory_remember{text,topic:"relay-pairing"}` 回 `{"stored":true}`，落 `memory/relay-pairing.md`；`bot_memory_recall{"query":"relay 配对码"}` 命中 |
+| Bot 的 MCP 工具可见可用 | agent 自己调 `bot_project_list`／`bot_ticket_list` 都拿到 schema 与结果（普通会话调 `GetBot` 仍被拒） |
+| 记忆往返 | `bot_memory_remember{text,topic:"relay-pairing"}` 回 `{"stored":true}`，落 `memory/relay-pairing.md`；记忆检索直接读 `memory/relay-pairing.md` 命中 |
 | 开单 → 派工 → 完成 | `bot_ticket_create` 后账本 `tk-1` 走 `created → todo → running → dispatched → done`；worktree 落在 `~/.nia/worktrees/target/tk-1-zai-readme-md-mo-wei-zhui-jia-yi`，分支 `nia/tk-1-zai-readme-md-mo-wei-zhui-jia-yi`，worker 提交 `8fd1207b README：末尾追加一行 hello from the bot`；走查完 worktree 与分支已删 |
 | 看板 | 空态「还没有工单 / 告诉 Bot 你想做什么…」正常 |
 | 重启后还在 | 重启 dev app 后 Bot 列表里两个 Bot 都在，人格摘要也在 |
@@ -200,10 +200,11 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
    改 `send_replace`（`e3ae4de0`）。
 4. **Bot 的 MCP 工具被引擎拒**（已修）：`agent_allowed` 白名单 + 引擎侧按调用者判定
    「是不是 Bot 自己的主会话」（`691f5fd1`）。
-5. **带 topic 的记忆不进下一轮 prompt**（**未修，二期**）：`bot_memory_remember{topic}` 只写
+5. **带 topic 的记忆不进下一轮 prompt**（**已修**）：`bot_memory_remember{topic}` 原先只写
    `memory/<topic>.md`，而人格注入只读 `MEMORY.md` 前 200 行。
-   现象：`bot_memory_recall` 能搜到，下一轮对话里 agent 却不知道。影响：带 topic 的记忆只在
-   被主动检索时有效。二期把写入收口到引擎时一并解决（或让 `persona_block` 也拼 `memory/*.md`）。
+   现象：`memory/<topic>.md` 里能读到，下一轮对话里 agent 却不知道。
+   现在写主题文件的同时会在 `MEMORY.md` 顶部留一行指针（`… → memory/<topic>.md`），
+   指针进 prompt，Agent 知道去哪儿读细节。
 6. **侧边栏点「当前正在看的那个会话」不跳转**：route 的 held chat 已经是它，`open_session` 判定
    无需跳转。看起来像没反应，实际是对的；点别的会话正常。
 
@@ -233,18 +234,24 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
   之上、没有侧边栏，进得去出不来一个会话。
 - **二期**：若飞书等渠道接进来，「Bot 设置」可能需要独立窗口（现在的 `ds.Sheet` 只够一期字段）。
 
-### 2. memory 检索：线性扫描文件，`memory_fts` 建了没填
+### 2. memory：没有检索，也没有旁路索引——Bot 自己读文件
 
-- **方案**：§4 说 `bot_memory_recall` 走账本里的 `memory_index` + `memory_fts`（FTS5）检索。
-- **我们**：`bot_memory_recall` 走 `crates/bot/src/files.rs` 的 `BotFiles::recall()`——现读
-  `MEMORY.md` 与 `memory/<topic>.md`，逐行做子串匹配。账本里的 `memory_index` /
-  `memory_fts` 表随 DDL 建好了，但一期不写入、不查询。
-- **为什么**：一期记忆的读取面就是「最近 200 行进 prompt」，行数少、扫描是微秒级；
-  FTS 的代价在**维护**（每次记住/淘汰/手改文件都要重建索引，而文件才是真相，
-  人在编辑器里改过之后索引就漂了）。等记忆有整批写入路径（三期的夜间整理）再让它
-  成为唯一的写入口，索引才不会漂。
-- **二期/三期**：夜间整理与 Undo 落地时，把写入统一收口到引擎，填 `memory_fts`
-  并在 `rebuild_memory_index()` 里做全量重建；`recall` 再切过去。
+- **方案**：§4 说记忆检索走账本里的 `memory_index` + `memory_fts`（FTS5）检索。
+- **我们**：账本里**不存记忆**。`memory_index` / `memory_fts` 两张表连同
+  `rebuild_memory_index()` / `search_memory()` 一起删了，`bot_memory_recall` 工具也删了。
+  记忆就是文件：`MEMORY.md` 一行一条事实（最新在最上，最多 200 行进 prompt），
+  `memory/<主题>.md` 放细节。
+- **为什么**：FTS 的代价在**维护**（每次记住/淘汰/手改文件都要重建索引，而文件才是真相，
+  人在编辑器里改过之后索引就漂了）。索引建了没人填、也没人查，是纯负债。更要紧的是
+  检索工具这条路本身走不通——调研里量过：给模型一个「自己去搜记忆」的工具，它几乎
+  不用（实测 1360 轮真实使用里只搜了 7 次）；自动注入比让模型自己调工具可靠得多。
+  一期的注入面就是「`MEMORY.md` 前 200 行 + 指针」，够用。
+- **怎么记**：Agent 用文件工具直接改 `MEMORY.md` / `memory/<主题>.md` / `SOUL.md`
+  （主会话的 cwd 就是 Bot 目录，可写根也是它），规矩写在 Bot 目录里的
+  `.agents/skills/workspace/SKILL.md`，人格块每轮指向它。`bot_memory_remember` 保留为便捷写法，
+  带 `topic` 时写进主题文件并在 `MEMORY.md` 顶部留一行指针。
+- **二期/三期**：夜间整理与 Undo 落地时再谈检索；那时若要召回，也是让 Agent 读文件，
+  不一定需要索引。
 
 ### 3. folder slug：中文走拼音转写，不是 ASCII-only 归一化
 

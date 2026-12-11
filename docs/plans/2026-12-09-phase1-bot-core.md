@@ -8,8 +8,8 @@
 ### 0.1 一期做
 
 1. **Bot 实体与目录**：建/改/删 Bot；`~/.nia/profiles/local/bots/<folder>/` 下的
-   `SOUL.md`、`MEMORY.md`、`memory/`、`memory/history.jsonl`、`home/`（主会话的 cwd，
-   也是它唯一能写的地方）；账本 `bots.sqlite3`。
+   `SOUL.md`、`MEMORY.md`、`memory/`、`memory/history.jsonl`、`.agents/skills/workspace/SKILL.md`
+   （Agent 改自己文件的规矩）、`home/`（放临时文件的地方）；账本 `bots.sqlite3`。
 2. **人格注入**：`SOUL.md`（+ `MEMORY.md` 摘要）每轮进主会话的 system instructions，
    改文件下一轮即生效。
 3. **项目清单**：Bot 绑定若干 Nia Space（项目），带别名、基分支、工作区模式、项目说明。
@@ -19,7 +19,7 @@
    并发默认 5 张同时跑，超出的排队。
 7. **状态推进与汇报**：worker 会话状态 → 工单状态；完成后在主会话里给一条汇总。
    工单的 `done` 由 **Bot 自己判定**（对照开单时的 `done_means`），不设人工验收。
-8. **记忆工具**：`bot_memory_remember` / `bot_memory_recall`（Bot 主动写、人也能直接改文件）。
+8. **记忆工具**：`bot_memory_remember`（Bot 主动写、人也能直接改文件）。
 9. **桌面端界面**：Bots 列表 / 新建向导 / 设置面板 / 工单看板 / 收件箱；侧边栏按 Bot 分组。
 
 ### 0.2 一期明确不做（推到后面）
@@ -47,7 +47,7 @@
 5. worker 问「要不要改 iOS？」→ 收件箱出现一条 → 点「不改」→ worker 继续。
 6. worker 完成后 → 主会话收到一条汇总（结论 + PR/改动摘要）→ 工单进 Done。
 7. 重启 Nia → Bot 还在、记忆还在、人格还在；再问一次「这个仓库怎么验证？」，
-   Bot 用 bot_memory_recall 答出之前记住的 `scripts/dev.sh affected`。
+   Bot 直接读 `MEMORY.md` 答出之前记住的 `scripts/dev.sh affected`。
 ```
 
 ## 1. 端到端流程
@@ -232,40 +232,31 @@ CREATE TABLE ticket_events (
   data TEXT NOT NULL DEFAULT '{}'  -- JSON
 );
 CREATE INDEX idx_ticket_events ON ticket_events(ticket_id, id);
-
-CREATE TABLE memory_index (
-  bot_id TEXT NOT NULL,
-  line_id TEXT NOT NULL,           -- 行内容哈希（稳定）
-  text TEXT NOT NULL,
-  topic TEXT,                      -- memory/ 下的文件名
-  source TEXT,                     -- "tool" | "owner" | "ticket:tk-12"
-  created_at INTEGER NOT NULL,
-  last_used_at INTEGER,
-  PRIMARY KEY (bot_id, line_id)
-);
-CREATE VIRTUAL TABLE memory_fts USING fts5(
-  bot_id UNINDEXED, line_id UNINDEXED, text, topic UNINDEXED
-);
 ```
 
-`memory_fts` 是**派生索引**：`memory_index`/`memory_fts` 坏了删掉重建即可，文件是真相。
+记忆不进账本：`MEMORY.md` 与 `memory/<topic>.md` 就是全部，检索靠 Bot 自己读文件，
+不需要派生索引。
 
 ### 2.4 目录与文件格式
 
 ```text
 ~/.nia/profiles/local/bots/<folder>/
 ├── SOUL.md              # 人格与守则（唯一真相）
-├── MEMORY.md            # 一行一条事实
+├── MEMORY.md            # 一行一条事实（索引层，最新的在最上）
 ├── memory/
 │   ├── <topic>.md       # 细节
 │   └── archive.md       # 淘汰归档（一期只写不整理）
 ├── memory/history.jsonl # 每次写入一行：{at, by, op, line, topic}
-└── home/                # 主会话的 cwd（专门的工作目录，见 3.1）
+├── .agents/skills/workspace/SKILL.md  # Agent 改这些文件的规矩（人格块每轮指向它）
+└── home/                # 放临时文件的地方（见 3.1）
 ```
 
-`home/` 是**主会话唯一能写的地方**：会话的 cwd 指向它，`workspace-write` 沙箱把可写根
-限在 cwd，于是 agent 用文件工具只能在自己这一亩地里折腾，改不到上层的 `SOUL.md` /
-`MEMORY.md`。人格与记忆的写入只走 `memory_*` 工具（引擎侧直接写文件，见 4）。
+主会话的 cwd 就是 Bot 目录本身：`workspace-write` 沙箱的可写根 = cwd，于是 agent 用
+文件工具**可以直接改** `SOUL.md` / `MEMORY.md` / `memory/<主题>.md`——这正是「Agent 自己
+维护自己的记忆与人格」的形态。规矩写在 `.agents/skills/workspace/SKILL.md`（同一份内容也放进
+`.claude/skills/workspace/SKILL.md`，给认这个目录的 harness），人格块每轮指向它。
+`bot_memory_remember` 保留为便捷写法（写一行 / 写主题并留指针），不是唯一入口。
+`home/` 是留给临时文件的地方，agent 也可以在里面放东西。
 
 `<folder>` 规则照 Orca 的 `botFolderName`（`shared/bots/bot-folder-name.js`）：
 NFKD → 小写 → 非字母数字转 `-` → 去首尾 `-` → 截 40 字符；撞名加 `-2`、`-3`。
@@ -299,7 +290,9 @@ NFKD → 小写 → 非字母数字转 `-` → 去首尾 `-` → 截 40 字符�
 - 2026-12-09 张三负责后端，接口变更先问他 · from: owner
 ```
 
-`bot_memory_remember` 写一行 + 追加 `history.jsonl`；`memory_forget`（二期）按行删。
+`bot_memory_remember` 写一行（带 `topic` 时写进 `memory/<topic>.md`，并在 `MEMORY.md`
+顶部留一行指针）。Agent 也可以直接用文件工具改 `MEMORY.md` / `memory/<主题>.md` /
+`SOUL.md`——规矩写在 Bot 目录里的 `.agents/skills/workspace/SKILL.md`，人格块每轮指向它。
 一期不整理、不归档。
 
 ## 3. 引擎侧编排（`crates/engine/src/bot/`）
@@ -320,21 +313,20 @@ crates/engine/src/bot/
 
 1. 校验名字（≤40 字符、非空）；算 `folder`（撞名加后缀）。
 2. `mkdir -p ~/.nia/.../bots/<folder>/{memory,home}`，写 `SOUL.md`（模板 + 名字）、`MEMORY.md`
-   （`# Memory` 头）。
+   （`# Memory` 头）、`.agents/skills/workspace/SKILL.md`（操作手册）与
+   `.claude/skills/workspace/SKILL.md`（同一份内容，给认这个目录的 harness）。
 3. `bots.sqlite3` 插 `bots` 行（事务）。
 4. 建主会话：`workspace.create_chat_hosted(chat_id, None, Some(device_id), None, config,
    Some(cwd), None, None)`。
-   - `cwd` = **`~/.nia/.../bots/<folder>/home/`**（Bot 目录下的子目录，不是 Bot 目录本身）。
-     主会话拿 `workspace-write` 沙箱，可写根=cwd，所以它只能写 `home/` 里的东西；
-     上层的 `SOUL.md` / `MEMORY.md` 读得到、写不了（写由 `memory_*` 工具代劳）。
-     这样主会话有个干净的工作区放临时文件，又不会顺手改掉自己的人格。
+   - `cwd` = **`~/.nia/.../bots/<folder>/`**（Bot 目录本身）。
+     主会话拿 `workspace-write` 沙箱，可写根 = cwd，于是 agent 用文件工具能直接改
+     `SOUL.md` / `MEMORY.md` / `memory/<主题>.md`——这正是「Agent 自己维护自己的人格与
+     记忆」的形态。规矩写在 Bot 目录里的 `.agents/skills/workspace/SKILL.md`，人格块每轮指向它。
+     `home/` 留给临时文件。
    - `space_id = None` + `device_id = Some(本机)`，走「无项目会话」那条路
-     （`crates/engine/src/workspace_host.rs:1205` 的 `projectless` 分支）。`home/` 既不是
+     （`crates/engine/src/workspace_host.rs:1205` 的 `projectless` 分支）。Bot 目录既不是
      `~` 也不是 scratch 路径，所以不会被 projectless 逻辑改写成临时目录
      （`crates/proto/src/projectless.rs:47`）——**这一点要在 T6 里写断言钉住**。
-   - 待 T6 实测确认：沙箱把可写根定在 cwd（而不是更宽的目录），且不影响 `nia-mcp`
-     子进程写 `SOUL.md` / `MEMORY.md`。两条都成立就是完整防线；任一条不成立就退回
-     「提示词约束 + 记忆格式容错」，并在 §9 记一笔。
    - 之后把 `chat_id` 写回 `bots.home_chat_id`，并把会话标题设成 Bot 名。
 5. 主会话的第一条消息由系统发：`[Bot 已就位]` + 人格摘要（让人一眼看到它被创建了）。
 
@@ -366,7 +358,7 @@ pub(super) fn nia_system_instructions(&self, chat_id: &str, ...) -> Option<Strin
 [人格]
 <SOUL.md 全文>
 
-[长期记忆 · 摘要]（MEMORY.md 前 200 行，超过的用 bot_memory_recall 取）
+[长期记忆 · 摘要]（MEMORY.md 前 200 行，其余直接读 memory/<主题>.md）
 - 2026-12-09 nia 仓库验证用 scripts/dev.sh affected · from: tool
 </bot_soul>
 ```
@@ -490,7 +482,6 @@ let (replay, rx) = sessions.subscribe(&chat_id, 0)?;   // 事件流 + 历史
 | `bot_ticket_get` | ticket_id | 详情 | 查询 |
 | `bot_project_list` | — | 候选项目 + 别名 + 说明 | 让 Bot 知道能派到哪 |
 | `bot_memory_remember` | text, topic? | — | 写一行进 `MEMORY.md`（或 `memory/<topic>.md`） |
-| `bot_memory_recall` | query, limit? | 若干条 | FTS 检索（派生索引） |
 
 **约束**：这些工具只能把状态改到状态机允许的目标；**`done` 由 Bot 自己判定**——
 worker 跑完、Bot 评估结果符合 `done_means` 就直接 `done`，不设人工验收环节。
@@ -655,8 +646,8 @@ T9 → T10 → T12。T12 可以在 T9 之前先出「只读看板」的壳。
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| 主会话能读到自己的人格与记忆文件 | 可能被改坏 | `cwd` 指向 Bot 目录下的 `home/`，`workspace-write` 的可写根就是 `home/`，`SOUL.md` / `MEMORY.md` 在上层、只能读不能写；写入只走 `memory_*` 工具（引擎侧写文件）。再叠一条提示词约束 + 读 `MEMORY.md` 时坏行跳过 |
-| 沙箱的可写根比 cwd 宽，或反过来把 `nia-mcp` 子进程一起关掉 | 「写不了人格」或「记忆工具写失败」 | T6 实测两条断言：会话里写 `../SOUL.md` 失败、`bot_memory_remember` 成功。任一条不成立就退回「提示词约束 + 记忆格式容错」 |
+| 主会话能改自己的人格与记忆文件 | 可能被改坏 | `cwd` 指向 Bot 目录，agent 用文件工具能直接写 `SOUL.md` / `MEMORY.md`。规矩写在 `.agents/skills/workspace/SKILL.md` 且人格块每轮指向它；`MEMORY.md` 坏行跳过、`remember()` 只插一行不重写整份（手写内容不丢） |
+| 沙箱的可写根比 cwd 宽 | 能写到 Bot 目录之外 | T6 实测：会话里写 `../` 失败。成立就是完整防线；不成立就退回「提示词约束 + 记忆格式容错」 |
 | Bot 自己判定 `done`，判断偏乐观 | 看板上出现「说做完了其实没做完」 | 账本 `ticket_events` 保留每次迁移的 actor 与时间；`done_means` 在开单时写死验收口径；二期加「PR 未合并不算完成」这类外部校验 |
 | worktree 分支名冲突 | 派工失败 | 分支名带工单号 `nia/tk-<n>-<slug>`；`create_worktree_named` 自己会编号（`-2`、`-3`），冲突不是问题 |
 | worker 用了不支持 `Auto` 的 harness | 权限降级 | 引擎按 `list_harnesses` 的能力降级到 `Supervised`，并在工单上记录实际档位 |
@@ -665,9 +656,10 @@ T9 → T10 → T12。T12 可以在 T9 之前先出「只读看板」的壳。
 
 **已定（2026-12-09）**：
 
-1. **主会话的 cwd = `bots/<folder>/home/`**（Bot 目录下的专用工作目录）。不放 Bot 目录本身，
-   是为了让 agent 的文件工具只能写自己这一亩地；不放 `~`，是因为主会话要读得到自己的
-   人格与记忆，也不能让「看下 README」落到家目录去。
+1. **主会话的 cwd = `bots/<folder>/`**（Bot 目录本身）。不放 `home/` 子目录，是因为
+   Agent 要能直接改自己的 `SOUL.md` / `MEMORY.md` / `memory/`（规矩见
+   `.agents/skills/workspace/SKILL.md`）；不放 `~`，是因为主会话要读得到自己的人格与记忆，
+   也不能让「看下 README」落到家目录去。
 2. **`done` 由 Bot 自己判定**，不设人工验收。复核靠账本事件与开单时写死的 `done_means`；
    `need.kind = review` 降级为可选（Bot 主动请人看时才用）。
 
