@@ -36,6 +36,7 @@ pub fn build_id() -> &'static str {
     })
 }
 pub mod auth;
+pub mod bot;
 mod change_request_store;
 pub mod change_requests;
 mod chat2_checkpoint;
@@ -196,6 +197,8 @@ pub struct EngineCore {
     /// I/O routing for terminals on other devices (direct link or relay).
     pub remote_terminals: remote_terminals::RemoteTerminals,
     pub project_actions: ProjectActionsStore,
+    /// Bots on this device: their ledger and their folders.
+    pub bot: bot::BotHost,
     pub previews: nia_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
@@ -428,6 +431,10 @@ impl EngineCore {
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
+        let bot = bot::BotHost::open(profile.store_root())?;
+        // Sessions read a Bot's soul through this handle when they build a
+        // chat's instructions.
+        sessions.set_bot_host(bot.clone());
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = nia_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
@@ -539,6 +546,7 @@ impl EngineCore {
             commands,
             remote_terminals: Default::default(),
             project_actions,
+            bot,
             previews,
             change_requests,
             diff_sync,
@@ -700,6 +708,7 @@ impl EngineCore {
             self.agent_accounts.clone(),
             self.workspace_scope,
         )
+        .with_bot(self.bot.clone())
         .with_auth(self.auth())
         .with_previews(self.previews.clone())
         .with_remote_terminals(self.remote_terminals.clone())

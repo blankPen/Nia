@@ -2452,6 +2452,11 @@
         "notice_enable": "An agent asks to turn on {name}",
         "notice_disable": "An agent asks to turn off {name}"
       }
+    },
+    "bots": {
+      "title": "Bots",
+      "description": "Each Bot keeps its own folder, its own persona and the tickets it works on. Say what you want done in its chat; it opens the tickets and runs the workers.",
+      "terms": "bots bot agent persona tickets worktree memory"
     }
   },
   "common": {
@@ -2630,7 +2635,8 @@
         "settings": "Settings",
         "update_watch": "The update watch",
         "search": "Search",
-        "new_project": "New project"
+        "new_project": "New project",
+        "bots": "Bots"
       }
     },
     "title_bar": {
@@ -3876,6 +3882,140 @@
       "skipped": "Some of its themes didn't import: {names}",
       "imported_toast": "{count, plural, one {Theme imported} other {# themes imported}}",
       "imported_body": "It's under Yours."
+    }
+  },
+  "bots": {
+    "title": "Bots",
+    "description": "Each Bot keeps its own folder, persona and tickets. Say what you want done; it opens the tickets and runs the workers.",
+    "tab_bots": "Bots",
+    "tab_board": "Board",
+    "tab_inbox": "Inbox",
+    "list": {
+      "title": "Bots",
+      "new": "New Bot",
+      "open": "Open",
+      "settings": "Settings",
+      "empty_title": "No Bots yet",
+      "empty_body": "A Bot keeps its own folder, its own persona and the tickets it works on. Make one, and say what it is for.",
+      "projects": "{n, plural, one {# project} other {# projects}}",
+      "running": "{n, plural, one {# running} other {# running}}",
+      "todo": "{n, plural, one {# to do} other {# to do}}",
+      "paused": "paused"
+    },
+    "board": {
+      "todo": "To do",
+      "running": "Running",
+      "waiting": "Waiting on you",
+      "done": "Done",
+      "open": "Open",
+      "retry": "Retry",
+      "cancel": "Cancel",
+      "empty_title": "No tickets yet",
+      "empty_body": "Tell a Bot what you want done and it opens a ticket, picks the project and starts a worker.",
+      "empty_action": "Go to the Bots"
+    },
+    "inbox": {
+      "title": "Inbox",
+      "kind_input": "Question",
+      "kind_approval": "Approval",
+      "kind_review": "Review",
+      "kind_unblock": "Stuck",
+      "kind_other": "Waiting",
+      "empty_label": "Nothing waits on you",
+      "empty_body": "When a worker asks something, it comes here."
+    },
+    "wizard": {
+      "title": "New Bot",
+      "name_label": "Name",
+      "name_placeholder": "Repo keeper",
+      "soul_label": "Who it is, what it does",
+      "soul_placeholder": "Keeps the relay's tests green. Works in worktrees, never on main.",
+      "agent_label": "Agent",
+      "computer_label": "Computer",
+      "computer_local": "This Mac",
+      "template": "Templates",
+      "templates_title": "Start from one of these",
+      "template_repo": "Repo keeper",
+      "template_repo_body": "Keeps the repo's tests green. Works in a worktree per ticket, never on main.",
+      "template_docs": "Doc keeper",
+      "template_docs_body": "Keeps the docs true to the code. Reads the repo, edits only what the code says.",
+      "create": "Create",
+      "cancel": "Cancel",
+      "failed_title": "It wasn't made",
+      "failed": "couldn't make it",
+      "toast_title": "The Bot wasn't made",
+      "toast_body": "The engine said why just now."
+    },
+    "settings": {
+      "title": "Bot settings",
+      "title_of": "{name} · settings",
+      "back": "Back",
+      "group_agent": "Agent",
+      "group_items": "Items",
+      "group_soul": "Soul & memory",
+      "group_access": "Access",
+      "harness": "Agent",
+      "harness_hint": "Which agent it thinks with.",
+      "access": "Permission",
+      "access_hint": "How much it may do before it asks you.",
+      "access_supervised": "Ask every time",
+      "access_auto": "Accept edits",
+      "access_full": "Same as the chat",
+      "computer": "Computer",
+      "computer_hint": "Where it works. This Bot is on this Mac.",
+      "computer_local": "This Mac",
+      "enabled": "Enabled",
+      "enabled_hint": "Turn it off to keep it, but stop giving it work.",
+      "concurrency": "Tickets at once",
+      "concurrency_hint": "How many tickets it may run together. Each one gets its own worktree.",
+      "open_tickets": "Open tickets kept",
+      "open_tickets_hint": "How many tickets may sit open before it stops taking more.",
+      "soul": "Soul",
+      "soul_hint": "Its `SOUL.md`. The next turn reads it as it is here.",
+      "memory": "Memory",
+      "memory_hint": "What it has remembered so far.",
+      "memory_count": "{lines, plural, one {# line} other {# lines}} in {files, plural, one {# file} other {# files}}",
+      "who": "Who may ask it",
+      "who_hint": "Only you can talk to this Bot.",
+      "who_only_you": "Only you",
+      "tools": "Tools",
+      "tools_hint": "The tools it has for tickets, projects and memory.",
+      "tools_count": "7",
+      "remove": "Delete this Bot",
+      "remove_hint": "Its folder and its ledger row go; the tickets and their chats stay.",
+      "save": "Save",
+      "remove_title": "Delete this Bot?",
+      "remove_body": "Its folder (persona, memory, home) and its ledger row go. The tickets it opened and the chats they ran in stay.",
+      "remove_confirm": "Delete",
+      "toast_read": "The Bot couldn't be read",
+      "toast_save": "The change wasn't saved",
+      "toast_remove": "The Bot wasn't deleted",
+      "group_plan": "Plan",
+      "patrol": "Patrol",
+      "memory_upkeep": "Memory upkeep",
+      "soon": "Not yet",
+      "soul_edit": "Edit",
+      "group_notice": "Notifications",
+      "mute": "Mute notifications",
+      "when_done": "When it finishes",
+      "cancel": "Cancel"
+    },
+    "tickets_row": "Tickets",
+    "panel_tab": "Settings",
+    "menu": {
+      "settings": "Bot settings…",
+      "pause": "Pause bot",
+      "resume": "Resume bot",
+      "copy_path": "Copy path",
+      "copy_path_none": "Nowhere yet",
+      "unread": "Mark as unread",
+      "mute": "Mute notifications",
+      "delete": "Delete bot"
+    },
+    "section": {
+      "none_title": "No Bots yet",
+      "none_body": "Make one to keep a persona and hand it work.",
+      "title": "Bots"
     }
   }
 }

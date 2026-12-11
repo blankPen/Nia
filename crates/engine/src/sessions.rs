@@ -434,6 +434,9 @@ struct Inner {
     /// doc-host reference each other through Arcs, so this back-edge must be
     /// severable for a replaced engine graph to drop.
     doc_host: Mutex<Option<DocHost>>,
+    /// The Bots on this device (wired at assembly): a Bot's main chat carries
+    /// its persona, which is read from the folder on every instruction build.
+    bot_host: Mutex<Option<crate::bot::BotHost>>,
     /// chat_id → live run.
     runs: Mutex<HashMap<String, RunHandle>>,
     /// chat_id → broadcast hub (retained across runs so subscribers survive turns).
@@ -690,6 +693,18 @@ pub struct SessionsEngine {
 }
 
 impl SessionsEngine {
+    /// Attach the Bot ledger (engine assembly, after it is opened). A chat
+    /// that is a Bot's main chat then carries its persona.
+    pub(crate) fn set_bot_host(&self, host: crate::bot::BotHost) {
+        self.inner.attach_bot_host(host);
+    }
+
+    /// The persona a Bot's main chat runs with: its soul and its memory, as
+    /// they are right now. `None` for an ordinary chat.
+    pub fn bot_persona(&self, chat_id: &str) -> Option<String> {
+        self.inner.bot_persona(chat_id)
+    }
+
     pub fn new(
         device_id: String,
         journal: Arc<RunJournal>,
@@ -720,6 +735,7 @@ impl SessionsEngine {
                 journal,
                 registry,
                 doc_host: Mutex::new(None),
+                bot_host: Mutex::new(None),
                 runs: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
@@ -4190,14 +4206,52 @@ impl Inner {
         let allow_external_pool_calls = Self::allows_external_pool_calls_for(mode, access);
         let delegation = self.delegation(chat_id);
         let external_servers = self.external_server_names();
-        Some(nia_mcp::cli_instructions(
+        let mut instructions = nia_mcp::cli_instructions(
             waits,
             side_chats_only,
             delegation,
             &external_servers,
             sandboxed_bridge,
             allow_external_pool_calls,
-        ))
+        );
+        // A Bot's main chat is told who it is on every build: the soul is
+        // read now, so editing `SOUL.md` changes the digest and the harness
+        // re-sends it on the next turn.
+        if let Some(persona) = self.bot_persona(chat_id) {
+            instructions.push_str("\n\n");
+            instructions.push_str(&persona);
+        }
+        Some(instructions)
+    }
+
+    /// The persona block when `chat_id` is a Bot's main chat.
+    /// The Bot whose main chat this is, when it is one.
+    fn bot_for_chat(&self, chat_id: &str) -> Option<nia_proto::Bot> {
+        let host = self
+            .bot_host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        host.store().bot_for_home_chat(chat_id).ok().flatten()
+    }
+
+    fn bot_persona(&self, chat_id: &str) -> Option<String> {
+        let host = self
+            .bot_host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        let bot = host.store().bot_for_home_chat(chat_id).ok().flatten()?;
+        let files = nia_bot::BotFiles::new(host.folder(&bot.folder));
+        Some(crate::bot::prompt::persona_block(&bot, &files))
+    }
+
+    /// Attach the Bot ledger (engine assembly, after it is opened).
+    fn attach_bot_host(&self, host: crate::bot::BotHost) {
+        *self
+            .bot_host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(host);
     }
 
     /// Build Nia's tool transport (`mcp`, `grant`, `run_file`,
@@ -4288,6 +4342,7 @@ impl Inner {
                 let origin = nia_mcp::Origin {
                     chat_id: Some(chat_id.to_owned()),
                     device_id: Some(self.device_id.clone()),
+                    bot_id: self.bot_for_chat(chat_id).map(|bot| bot.id),
                     side_chats_only,
                     waits_on_background: waits,
                     delegation,
@@ -4378,6 +4433,13 @@ impl Inner {
         if !allow_external_pool_calls {
             env.insert("NIA_RESTRICT_EXTERNAL_POOL".to_owned(), "1".to_owned());
         }
+        let bot_id = self.bot_for_chat(chat_id).map(|bot| bot.id);
+        if let Some(bot_id) = &bot_id {
+            env.insert(
+                nia_proto::McpServer::BOT_ID_ENV.to_owned(),
+                bot_id.clone(),
+            );
+        }
         let delegation = self.delegation(chat_id);
         if let Some(value) = delegation.env_value() {
             env.insert(
@@ -4390,6 +4452,7 @@ impl Inner {
             let origin = nia_mcp::Origin {
                 chat_id: Some(chat_id.to_owned()),
                 device_id: Some(self.device_id.clone()),
+                bot_id: bot_id.clone(),
                 side_chats_only,
                 waits_on_background: waits,
                 delegation,

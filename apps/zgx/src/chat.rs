@@ -1114,6 +1114,38 @@ fn one_row_per_id(list: &mut Vec<Value>) {
     });
 }
 
+/// The rows of a group, each with an id of its own: a harness may reuse a
+/// call's id, and the doc keeps both calls (the second one after the first
+/// resolved), so two rows of one group can come with the same id. The rows
+/// are keyed by their id, and zgx's virtual list takes one key once.
+fn rows_with_own_ids(rows: Vec<Value>) -> Vec<Value> {
+    let mut seen: std::collections::HashSet<Str> = std::collections::HashSet::with_capacity(rows.len());
+    let mut out: Vec<Value> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = match row.field("id") {
+            Some(Value::Str(id)) => Some(id.clone()),
+            _ => None,
+        };
+        match id {
+            Some(id) if !seen.insert(id.clone()) => {
+                // The same id again: the row gets one of its own, so the
+                // list can place both.
+                let mut n = 2;
+                let own = loop {
+                    let candidate = format!("{id}#{n}");
+                    if seen.insert(Str::from(candidate.clone())) {
+                        break candidate;
+                    }
+                    n += 1;
+                };
+                out.push(with_fields(row, [("id", Value::from(own.as_str()))]));
+            }
+            _ => out.push(row),
+        }
+    }
+    out
+}
+
 /// An edit lease on a queued message (the engine's `BeginQueuedMessageEdit`).
 #[derive(Clone)]
 struct Lease {
@@ -4631,11 +4663,16 @@ fn live_group_block(
     let n = parts.len() - tail;
     let mut shown: Vec<Value> = tools[tools.len() - n..].to_vec();
     // (The part being written: its own value.)
-    let last = shown.last_mut()?;
+    let Some(last) = shown.last_mut() else { return None };
     *last = tool_live(parts.last()?, true)?;
+    // (Each row with an id of its own, as `blocks_of` gives them: the list
+    // is keyed by the id, and takes one key once.)
+    let shown = rows_with_own_ids(shown);
     let first = parts[tail]["id"].as_str().unwrap_or_default();
+    // (The group's place in the reply, as `blocks_of` gives it: the same
+    // group, the same id, so the row stays the one it was.)
     Some(Value::record([
-        ("id", Value::from(format!("g:{first}").as_str())),
+        ("id", Value::from(format!("g:{first}:{tail}").as_str())),
         ("kind", Value::from("tools")),
         ("summary", Value::from(group.text().as_str())),
         ("live", Value::Bool(true)),
@@ -5587,10 +5624,12 @@ fn delegated_block(parts: &mut Vec<&Json>) -> Option<Value> {
 fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
     let last_ix = parts.len().saturating_sub(1);
     let mut out: Vec<Value> = Vec::new();
-    // The group being gathered: its parts, and the last one's index.
+    // The group being gathered: its parts, and the first and last one's
+    // index.
     let mut group: Vec<&Json> = Vec::new();
+    let mut group_first = 0usize;
     let mut group_last = 0usize;
-    let flush = |out: &mut Vec<Value>, group: &mut Vec<&Json>, group_last: usize| {
+    let flush = |out: &mut Vec<Value>, group: &mut Vec<&Json>, group_first: usize, group_last: usize| {
         if group.is_empty() {
             return;
         }
@@ -5603,8 +5642,14 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
             .enumerate()
             .filter_map(|(i, p)| tool_live(p, live && i + 1 == group.len()))
             .collect();
+        let tools = rows_with_own_ids(tools);
+        // (The group's own place in the reply, too: a tool call and its
+        // result share one id, so two groups can start with the same part
+        // (the call, and the result of it, parted by words). The rows are
+        // keyed by their block's id, and zgx's virtual list takes one key
+        // once.)
         out.push(Value::record([
-            ("id", Value::from(format!("g:{first}").as_str())),
+            ("id", Value::from(format!("g:{first}:{group_first}").as_str())),
             ("kind", Value::from("tools")),
             ("summary", Value::from(group_summary(group).as_str())),
             ("live", Value::Bool(streaming && group_last == last_ix)),
@@ -5626,13 +5671,13 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
             out.extend(delegated_block(&mut handed));
         }
         if handing.is_some() {
-            flush(&mut out, &mut group, group_last);
+            flush(&mut out, &mut group, group_first, group_last);
             out.extend(images_block(&mut pictures));
             handed.push(part);
             continue;
         }
         if kind == Some("image") {
-            flush(&mut out, &mut group, group_last);
+            flush(&mut out, &mut group, group_first, group_last);
             pictures.push(part);
             continue;
         }
@@ -5646,13 +5691,16 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
             // its place says so (unless a later call of it showed).
             Some("tool") if display_tool(part) => {
                 if let Some(failed) = display_failed_block(part, parts[ix + 1..].iter().copied()) {
-                    flush(&mut out, &mut group, group_last);
+                    flush(&mut out, &mut group, group_first, group_last);
                     out.push(failed);
                 }
             }
             Some("tool") => {
                 if group.first().is_some_and(|head| is_agent(head) != is_agent(part)) {
-                    flush(&mut out, &mut group, group_last);
+                    flush(&mut out, &mut group, group_first, group_last);
+                }
+                if group.is_empty() {
+                    group_first = ix;
                 }
                 group.push(part);
                 group_last = ix;
@@ -5662,13 +5710,16 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
                     continue;
                 }
                 if group.first().is_some_and(|head| is_agent(head)) {
-                    flush(&mut out, &mut group, group_last);
+                    flush(&mut out, &mut group, group_first, group_last);
+                }
+                if group.is_empty() {
+                    group_first = ix;
                 }
                 group.push(part);
                 group_last = ix;
             }
             kind => {
-                flush(&mut out, &mut group, group_last);
+                flush(&mut out, &mut group, group_first, group_last);
                 // An agent's visual (`show_visual`): its script on the
                 // chat's host, run and drawn by src/visuals.rs and
                 // ds/visual (`device` only when that isn't this one).
@@ -5693,8 +5744,13 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
         }
     }
     out.extend(delegated_block(&mut handed));
-    flush(&mut out, &mut group, group_last);
+    flush(&mut out, &mut group, group_first, group_last);
     out.extend(images_block(&mut pictures));
+    // (One reply can hold a part's id twice — a call and its result, a
+    // sentence written again — and its blocks are keyed by that id: two
+    // keyed alike is one zgx's variable list can't place, and it panics and
+    // stops composing the reply.)
+    let out = rows_with_own_ids(out);
     Value::List(out.into())
 }
 

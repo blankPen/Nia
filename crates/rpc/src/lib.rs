@@ -185,6 +185,52 @@ pub mod methods {
     /// → `{removed}`. `false`: it already went out, or was already removed.
     pub const REMOVE_HELD_SEND: &str = "RemoveHeldSend";
     pub const WATCH_CHATS: &str = "WatchChats";
+    /// Bots on this device, as `BotSummary` rows: current list first, then
+    /// every change. `{changes:true}` gets keyed diffs (`id`).
+    pub const WATCH_BOTS: &str = "WatchBots";
+    /// One snapshot of the Bot list (a client that does not want a stream).
+    pub const LIST_BOTS: &str = "ListBots";
+    /// `{botId}` → the whole `Bot`, projects included.
+    pub const GET_BOT: &str = "GetBot";
+    /// `{botId}` → the projects this Bot may work in: the device's
+    /// spaces, with what it needs to choose one by meaning.
+    pub const LIST_BOT_PROJECTS: &str = "ListBotProjects";
+    /// `{name, soul, harness, model?, policy?, projects?}` → the new `Bot`,
+    /// with its folder written and its main chat opened.
+    pub const CREATE_BOT: &str = "CreateBot";
+    /// `{botId, name?, soul?, policy?, projects?, paused?}` → the `Bot`.
+    /// A changed `soul` rewrites `SOUL.md`; the next turn picks it up.
+    pub const UPDATE_BOT: &str = "UpdateBot";
+    /// `{botId}` → `{deleted}`. The folder is removed; tickets stay.
+    pub const DELETE_BOT: &str = "DeleteBot";
+    /// Tickets as `TicketSummary` rows, `{botId?}`: current list first, then
+    /// every change. `{changes:true}` gets keyed diffs (`id`).
+    pub const WATCH_TICKETS: &str = "WatchTickets";
+    /// `{botId?}` → `TicketSummary` rows.
+    pub const LIST_TICKETS: &str = "ListTickets";
+    /// `{ticketId}` → the whole `Ticket` plus its events.
+    pub const GET_TICKET: &str = "GetTicket";
+    /// `{botId, title, request, brief?, doneMeans?, spaceId?, alias?}` → the
+    /// new `Ticket` (status `todo`).
+    pub const CREATE_TICKET: &str = "CreateTicket";
+    /// `{ticketId, status?, need?, title?, brief?, doneMeans?}` → the `Ticket`.
+    pub const UPDATE_TICKET: &str = "UpdateTicket";
+    /// `{ticketId}` → `Ticket`. Stops the worker if it is running.
+    pub const CANCEL_TICKET: &str = "CancelTicket";
+    /// `{ticketId}` → `Ticket`. Puts a closed or stuck ticket back in `todo`.
+    pub const RETRY_TICKET: &str = "RetryTicket";
+    /// `{ticketId}` → `Ticket`. Marks it done without a worker.
+    pub const CLOSE_TICKET: &str = "CloseTicket";
+    /// Tickets waiting on a person, across Bots: current list first, then
+    /// every change.
+    pub const WATCH_BOT_INBOX: &str = "WatchBotInbox";
+    /// One snapshot of the inbox.
+    pub const LIST_BOT_INBOX: &str = "ListBotInbox";
+    /// `{botId, text, topic?}` → `{stored}`. Writes one line into `MEMORY.md`
+    /// (or `memory/<topic>.md`); a duplicate is not written twice.
+    pub const BOT_MEMORY_REMEMBER: &str = "BotMemoryRemember";
+    /// `{botId, query, limit?}` → `{lines}`. Searches this Bot's memory.
+    pub const BOT_MEMORY_RECALL: &str = "BotMemoryRecall";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -903,6 +949,19 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::UPDATE_THEME
             | methods::DELETE_THEME
             | methods::USE_THEME
+            // A Bot's own tools: its tickets, its projects and its memory.
+            // These reach the engine only from an agent, and the engine
+            // answers them only when the calling chat is that Bot's main
+            // chat (`BotHost`'s scope check): a Bot's tools are its own,
+            // not every session's.
+            | methods::GET_BOT
+            | methods::LIST_BOT_PROJECTS
+            | methods::LIST_TICKETS
+            | methods::GET_TICKET
+            | methods::CREATE_TICKET
+            | methods::UPDATE_TICKET
+            | methods::BOT_MEMORY_REMEMBER
+            | methods::BOT_MEMORY_RECALL
     )
 }
 

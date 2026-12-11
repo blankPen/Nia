@@ -450,6 +450,11 @@ return function(): Node
 	local function in_settings(): boolean
 		return route.current:get().name == "settings"
 	end
+	-- Whether the Bots screens show, in the page's place (the sidebar keeps
+	-- its groups beside them).
+	local function in_bots(): boolean
+		return route.current:get().name == "bots"
+	end
 	-- Leaving settings (Esc, Back to chats, a step back), its focus goes
 	-- with it: nothing of the chats lights up for having been next.
 	local was_settings = in_settings()
@@ -495,6 +500,34 @@ return function(): Node
 					end,
 					boundary.screen(boundary.named("shell.boundary.screen.settings"), "@app/screens/shell/settings", function(settings): Node
 						return settings.View({ inset = true, collapsed = collapsed :: any })
+					end),
+				}
+			)
+	end
+	-- The Bots screens, in the chat's place: their own page, the sidebar's
+	-- bot groups beside it, and the way back to the chats (Esc).
+	local function bots_view(): Node
+		return
+		ui.show(
+				in_bots,
+				ui.column {
+					id = "shell-bots",
+					w_full = true,
+					h_full = true,
+					focusable = true,
+					focus = { outline = 0 },
+					on_mount = function(el)
+						el:focus()
+					end,
+					on_key = function(e): boolean
+						if e.key == "Escape" then
+							route.leave_bots()
+							return true
+						end
+						return false
+					end,
+					boundary.screen(boundary.named("shell.boundary.screen.bots"), "@app/screens/bots", function(bots): Node
+						return bots.view()
 					end),
 				}
 			)
@@ -612,7 +645,13 @@ return function(): Node
 					end),
 				},
 				boundary.screen(boundary.named("shell.boundary.screen.page"), "@app/screens/shell/page", function(Page): Node
-					return Page { files = files, width = window_w, away = in_settings, settings = settings_view }
+					return Page {
+						files = files,
+						width = window_w,
+						away = in_settings,
+						settings = settings_view,
+						bots = bots_view,
+					}
 				end, { pass = true }),
 			},
 			-- The rail, while the sidebar is collapsed: floating over the page at
@@ -788,6 +827,11 @@ return function(): Node
 			-- New project's (⌘⇧N, its "New project"s).
 			boundary.screen(boundary.named("shell.boundary.screen.new_project"), "@app/screens/shell/add_project", function(AddProject): Node
 				return AddProject()
+			end),
+			-- A Bot's, made from the sidebar's "+" whatever the page shows
+			-- (it draws nothing while shut).
+			boundary.screen(boundary.named("shell.boundary.screen.bot_wizard"), "@app/screens/bots/wizard", function(Wizard): Node
+				return Wizard.view()
 			end),
 		},
 	}

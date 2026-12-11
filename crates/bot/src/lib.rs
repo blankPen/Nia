@@ -1,0 +1,32 @@
+//! nia-bot — the Bot model, its files and its ledger.
+//!
+//! A Bot is a folder of files plus one row in a ledger:
+//!
+//! * `SOUL.md` is who it is. It is the only truth about that, and the engine
+//!   reads it fresh on every turn, so editing it takes effect on the next
+//!   one.
+//! * `MEMORY.md` is one fact per line. A derived index makes it searchable;
+//!   the file stays the truth.
+//! * The ledger (`bots.sqlite3`) holds what needs querying: which Bots
+//!   exist, which projects they may touch, and the tickets they opened.
+//!
+//! This crate knows nothing about the engine, the harnesses or the UI. It
+//! only knows the model, so both sides can agree on it.
+
+pub mod files;
+pub mod ids;
+pub mod model;
+pub mod project;
+pub mod state;
+pub mod store;
+
+pub use files::{BotFiles, FileError, HistoryEntry, MemoryLine, soul_template};
+pub use ids::{folder_slug, new_bot_id, new_ulid, ticket_id, unique_folder_slug};
+pub use model::{
+    Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,
+    ProjectBinding, Ticket, TicketEvent, TicketStatus, TicketSummary, WorktreeRef,
+    DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_MAX_OPEN_TICKETS, MAX_CONCURRENT_TICKETS_LIMIT,
+};
+pub use project::{ProjectCandidate, ProjectResolution};
+pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
+pub use store::{BotStore, StoreError, LEDGER_FILE};

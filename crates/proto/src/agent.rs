@@ -860,7 +860,19 @@ impl McpServer {
     /// native subagents off (Settings → Providers) and the chat has no
     /// parent: the agent delegates through this server's side chats instead,
     /// and the driver launches it without its subagent tools.
+    /// Which Bot's main chat this agent runs as (`bot_<ulid>`). Only that chat
+    /// gets the bot tools ([`crate::bot`]); a worker or an ordinary chat has
+    /// no such env and never sees them.
+    pub const BOT_ID_ENV: &'static str = "NIA_BOT_ID";
     pub const SIDE_CHATS_ONLY_ENV: &'static str = "NIA_SIDE_CHATS_ONLY";
+
+    /// The Bot this chat belongs to, when the host launched it as one.
+    pub fn bot_id(&self) -> Option<&str> {
+        self.env
+            .get(Self::BOT_ID_ENV)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    }
 
     pub fn side_chats_only(&self) -> bool {
         self.env
