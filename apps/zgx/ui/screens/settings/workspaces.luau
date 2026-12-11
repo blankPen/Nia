@@ -761,18 +761,26 @@ local function panel_row(candidate: Candidate): Node
 
 	-- Why it stands where it does: an edit in the checkout first, then
 	-- whatever holds it back, then the rules it hit.
+	-- Every reason at once, in the order they would stop the cleanup.
 	local function reason(): string
+		local why: { string } = {}
 		if candidate.busy then
-			return locale.s("settings.workspaces.candidate.busy")
+			table.insert(why, locale.s("settings.workspaces.candidate.busy"))
 		end
 		if candidate.dirty then
 			if (candidate.dirtyFiles or 0) > 0 then
-				return locale.s("settings.workspaces.candidate.edits", { n = candidate.dirtyFiles })
+				table.insert(why, locale.s("settings.workspaces.candidate.edits", { n = candidate.dirtyFiles }))
+			else
+				table.insert(why, locale.s("settings.workspaces.candidate.dirty"))
 			end
-			return locale.s("settings.workspaces.candidate.dirty")
 		end
-		if candidate.blocked ~= nil then
-			return candidate.blocked
+		-- The engine's own word is only added where the two above said nothing:
+		-- it names the busiest reason, so repeating it would say it twice.
+		if candidate.blocked ~= nil and not candidate.busy and not candidate.dirty then
+			table.insert(why, candidate.blocked)
+		end
+		if #why > 0 then
+			return table.concat(why, " · ")
 		end
 		if #rules == 0 then
 			return locale.s("settings.workspaces.candidate.no_rule")
@@ -831,8 +839,23 @@ local function panel_row(candidate: Candidate): Node
 				or locale.s("settings.workspaces.candidate.source_user")
 		),
 	}
-	if candidate.blocked ~= nil then
-		table.insert(table_rows, line(locale.s("settings.workspaces.candidate.blocked_label"), candidate.blocked))
+	-- Every reason it is held back, not just the one the engine names first:
+	-- a rule that only said the first would hide the rest.
+	local why: { string } = {}
+	if candidate.busy then
+		table.insert(why, locale.s("settings.workspaces.candidate.why_busy"))
+	end
+	if (candidate.dirtyFiles or 0) > 0 then
+		table.insert(why, locale.s("settings.workspaces.candidate.why_dirty", { n = candidate.dirtyFiles }))
+	end
+	if type(candidate.defaultBranch) ~= "string" or candidate.defaultBranch == "" then
+		table.insert(why, locale.s("settings.workspaces.candidate.why_no_branch"))
+	end
+	if candidate.agentCreated then
+		table.insert(why, locale.s("settings.workspaces.candidate.why_agent"))
+	end
+	for _, each in ipairs(why) do
+		table.insert(table_rows, line(locale.s("settings.workspaces.candidate.blocked_label"), each))
 	end
 
 	local function open_it()
@@ -842,6 +865,7 @@ local function panel_row(candidate: Candidate): Node
 	return ui.column {
 		w_full = true,
 		py = "$space.1",
+		rounded = "$radius.sm",
 		bg = function(): string?
 			if here() then
 				return "$nia.settings.tint"
@@ -910,6 +934,7 @@ local function panel_row(candidate: Candidate): Node
 					icon = "trash-bin-minimalistic",
 					size = "sm",
 					tone = "danger",
+					disabled = candidate.busy,
 					label = locale.s("settings.workspaces.candidate.delete"),
 					on_click = function()
 						ask_delete({ candidate.path })
@@ -1172,6 +1197,20 @@ local function force_dialog(): Node
 						candidate.name,
 						weight = "$font.weight.semibold",
 						truncate = true,
+					},
+					ui.text {
+						candidate.path,
+						font = "$font.mono",
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+						truncate = true,
+					},
+					ui.text {
+						locale.s("settings.workspaces.candidate.size_line", {
+							size = size_text(candidate.sizeBytes),
+						}),
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
 					},
 					ui.text {
 						function(): string

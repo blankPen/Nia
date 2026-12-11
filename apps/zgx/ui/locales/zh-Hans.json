@@ -1963,6 +1963,11 @@
         "source_agent": "agent 创建",
         "source_user": "手动创建",
         "blocked_label": "无法自动清理",
+        "why_busy": "有会话正在里面跑",
+        "why_dirty": "{n} 个文件未提交",
+        "why_no_branch": "仓库没有可比对的默认分支",
+        "why_agent": "由 agent 创建的",
+        "size_line": "占盘 {size}",
         "open": "打开工作区",
         "delete": "删除这个工作区"
       },

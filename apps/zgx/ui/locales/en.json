@@ -1963,6 +1963,11 @@
         "source_agent": "An agent",
         "source_user": "You",
         "blocked_label": "Held back",
+        "why_busy": "A session is running in it",
+        "why_dirty": "{n} unsaved files",
+        "why_no_branch": "The repo has no default branch to compare with",
+        "why_agent": "An agent made it",
+        "size_line": "{size} on disk",
         "open": "Open workspace",
         "delete": "Delete this workspace"
       },
