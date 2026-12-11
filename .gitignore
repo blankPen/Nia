@@ -15,8 +15,10 @@ relay/*.sqlite-*
 relay/dist/
 build/
 apps/admin-web/dist/
-.agents
-.claude
+# Agent skill 源（.agents/skills）与项目内链接（.claude/skills）跟着仓库走，
+# 这样每个 worktree 拿到的技能一致；只忽略本机的私有设置。
+.claude/settings.local.json
+.claude/*.local.json
 CLAUDE.md
 /scripts/**/__pycache__/
 .dev.vars
