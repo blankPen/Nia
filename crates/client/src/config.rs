@@ -23,10 +23,8 @@ pub struct ClientConfig {
     pub platform: String,
     /// App version string (diagnostics only).
     pub app_version: String,
-    /// Run the relay layer (docs/design/relay-mobile.md): say so to the rooms, and
-    /// take relayed chats. Off, every byte on the wire is what a shipped phone sends,
-    /// and this device holds its account's chats on stored rows. The room's answer
-    /// decides the rest, so a release can turn this on before any edge flag is.
+    /// Read the account's registry over the relay's room (live beats) rather
+    /// than polling stored rows over HTTPS.
     pub relay_layer: bool,
 }
 

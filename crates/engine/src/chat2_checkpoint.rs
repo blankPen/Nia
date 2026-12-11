@@ -31,7 +31,7 @@ pub(crate) enum CheckpointPost {
 /// on every post), in parts to `/checkpoint-part`, then committed whole by
 /// its size (`/checkpoint?staged=`). An edge from before parts answers the
 /// first part 404: it stays without a checkpoint, as it was. `commit_flags`
-/// (`&atFloor=1`, `&heal=1`: the relay layer's) go on the commit.
+/// (no caller sets any now) go on the commit.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn post_chat2_checkpoint(
     http: &reqwest::Client,
