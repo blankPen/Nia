@@ -493,12 +493,29 @@ local function auto_badge(): Node
 		local current = status:get()
 		return current ~= nil and current.settings.enabled == true
 	end
+	-- A chip of this page's own: ds.Badge keeps its dot 4 past the word and
+	-- its line 2 short of the one beside it, and the reference has both a
+	-- little roomier.
+	local function chip(word: Message, live: boolean): Node
+		return ui.row {
+			items = "center",
+			gap = "$space.2",
+			px = "$space.2",
+			py = 2,
+			rounded = "$radius.sm",
+			bg = "$nia.settings.tint",
+			ui.show(function(): boolean
+				return live
+			end, ui.div { w = 6, h = 6, rounded = "$radius.full", bg = "$success" }),
+			ui.text { word, text_size = "$font.size.xs", color = "$text.secondary" },
+		}
+	end
 	return ui.row {
 		items = "center",
-		ui.show(stands, ds.Badge { ui.t("settings.workspaces.auto.on"), tone = "success", size = "sm", dot = true }),
+		ui.show(stands, chip(ui.t("settings.workspaces.auto.on"), true)),
 		ui.show(function(): boolean
 			return not stands()
-		end, ds.Badge { ui.t("settings.workspaces.auto.off"), tone = "neutral", size = "sm" }),
+		end, chip(ui.t("settings.workspaces.auto.off"), false)),
 	}
 end
 
@@ -696,7 +713,7 @@ local function rule_row(rule: Rule, description: Message, badge: Node?): Node
 					gap = "$space.2",
 					ui.text {
 						rule_name(rule),
-						text_size = "$font.size.lg",
+						text_size = "$font.size.md",
 						weight = "$font.weight.semibold",
 						color = "$text.primary",
 					},
@@ -774,8 +791,10 @@ local function panel_row(candidate: Candidate): Node
 			gap = "$space.4",
 			ui.text {
 				label,
-				w = 104,
+				w = 128,
 				shrink = 0,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
 				color = "$text.tertiary",
 			},
 			ui.text {
@@ -783,7 +802,9 @@ local function panel_row(candidate: Candidate): Node
 				grow = 1,
 				min_w = 0,
 				font = if mono then "$font.mono" else "$font.sans",
-				color = "$text.secondary",
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.primary",
 				truncate = true,
 			},
 		}
@@ -802,8 +823,8 @@ local function panel_row(candidate: Candidate): Node
 				or locale.s("settings.workspaces.candidate.git_clean")
 		),
 		line(locale.s("settings.workspaces.candidate.active_label"), activity_text(candidate)),
-		line(locale.s("settings.workspaces.candidate.size_label"), size_text(candidate.sizeBytes)),
-		line(locale.s("settings.workspaces.candidate.chats_label"), tostring(candidate.chatCount)),
+		line(locale.s("settings.workspaces.candidate.size_label"), size_text(candidate.sizeBytes), true),
+		line(locale.s("settings.workspaces.candidate.chats_label"), tostring(candidate.chatCount), true),
 		line(
 			locale.s("settings.workspaces.candidate.source_label"),
 			candidate.agentCreated and locale.s("settings.workspaces.candidate.source_agent")
@@ -865,7 +886,8 @@ local function panel_row(candidate: Candidate): Node
 				},
 				ui.text {
 					reason,
-					text_size = "$font.size.xs",
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
 					color = function(): string
 						if at_stake() then
 							return "$warning"
@@ -893,7 +915,7 @@ local function panel_row(candidate: Candidate): Node
 						ask_delete({ candidate.path })
 					end,
 				},
-				ui.text { activity_text(candidate), text_size = "$font.size.sm", color = "$text.tertiary", shrink = 0 },
+				ui.text { activity_text(candidate), text_size = "$font.size.xs", color = "$text.tertiary", shrink = 0 },
 				ui.show(function(): boolean
 					return not is_open()
 				end, ds.IconButton {
@@ -921,7 +943,7 @@ local function panel_row(candidate: Candidate): Node
 			ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
 			ui.column {
 				w_full = true,
-				gap = "$space.2",
+				gap = "$space.1",
 				py = "$space.2",
 				table.unpack(table_rows),
 			},
@@ -1049,10 +1071,15 @@ local function panel_body(): Node
 				name = ui.t("settings.workspaces.check.search"),
 				w = 320,
 			},
-			ds.IconButton {
-				icon = "refresh",
+			ds.Button {
+				ui.row {
+					items = "center",
+					gap = "$space.1",
+					ds.Icon { name = "refresh", size = 12 },
+					ui.text { ui.t("settings.workspaces.check.refresh"), text_size = "$font.size.sm" },
+				},
+				tone = "ghost",
 				size = "sm",
-				label = ui.t("settings.workspaces.check.refresh"),
 				on_click = function()
 					rescan()
 				end,
@@ -1222,7 +1249,7 @@ local function auto_head(): Node
 					gap = "$space.2",
 					ui.text {
 						ui.t("settings.workspaces.auto.label"),
-						text_size = "$font.size.lg",
+						text_size = "$font.size.md",
 						weight = "$font.weight.semibold",
 						color = "$text.primary",
 					},
@@ -1230,8 +1257,8 @@ local function auto_head(): Node
 				},
 				ui.text {
 					next_run(),
-					text_size = "$font.size.sm",
-					color = "$text.secondary",
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
 				},
 			},
 			ds.Button {
@@ -1335,9 +1362,9 @@ function M.view(): Node
 			gap = "$space.3",
 			section_label(ui.text {
 				ui.t("settings.workspaces.manual.label"),
-				text_size = "$font.size.lg",
-				weight = "$font.weight.semibold",
-				color = "$text.primary",
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				color = "$text.tertiary",
 			}),
 			ds.Settings.Group {
 				ui.row {
