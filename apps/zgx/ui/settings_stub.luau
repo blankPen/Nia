@@ -206,7 +206,7 @@ local answers: { [string]: (arg: any) -> any } = {
 				return settled({ scanned = 0, candidates = {} })
 			end
 			return settled({
-				scanned = 2,
+				scanned = 3,
 				candidates = {
 					{
 						path = "/Users/ada/.nia/worktrees/nia/feature-login",
@@ -217,11 +217,29 @@ local answers: { [string]: (arg: any) -> any } = {
 						defaultBranch = "origin/main",
 						rules = { "merged" },
 						dirty = false,
+						dirtyFiles = 0,
 						sizeBytes = 10485760,
 						lastActivityAt = os.time() - 86400,
 						busy = false,
 						agentCreated = false,
 						chatCount = 2,
+					},
+					{
+						path = "/Users/ada/.nia/worktrees/nia/feature-notes",
+						repoPath = "/Users/ada/code/nia",
+						repoName = "nia",
+						branch = "nia/feature-notes",
+						name = "feature-notes",
+						defaultBranch = "origin/main",
+						rules = {},
+						dirty = true,
+						dirtyFiles = 2,
+						blocked = "the worktree has uncommitted changes",
+						sizeBytes = 2097152,
+						lastActivityAt = os.time() - 7200,
+						busy = false,
+						agentCreated = false,
+						chatCount = 0,
 					},
 					{
 						path = "/Users/ada/.nia/worktrees/nia/feature-search",
@@ -232,6 +250,7 @@ local answers: { [string]: (arg: any) -> any } = {
 						defaultBranch = "origin/main",
 						rules = {},
 						dirty = true,
+						dirtyFiles = 2,
 						sizeBytes = 5242880,
 						lastActivityAt = os.time() - 3600,
 						busy = true,
@@ -250,7 +269,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			})
 		end
 		if m == "DeleteWorktrees" then
-			log(`settings.engine:{m}:{table.concat(arg.params.paths, ",")}`)
+			log(`settings.engine:{m}:{table.concat(arg.params.paths, ",")}:{arg.params.force and "force" or "gentle"}`)
 			local deleted = {}
 			for _, path in ipairs(arg.params.paths) do
 				table.insert(deleted, { path = path, branch = "", rules = {}, deleted = true })

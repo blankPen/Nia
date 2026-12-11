@@ -1947,7 +1947,30 @@
         "no_activity": "No activity yet",
         "busy": "A session is running in it",
         "dirty": "It has unsaved changes",
-        "agent": "Made by an agent"
+        "agent": "Made by an agent",
+        "edits": "{n} unsaved files",
+        "no_rule": "Matches no rule",
+        "path_label": "Path",
+        "branch_label": "Branch",
+        "rules_label": "Matches",
+        "git_label": "Git",
+        "git_dirty": "Has changes",
+        "git_clean": "Clean",
+        "active_label": "Last active",
+        "size_label": "On disk",
+        "chats_label": "Sessions",
+        "source_label": "Made by",
+        "source_agent": "An agent",
+        "source_user": "You",
+        "blocked_label": "Held back",
+        "open": "Open workspace",
+        "delete": "Delete this workspace"
+      },
+      "force": {
+        "title": "Delete these workspaces anyway?",
+        "body": "{n} of them hold unsaved files, or a rule held them back. What is in them is gone for good.",
+        "confirm": "Delete anyway",
+        "cancel": "Keep them"
       },
       "toast": {
         "deleted": "Deleted {n} workspaces",

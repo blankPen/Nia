@@ -1947,7 +1947,30 @@
         "no_activity": "还没有动静",
         "busy": "有会话正在里面跑",
         "dirty": "有未保存的改动",
-        "agent": "agent 建的"
+        "agent": "agent 建的",
+        "edits": "{n} 个未提交的文件",
+        "no_rule": "没有命中任何规则",
+        "path_label": "路径",
+        "branch_label": "分支",
+        "rules_label": "命中规则",
+        "git_label": "Git",
+        "git_dirty": "有未提交的改动",
+        "git_clean": "干净",
+        "active_label": "最近活动",
+        "size_label": "占用空间",
+        "chats_label": "会话",
+        "source_label": "来源",
+        "source_agent": "agent 创建",
+        "source_user": "手动创建",
+        "blocked_label": "无法自动清理",
+        "open": "打开工作区",
+        "delete": "删除这个工作区"
+      },
+      "force": {
+        "title": "仍然删除这些工作区？",
+        "body": "其中 {n} 个有未提交的文件，或被规则挡下了。删掉之后里面的东西就找不回来了。",
+        "confirm": "仍然删除",
+        "cancel": "还是留着"
       },
       "toast": {
         "deleted": "删了 {n} 个工作区",

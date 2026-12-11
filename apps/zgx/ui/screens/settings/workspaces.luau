@@ -53,6 +53,7 @@ type Candidate = {
 	defaultBranch: string?,
 	rules: { Rule },
 	dirty: boolean,
+	dirtyFiles: number,
 	sizeBytes: number,
 	lastActivityAt: number?,
 	busy: boolean,
@@ -82,6 +83,11 @@ local panel = ui.state("settings_workspaces_panel", false)
 local tab = ui.state("settings_workspaces_tab", "clean" :: Tab)
 local query = ui.state("settings_workspaces_query", "")
 local picked = ui.state("settings_workspaces_picked", {} :: { [string]: boolean })
+-- The paths a word to delete was said over, while the second word is asked:
+-- they hold edits, or a rule held them back, so the removal is said twice.
+local pending = ui.state("settings_workspaces_pending", {} :: { string })
+-- The second word that dialog stands open for.
+local asking = ui.state("settings_workspaces_asking", false)
 local opened = ui.state("settings_workspaces_opened", {} :: { [string]: boolean })
 local fold = ui.state("settings_workspaces_fold", {} :: { [string]: boolean })
 local advanced = ui.state("settings_workspaces_advanced", false)
@@ -217,12 +223,33 @@ local function chosen(): { string }
 	return out
 end
 
-local function delete_chosen()
-	local paths = chosen()
+-- The ones among `paths` that would lose something: edits in the checkout, or
+-- a reason the rules would not take them. These go only when the word is said
+-- twice.
+local function risky(paths: { string }): { Candidate }
+	local out: { Candidate } = {}
+	local list = scan:get()
+	if not list then
+		return out
+	end
+	local want: { [string]: boolean } = {}
+	for _, path in paths do
+		want[path] = true
+	end
+	for _, candidate in list.candidates do
+		if want[candidate.path] == true and (candidate.dirty or candidate.blocked ~= nil) then
+			table.insert(out, candidate)
+		end
+	end
+	return out
+end
+
+-- Take the folders away, and say what came of it.
+local function remove(paths: { string }, strong: boolean)
 	if #paths == 0 then
 		return
 	end
-	engine("DeleteWorktrees", { paths = paths }):after(function(result: any)
+	engine("DeleteWorktrees", { paths = paths, force = strong }):after(function(result: any)
 		panel:set(false)
 		picked:set({})
 		local deleted = result and result.deleted and #result.deleted or 0
@@ -246,6 +273,20 @@ local function delete_chosen()
 			tone = "danger",
 		}
 	end)
+end
+
+-- The person said delete. Nothing at stake: it goes. Edits in it, or a rule
+-- holding it back: ask once more, over the ones that are at stake.
+local function ask_delete(paths: { string })
+	if #paths == 0 then
+		return
+	end
+	if #risky(paths) > 0 then
+		pending:set(paths)
+		asking:set(true)
+		return
+	end
+	remove(paths, false)
 end
 
 -- How much disk a folder takes, as a person reads it.
@@ -674,154 +715,226 @@ local function rule_row(rule: Rule, description: Message, badge: Node?): Node
 	}
 end
 
--- One workspace in the panel: its box, its name, its repo, when it last
--- moved, and — opened — everything that says for or against it.
+-- One workspace in the panel: a box, its name and the repo it is of, why it
+-- stands where it does right under the name, and — opened — what it is on
+-- this disk and the word to go look at it.
 local function panel_row(candidate: Candidate): Node
-	local notes: { string } = {}
-	if candidate.busy then
-		table.insert(notes, locale.s("settings.workspaces.candidate.busy"))
-	end
-	if candidate.dirty then
-		table.insert(notes, locale.s("settings.workspaces.candidate.dirty"))
-	end
-	if candidate.agentCreated then
-		table.insert(notes, locale.s("settings.workspaces.candidate.agent"))
-	end
-	if candidate.blocked ~= nil then
-		table.insert(notes, candidate.blocked)
-	end
 	local rules: { string } = {}
 	for _, rule in candidate.rules do
 		table.insert(rules, rule_name(rule))
 	end
 
-	local details: { Node } = {
-		ui.text {
-			locale.s("settings.workspaces.candidate.path", { path = candidate.path }),
-			text_size = "$font.size.xs",
-			color = "$text.tertiary",
-		},
-		ui.text {
-			locale.s("settings.workspaces.candidate.detail", {
-				branch = candidate.branch,
-				size = size_text(candidate.sizeBytes),
-				when = activity_text(candidate),
-			}),
-			text_size = "$font.size.xs",
-			color = "$text.secondary",
-		},
-		ui.text {
-			locale.s("settings.workspaces.candidate.chats", { n = candidate.chatCount }),
-			text_size = "$font.size.xs",
-			color = "$text.secondary",
-		},
-	}
-	if #rules > 0 then
-		table.insert(details, ui.text {
-			locale.s("settings.workspaces.candidate.rules", { rules = table.concat(rules, ", ") }),
-			text_size = "$font.size.xs",
-			color = "$text.secondary",
-		})
-	end
-	if #notes > 0 then
-		table.insert(details, ui.text {
-			table.concat(notes, " · "),
-			text_size = "$font.size.xs",
-			color = "$danger",
-		})
-	end
-
 	local function is_open(): boolean
 		return opened:get()[candidate.path] == true
-	end
-	local function away(): boolean
-		return not is_open()
 	end
 	local function turn()
 		opened:set(toggled(opened:peek(), candidate.path))
 	end
+	local function pick(value: boolean)
+		local next: { [string]: boolean } = {}
+		for path, on in pairs(picked:peek()) do
+			next[path] = on
+		end
+		next[candidate.path] = value
+		picked:set(next)
+	end
+	local function here(): boolean
+		return picked:get()[candidate.path] == true
+	end
+
+	-- Why it stands where it does: an edit in the checkout first, then
+	-- whatever holds it back, then the rules it hit.
+	local function reason(): string
+		if candidate.busy then
+			return locale.s("settings.workspaces.candidate.busy")
+		end
+		if candidate.dirty then
+			if (candidate.dirtyFiles or 0) > 0 then
+				return locale.s("settings.workspaces.candidate.edits", { n = candidate.dirtyFiles })
+			end
+			return locale.s("settings.workspaces.candidate.dirty")
+		end
+		if candidate.blocked ~= nil then
+			return candidate.blocked
+		end
+		if #rules == 0 then
+			return locale.s("settings.workspaces.candidate.no_rule")
+		end
+		return table.concat(rules, " · ")
+	end
+	local function at_stake(): boolean
+		return candidate.busy or candidate.dirty or candidate.blocked ~= nil
+	end
+
+	-- A line of the opened table: what it is called, and what it is.
+	local function line(label: string, value: string, mono: boolean?): Node
+		return ui.row {
+			w_full = true,
+			items = "start",
+			gap = "$space.4",
+			ui.text {
+				label,
+				w = 104,
+				shrink = 0,
+				color = "$text.tertiary",
+			},
+			ui.text {
+				value,
+				grow = 1,
+				min_w = 0,
+				font = if mono then "$font.mono" else "$font.sans",
+				color = "$text.secondary",
+				truncate = true,
+			},
+		}
+	end
+
+	local table_rows: { Node } = {
+		line(locale.s("settings.workspaces.candidate.path_label"), candidate.path, true),
+		line(locale.s("settings.workspaces.candidate.branch_label"), candidate.branch, true),
+		line(
+			locale.s("settings.workspaces.candidate.rules_label"),
+			#rules > 0 and table.concat(rules, ", ") or locale.s("settings.workspaces.candidate.no_rule")
+		),
+		line(
+			locale.s("settings.workspaces.candidate.git_label"),
+			candidate.dirty and locale.s("settings.workspaces.candidate.git_dirty")
+				or locale.s("settings.workspaces.candidate.git_clean")
+		),
+		line(locale.s("settings.workspaces.candidate.active_label"), activity_text(candidate)),
+		line(locale.s("settings.workspaces.candidate.size_label"), size_text(candidate.sizeBytes)),
+		line(locale.s("settings.workspaces.candidate.chats_label"), tostring(candidate.chatCount)),
+		line(
+			locale.s("settings.workspaces.candidate.source_label"),
+			candidate.agentCreated and locale.s("settings.workspaces.candidate.source_agent")
+				or locale.s("settings.workspaces.candidate.source_user")
+		),
+	}
+	if candidate.blocked ~= nil then
+		table.insert(table_rows, line(locale.s("settings.workspaces.candidate.blocked_label"), candidate.blocked))
+	end
+
+	local function open_it()
+		host.call("files.open_external", { target = candidate.path })
+	end
 
 	return ui.column {
 		w_full = true,
-		gap = "$space.2",
-		px = "$space.4",
-		py = "$space.3",
+		py = "$space.1",
 		bg = function(): string?
-			if picked:get()[candidate.path] == true then
+			if here() then
 				return "$nia.settings.tint"
 			end
 			return nil
 		end,
 		ui.row {
 			w_full = true,
-			items = "center",
+			items = "start",
 			gap = "$space.3",
+			px = "$space.4",
+			py = "$space.2",
 			ds.Checkbox {
-				value = function(): boolean
-					return picked:get()[candidate.path] == true
-				end,
+				value = here,
 				disabled = candidate.busy,
 				bare = true,
 				name = candidate.name,
-				on_change = function(value: boolean)
-					local next: { [string]: boolean } = {}
-					for path, on in pairs(picked:peek()) do
-						next[path] = on
-					end
-					next[candidate.path] = value
-					picked:set(next)
-				end,
+				on_change = pick,
 			},
 			ui.column {
 				grow = 1,
 				min_w = 0,
-				gap = "$nia.space.hair",
-				ui.text {
-					candidate.name,
-					text_size = "$font.size.md",
-					weight = "$font.weight.semibold",
-					color = "$text.primary",
-					truncate = true,
-				},
+				gap = "$space.1",
 				ui.row {
 					items = "center",
-					gap = "$space.1",
-					mt = "$space.1",
-					px = "$space.2",
-					py = "$space.1",
-					rounded = "$radius.md",
-					bg = "$nia.settings.tint",
-					ds.Icon { name = "folder", size = 12, color = "$text.tertiary" },
+					gap = "$space.2",
 					ui.text {
-						candidate.repoName,
-						text_size = "$font.size.xs",
-						color = "$text.secondary",
+						candidate.name,
+						weight = "$font.weight.semibold",
+						color = "$text.primary",
+						truncate = true,
+					},
+					ui.row {
+						items = "center",
+						gap = "$space.1",
+						px = "$space.2",
+						rounded = "$radius.sm",
+						bg = "$nia.settings.tint",
+						ds.Icon { name = "folder", size = 11, color = "$text.tertiary" },
+						ui.text { candidate.repoName, text_size = "$font.size.xs", color = "$text.tertiary" },
 					},
 				},
+				ui.text {
+					reason,
+					text_size = "$font.size.xs",
+					color = function(): string
+						if at_stake() then
+							return "$warning"
+						end
+						return "$text.tertiary"
+					end,
+				},
 			},
-			ui.text {
-				activity_text(candidate),
-				text_size = "$font.size.sm",
-				color = "$text.tertiary",
+			ui.row {
+				items = "center",
+				gap = "$space.1",
+				ds.IconButton {
+					icon = "arrow-up-right",
+					size = "sm",
+					tone = "quiet",
+					label = locale.s("settings.workspaces.candidate.open"),
+					on_click = open_it,
+				},
+				ds.IconButton {
+					icon = "trash-bin-minimalistic",
+					size = "sm",
+					tone = "danger",
+					label = locale.s("settings.workspaces.candidate.delete"),
+					on_click = function()
+						ask_delete({ candidate.path })
+					end,
+				},
+				ui.text { activity_text(candidate), text_size = "$font.size.sm", color = "$text.tertiary", shrink = 0 },
+				ui.show(function(): boolean
+					return not is_open()
+				end, ds.IconButton {
+					icon = "alt-arrow-down",
+					size = "sm",
+					tone = "quiet",
+					label = locale.s("settings.workspaces.check.details"),
+					on_click = turn,
+				}),
+				ui.show(is_open, ds.IconButton {
+					icon = "alt-arrow-up",
+					size = "sm",
+					tone = "quiet",
+					label = locale.s("settings.workspaces.check.details"),
+					on_click = turn,
+				}),
 			},
-			ui.show(away, ds.IconButton {
-				icon = "alt-arrow-right",
-				size = "sm",
-				label = locale.s("settings.workspaces.check.details"),
-				on_click = turn,
-			}),
-			ui.show(is_open, ds.IconButton {
-				icon = "alt-arrow-down",
-				size = "sm",
-				label = locale.s("settings.workspaces.check.details"),
-				on_click = turn,
-			}),
 		},
+		-- Opened: what it is, then the word to go look at it.
 		ui.show(is_open, ui.column {
 			w_full = true,
-			gap = "$space.1",
-			pl = "$space.5",
-			table.unpack(details),
+			gap = "$space.2",
+			pl = "$space.7",
+			pr = "$space.4",
+			ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
+			ui.column {
+				w_full = true,
+				gap = "$space.2",
+				py = "$space.2",
+				table.unpack(table_rows),
+			},
+			ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
+			ui.row {
+				pt = "$space.2",
+				ds.Button {
+					ui.t("settings.workspaces.candidate.open"),
+					tone = "secondary",
+					size = "sm",
+					on_click = open_it,
+				},
+			},
 		}),
 	}
 end
@@ -992,6 +1105,65 @@ local function panel_body(): Node
 	}
 end
 
+-- The second word: the ones among the picks that hold edits, or that a rule
+-- held back, said by name before they go.
+local function force_dialog(): Node
+	return ds.Dialog {
+		open = asking,
+		title = ui.t("settings.workspaces.force.title"),
+		body = function(): string
+			return locale.s("settings.workspaces.force.body", { n = #risky(pending:get()) })
+		end,
+		tone = "danger",
+		size = "md",
+		w = 560,
+		confirm = {
+			label = ui.t("settings.workspaces.force.confirm"),
+			on_click = function()
+				asking:set(false)
+				local paths = pending:get()
+				pending:set({})
+				remove(paths, true)
+			end,
+		},
+		cancel = ui.t("settings.workspaces.force.cancel"),
+		ui.each(ui.computed(function(): { Candidate }
+			return risky(pending:get())
+		end), function(candidate: Candidate): Node
+			return ui.row {
+				w_full = true,
+				items = "start",
+				gap = "$space.2",
+				ds.Icon { name = "folder", size = 12, color = "$text.tertiary" },
+				ui.column {
+					grow = 1,
+					min_w = 0,
+					gap = "$space.1",
+					ui.text {
+						candidate.name,
+						weight = "$font.weight.semibold",
+						truncate = true,
+					},
+					ui.text {
+						function(): string
+							if candidate.dirty and (candidate.dirtyFiles or 0) > 0 then
+								return locale.s("settings.workspaces.candidate.edits", { n = candidate.dirtyFiles })
+							end
+							return candidate.blocked or locale.s("settings.workspaces.candidate.dirty")
+						end,
+						text_size = "$font.size.xs",
+						color = "$danger",
+					},
+				},
+			}
+		end, {
+			key = function(candidate: Candidate): string
+				return candidate.path
+			end,
+		}),
+	}
+end
+
 -- The panel: every workspace on this device, the ones that can't go set
 -- apart, a box beside each.
 local function check_panel(): Node
@@ -1016,7 +1188,9 @@ local function check_panel(): Node
 				end
 				return ui.t("settings.workspaces.check.confirm", { n = n }):get()
 			end,
-			on_click = delete_chosen,
+			on_click = function()
+				ask_delete(chosen())
+			end,
 			disabled = function(): boolean
 				return #chosen() == 0
 			end,
@@ -1215,6 +1389,7 @@ function M.view(): Node
 			},
 		},
 		check_panel(),
+		force_dialog(),
 	}
 end
 
