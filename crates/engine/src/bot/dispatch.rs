@@ -118,7 +118,7 @@ pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, 
 
 /// The branch leaf for a ticket: `tk-12-login-timeout`.
 fn worker_slug(ticket: &Ticket) -> String {
-    let title = nia_bot::folder_slug(&ticket.title);
+    let title = nia_bot::title_slug(&ticket.title);
     let title = title.trim_matches('-');
     if title.is_empty() {
         format!("tk-{}", ticket.number)

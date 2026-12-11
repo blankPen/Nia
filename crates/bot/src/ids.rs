@@ -38,6 +38,31 @@ pub fn ticket_id(number: u32) -> String {
 /// branch name), so a Chinese name still names its folder instead of
 /// collapsing to nothing. Everything that is neither becomes a `-`.
 pub fn folder_slug(name: &str) -> String {
+    let mut slug = slug_core(name);
+    if slug.is_empty() {
+        // A name with nothing slug-worthy in it still needs a folder.
+        return "bot".to_string();
+    }
+    if WINDOWS_RESERVED.contains(&slug.as_str()) {
+        slug.push_str("-bot");
+    }
+    slug
+}
+
+/// The slug a ticket title takes, empty when the title has nothing
+/// slug-worthy in it.
+///
+/// Unlike [`folder_slug`] this does not fall back to `bot`: a title is
+/// only ever the tail of a name that already identifies the ticket, so
+/// an empty slug means "leave it out" rather than "call it a bot".
+pub fn title_slug(title: &str) -> String {
+    slug_core(title)
+}
+
+/// The slug of `name` before any fallback: NFKD-folded, lower case,
+/// non-alphanumerics folded to `-`, trimmed, at most [`MAX_FOLDER_LENGTH`]
+/// characters.
+fn slug_core(name: &str) -> String {
     let mut slug = String::new();
     for ch in name.nfkd().flat_map(char::to_lowercase) {
         if ch.is_ascii_alphanumeric() {
@@ -59,13 +84,6 @@ pub fn folder_slug(name: &str) -> String {
     let mut slug: String = slug.chars().take(MAX_FOLDER_LENGTH).collect();
     while slug.ends_with('-') {
         slug.pop();
-    }
-    if slug.is_empty() {
-        // A name with nothing slug-worthy in it still needs a folder.
-        return "bot".to_string();
-    }
-    if WINDOWS_RESERVED.contains(&slug.as_str()) {
-        slug.push_str("-bot");
     }
     slug
 }
@@ -146,6 +164,16 @@ mod tests {
         assert_eq!(folder_slug(""), "bot");
         assert_eq!(folder_slug("!!!"), "bot");
         assert_eq!(folder_slug("   "), "bot");
+    }
+
+    #[test]
+    fn title_slug_is_the_same_without_the_fallback() {
+        assert_eq!(title_slug("Login timeout"), "login-timeout");
+        assert_eq!(title_slug("改登录超时"), "gai-deng-lu-chao-shi");
+        // No fallback: a title with nothing slug-worthy stays empty, so the
+        // caller can leave it out of the name instead of calling it a bot.
+        assert_eq!(title_slug("!!!"), "");
+        assert_eq!(title_slug("   "), "");
     }
 
     #[test]
