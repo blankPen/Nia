@@ -43,8 +43,8 @@
 以后再说；两者合起来的规则是：池子 = registry 的本地 Space ∪ 机器人自己已有的绑定
 （老数据兼容）。机器人跑在本地（新建弹窗里「电脑」写死本地），所以池子就是本机的 Space。
 
-**怎么匹配**：机器人拿 `project_list` 拿到池子（space id、名字、路径、是否 git 仓库），
-自己按语义挑一个，把 space id 或名字交给 `ticket_create`。引擎侧只做**解析**，不做语义判断：
+**怎么匹配**：机器人拿 `bot_project_list` 拿到池子（space id、名字、路径、是否 git 仓库），
+自己按语义挑一个，把 space id 或名字交给 `bot_ticket_create`。引擎侧只做**解析**，不做语义判断：
 
 1. 给的是 space id → 就是它
 2. 给的是名字/别名 → 先精确（忽略大小写），再前缀/子串匹配；仍多于一个 → 报错并列出候选
@@ -54,8 +54,8 @@
 派工包也带上这句话；人在看板上可以否决重派（`ticket_reassign` / 改工单的项目）。
 派工包里的「为什么」比开单前问一句更省事，也不动主会话的节奏。
 
-**一个项目都没有**：主会话里机器人会拿到 `project_list` 的空列表，直接回人话：
-「这台设备还没有项目，先在设置里加一个仓库目录再来找我。」引擎侧 `ticket_create`
+**一个项目都没有**：主会话里机器人会拿到 `bot_project_list` 的空列表，直接回人话：
+「这台设备还没有项目，先在设置里加一个仓库目录再来找我。」引擎侧 `bot_ticket_create`
 在没有池子时报 `no projects on this device`，让人看得懂。
 
 **记进工单的东西不变**：工单仍然记 `project`（space id、基分支、checkout 模式），
@@ -63,8 +63,8 @@
 
 ## ④ Bot 专用工具
 
-**已有（只有 Bot 主会话看得到）**：`ticket_create`、`ticket_update`、`ticket_list`、
-`ticket_get`、`project_list`、`memory_remember`、`memory_recall`。
+**已有（只有 Bot 主会话看得到）**：`bot_ticket_create`、`bot_ticket_update`、`bot_ticket_list`、
+`bot_ticket_get`、`bot_project_list`、`bot_memory_remember`、`bot_memory_recall`。
 
 **通用工具（所有会话都有，机器人也拿得到）**：`create_chat`/`create_chats`、
 `list_chats`/`get_chat`/`read_chat`/`send_message`/`send_messages`/`wait_for_turn`/

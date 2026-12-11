@@ -49,13 +49,13 @@ pub struct ToolDef {
 
 /// The Bot tools. Only a Bot's main chat is offered them: a worker is told
 /// what to do by its packet, and an ordinary chat has no ledger to write to.
-pub const BOT_TICKET_CREATE: &str = "ticket_create";
-pub const BOT_TICKET_UPDATE: &str = "ticket_update";
-pub const BOT_TICKET_LIST: &str = "ticket_list";
-pub const BOT_TICKET_GET: &str = "ticket_get";
-pub const BOT_PROJECT_LIST: &str = "project_list";
-pub const BOT_MEMORY_REMEMBER: &str = "memory_remember";
-pub const BOT_MEMORY_RECALL: &str = "memory_recall";
+pub const BOT_TICKET_CREATE: &str = "bot_ticket_create";
+pub const BOT_TICKET_UPDATE: &str = "bot_ticket_update";
+pub const BOT_TICKET_LIST: &str = "bot_ticket_list";
+pub const BOT_TICKET_GET: &str = "bot_ticket_get";
+pub const BOT_PROJECT_LIST: &str = "bot_project_list";
+pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
+pub const BOT_MEMORY_RECALL: &str = "bot_memory_recall";
 
 /// The Bot tool definitions, appended to the catalog and filtered out for
 /// every other chat.
@@ -63,7 +63,7 @@ fn bot_tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: BOT_TICKET_CREATE,
-            description: "Open a ticket: one piece of work for one worker, in one project. \"The bots do not do the work themselves\" — this is how work starts. Say what done means (`doneMeans`): the worker reads it as its acceptance, and you use it later to decide whether to close the ticket. `project` is a project name or Space id out of `project_list` — you choose it; when the request names a repository, pick that one and say in `brief` which one you picked and why. Give the worker everything it needs in `request` — it does not see this chat or your memory.",
+            description: "Open a ticket: one piece of work for one worker, in one project. \"The bots do not do the work themselves\" — this is how work starts. Say what done means (`doneMeans`): the worker reads it as its acceptance, and you use it later to decide whether to close the ticket. `project` is a project name or Space id out of `bot_project_list` — you choose it; when the request names a repository, pick that one and say in `brief` which one you picked and why. Give the worker everything it needs in `request` — it does not see this chat or your memory.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -71,7 +71,7 @@ fn bot_tools() -> Vec<ToolDef> {
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
                     "request": { "type": "string", "description": "The person's own words, quoted. The worker sees this verbatim." },
-                    "project": { "type": "string", "description": "A project name or Space id from `project_list`. Omit when there is only one." }
+                    "project": { "type": "string", "description": "A project name or Space id from `bot_project_list`. Omit when there is only one." }
                 },
                 "required": ["title", "request"]
             }),

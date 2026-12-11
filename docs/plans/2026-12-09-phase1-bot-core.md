@@ -14,12 +14,12 @@
    改文件下一轮即生效。
 3. **项目清单**：Bot 绑定若干 Nia Space（项目），带别名、基分支、工作区模式、项目说明。
 4. **主会话**：每个 Bot 一个顶层 chat，人可以直接跟它说话。
-5. **开单**：跟 Bot 说话 → Bot 调 `ticket_create` → 账本里出现一张工单。
+5. **开单**：跟 Bot 说话 → Bot 调 `bot_ticket_create` → 账本里出现一张工单。
 6. **派工**：Bot 选项目 → 建独立 worktree → 起 worker 会话（顶层 chat）→ 发派工包；
    并发默认 5 张同时跑，超出的排队。
 7. **状态推进与汇报**：worker 会话状态 → 工单状态；完成后在主会话里给一条汇总。
    工单的 `done` 由 **Bot 自己判定**（对照开单时的 `done_means`），不设人工验收。
-8. **记忆工具**：`memory_remember` / `memory_recall`（Bot 主动写、人也能直接改文件）。
+8. **记忆工具**：`bot_memory_remember` / `bot_memory_recall`（Bot 主动写、人也能直接改文件）。
 9. **桌面端界面**：Bots 列表 / 新建向导 / 设置面板 / 工单看板 / 收件箱；侧边栏按 Bot 分组。
 
 ### 0.2 一期明确不做（推到后面）
@@ -47,7 +47,7 @@
 5. worker 问「要不要改 iOS？」→ 收件箱出现一条 → 点「不改」→ worker 继续。
 6. worker 完成后 → 主会话收到一条汇总（结论 + PR/改动摘要）→ 工单进 Done。
 7. 重启 Nia → Bot 还在、记忆还在、人格还在；再问一次「这个仓库怎么验证？」，
-   Bot 用 memory_recall 答出之前记住的 `scripts/dev.sh affected`。
+   Bot 用 bot_memory_recall 答出之前记住的 `scripts/dev.sh affected`。
 ```
 
 ## 1. 端到端流程
@@ -66,7 +66,7 @@ sequenceDiagram
   Note over M: 每轮注入 <bot_soul> SOUL.md + MEMORY 摘要
 
   U->>M: 把 nia 的登录超时改成 30 秒
-  M->>T: ticket_create(标题/项目/分支/验收)
+  M->>T: bot_ticket_create(标题/项目/分支/验收)
   T->>T: 校验项目在白名单 + 并发闸门（默认 5）
   T->>W: 建 worktree → 建顶层 chat → 发派工包
   W-->>H: 会话事件（Working → AwaitingInput → 结束）
@@ -75,7 +75,7 @@ sequenceDiagram
 ```
 
 **要点**：Bot Host 是**编排者**，不是聊天代理。人只跟主会话说话；主会话里的 agent 负责
-「理解人话 → 调 `ticket_create`」；派工、状态、汇报由 Bot Host 做。这样主会话可以随时
+「理解人话 → 调 `bot_ticket_create`」；派工、状态、汇报由 Bot Host 做。这样主会话可以随时
 换脑（不影响在跑的工单），派工逻辑也不会散在提示词里。
 
 ## 2. 数据模型与落盘
@@ -299,7 +299,7 @@ NFKD → 小写 → 非字母数字转 `-` → 去首尾 `-` → 截 40 字符�
 - 2026-12-09 张三负责后端，接口变更先问他 · from: owner
 ```
 
-`memory_remember` 写一行 + 追加 `history.jsonl`；`memory_forget`（二期）按行删。
+`bot_memory_remember` 写一行 + 追加 `history.jsonl`；`memory_forget`（二期）按行删。
 一期不整理、不归档。
 
 ## 3. 引擎侧编排（`crates/engine/src/bot/`）
@@ -366,7 +366,7 @@ pub(super) fn nia_system_instructions(&self, chat_id: &str, ...) -> Option<Strin
 [人格]
 <SOUL.md 全文>
 
-[长期记忆 · 摘要]（MEMORY.md 前 200 行，超过的用 memory_recall 取）
+[长期记忆 · 摘要]（MEMORY.md 前 200 行，超过的用 bot_memory_recall 取）
 - 2026-12-09 nia 仓库验证用 scripts/dev.sh affected · from: tool
 </bot_soul>
 ```
@@ -396,7 +396,7 @@ worker 会话拿不到这些工具（它没有这个 env）。
 ### 3.4 派工流水线（`dispatch.rs`）
 
 ```text
-ticket_create(bot, title, project?, branch?, brief, done_means, request)
+bot_ticket_create(bot, title, project?, branch?, brief, done_means, request)
   │
   ├─ 1. 解析项目：显式指定 → 消息里的别名 → 唯一绑定 → 候选里问 Bot → 问人
   ├─ 2. 校验：项目必须在 bots.projects 里；否则拒绝并说明
@@ -458,7 +458,7 @@ let (replay, rx) = sessions.subscribe(&chat_id, 0)?;   // 事件流 + 历史
 | 人取消 | 任意 → `cancelled` | |
 
 **谁把单标成 done**：`done` 由 **Bot 自己判定**，不设人工验收。成功结束后 watcher 只做两件事：
-把结果摘要投进主会话、保持工单 `running`。Bot 在那一轮里调 `ticket_update(status=done)`
+把结果摘要投进主会话、保持工单 `running`。Bot 在那一轮里调 `bot_ticket_update(status=done)`
 （或觉得没做完就退回 `todo` 并说明缺什么）。**兜底**：主会话那一轮结束时工单仍是
 `running`，watcher 按 `done` 收尾并在 `ticket_events` 里记 `actor=auto`——这样 Bot 就算
 那一轮只说了句「收到」，工单也不会永远挂着。
@@ -484,13 +484,13 @@ let (replay, rx) = sessions.subscribe(&chat_id, 0)?;   // 事件流 + 历史
 
 | 工具 | 入参 | 出参 | 说明 |
 | --- | --- | --- | --- |
-| `ticket_create` | title, brief, done_means, project?, branch?, request | ticket id | 开单（`project` 传别名或 Space id） |
-| `ticket_update` | ticket_id, status?, note?, artifact? | — | 改状态 / 补信息 / 附产物（`status` 受状态机约束） |
-| `ticket_list` | status?, bot_id? | 摘要列表 | 查询 |
-| `ticket_get` | ticket_id | 详情 | 查询 |
-| `project_list` | — | 候选项目 + 别名 + 说明 | 让 Bot 知道能派到哪 |
-| `memory_remember` | text, topic? | — | 写一行进 `MEMORY.md`（或 `memory/<topic>.md`） |
-| `memory_recall` | query, limit? | 若干条 | FTS 检索（派生索引） |
+| `bot_ticket_create` | title, brief, done_means, project?, branch?, request | ticket id | 开单（`project` 传别名或 Space id） |
+| `bot_ticket_update` | ticket_id, status?, note?, artifact? | — | 改状态 / 补信息 / 附产物（`status` 受状态机约束） |
+| `bot_ticket_list` | status?, bot_id? | 摘要列表 | 查询 |
+| `bot_ticket_get` | ticket_id | 详情 | 查询 |
+| `bot_project_list` | — | 候选项目 + 别名 + 说明 | 让 Bot 知道能派到哪 |
+| `bot_memory_remember` | text, topic? | — | 写一行进 `MEMORY.md`（或 `memory/<topic>.md`） |
+| `bot_memory_recall` | query, limit? | 若干条 | FTS 检索（派生索引） |
 
 **约束**：这些工具只能把状态改到状态机允许的目标；**`done` 由 Bot 自己判定**——
 worker 跑完、Bot 评估结果符合 `done_means` 就直接 `done`，不设人工验收环节。
@@ -645,9 +645,9 @@ T9 → T10 → T12。T12 可以在 T9 之前先出「只读看板」的壳。
 
 | 层次 | 内容 | 放哪 |
 | --- | --- | --- |
-| 单元 | 状态机（每个合法/非法迁移）、folder slug、`memory_remember` 行格式与去重、项目解析优先级 | `crates/bot/src/*` 的 `#[cfg(test)]` |
+| 单元 | 状态机（每个合法/非法迁移）、folder slug、`bot_memory_remember` 行格式与去重、项目解析优先级 | `crates/bot/src/*` 的 `#[cfg(test)]` |
 | 集成 | 建 Bot → 主会话存在且标题正确 → `SOUL.md` 内容进下一次 run 的 instructions → 建工单 → 派工出 worktree 与 worker 会话 → worker 结束 → 工单 `done` + 主会话有汇总 | `crates/engine/tests/bot_*.rs` |
-| MCP | 工具的 JSON schema、非 Bot 会话不可见、`ticket_update` 非法迁移被拒 | `crates/mcp/src/*_tests.rs` |
+| MCP | 工具的 JSON schema、非 Bot 会话不可见、`bot_ticket_update` 非法迁移被拒 | `crates/mcp/src/*_tests.rs` |
 | Luau | 向导与看板的 fixture（放 `apps/zgx/ui/*_fixture.luau`，开头 `require("@app/test_english")` 固定英文 locale） | `apps/zgx/ui/` + `zgx test ui` |
 | 手工 | 0.3 的脚本 | 发布前 |
 
@@ -656,7 +656,7 @@ T9 → T10 → T12。T12 可以在 T9 之前先出「只读看板」的壳。
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
 | 主会话能读到自己的人格与记忆文件 | 可能被改坏 | `cwd` 指向 Bot 目录下的 `home/`，`workspace-write` 的可写根就是 `home/`，`SOUL.md` / `MEMORY.md` 在上层、只能读不能写；写入只走 `memory_*` 工具（引擎侧写文件）。再叠一条提示词约束 + 读 `MEMORY.md` 时坏行跳过 |
-| 沙箱的可写根比 cwd 宽，或反过来把 `nia-mcp` 子进程一起关掉 | 「写不了人格」或「记忆工具写失败」 | T6 实测两条断言：会话里写 `../SOUL.md` 失败、`memory_remember` 成功。任一条不成立就退回「提示词约束 + 记忆格式容错」 |
+| 沙箱的可写根比 cwd 宽，或反过来把 `nia-mcp` 子进程一起关掉 | 「写不了人格」或「记忆工具写失败」 | T6 实测两条断言：会话里写 `../SOUL.md` 失败、`bot_memory_remember` 成功。任一条不成立就退回「提示词约束 + 记忆格式容错」 |
 | Bot 自己判定 `done`，判断偏乐观 | 看板上出现「说做完了其实没做完」 | 账本 `ticket_events` 保留每次迁移的 actor 与时间；`done_means` 在开单时写死验收口径；二期加「PR 未合并不算完成」这类外部校验 |
 | worktree 分支名冲突 | 派工失败 | 分支名带工单号 `nia/tk-<n>-<slug>`；`create_worktree_named` 自己会编号（`-2`、`-3`），冲突不是问题 |
 | worker 用了不支持 `Auto` 的 harness | 权限降级 | 引擎按 `list_harnesses` 的能力降级到 `Supervised`，并在工单上记录实际档位 |

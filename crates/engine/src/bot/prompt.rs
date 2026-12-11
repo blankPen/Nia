@@ -5,7 +5,7 @@
 //! on the next turn (a new digest, which the harness re-sends) without
 //! rebuilding the session. Memory rides along as the index layer — the file's
 //! first [`MEMORY_IN_PROMPT_LINES`] lines; details live in `memory/*.md` and
-//! are fetched with the `memory_recall` tool.
+//! are fetched with the `bot_memory_recall` tool.
 
 use nia_bot::BotFiles;
 use nia_proto::{Bot, Ticket};
@@ -39,7 +39,7 @@ pub fn persona_block(bot: &Bot, files: &BotFiles) -> String {
     if !lines.is_empty() {
         out.push_str("\n<bot_memory>\n");
         out.push_str("下面是你记下的事实（`MEMORY.md` 的索引层，最多 200 行）。细节在 `memory/<主题>.md` 里，\
-                      用 `memory_recall` 取；新学到的东西用 `memory_remember` 记下来。\n");
+                      用 `bot_memory_recall` 取；新学到的东西用 `bot_memory_remember` 记下来。\n");
         out.push_str(&lines.join("\n"));
         out.push('\n');
         out.push_str("</bot_memory>\n");
@@ -47,7 +47,7 @@ pub fn persona_block(bot: &Bot, files: &BotFiles) -> String {
     out.push_str(&format!(
         "\n<bot_tickets>\n你的文件夹在 `{}`；主会话的 cwd 是 `{}`，这是你唯一能写文件的地方。\
          人格与记忆的写入只走 `memory_*` 工具。有人对你说的话，凡是「要去做一件事」的，\
-         都先用 `ticket_create` 开工单，再用 `ticket_list` / `ticket_get` 看进展，\
+         都先用 `bot_ticket_create` 开工单，再用 `bot_ticket_list` / `bot_ticket_get` 看进展，\
          不要在对话里直接动手做那些本该交给工单去做的事。\n</bot_tickets>",
         files.root().display(),
         files.home_dir().display()
