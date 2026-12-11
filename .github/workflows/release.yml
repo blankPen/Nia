@@ -282,8 +282,16 @@ jobs:
     # Without it the script skips itself: the mirror is a copy of a release
     # that is already out, and a broken mirror must not fail the release
     # that worked.
+    #
+    # This job is a best-effort first try, not the mirror's guarantee. GitCode
+    # pulls the code from GitHub on its own schedule, hours after a push, and
+    # there is no API to ask it to pull sooner — so at this point the tag is
+    # usually not there yet. `continue-on-error` keeps that from painting the
+    # release red; gitcode-mirror.yml runs daily and fills in whatever this
+    # misses.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: publish
+    continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -319,5 +327,5 @@ jobs:
             --name "Nia ${GITHUB_REF_NAME}" \
             --commit "${GITHUB_SHA}" \
             --body "$(cat "$RUNNER_TEMP/body.md")" \
-            --wait-tag 300
+            --wait-tag 0
 
