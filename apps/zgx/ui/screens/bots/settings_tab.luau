@@ -472,7 +472,9 @@ function M.view(bot_id: string): Node
 			body = ui.t("bots.settings.remove_body"):get(),
 			confirm = {
 				label = ui.t("bots.settings.remove_confirm"):get(),
-				busy = removing,
+				busy = function(): boolean
+					return removing:get()
+				end,
 				on_click = function()
 					remove()
 				end,

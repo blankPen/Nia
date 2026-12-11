@@ -42,7 +42,7 @@ local M = {}
 -- place and takes no click (an install on its way).
 -- `disabled`, while true, the confirm takes no click and no Enter (nothing
 -- typed yet).
-export type Action = { label: string | Message | () -> string, on_click: (() -> ())?, keep_open: boolean?, busy: (() -> boolean)?, disabled: (() -> boolean)? }
+export type Action = { label: string | Message | () -> string, on_click: (() -> ())?, keep_open: boolean?, busy: (State<boolean> | () -> boolean)?, disabled: (State<boolean> | () -> boolean)? }
 export type DialogProps = {
 	open: State<boolean>,
 	title: string | Message | () -> string,
@@ -180,9 +180,16 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 	local props, close, phase = args.props, args.close, args.phase
 	local danger = props.tone == "danger"
 	local typed = ui.use_state("")
+	-- A working truth, whether it is given as a state or as a way of asking.
+	local function working(given: (State<boolean> | () -> boolean)?): boolean
+		if given == nil then
+			return false
+		end
+		return if type(given) == "function" then given() == true else (given :: any):get() == true
+	end
 	local function ready(): boolean
 		local confirm = props.confirm
-		if confirm and confirm.disabled and confirm.disabled() then
+		if confirm and working(confirm.disabled) then
 			return false
 		end
 		return props.confirm_text == nil or typed:get() == props.confirm_text
@@ -193,7 +200,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 		end
 		local confirm = props.confirm
 		-- (Working: Enter, as a click, waits for it.)
-		if confirm and confirm.busy and confirm.busy() then
+		if confirm and working(confirm.busy) then
 			return
 		end
 		if confirm and not confirm.keep_open then

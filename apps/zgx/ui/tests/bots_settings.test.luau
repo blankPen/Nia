@@ -44,6 +44,22 @@ test("bots: taking it away is at the bottom", function()
 	expect(tree).to_contain("Delete this Bot")
 end)
 
+-- Taking it away asks once, and the ask's confirm works: the dialog's
+-- confirm was given a state where it wanted a way of asking, and calling a
+-- state as a function blew up on the click.
+
+test("bots: the delete asks once, and its confirm goes through", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1600)
+	app:frames(30)
+	app:click('role:button "Delete this Bot"')
+	app:frames(20)
+	expect(app:has('role:dialog >> "Delete this Bot?"')).to_be(true)
+	app:click('role:dialog >> role:button "Delete"')
+	app:frames(20)
+	expect(app:error()).to_be_nil()
+end)
+
 -- The panel at its least width (the right pane never narrows past 360), where
 -- Orca's card and rows still have to hold: face and name on one line, each
 -- control on its row's line instead of folded under the words, and the soul

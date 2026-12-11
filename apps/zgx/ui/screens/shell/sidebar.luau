@@ -1911,7 +1911,9 @@ local function bot_dialog(): Node
 		body = ui.t("bots.settings.remove_body"):get(),
 		confirm = {
 			label = ui.t("bots.settings.remove_confirm"):get(),
-			busy = bot_deleting,
+			busy = function(): boolean
+					return bot_deleting:get()
+				end,
 			on_click = function()
 				local which = bot_delete:peek()
 				if which == nil then
