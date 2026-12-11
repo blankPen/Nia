@@ -920,6 +920,15 @@ local function Composer(): Node
 			NiaCommands.run(nia, session_id:peek())
 			return
 		end
+		-- (A new chat that can't start where it's set to: the line above says
+		-- why, and the draft stays where it is — its words on the page, its
+		-- card in the sidebar if it's one of theirs, untouched. Checked before
+		-- `take`, which empties both.)
+		local id = session_id:peek()
+		if id == nil and where.blocked:peek() then
+			own_notice:set(nil)
+			return
+		end
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
@@ -928,7 +937,6 @@ local function Composer(): Node
 		-- what follows names it.)
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
 		local text_out = Carried.text(words, pack)
-		local id = session_id:peek()
 		own_notice:set(nil)
 		if id then
 			-- The prompt shows at once, rising to the view's top with its
@@ -1045,11 +1053,6 @@ local function Composer(): Node
 			if m.value == req.model then
 				req.harness = m.harness
 			end
-		end
-		-- Nowhere it can start (a project no longer there): the line above
-		-- says why, and the draft stays.
-		if where.blocked:peek() then
-			return
 		end
 		local plan = where.plan()
 		-- (`why`: what to say instead, as given in words.)
