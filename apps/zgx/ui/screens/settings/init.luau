@@ -20,6 +20,7 @@ local providers = require("@app/screens/settings/providers")
 local mcp_page = require("@app/screens/settings/mcp")
 local devices = require("@app/screens/settings/devices")
 local projects_page = require("@app/screens/settings/projects")
+local workspaces = require("@app/screens/settings/workspaces")
 local files = require("@app/screens/settings/files")
 local browser = require("@app/screens/settings/browser")
 local browser_history = require("@app/screens/settings/browser_history")
@@ -69,6 +70,8 @@ add(providers, "widget", "Devices")
 add(mcp_page, "remote-server", "Devices")
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
+-- The worktrees of those projects: which ones go, and when they go on their own.
+add(workspaces, "worktree", "Devices")
 -- Last, under Nia's own heading (the shipping app's About and its
 -- updates, in its app menu): after everything, Archived too.
 settings.add {
