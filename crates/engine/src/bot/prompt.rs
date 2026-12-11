@@ -7,10 +7,12 @@
 //! first [`MEMORY_IN_PROMPT_LINES`] lines; the detail behind a line lives in
 //! `memory/<topic>.md`, which the Bot opens when it needs it.
 //!
-//! The prompt points at the workspace manual rather than repeating it: the
-//! manual is a skill (`.agents/skills/workspace/SKILL.md`), read when the Bot
-//! is about to write. Keeping it out of every turn keeps the running context
-//! small.
+//! The prompt points at the two manuals rather than repeating them: the
+//! workspace manual is a skill (`.agents/skills/workspace/SKILL.md`), read when
+//! the Bot is about to write its own files; the operations manual is a skill
+//! (`.agents/skills/operations/SKILL.md`), read when the Bot is about to open
+//! a ticket or deal with a worker. Keeping them out of every turn keeps the
+//! running context small.
 
 use nia_bot::BotFiles;
 use nia_proto::{Bot, Ticket};
@@ -66,6 +68,13 @@ pub fn persona_block(bot: &Bot, files: &BotFiles) -> String {
          `bot_ticket_list` 的每一行带着 worker 的会话 id：worker 在跑的时候，\
          拿它配 `read_chat` / `wait_for_turn` / `interrupt_chat`，就能看住自己的工单。\
          </bot_tickets>"
+    ));
+    out.push_str(&format!(
+        "\n<bot_operations>\n你的作业流程写在 `{}`（也可以读 `{}`）：\
+         怎么分诊、怎么开单、怎么盯 worker、worker 不动了怎么办、什么时候算完。\
+         开工单之前读一遍；worker 卡住或者不知道下一步该干什么时，再读一遍。\n</bot_operations>",
+        files.ops_skill_path().display(),
+        files.claude_ops_skill_path().display()
     ));
     out.push_str("\n</bot>\n");
     out
@@ -184,6 +193,19 @@ mod tests {
         assert!(block.contains("bot_ticket_create"), "{block}");
         // The recall tool is gone; the prompt must not point at it.
         assert!(!block.contains("memory_recall"), "{block}");
+    }
+
+    #[test]
+    fn persona_points_at_the_operations_manual() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files = BotFiles::new(dir.path());
+        files.create("管家").expect("create");
+
+        let block = persona_block(&bot_at(), &files);
+        // Running work is a flow, not a fact: it lives in a manual the Bot
+        // opens when it is about to open a ticket or deal with a worker.
+        assert!(block.contains(&files.ops_skill_path().display().to_string()), "{block}");
+        assert!(block.contains(&files.claude_ops_skill_path().display().to_string()), "{block}");
     }
 
     #[test]

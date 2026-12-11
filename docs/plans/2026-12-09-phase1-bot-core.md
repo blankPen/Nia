@@ -248,6 +248,7 @@ CREATE INDEX idx_ticket_events ON ticket_events(ticket_id, id);
 │   └── archive.md       # 淘汰归档（一期没做整理，永远是空的）
 ├── memory/history.jsonl # 每次写入一行：{at, by, op, line, topic}（一期没有调用方，永远是空的）
 ├── .agents/skills/workspace/SKILL.md  # Agent 改这些文件的规矩（人格块每轮指向它）
+├── .agents/skills/operations/SKILL.md # Agent 跑活的流程：分诊、开单、盯 worker、收工
 └── home/                # 放临时文件的地方（见 3.1）
 ```
 
@@ -313,8 +314,9 @@ crates/engine/src/bot/
 
 1. 校验名字（≤40 字符、非空）；算 `folder`（撞名加后缀）。
 2. `mkdir -p ~/.nia/.../bots/<folder>/{memory,home}`，写 `SOUL.md`（模板 + 名字）、`MEMORY.md`
-   （`# Memory` 头）、`.agents/skills/workspace/SKILL.md`（操作手册）与
-   `.claude/skills/workspace/SKILL.md`（同一份内容，给认这个目录的 harness）。
+   （`# Memory` 头）、`.agents/skills/workspace/SKILL.md`（改文件的手册）、
+   `.agents/skills/operations/SKILL.md`（跑活的作业流程手册），两份手册都再写一份到
+   `.claude/skills/` 下（同一份内容，给认这个目录的 harness）。
 3. `bots.sqlite3` 插 `bots` 行（事务）。
 4. 建主会话：`workspace.create_chat_hosted(chat_id, None, Some(device_id), None, config,
    Some(cwd), None, None)`。

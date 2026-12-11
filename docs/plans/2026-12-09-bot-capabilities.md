@@ -830,6 +830,7 @@ Bot 主会话迟早会撑满上下文。规则（照 Orca 的 Home Chat 轮换�
 │   └── archive.md     # 被淘汰的行
 ├── memory/history.jsonl  # 变更历史（90 天，可 Undo）
 ├── .agents/skills/workspace/SKILL.md  # Agent 改这些文件的规矩
+├── .agents/skills/operations/SKILL.md # Agent 跑活的流程：分诊、开单、盯 worker、收工
 └── home/              # 放临时文件的地方
 ```
 
@@ -968,6 +969,49 @@ struct ProjectBinding {
 2. **Orca 的 worker 是通用终端任务**，所以它的 prompt 是命令模板。我们的 worker 是
    Nia 的**会话**，有 harness、有权限、有审批，所以派工包要写清「什么算做完」与
    「不要动什么」。
+
+
+### 7.13 Bot 的作业流程：手册 + 机制缺口
+
+一期做完了「机制」，但没做「流程」：Bot 拿到一句话之后该分诊、该开单、该盯着 worker、
+什么时候算完，代码里只有 `prompt.rs` 的两句话。于是 Bot 的行为全靠它临场发挥。
+
+**这一轮先落手册**（`crates/bot/src/files.rs` 的 `operations_skill_template()`），
+照 `workspace` 手册的同一套办法：写成 skill（`.agents/skills/operations/SKILL.md`，
+另抄一份到 `.claude/skills/operations/SKILL.md`），人格块每轮指向它，Bot 在要开单或
+要处理 worker 时自己打开读。手册有七节：
+
+1. **分诊**：三种来话（要做事 / 问已经发生的事 / 说不清）三种处理；开单前问三个问题
+   （有明确完成的样子吗？哪个项目？是一件事吗？）；`title` / `doneMeans` / `request` /
+   `brief` 各写什么。
+2. **工单状态即协议**：`todo/running/waiting/done/cancelled` 各是什么；引擎替你做什么
+   （建单即派工、失败重排 3 次后交给人）、**不替你做什么**（没人叫醒你）。
+3. **怎么盯一个 worker**：`bot_ticket_list` 拿会话 id → `read_chat` 看它在干嘛 →
+   `get_chat` 看 `status`/`statusAgeSecs`/`lastMessageAt` → `wait_for_turn` 等这一轮结束
+   （别把 timeout 开太大）。
+4. **worker 不动了怎么办**：它在问你（`respond_to_input`，审批类永远不自己批）→
+   它跑偏了（`send_message` 纠偏）→ 它卡住了（`read_chat` 确认 → `interrupt_chat` 让引擎
+   退回 `todo` 重排，并把原因记进 `MEMORY.md`）→ 它自己报错了（引擎重排 3 次后转
+   `waiting{unblock}` 交给人）。
+5. **收工**：引擎在 worker 报告完成那一刻就把工单置成了终态（`done`），**关上的单改不动**。
+   所以 Bot 判的是**结果**而不是状态：达标 → 什么都不用做；没达标 → **开一张新单**接着做；
+   判不了、要人验收 → 在主会话里直接问人。
+6. **不要做的事**：不替人批准、不在主会话里干 worker 的活、不超并发上限、不改已关的单。
+7. **你还不能指望的**：没有自动巡检、引擎重启会丢监听、`waiting` 的单不会推给你。
+
+**下一轮要补的机制缺口**（这一轮只记下来，不做）：
+
+| 缺口 | 现状 | 要做的 |
+| --- | --- | --- |
+| Bot 指挥不了 worker | worker 是顶层会话（`parent=None`），而 `send_message` / `interrupt_chat` / `respond_to_input` 都过 `ensure_within_reach`，Bot 不带 `peer: true` 就被拒 | 要么加 `bot_ticket_steer` / `bot_ticket_answer` 两个 Bot 专用工具（工单 id 进、作用域自明），要么把 worker 挂成 Bot 主会话的子会话 |
+| 卡死没人发现 | `watcher` 只在派工时创建，引擎里没有针对 Bot 的定时器；`capabilities` §7.6 写过的「静默巡检」没实现 | 引擎侧加巡检 tick：超过阈值无事件就 `read_chat` 一次，没进展就把工单转 `waiting{unblock}` 并给 Bot 一条消息 |
+| 引擎重启丢监听 | `watcher::spawn` 只有 `dispatch.rs` 一处调用，重启后 `running` 的单永远等不到 `Done` | 启动时重建 running 工单的 watcher（会话还在就接上，session 没了就转 `waiting`） |
+| `waiting` 不推给 Bot | worker 提问 → 工单进 `waiting` → 只有桌面端收件箱看得到，Bot 不知道 | watcher 在 `InputRequested` 时给 Bot 主会话排一条消息（现在只有终态才排） |
+| 只报终态 | 中间进展（跑到一半、跑偏了）无人知晓 | 按 `progress_sync_ms` 合并汇报，或至少让 Bot 醒来时能自己查（第三点已覆盖） |
+| `done` 被引擎定死 | `watcher` 在 worker 报告完成时就把工单置成 `done`；原以为由 Bot 判（本轮已把 `state.rs` 注释、`bot_ticket_update` 描述、`reporter` 回报文案三处对齐到实现） | 要不要反过来改成「Bot 判完才关」？那样得给 Bot 一条能改回 `running` 的路，否则「没做完」只能开新单 |
+| 手改 `todo` 不会重派 | `dispatch_queued` 只有三处调用：建单后、`RETRY_TICKET` 后、worker 结束后 | Bot 改回 `todo` 时顺手派工，或者让 `bot_ticket_update` 在落到 `todo` 时触发一次调度 |
+
+这张表是「先做手册、机制下轮」里说的**下轮**。
 
 
 ## 8. 记忆设计
