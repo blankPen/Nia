@@ -116,4 +116,31 @@ function M.refresh()
 	pcall(ui.invoke, "bots.refresh")
 end
 
+-- A Bot taken away: its own chat goes with it. The engine archives that chat
+-- (src: bot/host.rs `delete_bot`), so the window closes it here — its tab,
+-- or its pane of one — the panel's settings tab for it too, and a window
+-- showing it goes back to a new chat.
+-- (Its requires here, not at the top: this module is read as the window
+-- loads, and the shell's own read it.)
+function M.gone(chat_id: string?)
+	if chat_id == nil or chat_id == "" then
+		return
+	end
+	local route = require("@app/screens/shell/route")
+	local splits = require("@app/screens/shell/split")
+	local panel = require("@app/screens/panel/state")
+	local at = route.chat:peek()
+	if at.name == "session" and at.session == chat_id then
+		-- (First: nothing focused on it, so no tab is made for it again.)
+		route.new_chat()
+	end
+	splits.forget(chat_id)
+	local key = panel.key(chat_id, nil, nil)
+	for _, tab in panel.of(key).tabs do
+		if tab.kind == "bot" then
+			panel.close(key, tab.id)
+		end
+	end
+end
+
 return M

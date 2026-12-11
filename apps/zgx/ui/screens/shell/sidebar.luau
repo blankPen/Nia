@@ -1431,11 +1431,11 @@ local function bot_menu(chat: sessions.Chat, bot: bots.BotSummary): { any }
 		{ label = ui.t("bots.menu.mute"):get(), icon = "bell", disabled = ui.t("bots.settings.soon"):get(), on_select = function() end },
 		{ separator = true },
 		{ label = ui.t("bots.menu.delete"):get(), icon = "trash-bin-minimalistic", danger = true, on_select = function()
-			bot_delete:set({ id = bot.id, name = bot.name })
+			bot_delete:set({ id = bot.id, name = bot.name, chat = bot.homeChatId or chat.id })
 		end },
 	}
 end
-local bot_delete = ui.state("shell_bot_delete", nil :: { id: string, name: string }?)
+local bot_delete = ui.state("shell_bot_delete", nil :: { id: string, name: string, chat: string? }?)
 local bot_deleting = ui.state("shell_bot_deleting", false)
 
 -- A session's menu, as the gallery's (Nia's sidebar chat menu): rename,
@@ -1923,6 +1923,8 @@ local function bot_dialog(): Node
 				bots.call("DeleteBot", { botId = which.id }):after(function()
 					bot_deleting:set(false)
 					bot_delete:set(nil)
+					-- (Its own chat is gone with it: the window closes it.)
+					bots.gone(which.chat)
 					bots.refresh()
 				end, function()
 					bot_deleting:set(false)

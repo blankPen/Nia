@@ -114,3 +114,25 @@ test("bots: at its least width the card and its rows hold", function()
 	expect(box_x + box_w <= 336).to_be(true)
 	expect(box_y > 0 and box_h >= 120).to_be(true)
 end)
+
+-- The line under a row's name has the room the control beside it leaves: it
+-- is laid out in that room rather than at its own length, where it ran on
+-- under the control and was cut through the middle of a line.
+
+test("bots: a row's line under its name keeps out of its control's way", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(360, 900)
+	app:frames(30)
+
+	for _, row in ipairs {
+		{ 'button "Tickets at once"', "How many tickets it may run together", 500 },
+		{ 'button "Open tickets kept"', "How many tickets may sit open", 560 },
+	} do
+		local control_x = place(app, row[1], row[3])
+		local said_x, _, said_w, said_h = place(app, row[2], row[3])
+		-- (Its words end where the control begins, inside the panel.)
+		expect(said_x + said_w <= control_x).to_be(true)
+		expect(said_x >= 0 and said_x + said_w <= 360).to_be(true)
+		expect(said_h > 0).to_be(true)
+	end
+end)
