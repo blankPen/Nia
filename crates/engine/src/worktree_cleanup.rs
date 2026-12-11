@@ -90,6 +90,8 @@ struct GitFacts {
     branch: String,
     default_branch: Option<String>,
     dirty: bool,
+    /// How many files the checkout has edits in.
+    dirty_files: usize,
     merged: bool,
     unchanged: bool,
     last_activity_at: Option<DateTime<Utc>>,
@@ -102,6 +104,8 @@ struct Facts {
     branch: String,
     default_branch: Option<String>,
     dirty: bool,
+    /// How many files the checkout has edits in.
+    dirty_files: usize,
     /// The branch's content is already in the default branch.
     merged: bool,
     /// The branch has no commits of its own against the default branch.
@@ -453,6 +457,7 @@ impl WorktreeCleanup {
                 default_branch: facts.default_branch.clone(),
                 rules,
                 dirty: facts.dirty,
+                dirty_files: facts.dirty_files as u32,
                 size_bytes: facts.size_bytes,
                 last_activity_at: facts.last_activity_at.map(|at| at.timestamp()),
                 busy: facts.busy,
@@ -494,6 +499,7 @@ impl WorktreeCleanup {
             branch: git.branch,
             default_branch: git.default_branch,
             dirty: git.dirty,
+            dirty_files: git.dirty_files,
             merged: git.merged,
             unchanged: git.unchanged,
             last_activity_at,
@@ -672,10 +678,10 @@ async fn git_facts(repos: &Repos, path: &Path) -> GitFacts {
         Ok(out) => (true, porcelain_paths(&out)),
         Err(_) => (true, Vec::new()),
     };
+    let dirty_files = changed_paths.len();
     let mut merged = false;
     let mut unchanged = false;
-    let mut last_commit_at = None;
-    if let Some(default) = default_branch.as_deref() {
+    let mut last_commit_at = None;    if let Some(default) = default_branch.as_deref() {
         merged = repos
             .git(&["diff", "--quiet", default, "HEAD"], Some(path))
             .await
@@ -721,6 +727,7 @@ async fn git_facts(repos: &Repos, path: &Path) -> GitFacts {
         branch,
         default_branch,
         dirty,
+        dirty_files,
         merged,
         unchanged,
         last_activity_at,

@@ -1026,6 +1026,9 @@ pub struct WorktreeCleanupCandidate {
     pub rules: Vec<WorktreeCleanupRule>,
     /// The checkout holds uncommitted changes.
     pub dirty: bool,
+    /// How many files the checkout has edits in.
+    #[serde(default)]
+    pub dirty_files: u32,
     /// How much disk the folder takes.
     pub size_bytes: u64,
     /// The last thing that happened here (commit, edit, or message), in
