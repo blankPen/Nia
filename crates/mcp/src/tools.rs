@@ -97,7 +97,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_LIST,
-            description: "This Bot's tickets, newest first: id, title, status, project alias, and what a waiting ticket waits for.",
+            description: "This Bot's tickets, newest first: id, title, status, project alias, what a waiting ticket waits for, and the worker's chat id when one is running. The worker chat id is the handle you use with `read_chat` / `wait_for_turn` / `interrupt_chat` to see what your worker is doing.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1484,6 +1484,11 @@ impl Tools {
                 });
                 if let Some(kind) = row.get("needKind") {
                     short["needKind"] = kind.clone();
+                }
+                // The handle on the worker's chat: the Bot can read it, wait
+                // on it and interrupt it with the ordinary chat tools.
+                if let Some(worker) = row.get("workerChatId") {
+                    short["workerChatId"] = worker.clone();
                 }
                 short
             })
