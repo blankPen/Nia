@@ -250,10 +250,6 @@ pub mod methods {
     pub const PAIRING_REVOKE: &str = "PairingRevoke";
     /// Leave the group on this device (the identity stays).
     pub const PAIRING_UNPAIR: &str = "PairingUnpair";
-    /// One-time local→synced profile import: what's importable (unary).
-    pub const LOCAL_IMPORT_STATUS: &str = "LocalImportStatus";
-    /// One-time local→synced profile import: run it (stream of progress items).
-    pub const IMPORT_LOCAL_WORKSPACE: &str = "ImportLocalWorkspace";
     // Repos / worktrees / folders (ControlRpc, relay-forwardable).
     pub const LIST_REPOS: &str = "ListRepos";
     pub const ADD_REPO: &str = "AddRepo";

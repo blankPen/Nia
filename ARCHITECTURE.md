@@ -148,7 +148,6 @@ nia/
     voice/          nia-voice    # desktop-local optional Parakeet v3 speech-to-text dictation
     voice-session/  nia-voice-session # voice call session state & protocol
     voice-media/    nia-voice-media   # voice media transport
-    audio/          nia-audio    # WebRTC AEC3 audio stack
     orb/            nia-orb      # renderer-free thinking-orb animation geometry
     veil/           nia-veil     # renderer-free streaming fade-in veil
     client/         nia-client   # high-level sync client shared by mobile

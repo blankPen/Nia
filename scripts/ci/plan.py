@@ -90,11 +90,11 @@ MOBILE_CORE = [
     "crates/term/**", "crates/term-link/**", "crates/veil/**", "crates/zatex/**", "crates/preview/**",
 ]
 
-# Voice: the WebRTC audio stack (nia-audio, which nothing else builds yet) and
-# the packaged Windows media runtime. The rest of voice is tested where it is
-# built: protocol and transport in core-tests, mobile voice in ios-core,
-# voice-media in core-tests and the Windows tests.
-VOICE_PATHS = ["crates/audio/**", "crates/voice-media/**", "dist/voice/**", "scripts/package-voice-runtime.py",
+# Voice: the packaged Windows media runtime and the remote voice transport's
+# fixtures. The rest of voice is tested where it is built: protocol and
+# transport in core-tests, mobile voice in ios-core, voice-media in core-tests
+# and the Windows tests.
+VOICE_PATHS = ["crates/voice-media/**", "dist/voice/**", "scripts/package-voice-runtime.py",
                "scripts/codex-voice-remote-smoke.py", "scripts/tests/*voice*", ".github/workflows/voice-tests.yml"]
 
 # The zgx suite's own files, and the crates it builds: main() replaces ZGX_CORE

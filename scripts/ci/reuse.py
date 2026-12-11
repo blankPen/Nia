@@ -83,7 +83,7 @@ SUITE_PACKAGES: dict[str, list[str]] = {
     "core": ["nia-harness", "nia-engine", "nia-sync", "nia-update", "nia-doc", "nia-preview",
              "nia-mcp", "nia-proto", "nia-rpc", "nia-orb", "nia-voice-session", "nia-voice-media",
              "nia-cli", "nia-launch", "nia-notify"],
-    "voice": ["nia-audio", "nia-voice-media"],
+    "voice": ["nia-voice-media"],
     "windows": ["nia-harness", "nia", "nia-update", "nia-proto", "nia-engine", "nia-voice-media"],
     "macos": ["nia-update", "nia-preview", "nia-text", "nia"],
     "ios": ["nia-mobile", "nia-text", "nia-markdown", "nia-client"],
