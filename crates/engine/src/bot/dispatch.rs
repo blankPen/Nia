@@ -137,14 +137,15 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
     };
     let attempt = ticket.attempt.saturating_add(1);
     store.set_ticket_dispatch(ticket_id, "", ticket.worktree.as_ref(), attempt)?;
-    match nia_bot::state::after_failure(attempt) {
-        Ok(status) => {
-            store.set_ticket_status(ticket_id, status, None, "auto")?;
-        }
-        Err(_) => {
-            let need = nia_bot::state::unblock_need(attempt, error);
-            store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need), "auto")?;
-        }
+    let status = nia_bot::state::after_failure(attempt);
+    // Out of attempts: the ticket stops retrying and waits on a person. It
+    // needs a note — a waiting ticket without one is invisible, because the
+    // inbox only lists the ones that carry a need.
+    if status == TicketStatus::Waiting {
+        let need = nia_bot::state::unblock_need(attempt, error);
+        store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need), "auto")?;
+    } else {
+        store.set_ticket_status(ticket_id, status, None, "auto")?;
     }
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,

@@ -135,19 +135,30 @@ fn action_name(action: &TicketAction) -> &'static str {
 
 /// Where a failed ticket goes next: back onto the queue, or — once it has
 /// used up its attempts — to a person.
-pub fn after_failure(attempt: u8) -> Result<TicketStatus, TransitionError> {
+pub fn after_failure(attempt: u8) -> TicketStatus {
     if attempt >= MAX_ATTEMPTS {
-        Ok(TicketStatus::Waiting)
+        TicketStatus::Waiting
     } else {
-        Ok(TicketStatus::Todo)
+        TicketStatus::Todo
     }
 }
 
 /// The need a ticket carries when it runs out of attempts.
+///
+/// The detail goes into the note as well as the question: the note is what
+/// the person's inbox shows, and "it failed" without the reason is not
+/// something they can act on.
 pub fn unblock_need(attempt: u8, detail: &str) -> Need {
+    let detail = detail.trim();
+    let short = if detail.chars().count() > 160 {
+        let cut: String = detail.chars().take(157).collect();
+        format!("{cut}…")
+    } else {
+        detail.to_string()
+    };
     Need {
         kind: NeedKind::Unblock,
-        note: format!("It failed {attempt} times and needs a decision."),
+        note: format!("It failed {attempt} times and needs a decision: {short}"),
         question: Some(detail.to_string()),
         options: Vec::new(),
     }
@@ -261,12 +272,14 @@ mod tests {
 
     #[test]
     fn a_ticket_waits_for_a_person_once_it_runs_out_of_attempts() {
-        assert_eq!(after_failure(1), Ok(TicketStatus::Todo));
-        assert_eq!(after_failure(2), Ok(TicketStatus::Todo));
-        assert_eq!(after_failure(MAX_ATTEMPTS), Ok(TicketStatus::Waiting));
+        assert_eq!(after_failure(1), TicketStatus::Todo);
+        assert_eq!(after_failure(2), TicketStatus::Todo);
+        assert_eq!(after_failure(MAX_ATTEMPTS), TicketStatus::Waiting);
         let need = unblock_need(3, "the build keeps failing");
         assert_eq!(need.kind, NeedKind::Unblock);
         assert!(need.question.unwrap().contains("build keeps failing"));
+        // The note is what the inbox shows, so it has to carry the reason.
+        assert!(need.note.contains("build keeps failing"), "{:?}", need.note);
     }
 
     #[test]
