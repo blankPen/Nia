@@ -42,8 +42,6 @@ pub struct Row {
 struct Room {
     rows: Vec<Row>,
     batches: HashMap<String, u64>,
-    /// The relay layer: the offline queue, and what a sleeping host left behind.
-    queue: Vec<Row>,
     checkpoint: Option<Checkpoint>,
     /// Every `hello` header this room heard, in order.
     hellos: Vec<serde_json::Value>,
@@ -55,16 +53,6 @@ struct Checkpoint {
     bytes: Vec<u8>,
     frontier: Vec<u8>,
     seq: u64,
-}
-
-/// A frame for other sockets in a room. Never stored.
-#[derive(Clone)]
-struct RelayOut {
-    chat: String,
-    from: String,
-    to: Option<String>,
-    skip: Vec<String>,
-    frame: Vec<u8>,
 }
 
 struct Shared {
@@ -84,12 +72,9 @@ struct Shared {
     nudge_status_by_chat: Mutex<HashMap<String, u16>>,
     nudges: Mutex<Vec<(String, usize)>>,
     host_hints: Mutex<HashMap<String, String>>,
-    /// `CHAT_RELAY_LAYER=1`: answer `relay: 1`, and serve the frames behind it.
-    relay_layer: Mutex<bool>,
     /// Answer plain-HTTP chat pulls and checkpoint reads, which [`MockEdge::start`]
     /// refuses so older tests stay on their sockets.
     http: Mutex<bool>,
-    relay_tx: broadcast::Sender<RelayOut>,
     /// Close every socket of this chat, as a dropped network does.
     kick_tx: broadcast::Sender<String>,
     /// Per chat: checkpoint downloads, row pulls (with their queries), and HTTP pushes.
@@ -140,9 +125,7 @@ impl MockEdge {
             nudge_status_by_chat: Mutex::new(HashMap::new()),
             nudges: Mutex::new(Vec::new()),
             host_hints: Mutex::new(HashMap::new()),
-            relay_layer: Mutex::new(false),
             http: Mutex::new(false),
-            relay_tx: broadcast::channel(4096).0,
             kick_tx: broadcast::channel(64).0,
             downloads: Mutex::new(HashMap::new()),
             probes: Mutex::new(HashMap::new()),
@@ -319,18 +302,6 @@ impl MockEdge {
         }
     }
 
-    /// An edge with `CHAT_RELAY_LAYER=1`, answering HTTP as the real one does.
-    pub async fn start_relay() -> Self {
-        let edge = Self::start().await;
-        *edge.shared.relay_layer.lock().unwrap() = true;
-        *edge.shared.http.lock().unwrap() = true;
-        edge
-    }
-
-    /// Turn the edge flag on or off for rooms' next answers.
-    pub fn set_relay_layer(&self, on: bool) {
-        *self.shared.relay_layer.lock().unwrap() = on;
-    }
 
     /// What a chat's host stored before it slept.
     pub fn post_checkpoint(&self, chat: &str, bytes: Vec<u8>, frontier: Vec<u8>) {
@@ -343,15 +314,6 @@ impl MockEdge {
     /// Drop every socket of this chat, as a network loss does. They may redial.
     pub fn kick(&self, chat: &str) {
         let _ = self.shared.kick_tx.send(chat.to_owned());
-    }
-
-    pub fn queue_len(&self, chat: &str) -> usize {
-        self.shared
-            .rooms
-            .lock()
-            .unwrap()
-            .get(chat)
-            .map_or(0, |r| r.queue.len())
     }
 
     pub fn hellos(&self, chat: &str) -> Vec<serde_json::Value> {
@@ -600,7 +562,7 @@ async fn serve_plain_get(stream: &mut tokio::net::TcpStream, shared: &Shared) ->
                 let rows: Vec<Row> = room
                     .map(|r| r.rows.iter().filter(|row| row.seq > after).cloned().collect())
                     .unwrap_or_default();
-                (state_frame(room, head_seq, false), rows, head_seq)
+                (state_frame(room, head_seq), rows, head_seq)
             };
             let mut frames = vec![state];
             frames.extend(rows.iter().map(row_frame));
@@ -673,9 +635,9 @@ fn http_push(headers: &str, body: &[u8], shared: &Shared) -> Option<Vec<u8>> {
     )
 }
 
-fn state_frame(room: Option<&Room>, head_seq: u64, relay: bool) -> Vec<u8> {
+fn state_frame(room: Option<&Room>, head_seq: u64) -> Vec<u8> {
     let checkpoint = room.and_then(|r| r.checkpoint.as_ref());
-    let mut state = json!({
+    let state = json!({
         "headSeq": head_seq,
         "seqFloor": checkpoint.map_or(0, |c| c.seq),
         "checkpointSeq": checkpoint.map_or(0, |c| c.seq),
@@ -683,10 +645,6 @@ fn state_frame(room: Option<&Room>, head_seq: u64, relay: bool) -> Vec<u8> {
         "rowCount": head_seq,
         "rowBytes": 0,
     });
-    if relay {
-        state["relay"] = json!(1);
-        state["legacyPeers"] = json!(0);
-    }
     chat_frames::encode(
         frame_type::STATE,
         &state,
@@ -711,12 +669,9 @@ async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>) {
         .or_default() += 1;
     let (mut tx, mut rx) = ws.split();
     let mut broadcasts = shared.tx.subscribe();
-    let mut relayed = shared.relay_tx.subscribe();
     let mut kicks = shared.kick_tx.subscribe();
     let mut device = String::new();
     let mut joined = false;
-    // This socket's hello asked for the layer, and the room has it.
-    let mut relay = false;
     loop {
         tokio::select! {
             message = rx.next() => {
@@ -737,7 +692,6 @@ async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>) {
                 match frame.kind {
                     frame_type::HELLO => {
                         device = frame.header["device"].as_str().unwrap_or_default().to_owned();
-                        relay = *shared.relay_layer.lock().unwrap() && frame.header["relay"] == 1;
                         let head_seq = head(&shared);
                         let state = {
                             let mut rooms = shared.rooms.lock().unwrap();
@@ -746,7 +700,7 @@ async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>) {
                             if frame.header["gen"] == 3 {
                                 room.wakes += 1;
                             }
-                            state_frame(Some(room), head_seq, relay)
+                            state_frame(Some(room), head_seq)
                         };
                         if tx.send(Message::Binary(state)).await.is_err() {
                             break;
@@ -822,109 +776,7 @@ async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>) {
                             break;
                         }
                     }
-                    frame_type::RELAY | frame_type::ANNOUNCE | frame_type::SYNC_REQ | frame_type::SYNC_DATA if relay => {
-                        let mut header = frame.header.clone();
-                        let to = header.get("to").and_then(|v| v.as_str()).map(str::to_owned);
-                        let skip = header
-                            .get("skip")
-                            .and_then(|v| v.as_array())
-                            .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-                            .unwrap_or_default();
-                        if let Some(map) = header.as_object_mut() {
-                            map.remove("to");
-                            map.remove("skip");
-                            map.insert("device".into(), json!(device));
-                        }
-                        let _ = shared.relay_tx.send(RelayOut {
-                            chat: chat.clone(),
-                            from: device.clone(),
-                            to,
-                            skip,
-                            frame: chat_frames::encode(frame.kind, &header, &frame.payload),
-                        });
-                    }
-                    frame_type::ENQUEUE if relay => {
-                        let batch_id = frame.header["batchId"].as_str().unwrap_or_default().to_owned();
-                        let dup = {
-                            let mut rooms = shared.rooms.lock().unwrap();
-                            let room = rooms.entry(chat.clone()).or_default();
-                            let dup = room.queue.iter().any(|row| row.batch_id == batch_id);
-                            if !dup {
-                                room.queue.push(Row {
-                                    seq: 0,
-                                    device: device.clone(),
-                                    batch_id: batch_id.clone(),
-                                    bytes: frame.payload.clone(),
-                                });
-                            }
-                            dup
-                        };
-                        if !dup {
-                            let _ = shared.relay_tx.send(RelayOut {
-                                chat: chat.clone(),
-                                from: device.clone(),
-                                to: None,
-                                skip: Vec::new(),
-                                frame: chat_frames::encode(
-                                    frame_type::RELAY,
-                                    &json!({ "device": device, "queued": true, "batchId": batch_id }),
-                                    &frame.payload,
-                                ),
-                            });
-                        }
-                        let ack = chat_frames::encode(frame_type::QUEUED, &json!({ "batchId": batch_id, "dup": dup }), &[]);
-                        if tx.send(Message::Binary(ack)).await.is_err() {
-                            break;
-                        }
-                    }
-                    frame_type::QUEUE_REQ if relay => {
-                        let rows: Vec<Row> = shared
-                            .rooms
-                            .lock()
-                            .unwrap()
-                            .get(&chat)
-                            .map(|r| r.queue.clone())
-                            .unwrap_or_default();
-                        let count = rows.len();
-                        let mut failed = false;
-                        for row in rows {
-                            let out = chat_frames::encode(
-                                frame_type::RELAY,
-                                &json!({ "device": row.device, "queued": true, "batchId": row.batch_id }),
-                                &row.bytes,
-                            );
-                            if tx.send(Message::Binary(out)).await.is_err() {
-                                failed = true;
-                                break;
-                            }
-                        }
-                        let done = chat_frames::encode(frame_type::QUEUE_DONE, &json!({ "count": count }), &[]);
-                        if failed || tx.send(Message::Binary(done)).await.is_err() {
-                            break;
-                        }
-                    }
-                    frame_type::DELIVERED if relay => {
-                        let ids: Vec<String> = frame.header["batchIds"]
-                            .as_array()
-                            .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-                            .unwrap_or_default();
-                        if let Some(room) = shared.rooms.lock().unwrap().get_mut(&chat) {
-                            room.queue.retain(|row| !ids.contains(&row.batch_id));
-                        }
-                    }
                     _ => {}
-                }
-            }
-            out = relayed.recv() => {
-                let Ok(out) = out else { continue };
-                if !relay || out.chat != chat || out.from == device || out.skip.contains(&device) {
-                    continue;
-                }
-                if out.to.as_ref().is_some_and(|to| *to != device) {
-                    continue;
-                }
-                if tx.send(Message::Binary(out.frame)).await.is_err() {
-                    break;
                 }
             }
             kicked = kicks.recv() => {

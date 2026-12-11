@@ -53,32 +53,8 @@ const SNAPSHOT_DEBOUNCE_MS: u64 = 1_000;
 /// (`MAX_STAGED_CHECKPOINT_BYTES` in the edge).
 const ROOM_CHECKPOINT_LIMIT: usize = 256 * 1024 * 1024;
 
-/// The relay answered a sidecar PUT with 404/405 (no `/blob` route): reported
-/// once per process, not once per correction per retry.
-static SIDECAR_ROUTE_MISSING: AtomicBool = AtomicBool::new(false);
-
 fn checkpoint_fits(bytes: usize) -> bool {
     bytes <= ROOM_CHECKPOINT_LIMIT
-}
-
-/// How far a checkpoint may prune.
-///
-/// A relay-era export holds every row the client applied up to `cursor`; the
-/// one exception is a row it could not open (the cursor walks past it, the
-/// row is absent from the export). Stored-era checkpoints keep their old
-/// floor semantics; a relay-era one with no unreadable row advances to the
-/// cursor so the room's log does not grow forever.
-fn checkpoint_seq_covered(
-    relay_era: bool,
-    cursor: u64,
-    seq_floor: u64,
-    unreadable_rows: u64,
-) -> u64 {
-    if relay_era && unreadable_rows == 0 && cursor >= seq_floor {
-        cursor
-    } else {
-        seq_floor
-    }
 }
 
 /// An edit client renews every 20s. Sixty seconds tolerates two missed
@@ -321,9 +297,6 @@ impl nia_sync::UrlProvider for EdgeRoomUrl {
     }
 }
 
-mod relay;
-pub use relay::relay_layer_enabled;
-
 #[derive(Debug, Clone)]
 pub struct DocHostConfig {
     pub device_id: String,
@@ -334,95 +307,8 @@ pub struct DocHostConfig {
     pub edge: Option<EdgeConfig>,
 }
 
-/// Maximum R2 tool-sidecar payload bytes (matches edge `MAX_TOOL_BLOB_BYTES`).
-const MAX_TOOL_SIDECAR_BYTES: usize = 1024 * 1024;
-
-struct QueuedSidecarUpload {
-    url: String,
-    part_id: String,
-    content_type: String,
-    rev: u64,
-    body: Vec<u8>,
-    durable: bool,
-    is_tombstone: bool,
-}
-
-/// Small bounded replacement published when a durable privacy correction
-/// exceeds the edge's sidecar size limit (`MAX_TOOL_SIDECAR_BYTES`) so stale
-/// R2 content is still overwritten instead of retrying HTTP 413 forever.
-fn sidecar_tombstone_body(part_id: &str, content_type: &str) -> Vec<u8> {
-    if part_id.contains("--sub--") {
-        let entry = nia_doc::SessionMessageEntry {
-            id: "redacted".into(),
-            role: nia_doc::MessageRole::Assistant,
-            parts: vec![nia_doc::MessagePart::Text {
-                id: "t0".into(),
-                text: "[Transcript withheld: exceeded sidecar size limit]".into(),
-            }],
-            created_at: 0,
-            device_id: String::new(),
-            status: Some(nia_doc::MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        };
-        serde_json::to_vec(&vec![entry])
-            .unwrap_or_else(|_| b"[]".to_vec())
-    } else if part_id.ends_with(".diff") || content_type.starts_with("application/json") {
-        b"{}".to_vec()
-    } else {
-        b"[Output withheld: exceeded sidecar size limit]".to_vec()
-    }
-}
-
-/// Bound a sidecar payload to [`MAX_TOOL_SIDECAR_BYTES`]: returns
-/// `Some((body, is_tombstone))`, or `None` to skip an oversized non-durable
-/// snapshot rather than enqueueing a guaranteed HTTP 413.
-fn bound_sidecar_body(
-    part_id: &str,
-    content_type: &str,
-    body: Vec<u8>,
-    durable: bool,
-) -> Option<(Vec<u8>, bool)> {
-    if body.len() <= MAX_TOOL_SIDECAR_BYTES {
-        return Some((body, false));
-    }
-    if durable {
-        tracing::warn!(
-            part_id,
-            bytes = body.len(),
-            limit = MAX_TOOL_SIDECAR_BYTES,
-            "durable sidecar upload exceeded size limit; publishing bounded redacted tombstone"
-        );
-        Some((sidecar_tombstone_body(part_id, content_type), true))
-    } else {
-        tracing::warn!(
-            part_id,
-            bytes = body.len(),
-            limit = MAX_TOOL_SIDECAR_BYTES,
-            "routine sidecar upload exceeded size limit; skipping"
-        );
-        None
-    }
-}
-
-struct SidecarUploadSlot {
-    running: bool,
-    pending: Option<QueuedSidecarUpload>,
-    wake: Arc<tokio::sync::Notify>,
-}
-
-impl Default for SidecarUploadSlot {
-    fn default() -> Self {
-        Self {
-            running: false,
-            pending: None,
-            wake: Arc::new(tokio::sync::Notify::new()),
-        }
-    }
-}
 
 struct DocHostInner {
-    /// Opens direct links to other devices. Set only with the relay layer on.
     store: Arc<DocsStore>,
     config: DocHostConfig,
     /// Set-once (first wins), cleared by `shutdown_workers`: sessions and
@@ -484,9 +370,6 @@ struct DocHostInner {
     /// deferred on in-transit attachment bytes re-checks on a cadence, and
     /// each deferral must not stack another timer.
     drain_waiting: Mutex<HashSet<String>>,
-    /// Per-blob serialized R2 sidecar upload queues so an earlier PUT can never
-    /// race with or overwrite a newer privacy-redaction revision.
-    sidecar_queue: Mutex<HashMap<String, SidecarUploadSlot>>,
     /// Uploads store (engine assembly) — resolves `pending://` attachment
     /// refs and jails transfer reads to the uploads dir.
     uploads: OnceLock<crate::uploads::Uploads>,
@@ -818,11 +701,13 @@ pub struct TranscriptSnapshot {
 
 /// The wait before a failed checkpoint POST is retried.
 ///
-/// The relay layer keeps such a clock on its `ChatRelayState`, but a chat2
-/// host without the relay layer had none: a failing edge then got a fresh
-/// full export and POST on every one-second quiesce tick (2026-12-07: 50 in
-/// one minute, each re-exporting a 3.2 MB snapshot). The clock is per handle
-/// so it also survives a client reconnect.
+/// Without one, a failing edge got a fresh full export and POST on every
+/// one-second quiesce tick (2026-12-07: 50 in one minute, each re-exporting a
+/// 3.2 MB snapshot). The clock is per handle so it also survives a client
+/// reconnect.
+const CHECKPOINT_RETRY_MIN: Duration = Duration::from_secs(2);
+const CHECKPOINT_RETRY_MAX: Duration = Duration::from_secs(300);
+
 #[derive(Default)]
 struct CheckpointRetry {
     wait: Duration,
@@ -839,8 +724,7 @@ impl CheckpointRetry {
     /// failure straight to it — and caps so a dead edge is retried, not
     /// hammered.
     fn failed(&mut self) {
-        self.wait = (self.wait * 2)
-            .clamp(relay::CHECKPOINT_RETRY_MIN, relay::CHECKPOINT_RETRY_MAX);
+        self.wait = (self.wait * 2).clamp(CHECKPOINT_RETRY_MIN, CHECKPOINT_RETRY_MAX);
         self.until = Some(Instant::now() + self.wait);
     }
 
@@ -849,10 +733,24 @@ impl CheckpointRetry {
     }
 }
 
+impl ChatDocHandle {
+    /// This handle's own checkpoint retry clock.
+    fn checkpoint_may_retry(&self) -> bool {
+        lock(&self.checkpoint_retry).may_run()
+    }
+
+    fn checkpoint_retry_after_failure(&self) {
+        lock(&self.checkpoint_retry).failed();
+    }
+
+    fn checkpoint_retry_clear(&self) {
+        lock(&self.checkpoint_retry).clear();
+    }
+}
+
 #[cfg(test)]
 mod checkpoint_retry_tests {
     use super::*;
-    use super::relay::{CHECKPOINT_RETRY_MAX, CHECKPOINT_RETRY_MIN};
 
     #[test]
     fn a_failed_checkpoint_backs_off_from_the_minimum_to_the_cap() {
@@ -1008,8 +906,6 @@ pub struct ChatDocHandle {
     publication_failed: AtomicBool,
     /// Local-update feed into the chat2 client (drop = unsubscribe).
     chat2_local_sub: Mutex<Option<loro::Subscription>>,
-    /// The relay layer's state for this chat. None with the flag off.
-    relay: Mutex<Option<Arc<relay::ChatRelayState>>>,
     /// An open of this chat while its client already runs (see [`ReopenRefresh`]).
     reopen: Mutex<ReopenRefresh>,
     /// This admission's client has been logged as caught up.
@@ -1041,8 +937,6 @@ struct ReopenRefresh {
 struct PendingRefresh {
     /// [`nia_sync::ChatClient::request_catch_up`]'s ticket.
     catch_up: u64,
-    /// [`nia_sync::chat_relay::RelayHandle::ask_host`]'s, on a relayed chat.
-    host: Option<u64>,
     since: i64,
 }
 
@@ -1137,25 +1031,6 @@ pub(crate) fn latest_switch(
 }
 
 impl ChatDocHandle {
-    /// The outbox entries a join should upload. With the relay layer off, all.
-    pub(crate) fn uploadable_updates(&self, pending: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
-        match &*lock(&self.relay) {
-            Some(state) => state.uploadable(pending),
-            None => pending,
-        }
-    }
-
-    /// This host is storing a chat: what it imports must go into rows as well.
-    pub(crate) fn republishes_imports(&self) -> bool {
-        lock(&self.relay).as_ref().is_some_and(|state| state.republishes_queue_rows())
-    }
-
-    pub(crate) fn republish(&self, bytes: Vec<u8>) {
-        if let Some(client) = &*lock(&self.chat2) {
-            client.enqueue_batch(uuid::Uuid::new_v4().to_string(), bytes);
-        }
-    }
-
     /// The turn ending now is followed at once by a message the user has
     /// already sent: one still on its way through the command log (a burst
     /// the agent outran), or one held for a turn-boundary agent's turn end.
@@ -1635,7 +1510,6 @@ impl DocHost {
                 seeding: Mutex::new(HashSet::new()),
                 seed_waiting: Mutex::new(HashSet::new()),
                 drain_waiting: Mutex::new(HashSet::new()),
-                sidecar_queue: Mutex::new(HashMap::new()),
                 uploads: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
@@ -1663,7 +1537,6 @@ impl DocHost {
         if tokio::runtime::Handle::try_current().is_ok() {
             host.spawn_sync_scheduler();
             host.spawn_remote_wake_delivery();
-            host.resume_pending_sidecar_corrections();
         }
         host
     }
@@ -1750,10 +1623,6 @@ impl DocHost {
             None
         };
         if let Some(why) = busy {
-            self.lift_quiesce();
-            return Err(why);
-        }
-        if let Err(why) = self.checkpoint_relayed_chats_for_sleep().await {
             self.lift_quiesce();
             return Err(why);
         }
@@ -2185,7 +2054,6 @@ impl DocHost {
             lock(&handle.reopen).opened = 0;
             return false;
         }
-        let relay = lock(&handle.relay).clone();
         let client = lock(&handle.chat2);
         let mut reopen = lock(&handle.reopen);
         let opened = std::mem::take(&mut reopen.opened);
@@ -2201,42 +2069,27 @@ impl DocHost {
         {
             reopen.asked_at = now;
             let catch_up = client.request_catch_up();
-            // Rows don't carry a relayed chat: its host does, if it's there.
-            let host = relay
-                .as_ref()
-                .filter(|_| client.relay_room())
-                .map(|state| state.relay.ask_host());
-            reopen.pending = Some(PendingRefresh { catch_up, host, since: now });
-            tracing::info!(chat = %handle.chat_id, asks_host = host.is_some(),
+            reopen.pending = Some(PendingRefresh { catch_up, since: now });
+            tracing::info!(chat = %handle.chat_id,
                 "chat2 reopened while connected; asking the room for anything missed");
         }
         let Some(pending) = reopen.pending else {
             return false;
         };
         let caught_up = client.catch_up_completed(pending.catch_up);
-        let answered = pending.host.is_none_or(|ticket| {
-            relay.as_ref().is_some_and(|state| state.relay.host_answered(ticket))
-        });
         let elapsed_ms = now - pending.since;
-        if caught_up && answered {
+        if caught_up {
             reopen.pending = None;
-            tracing::info!(chat = %handle.chat_id, elapsed_ms, host_asked = pending.host.is_some(),
-                "chat2 reopen: caught up");
+            tracing::info!(chat = %handle.chat_id, elapsed_ms, "chat2 reopen: caught up");
             return false;
         }
         if elapsed_ms < REOPEN_REFRESH_DEADLINE_MS {
             return true;
         }
         reopen.pending = None;
-        if caught_up {
-            // The room was asked to wake it; its join brings the rest.
-            tracing::info!(chat = %handle.chat_id, elapsed_ms,
-                "chat2 reopen: rows caught up; the host hasn't answered yet");
-        } else {
-            tracing::info!(chat = %handle.chat_id, elapsed_ms,
-                "chat2 reopen: catch-up didn't finish; redialing");
-            client.redial();
-        }
+        tracing::info!(chat = %handle.chat_id, elapsed_ms,
+            "chat2 reopen: catch-up didn't finish; redialing");
+        client.redial();
         false
     }
 
@@ -2413,40 +2266,12 @@ impl DocHost {
                 None => SessionDoc::init(chat_id)?,
             }
         };
-        // Parked rows replayed in full: retire them after a save covers them.
-        let mut parked_retirement: Option<(String, i64)> = None;
         // Recover committed outgoing operations even when the snapshot debounce
         // did not run before a crash. Imported updates do not echo as local writes.
         if room_gen >= 2 {
             for (_, bytes) in self.inner.store.pending_chat_updates(chat_id)? {
                 doc.import(&bytes)
                     .map_err(|e| EngineError::Other(e.to_string()))?;
-            }
-            // The same for what a crash left unsaved of what came by relay. A row
-            // this build can't read is skipped, as a stored row would be.
-            let (received, _) = self.inner.store.pending_chat_inbox(chat_id)?;
-            for bytes in received {
-                if let Err(err) = doc.import(&bytes) {
-                    tracing::warn!(chat = %chat_id, error = %err, "chat relay: couldn't replay a kept update");
-                }
-            }
-            // Updates that came ahead of their history. Once all of them are in, none
-            // is needed again; until then all stay.
-            let parked_key = crate::chat2_host::parked_inbox(chat_id);
-            let (parked, newest) = self.inner.store.pending_chat_inbox(&parked_key)?;
-            if !parked.is_empty() {
-                let mut waiting = false;
-                for bytes in &parked {
-                    match doc.import(bytes) {
-                        Ok(status) => waiting |= status.pending.is_some(),
-                        Err(err) => tracing::warn!(chat = %chat_id, error = %err, "chat relay: couldn't replay a parked update"),
-                    }
-                }
-                // Retired only once a save holds them (below): until then
-                // these ops are in memory only, and the rows their one copy.
-                if !waiting {
-                    parked_retirement = Some((parked_key, newest));
-                }
             }
         }
         let doc = Arc::new(doc);
@@ -2458,21 +2283,6 @@ impl DocHost {
                 chat2_cursor,
             )
         });
-        if let Some((parked_key, newest)) = parked_retirement {
-            // Imports at open precede the change subscription, so nothing
-            // marks the doc dirty: save now, and let the rows go only if that
-            // save landed (else they replay again at the next open).
-            match &persistence {
-                Some(persistence) => {
-                    persistence.dirty(true);
-                    persistence.flush_sync();
-                    if persistence.is_clean() {
-                        self.inner.store.retire_chat_inbox(&parked_key, newest)?;
-                    }
-                }
-                None => tracing::info!(chat = %chat_id, "parked updates replayed; kept until a chat2 save holds them"),
-            }
-        }
         let changed_persistence = persistence.clone();
 
         let (changed_tx, changed_rx) = watch::channel(0u64);
@@ -2563,7 +2373,6 @@ impl DocHost {
             chat2_pending_local: Mutex::new(Vec::new()),
             publication_failed: AtomicBool::new(false),
             chat2_local_sub: Mutex::new(None),
-            relay: Mutex::new(None),
             reopen: Mutex::new(ReopenRefresh::default()),
             sync_caught_up_logged: AtomicBool::new(false),
             _sub: sub,
@@ -2612,7 +2421,6 @@ impl DocHost {
                             // check and the push let the join's store+drain
                             // slip between, orphaning the update forever).
                             let client_guard = lock(&handle.chat2);
-                            let relay_state = lock(&handle.relay).clone();
                             for bytes in lock(&own_order).order(handle.doc.doc(), bytes) {
                                 let batch_id = uuid::Uuid::new_v4().to_string();
                                 if let Err(err) = publication_store.enqueue_chat_update(&publication_chat, &batch_id, &bytes) {
@@ -2621,9 +2429,6 @@ impl DocHost {
                                     // The dispatcher retries the durable write.
                                     publication_kick.notify_one();
                                     tracing::error!(chat = %publication_chat, %err, "chat2: durable outbox write failed");
-                                }
-                                if relay_state.as_ref().is_some_and(|state| state.publish_local(&batch_id, &bytes)) {
-                                    continue;
                                 }
                                 if let Some(client) = &*client_guard {
                                     client.enqueue_batch(batch_id, bytes);
@@ -3054,7 +2859,6 @@ impl DocHost {
                     // explicit service deadline, never the short reuse grace.
                     let idle = caught_up
                         && !handle.sync_protected()
-                        && handle.relay_lets_socket_close()
                         && (now_ms() - handle.last_access.load(Ordering::Relaxed) >= SYNC_IDLE_MS
                             || (handle.sync_background.load(Ordering::Acquire) && caught_up))
                         && !host
@@ -3355,10 +3159,6 @@ impl DocHost {
             ).with_priority(priority));
             let remote_host = host.remote_host_for(&chat);
             let url = edge.room_url_with_host(format!("/chat2/{chat}/ws"), remote_host.clone());
-            let relay_state = relay::relay_layer_enabled()
-                .then(|| host.relay_state_for(&weak, &device, sink.clone()))
-                .flatten();
-            let relay = relay_state.as_ref().map(|state| state.relay.clone());
             let mut wake = nia_sync::wake::subscribe();
             // Sibling-dial successes end a backoff wait immediately, exactly
             // like the joined clients' own reconnect loops (chat_client.rs).
@@ -3383,22 +3183,21 @@ impl DocHost {
                     edge.clone(),
                     chat.clone(),
                     device.clone(),
-                ).with_host_device(remote_host.clone()).with_priority(priority).with_relay(relay.is_some()));
+                ).with_host_device(remote_host.clone()).with_priority(priority));
                 let dial = tokio::time::timeout(
                     std::time::Duration::from_secs(60),
-                    nia_sync::ChatClient::connect_via_relay(
+                    nia_sync::ChatClient::connect_room(
                         url.clone(),
                         sink.clone(),
                         fetcher.clone(),
                         &device,
                         cursor,
                         transport,
-                        relay.clone(),
                         // The group's key: every row, push and checkpoint
                         // this room carries is sealed with it.
                         edge.group_key_source(),
-                        // Bound to the chat: a row the relay moves into
-                        // another room does not open there.
+                        // Bound to the chat: a row from another room does
+                        // not open here.
                         &chat,
                     ),
                 )
@@ -3425,10 +3224,6 @@ impl DocHost {
                             // load but before installation. The same lock is
                             // held by the local-update subscription.
                             let pending = host.inner.store.pending_chat_updates(&chat).unwrap_or_default();
-                            let pending = match &relay_state {
-                                Some(state) => state.uploadable(pending),
-                                None => pending,
-                            };
                             for (id, bytes) in pending {
                                 client.enqueue_batch(id, bytes);
                             }
@@ -3440,10 +3235,6 @@ impl DocHost {
                             *client_slot = Some(client);
                         }
                         tracing::info!(chat = %chat, "chat2 client admitted (catch-up pending)");
-                        match relay_state.clone() {
-                            Some(state) => host.spawn_relay_maintenance(&handle, state, cancel.clone()),
-                            None => host.spawn_rollback_heal(&handle, cancel.clone()),
-                        }
                         // A missed event, failed POST or actor restart must not
                         // forget rejected operations. Any author can checkpoint
                         // its own durable history, including a non-host desktop.
@@ -3500,10 +3291,7 @@ impl DocHost {
                                     .read_entries()
                                     .map(|e| !e.is_empty())
                                     .unwrap_or(false);
-                                let relayed = lock(&handle.relay).is_some()
-                                    && host.workspace().and_then(|ws| ws.chat(&handle.chat_id).ok().flatten())
-                                        .is_some_and(|chat| chat.room_gen.unwrap_or(1) >= nia_proto::relay_gen::RELAY_ROOM_GEN);
-                                if no_checkpoint && has_content && !relayed {
+                                if no_checkpoint && has_content {
                                     tracing::info!(chat = %handle.chat_id,
                                         "chat2 room has rows but no checkpoint; posting bootstrap checkpoint");
                                     host.spawn_chat2_checkpoint(&handle, "bootstrap");
@@ -4017,11 +3805,6 @@ impl DocHost {
         if handle.retired.load(Ordering::Relaxed) {
             return;
         }
-        // Relaying: no stored rows to trim. A device-hosted chat isn't stored at
-        // all, and a Cloud host's checkpoints follow their own policy.
-        if lock(&handle.relay).as_ref().is_some_and(|state| state.relaying()) {
-            return;
-        }
         let stats = match &*lock(&handle.chat2) {
             Some(client) => client.stats(),
             None => return,
@@ -4134,33 +3917,11 @@ impl DocHost {
         let Some(edge) = self.inner.config.edge.clone() else {
             return;
         };
-        // On a relayed chat only its host stores a checkpoint: a viewer's is behind
-        // the host's as often as not, and the room may hold nothing else.
-        if let Some(workspace) = self.workspace()
-            && let Ok(Some(chat)) = workspace.chat(&handle.chat_id)
-            && !relay::posts_checkpoint(reason, chat.room_gen.unwrap_or(1), workspace.is_host(&handle.chat_id))
-        {
-            return;
-        }
-        // A relaying host's socket closes when idle, and it still owes checkpoints.
-        let relay_state = lock(&handle.relay).clone();
-        // So does a build with the layer off, healing what one with it on left.
-        let relay_era = reason.starts_with("relay-")
-            || relay_state.as_ref().is_some_and(|state| state.relaying());
         let stats = match &*lock(&handle.chat2) {
             Some(client) => client.stats(),
-            None if relay_era => Default::default(),
             None => return,
         };
         let chat_id = handle.chat_id.clone();
-        // A checkpoint can be all the room holds. A doc that hasn't caught up may
-        // have less than what it would replace.
-        if relay_era
-            && let Some(state) = &relay_state
-            && (!state.checkpoint_may_run() || !state.caught_up() || state.refused_as_too_large())
-        {
-            return;
-        }
         // Warm path: a snapshot already known past the room's ceiling (the
         // last save wrote it) never needs another full export. Rows and the
         // tail sidecar keep new readers coming; the checkpoint simply stops.
@@ -4190,43 +3951,14 @@ impl DocHost {
         let in_flight = handle.checkpointing.clone();
         let publication_store = self.inner.store.clone();
         let snapshot_doc = handle.doc.clone();
-        // Sampled before the export below, so a mode change after this makes the
-        // result too old to count as the checkpoint that change owes.
-        let at_floor = relay_era;
-        // A relay-era checkpoint may prune up to the cursor: every row ≤ it is
-        // in the exported doc. The one exception is a row this device could not
-        // open — the cursor walks past it by design, so it is NOT in the export
-        // and pruning it would lose the only copy for a reader with the right
-        // key. Without such a row the floor advances every checkpoint instead of
-        // pinning the room's row log forever.
-        let seq_covered = checkpoint_seq_covered(
-            at_floor,
-            stats.cursor,
-            stats.seq_floor,
-            stats.unreadable_rows,
-        );
-        let mode_epoch = relay_state.as_ref().map_or(0, |state| state.mode_epoch());
+        // A stored-row checkpoint covers the room's floor, never past it: rows
+        // below it are not in the export to prune.
+        let seq_covered = stats.seq_floor;
         let http = self.inner.http.clone();
         let weak_note = Arc::downgrade(handle);
-        let relay_host = self.clone();
         let reset = ResetFlag(in_flight);
         self.spawn_worker(async move {
             let _reset = reset;
-            // A heal the room's stored checkpoint already covers needs no upload: a
-            // host back from a legacy hold that relayed nothing since its last
-            // checkpoint would otherwise send the whole chat again for each old reader.
-            if reason == relay::HEAL_REASON
-                && let Some(state) = &relay_state
-                && let Some(version) = state.heal_claim()
-                && let Ok(bearer) = edge.bearer().await
-            {
-                let answer = crate::chat2_checkpoint::post_heal_claim(&http, &edge.url, &chat_id, &bearer, &version.encode()).await;
-                state.heal_claim_answered(answer, mode_epoch);
-                if answer == crate::chat2_checkpoint::HealClaim::Healed {
-                    tracing::info!(chat = %chat_id, "chat2 heal: the room's checkpoint already covers it; nothing sent");
-                    return;
-                }
-            }
             let store = publication_store.clone();
             let chat = chat_id.clone();
             let prepared = tokio::task::spawn_blocking(move || {
@@ -4250,13 +3982,10 @@ impl DocHost {
                 if let Some(handle) = weak_note.upgrade() {
                     handle.checkpoint_too_large.store(true, Ordering::Relaxed);
                 }
-                if let Some(state) = &relay_state {
-                    state.checkpoint_refused(413, "", None);
-                }
                 return;
             }
 
-            // Admission first, then the token: the relay JWT lives 240 s
+            // Admission first, then the token: the edge JWT lives 240 s
             // (`RELAY_JWT_TTL_SECS`), and a permit wait behind other
             // checkpoint uploads can take minutes — a token minted before it
             // arrives expired and the room answers 401.
@@ -4266,14 +3995,8 @@ impl DocHost {
             let Ok(bearer) = edge.bearer().await else {
                 return;
             };
-            // The relay's flags go with the commit, whole or in parts.
-            let commit_flags = format!(
-                "{}{}",
-                if at_floor { "&atFloor=1" } else { "" },
-                if reason == relay::HEAL_REASON { "&heal=1" } else { "" }
-            );
+            let commit_flags = String::new();
             let size = snapshot.len() as u64;
-            let frontier_sent = frontier.clone();
             let parts = chat2_checkpoint_parts(snapshot.len());
             let mut outcome = post_chat2_checkpoint(&http, &edge.url, &chat_id, &bearer, seq_covered, &frontier, &commit_flags, snapshot.clone(), edge.group_key_source().as_deref()).await;
             if matches!(&outcome, Err(CheckpointPost::Rejected(401, _))) {
@@ -4290,22 +4013,13 @@ impl DocHost {
                     if let Some(handle) = weak_note.upgrade() {
                         handle.checkpoint_retry_clear();
                     }
-                    if let Some(state) = &relay_state
-                        && let Ok(version) = loro::VersionVector::decode(&frontier_sent)
-                    {
-                        state.checkpoint_landed(version, reason, mode_epoch);
-                    }
-                    if relay_state.is_none() && reason == relay::HEAL_REASON {
-                        relay_host.finish_rollback_heal(&chat_id);
-                    }
                     for batch_id in &covered_rejections {
                         if let Err(err) = publication_store.acknowledge_chat_update(&chat_id,batch_id) {
                             tracing::warn!(%err, "chat2: checkpoint obligation retirement failed; will retry");
                         }
                     }
 
-                    if !at_floor
-                        && let Some(handle) = weak_note.upgrade()
+                    if let Some(handle) = weak_note.upgrade()
                         && let Some(client) = &*lock(&handle.chat2)
                     {
                         client.note_checkpoint(seq_covered, size);
@@ -4316,18 +4030,11 @@ impl DocHost {
                     if let Some(handle) = weak_note.upgrade() {
                         handle.checkpoint_retry_after_failure();
                     }
-                    if let Some(state) = &relay_state {
-                        state.checkpoint_failed();
-                        state.checkpoint_refused(status, &body, weak_note.upgrade().as_deref());
-                    }
                 }
                 Err(CheckpointPost::Failed(err)) => {
                     tracing::warn!(chat = %chat_id, error = %err, size, parts, "chat2 checkpoint POST failed");
                     if let Some(handle) = weak_note.upgrade() {
                         handle.checkpoint_retry_after_failure();
-                    }
-                    if let Some(state) = &relay_state {
-                        state.checkpoint_failed();
                     }
                 }
             }
@@ -4429,9 +4136,6 @@ impl DocHost {
             return true;
         }
         if handle.messages_tx.receiver_count() > 0 || handle.queue_tx.receiver_count() > 0 {
-            return true;
-        }
-        if !handle.relay_lets_socket_close() {
             return true;
         }
         // The handle itself holds one doc ref; more means a live writer.
@@ -6469,385 +6173,6 @@ impl DocHost {
             }
         }
         Ok(())
-    }
-
-    /// Upload a tool result's full output/diff to the R2 sidecar
-    /// (`PUT {edge}/blob/{chatId}/{partId}[.diff]`, docs/chat2-sync.md A2).
-    /// Serialized per blob key with strictly monotonically increasing
-    /// `X-Nia-Blob-Rev` headers so an earlier upload can never race with or
-    /// overwrite a newer privacy-redaction revision. Best-effort for routine
-    /// sidecars; offline/edge-less engines skip silently.
-    pub fn upload_tool_sidecar(&self, chat_id: &str, payload: nia_doc::SidecarPayload) {
-        self.enqueue_tool_sidecar(chat_id, payload, false);
-    }
-
-    /// Durably upload a privacy-redaction or finalization sidecar replacement:
-    /// persists the pending correction in [`DocsStore`] BEFORE spawning the
-    /// serialized upload worker, retries with bounded exponential backoff until
-    /// acknowledged (`2xx`) or superseded (`409`), and resumes across restarts.
-    pub fn upload_tool_sidecar_durable(&self, chat_id: &str, payload: nia_doc::SidecarPayload) {
-        self.enqueue_tool_sidecar(chat_id, payload, true);
-    }
-
-    fn enqueue_tool_sidecar(
-        &self,
-        chat_id: &str,
-        payload: nia_doc::SidecarPayload,
-        durable: bool,
-    ) {
-        let Some(edge) = self.inner.config.edge.clone() else {
-            return;
-        };
-        let mut items: Vec<(String, String, &'static str, Vec<u8>)> = Vec::new();
-        if let Some(output) = payload.output {
-            items.push((
-                format!("{chat_id}/{}", payload.part_id),
-                payload.part_id.clone(),
-                "text/plain; charset=utf-8",
-                output.into_bytes(),
-            ));
-        }
-        if let Some(diff) = &payload.diff
-            && let Ok(json) = serde_json::to_vec(diff)
-        {
-            let diff_part = format!("{}.diff", payload.part_id);
-            items.push((
-                format!("{chat_id}/{diff_part}"),
-                diff_part,
-                "application/json",
-                json,
-            ));
-        }
-        for (blob_key, part_id, content_type, raw_body) in items {
-            let Some((body, is_tombstone)) =
-                bound_sidecar_body(&part_id, content_type, raw_body, durable)
-            else {
-                continue;
-            };
-            let rev = match self.inner.store.next_sidecar_rev(
-                &blob_key,
-                chat_id,
-                &part_id,
-                content_type,
-                durable.then_some(body.as_slice()),
-            ) {
-                Ok(rev) => rev,
-                Err(err) => {
-                    tracing::warn!(blob_key, error = %err, "failed to persist sidecar revision");
-                    continue;
-                }
-            };
-            let url = format!(
-                "{}/blob/{}/{}",
-                edge.url.trim_end_matches('/'),
-                chat_id,
-                encode_part_segment(&part_id)
-            );
-            self.enqueue_sidecar_item(
-                blob_key,
-                QueuedSidecarUpload {
-                    url,
-                    part_id,
-                    content_type: content_type.to_owned(),
-                    rev,
-                    body,
-                    durable,
-                    is_tombstone,
-                },
-            );
-        }
-    }
-
-    /// Resume any unacknowledged durable sidecar privacy corrections left in
-    /// [`DocsStore`] before a crash or shutdown. Spawns zero tasks when empty.
-    fn resume_pending_sidecar_corrections(&self) {
-        let Some(edge) = self.inner.config.edge.clone() else {
-            return;
-        };
-        let pending = match self.inner.store.list_pending_sidecar_corrections() {
-            Ok(rows) if !rows.is_empty() => rows,
-            Ok(_) => return,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to load pending sidecar corrections");
-                return;
-            }
-        };
-        for row in pending {
-            let Some((body, is_tombstone)) =
-                bound_sidecar_body(&row.part_id, &row.content_type, row.body, true)
-            else {
-                continue;
-            };
-            let url = format!(
-                "{}/blob/{}/{}",
-                edge.url.trim_end_matches('/'),
-                row.chat_id,
-                encode_part_segment(&row.part_id)
-            );
-            self.enqueue_sidecar_item(
-                row.blob_key,
-                QueuedSidecarUpload {
-                    url,
-                    part_id: row.part_id,
-                    content_type: row.content_type,
-                    rev: row.rev,
-                    body,
-                    durable: true,
-                    is_tombstone,
-                },
-            );
-        }
-    }
-
-    fn enqueue_sidecar_item(&self, blob_key: String, item: QueuedSidecarUpload) {
-        let Some(edge) = self.inner.config.edge.clone() else {
-            return;
-        };
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return; // bare sync callers (unit tests) skip rather than panic
-        };
-        let (should_spawn, wake) = {
-            let mut queues = lock(&self.inner.sidecar_queue);
-            let slot = queues.entry(blob_key.clone()).or_default();
-            let replace = slot.pending.as_ref().is_none_or(|cur| {
-                // Never allow a routine non-durable upload to evict a pending
-                // durable privacy correction from memory.
-                if cur.durable && !item.durable {
-                    false
-                } else {
-                    item.rev > cur.rev || (item.rev == cur.rev && item.durable)
-                }
-            });
-            if replace {
-                slot.pending = Some(item);
-            }
-            let wake = slot.wake.clone();
-            if slot.running {
-                (false, wake)
-            } else {
-                slot.running = true;
-                (true, wake)
-            }
-        };
-        wake.notify_one();
-        if !should_spawn {
-            return;
-        }
-        let inner = self.inner.clone();
-        self.spawn_worker_on(&runtime, async move {
-            enum UploadResult {
-                Acked,
-                RetryTransient,
-                RetryWithTombstone,
-                TerminalDrop,
-            }
-
-            let mut current: Option<QueuedSidecarUpload> = None;
-            let mut backoff = std::time::Duration::from_millis(100);
-            loop {
-                let mut next = {
-                    let mut queues = lock(&inner.sidecar_queue);
-                    let newer = queues.get_mut(&blob_key).and_then(|slot| {
-                        let take = match (&current, &slot.pending) {
-                            (Some(cur), Some(pend)) => {
-                                pend.rev > cur.rev && (!cur.durable || pend.durable)
-                            }
-                            (None, Some(_)) => true,
-                            _ => false,
-                        };
-                        if take { slot.pending.take() } else { None }
-                    });
-                    if let Some(item) = newer {
-                        backoff = std::time::Duration::from_millis(100);
-                        item
-                    } else if let Some(retry) = current.take() {
-                        retry
-                    } else {
-                        if let Some(slot) = queues.get_mut(&blob_key) {
-                            slot.running = false;
-                            if slot.pending.is_none() {
-                                queues.remove(&blob_key);
-                            }
-                        }
-                        break;
-                    }
-                };
-
-                let outcome = match edge.bearer().await {
-                    Ok(bearer) => {
-                        let sent = inner
-                            .http
-                            .put(&next.url)
-                            .bearer_auth(&bearer)
-                            .header("content-type", &next.content_type)
-                            .header("x-nia-blob-rev", next.rev.to_string())
-                            .body(next.body.clone())
-                            .send()
-                            .await;
-                        match sent {
-                            Ok(res) if res.status().is_success() => UploadResult::Acked,
-                            Ok(res) if res.status() == reqwest::StatusCode::CONFLICT => {
-                                // Only acknowledge a 409 when the edge proves
-                                // verified supersession (`stale: true` with an
-                                // authoritative `currentRev >= next.rev`).
-                                let verified_superseded = match res.json::<serde_json::Value>().await
-                                {
-                                    Ok(val) => {
-                                        val.get("stale").and_then(serde_json::Value::as_bool)
-                                            == Some(true)
-                                            && val
-                                                .get("currentRev")
-                                                .and_then(serde_json::Value::as_str)
-                                                .and_then(|s| s.parse::<u64>().ok())
-                                                .is_some_and(|cur| cur >= next.rev)
-                                    }
-                                    Err(_) => false,
-                                };
-                                if verified_superseded {
-                                    UploadResult::Acked
-                                } else {
-                                    tracing::warn!(
-                                        url = %next.url,
-                                        rev = next.rev,
-                                        durable = next.durable,
-                                        "tool sidecar upload returned unverified 409; retrying"
-                                    );
-                                    UploadResult::RetryTransient
-                                }
-                            }
-                            Ok(res) if res.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
-                                if next.durable && !next.is_tombstone {
-                                    tracing::warn!(
-                                        url = %next.url,
-                                        rev = next.rev,
-                                        "tool sidecar upload rejected 413; falling back to bounded tombstone"
-                                    );
-                                    UploadResult::RetryWithTombstone
-                                } else {
-                                    tracing::error!(
-                                        url = %next.url,
-                                        rev = next.rev,
-                                        durable = next.durable,
-                                        "tool sidecar upload permanently rejected with 413; dropping"
-                                    );
-                                    UploadResult::TerminalDrop
-                                }
-                            }
-                            Ok(res)
-                                if matches!(
-                                    res.status(),
-                                    reqwest::StatusCode::NOT_FOUND
-                                        | reqwest::StatusCode::METHOD_NOT_ALLOWED
-                                ) =>
-                            {
-                                // The relay has no blob route (a self-hosted
-                                // relay serves `/chat2/…` and `/pairing/…`
-                                // only): nothing rejected the content, the
-                                // route is absent. A durable privacy
-                                // correction must stay queued — dropping and
-                                // acknowledging it would lose the correction
-                                // while the reader keeps the old blob. Warn
-                                // once, not once per correction per retry.
-                                if next.durable
-                                    && !SIDECAR_ROUTE_MISSING.swap(true, Ordering::Relaxed)
-                                {
-                                    tracing::warn!(
-                                        url = %next.url,
-                                        status = res.status().as_u16(),
-                                        "tool sidecar upload route is missing on the relay; durable corrections stay queued"
-                                    );
-                                }
-                                UploadResult::RetryTransient
-                            }
-                            Ok(res)
-                                if res.status().is_client_error()
-                                    && !matches!(
-                                        res.status(),
-                                        reqwest::StatusCode::UNAUTHORIZED
-                                            | reqwest::StatusCode::FORBIDDEN
-                                            | reqwest::StatusCode::REQUEST_TIMEOUT
-                                            | reqwest::StatusCode::TOO_MANY_REQUESTS
-                                    ) =>
-                            {
-                                tracing::error!(
-                                    url = %next.url,
-                                    rev = next.rev,
-                                    status = res.status().as_u16(),
-                                    durable = next.durable,
-                                    "tool sidecar upload permanently rejected; dropping"
-                                );
-                                UploadResult::TerminalDrop
-                            }
-                            Ok(res) => {
-                                tracing::warn!(
-                                    url = %next.url,
-                                    rev = next.rev,
-                                    status = res.status().as_u16(),
-                                    durable = next.durable,
-                                    "tool sidecar upload rejected transiently"
-                                );
-                                UploadResult::RetryTransient
-                            }
-                            Err(err) => {
-                                let err = describe_http_error(err);
-                                tracing::warn!(
-                                    url = %next.url,
-                                    rev = next.rev,
-                                    error = %err,
-                                    durable = next.durable,
-                                    "tool sidecar upload failed"
-                                );
-                                UploadResult::RetryTransient
-                            }
-                        }
-                    }
-                    Err(_) => UploadResult::RetryTransient,
-                };
-
-                match outcome {
-                    UploadResult::Acked | UploadResult::TerminalDrop => {
-                        if next.durable {
-                            let _ = inner.store.ack_sidecar_correction(&blob_key, next.rev);
-                        }
-                        backoff = std::time::Duration::from_millis(100);
-                        continue;
-                    }
-                    UploadResult::RetryWithTombstone => {
-                        next.body = sidecar_tombstone_body(&next.part_id, &next.content_type);
-                        next.is_tombstone = true;
-                        current = Some(next);
-                        continue;
-                    }
-                    UploadResult::RetryTransient => {
-                        // Durable privacy corrections back off with a bounded
-                        // exponential retry; a replaceable sidecar retries the
-                        // same way rather than re-PUTing in a tight loop (an
-                        // absent route or a down edge answers instantly).
-                    }
-                }
-                // A transient failure: keep it queued and retry with bounded
-                // exponential backoff, waking immediately on shutdown or a
-                // superseding newer revision.
-                current = Some(next);
-                tokio::select! {
-                    biased;
-                    _ = inner.shutdown.cancelled() => {
-                        let mut queues = lock(&inner.sidecar_queue);
-                        if let Some(slot) = queues.get_mut(&blob_key) {
-                            slot.running = false;
-                            if slot.pending.is_none() {
-                                queues.remove(&blob_key);
-                            }
-                        }
-                        break;
-                    }
-                    _ = wake.notified() => {}
-                    _ = tokio::time::sleep(backoff) => {
-                        backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
-                    }
-                }
-            }
-        });
     }
 
     /// Fetch a sidecar blob by its doc-resident ref (`{chatId}/{partId}` or
@@ -9310,587 +8635,7 @@ mod publication_eviction_tests {
         host.shutdown_workers().await;
     }
 
-    #[tokio::test]
-    async fn sidecar_privacy_correction_serializes_monotonically_retries_and_survives_restart() {
-        use std::time::Duration;
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        #[derive(Default)]
-        struct ServerState {
-            puts: Vec<(u64, String)>,
-            fail_next_revs: std::collections::VecDeque<u64>,
-            delay_first_rev: bool,
-        }
-        let state = Arc::new(Mutex::new(ServerState {
-            puts: Vec::new(),
-            fail_next_revs: std::collections::VecDeque::from([2, 3]),
-            delay_first_rev: true,
-        }));
-        let rev1_in_flight = Arc::new(tokio::sync::Notify::new());
-        let rev1_in_flight_srv = rev1_in_flight.clone();
-        let srv_state = state.clone();
-        let srv_task = tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let srv_state = srv_state.clone();
-                let rev1_in_flight_srv = rev1_in_flight_srv.clone();
-                tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut tmp = [0u8; 4096];
-                    let header_end;
-                    loop {
-                        let n = stream.read(&mut tmp).await.unwrap_or(0);
-                        if n == 0 {
-                            return;
-                        }
-                        buf.extend_from_slice(&tmp[..n]);
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            header_end = pos + 4;
-                            break;
-                        }
-                    }
-                    let header_text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-                    let mut content_len = 0usize;
-                    let mut rev = 0u64;
-                    for line in header_text.lines().skip(1) {
-                        if let Some((k, v)) = line.split_once(':') {
-                            if k.eq_ignore_ascii_case("content-length") {
-                                content_len = v.trim().parse().unwrap_or(0);
-                            } else if k.eq_ignore_ascii_case("x-nia-blob-rev") {
-                                rev = v.trim().parse().unwrap_or(0);
-                            }
-                        }
-                    }
-                    while buf.len() < header_end + content_len {
-                        let n = stream.read(&mut tmp).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&tmp[..n]);
-                    }
-                    let body =
-                        String::from_utf8_lossy(&buf[header_end..header_end + content_len])
-                            .into_owned();
-                    let (delay, fail) = {
-                        let mut st = lock(&srv_state);
-                        let delay = st.delay_first_rev && rev == 1;
-                        if delay {
-                            st.delay_first_rev = false;
-                        }
-                        let fail = st.fail_next_revs.front() == Some(&rev);
-                        if fail {
-                            st.fail_next_revs.pop_front();
-                        }
-                        (delay, fail)
-                    };
-                    if delay {
-                        rev1_in_flight_srv.notify_one();
-                        tokio::time::sleep(Duration::from_millis(80)).await;
-                    }
-                    if fail {
-                        let _ = stream
-                            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                            .await;
-                        return;
-                    }
-                    lock(&srv_state).puts.push((rev, body));
-                    let _ = stream
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                        .await;
-                });
-            }
-        });
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-        let cfg = DocHostConfig {
-            device_id: "host".into(),
-            default_harness: HarnessId::Codex,
-            edge: Some(EdgeConfig::with_static_token(
-                format!("http://{addr}"),
-                "test-token",
-            )),
-        };
-        let host = DocHost::new(store.clone(), cfg.clone());
-
-        // 1. Fire initial upload (rev 1, delayed while in flight on the server),
-        //    wait until rev 1 is actively in flight, then enqueue a durable
-        //    privacy correction (rev 2, fails first attempt with 503 then succeeds).
-        host.upload_tool_sidecar(
-            "c1",
-            nia_doc::SidecarPayload {
-                part_id: "c1--sub--t1".into(),
-                output: Some("initial-withheld".into()),
-                diff: None,
-            },
-        );
-        tokio::time::timeout(Duration::from_secs(5), rev1_in_flight.notified())
-            .await
-            .unwrap();
-        host.upload_tool_sidecar_durable(
-            "c1",
-            nia_doc::SidecarPayload {
-                part_id: "c1--sub--t1".into(),
-                output: Some("redacted-v2".into()),
-                diff: None,
-            },
-        );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if lock(&state).puts.len() >= 2
-                    && store.list_pending_sidecar_corrections().unwrap().is_empty()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            lock(&state).puts,
-            vec![
-                (1, "initial-withheld".to_owned()),
-                (2, "redacted-v2".to_owned()),
-            ],
-            "initial PUT must complete before durable correction PUT, never overwriting it"
-        );
-
-        // 2. Simulate crash/restart before rev 3 is acknowledged: persist rev 3
-        //    directly, construct a fresh DocHost over the same DocsStore, and
-        //    assert it automatically resumes and delivers rev 3 (retrying past 503).
-        host.shutdown_workers().await;
-        let rev3 = store
-            .next_sidecar_rev(
-                "c1/c1--sub--t1",
-                "c1",
-                "c1--sub--t1",
-                "text/plain; charset=utf-8",
-                Some(b"redacted-v3-after-restart"),
-            )
-            .unwrap();
-        assert_eq!(rev3, 3);
-        let restarted = DocHost::new(store.clone(), cfg);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if lock(&state).puts.len() >= 3
-                    && store.list_pending_sidecar_corrections().unwrap().is_empty()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            lock(&state).puts.last(),
-            Some(&(3, "redacted-v3-after-restart".to_owned()))
-        );
-        restarted.shutdown_workers().await;
-        srv_task.abort();
     }
-
-    /// Findings #4 & #6 (Round 7):
-    /// - Unverified `409` (e.g. contention without `stale: true` + `currentRev >= rev`)
-    ///   must NOT clear the SQLite durable correction outbox and must retry;
-    ///   verified supersession (`stale: true`, `currentRev >= rev`) clears it.
-    /// - Oversized (> 1 MiB) durable subagent privacy corrections publish a
-    ///   bounded valid JSON tombstone (never looping on HTTP 413); oversized
-    ///   routine uploads are skipped; terminal 4xx clears the outbox cleanly.
-    #[tokio::test]
-    async fn sidecar_privacy_correction_verifies_409_supersession_and_bounds_oversized_uploads() {
-        use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        #[derive(Default)]
-        struct ServerState {
-            attempts: Vec<(String, u64, usize, String)>,
-            responses: std::collections::VecDeque<(u16, String)>,
-        }
-
-        let state = Arc::new(std::sync::Mutex::new(ServerState {
-            attempts: Vec::new(),
-            responses: std::collections::VecDeque::from([
-                // 1a. Unverified 409 contention -> MUST retry, NOT ack!
-                (409, r#"{"error":"concurrent_conflict"}"#.into()),
-                // 1b. Verified 409 supersession (currentRev >= rev) -> MUST ack!
-                (409, r#"{"ok":false,"stale":true,"currentRev":"1"}"#.into()),
-                // 2. Oversized durable subagent -> arrives as bounded tombstone -> 200 OK
-                (200, r#"{"ok":true}"#.into()),
-                // 3. Terminal 400 -> MUST clear outbox instead of retrying forever
-                (400, r#"{"error":"bad blob revision"}"#.into()),
-            ]),
-        }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let srv_state = state.clone();
-        let srv_task = tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let srv_state = srv_state.clone();
-                tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut tmp = [0u8; 4096];
-                    let header_end = loop {
-                        let n = stream.read(&mut tmp).await.unwrap_or(0);
-                        if n == 0 {
-                            return;
-                        }
-                        buf.extend_from_slice(&tmp[..n]);
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            break pos + 4;
-                        }
-                    };
-                    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-                    let path = head
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_owned();
-                    let content_len = head
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length")
-                                .then(|| v.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    let rev = head
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("x-nia-blob-rev")
-                                .then(|| v.trim().parse::<u64>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    while buf.len() < header_end + content_len {
-                        let n = stream.read(&mut tmp).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&tmp[..n]);
-                    }
-                    let body =
-                        String::from_utf8_lossy(&buf[header_end..header_end + content_len])
-                            .into_owned();
-                    let (status, resp_body) = {
-                        let mut st = lock(&srv_state);
-                        st.attempts.push((path, rev, content_len, body));
-                        st.responses
-                            .pop_front()
-                            .unwrap_or((200, r#"{"ok":true}"#.into()))
-                    };
-                    let reason = match status {
-                        200 => "OK",
-                        400 => "Bad Request",
-                        409 => "Conflict",
-                        _ => "Error",
-                    };
-                    let raw = format!(
-                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-                        resp_body.len()
-                    );
-                    let _ = stream.write_all(raw.as_bytes()).await;
-                });
-            }
-        });
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "host".into(),
-                default_harness: HarnessId::Codex,
-                edge: Some(EdgeConfig::with_static_token(
-                    format!("http://{addr}"),
-                    "test-token",
-                )),
-            },
-        );
-
-        // 1. Unverified 409 retries and then verified 409 clears outbox.
-        host.upload_tool_sidecar_durable(
-            "c1",
-            nia_doc::SidecarPayload {
-                part_id: "p-conflict".into(),
-                output: Some("redacted".into()),
-                diff: None,
-            },
-        );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if lock(&state).attempts.len() >= 2
-                    && store.list_pending_sidecar_corrections().unwrap().is_empty()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(lock(&state).attempts.len(), 2);
-        assert_eq!(lock(&state).attempts[0].1, 1);
-        assert_eq!(lock(&state).attempts[1].1, 1);
-
-        // 2a. Oversized routine upload is skipped without hitting the edge.
-        let huge = "x".repeat(MAX_TOOL_SIDECAR_BYTES + 128);
-        host.upload_tool_sidecar(
-            "c1",
-            nia_doc::SidecarPayload {
-                part_id: "c1--sub--routine-huge".into(),
-                output: Some(huge.clone()),
-                diff: None,
-            },
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(
-            lock(&state).attempts.len(),
-            2,
-            "oversized routine upload must be skipped before network/SQLite"
-        );
-
-        // 2b. Oversized durable subagent correction publishes a valid bounded JSON tombstone.
-        host.upload_tool_sidecar_durable(
-            "c1",
-            nia_doc::SidecarPayload {
-                part_id: "c1--sub--durable-huge".into(),
-                output: Some(huge),
-                diff: None,
-            },
-        );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if lock(&state).attempts.len() >= 3
-                    && store.list_pending_sidecar_corrections().unwrap().is_empty()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let (_, _, tombstone_len, tombstone_body) = lock(&state).attempts[2].clone();
-        assert!(tombstone_len <= 1024, "tombstone must be small: {tombstone_len}");
-        let parsed: Vec<nia_doc::SessionMessageEntry> =
-            serde_json::from_str(&tombstone_body).expect("subagent tombstone must be valid entries JSON");
-        assert_eq!(parsed.len(), 1);
-
-        // 3. Terminal 400 clears the SQLite outbox without spinning forever.
-        host.upload_tool_sidecar_durable(
-            "c1",
-            nia_doc::SidecarPayload {
-                part_id: "p-terminal".into(),
-                output: Some("bad".into()),
-                diff: None,
-            },
-        );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if lock(&state).attempts.len() >= 4
-                    && store.list_pending_sidecar_corrections().unwrap().is_empty()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        assert_eq!(
-            lock(&state).attempts.len(),
-            4,
-            "terminal 400 must NOT retry after clearing outbox"
-        );
-
-        host.shutdown_workers().await;
-        srv_task.abort();
-    }
-
-    /// Finding #1 (Round 8): Reopening a prior-head (`5141a34f`, schema v13
-    /// without `pending_rev`) SQLite database upgrades via v14+v15, delivers
-    /// the legacy pending correction at a fresh authoritative revision (`rev + 1`),
-    /// clears the outbox, and then enqueues + acknowledges a new correction.
-    #[tokio::test]
-    async fn sidecar_privacy_correction_upgrades_prior_v13_store_and_delivers_reconciled_body() {
-        use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let dir = tempfile::tempdir().unwrap();
-        {
-            // Seed a real database and roll `sidecar_blobs` + `schema_migrations`
-            // back to the exact prior-head (`5141a34f`) v13 6-column schema.
-            let _seed = DocsStore::open(dir.path()).unwrap();
-        }
-        {
-            let conn = rusqlite::Connection::open(dir.path().join("docs.sqlite3")).unwrap();
-            conn.execute_batch(
-                "DROP TABLE sidecar_blobs;
-                 CREATE TABLE sidecar_blobs (
-                     blob_key     TEXT PRIMARY KEY,
-                     chat_id      TEXT NOT NULL,
-                     part_id      TEXT NOT NULL,
-                     content_type TEXT NOT NULL,
-                     rev          INTEGER NOT NULL,
-                     pending_body BLOB
-                 ) STRICT;
-                 DELETE FROM schema_migrations WHERE version > 13;",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO sidecar_blobs (blob_key, chat_id, part_id, content_type, rev, pending_body)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![
-                    "c1/c1--sub--legacy",
-                    "c1",
-                    "c1--sub--legacy",
-                    "text/plain; charset=utf-8",
-                    3i64,
-                    &b"legacy-v13-redacted"[..],
-                ],
-            )
-            .unwrap();
-        }
-
-        let puts = Arc::new(std::sync::Mutex::new(Vec::<(u64, String)>::new()));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let srv_puts = puts.clone();
-        let srv_task = tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let srv_puts = srv_puts.clone();
-                tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut tmp = [0u8; 4096];
-                    let header_end = loop {
-                        let n = stream.read(&mut tmp).await.unwrap_or(0);
-                        if n == 0 {
-                            return;
-                        }
-                        buf.extend_from_slice(&tmp[..n]);
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            break pos + 4;
-                        }
-                    };
-                    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-                    let content_len = head
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length")
-                                .then(|| v.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    let rev = head
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("x-nia-blob-rev")
-                                .then(|| v.trim().parse::<u64>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    while buf.len() < header_end + content_len {
-                        let n = stream.read(&mut tmp).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&tmp[..n]);
-                    }
-                    let body =
-                        String::from_utf8_lossy(&buf[header_end..header_end + content_len])
-                            .into_owned();
-                    lock(&srv_puts).push((rev, body));
-                    let _ = stream
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                        .await;
-                });
-            }
-        });
-
-        // Reopen upgraded store and start DocHost: it must automatically deliver
-        // the reconciled legacy correction at fresh authoritative rev 4 (`3 + 1`).
-        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "host".into(),
-                default_harness: HarnessId::Codex,
-                edge: Some(EdgeConfig::with_static_token(
-                    format!("http://{addr}"),
-                    "test-token",
-                )),
-            },
-        );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if !lock(&puts).is_empty()
-                    && store.list_pending_sidecar_corrections().unwrap().is_empty()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            *lock(&puts),
-            vec![(4, "legacy-v13-redacted".to_owned())],
-            "upgraded legacy pending body must deliver at fresh authoritative rev 4"
-        );
-
-        // Now enqueue and acknowledge a brand new durable correction (rev 5).
-        host.upload_tool_sidecar_durable(
-            "c1",
-            nia_doc::SidecarPayload {
-                part_id: "c1--sub--legacy".into(),
-                output: Some("fresh-v5-after-upgrade".into()),
-                diff: None,
-            },
-        );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if lock(&puts).len() >= 2
-                    && store.list_pending_sidecar_corrections().unwrap().is_empty()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            *lock(&puts),
-            vec![
-                (4, "legacy-v13-redacted".to_owned()),
-                (5, "fresh-v5-after-upgrade".to_owned()),
-            ]
-        );
-
-        host.shutdown_workers().await;
-        srv_task.abort();
-    }
-}
 
 #[cfg(test)]
 #[path = "doc_host_sync_tests.rs"]

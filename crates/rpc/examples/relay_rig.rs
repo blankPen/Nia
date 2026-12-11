@@ -1,5 +1,5 @@
-//! Drive a headless engine by hand while testing a phone against it
-//! (docs/design/relay-mobile.md). Each command prints one line.
+//! Drive a headless engine by hand while testing a phone against it.
+//! Each command prints one line.
 //!
 //! ```sh
 //! relay_rig <ipc port> <data dir> create              # a mock-harness chat: prints its id

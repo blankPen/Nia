@@ -167,16 +167,15 @@ describe("chat2 authorization and claim", () => {
     await refused(wsUrl(ctx, "chat-1", ctx.c));
   });
 
-  it("answers a socket hello with state, and never advertises the relay layer", async (t) => {
+  it("answers a socket hello with state", async (t) => {
     const ctx = await context();
     t.after(() => ctx.relay.close());
     const client = await open(wsUrl(ctx, "chat-1", ctx.a));
-    client.send(FRAME.hello, { device: ctx.a.deviceId, relay: 1 });
+    client.send(FRAME.hello, { device: ctx.a.deviceId });
     const state = await client.next((f) => f.type === FRAME.state);
     assert.equal(state.header.headSeq, 0);
-    assert.equal(state.header.relay, undefined, "the relay layer is off");
     assert.equal(state.payload.length, 0);
-    client.send(FRAME.announce, {});
+    client.send(0x0d, {});
     const refusedLayer = await client.next((f) => f.type === FRAME.error);
     assert.equal(refusedLayer.header.code, "bad_frame");
     client.close();
