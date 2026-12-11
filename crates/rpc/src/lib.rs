@@ -514,7 +514,7 @@ pub mod methods {
     /// Peer to peer over the device link: `{plugin, version, authorKey?,
     /// from, method, args?, timeout?}` → as `CallPluginService`. Refused
     /// with a reason unless the plugin is installed, on and allowed here,
-    /// in the same version, by the same author. A peer may call it.
+    /// in the same version, by the same signing key. A peer may call it.
     pub const SERVE_PLUGIN_CALL: &str = "ServePluginCall";
     /// The app (a plugin's window): `{plugin, op, args?, device?}` →
     /// `{ok: true, value}` | `{ok: false, reason, message}`. The agents'
@@ -526,17 +526,11 @@ pub mod methods {
     /// Peer to peer over the device link: `{plugin, version, authorKey?,
     /// op, args?}` → as `PluginAgents`. Refused unless the caller is a
     /// device the link verified and the plugin is installed and on here,
-    /// in the same version, by the same author; then what this device
+    /// in the same version, by the same signing key; then what this device
     /// allowed it decides. A peer may call it.
     pub const SERVE_PLUGIN_AGENTS: &str = "ServePluginAgents";
     /// `{}` → stream (the app) of `{plugin, from: {id, name}, data, at}`.
     pub const WATCH_PLUGIN_CHANNEL: &str = "WatchPluginChannel";
-    /// `{}` → `{key, registered}`.
-    pub const PLUGIN_SIGNING_KEY: &str = "PluginSigningKey";
-    /// Another of your devices says it revoked a signing key: this device
-    /// looks up its own key at once (nothing in the call is trusted; it only
-    /// hastens the regular check). Answered to peers; not to agents.
-    pub const CHECK_PLUGIN_KEY: &str = "CheckPluginKey";
     /// Templates (whole replacements of Nia's interface): `{}` → `{dir,
     /// active, templates: [{id, name, description, author, version,
     /// nia_version, builtin, active, status: "ok" | "errors" | "out_of_date"
@@ -714,7 +708,6 @@ pub fn local_only(method: &str) -> bool {
             | methods::CALL_PLUGIN_SERVICE
             | methods::PLUGIN_AGENTS
             | methods::WATCH_PLUGIN_CHANNEL
-            | methods::PLUGIN_SIGNING_KEY
             | methods::LIST_TEMPLATES
             | methods::CREATE_TEMPLATE
             | methods::USE_TEMPLATE
@@ -1121,7 +1114,6 @@ mod tests {
             methods::PLUGIN_SEND,
             methods::CALL_PLUGIN_SERVICE,
             methods::WATCH_PLUGIN_CHANNEL,
-            methods::PLUGIN_SIGNING_KEY,
             methods::LIST_TEMPLATES,
             methods::CREATE_TEMPLATE,
             methods::USE_TEMPLATE,
@@ -1494,7 +1486,6 @@ mod tests {
             methods::REVIEW_PLUGIN,
             methods::STAGE_PLUGIN_PACKAGE,
             methods::SIGN_PLUGIN,
-            methods::PLUGIN_SIGNING_KEY,
             methods::DECIDE_TEMPLATE,
             methods::REVIEW_TEMPLATE,
             methods::UPDATE_PLUGIN,

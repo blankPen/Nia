@@ -501,7 +501,7 @@ local function view(plugin: string): Node
 		local e = M.of(plugin)
 		return if e then e.name else plugin
 	end
-	-- Its item as the page lists it (who made it).
+	-- Its item as the page lists it.
 	local function item(): any
 		for _, p in require("@app/screens/plugins/state").now:get().list or {} do
 			if p.id == plugin then
@@ -512,8 +512,8 @@ local function view(plugin: string): Node
 	end
 	return ds.Settings.Page {
 		title = name,
-		-- Unverified, at the top right, for one whose maker Nia can't
-		-- vouch for (as its row says).
+		-- Unverified, at the top right, for one that isn't signed (as its
+		-- row says).
 		trail = ui.show(function(): boolean
 			return words.unverified(item())
 		end, ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", class = "plugin-unverified" }),

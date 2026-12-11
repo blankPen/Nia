@@ -314,6 +314,6 @@ implemented and tested. The hosted Workers edge is gone: this relay is the only
 server, and the engine/CLI/desktop app default to
 `http://49.235.61.172:27641/` (`NIA_RELAY_URL` overrides it; a plaintext address
 is used as configured and warned about, not refused). One surface the edge used to carry has no
-relay route yet — `/plugin-keys` (so plugin authorship reads as unknown). Error telemetry is not the
+relay route yet — `/plugin-keys` (removed: plugin authorship is the signing key alone). Error telemetry is not the
 relay's: a deployment that wants it points `NIA_TELEMETRY_URL` at its own collector, and unset (the
 default) means reports stay on the device.

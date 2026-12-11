@@ -24,7 +24,8 @@ local function plugin(id: string, name: string, kind: string, status: string, ex
 		name = name,
 		version = "1.0.0",
 		description = `What {name} does.`,
-		author = if kind == "verified" then { kind = kind, username = "ada" } else { kind = kind },
+		signature = if kind == "unknown" then "unsigned" else "signed",
+		claimable = kind == "verified" or kind == "unknown",
 		status = status,
 		permissions = { "ui.add" },
 		allowed = if status == "on" or status == "off" then { "ui.add" } else {},
@@ -208,7 +209,7 @@ ui.command {
 	run = function()
 		local f = find("focus")
 		f.status = "tampered"
-		f.author = { kind = "unknown" }
+		f.signature = "files_differ"
 		publish()
 	end,
 }

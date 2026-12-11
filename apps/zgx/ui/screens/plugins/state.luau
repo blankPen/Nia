@@ -6,7 +6,7 @@
 --   state.now:get()   { state = "loading" | "ready" | "offline" | "setup",
 --                       dirs = { plugins, templates },
 --                       list = { PluginItem }      (see the contract: id, name,
---                         version, description, author { kind, username? },
+--                         version, description, signature?, claimable?,
 --                         status "on" | "off" | "pending" | "tampered" | "broken",
 --                         permissions, allowed, ask, ui, tools, mcp, error?, own)
 --                       replaced = { module }  what plugins and the template
@@ -44,13 +44,16 @@
 
 local M = {}
 
-export type Author = { kind: string, username: string? }
 export type Item = {
 	id: string,
 	name: string,
 	version: string,
 	description: string?,
-	author: Author,
+	-- How its signature stands: "signed", "unsigned", "files_differ" or
+	-- "bad_signature". (Who made it isn't a thing Nia can know.)
+	signature: string?,
+	-- Whether you may claim it as yours (sign it with this device's key).
+	claimable: boolean?,
 	status: string,
 	permissions: { string },
 	allowed: { string },

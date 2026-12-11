@@ -545,7 +545,6 @@ impl EngineCore {
 
     /// Attach the auth service (before building the RPC service / relays).
     pub fn set_auth(&self, auth: Auth) {
-        self.plugins.attach_auth(auth.clone());
         *self
             .auth
             .lock()

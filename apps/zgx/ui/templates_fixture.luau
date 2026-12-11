@@ -226,7 +226,7 @@ ui.command {
 			builtin = false,
 			active = false,
 			status = "ok",
-			imported = { key = "k-ada", author = { kind = "verified", username = "ada" } },
+			imported = { key = "k-ada", author = { kind = "other" } },
 		})
 		table.insert(model, {
 			id = "mystery",
@@ -234,7 +234,7 @@ ui.command {
 			builtin = false,
 			active = false,
 			status = "ok",
-			imported = { key = "k-who", author = { kind = "unknown" }, source = { kind = "release", url = "https://github.com/eve/mystery" } },
+			imported = { key = "", author = { kind = "other" }, source = { kind = "release", url = "https://github.com/eve/mystery" } },
 		})
 		table.insert(model, {
 			id = "mine-again",
