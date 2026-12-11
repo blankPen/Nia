@@ -245,8 +245,8 @@ CREATE INDEX idx_ticket_events ON ticket_events(ticket_id, id);
 ├── MEMORY.md            # 一行一条事实（索引层，最新的在最上）
 ├── memory/
 │   ├── <topic>.md       # 细节
-│   └── archive.md       # 淘汰归档（一期只写不整理）
-├── memory/history.jsonl # 每次写入一行：{at, by, op, line, topic}
+│   └── archive.md       # 淘汰归档（一期没做整理，永远是空的）
+├── memory/history.jsonl # 每次写入一行：{at, by, op, line, topic}（一期没有调用方，永远是空的）
 ├── .agents/skills/workspace/SKILL.md  # Agent 改这些文件的规矩（人格块每轮指向它）
 └── home/                # 放临时文件的地方（见 3.1）
 ```
@@ -617,7 +617,7 @@ worker 跑完、Bot 评估结果符合 `done_means` 就直接 `done`，不设人
 | # | 任务 | 改动 | 依赖 | 验收 |
 | --- | --- | --- | --- | --- |
 | T1 | `crates/bot` 骨架与状态机 | `model.rs` `ids.rs` `state.rs` | — | 状态机全覆盖单测；folder slug 规则照抄 Orca 的边界用例 |
-| T2 | 文件层 | `files.rs` | T1 | 写/读 `SOUL.md` `MEMORY.md` `memory/*.md` `history.jsonl`；原子写（临时文件 + rename） |
+| T2 | 文件层 | `files.rs` | T1 | 写/读 `SOUL.md` `MEMORY.md` `memory/*.md`；原子写（临时文件 + rename）。`history.jsonl` 只有形状与单测，没有调用方（见「遗留：四个没人用的记忆文件设施」） |
 | T3 | 账本 | `store.rs` | T1 | SQLite DDL + CRUD 单测（临时库） |
 | T4 | 线上类型 | `crates/proto/src/bot.rs` | T1 | proto 导出；`nia_proto::bot::*` 可用 |
 | T5 | 引擎接线 | `crates/engine/src/lib.rs`、`bot/mod.rs` | T3 T4 | 引擎启动时打开 `bots.sqlite3`（Local/Synced scope 各一份） |

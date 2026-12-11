@@ -172,6 +172,30 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
   所以点「删除」走不到真回调。要么给 fixture 加 `bots.call` 的桩，要么让 `account/bots`
   的 store 改成惰性取用，两条都属 fixture／模块加载的改造，这一轮没做，删掉用例而不是留假覆盖。
 
+## 遗留：四个没人用的记忆文件设施（下轮处理）
+
+`crates/bot/src/files.rs` 里还有四处建了却没人用的东西。**2026-12-11 决定暂时留着、先记在这里**，
+清理单独做一次提交，不跟别的改动混。
+
+| 东西 | 本来的用途 | 怎么变成没人用的 |
+| --- | --- | --- |
+| `home/` 目录 + `home_dir()` | `d411a2a9`（T6）里主会话的 cwd 就是它，「主会话唯一能写的地方」 | `02a308f0` 把 cwd 改成 Bot 根目录（`files.root()`），好让 Agent 直接改自己的 `SOUL.md`／`MEMORY.md`。`home_dir()` 全仓只剩 `files.rs` 自己引用 |
+| `append_history()` / `history()` / `memory/history.jsonl` | `df40ff25`（T2）照 Orca：每次记忆变更记「谁、何时、改了什么」，供夜间整理与一键 Undo | **从第一天起就是空的** —— T2 那个提交里 `append_history()` 只有定义和单测调用，`remember()` 从来没调过它 |
+| `memory/archive.md` + `archive_path()` | 同上：夜间整理把淘汰的行从 `MEMORY.md` 迁出去 | 夜间整理（`2026-12-09-bot-capabilities.md` §8.5）没做，一期只做了「写入 + 注入」这一半。`topic_files()` 里专门排除 `archive`，免得被当主题读 |
+| `MAX_MEMORY_TOPICS`（=100） | 限制 topic 文件个数 | `remember_in_topic()` 从来没查过它 |
+
+- **共性是「Orca 的完整形态里那一半没做」**：整理、淘汰、撤销是一套，一期没做，配套的存储就空了。
+  另外 `home/` 不一样，它是被 `02a308f0` 的设计变更降级的。
+- **这一轮的记忆简化让 `history.jsonl` 更没法救**：`MEMORY.md` 现在允许人和 Agent 直接手改
+  （`remember()` 也从「整份重写」改成「插一行」了），引擎根本不知道手改了什么，就算把
+  `append_history` 接回去也记不全。**一期不做变更审计**是有意的取舍；要做就得换做法（比如按
+  文件 mtime + 整文件快照），不是把 Orca 那套照抄回来。
+- **建议的清法**：`append_history` / `history` / `history_path` / `archive_path` /
+  `MAX_MEMORY_TOPICS` 全删（纯预留，从没跑过，二期真要做夜间整理时按 Nia 的形态重写更干净）；
+  `home/` 留着 —— cwd 就是根目录，它正好是根下现成的临时文件落点，
+  `.agents/skills/workspace/SKILL.md` 里也写了「临时文件放这儿」，清了得连手册一起改。
+  顺手把模块注释里两处 `(reserved, not written yet)` 去掉。
+
 ## 走查结果（2026-12-10，dev 版）
 
 屏幕解锁后按上面各节走过一遍，另有五条引擎侧集成用例（`crates/engine/tests/bot_*.rs`）

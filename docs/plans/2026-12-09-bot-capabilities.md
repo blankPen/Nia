@@ -1047,6 +1047,12 @@ score = bm25(match) + 0.3 * topic_match + 0.2 * recency
 
 ### 8.5 整理与历史
 
+> **一期状态（2026-12-11）**：这一节整节没做。`crates/bot/src/files.rs` 里已经建好了
+> `archive.md` 与 `history.jsonl` 的路径与读写函数，但从头到尾没有调用方，两个文件永远是空的
+> —— `append_history()` 在 T2 那个提交里就只有定义和单测在调。一期只落地了「写入 + 注入」，
+> 淘汰、整理、撤销都还没有。清理或补做见
+> `2026-12-10-phase1-bot-manual-walk.md` 的「遗留：四个没人用的记忆文件设施」。
+
 - **夜间整理（Tidy-up）**：默认凌晨 3 点后跑一次（错过可在 3–8 点补跑），用**无工具**的
   agent 做：合并同义行、把工单结论提炼成项目经验、把过期事实（引用不存在的文件/分支/
   人）移到 `archive.md`、输出 learned / replaced / filed / moved / merged 摘要。
