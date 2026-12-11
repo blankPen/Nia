@@ -15,9 +15,10 @@
 //!
 //! Two rules are worth stating outright:
 //!
-//! * `done` is the Bot's call. A worker finishing successfully does **not**
-//!   close the ticket; it hands the result to the Bot, which decides against
-//!   the ticket's `done_means`.
+//! * A worker finishing successfully closes the ticket: the engine sets it to
+//!   `done` and hands the result to the Bot, which judges it against the
+//!   ticket's `done_means`. A closed ticket stays closed, so work that is not
+//!   finished needs a new ticket.
 //! * A failure does not end a ticket. It queues it again (`attempt` grows)
 //!   until the attempt limit, and then waits for a person.
 

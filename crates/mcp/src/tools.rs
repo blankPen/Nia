@@ -77,7 +77,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_UPDATE,
-            description: "Change a ticket: move its status, leave a note, fill in what was missing. Allowed moves: todo → running (dispatch), todo/waiting/running → waiting (ask the person; `note` is required and is what they see), waiting → running/todo, running/todo/waiting → done (only you judge this — the worker's result met `doneMeans`), anything → cancelled. Closed tickets stay closed. Use `done` when the result is actually what was asked for, not when the worker simply stopped talking.",
+            description: "Change a ticket: move its status, leave a note, fill in what was missing. Allowed moves: todo → running (dispatch), todo/waiting/running → waiting (ask the person; `note` is required and is what they see), waiting → running/todo, waiting/running → done, anything → cancelled. A `todo` ticket cannot go straight to `done` — it never ran. The engine closes a ticket itself when its worker reports success, so a `done` ticket is already closed and cannot be reopened: if the work is not finished, open a new ticket instead.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

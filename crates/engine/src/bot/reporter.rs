@@ -37,7 +37,8 @@ pub fn report_result(
     };
     let message = format!(
         "[工单回报] {} · {}\nworker 会话 `{}` {status}了。\n\n{body}\n\n—\n\
-         收下就关（或忽略），还有没做的，就 bot_ticket_update 把状态改回 todo 再跑。",
+         这张单已经关上了：引擎在 worker 报完成的那一刻就把它置成了终态，关掉的单改不动。\
+         收下就完了；没做完的，开一张新单接着做（`request` 里带上这张单的编号和差在哪）。",
         ticket.id, ticket.title, worker_chat_id
     );
     if let Err(error) =
