@@ -93,9 +93,9 @@ local function card(app: any, title: string): string
 	local out = {}
 	for line in app:tree(`{SIDE} >> role:button "{title}"`):gmatch("[^\n]+") do
 		local words = line:match(' text "([^"]*)"')
-		-- (Not its title, its corner's time, or its project tile's letter;
+		-- (Not its title, its corner's time, or its project tile's initials;
 		-- its corner's state word is, as the card names it.)
-		if words and not line:find(" hidden", 1, true) and words ~= title and not words:match("^%d+[smhdw]$") and words ~= "now" and not words:match("^%u$") then
+		if words and not line:find(" hidden", 1, true) and words ~= title and not words:match("^%d+[smhdw]$") and words ~= "now" and not words:match("^%u%u?$") then
 			table.insert(out, words)
 		end
 	end
@@ -389,8 +389,8 @@ test("a chat moved to pinned gains its project's tile, and moved back loses it, 
 	app:resize(1400, 860)
 	app:frames(30)
 	local function tile(): boolean
-		-- (Atlas's tile draws its initial.)
-		return app:tree('#shell-sidebar >> role:button "Write the docs"'):find('text "A"', 1, true) ~= nil
+		-- (Atlas's tile draws its initials: its name's first and last.)
+		return app:tree('#shell-sidebar >> role:button "Write the docs"'):find('text "AS"', 1, true) ~= nil
 	end
 	expect(tile()).to_be(false)
 	app:set_state("shell_places", { pinned = { "a2" }, sections = {} })
