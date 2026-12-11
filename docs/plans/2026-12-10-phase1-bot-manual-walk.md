@@ -141,19 +141,36 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
 | 1b 设置页（宽） | 过 | 右栏「设置」页：卡片（36pt 图标 + 名字）、智能体 / 计划 / 事项 / 灵魂与记忆 / 访问权限 / 通知六组、底部红色「删掉这个 Bot」 |
 | 1b 设置页（最小宽 760） | 过（三处毛病都已修） | 卡片名字单行渐隐、头像与名字同行齐平（`181d7fb4`）；四组控件都留在名字那一行；灵魂编辑区展开后四边留白（`08-soul-editor-tall.png`）。回归用例 `bots_settings.test.luau` 的「at its least width the card and its rows hold」在 360 宽下钉住这三条 |
 | 删除一个 Bot | 过 | 走完 §1 建的「临时验收」经右栏「删掉这个 Bot」→ 确认框「删掉这个 Bot？」→「删除」→ 无报错，账本里这一行没了、`workspace/bots/lin-shi-yan-shou/` 目录也删了（之前 `ds/dialog.luau` 只收函数、Bot 两处传 State，点确认会报 `attempt to call a State value`，已由 `56cf5761` 修掉） |
+| 删除一个 Bot（关窗） | 过（2026-12-11 修好并复验） | 删掉之后它的主会话窗口一并关掉：标题栏回到「无项目 / 新会话」（`route.new_chat()`），侧边栏那张卡消失，右栏它的「设置」页签也关掉（`008bfbc9`）。做法：`split.luau` 的 `M.forget(id)` 把 chat 从它所在的 tab 摘掉（只剩它时整个 tab 关），`account/bots.luau` 的 `M.gone(chat_id)` 负责先回新建会话页、再摘 tab、再关面板页签，侧边栏菜单与设置页两条删除路径都接上 |
+| 设置页「事项」说明 | 过（2026-12-11 修好并复验） | 窗口压到最小宽 760（面板贴 360）后，「同时最多跑几张工单。每张都有自己的工作树。」与「最多几张工单开着；到了就不再接新的。」都折成两行、止于下拉框左缘，不再被切（`008bfbc9`） |
 
-### 新发现（只记，没改代码）
+### 新发现（第一条已修，其余只记）
 
-1. **「事项」两行的说明文字被右侧下拉框切掉**。窗口压到最小宽（面板贴 360）时，
-   「同时最多跑几张工单。每张都」「最多几张工单开着；到了就不」被硬截断，面板拉宽才完整。
-   代码在 `apps/zgx/ui/screens/bots/settings_tab.luau:293-323`（两行都写了 `truncate = true`），
-   描述走 `apps/zgx/ui/ds/settings.luau:501-502` 的 `FadeText`，而控件在 `settings.luau:600-604`
-   是独立的 `shrink = 0` 行 —— **描述列没有为控件留宽度**，文字伸到下拉框底下。
-   在 360 宽下量：说明文字宽 497px、起点 x=73，越过了下拉框所在的 237。
-   现有回归用例只断言控件自己的位置（`control_x + control_w <= 344`），抓不到这个截断。
-   同类写法还有 `screens/settings/*.luau`、`screens/panel/home.luau`、`screens/plugins/*.luau`。
+1. **「事项」两行的说明文字被右侧下拉框切掉**（**已修**，`008bfbc9`）。窗口压到最小宽
+   （面板贴 360）时，「同时最多跑几张工单。每张都」「最多几张工单开着；到了就不」被硬截断。
+   根子在 `apps/zgx/ui/ds/settings.luau` 的 `M.Row`：名称行与它的说明按内容宽度排，控件是
+   同一条 flex 行里的另一个兄弟，所以说明能伸到控件底下。现在名称行与 byline 都 `w_full`
+   （宽度 = 行宽 − 控件宽 − 间距，长名字在控件前渐隐），截断行的说明改成
+   `ui.text { w_full, wrap, lines = 2 }`：在控件留给它的宽度里排，一行放不下折第二行、最多两行。
+   回归用例在 `apps/zgx/ui/tests/bots_settings.test.luau`（「a row's line under its name keeps
+   out of its control's way」，360 宽下断言说明的右缘 ≤ 控件左缘且在面板内）。
+   注意 `M.truncated_row_h` 仍按一行算行高（`screens/settings/archived.luau` 的定高列表在用），
+   那里描述是「项目 · 设备」，窄窗外也放得下一行。
 2. 面板内容比视口高时，面板自身不滚（要用侧边栏滚轮才动）—— 这条**不成立**，是先前
    截图时把坐标落在面板外的空白处，重走一遍后能正常滚。
+
+上面这两处（说明不再被切、删 Bot 关掉会话窗口）是在**隔离实例**上复验的：端口 28874、
+数据 `~/.nia-staging-walk`（不占 28871／28654，也不动别人 worktree 的 dev app），
+删的是一个临时建的 Bot「临时删窗」，删完账本与 `workspace/bots/` 下都没有它了。
+
+## 待办
+
+- **`shell_fixture` 加 `bots.call` 的桩**（fixture 改造，先把界面做完再说）。原因：想给
+  「删掉 Bot 后关掉它的会话窗口」写一条 Luau 用例时够不着 —— 测试文件里
+  `require("@account/bots")` 会炸在 `ui/shared`（模块顶层就用 `ui`，测试上下文没有 `ui`），
+  而 `apps/zgx/ui/shell_fixture.luau` 没有 `bots.call` 这个 host action 可桩，
+  所以点「删除」走不到真回调。要么给 fixture 加 `bots.call` 的桩，要么让 `account/bots`
+  的 store 改成惰性取用，两条都属 fixture／模块加载的改造，这一轮没做，删掉用例而不是留假覆盖。
 
 ## 走查结果（2026-12-10，dev 版）
 
