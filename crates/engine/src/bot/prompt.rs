@@ -4,8 +4,13 @@
 //! every time the instructions are built, so editing `SOUL.md` takes effect
 //! on the next turn (a new digest, which the harness re-sends) without
 //! rebuilding the session. Memory rides along as the index layer — the file's
-//! first [`MEMORY_IN_PROMPT_LINES`] lines; details live in `memory/*.md` and
-//! are fetched with the `bot_memory_recall` tool.
+//! first [`MEMORY_IN_PROMPT_LINES`] lines; the detail behind a line lives in
+//! `memory/<topic>.md`, which the Bot opens when it needs it.
+//!
+//! The prompt points at the workspace manual rather than repeating it: the
+//! manual is a skill (`.agents/skills/workspace/SKILL.md`), read when the Bot
+//! is about to write. Keeping it out of every turn keeps the running context
+//! small.
 
 use nia_bot::BotFiles;
 use nia_proto::{Bot, Ticket};
@@ -38,19 +43,29 @@ pub fn persona_block(bot: &Bot, files: &BotFiles) -> String {
     }
     if !lines.is_empty() {
         out.push_str("\n<bot_memory>\n");
-        out.push_str("下面是你记下的事实（`MEMORY.md` 的索引层，最多 200 行）。细节在 `memory/<主题>.md` 里，\
-                      用 `bot_memory_recall` 取；新学到的东西用 `bot_memory_remember` 记下来。\n");
+        out.push_str("下面是你记下的事实（`MEMORY.md` 的索引层，最多 200 行，最新的在最前）。\
+                      指向 `memory/<主题>.md` 的那行表示细节在那个文件里，需要时用文件工具打开。\n");
         out.push_str(&lines.join("\n"));
         out.push('\n');
         out.push_str("</bot_memory>\n");
     }
     out.push_str(&format!(
-        "\n<bot_tickets>\n你的文件夹在 `{}`；主会话的 cwd 是 `{}`，这是你唯一能写文件的地方。\
-         人格与记忆的写入只走 `memory_*` 工具。有人对你说的话，凡是「要去做一件事」的，\
-         都先用 `bot_ticket_create` 开工单，再用 `bot_ticket_list` / `bot_ticket_get` 看进展，\
-         不要在对话里直接动手做那些本该交给工单去做的事。\n</bot_tickets>",
+        "\n<bot_workspace>\n你的文件夹在 `{}`，主会话的 cwd 就是它。\
+         `SOUL.md`、`MEMORY.md`、`memory/<主题>.md` 都是你的文件，你可以用文件工具直接读写 —— \
+         写人格和记忆不只走 `bot_memory_remember` 工具。\
+         改之前先读 `{}`（也可以读 `{}`）：那是写这些文件的规矩，\
+         什么该记、写成什么格式、怎么留指针，都在里面。\n</bot_workspace>",
         files.root().display(),
-        files.home_dir().display()
+        files.skill_path().display(),
+        files.claude_skill_path().display()
+    ));
+    out.push_str(&format!(
+        "\n<bot_tickets>\n有人对你说的话，凡是「要去做一件事」的，都先用 `bot_ticket_create` 开工单\
+         （项目从 `bot_project_list` 里挑），再用 `bot_ticket_list` / `bot_ticket_get` 看进展，\
+         不要在对话里直接动手做那些本该交给工单去做的事。\
+         `bot_ticket_list` 的每一行带着 worker 的会话 id：worker 在跑的时候，\
+         拿它配 `read_chat` / `wait_for_turn` / `interrupt_chat`，就能看住自己的工单。\
+         </bot_tickets>"
     ));
     out.push_str("\n</bot>\n");
     out
@@ -114,9 +129,10 @@ pub fn dispatch_packet(bot: &Bot, ticket: &Ticket, files: &BotFiles, cwd: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_bot::MemoryLine;
     use nia_proto::{BotPolicy, HarnessId};
 
-    fn bot_at(files: &BotFiles) -> Bot {
+    fn bot_at() -> Bot {
         let now = chrono::Utc::now();
         Bot {
             id: "bot_test".into(),
@@ -134,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn persona_carries_the_soul_and_the_memory_index() {
+    fn persona_carries_the_soul_and_the_memory() {
         let dir = tempfile::tempdir().expect("temp dir");
         let files = BotFiles::new(dir.path());
         files.create("管家").expect("create");
@@ -148,11 +164,26 @@ mod tests {
             })
             .expect("remember");
 
-        let block = persona_block(&bot_at(&files), &files);
+        let block = persona_block(&bot_at(), &files);
         assert!(block.contains("只做被要求的事"), "{block}");
         assert!(block.contains("用户的仓库在 ~/code/nia"), "{block}");
         assert!(block.contains("bot_id=\"bot_test\""), "{block}");
         assert!(block.ends_with("</bot>\n"));
+    }
+
+    #[test]
+    fn persona_points_at_the_workspace_manual() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files = BotFiles::new(dir.path());
+        files.create("管家").expect("create");
+
+        let block = persona_block(&bot_at(), &files);
+        // The Bot may edit its own files, so the prompt has to say where they
+        // are and which manual spells out the rules.
+        assert!(block.contains(&files.skill_path().display().to_string()), "{block}");
+        assert!(block.contains("bot_ticket_create"), "{block}");
+        // The recall tool is gone; the prompt must not point at it.
+        assert!(!block.contains("memory_recall"), "{block}");
     }
 
     #[test]
@@ -161,9 +192,9 @@ mod tests {
         let files = BotFiles::new(dir.path());
         files.create("管家").expect("create");
         files.write_soul("第一版").expect("soul");
-        let before = persona_block(&bot_at(&files), &files);
+        let before = persona_block(&bot_at(), &files);
         files.write_soul("第二版").expect("soul");
-        let after = persona_block(&bot_at(&files), &files);
+        let after = persona_block(&bot_at(), &files);
         assert_ne!(before, after);
         assert!(after.contains("第二版"));
     }
@@ -172,7 +203,7 @@ mod tests {
     fn a_bot_without_a_soul_still_gets_a_block() {
         let dir = tempfile::tempdir().expect("temp dir");
         let files = BotFiles::new(dir.path());
-        let block = persona_block(&bot_at(&files), &files);
+        let block = persona_block(&bot_at(), &files);
         assert!(block.contains("你是「管家」"), "{block}");
         assert!(!block.contains("<bot_memory>"), "{block}");
     }

@@ -6,13 +6,17 @@
 //! ├── MEMORY.md            # one fact per line, newest first
 //! ├── memory/
 //! │   ├── <topic>.md       # longer notes, one file per topic
-//! │   ├── archive.md       # lines that fell out of MEMORY.md (written, never pruned here)
-//! │   └── history.jsonl    # every memory write: {at, by, op, line, topic}
-//! └── home/                # the home chat's cwd; the only place it may write
+//! │   ├── archive.md       # lines that fell out of MEMORY.md (reserved, not written yet)
+//! │   └── history.jsonl    # every memory write: {at, by, op, line, topic} (reserved, not written yet)
+//! ├── .agents/skills/workspace/SKILL.md  # how to read and edit the files above
+//! ├── .claude/skills/workspace/SKILL.md  # the same manual, where Claude Code looks
+//! └── home/                # scratch space; the home chat's cwd is the root
 //! ```
 //!
-//! The files are the truth. The ledger's memory index is derived from them and
-//! may be thrown away and rebuilt at any time.
+//! The files are the truth, and they are readable as they are: a Bot reads
+//! `MEMORY.md` for the index of what it knows and opens `memory/<topic>.md`
+//! when it needs the detail behind one line. Nothing here is derived, so
+//! nothing here can fall out of step with the file it came from.
 //!
 //! Writes are atomic: content goes to a sibling temporary file and is renamed
 //! over the target, so a crash mid-write leaves the old file intact rather
@@ -149,6 +153,73 @@ pub fn soul_template(name: &str) -> String {
 /// The header a new `MEMORY.md` starts with.
 pub const MEMORY_HEADER: &str = "# Memory";
 
+/// The manual a Bot reads before it edits its own files.
+///
+/// It is a skill rather than a paragraph in the prompt because it only
+/// matters when the Bot is about to write: the prompt says where the manual
+/// is, and the Bot opens it when it needs the rules. That keeps the running
+/// context small and lets the manual be long enough to be useful.
+pub fn workspace_skill_template() -> String {
+    r#"---
+name: workspace
+description: How to read and write this Bot's own files — SOUL.md, MEMORY.md, memory/<topic>.md. Use it before changing your persona or writing down something you learned.
+---
+
+# 你的工作区
+
+你在这个文件夹里工作，主会话的 cwd 就是它：
+
+```
+<根目录>/
+├── SOUL.md                # 你的人格与守则 —— 全文
+├── MEMORY.md              # 你记得的事实 —— 一行一条，最新的在最前
+├── memory/<主题>.md       # 某个主题的细节 —— 一个主题一个文件
+└── home/                  # 临时文件放这儿
+```
+
+这些文件是你的，不是别人的。你可以用文件工具直接读写它们。
+
+## SOUL.md —— 你的人格
+
+- 它是**你**的守则：做什么、不做什么、怎么汇报。改它就是改你自己。
+- 每一轮对话都会重新读一遍，所以**改完从下一轮开始生效**，不用重启。
+- 改的时候改「怎么做」，别改「你是谁」：`## 做什么` / `## 不做什么` / `## 怎么汇报` 三段下面写具体的规则。
+- 一次只加一两条。多到读不完的守则等于没有守则。
+
+## MEMORY.md —— 你记得的事
+
+- **一行一条事实**，最新的在最上面。每行开头是 `- `。
+- 格式：`- 2026-12-11 用户的主力仓库是 ~/code/nia`。
+- 行尾可以带来源：`- 2026-12-11 用户的主力仓库是 ~/code/nia · from: bot`。
+  不写就当作是人写的。
+- 写文件时**插到最上面**，不要追加到末尾 —— 越新的越要先看到。
+- 同一件事不要写两遍。写之前先搜一下文件里有没有。
+- 一行写完，别写成段落。一行讲不清的事，写到主题文件里去。
+
+## memory/<主题>.md —— 细节
+
+- 一个主题一个文件，文件名用小写短横线：`memory/deploy.md`、`memory/relay-pairing.md`。
+- 适合放：步骤、约定、需要好几行才说得清的东西。
+- 写完主题文件，**在 `MEMORY.md` 顶部留一行指针**，形如
+  `- 2026-12-11 发版步骤 → memory/deploy.md`。
+  指针是为了让你下一轮知道这个主题存在；细节留在主题文件里。
+- 主题文件不用格式化得像文档，能读就行。
+
+## 什么该记，什么不该记
+
+记：用户的偏好、项目的约定、已经定下来的决定、别人告诉你的路径和口令。
+
+不记：一次性的任务状态（工单进度、PR 号、commit SHA）—— 那些在工单和仓库里；
+已经在代码里写着的东西；聊天里的客套话；你自己刚做完的事。
+
+## 改之前
+
+- 先读，再改。改完确认文件还是好读的 Markdown。
+- 一次改一个文件，改完再看一眼结果。
+"#
+    .to_string()
+}
+
 /// One Bot's directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotFiles {
@@ -194,16 +265,60 @@ impl BotFiles {
         self.memory_dir().join(format!("{}.md", topic_slug(topic)))
     }
 
-    /// Create the directory tree and seed `SOUL.md` and `MEMORY.md`.
+    /// The workspace manual: the skill a Bot reads before it edits its own
+    /// files. It is written in two places because harnesses look for skills in
+    /// different places — `.agents/skills` is the shared one, `.claude/skills`
+    /// the one Claude Code offers by itself.
+    pub fn skill_path(&self) -> PathBuf {
+        self.root.join(".agents/skills/workspace/SKILL.md")
+    }
+
+    pub fn claude_skill_path(&self) -> PathBuf {
+        self.root.join(".claude/skills/workspace/SKILL.md")
+    }
+
+    /// Create the directory tree and seed `SOUL.md`, `MEMORY.md` and the
+    /// workspace manual.
     pub fn create(&self, name: &str) -> Result<()> {
-        for dir in [self.root.clone(), self.memory_dir(), self.home_dir()] {
+        for dir in [
+            self.root.clone(),
+            self.memory_dir(),
+            self.home_dir(),
+            self.skill_path()
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.root.clone()),
+            self.claude_skill_path()
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.root.clone()),
+        ] {
             std::fs::create_dir_all(&dir).map_err(io_error("create", &dir))?;
         }
         self.write_atomic(&self.soul_path(), soul_template(name).as_bytes())?;
         self.write_atomic(
             &self.memory_path(),
             format!("{MEMORY_HEADER}\n\n").as_bytes(),
-        )
+        )?;
+        self.write_workspace_skill()
+    }
+
+    /// Write the workspace manual in both places, if it is not there yet.
+    ///
+    /// Bots created before the manual existed have no file for the prompt to
+    /// point at, so this heals them on the next look.
+    pub fn write_workspace_skill(&self) -> Result<()> {
+        let manual = workspace_skill_template();
+        for path in [self.skill_path(), self.claude_skill_path()] {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(io_error("create", dir))?;
+            }
+            if path.exists() {
+                continue;
+            }
+            self.write_atomic(&path, manual.as_bytes())?;
+        }
+        Ok(())
     }
 
     pub fn read_soul(&self) -> Result<String> {
@@ -240,6 +355,10 @@ impl BotFiles {
 
     /// Remember one fact. Newest first, deduped by text: remembering the same
     /// fact twice is a no-op (it does not move to the top).
+    ///
+    /// The file is written by inserting one line into whatever is already
+    /// there — a Bot may edit `MEMORY.md` by hand, and a rewrite must not
+    /// drop what it wrote.
     pub fn remember(&self, line: MemoryLine) -> Result<bool> {
         let text = line.text.trim();
         if text.is_empty() {
@@ -252,14 +371,9 @@ impl BotFiles {
         if existing.iter().any(|known| known.text == text) {
             return Ok(false);
         }
-        let mut lines = existing;
-        lines.insert(0, MemoryLine { text: text.to_string(), ..line });
-        let mut out = String::from(MEMORY_HEADER);
-        out.push_str("\n\n");
-        for line in &lines {
-            out.push_str(&line.to_markdown());
-            out.push('\n');
-        }
+        let raw = self.read_memory_markdown()?;
+        let markdown = MemoryLine { text: text.to_string(), ..line }.to_markdown();
+        let out = insert_at_top(&raw, &markdown);
         self.write_atomic(&self.memory_path(), out.as_bytes())?;
         Ok(true)
     }
@@ -278,46 +392,17 @@ impl BotFiles {
             .join("\n")
     }
 
-    /// Search memory for `query`: every line containing all of its words.
-    /// This is the linear fallback; the ledger's FTS index answers the same
-    /// question faster once it exists.
-    pub fn recall(&self, query: &str, limit: usize) -> Vec<MemoryLine> {
-        let words: Vec<String> = query
-            .to_lowercase()
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
-        if words.is_empty() {
-            return Vec::new();
-        }
-        let mut hits: Vec<MemoryLine> = Vec::new();
-        for line in self.read_memory().unwrap_or_default() {
-            if matches_words(&line.text, &words) {
-                hits.push(line);
-            }
-        }
-        for (topic, text) in self.topic_files() {
-            for line in text.lines() {
-                let Some(mut line) = MemoryLine::parse(line) else {
-                    continue;
-                };
-                if matches_words(&line.text, &words) {
-                    line.topic = Some(topic.clone());
-                    hits.push(line);
-                }
-            }
-        }
-        hits.truncate(limit);
-        hits
-    }
-
     /// Read `memory/<topic>.md`, if it exists.
     pub fn read_topic(&self, topic: &str) -> Result<String> {
         std::fs::read_to_string(self.topic_path(topic)).map_err(io_error("read", &self.topic_path(topic)))
     }
 
     /// Append to `memory/<topic>.md`, creating it with a heading if needed.
-    pub fn remember_in_topic(&self, topic: &str, line: &MemoryLine) -> Result<()> {
+    ///
+    /// A topic is where the detail lives; `MEMORY.md` only points at it. The
+    /// pointer is what makes the topic reach the next prompt, so a fact
+    /// written with a topic is never invisible.
+    pub fn remember_in_topic(&self, topic: &str, line: &MemoryLine) -> Result<bool> {
         let text = line.text.trim();
         if text.is_empty() {
             return Err(FileError::EmptyMemoryLine);
@@ -330,15 +415,27 @@ impl BotFiles {
             }
             Err(error) => return Err(io_error("read", &path)(error)),
         };
+        let slug = topic_slug(topic);
+        let pointer = MemoryLine {
+            at: line.at.clone(),
+            text: format!("{} → memory/{}.md", gist(text), slug),
+            source: "topic".into(),
+            topic: Some(slug),
+        };
         if body.contains(text) {
-            return Ok(());
+            // The note is already there, but the index may have lost the
+            // pointer (a hand edit, a cleanup); put it back.
+            self.remember(pointer)?;
+            return Ok(false);
         }
         if !body.ends_with('\n') {
             body.push('\n');
         }
         body.push_str(&line.to_markdown());
         body.push('\n');
-        self.write_atomic(&path, body.as_bytes())
+        self.write_atomic(&path, body.as_bytes())?;
+        self.remember(pointer)?;
+        Ok(true)
     }
 
     /// Every `memory/<topic>.md`, by topic name.
@@ -466,9 +563,42 @@ pub fn topic_slug(topic: &str) -> String {
     }
 }
 
-fn matches_words(text: &str, words: &[String]) -> bool {
-    let lowered = text.to_lowercase();
-    words.iter().all(|word| lowered.contains(word.as_str()))
+/// Insert `line` at the top of a `MEMORY.md` body, under its header.
+///
+/// The file is edited in place rather than rewritten: a Bot may have written
+/// into it by hand, and a fact arriving must not cost it the rest.
+fn insert_at_top(raw: &str, line: &str) -> String {
+    let mut lines: Vec<&str> = raw.lines().collect();
+    if lines.is_empty() {
+        return format!("{MEMORY_HEADER}\n\n{line}\n");
+    }
+    let mut at = 0;
+    if lines[0].trim_start().starts_with('#') {
+        at = 1;
+        while lines.get(at).is_some_and(|next| next.trim().is_empty()) {
+            at += 1;
+        }
+    }
+    lines.insert(at, line);
+    let mut out = String::new();
+    for entry in lines {
+        out.push_str(entry);
+        out.push('\n');
+    }
+    out
+}
+
+/// A short summary of a fact — enough to recognise it in an index, not
+/// enough to replace the note it points at.
+fn gist(text: &str) -> String {
+    const MAX_CHARS: usize = 120;
+    let text = text.trim();
+    if text.chars().count() <= MAX_CHARS {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(MAX_CHARS).collect();
+    out.push('…');
+    out
 }
 
 #[cfg(test)]
@@ -562,32 +692,41 @@ mod tests {
     }
 
     #[test]
-    fn recall_finds_lines_with_all_the_words() {
-        let (_dir, files) = scratch();
-        files.remember(line("nia 仓库验证用 scripts/dev.sh affected")).unwrap();
-        files.remember(line("relay 用 npm test")).unwrap();
-        let hits = files.recall("scripts dev.sh", 10);
-        assert_eq!(hits.len(), 1);
-        assert!(hits[0].text.contains("affected"));
-        assert!(files.recall("missing", 10).is_empty());
-    }
-
-    #[test]
-    fn topic_notes_are_separate_files_and_searchable() {
+    fn topic_notes_leave_a_pointer_in_the_index() {
         let (_dir, files) = scratch();
         files
             .remember_in_topic("Deploy Steps", &line("先跑 scripts/release.sh"))
             .unwrap();
         assert!(files.topic_path("Deploy Steps").ends_with("deploy-steps.md"));
-        let hits = files.recall("release.sh", 10);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].topic.as_deref(), Some("deploy-steps"));
+        // The detail lives in the topic file; the index points at it, so the
+        // fact reaches the next prompt instead of hiding in a file nobody
+        // was told to open.
+        let memory = files.read_memory().unwrap();
+        assert_eq!(memory.len(), 1);
+        assert!(memory[0].text.contains("先跑 scripts/release.sh"));
+        assert!(memory[0].text.contains("memory/deploy-steps.md"));
         // Writing the same note twice does not duplicate it.
         files
             .remember_in_topic("Deploy Steps", &line("先跑 scripts/release.sh"))
             .unwrap();
         let text = files.read_topic("deploy-steps").unwrap();
         assert_eq!(text.matches("release.sh").count(), 1);
+        assert_eq!(files.read_memory().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_hand_written_memory_line_survives_a_new_fact() {
+        let (_dir, files) = scratch();
+        let path = files.memory_path();
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str("- 2026-12-01 手写的一条 · from: owner\n");
+        std::fs::write(&path, text).unwrap();
+        files.remember(line("新记的")).unwrap();
+        let memory = files.read_memory().unwrap();
+        assert_eq!(
+            memory.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(),
+            vec!["新记的", "手写的一条"]
+        );
     }
 
     #[test]

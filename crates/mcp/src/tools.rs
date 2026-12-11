@@ -55,7 +55,6 @@ pub const BOT_TICKET_LIST: &str = "bot_ticket_list";
 pub const BOT_TICKET_GET: &str = "bot_ticket_get";
 pub const BOT_PROJECT_LIST: &str = "bot_project_list";
 pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
-pub const BOT_MEMORY_RECALL: &str = "bot_memory_recall";
 
 /// The Bot tool definitions, appended to the catalog and filtered out for
 /// every other chat.
@@ -121,26 +120,14 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_MEMORY_REMEMBER,
-            description: "Write one durable fact about how this Bot's work goes — a preference the person stated, a project's quirk, a lesson from a failed run. One fact per call, phrased so it still makes sense in a month. Pass `topic` for a subject worth its own page (`release`, `testing`); omit it for the index line. Do not store what the ticket or the code already records.",
+            description: "Write one durable fact about how this Bot's work goes — a preference the person stated, a project's quirk, a lesson from a failed run. One fact per call, phrased so it still makes sense in a month. It goes to the top of `MEMORY.md`, the index that is loaded into every later session. With `topic` the fact goes to `memory/<topic>.md` and an index line pointing at that file is left in `MEMORY.md`. This is the shortcut, not the only way: `SOUL.md`, `MEMORY.md` and `memory/<topic>.md` are the Bot's own files and it may edit them with its file tools. Do not store what the ticket or the code already records.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "description": "One fact, under 500 characters." },
-                    "topic": { "type": "string", "description": "A short slug for a topic page, e.g. `release`." }
+                    "text": { "type": "string", "description": "One fact, one line — at most 500 characters. Longer goes in a topic file." },
+                    "topic": { "type": "string", "description": "A short slug for a topic page, e.g. `release`. The detail goes there; `MEMORY.md` keeps the pointer." }
                 },
                 "required": ["text"]
-            }),
-        },
-        ToolDef {
-            name: BOT_MEMORY_RECALL,
-            description: "Search this Bot's memory index for facts matching the words. Use it before asking the person something they may have told you before.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "description": "Default 10, max 50." }
-                },
-                "required": ["query"]
             }),
         },
     ]
@@ -1310,7 +1297,7 @@ impl Tools {
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
                 BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
-                | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_MEMORY_RECALL => is_bot,
+                | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER => is_bot,
                 mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL => has_pool,
                 _ => true,
             })
@@ -1383,7 +1370,6 @@ impl Tools {
             BOT_TICKET_GET => self.bot_ticket_get(args).await,
             BOT_PROJECT_LIST => self.bot_project_list().await,
             BOT_MEMORY_REMEMBER => self.bot_memory_remember(args).await,
-            BOT_MEMORY_RECALL => self.bot_memory_recall(args).await,
             other => anyhow::bail!("unknown tool: {other}"),
         }
     }
@@ -1549,24 +1535,6 @@ impl Tools {
             .await
     }
 
-    async fn bot_memory_recall(&self, args: Value) -> anyhow::Result<Value> {
-        let bot_id = self.bot_id()?;
-        let query = args
-            .get("query")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("query is required"))?;
-        let limit = args
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(10)
-            .clamp(1, 50);
-        self.bot_call(
-            nia_rpc::methods::BOT_MEMORY_RECALL,
-            json!({ "botId": bot_id, "query": query, "limit": limit }),
-        )
-        .await
-    }
-
     pub fn has(&self, name: &str) -> bool {
         matches!(name, NIA_DISCOVER | NIA_CALL) || self.list().iter().any(|t| t.name == name)
     }
@@ -1650,7 +1618,7 @@ impl Tools {
             // large enough that inlining seven more bodies overflows the
             // test harness's thread stack.
             BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
-            | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_MEMORY_RECALL
+            | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER
                 if self.is_bot() =>
             {
                 return Box::pin(self.bot_tool(name, args))

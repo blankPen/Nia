@@ -92,28 +92,15 @@ async fn a_bot_is_made_kept_and_found_again() {
         "{fetched}"
     );
 
-    // What it's told to remember is in `MEMORY.md` and comes back.
+    // What it's told to remember lands in `MEMORY.md`.
     rpc.call(
         "BotMemoryRemember",
         json!({ "botId": id, "text": "relay 的测试用 node --test" }),
     )
     .await
     .unwrap();
-    let recalled: Value = rpc
-        .call(
-            "BotMemoryRecall",
-            json!({ "botId": id, "query": "relay" }),
-        )
-        .await
-        .unwrap();
-    assert!(
-        recalled["lines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|l| l.as_str().unwrap_or_default().contains("node --test")),
-        "{recalled}"
-    );
+    let memory = std::fs::read_to_string(root.join("MEMORY.md")).unwrap();
+    assert!(memory.contains("node --test"), "{memory}");
 
     // Built again on the same dir: the Bot, its persona and its memory stay.
     drop(rpc);

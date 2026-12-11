@@ -5103,44 +5103,14 @@ impl RpcService for EngineRpc {
                     topic: None,
                 };
                 let stored = match params.get("topic").and_then(serde_json::Value::as_str) {
-                    Some(topic) if !topic.trim().is_empty() => {
-                        files
-                            .remember_in_topic(topic.trim(), &line)
-                            .map_err(|error| RpcError::Failed(error.to_string()))?;
-                        true
-                    }
+                    Some(topic) if !topic.trim().is_empty() => files
+                        .remember_in_topic(topic.trim(), &line)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?,
                     _ => files
                         .remember(line)
                         .map_err(|error| RpcError::Failed(error.to_string()))?,
                 };
                 RpcReply::value(&serde_json::json!({ "stored": stored }))
-            }
-            methods::BOT_MEMORY_RECALL => {
-                let deps = self.bot_deps()?;
-                let bot_id = bot_str(&params, "botId")?;
-                self.bot_scope(&bot_id)?;
-                let bot = deps
-                    .bot
-                    .store()
-                    .bot(&bot_id)
-                    .map_err(|error| RpcError::Failed(error.to_string()))?
-                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
-                let query = bot_str(&params, "query")?;
-                let limit = params
-                    .get("limit")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(10)
-                    .clamp(1, 50) as usize;
-                let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
-                let lines: Vec<String> = files
-                    .recall(&query, limit)
-                    .into_iter()
-                    .map(|line| match line.topic {
-                        Some(topic) => format!("{} (memory/{topic}.md)", line.text),
-                        None => line.text,
-                    })
-                    .collect();
-                RpcReply::value(&serde_json::json!({ "lines": lines }))
             }
             methods::CANCEL_TICKET
             | methods::RETRY_TICKET

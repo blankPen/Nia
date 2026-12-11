@@ -4243,6 +4243,9 @@ impl Inner {
             .clone()?;
         let bot = host.store().bot_for_home_chat(chat_id).ok().flatten()?;
         let files = nia_bot::BotFiles::new(host.folder(&bot.folder));
+        // Bots made before the workspace manual existed have no file for the
+        // prompt to point at; write it on the way past.
+        let _ = files.write_workspace_skill();
         Some(crate::bot::prompt::persona_block(&bot, &files))
     }
 
