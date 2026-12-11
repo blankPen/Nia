@@ -27,6 +27,9 @@ env NIA_DATA_DIR=/Users/pz/.nia NIA_IPC_PORT=28654 NIA_CACHE_ROOT=/Volumes/Data2
 | `target/debug/nia-engine` | 12-11 00:21 | 同上 |
 | dev app 进程 | 12-11 00:42 起 | 端口 28873，数据 `~/.nia-staging-walk`，日志 `/tmp/walk-app.log` |
 
+桌面端的 Luau 是热重载的（`apps/zgx/src/main.rs` 的 `ui_dir()` 在非安装版指向源码目录），
+所以只改 `apps/zgx/ui/**` 不用重编；改了 `apps/zgx/src/**` 或 `crates/**` 才要重编。
+
 重编后要更新这张表，别对着旧 build 讨论。重编命令：
 
 ```bash
@@ -114,8 +117,8 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
 | 步骤 | 结果 | 证据 |
 | --- | --- | --- |
 | 0 起隔离实例 | 过 | app 自己起引擎，`nia-zgx: engine: connected`；引擎打的是 `~/.nia-staging-walk/workspace/bots.sqlite3`（**main 的新 store_root 生效**，旧数据被采纳） |
-| 1 建 Bot 弹窗 | **未重走**（屏幕锁定中断） | 由 `bots_wizard.test.luau` 的「one dialog holds the whole Bot」「a template fills the persona in」覆盖，14/14 过 |
-| 1b Bot 设置页 | **未重走**（同上） | 由 `bots_settings.test.luau` 覆盖，随 `bots:` 那 14 条一起过 |
+| 1 建 Bot 弹窗 | 过（补走，见下节） | 侧边栏 Bots 区的「+」→ 单弹窗 → 填名字「临时验收」→ 创建 → 侧边栏多出第三张卡，主会话自动打开 |
+| 1b Bot 设置页 | 过（补走，见下节） | 右栏「设置」页四组齐全；最小宽度下卡片与行不折行、灵魂编辑框有边距 |
 | 2 主会话 | 过 | 打开就是「走查管家」的主会话，历史、工单回报卡片都在；侧边栏与顶栏都不给关 |
 | 3 开单 | 未重开（复用 12-10 的 tk-1） | 账本里 `tk-1` 仍是 `done`，见下「看板」 |
 | 4 看板 | 过 | `工单` → 看板：「完成」组 1 条 `tk-1 · 在 README.md 末尾追加一行 hello from the bot`，行尾「打开」 |
@@ -125,6 +128,32 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
 没走到的两步（新建 Bot 弹窗、Bot 设置面板）原因只有一个：走查途中 macOS 锁屏，
 `IOConsoleLocked=Yes`，cua-driver 对锁屏期间的窗口一律拒绝输入（不是 app 的问题）。
 解锁后按 §1／§1b 补走那两屏即可，其余结论不受影响。
+
+## 走查结果（2026-12-11 补走 §1／§1b，在日常用的 dev app 上）
+
+解锁后用 cua-driver 在 bot-phase1 的 dev app（`target/release/nia-zgx main`，引擎在 28871、
+数据 `~/.nia-staging`）上把 §1 与 §1b 真点了一遍。截图存在 `/tmp/walk-shots/`（不入库，
+见下面「截图」一节）。Luau 侧是热重载的，所以这几屏看到的就是当前源码。
+
+| 步骤 | 结果 | 证据 |
+| --- | --- | --- |
+| 1 新建 Bot 向导 | 过 | 侧边栏 Bots 区（`screens/bots/section.luau`）行尾的「+」→ 弹「新建 Bot」单弹窗：名字、「它是谁，负责做什么」、智能体（Claude Code）、电脑（这台 Mac）、模板；填名字「临时验收」→ 创建 → 对话框关掉，侧边栏多出第三张卡「临时验收」，并自动打开它的主会话（首条 agent 消息自报文件夹 `~/.nia-staging/workspace/bots/lin-shi-yan-shou/`）。**六步能走完、最后建出 Bot** |
+| 1b 设置页（宽） | 过 | 右栏「设置」页：卡片（36pt 图标 + 名字）、智能体 / 计划 / 事项 / 灵魂与记忆 / 访问权限 / 通知六组、底部红色「删掉这个 Bot」 |
+| 1b 设置页（最小宽 760） | 过（三处毛病都已修） | 卡片名字单行渐隐、头像与名字同行齐平（`181d7fb4`）；四组控件都留在名字那一行；灵魂编辑区展开后四边留白（`08-soul-editor-tall.png`）。回归用例 `bots_settings.test.luau` 的「at its least width the card and its rows hold」在 360 宽下钉住这三条 |
+| 删除一个 Bot | 过 | 走完 §1 建的「临时验收」经右栏「删掉这个 Bot」→ 确认框「删掉这个 Bot？」→「删除」→ 无报错，账本里这一行没了、`workspace/bots/lin-shi-yan-shou/` 目录也删了（之前 `ds/dialog.luau` 只收函数、Bot 两处传 State，点确认会报 `attempt to call a State value`，已由 `56cf5761` 修掉） |
+
+### 新发现（只记，没改代码）
+
+1. **「事项」两行的说明文字被右侧下拉框切掉**。窗口压到最小宽（面板贴 360）时，
+   「同时最多跑几张工单。每张都」「最多几张工单开着；到了就不」被硬截断，面板拉宽才完整。
+   代码在 `apps/zgx/ui/screens/bots/settings_tab.luau:293-323`（两行都写了 `truncate = true`），
+   描述走 `apps/zgx/ui/ds/settings.luau:501-502` 的 `FadeText`，而控件在 `settings.luau:600-604`
+   是独立的 `shrink = 0` 行 —— **描述列没有为控件留宽度**，文字伸到下拉框底下。
+   在 360 宽下量：说明文字宽 497px、起点 x=73，越过了下拉框所在的 237。
+   现有回归用例只断言控件自己的位置（`control_x + control_w <= 344`），抓不到这个截断。
+   同类写法还有 `screens/settings/*.luau`、`screens/panel/home.luau`、`screens/plugins/*.luau`。
+2. 面板内容比视口高时，面板自身不滚（要用侧边栏滚轮才动）—— 这条**不成立**，是先前
+   截图时把坐标落在面板外的空白处，重走一遍后能正常滚。
 
 ## 走查结果（2026-12-10，dev 版）
 
@@ -166,6 +195,9 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
 走查过程的截图（`01-dev-app-bot-chat.png` … `07-bots-list-created.png`）拍的是**六步向导那版界面**，
 单弹窗重排后已过时，因此没有进仓库，也没留 `.gitignore` 条目（目录已删）。要看界面请按本文
 §1／§1b 在 dev 版里走一遍；需要留证据时再拍。
+
+2026-12-11 补走 §1／§1b 的截图在 `/tmp/walk-shots/`（`01-wizard-empty.png` 起的 20 张，
+含最小宽下的裁切放大件），同样不入库；仓库里不放图片。
 
 ## 与方案的三处偏差
 
