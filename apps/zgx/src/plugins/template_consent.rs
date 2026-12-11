@@ -12,7 +12,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use serde_json::{Value as Json, json};
 use zgx_desktop::{WindowContext, WindowHandle, WindowOptions};
@@ -24,10 +23,6 @@ use crate::engine;
 
 /// The window, in points: the plugins' sheet's.
 const SIZE: (f64, f64) = (460., 540.);
-/// While who signed it is still being looked up: how often, how many times.
-const RECHECK: Duration = Duration::from_millis(1000);
-const RECHECKS: u32 = 10;
-
 struct Open {
     window: WindowHandle,
     /// The package shown, by its waiting name.
@@ -56,13 +51,7 @@ fn record(item: Option<&Json>, busy: bool, error: Option<&str>) -> Value {
     Value::record(fields)
 }
 
-/// Whether who signed it is still being looked up.
-fn checking(item: &Json) -> bool {
-    item["author"]["kind"] == "unknown" && item["author"]["reason"].as_str().is_some_and(|r| r.starts_with("Checking"))
-}
-
-/// Looks the package up again and shows it (and again, while who signed it
-/// is still being checked).
+/// Looks the package up and shows it.
 fn fetch(shared: Shared, last: Last, pending: String, generation: Rc<Cell<u64>>, error: Option<String>) {
     let at = generation.get();
     // Keeping a template in preview: what it is now, read here.
@@ -73,24 +62,15 @@ fn fetch(shared: Shared, last: Last, pending: String, generation: Rc<Cell<u64>>,
         return;
     }
     engine::get().spawn(async move {
-        for attempt in 0..=RECHECKS {
-            let list = crate::auth::after_setup(|| async { engine::get().call("ListTemplates", json!({})).await }).await;
-            if generation.get() != at {
-                return;
-            }
-            let item = list.ok().and_then(|l| {
-                l["pending"].as_array().and_then(|all| all.iter().find(|p| p["pending"] == pending.as_str()).cloned())
-            });
-            shared.set(record(item.as_ref(), false, error.as_deref()));
-            *last.borrow_mut() = item.clone();
-            if !item.as_ref().is_some_and(checking) || attempt == RECHECKS {
-                return;
-            }
-            zgx::timer::sleep(RECHECK).await;
-            if generation.get() != at {
-                return;
-            }
+        let list = crate::auth::after_setup(|| async { engine::get().call("ListTemplates", json!({})).await }).await;
+        if generation.get() != at {
+            return;
         }
+        let item = list.ok().and_then(|l| {
+            l["pending"].as_array().and_then(|all| all.iter().find(|p| p["pending"] == pending.as_str()).cloned())
+        });
+        shared.set(record(item.as_ref(), false, error.as_deref()));
+        *last.borrow_mut() = item.clone();
     });
 }
 
@@ -110,10 +90,15 @@ fn keep_item(id: &str) -> Option<Json> {
     let t = super::live::installed(&root).into_iter().find(|t| t.id == id)?;
     let dir = root.join(id);
     let files = super::live::files(&dir, |rel| !super::live::template_meta(rel) && !super::live::never_templated(rel)).len();
+    // Who made it, as far as anyone can tell: yours (or an agent's, on
+    // this device), else whoever sent it.
     let author = match &t.imported {
         Some(imported) => imported["author"].clone(),
-        None => json!({ "kind": "unknown", "reason": "Made on this device, by you or an agent." }),
+        None => json!({ "kind": "you" }),
     };
+    // Its signing key (none for a template made here): what the sheet reads
+    // to say whether anything stands behind it.
+    let key = t.imported.as_ref().map(|i| i["key"].clone()).unwrap_or_else(|| json!(""));
     Some(json!({
         "keep": id,
         "id": id,
@@ -123,6 +108,7 @@ fn keep_item(id: &str) -> Option<Json> {
         "files": files,
         "hash": super::preview::digest(&dir),
         "author": author,
+        "key": key,
     }))
 }
 

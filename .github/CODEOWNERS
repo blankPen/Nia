@@ -3,16 +3,17 @@
 # Enforced by the "Protect main" ruleset's "require review from Code Owners".
 #
 # Workflows, composite actions, and this file itself.
-/.github/ @SinaKhalili @wingleeio
+/.github/ @blankPen
 
 # Scripts the workflows run to plan, admit, and gate CI.
-/scripts/ci/ @SinaKhalili @wingleeio
+/scripts/ci/ @blankPen
 
 # Release packaging: these run in the jobs that hold the Apple signing and
 # notarization credentials, and produce the artifacts users install.
-/scripts/package-linux.sh @SinaKhalili @wingleeio
-/scripts/package-windows.ps1 @SinaKhalili @wingleeio
-/scripts/ios/ @SinaKhalili @wingleeio
+/scripts/package-linux.sh @blankPen
+/scripts/package-windows.ps1 @blankPen
+/scripts/ios/ @blankPen
 
-# Reads the Android release keystore (NIA_ANDROID_KEYSTORE*).
-/apps/android/app/build.gradle.kts @SinaKhalili @wingleeio
+# Reads the Android release keystore (NIA_ANDROID_KEYSTORE,
+# NIA_ANDROID_KEYSTORE_PASSWORD, NIA_ANDROID_KEY_ALIAS, NIA_ANDROID_KEY_PASSWORD).
+/apps/android/app/build.gradle.kts @blankPen

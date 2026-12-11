@@ -1,0 +1,20 @@
+{
+  "skills": {
+    "rust-best-practices": {
+      "computedHash": "98f6198b1bc00ccd4d81bfee80c496b43d4dbea4b4ce0635aa539b4351d103bb",
+      "source": "../../../../../tmp/skillcmp/morganlinton_BeautifulRust/BeautifulRust-main",
+      "sourceType": "local"
+    },
+    "rust-port": {
+      "computedHash": "b125be23ffeac1c4b67d018282f60acee159a228a83d6aebfc4848dd3d3c2efa",
+      "source": "../../../../../tmp/skillcmp/morganlinton_BeautifulRust/BeautifulRust-main",
+      "sourceType": "local"
+    },
+    "rust-review": {
+      "computedHash": "cfdcb4748dcfa700a8007cc52469cc8bf879dadbc020799fe05d13262dd62ec3",
+      "source": "../../../../../tmp/skillcmp/morganlinton_BeautifulRust/BeautifulRust-main",
+      "sourceType": "local"
+    }
+  },
+  "version": 2
+}

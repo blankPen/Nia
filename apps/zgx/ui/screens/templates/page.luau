@@ -3,7 +3,7 @@
 -- Settings → Plugins is (screens/plugins/page), both through
 -- ds.Settings.Catalog: the same search, tabs, card of rows and empty states.
 -- Its tabs are what's installed (Nia's own, built in, first; yours; and
--- others', imported, each by who signed it) and what's yours. Every row's
+-- others', imported, each by where it came from) and what's yours. Every row's
 -- preview is drawn from its template's colours (src/plugins/looks.rs): a
 -- swatch of each appearance it changes, or the default's.
 --
@@ -15,12 +15,12 @@
 -- Nia's consent window (its own window: nothing here can allow it). One
 -- from a package is checked where it came from for a newer version as the
 -- page opens (the engine checks every few hours too); a row with one says
--- so and has Update. One whose maker Nia can't vouch for says
--- Unverified beside its version, and where it came from under its name.
+-- so and has Update. One that isn't signed says Unverified beside its
+-- version, and where it came from under its name.
 --
 -- Each row is its template's as the list changes: its colours' preview, its
--- name and version, who made it and how it stands (in use, broken with why,
--- made for an earlier Nia), Use (or "In use") and a ⋯ menu of its folder,
+-- name and version, whether it's signed and how it stands (in use, broken
+-- with why, made for an earlier Nia), Use (or "In use") and a ⋯ menu of its folder,
 -- Duplicate and Delete. Nia's own can't be deleted. What's at a row's end
 -- swaps only when the template's use does.
 --
@@ -53,25 +53,31 @@ local install_busy = ui.state("templates_install_busy", false)
 local updating = ui.state("templates_updating", nil :: string?)
 local checked_at = ui.state("templates_checked_at", 0)
 
--- Its maker can't be vouched for: someone else's, signed by a key Nia
--- doesn't know (as a plugin's: words.unverified).
+-- Its files aren't signed (or don't match the signature): Nia can't vouch
+-- for them (as a plugin's: words.unverified).
 local function unverified(t: any): boolean
-	return not t.builtin and t.imported ~= nil and words.unverified(t.imported)
+	if t.builtin or t.imported == nil then
+		return false
+	end
+	local imported = t.imported
+	if imported.signature then
+		return words.unverified(imported)
+	end
+	-- (Imported before signatures were said so: an empty key is unsigned.)
+	return imported.key == nil or imported.key == ""
 end
 
+-- Who made it, as far as anyone can tell: Nia's, yours, or someone else's
+-- (never a name: there is no directory to ask).
 local function author(t: state.Template): string
 	if t.builtin then
 		return ui.t("templates.page.author.nia"):get()
 	elseif state.yours(t) then
 		return ui.t("templates.page.author.you"):get()
 	end
-	local signed = t.imported and t.imported.author
-	if signed then
-		return if signed.kind == "verified" and signed.username
-			then ui.t("templates.page.author.verified", { username = signed.username }):get()
-			else words.from(t.imported and t.imported.source) or ui.t("templates.page.author.unknown"):get()
-	end
-	return ui.t("templates.page.author.named", { name = tostring(t.author) }):get()
+	-- (Its manifest's own name for its maker isn't a thing Nia can check,
+	-- so it isn't said.)
+	return (t.imported and words.from(t.imported.source)) or ui.t("templates.page.author.other"):get()
 end
 
 -- What a template's row says under its name.

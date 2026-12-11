@@ -1,5 +1,5 @@
 //! One plugin folder → what it is (manifest, files, hash, signature) and the
-//! list item the app sees. No network: authors come in resolved.
+//! list item the app sees. No network: who made it isn't looked up.
 
 use std::path::{Path, PathBuf};
 
@@ -11,9 +11,11 @@ use super::manifest::{MANIFEST_FILE, Manifest, McpSpec, ToolSpec, UiSpec, check_
 use super::signing::{FileHashes, SigCheck, check, content_hash};
 use super::status::{Author, Decision, Facts, State, Status, Verdict, decide};
 
-pub const UNSIGNED: &str = "It isn't signed";
-pub const FILES_DIFFER: &str = "Its files don't match its signature";
-pub const BAD_SIGNATURE: &str = "Its signature doesn't check out";
+/// How a plugin's signature stands, as the app sees it.
+pub const SIGNED: &str = "signed";
+pub const UNSIGNED: &str = "unsigned";
+pub const FILES_DIFFER: &str = "files_differ";
+pub const BAD_SIGNATURE: &str = "bad_signature";
 
 /// A plugin folder, read and hashed.
 #[derive(Debug, Clone)]
@@ -47,14 +49,14 @@ impl Inspected {
             .unwrap_or(&self.folder)
     }
 
-    /// Who made it, as far as the signature alone tells.
-    /// `Err(key)` = it checks out and `key` needs looking up.
-    pub fn signature_author(&self) -> Result<Author, String> {
+    /// How its signature stands: `signed`, `unsigned`, `files_differ` or
+    /// `bad_signature`.
+    pub fn signature(&self) -> &'static str {
         match &self.sig {
-            SigCheck::Unsigned => Ok(Author::unknown(UNSIGNED)),
-            SigCheck::FilesDiffer => Ok(Author::unknown(FILES_DIFFER)),
-            SigCheck::BadSignature => Ok(Author::unknown(BAD_SIGNATURE)),
-            SigCheck::Valid(key) => Err(key.clone()),
+            SigCheck::Unsigned => UNSIGNED,
+            SigCheck::FilesDiffer => FILES_DIFFER,
+            SigCheck::BadSignature => BAD_SIGNATURE,
+            SigCheck::Valid(_) => SIGNED,
         }
     }
 }
@@ -143,7 +145,11 @@ pub struct PluginItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
     pub hash: String,
-    pub author: Author,
+    /// How its signature stands: `signed`, `unsigned`, `files_differ` or
+    /// `bad_signature`.
+    pub signature: String,
+    /// Whether you may claim it as yours (sign it with this device's key).
+    pub claimable: bool,
     pub own: bool,
     pub status: Status,
     pub permissions: Vec<String>,
@@ -216,6 +222,9 @@ pub struct Entry {
     pub verdict: Verdict,
     /// Its capability record.
     pub record: serde_json::Value,
+    /// Who made it, as far as the signature alone tells: this device's own,
+    /// Nia's, or someone else's.
+    pub author: Author,
 }
 
 impl Entry {
@@ -238,7 +247,7 @@ impl Entry {
         Facts {
             broken: self.item.status == Status::Broken,
             asked: &self.item.permissions,
-            author: &self.item.author,
+            author: &self.author,
             key: self.key(),
             hash: &self.item.hash,
             record: &self.record,
@@ -266,6 +275,15 @@ pub fn entry(inspected: Inspected, author: Author, state: &State) -> Entry {
         },
         decision,
     );
+    // Claimable: it isn't this device's own, and nobody else's signature
+    // stands behind it — unsigned, or signed by a key that is this
+    // device's. Files that don't match their signature aren't claimed.
+    let claimable = !own
+        && match &inspected.sig {
+            SigCheck::Valid(_) => matches!(author, Author::You),
+            SigCheck::Unsigned => true,
+            SigCheck::FilesDiffer | SigCheck::BadSignature => false,
+        };
     let item = PluginItem {
         id: id.clone(),
         name: manifest
@@ -278,7 +296,8 @@ pub fn entry(inspected: Inspected, author: Author, state: &State) -> Entry {
         entry: manifest.map(|m| m.entry.clone()).unwrap_or_default(),
         snapshot: None,
         hash: inspected.hash.clone(),
-        author,
+        signature: inspected.signature().to_owned(),
+        claimable,
         own,
         status: verdict.status,
         permissions,
@@ -303,6 +322,7 @@ pub fn entry(inspected: Inspected, author: Author, state: &State) -> Entry {
         inspected,
         verdict,
         record,
+        author,
     }
 }
 
@@ -313,6 +333,7 @@ pub fn builtin_entry(inspected: Inspected, off: bool) -> Entry {
     let mut entry = entry(inspected, Author::Nia, &State::default());
     entry.item.builtin = true;
     entry.item.own = false;
+    entry.item.claimable = false;
     if entry.item.status != Status::Broken {
         entry.item.status = if off { Status::Off } else { Status::On };
         entry.item.allowed = entry.item.permissions.clone();
@@ -413,17 +434,50 @@ mod tests {
             again.hash, first.hash,
             "signing doesn't change the content hash"
         );
-        assert_eq!(again.signature_author(), Err(key.public()));
+        assert_eq!(again.signature(), SIGNED);
 
         std::fs::write(dir.join("extra.luau"), "x").unwrap();
         let tampered = inspect(&dir, true);
         assert_eq!(tampered.sig, SigCheck::FilesDiffer);
-        assert_eq!(
-            tampered.signature_author(),
-            Ok(Author::unknown(FILES_DIFFER))
-        );
-        let entry = entry(tampered, Author::unknown(FILES_DIFFER), &State::default());
+        assert_eq!(tampered.signature(), FILES_DIFFER);
+        let entry = entry(tampered, Author::Other, &State::default());
         assert_eq!(entry.item.status, Status::Pending);
         assert_eq!(entry.item.name, "Focus");
+        assert_eq!(entry.item.signature, FILES_DIFFER);
+        // Signed by someone else: not yours to claim.
+        assert!(!entry.item.claimable);
+    }
+
+    #[test]
+    fn plugins_entry_signature_and_claimable() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = write_plugin(root.path(), "focus", manifest("focus"));
+        let (key, _) = SigningKey::generate().unwrap();
+        let first = inspect(&dir, true);
+        assert_eq!(first.signature(), UNSIGNED);
+        // Unsigned: you may claim it as yours.
+        let unsigned = entry(first.clone(), Author::Other, &State::default());
+        assert_eq!(unsigned.item.signature, UNSIGNED);
+        assert!(unsigned.item.claimable);
+
+        let signed = key.sign_manifest(&first.manifest.as_ref().unwrap().raw, &first.files);
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            serde_json::to_vec(&signed).unwrap(),
+        )
+        .unwrap();
+        let again = inspect(&dir, true);
+        // Signed by another key: not yours to claim.
+        let other = entry(again.clone(), Author::Other, &State::default());
+        assert_eq!(other.item.signature, SIGNED);
+        assert!(!other.item.claimable);
+        // Signed by this device's own key: yours to claim.
+        let mine = entry(again.clone(), Author::You, &State::default());
+        assert!(mine.item.claimable);
+
+        // One of Nia's own: never claimable.
+        let builtin = builtin_entry(again, false);
+        assert_eq!(builtin.item.signature, SIGNED);
+        assert!(!builtin.item.claimable);
     }
 }

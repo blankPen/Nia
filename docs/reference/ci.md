@@ -72,7 +72,7 @@ by manual dispatch. It runs these jobs in order:
 3. **The suites** all start together. Each is a reusable workflow:
    `zgx-tests.yml` (macOS and Linux), `ui-tests.yml` (Linux core tests),
    `windows.yml`, `macos.yml` (macOS and iOS), `voice-tests.yml`,
-   `android.yml`, `preview-tests.yml`, `linux-installer.yml` and
+   `android.yml`, `linux-installer.yml` and
    `cursor-compatibility.yml`.
 4. **Full CI result** passes when no selected suite failed or was cancelled.
 

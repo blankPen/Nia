@@ -10,7 +10,6 @@ members = [
     "crates/term",
     "crates/term-link",
     "crates/theme",
-    "crates/audio",
     "crates/proto",
     "crates/bot",
     "crates/preview",
@@ -39,7 +38,7 @@ members = [
 ]
 
 [workspace.package]
-version = "3.7.0"
+version = "3.8.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -52,7 +51,6 @@ nia-veil = { path = "crates/veil" }
 nia-term = { path = "crates/term" }
 nia-term-link = { path = "crates/term-link" }
 nia-voice-media = { path = "crates/voice-media" }
-nia-audio = { path = "crates/audio" }
 nia-bot = { path = "crates/bot" }
 nia-proto = { path = "crates/proto" }
 nia-preview = { path = "crates/preview" }

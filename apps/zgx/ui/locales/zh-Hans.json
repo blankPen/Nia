@@ -3356,6 +3356,11 @@
     }
   },
   "plugins": {
+    "signature": {
+      "unsigned": "未签名",
+      "files_differ": "文件已更改",
+      "bad_signature": "签名无法通过验证"
+    },
     "words": {
       "place": {
         "window": "窗口",
@@ -3519,12 +3524,6 @@
           "detail": "让它的窗口和你的智能体可以从你的任何设备使用它。它只会做你另外允许的事。"
         }
       },
-      "author": {
-        "nia": "由 Nia 制作",
-        "you": "由你制作",
-        "verified": "由 @{username} 制作",
-        "unknown": "作者未知"
-      },
       "about": {
         "failed": "已停止运行：{reason}",
         "broken": "无法载入。",
@@ -3624,11 +3623,7 @@
       "setup_body": "选择工作空间后，你的插件会立即加载。"
     },
     "consent": {
-      "made_by_you": "由你制作",
-      "made_by": "由 @{username} 制作",
-      "unknown_author": "作者未知",
       "tampered_why": "你允许后它发生了更改，因此不会运行。请移除它，或从原来的来源重新安装。",
-      "unknown_why": "Nia 无法确定制作者。仅在信任来源时允许。",
       "nothing": "无需授权",
       "asks_nothing": "除了在自己的空间中运行外，它没有请求其他权限。",
       "allow_title": "允许 {name}？",
@@ -3639,9 +3634,10 @@
       "not_now": "暂不",
       "allow": "允许",
       "on_device": "在 {device} 上",
-      "unverified_why": "Nia 无法确认它的作者。只有在你信任它的来源时才允许。",
-      "unverified_why_from": "Nia 无法确认它的作者。只有在你信任它的来源时才允许：{where}。",
-      "made_on_your_device": "由你的另一台设备制作",
+      "unverified_why": "它没有签名，Nia 无法确认它是否被改动。只有在你信任它的来源时才允许。",
+      "unverified_why_from": "它没有签名，Nia 无法确认它是否被改动。只有在你信任它的来源时才允许：{where}。",
+      "files_differ_why": "文件与签名对不上：签名之后被改动过了。请从原来的来源重新获取。",
+      "bad_signature_why": "签名无法通过验证。请从原来的来源重新获取。",
       "grew": "自你允许以来新增：",
       "allow_there": "只在{device}上允许。你的其他电脑会各自询问。",
       "allow_on": "在{device}上允许",
@@ -3743,9 +3739,7 @@
       "author": {
         "nia": "由 Nia 制作",
         "you": "由你制作",
-        "verified": "由 @{username} 制作",
-        "unknown": "作者未知",
-        "named": "由 {name} 制作"
+        "other": "由别人制作"
       },
       "about": {
         "broken": "无法运行，已显示默认界面：{error}",
@@ -3801,9 +3795,6 @@
     },
     "consent": {
       "made_by_you": "由你制作",
-      "made_by": "由 @{username} 制作",
-      "unknown_author": "作者未知",
-      "whom_verified": "@{username}",
       "whom_you": "你自己",
       "whom_unknown": "发送者",
       "checking": "正在检查模板…",
@@ -3818,17 +3809,18 @@
       "keep": "保留",
       "trust": "仅在信任{whom}时安装",
       "trust_body": "模板作为 Nia 的一部分运行：它会替换 Nia 的界面，并能做 Nia 能做的一切，可访问你的对话、文件、账户和智能体。",
-      "unknown_body": "Nia 无法确定签名所用密钥的所有者。仅在信任来源时安装。",
       "signature": "签名有效",
       "signature_detail": "自使用密钥 {key} 签名后，内容未发生更改。",
+      "signed": "已签名",
+      "signature_unsigned": "它没有签名。",
       "files": "{n, plural, other {# 个文件}}",
       "files_made_for": "{n, plural, other {# 个文件}} · 为 Nia {version} 制作",
       "left_out": "{n, plural, other {# 个文件未包含}}",
       "left_out_detail": "模板不能替换这些文件，因此 Nia 会保留自己的版本：{files}",
       "not_now": "暂不",
       "install": "安装",
-      "unverified_body": "Nia 无法确认它的作者。只有在你信任它的来源时才安装。",
-      "unverified_body_from": "Nia 无法确认它的作者。只有在你信任它的来源时才安装：{where}。"
+      "unverified_body": "它没有签名，Nia 无法确认它是否被改动。只有在你信任它的来源时才安装。",
+      "unverified_body_from": "它没有签名，Nia 无法确认它是否被改动。只有在你信任它的来源时才安装：{where}。"
     }
   },
   "themes": {

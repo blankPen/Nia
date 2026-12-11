@@ -411,7 +411,9 @@ function M.subagents(n: () -> number): Node
 end
 
 --- A draft's mark, on its title's line: not a chat yet, only words waiting
---- to go, kept on this device (screens/chat/drafts).
+--- to go, kept on this device (screens/chat/drafts). Its own colour, washed
+--- under it like a pull request's badge: a draft is a thing of its own in the
+--- list, not a chat's quiet state.
 function M.draft(draft: () -> boolean): Node
 	return ui.show(
 		draft,
@@ -419,17 +421,19 @@ function M.draft(draft: () -> boolean): Node
 			shrink = 0,
 			h = 16,
 			px = "$space.1",
+			gap = "$nia.space.hair",
 			items = "center",
 			rounded = "$radius.full",
-			bg = "$surface.raised",
+			bg = "$nia.tone.accent.wash",
 			label = function(): string
 				return locale.s("ds.sidebar.draft")
 			end,
+			ui.div { color = "$nia.tone.accent.ink", opacity = 0.9, Icon { name = "access-edits", size = 10 } },
 			ui.text {
 				locale.s("ds.sidebar.draft"),
 				text_size = "$font.size.xs",
 				weight = "$font.weight.medium",
-				color = "$text.tertiary",
+				color = "$nia.tone.accent.ink",
 			},
 		}
 	)

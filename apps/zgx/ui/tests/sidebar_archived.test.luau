@@ -56,14 +56,14 @@ end
 
 test("on the shelf it has its project's icon, and keeps it brought back", function()
 	local app = open(true)
-	expect(app:has(`{OLD} >> "A"`)).to_be(true)
+	expect(app:has(`{OLD} >> "AS"`)).to_be(true)
 	press(app, "Unarchive")
-	expect(app:has(`{OLD} >> "A"`)).to_be(true)
+	expect(app:has(`{OLD} >> "AS"`)).to_be(true)
 	-- (Grouped by project, its group's icon is enough; on the shelf, its own.)
 	app = open(false)
-	expect(app:has(`{OLD} >> "A"`)).to_be(true)
+	expect(app:has(`{OLD} >> "AS"`)).to_be(true)
 	press(app, "Unarchive")
-	expect(app:has(`{OLD} >> "A"`)).to_be(false)
+	expect(app:has(`{OLD} >> "AS"`)).to_be(false)
 end)
 
 test("on the shelf its row is one line", function()

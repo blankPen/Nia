@@ -1491,7 +1491,8 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		-- Its corner: its state (or time) at rest; under the pointer,
 		-- archive (on the shelf, unarchive); ⌘ held alone, its jump's keys.
 		-- (The card keeps its corner on the first line, the compact rows at
-		-- the title's: each has one, never two.)
+		-- the title's: each has one, never two. A draft has none: it isn't a
+		-- chat yet, so there's nothing to put on a shelf.)
 		local function session_corner(): Node
 			return SessionRow.Corner {
 				cur = cur,
@@ -1503,25 +1504,27 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				word = function(): boolean
 					return not one_line()
 				end,
-				action = ui.show(
-					function(): boolean
-						return on_shelf:get()
-					end,
-					function(): Node
-						return corner("ds.sidebar.unarchive", "inbox", function()
-							if props.on_unarchive then
-								props.on_unarchive(s.id)
-							end
-						end)
-					end,
-					function(): Node
-						return corner("ds.sidebar.archive", "archive-minimalistic", function()
-							if props.on_archive then
-								props.on_archive(s.id)
-							end
-						end)
-					end
-				),
+				action = if s.draft == true
+					then nil
+					else ui.show(
+						function(): boolean
+							return on_shelf:get()
+						end,
+						function(): Node
+							return corner("ds.sidebar.unarchive", "inbox", function()
+								if props.on_unarchive then
+									props.on_unarchive(s.id)
+								end
+							end)
+						end,
+						function(): Node
+							return corner("ds.sidebar.archive", "archive-minimalistic", function()
+								if props.on_archive then
+									props.on_archive(s.id)
+								end
+							end)
+						end
+					),
 			}
 		end
 		local body = row {
@@ -3021,6 +3024,20 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end
 			local function ranked(all: { Session }): { Session }
 				table.sort(all, function(a: Session, b: Session): boolean
+					-- (The drafts first: words waiting to go, kept on this
+					-- device, above the chats that have run — the newest
+					-- written of them first.)
+					local draft_a, draft_b = a.draft == true, b.draft == true
+					if draft_a ~= draft_b then
+						return draft_a
+					end
+					if draft_a then
+						local wa, wb = tonumber(a.time) or 0, tonumber(b.time) or 0
+						if wa ~= wb then
+							return wa > wb
+						end
+						return a.id > b.id
+					end
 					local x, y = a.rank or 0, b.rank or 0
 					if x ~= y then
 						return x > y

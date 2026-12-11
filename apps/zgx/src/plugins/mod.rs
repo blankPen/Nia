@@ -1614,15 +1614,6 @@ impl Bridge {
         if let (Some(p), Some(t)) = (frame["dirs"]["plugins"].as_str(), frame["dirs"]["templates"].as_str()) {
             *self.dirs.borrow_mut() = Some((PathBuf::from(p), PathBuf::from(t)));
         }
-        // The engine's word on the account's signing keys (a key added on
-        // another device, this device's revoked): said by the host, once.
-        for notice in frame["key_notices"].as_array().into_iter().flatten() {
-            if let (Some(id), Some(words)) = (notice["id"].as_str(), notice["words"].as_str())
-                && self.told.borrow_mut().insert(format!("key-notice:{id}"))
-            {
-                host_bar::notice(host_bar::Notice::key(notice["kind"].as_str().unwrap_or(""), notice["device"].as_str(), words));
-            }
-        }
         // One removed, or put back from elsewhere under the same id, starts
         // afresh: nothing it left (its queues, what it set, its saved state)
         // reaches what's installed now.

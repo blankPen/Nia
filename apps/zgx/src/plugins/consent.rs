@@ -416,8 +416,9 @@ fn may_allow(seen: &Option<(String, Instant)>, key: &str, now: Instant) -> bool 
 
 /// Whether "It's mine" may sign `item`: one this device holds, by someone
 /// Nia can't name, as it was made (not changed since you allowed it).
+/// (The engine says so: it knows the keys.)
 fn claimable(item: &super::Item) -> bool {
-    item.status() == "pending" && item.json["author"]["kind"].as_str().is_none_or(|kind| kind == "unknown")
+    item.status() == "pending" && item.json["claimable"].as_bool().unwrap_or(false)
 }
 
 /// A review of plugin `id` at `hash`, from the engine of `device` (none:

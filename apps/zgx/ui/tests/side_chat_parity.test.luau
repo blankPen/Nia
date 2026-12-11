@@ -34,11 +34,11 @@ end
 
 test("a side chat's tab shows its project's tile, not the side chat's glyph", function()
 	local app = open()
-	-- (Its project's, "atlas": its first letter, on its hue.)
-	expect(app:tree("#panel-tab-tab1")).to_contain('"A"')
+	-- (Its project's, "atlas": its first and last letters, on its hue.)
+	expect(app:tree("#panel-tab-tab1")).to_contain('"AS"')
 	app:command("side_no_project")
 	app:frames(10)
-	expect(app:tree("#panel-tab-tab1")).never.to_contain('"A"')
+	expect(app:tree("#panel-tab-tab1")).never.to_contain('"AS"')
 end)
 
 test("a new side chat's tile is its parent's project until it's moved", function()
@@ -47,7 +47,7 @@ test("a new side chat's tile is its parent's project until it's moved", function
 	app:frames(30)
 	app:click('#session-lanes >> role:button "New side chat"')
 	app:frames(30)
-	expect(app:tree("#panel-tab-tab1")).to_contain('"A"')
+	expect(app:tree("#panel-tab-tab1")).to_contain('"AS"')
 end)
 
 test("a side chat's tab follows its chat's name", function()

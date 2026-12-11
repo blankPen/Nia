@@ -3356,6 +3356,11 @@
     }
   },
   "plugins": {
+    "signature": {
+      "unsigned": "Not signed",
+      "files_differ": "Files changed",
+      "bad_signature": "Signature doesn't check out"
+    },
     "words": {
       "place": {
         "window": "the window",
@@ -3519,12 +3524,6 @@
           "detail": "So its windows and your agents can use it from any of your devices. It does only what else you allow it."
         }
       },
-      "author": {
-        "nia": "by Nia",
-        "you": "by you",
-        "verified": "by @{username}",
-        "unknown": "Unknown author"
-      },
       "about": {
         "failed": "Stopped working: {reason}",
         "broken": "It can't load.",
@@ -3624,11 +3623,7 @@
       "setup_body": "Your plugins load as soon as you've chosen where you work."
     },
     "consent": {
-      "made_by_you": "Made by you",
-      "made_by": "Made by @{username}",
-      "unknown_author": "Unknown author",
       "tampered_why": "It changed after you allowed it, so it won't run. Remove it, or install it again from where it came from.",
-      "unknown_why": "Nia can't tell who made it. Allow it only if you trust where it came from.",
       "nothing": "Nothing to allow",
       "asks_nothing": "It asks for nothing beyond running in its own space.",
       "allow_title": "Allow {name}?",
@@ -3639,9 +3634,10 @@
       "not_now": "Not now",
       "allow": "Allow",
       "on_device": "On {device}",
-      "unverified_why": "Nia can't confirm who made this. Allow it only if you trust where it came from.",
-      "unverified_why_from": "Nia can't confirm who made this. Allow it only if you trust where it came from: {where}.",
-      "made_on_your_device": "Made on one of your devices",
+      "unverified_why": "It isn't signed, so Nia can't tell whether it was changed. Allow it only if you trust where it came from.",
+      "unverified_why_from": "It isn't signed, so Nia can't tell whether it was changed. Allow it only if you trust where it came from: {where}.",
+      "files_differ_why": "Its files don't match its signature: they were changed after it was signed. Get it again from where it came from.",
+      "bad_signature_why": "Its signature doesn't check out. Get it again from where it came from.",
       "grew": "New since you allowed it:",
       "allow_there": "Allowed on {device} only. Your other computers each ask for themselves.",
       "allow_on": "Allow on {device}",
@@ -3743,9 +3739,7 @@
       "author": {
         "nia": "by Nia",
         "you": "by you",
-        "verified": "by @{username}",
-        "unknown": "by an unknown author",
-        "named": "by {name}"
+        "other": "by someone else"
       },
       "about": {
         "broken": "Can't run, so the default interface shows: {error}",
@@ -3801,9 +3795,6 @@
     },
     "consent": {
       "made_by_you": "Made by you",
-      "made_by": "Made by @{username}",
-      "unknown_author": "Unknown author",
-      "whom_verified": "@{username}",
       "whom_you": "yourself",
       "whom_unknown": "whoever sent it",
       "checking": "Checking the template…",
@@ -3818,17 +3809,18 @@
       "keep": "Keep",
       "trust": "Install it only if you trust {whom}",
       "trust_body": "A template runs as part of Nia: it replaces Nia's interface and can do anything Nia can, with your chats, files, accounts and agents.",
-      "unknown_body": "Nia can't tell whose key signed it. Install it only if you trust where it came from.",
       "signature": "Its signature checks out",
       "signature_detail": "Nothing in it changed since it was signed, by key {key}.",
+      "signed": "Signed",
+      "signature_unsigned": "It isn't signed.",
       "files": "{n, plural, one {# file} other {# files}}",
       "files_made_for": "{n, plural, one {# file} other {# files}} · made for Nia {version}",
       "left_out": "{n, plural, one {# file} other {# files}} left out",
       "left_out_detail": "Templates can't replace these, so Nia keeps its versions: {files}",
       "not_now": "Not now",
       "install": "Install",
-      "unverified_body": "Nia can't confirm who made this. Install it only if you trust where it came from.",
-      "unverified_body_from": "Nia can't confirm who made this. Install it only if you trust where it came from: {where}."
+      "unverified_body": "It isn't signed, so Nia can't tell whether it was changed. Install it only if you trust where it came from.",
+      "unverified_body_from": "It isn't signed, so Nia can't tell whether it was changed. Install it only if you trust where it came from: {where}."
     }
   },
   "themes": {

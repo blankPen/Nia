@@ -59,7 +59,7 @@ pub mod harness_updates;
 pub(crate) mod home_index;
 mod http_error;
 pub mod instance_lock;
-pub mod local_import;
+pub mod legacy_import_grant;
 pub mod keep_running;
 pub mod heap;
 pub mod managed;
@@ -209,8 +209,6 @@ pub struct EngineCore {
     pub device_id: String,
     /// Which app windows are focused (desktop banners hold back while one is).
     pub viewport_focus: desktop_notify::ViewportFocus,
-    /// Local→synced profile import (account-scoped runtimes only).
-    pub local_import: Option<local_import::LocalImporter>,
     /// Plugins under `{data}/plugins/` (the plugins contract).
     pub plugins: plugins::Plugins,
     /// Managed external MCP servers (local store + OAuth + loopback gateway).
@@ -306,7 +304,6 @@ impl EngineCore {
         // (Before the store: a first run has none.)
         let async_delegation = Arc::new(orchestration::AsyncDelegation::open(data_dir));
         let store = Arc::new(DocsStore::open(profile.store_root())?);
-        let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
         sessions.set_async_delegation(async_delegation.clone());
@@ -454,8 +451,11 @@ impl EngineCore {
         // profile's uploads root read-only — transcripts imported earlier
         // embed absolute paths under it (same shape as the legacy adoption).
         if profile.scope() != WorkspaceScope::Local
-            && let Some(root) =
-                local_import::marker_grants_read_root(data_dir, profile.org_id(), profile.user_id())
+            && let Some(root) = legacy_import_grant::marker_grants_read_root(
+                data_dir,
+                profile.org_id(),
+                profile.user_id(),
+            )
         {
             uploads.add_read_only_root(&root);
         }
@@ -465,25 +465,6 @@ impl EngineCore {
         let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
         let codex_home = agent_accounts_config.codex_home.clone();
         sessions.set_generated_images(uploads.clone(), codex_home.join("generated_images"));
-        // The one-shot local→account import exists for the legacy account
-        // layout, whose store lives under `orgs/<org>/<user>`. A pairing
-        // profile reads the same workspace the local profile does — there is
-        // nothing to import, and importing from a store into itself is not a
-        // thing to do.
-        let local_import = (profile.scope() == WorkspaceScope::Synced
-            && profile.store_root() != crate::profile::workspace_root(data_dir))
-        .then(|| {
-            local_import::LocalImporter::new(
-                data_dir,
-                &device_id,
-                profile.org_id(),
-                profile.user_id(),
-                store_for_import.clone(),
-                profile.store_root().join("journals"),
-                workspace.clone(),
-                uploads.clone(),
-            )
-        });
         // Logins started from another device publish their callback port to
         // the P2P service, which serves it to that device alone.
         let agent_accounts =
@@ -555,7 +536,6 @@ impl EngineCore {
             agent_accounts,
             harness_updates,
             device_id,
-            local_import,
             plugins,
             mcp_servers,
             workspace_scope: profile.scope(),
@@ -586,7 +566,6 @@ impl EngineCore {
 
     /// Attach the auth service (before building the RPC service / relays).
     pub fn set_auth(&self, auth: Auth) {
-        self.plugins.attach_auth(auth.clone());
         *self
             .auth
             .lock()
@@ -723,9 +702,6 @@ impl EngineCore {
         }
         if let Some(updater) = self.updater() {
             rpc = rpc.with_updater(updater);
-        }
-        if let Some(importer) = self.local_import.clone() {
-            rpc = rpc.with_local_import(importer);
         }
         Arc::new(rpc)
     }
