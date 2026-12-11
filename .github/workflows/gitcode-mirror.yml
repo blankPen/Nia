@@ -3,25 +3,33 @@ name: gitcode-mirror
 # Copy an already published GitHub release's files over to the GitCode copy
 # of the repo (2401_85238660/Nia) — the one Chinese users can reach directly.
 #
-# Normally release.yml's `gitcode` job does this when a tag is pushed. This
-# workflow is the manual path for the case that job can't cover: a tag, once
-# pushed, can't be moved, so a fix to scripts/gitcode-release.sh can't reach
-# an already published tag by re-running it. Trigger this by hand instead.
+# release.yml's `gitcode` job does this when a tag is pushed, but it can only
+# try once, a few minutes after the push. GitCode's repo is an imported
+# mirror: it pulls from GitHub on its own schedule (hours, sometimes a day),
+# and we can't ask it to pull — there is no API for that. So that job often
+# runs before the mirror has the tag, and the release can't be created yet.
 #
-# The script is idempotent — an existing release is reused, existing
-# attachments are skipped — so re-running this after a failure is safe.
+# This workflow is the catch-up path. It runs daily, looks at the last few
+# releases, and mirrors whichever ones GitCode is missing. The script is
+# idempotent — an existing release is reused, existing attachments are
+# skipped — so running it again is always safe.
+#
+# It can also be triggered by hand for one tag (the case a script fix needs:
+# a pushed tag can't be moved, so re-running release.yml wouldn't pick up the
+# fix, but this workflow checks out the branch it is dispatched from).
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: The tag to mirror, e.g. v3.5.0
-        required: true
-        type: string
-      wait_tag:
-        description: Seconds to wait for the mirror to catch up with the tag
+        description: The tag to mirror, e.g. v3.5.0. Empty = the last few releases.
         required: false
-        default: '300'
+        default: ''
+        type: string
+  schedule:
+    # Once a day, well after the nightly CI. GitCode's mirror lag is measured
+    # in hours, so anything faster would only re-download the same files.
+    - cron: '27 1 * * *'
 
 permissions:
   contents: read
@@ -31,31 +39,75 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: the GitHub release's files (the ones to copy over)
+      - name: mirror the releases GitCode is missing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release download "${{ inputs.tag }}" \
-            --dir "$RUNNER_TEMP/assets" --repo "$GITHUB_REPOSITORY"
-          ls -l "$RUNNER_TEMP/assets"
-      - name: publish the same files to GitCode
-        env:
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
-          # The mirror's path on GitCode. A repository variable can point it
-          # somewhere else; the default is the mirror of this repo.
           GITCODE_REPO: ${{ vars.GITCODE_REPO || '2401_85238660/Nia' }}
+          TAG: ${{ inputs.tag }}
         run: |
-          cat >"$RUNNER_TEMP/body.md" <<EOF
+          set -euo pipefail
+          api="${GITCODE_API_BASE:-https://api.gitcode.com/api/v5}"
+
+          if [ -z "${GITCODE_TOKEN:-}" ]; then
+            echo "GITCODE_TOKEN is empty — nothing to mirror"
+            exit 0
+          fi
+
+          # 手动指定就只做那一个；定时跑则看最近几个 release。定成 5 而不是
+          # 全量：一天的镜像落后不会超过几个版本，而每个版本几十上百 MB。
+          if [ -n "${TAG:-}" ]; then
+            tags="$TAG"
+          else
+            tags="$(gh release list --limit 5 --repo "$GITHUB_REPOSITORY" \
+              --json tagName --jq '.[].tagName')"
+          fi
+          echo "tags to check: $(echo "$tags" | tr '\n' ' ')"
+
+          for tag in $tags; do
+            echo "== $tag =="
+            want="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets | length')"
+            if [ "$want" -eq 0 ]; then
+              echo "no assets on GitHub — nothing to mirror"
+              continue
+            fi
+
+            # 已经在 GitCode 上齐了就别再下几十 MB 重传一遍。附件数对上就算齐：
+            # 脚本传完会逐个复核大小与校验和，这里只看该不该跑。
+            probe="$(mktemp)"
+            code="$(curl -sS -o "$probe" -w '%{http_code}' \
+              -G "$api/repos/$GITCODE_REPO/releases/tags/$tag" \
+              --data-urlencode "access_token=$GITCODE_TOKEN")" || code=000
+            have=0
+            if [ "${code:0:1}" = "2" ]; then
+              have="$(jq '.assets | length' "$probe" 2>/dev/null || echo 0)"
+            fi
+            if [ "${have:-0}" -ge "$want" ]; then
+              echo "GitCode already has $have/$want files — skipping"
+              continue
+            fi
+            echo "GitCode has $have/$want files — mirroring"
+
+            dir="$RUNNER_TEMP/assets-$tag"
+            rm -rf "$dir"
+            gh release download "$tag" --dir "$dir" --repo "$GITHUB_REPOSITORY"
+            ls -l "$dir"
+
+            cat >"$RUNNER_TEMP/body.md" <<EOF
           This release mirrors the GitHub release of the same version:
-          https://github.com/$GITHUB_REPOSITORY/releases/tag/${{ inputs.tag }}
+          https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag
 
           The files are the same ones. The Android build is the arm64 APK
           (\`nia-*-android-arm64.apk\`), for phones on Android 10 and later;
           its SHA-256 is beside it.
           EOF
-          scripts/gitcode-release.sh \
-            --tag "${{ inputs.tag }}" \
-            --dir "$RUNNER_TEMP/assets" \
-            --name "Nia ${{ inputs.tag }}" \
-            --body "$(cat "$RUNNER_TEMP/body.md")" \
-            --wait-tag "${{ inputs.wait_tag }}"
+
+            # 不等 tag：镜像迟早会同步到，同步到之后这条就补齐了。
+            scripts/gitcode-release.sh \
+              --tag "$tag" \
+              --dir "$dir" \
+              --name "Nia $tag" \
+              --body "$(cat "$RUNNER_TEMP/body.md")" \
+              --wait-tag 0
+          done
