@@ -603,7 +603,7 @@ local function section_label(...: Child): Node
 		w_full = true,
 		items = "center",
 		gap = "$space.2",
-		px = "$space.5",
+		px = ds.Settings.inset(),
 		...
 	}
 end
@@ -680,9 +680,9 @@ local function rule_row(rule: Rule, description: Message, badge: Node?): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
-		px = "$space.5",
-		pt = "$space.5",
-		pb = "$space.5",
+		px = ds.Settings.inset(),
+		pt = "$space.4",
+		pb = "$space.4",
 		ui.row {
 			w_full = true,
 			items = "start",
@@ -876,7 +876,7 @@ local function panel_row(candidate: Candidate): Node
 			},
 			ui.row {
 				items = "center",
-				gap = "$space.1",
+				gap = "$space.2",
 				ds.IconButton {
 					icon = "arrow-up-right",
 					size = "sm",
@@ -1012,6 +1012,7 @@ local function panel_body(): Node
 			w_full = true,
 			items = "center",
 			gap = "$space.4",
+			px = "$space.4",
 			ds.Tabs {
 				value = tab,
 				look = "underline",
@@ -1062,6 +1063,7 @@ local function panel_body(): Node
 			w_full = true,
 			items = "center",
 			gap = "$space.2",
+			px = "$space.4",
 			all_box(),
 			ui.text {
 				function(): string
@@ -1206,7 +1208,7 @@ local function auto_head(): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.1",
-		px = "$space.5",
+		px = ds.Settings.inset(),
 		ui.row {
 			w_full = true,
 			items = "center",
@@ -1271,7 +1273,7 @@ local function advanced_row(): Node
 			w_full = true,
 			items = "center",
 			gap = "$space.2",
-			px = "$space.5",
+			px = ds.Settings.inset(),
 			pt = "$space.4",
 			pb = "$space.4",
 			role = "button",
@@ -1296,9 +1298,9 @@ local function advanced_row(): Node
 			w_full = true,
 			items = "center",
 			gap = "$space.3",
-			px = "$space.5",
+			px = ds.Settings.inset(),
 			pt = "$space.3",
-			pb = "$space.5",
+			pb = "$space.4",
 			name_and_word(
 				ui.t("settings.workspaces.agent.label"),
 				ui.t("settings.workspaces.agent.description")
@@ -1342,9 +1344,9 @@ function M.view(): Node
 					w_full = true,
 					items = "center",
 					gap = "$space.4",
-					px = "$space.5",
-					pt = "$space.5",
-					pb = "$space.5",
+					px = ds.Settings.inset(),
+					pt = "$space.4",
+					pb = "$space.4",
 					name_and_word(
 						ui.t("settings.workspaces.manual.row_label"),
 						ui.t("settings.workspaces.manual.row_description")
@@ -1382,7 +1384,7 @@ function M.view(): Node
 					ui.t("settings.workspaces.note.description"),
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
-					px = "$space.5",
+					px = ds.Settings.inset(),
 					pt = "$space.4",
 					pb = "$space.4",
 				},
