@@ -91,6 +91,7 @@ pub mod voice;
 pub mod workspace_files;
 pub mod workspace_host;
 pub mod workspace_search;
+pub mod worktree_cleanup;
 mod worktree_settings;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
@@ -188,6 +189,8 @@ pub struct EngineCore {
     pub repos: Repos,
     pub workspace_files: WorkspaceFiles,
     pub terminals: Terminals,
+    /// The worktree cleanup of this device (Settings → Workspace cleanup).
+    pub worktree_cleanup: Arc<worktree_cleanup::WorktreeCleanup>,
     /// Agents' shell commands on this device ([`commands`]).
     pub commands: commands::Commands,
     /// I/O routing for terminals on other devices (direct link or relay).
@@ -399,6 +402,15 @@ impl EngineCore {
         }
         doc_host.spawn_transcript_salvage(profile.store_root().join("journals"));
         let repos = Repos::new(data_dir, &device_id);
+        // The cleanup reads and removes worktrees of this device: it needs
+        // the repos (the checkouts), the workspace (the sessions that point
+        // at them) and the sessions (the ones running right now).
+        let worktree_cleanup = Arc::new(worktree_cleanup::WorktreeCleanup::open(
+            data_dir,
+            repos.clone(),
+            workspace.clone(),
+            sessions.clone(),
+        ));
         sessions.set_scratch_root(repos.scratch_root());
         doc_host.set_repos(repos.clone());
         let change_requests = CheckoutChangeRequests::start(repos.clone(), &device_id);
@@ -523,6 +535,7 @@ impl EngineCore {
             repos,
             workspace_files,
             terminals,
+            worktree_cleanup,
             commands,
             remote_terminals: Default::default(),
             project_actions,
@@ -694,7 +707,8 @@ impl EngineCore {
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
-        .with_mcp_servers(self.mcp_servers.clone());
+        .with_mcp_servers(self.mcp_servers.clone())
+        .with_worktree_cleanup(self.worktree_cleanup.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
@@ -1167,6 +1181,10 @@ impl Engine {
             )?,
         };
         core.set_auth(auth.clone());
+        // The cleanup's timer lives in the engine, not the desktop app: the
+        // app may be closed while the engine keeps running, and a worktree
+        // nobody asked for still goes on its own.
+        core.worktree_cleanup.spawn_timer();
         // Agents' commits credit Nia (per the device's setting).
         core.registry
             .set_commit_credit(Arc::new(commit_credit::CommitCredit::open(

@@ -300,6 +300,16 @@ pub mod methods {
     pub const WATCH_WORKSPACE_FILES: &str = "WatchWorkspaceFiles";
     pub const CREATE_WORKTREE: &str = "CreateWorktree";
     pub const DELETE_WORKTREE: &str = "DeleteWorktree";
+    // The worktree cleanup: this device's own folders on its own disk.
+    /// The cleanup settings, and when the next automatic run is due.
+    pub const GET_WORKTREE_CLEANUP: &str = "GetWorktreeCleanup";
+    pub const SET_WORKTREE_CLEANUP: &str = "SetWorktreeCleanup";
+    /// What the rules would remove, without removing anything.
+    pub const PREVIEW_WORKTREE_CLEANUP: &str = "PreviewWorktreeCleanup";
+    /// Run the rules (or one rule) for real.
+    pub const RUN_WORKTREE_CLEANUP: &str = "RunWorktreeCleanup";
+    /// Remove the worktrees a person picked, by hand: `{paths, force?}`.
+    pub const DELETE_WORKTREES: &str = "DeleteWorktrees";
     // Project Actions are private state on the device that owns the project.
     pub const LIST_PROJECT_ACTIONS: &str = "ListProjectActions";
     pub const UPSERT_PROJECT_ACTION: &str = "UpsertProjectAction";
@@ -698,6 +708,13 @@ pub fn local_only(method: &str) -> bool {
             | methods::SET_BACKGROUND_SETTINGS
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
+            // The worktree cleanup deletes folders on THIS device's disk: a
+            // peer asking would be deleting checkouts it cannot see.
+            | methods::GET_WORKTREE_CLEANUP
+            | methods::SET_WORKTREE_CLEANUP
+            | methods::PREVIEW_WORKTREE_CLEANUP
+            | methods::RUN_WORKTREE_CLEANUP
+            | methods::DELETE_WORKTREES
             // An API key typed into this device's app: stored here alone.
             | methods::ADD_AGENT_API_KEY
             | methods::REVIEW_TEMPLATE
