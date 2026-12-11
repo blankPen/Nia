@@ -985,6 +985,8 @@ pub struct EngineRpc {
     viewport_focus: crate::desktop_notify::ViewportFocus,
     /// The plugins service (absent in bare test assemblies).
     plugins: Option<crate::plugins::Plugins>,
+    /// The worktree cleanup of this device (absent in bare test assemblies).
+    worktree_cleanup: Option<std::sync::Arc<crate::worktree_cleanup::WorktreeCleanup>>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
     /// The composer's kept command/skill lists, by agent and workspace.
@@ -1086,6 +1088,7 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            worktree_cleanup: None,
             composer_catalogs,
             catalog_roots: Default::default(),
             engine_info,
@@ -1116,6 +1119,15 @@ impl EngineRpc {
     /// The engine's agents' commands (one service per engine).
     pub fn with_commands(mut self, commands: crate::commands::Commands) -> Self {
         self.commands = commands;
+        self
+    }
+
+    /// The worktree cleanup of this device.
+    pub fn with_worktree_cleanup(
+        mut self,
+        cleanup: std::sync::Arc<crate::worktree_cleanup::WorktreeCleanup>,
+    ) -> Self {
+        self.worktree_cleanup = Some(cleanup);
         self
     }
 
@@ -5671,6 +5683,90 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::GET_WORKTREE_CLEANUP => {
+                let Some(cleanup) = self.worktree_cleanup.clone() else {
+                    return Err(RpcError::Failed(
+                        "the worktree cleanup is not available here".into(),
+                    ));
+                };
+                RpcReply::value(&cleanup.status().await)
+            }
+            methods::SET_WORKTREE_CLEANUP => {
+                #[derive(Deserialize)]
+                struct SetWorktreeCleanupParams {
+                    settings: nia_proto::WorktreeCleanupSettings,
+                }
+                let p: SetWorktreeCleanupParams = parse_params(params)?;
+                let Some(cleanup) = self.worktree_cleanup.clone() else {
+                    return Err(RpcError::Failed(
+                        "the worktree cleanup is not available here".into(),
+                    ));
+                };
+                let status = cleanup
+                    .set(p.settings)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&status)
+            }
+            methods::PREVIEW_WORKTREE_CLEANUP => {
+                #[derive(Deserialize)]
+                struct PreviewWorktreeCleanupParams {
+                    rule: Option<String>,
+                    /// Every worktree, not only the ones a rule matches (the
+                    /// manual list, where a person picks).
+                    #[serde(default)]
+                    all: bool,
+                }
+                let p: PreviewWorktreeCleanupParams = parse_params(params)?;
+                let Some(cleanup) = self.worktree_cleanup.clone() else {
+                    return Err(RpcError::Failed(
+                        "the worktree cleanup is not available here".into(),
+                    ));
+                };
+                let rule = p.rule.as_deref().and_then(nia_proto::WorktreeCleanupRule::parse);
+                let preview = cleanup
+                    .preview(rule, p.all)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&preview)
+            }
+            methods::RUN_WORKTREE_CLEANUP => {
+                #[derive(Deserialize)]
+                struct RunWorktreeCleanupParams {
+                    rule: Option<String>,
+                }
+                let p: RunWorktreeCleanupParams = parse_params(params)?;
+                let Some(cleanup) = self.worktree_cleanup.clone() else {
+                    return Err(RpcError::Failed(
+                        "the worktree cleanup is not available here".into(),
+                    ));
+                };
+                let rule = p.rule.as_deref().and_then(nia_proto::WorktreeCleanupRule::parse);
+                let result = cleanup
+                    .run(rule)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&result)
+            }
+            methods::DELETE_WORKTREES => {
+                #[derive(Deserialize)]
+                struct DeleteWorktreesParams {
+                    paths: Vec<String>,
+                    #[serde(default)]
+                    force: bool,
+                }
+                let p: DeleteWorktreesParams = parse_params(params)?;
+                let Some(cleanup) = self.worktree_cleanup.clone() else {
+                    return Err(RpcError::Failed(
+                        "the worktree cleanup is not available here".into(),
+                    ));
+                };
+                let result = cleanup
+                    .delete_worktrees(p.paths, p.force)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&result)
             }
             methods::LIST_PROJECT_ACTIONS => {
                 let p: ListProjectActionsParams = parse_params(params)?;

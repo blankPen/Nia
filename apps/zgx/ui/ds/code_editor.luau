@@ -2447,7 +2447,9 @@ return ui.component(function(props: Props): Node
 		if fold_key(e) then
 			return true
 		end
-		if e.cmd and k == "f" then
+		-- (⌃⌘F is the Mac's full screen, not this: Command and Control
+		-- together, where Command alone is ⌘F.)
+		if e.cmd and k == "f" and not (e.meta and e.ctrl) then
 			open_find(e.alt)
 			return true
 		elseif e.cmd and k == "g" then

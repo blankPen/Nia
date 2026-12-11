@@ -33,6 +33,13 @@ const ENGINE_METHODS: &[&str] = &[
     "SetCommitCredit",
     "GetWorktreeSettings",
     "SetWorktreeSettings",
+    // The worktree cleanup (Settings → Workspace cleanup): the rules, what
+    // they would remove, and the removal itself — this device's folders.
+    "GetWorktreeCleanup",
+    "SetWorktreeCleanup",
+    "PreviewWorktreeCleanup",
+    "RunWorktreeCleanup",
+    "DeleteWorktrees",
     "GetTitleSettings",
     "SetTitleSettings",
     "GetNativeSubagents",

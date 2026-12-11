@@ -124,6 +124,11 @@ M.sidebar_shown = ui.state("shell_sidebar_shown", 0)
 M.seam_reset = ui.state("shell_seam_reset", 0)
 -- The command palette (⌘K), open.
 M.palette = ui.state("shell_palette_open", false)
+-- The scope it shows and the page it opens on, both set by the key that
+-- opens it: ⌘K everything on the root, ⌘P files, ⌘⇧P settings, ⌘N the
+-- projects (screens/shell/palette reads them as it builds the card).
+M.palette_scope = ui.state("shell_palette_scope", "all")
+M.palette_start = ui.state("shell_palette_start", nil :: string?)
 -- New project's palette, open (screens/shell/add_project).
 M.add_project = ui.state("shell_add_project_open", false)
 

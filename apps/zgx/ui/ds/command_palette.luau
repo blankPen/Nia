@@ -153,6 +153,13 @@ export type Props = {
 	-- What was used lately, by id, most recent first: listed first while
 	-- nothing is typed, and a little ahead in a search. Its own by default.
 	recent: State<{ string }>?,
+	-- The scope it opens on, where its caller keeps that (⌘P's Files, ⌘⇧P's
+	-- Settings): read as it changes, so a key pressed with the card open moves
+	-- it there, the search and its highlight staying where they were.
+	scope: State<string>?,
+	-- The page it opens on, over the root (⌘N's projects): Back, or Escape on
+	-- an empty search, returns to the root under it.
+	start: (() -> Page)?,
 }
 
 -- The card's width, and the geometry of what it holds: the search's row,
@@ -690,13 +697,22 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	local open = props.open
 	local recent = props.recent_state
 	local query = ui.use_state("")
-	local scope = ui.use_state("all")
+	-- (Its caller's where it keeps one (⌘K, ⌘P, ⌘⇧P: one card, three
+	-- scopes), so a key pressed with the card open moves it there and the
+	-- search stays as it was; its own otherwise.)
+	local own_scope = ui.use_state("all")
+	local scope = props.scope or own_scope
 	-- The pages open, the root first (plain: a page holds functions), and a
 	-- count that changes as one opens or closes, for what follows them.
 	local stack: { Level } = { { page = props.root, query = "", hi = nil, scope = "all" } }
+	-- (A page it opens on, the root left under it: ⌘N's projects.)
+	local first = if props.start then props.start() else nil
+	if first then
+		table.insert(stack, { page = first, query = "", hi = nil, scope = "all" })
+	end
 	-- Whether the root has scopes (⌘K's); without, every step is a page.
 	local scoped = props.root.scopes == true
-	local depth = ui.use_state(1)
+	local depth = ui.use_state(if first then 2 else 1)
 	local hi = ui.use_state(nil :: string?)
 	local offset = ui.use_state(0)
 	-- Pages that load: what each loaded (by page), and whether the one shown
@@ -2161,7 +2177,13 @@ local Palette = ui.component(function(props: Props): Node
 		bg = "#00000000",
 		rounded = "$radius.xl",
 		build = function()
-			return Body { open = props.open, root = props.root, recent_state = recent }
+			return Body {
+				open = props.open,
+				root = props.root,
+				recent_state = recent,
+				scope = props.scope,
+				start = props.start,
+			}
 		end,
 	}
 end)

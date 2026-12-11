@@ -490,7 +490,8 @@
       "empty_projects": "{n, plural, other {# 个空项目}}",
       "activity": "动态",
       "working": "进行中",
-      "asleep": "已休眠"
+      "asleep": "已休眠",
+      "draft": "草稿"
     },
     "git": {
       "pull_request": "拉取请求",
@@ -709,6 +710,10 @@
         "timed-out_hint": "智能体的审查未能及时做出判断，此操作没有执行。",
         "risk": "风险：{risk}"
       }
+    },
+    "ruler": {
+      "earlier": "更早的消息",
+      "later": "更新的消息",
     },
     "transcript": {
       "copy_message": "拷贝消息",
@@ -1854,6 +1859,130 @@
       "nothing_found_body": "试试其他名称或文件夹。",
       "offline_title": "无法显示你的项目"
     },
+    "workspaces": {
+      "title": "工作区清理",
+      "terms": "清理 工作区 磁盘 空间 合并 无改动 不活跃 删除",
+      "description": "移除你不再需要的工作区。在移除任何内容之前，Nia 会再次检查是否有未保存的工作。",
+      "failed": {
+        "title": "读不到工作区"
+      },
+      "manual": {
+        "label": "手动清理",
+        "terms": "检查 列表 挑选 删除",
+        "row_label": "删除你选择的工作区",
+        "row_description": "查看所有工作区，并选择要删除哪些。",
+        "button": "检查工作区"
+      },
+      "auto": {
+        "label": "自动清理",
+        "terms": "自动 定时 规则 间隔",
+        "row_label": "自动清理",
+        "on": "已开启",
+        "off": "已关闭",
+        "off_description": "已关闭，不会自己运行。",
+        "next_run": "下次运行：{n} 分钟后",
+        "next_run_now": "正在运行"
+      },
+      "run_now": {
+        "button": "立即运行规则"
+      },
+      "merged": {
+        "label": "删除已合并的工作区",
+        "terms": "合并 拉取请求 默认分支 推荐",
+        "description": "分支里的内容已经都在默认分支里，工作区也没有未保存的改动。",
+        "badge": "推荐"
+      },
+      "unchanged": {
+        "label": "删除无改动的工作区",
+        "terms": "无改动 没有提交 没有编辑",
+        "description": "相对默认分支没有新提交，也没有任何编辑。"
+      },
+      "inactive": {
+        "label": "删除不活跃的工作区",
+        "terms": "不活跃 天数 安静",
+        "description": "工作区已经有一阵子没有动静了。",
+        "days": "超过",
+        "days_unit": "{n} 天"
+      },
+      "matching": "当前命中 {n} 个",
+      "matching_none": "现在没有命中的工作区。",
+      "advanced": {
+        "label": "高级",
+        "description": "自动化和编排工作者的工作区"
+      },
+      "agent": {
+        "label": "自动化和编排工作者的工作区",
+        "terms": "代理 bot 自动化 工作者",
+        "description": "让 agent 要来的工作区也参与清理。默认关闭：agent 可能正在里面干活。"
+      },
+      "note": {
+        "description": "已合并的分支会随工作区一起删除，未合并的分支会保留。"
+      },
+      "check": {
+        "title": "检查工作区",
+        "scanned": "{when}扫描过",
+        "scanning": "正在扫描…",
+        "search": "搜索工作区",
+        "refresh": "重新扫描",
+        "tab": {
+          "clean": "无本地内容",
+          "files": "有本地文件",
+          "blocked": "无法删除"
+        },
+        "selected": "已选 {n} 个",
+        "clear": "清除",
+        "sort": "按最久未活动排序",
+        "confirm": "删除 {n} 个工作区",
+        "confirm_one": "删除 1 个工作区",
+        "close": "关闭",
+        "details": "详情",
+        "empty": "这个列表里没有工作区。"
+      },
+      "candidate": {
+        "detail": "{branch} · {size} · {when}",
+        "path": "{path}",
+        "chats": "{n} 个会话指向这里",
+        "rules": "命中：{rules}",
+        "activity": "最后活动 {when}",
+        "no_activity": "还没有动静",
+        "busy": "有会话正在里面跑",
+        "dirty": "有未保存的改动",
+        "agent": "agent 建的",
+        "edits": "{n} 个未提交的文件",
+        "no_rule": "没有命中任何规则",
+        "path_label": "路径",
+        "branch_label": "分支",
+        "rules_label": "命中规则",
+        "git_label": "Git",
+        "git_dirty": "有未提交的改动",
+        "git_clean": "干净",
+        "active_label": "最近活动",
+        "size_label": "占用空间",
+        "chats_label": "会话",
+        "source_label": "来源",
+        "source_agent": "agent 创建",
+        "source_user": "手动创建",
+        "blocked_label": "无法自动清理",
+        "why_busy": "有会话正在里面跑",
+        "why_dirty": "{n} 个文件未提交",
+        "why_no_branch": "仓库没有可比对的默认分支",
+        "why_agent": "由 agent 创建的",
+        "size_line": "占盘 {size}",
+        "open": "打开工作区",
+        "delete": "删除这个工作区"
+      },
+      "force": {
+        "title": "仍然删除这些工作区？",
+        "body": "其中 {n} 个有未提交的文件，或被规则挡下了。删掉之后里面的东西就找不回来了。",
+        "confirm": "仍然删除",
+        "cancel": "还是留着"
+      },
+      "toast": {
+        "deleted": "删了 {n} 个工作区",
+        "kept": "保留了 {n} 个",
+        "couldnt_preview": "读不到工作区"
+      }
+    },
     "about": {
       "title": "关于与更新",
       "terms": "关于 版本 构建 更新 升级 发布 about version build updates upgrade release",
@@ -2402,7 +2531,8 @@
         "delete": "删除…",
         "rename": "重命名…",
         "remove": "移除…",
-        "edit_project": "编辑项目…"
+        "edit_project": "编辑项目…",
+        "delete_draft": "删除草稿"
       },
       "project": {
         "rename_title": "重命名项目",
@@ -2544,6 +2674,10 @@
         "shell_previous_session": "上一个会话",
         "session_n": "会话 {i}",
         "shell_palette": "搜索",
+        "shell_new_chat_in": "在以下位置新建对话…",
+        "shell_search_files": "搜索文件",
+        "shell_search_settings": "搜索设置",
+        "shell_full_screen": "切换全屏",
         "shell_check_updates": "检查更新…",
         "shell_settings": "设置",
         "shell_find": "查找",

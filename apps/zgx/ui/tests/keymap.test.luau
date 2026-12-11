@@ -6,15 +6,22 @@ local keymap = require("../screens/shell/keymap")
 
 test("each rule is one command's, on one key, in a known group", function()
 	local ids: { [string]: boolean } = {}
-	local taken: { [string]: string } = {}
+	local taken: { [string]: number } = {}
 	local GROUPS = { Sessions = true, Panels = true, Go = true, App = true }
 	for _, k in keymap.RULES do
 		expect(ids[k.id]).to_be(nil)
 		ids[k.id] = true
-		-- (Those with none have none to share.)
+		-- (Those with none have none to share. One key may be two rules'
+		-- where it is the later one's only in its context (⌘L in a browser
+		-- opens its address, ⌘L elsewhere toggles the panel): so the second
+		-- has a `when`, and a third never.)
 		if k.key ~= "" then
-			expect(`{k.key}: {taken[k.key] or "free"}`).to_be(`{k.key}: free`)
-			taken[k.key] = k.id
+			local many = (taken[k.key] or 0) + 1
+			taken[k.key] = many
+			expect(`{k.key}: {many}`).never.to_be(`{k.key}: 3`)
+			if many == 2 then
+				expect(`{k.key}: {k.when ~= nil}`).to_be(`{k.key}: true`)
+			end
 		end
 		expect(GROUPS[k.group]).to_be(true)
 		expect(keymap.get(k.id)).to_be(k)
@@ -29,15 +36,23 @@ end)
 test("Nia's defaults", function()
 	local want = {
 		["shell.toggle_sidebar"] = "cmd+b",
-		["shell.toggle_files"] = "cmd+r",
+		["shell.toggle_files"] = "cmd+l",
 		["shell.toggle_files_tab"] = "cmd+e",
 		["shell.toggle_terminal"] = "cmd+j",
 		["shell.model_picker"] = "cmd+/",
 		["shell.archive"] = "cmd+shift+a",
+		["shell.pin"] = "cmd+alt+p",
 		["shell.next_session"] = "ctrl+tab",
 		["shell.previous_session"] = "ctrl+shift+tab",
-		["shell.new_chat"] = "cmd+n",
+		-- (The chat this window is in; ⌘N asks for its project first.)
+		["shell.new_chat"] = "cmd+shift+n",
+		["shell.new_chat_in"] = "cmd+n",
+		-- (New project has none: given by whoever wants one.)
+		["shell.new_project"] = "",
+		-- (One card, three scopes.)
 		["shell.palette"] = "cmd+k",
+		["shell.search_files"] = "cmd+p",
+		["shell.search_settings"] = "cmd+shift+p",
 	}
 	for id, key in want do
 		local k = keymap.get(id)
@@ -50,6 +65,22 @@ test("Nia's defaults", function()
 		expect((keymap.get(`shell.session_{i}`) :: any).key).to_be(`cmd+{i}`)
 		expect(keymap.combo(`shell.session_{i}`)).to_be(`cmd+{i}`)
 	end
+	-- (⌃⌘F is the Mac's only: elsewhere `cmd` is Control, so the same string
+	-- would read as ⌘F's and take the Find.)
+	local full = keymap.get("shell.full_screen") :: any
+	expect(full.key).to_be("ctrl+cmd+f")
+	expect(full.when).to_be("isMac")
+	expect(keymap.combo("shell.full_screen")).to_be("")
+end)
+
+test("⌘L is the page's in a browser and the panel's elsewhere", function()
+	local in_page = keymap.resolve(keymap.RULES, { browserFocus = true })
+	expect(in_page["panel.focus_address"]).to_be("cmd+l")
+	expect(in_page["shell.toggle_files"]).to_be(nil)
+	-- (⌘R is free now, so nothing but ⌘L toggles the panel.)
+	local elsewhere = keymap.resolve(keymap.RULES, {})
+	expect(elsewhere["shell.toggle_files"]).to_be("cmd+l")
+	expect(elsewhere["panel.focus_address"]).to_be(nil)
 end)
 
 test("a shortcut another screen makes is listed as it makes it", function()

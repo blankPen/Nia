@@ -28,6 +28,9 @@ local about_next = ui.state("settings_stub_about_next", "ok")
 local relay_url = "http://127.0.0.1:28641"
 local relay_source = "default"
 local relay_reach = "relay"
+-- What the worktree cleanup answers: "full" (the two workspaces below),
+-- "empty" (nothing to clean), or "fails" (the scan can't read the disk).
+local workspaces = ui.state("settings_stub_workspaces", "full")
 
 local function log(entry: string)
 	calls:push(entry)
@@ -64,6 +67,22 @@ local engine: { [string]: any } = {
 		settings = { useCustomDirectory = false },
 		defaultDirectory = "~/.nia/worktrees",
 		effectiveDirectory = "~/.nia/worktrees",
+	},
+	-- The worktree cleanup (Settings → Workspace cleanup): the rules, and
+	-- when they next run.
+	GetWorktreeCleanup = {
+		settings = {
+			enabled = false,
+			merged = true,
+			unchanged = true,
+			inactive = false,
+			inactiveDays = 30,
+			intervalMinutes = 60,
+			includeAgentWorktrees = false,
+		},
+		nextRunAt = nil,
+		lastRunAt = nil,
+		lastRun = nil,
 	},
 	GetTitleSettings = {},
 	GetNativeSubagents = { switchable = { "claude-code" }, off = {} },
@@ -162,6 +181,100 @@ local answers: { [string]: (arg: any) -> any } = {
 				return r
 			end
 			return settled({ revoked = id, groupIds = { "0123456789abcdef" }, delivered = 0 })
+		end
+		-- The worktree cleanup: the rules, what they would take, and the
+		-- taking. (The preview never removes anything.)
+		if m == "SetWorktreeCleanup" then
+			local r = change(nil)
+			if r.error then
+				return r
+			end
+			local cur = engine.GetWorktreeCleanup
+			engine.GetWorktreeCleanup = {
+				settings = arg.params.settings,
+				nextRunAt = if arg.params.settings.enabled then os.time() + 600 else nil,
+				lastRunAt = cur.lastRunAt,
+				lastRun = cur.lastRun,
+			}
+			return settled(engine.GetWorktreeCleanup)
+		end
+		if m == "PreviewWorktreeCleanup" then
+			if workspaces:peek() == "fails" then
+				return settled(nil, "the worktrees directory could not be read")
+			end
+			if workspaces:peek() == "empty" then
+				return settled({ scanned = 0, candidates = {} })
+			end
+			return settled({
+				scanned = 3,
+				candidates = {
+					{
+						path = "/Users/ada/.nia/worktrees/nia/feature-login",
+						repoPath = "/Users/ada/code/nia",
+						repoName = "nia",
+						branch = "nia/feature-login",
+						name = "feature-login",
+						defaultBranch = "origin/main",
+						rules = { "merged" },
+						dirty = false,
+						dirtyFiles = 0,
+						sizeBytes = 10485760,
+						lastActivityAt = os.time() - 86400,
+						busy = false,
+						agentCreated = false,
+						chatCount = 2,
+					},
+					{
+						path = "/Users/ada/.nia/worktrees/nia/feature-notes",
+						repoPath = "/Users/ada/code/nia",
+						repoName = "nia",
+						branch = "nia/feature-notes",
+						name = "feature-notes",
+						defaultBranch = "origin/main",
+						rules = {},
+						dirty = true,
+						dirtyFiles = 2,
+						blocked = "the worktree has uncommitted changes",
+						sizeBytes = 2097152,
+						lastActivityAt = os.time() - 7200,
+						busy = false,
+						agentCreated = false,
+						chatCount = 0,
+					},
+					{
+						path = "/Users/ada/.nia/worktrees/nia/feature-search",
+						repoPath = "/Users/ada/code/nia",
+						repoName = "nia",
+						branch = "nia/feature-search",
+						name = "feature-search",
+						defaultBranch = "origin/main",
+						rules = {},
+						dirty = true,
+						dirtyFiles = 2,
+						sizeBytes = 5242880,
+						lastActivityAt = os.time() - 3600,
+						busy = true,
+						agentCreated = true,
+						chatCount = 1,
+					},
+				},
+			})
+		end
+		if m == "RunWorktreeCleanup" then
+			log(`settings.engine:{m}:{arg.params.rule or "all"}`)
+			return settled({
+				deleted = { { path = "/Users/ada/.nia/worktrees/nia/feature-login", branch = "nia/feature-login", rules = { "merged" }, deleted = true } },
+				kept = {},
+				failed = {},
+			})
+		end
+		if m == "DeleteWorktrees" then
+			log(`settings.engine:{m}:{table.concat(arg.params.paths, ",")}:{arg.params.force and "force" or "gentle"}`)
+			local deleted = {}
+			for _, path in ipairs(arg.params.paths) do
+				table.insert(deleted, { path = path, branch = "", rules = {}, deleted = true })
+			end
+			return settled({ deleted = deleted, kept = {}, failed = {} })
 		end
 		if string.sub(m, 1, 3) == "Set" then
 			local r = change(nil)
@@ -451,6 +564,20 @@ ui.command {
 			accented_ink = ui.theme.get("nia.accented.ink"),
 			accent_ink = ui.theme.get("accent"),
 		})
+	end,
+}
+ui.command {
+	id = "settings_stub.workspaces_empty",
+	title = "No workspaces to clean",
+	run = function()
+		workspaces:set("empty")
+	end,
+}
+ui.command {
+	id = "settings_stub.workspaces_fail",
+	title = "The scan fails",
+	run = function()
+		workspaces:set("fails")
 	end,
 }
 ui.command {

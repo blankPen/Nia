@@ -490,7 +490,8 @@
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
       "activity": "Activity",
       "working": "Working",
-      "asleep": "Asleep"
+      "asleep": "Asleep",
+      "draft": "Draft"
     },
     "git": {
       "pull_request": "Pull request",
@@ -709,6 +710,10 @@
         "timed-out_hint": "The agent's reviewer didn't decide in time, so this didn't run.",
         "risk": "Risk: {risk}"
       }
+    },
+    "ruler": {
+      "earlier": "Earlier messages",
+      "later": "Later messages",
     },
     "transcript": {
       "copy_message": "Copy message",
@@ -1854,6 +1859,130 @@
       "nothing_found_body": "Try another name or folder.",
       "offline_title": "Can't show your projects"
     },
+    "workspaces": {
+      "title": "Workspace cleanup",
+      "terms": "cleanup worktrees workspaces disk space merged unchanged inactive remove delete",
+      "description": "Remove workspaces you no longer need. Before anything is removed, Nia checks again that there is no unsaved work in it.",
+      "failed": {
+        "title": "Couldn't read the workspaces"
+      },
+      "manual": {
+        "label": "Manual cleanup",
+        "terms": "check list pick choose delete remove",
+        "row_label": "Delete the workspaces you select",
+        "row_description": "See every workspace and choose which ones to delete.",
+        "button": "Check workspaces"
+      },
+      "auto": {
+        "label": "Automatic cleanup",
+        "terms": "automatic timer schedule rules interval",
+        "row_label": "Clean up on its own",
+        "on": "On",
+        "off": "Off",
+        "off_description": "Off. Nothing runs on its own.",
+        "next_run": "Next run in {n} minutes",
+        "next_run_now": "Running now"
+      },
+      "run_now": {
+        "button": "Run rules now"
+      },
+      "merged": {
+        "label": "Delete merged workspaces",
+        "terms": "merged pull request default branch recommended",
+        "description": "The branch's work is already in the default branch, and the workspace has nothing unsaved.",
+        "badge": "Recommended"
+      },
+      "unchanged": {
+        "label": "Delete unchanged workspaces",
+        "terms": "unchanged no commits no edits",
+        "description": "No new commits against the default branch, and no edits either."
+      },
+      "inactive": {
+        "label": "Delete inactive workspaces",
+        "terms": "inactive days quiet idle",
+        "description": "Nothing has happened in the workspace for a while.",
+        "days": "Inactive after",
+        "days_unit": "{n} d"
+      },
+      "matching": "{n} matching now",
+      "matching_none": "Nothing matches right now.",
+      "advanced": {
+        "label": "Advanced",
+        "description": "Workspaces of automations and orchestration workers"
+      },
+      "agent": {
+        "label": "Workspaces of automations and agents",
+        "terms": "agent bot automation worker",
+        "description": "Let the workspaces an agent asked for take part. Off by default: an agent may still be working in one."
+      },
+      "note": {
+        "description": "Merged branches go with the workspace; unmerged ones are kept."
+      },
+      "check": {
+        "title": "Check workspaces",
+        "scanned": "Scanned {when}",
+        "scanning": "Scanning…",
+        "search": "Search workspaces",
+        "refresh": "Refresh",
+        "tab": {
+          "clean": "No local content",
+          "files": "Has local files",
+          "blocked": "Can't delete"
+        },
+        "selected": "{n} selected",
+        "clear": "Clear",
+        "sort": "Sorted by oldest activity",
+        "confirm": "Delete {n} workspaces",
+        "confirm_one": "Delete 1 workspace",
+        "close": "Close",
+        "details": "Details",
+        "empty": "Nothing in this list."
+      },
+      "candidate": {
+        "detail": "{branch} · {size} · {when}",
+        "path": "{path}",
+        "chats": "{n} sessions point here",
+        "rules": "Matches: {rules}",
+        "activity": "Last activity {when}",
+        "no_activity": "No activity yet",
+        "busy": "A session is running in it",
+        "dirty": "It has unsaved changes",
+        "agent": "Made by an agent",
+        "edits": "{n} unsaved files",
+        "no_rule": "Matches no rule",
+        "path_label": "Path",
+        "branch_label": "Branch",
+        "rules_label": "Matches",
+        "git_label": "Git",
+        "git_dirty": "Has changes",
+        "git_clean": "Clean",
+        "active_label": "Last active",
+        "size_label": "On disk",
+        "chats_label": "Sessions",
+        "source_label": "Made by",
+        "source_agent": "An agent",
+        "source_user": "You",
+        "blocked_label": "Held back",
+        "why_busy": "A session is running in it",
+        "why_dirty": "{n} unsaved files",
+        "why_no_branch": "The repo has no default branch to compare with",
+        "why_agent": "An agent made it",
+        "size_line": "{size} on disk",
+        "open": "Open workspace",
+        "delete": "Delete this workspace"
+      },
+      "force": {
+        "title": "Delete these workspaces anyway?",
+        "body": "{n} of them hold unsaved files, or a rule held them back. What is in them is gone for good.",
+        "confirm": "Delete anyway",
+        "cancel": "Keep them"
+      },
+      "toast": {
+        "deleted": "Deleted {n} workspaces",
+        "kept": "{n} kept",
+        "couldnt_preview": "Couldn't read the workspaces"
+      }
+    },
     "about": {
       "title": "About & updates",
       "terms": "about version build updates upgrade release",
@@ -2402,7 +2531,8 @@
         "delete": "Delete…",
         "rename": "Rename…",
         "remove": "Remove…",
-        "edit_project": "Edit project…"
+        "edit_project": "Edit project…",
+        "delete_draft": "Delete draft"
       },
       "project": {
         "rename_title": "Rename project",
@@ -2544,6 +2674,10 @@
         "shell_previous_session": "Previous session",
         "session_n": "Session {i}",
         "shell_palette": "Search",
+        "shell_new_chat_in": "New chat in…",
+        "shell_search_files": "Search files",
+        "shell_search_settings": "Search settings",
+        "shell_full_screen": "Toggle Full Screen",
         "shell_check_updates": "Check for Updates…",
         "shell_settings": "Settings",
         "shell_find": "Find",

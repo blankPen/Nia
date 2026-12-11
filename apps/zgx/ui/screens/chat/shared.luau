@@ -22,6 +22,7 @@ local Draft = require("@ds/draft_text")
 local ComposerAtoms = require("@ds/composer_atoms")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
+local Drafts = require("@app/screens/chat/drafts")
 local M = {}
 
 -- The draft, what it carries, the options picked in a question being
@@ -335,6 +336,75 @@ function M.take(): (string, { any }, string, { ComposerAtoms.AtomEntry })
 	return text, cargo, raw, atoms
 end
 
+-- The new chat's words, left behind (its page was left with them): a draft
+-- of its own, in the sidebar, to come back to. The new chat starts empty,
+-- always — what was in it is a draft now, not the next new chat's.
+-- `project` and `device` are where it was to be sent. Whether it left
+-- anything behind: nothing typed and nothing carried is no draft.
+function M.leave_new_chat(project: string?, device: string?): boolean
+	-- (The page still showing: its words are the composer's own; one left,
+	-- they're the draft put away under "" as any move puts it away.)
+	local live = here:peek() == ""
+	local text, atoms, cargo, quotes
+	if live then
+		text, atoms, cargo, quotes = M.text:peek(), ComposerAtoms.live(M.atoms), M.cargo:peek(), M.quotes:peek()
+	else
+		local put = kept:peek()[""]
+		if not put then
+			return false
+		end
+		text, atoms, cargo, quotes = put.text or "", put.atoms or {}, put.cargo or {}, put.quotes or {}
+	end
+	if text == "" and #cargo == 0 then
+		return false
+	end
+	ui.batch(function()
+		if live then
+			M.text:set("")
+			M.atoms:set({})
+			M.cargo:set({})
+			M.quotes:set({})
+			M.chosen:set({})
+		else
+			kept:set_key("", nil)
+		end
+		-- (The launch's saved copy goes too: a relaunch must not bring the
+		-- words back into a new chat's page after they've become a draft.)
+		if saved_new:peek() ~= nil then
+			saved_new:set(nil)
+		end
+		Drafts.add({
+			text = text,
+			atoms = atoms,
+			cargo = cargo,
+			quotes = quotes,
+			project = project,
+			device = device,
+		})
+	end)
+	return true
+end
+
+-- A draft put back on the new chat's page, to go on with: its words, chips
+-- and passages out, waiting for its project to be opened (the caller asks
+-- for it). What the page then holds is the new chat's own draft again
+-- (put away as the page is left, as any draft is).
+function M.restore_draft(d: Drafts.Draft)
+	local atoms = ComposerAtoms.restyle(d.atoms)
+	if here:peek() == "" then
+		-- (The page already shows a new chat: its words come out here.)
+		ui.batch(function()
+			ComposerAtoms.apply(M.text, M.atoms, d.text, atoms)
+			M.cargo:set(d.cargo or {})
+			M.quotes:set(d.quotes or {})
+			M.chosen:set({})
+		end)
+	else
+		kept:set_key("", { text = d.text, atoms = atoms, cargo = d.cargo, quotes = d.quotes, chosen = {} })
+	end
+	M.focus:add(1)
+end
+
 -- The draft shown, lifted out whole to be put back later (a plugin's
 -- `nia.take_draft`): its words as typed, its chips and the passages
 -- quoted in it, the composer cleared. Nil when there's nothing to lift.
@@ -535,7 +605,13 @@ end
 -- Appends inline atomic chips for `items` (each one carrying a mention link)
 -- onto `target` (defaulting to the window composer's draft and atoms),
 -- preserving clean spacing and leaving the caret right after the last chip.
-function M.insert_cargo_chips(items: { any }, target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?)
+-- `at`, a byte offset into the draft: where they go (a picture pasted where
+-- the caret was); the end of it when not given.
+function M.insert_cargo_chips(
+	items: { any },
+	target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?,
+	at: number?
+)
 	if #items == 0 then
 		return
 	end
@@ -543,12 +619,17 @@ function M.insert_cargo_chips(items: { any }, target: { text: State<string>, ato
 	local atoms_state = if target then target.atoms else M.atoms
 	local next_text = text_state:peek()
 	local next_atoms = ComposerAtoms.live(atoms_state)
-	local caret_byte = #next_text
+	local from = #next_text
+	if type(at) == "number" then
+		from = ComposerAtoms.snap_byte(next_text, next_atoms, at)
+	end
+	local caret_byte = from
 	local changed = false
 	for _, item in items do
 		local spec = Carried.chip_spec(item)
 		if spec then
-			next_text, next_atoms, caret_byte = ComposerAtoms.splice_insert(next_text, next_atoms, #next_text, #next_text, spec, true)
+			next_text, next_atoms, caret_byte = ComposerAtoms.splice_insert(next_text, next_atoms, from, from, spec, true)
+			from = caret_byte
 			changed = true
 		end
 	end
@@ -594,15 +675,153 @@ end
 
 -- A picture pasted from the clipboard: gives it a readable timestamped name
 -- (`Clipboard 1.45.12 PM.png`, deduplicated against current cargo) instead of
--- `image.png`.
-function M.attach_pasted_image(path: string, key: string?)
+-- `image.png`. The chip it carries is the caller's to place (`paste_image`),
+-- as a chat page's is and a tab's own strip-only way is not.
+function M.attach_pasted_image(path: string, key: string?): { any }
 	local existing: { string } = {}
 	for _, item in M.peek_cargo(key) do
 		if type(item.name) == "string" then
 			table.insert(existing, item.name)
 		end
 	end
-	M.attach_files({ { name = AttachmentMentions.pasted_name(existing), path = path } }, key)
+	return M.attach_files({ { name = AttachmentMentions.pasted_name(existing), path = path } }, key)
+end
+
+-- A picture pasted: carried as a picture dropped on the composer is, and its
+-- chip put into the draft where the caret was (`at`, bytes; the end of it
+-- when the composer couldn't say), so a paste shows in what's about to be
+-- sent the way it shows in any other editor — as the picture it is.
+function M.paste_image(
+	path: string,
+	key: string?,
+	target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?,
+	at: number?
+)
+	local added = M.attach_pasted_image(path, key)
+	M.insert_cargo_chips(added, target, at)
+end
+
+-- What a chip carried, kept while its chip is gone: an undo brings the chip
+-- back, and the file or picture with it. (`cargo id` -> the item.)
+local lifted: { [string]: any } = {}
+-- The cargo ids the editor said the draft lost and got back, settled as it
+-- says it (`settle`), and what that is still working through.
+local lost: { [string]: string } = {}
+local back: { [string]: boolean } = {}
+local settling = false
+
+-- The cargo id a chip carries, and what it says (its name): nil for what
+-- carries nothing (an `@` mention of what's carried is a reference to it,
+-- not its chip).
+local function chip_cargo(atom: any): (string?, string?)
+	local data = if type(atom) == "table" then atom.data else nil
+	if type(data) ~= "table" or data.trigger ~= nil then
+		return nil, nil
+	end
+	if type(data.cargo_id) ~= "string" then
+		return nil, nil
+	end
+	return data.cargo_id, if type(data.label) == "string" then data.label else ""
+end
+
+-- A file or a picture carried with the message, as opposed to a pick, a
+-- quoted passage or a chat (those go as their chips are deleted whole).
+local function is_attachment(item: any): boolean
+	return item.kind == "image" or item.kind == "file"
+end
+
+local function carried_cargo(id: string): any
+	for _, item in M.cargo:peek() do
+		if item.id == id then
+			return item
+		end
+	end
+	return nil
+end
+
+-- Chat `key`'s chips without `id` (the editor already dropped it: its words
+-- went with the chip, so the draft's text is not touched).
+local function shed_cargo(key: string?, id: string)
+	local left = {}
+	for _, item in M.peek_cargo(key) do
+		if item.id ~= id then
+			table.insert(left, item)
+		end
+	end
+	if key == nil or here:peek() == key then
+		M.cargo:set(M.renumber(left))
+	else
+		set_cargo(key, M.renumber(left))
+	end
+end
+
+-- What the editor said the draft lost and got back, made so: a chip gone
+-- with no other for its item in the draft takes the item with it; an item
+-- whose chip came back is carried again. (A chat switched replaces the
+-- draft whole — the chips about to count are the ones it says it has now,
+-- so the ones it lost are the ones missing from it, not every old chip.)
+local function settle()
+	settling = false
+	local gone, again = lost, back
+	lost, back = {}, {}
+	local alive: { [string]: boolean } = {}
+	for _, atom in ComposerAtoms.live(M.atoms) do
+		local id = chip_cargo(atom)
+		if id then
+			alive[id] = true
+		end
+	end
+	for id in again do
+		local item = lifted[id]
+		if item and carried_cargo(id) == nil then
+			lifted[id] = nil
+			M.push_cargo(nil, item)
+		end
+	end
+	for id, said in gone do
+		if alive[id] ~= true then
+			local item = carried_cargo(id)
+			-- (The chip's own name, so a chip of another draft's item (a
+			-- chat switched, its files numbered the same) is not this
+			-- item's chip.)
+			if item and is_attachment(item) and (said == "" or said == item.name) then
+				lifted[id] = item
+				shed_cargo(nil, id)
+			end
+		end
+	end
+end
+
+-- The editor's atoms as they changed: the draft's chips are the only sign a
+-- file or picture is carried, so one deleted (backspace, cut, a selection
+-- typed over) takes its attachment with it — an attachment nothing in the
+-- draft shows is one nobody would mean to send. Undo puts both back.
+-- (screens/chat/composer's, through ds/composer's `on_atoms`.)
+function M.note_atoms(change: any)
+	if type(change) ~= "table" then
+		return
+	end
+	local touched = false
+	local was_removed = if type(change.removed) == "table" then change.removed else {}
+	for _, atom in was_removed do
+		local id, said = chip_cargo(atom)
+		if id then
+			lost[id] = said
+			touched = true
+		end
+	end
+	local was_added = if type(change.added) == "table" then change.added else {}
+	for _, atom in was_added do
+		local id = chip_cargo(atom)
+		if id then
+			back[id] = true
+			touched = true
+		end
+	end
+	if touched and not settling then
+		settling = true
+		settle()
+	end
 end
 
 -- Files of the project (the files pane's, dragged here or its "Add to

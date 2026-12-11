@@ -121,7 +121,7 @@ test("the new page's project, picked there, outlasts the project the route last 
 	expect(app:state("chat_project")).to_be("atlas")
 end)
 
-test("the new page's draft and what it carries come back after visiting a chat", function()
+test("the new page's words, left with it, are a draft of their own; the page is empty again", function()
 	local app = open()
 	app:type('role:textbox "Message"', "Half a thought")
 	app:command("attach_passage")
@@ -130,12 +130,18 @@ test("the new page's draft and what it carries come back after visiting a chat",
 	expect(cargo > 0).to_be(true)
 	go(app, "go_s1")
 	expect(app:text('role:textbox "Message"')).to_be("")
+	-- (A draft now (screens/chat/drafts), what it carried with it.)
+	local drafts = app:state("chat_drafts") or {}
+	expect(#drafts).to_be(1)
+	expect(drafts[1].text).to_be("Half a thought")
+	expect(#drafts[1].cargo).to_be(cargo)
+	-- (The new chat is new: its page holds nothing.)
 	go(app, "go_new")
-	expect(app:text('role:textbox "Message"')).to_be("Half a thought")
-	expect(#(app:state("chat.composer.cargo") or {})).to_be(cargo)
+	expect(app:text('role:textbox "Message"')).to_be("")
+	expect(#(app:state("chat.composer.cargo") or {})).to_be(0)
 end)
 
-test("the new page's settings, draft and what it carries survive a relaunch", function()
+test("the new page's settings survive a relaunch, and its words as a draft there", function()
 	local first = open()
 	pick(first)
 	local mine = shown(first)
@@ -145,14 +151,20 @@ test("the new page's settings, draft and what it carries survive a relaunch", fu
 	local cargo = #(first:state("chat.composer.cargo") or {})
 	go(first, "go_s1")
 	go(first, "go_new")
+	expect(first:text('role:textbox "Message"')).to_be("")
 
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	go(app, "go_new")
 	-- (Where is the chat last open's before the relaunch, Long chat in Atlas.)
 	expect(shown(app)).to_be((mine:gsub("|notes|local|%-$", "|atlas|local|main")))
-	expect(app:text('role:textbox "Message"')).to_be("Half a thought")
-	expect(#(app:state("chat.composer.cargo") or {})).to_be(cargo)
+	-- (The words are the draft's, not the page's: it opens empty, the draft
+	-- kept with what it carries.)
+	expect(app:text('role:textbox "Message"')).to_be("")
+	local drafts = app:state("chat_drafts") or {}
+	expect(#drafts).to_be(1)
+	expect(drafts[1].text).to_be("Half a thought")
+	expect(#drafts[1].cargo).to_be(cargo)
 end)
 
 -- The page's draft is saved at most every 250 ms (screens/chat/shared):

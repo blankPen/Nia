@@ -11,18 +11,23 @@
 -- affordances come back with a second tab.
 --
 -- A new chat has no chat yet, so no tab of its own: while its page shows, it
--- stands at the strip's head as the window's title — the project it works in
--- (which follows the place, until the first message makes the chat), a slash,
--- and "New chat".
+-- stands where the tab showing was, as the window's title — the project it
+-- works in (which follows the place, until the first message makes the chat),
+-- a slash, and "New chat". (It is not a tab beside the others: the title bar
+-- switches over to it, rather than growing a tab of its own.)
 --
 --   session_tabs.Strip { window_x = fn, width = fn, start = fn, right = fn }
 
 local ds = require("@ds")
 local ContextMenu = require("@ds/context_menu")
 local control = require("@ds/control")
+local EditorMenu = require("@ds/editor_menu")
+local Focus = require("@ds/focus")
+local locale = require("@ds/locale")
 local SessionRow = require("@ds/session_row")
 local motion = require("@ds/motion")
 local TabStrip = require("@ds/tab_strip")
+local text_cut = require("@ds/text_cut")
 local look = require("@app/screens/shell/project_look")
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
@@ -98,8 +103,8 @@ local shown = ui.computed(function(): { string }
 	return out
 end)
 
--- The new chat's title, at the strip's head while its page shows: it is not a
--- tab (no chat yet), but the window's title says what is being made.
+-- The new chat's title, where the tab showing was while its page shows: it is
+-- not a tab (no chat yet), but the window's title says what is being made.
 local NEW = "new-chat"
 
 -- The chats' route on a new chat: the page where one is written.
@@ -107,16 +112,38 @@ local function new_chat(): boolean
 	return route.chat:get().name == "home"
 end
 
--- What the strip holds: the tabs, and the new chat's title before it (with
--- its page showing).
+-- The tab that was showing (the one the new chat stands in the place of): the
+-- new chat's page has no chat of its own to focus, so the last tab showing is
+-- kept here, to be put back when the new chat is one.
+local last_tab = ui.state("shell_session_tabs_last_tab", nil :: string?)
+ui.effect(function()
+	local key = splits.current_key()
+	if key and key ~= last_tab:peek() then
+		last_tab:set(key)
+	end
+end)
+
+-- What the strip holds: the tabs, and the new chat's title in the place of the
+-- one showing (with its page showing). (The new chat is no tab of its own: the
+-- title bar switches over to it, rather than growing one more tab.)
 local in_strip = ui.computed(function(): { string }
 	local list = shown:get()
 	if not new_chat() then
 		return list
 	end
-	local out = { NEW }
-	for _, id in list do
-		table.insert(out, id)
+	local key = last_tab:peek()
+	local out: { string } = {}
+	local placed = false
+	for _, other in list do
+		if other == key and not placed then
+			table.insert(out, NEW)
+			placed = true
+		else
+			table.insert(out, other)
+		end
+	end
+	if not placed then
+		table.insert(out, 1, NEW)
 	end
 	return out
 end)
@@ -449,10 +476,118 @@ local function slash(): Node
 	return ui.text { "/", shrink = 0, color = "$text.tertiary", text_size = "$font.size.sm", aria_hidden = true }
 end
 
--- The new chat's title, at the strip's head while its page shows: the project
--- it works in (its tile and name, which leads to a new chat in it), a slash,
--- and its own name — "New chat" until the first message makes it, and it takes
--- a tab of its own.
+-- The window's title's own name: the chat's, which a double click edits in
+-- place (the words, kept on the chat itself).
+--
+-- A single click on the name does nothing: it selects nothing, opens no
+-- menu, and — as the name is the one part of the title bar that must not
+-- move the window — it doesn't drag it either. (So the name takes no press
+-- of its own: a node that takes input is one the window's drag leaves
+-- alone.)
+--
+-- The name being edited (the chat it belongs to), and what is typed.
+local renaming = ui.state("shell_session_title_renaming", nil :: string?)
+local typed = ui.state("shell_session_title_typed", "")
+
+local WindowTitle = ui.component(function(props: { chat: string }): Node
+	local id = props.chat
+	-- (The name kept or let go: an empty one keeps the name it had, the
+	-- engine's own title not being the person's to empty.)
+	local function done(keep: boolean)
+		if renaming:peek() ~= id then
+			return
+		end
+		renaming:set(nil)
+		local v = string.match(typed:peek(), "^%s*(.-)%s*$") or ""
+		if keep and v ~= "" and v ~= title(id) then
+			sessions.rename(id, text_cut.head(v, 200))
+		end
+	end
+	return ui.row {
+		-- (The name takes no press of its own: the window's drag leaves it
+		-- alone, and a click on it does nothing.)
+		id = "session-title",
+		focusable = true,
+		grow = 1,
+		min_w = 0,
+		items = "center",
+		on_double_click = function()
+			renaming:set(id)
+		end,
+		ui.presence(function(): string
+			return if renaming:get() == id then "edit" else "name"
+		end, function(which: string): Node
+			if which == "edit" then
+				return ui.input(Focus.editable(EditorMenu.on({
+					value = typed,
+					label = locale.s("ds.sidebar.session_name"),
+					placeholder = locale.s("ds.sidebar.session_name"),
+					grow = 1,
+					min_w = 0,
+					h = 20,
+					px = 0,
+					border = 0,
+					bg = "#00000000",
+					focus = { border = 0, outline = 0 },
+					text_size = "$font.size.sm",
+					weight = "$font.weight.medium",
+					color = "$text.primary",
+					select_on_focus = true,
+					on_key = function(e): boolean
+						if e.key == "Enter" then
+							done(true)
+							return true
+						elseif e.key == "Escape" then
+							done(false)
+							return true
+						end
+						return false
+					end,
+					-- (Leaving it keeps the name: the pointer elsewhere is
+					-- the end of the edit.)
+					on_blur = function()
+						done(true)
+					end,
+					on_mount = function(el)
+						typed:set(title(id))
+						-- (At once: the press that started it is over. Not
+						-- yet laid out, a frame or two later.)
+						if el:focus() then
+							return
+						end
+						local tries = 0
+						local function take()
+							if renaming:peek() ~= id then
+								return
+							end
+							tries += 1
+							if not el:focus() and tries < 10 then
+								ui.after(16, take)
+							end
+						end
+						ui.after(16, take)
+					end,
+				})))
+			end
+			return ds.FadeText {
+				id = "session-title-name",
+				function(): string
+					return title(id)
+				end,
+				max_w = LABEL_WIDE,
+				min_w = 0,
+				grow = 1,
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			}
+		end, { grow = 1, min_w = 0 }),
+	}
+end)
+
+-- The new chat's title, where the tab showing was while its page shows: the
+-- project it works in (its tile and name, which leads to a new chat in it), a
+-- slash, and its own name — "New chat" until the first message makes it.
 local NewChatTab = ui.component(function(): Node
 	local own = ui.ref()
 	tab_refs[NEW] = own
@@ -754,7 +889,14 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 			ui.show(function(): boolean
 				return bare(id)
 			end, slash()),
-			ds.FadeText {
+			-- (Alone, the window's title: the chat's own name, which a double
+			-- click edits in place. With others, a tab's title, as it was.)
+			ui.show(function(): boolean
+				return bare(id)
+			end, WindowTitle { chat = id }),
+			ui.show(function(): boolean
+				return not bare(id)
+			end, ds.FadeText {
 				function(): string
 					return title(id)
 				end,
@@ -773,7 +915,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 					end
 					return if active() or hovered:get() then "$text.primary" else "$text.secondary"
 				end,
-			},
+			}),
 			ui.row {
 				w = SLOT,
 				h = SLOT,
@@ -843,10 +985,11 @@ function M.Strip(props: { window_x: () -> number, width: () -> number, start: ()
 		content = content,
 		offset = offset,
 		selected = function(): string?
-			-- (The new chat's title, while its page shows: it is the one chosen,
-			-- unless it is alone, which is the window's title and has no wash.)
+			-- (The new chat's title, while its page shows: it is the window's
+			-- title, not a tab of its own, so no tab is chosen (and none wears
+			-- the wash of the chosen one).)
 			if new_chat() then
-				return if only() then nil else NEW
+				return nil
 			end
 			return if route.session:get() then splits.current_key() else nil
 		end,
