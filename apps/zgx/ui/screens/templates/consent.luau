@@ -1,6 +1,6 @@
 --!strict
--- Installing someone else's template: what it is, who signed it, that its
--- signature checks out, and plainly what it can do: a template is Nia's
+-- Installing someone else's template: what it is, whether it's signed, that
+-- its signature checks out, and plainly what it can do: a template is Nia's
 -- own code, so it runs with everything Nia can. Its window is its own
 -- (ui/template_consent.luau): no plugin and no template runs there, and
 -- only that window can install anything (`templates.decide`), so nothing
@@ -11,13 +11,13 @@
 -- (a package as the engine lists it waiting: `pending, id, name,
 -- description, version, nia_version, key, files, ignored, hash, source,
 -- from = { kind, url?, ref? } (where it came from: a file, a link),
--- author = { kind = "you" | "verified" | "unknown", username?, reason? }`)
+-- author = { kind = "you" | "other" }`)
 -- and answers `templates.decide { pending, allow, hash }` (the hash it was
 -- shown: a package that changed meanwhile isn't installed).
 --
--- An unsigned or changed package never gets here: the engine refuses it on
--- import. So the signature line always says it checks out; who signed it is
--- the question.
+-- An unsigned package gets here once, and says so; a changed one never
+-- does: the engine refuses it on import. Who signed it isn't a question
+-- Nia can answer, so the sheet doesn't ask it.
 --
 -- Keeping a template in preview (`item.keep`, the template's id: one an
 -- agent made, changed or switched to, or signed by "you" and never kept)
@@ -38,23 +38,21 @@ local function item(): any
 	return consent:get().item
 end
 
--- Who signed it, as Nia's directory knows the key.
+-- Whether it is yours (signed with this device's key), or signed at all:
+-- a key stands behind it, whoever that key belongs to.
 local function signer(it: any): Node
-	local kind = it.author and it.author.kind
-	if kind == "you" then
+	if it.author and it.author.kind == "you" then
 		return ds.Badge { ui.t("templates.consent.made_by_you"), tone = "success", icon = "shield-check" }
-	elseif kind == "verified" then
-		return ds.Badge { ui.t("templates.consent.made_by", { username = it.author.username }), tone = "info", icon = "shield-check" }
+	end
+	if type(it.key) == "string" and it.key ~= "" then
+		return ds.Badge { ui.t("templates.consent.signed"), tone = "info", icon = "shield-check" }
 	end
 	return ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", icon = "danger-triangle" }
 end
 
 -- Whom the warning names (read now: in a function, it follows the locale).
 local function whom(it: any): string
-	local kind = it.author and it.author.kind
-	if kind == "verified" then
-		return ui.t("templates.consent.whom_verified", { username = it.author.username }):get()
-	elseif kind == "you" then
+	if it.author and it.author.kind == "you" then
 		return ui.t("templates.consent.whom_you"):get()
 	end
 	return ui.t("templates.consent.whom_unknown"):get()
@@ -101,7 +99,10 @@ local function body(key: string): Node
 		}
 	end
 	local it = item()
-	local unknown = not (it.author and (it.author.kind == "you" or it.author.kind == "verified"))
+	-- (Unsigned: nothing stands behind it, so Nia can't tell whether its
+	-- files were changed. A signed one is fine, whoever signed it.)
+	local unsigned = not (it.author and it.author.kind == "you")
+		and not (type(it.key) == "string" and it.key ~= "")
 	local ignored: { string } = it.ignored or {}
 	local made_for = if it.nia_version and it.nia_version ~= "" then it.nia_version else nil
 	local files = tonumber(it.files) or 0
@@ -160,13 +161,11 @@ local function body(key: string): Node
 				}),
 				body = ui.t("templates.consent.trust_body"),
 			},
-		if unknown and not keep
+		if unsigned and not keep
 			then ds.Callout {
 				tone = "warning",
 				title = ui.t("plugins.words.unverified"),
-				-- (The host's reason as it gives it; else Nia's words, with
-				-- where it came from.)
-				body = (it.author and it.author.reason) or (function(): any
+				body = (function(): any
 					local where = words.where(it.from)
 					return if where
 						then ui.t("templates.consent.unverified_body_from", { where = where })
@@ -180,11 +179,16 @@ local function body(key: string): Node
 			gap = "$space.3",
 			if keep
 				then fact("file-code", ui.t("templates.consent.keep_files", { n = files }), ui.t("templates.consent.keep_files_detail"))
-				else fact(
+				else if type(it.key) == "string" and it.key ~= "" then fact(
 					"shield-check",
 					ui.t("templates.consent.signature"),
 					ui.t("templates.consent.signature_detail", { key = short(it.key) }),
 					"$nia.tone.success.ink"
+				) else fact(
+					"shield-check",
+					ui.t("templates.consent.signature"),
+					ui.t("templates.consent.signature_unsigned"),
+					"$nia.tone.warning.ink"
 				),
 			if keep then nil else fact(
 				"file-code",
@@ -267,8 +271,7 @@ function M.View(): Node
 			if not it then
 				return if s.busy then "loading" else "none"
 			end
-			local a = it.author or {}
-			return `{it.keep or it.pending}@{it.hash}:{a.kind or ""}:{a.username or ""}:{a.reason or ""}`
+			return `{it.keep or it.pending}@{it.hash}:{it.key or ""}`
 		end, body, { w_full = true, h_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 	}
 end

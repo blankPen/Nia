@@ -10,7 +10,7 @@
 //! devices' included) is listed `pending`, and the app's consent window
 //! asks. An update signed by the same key keeps what you allowed; one that
 //! grows its capability record waits for you again (`status::decide`). An
-//! Unknown author's update always waits: its decision was for the content.
+//! unsigned plugin's update always waits: its decision was for the content.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -245,15 +245,7 @@ impl Plugins {
     async fn install_package_keeping(&self, package: Package, mut source: Source, keep_storage: bool) -> Result<RpcReply, RpcError> {
         self.rescan().await;
         let id = package.id().to_owned();
-        // Signed by another key than the installed one: only its author's
-        // own (a new machine), which asks you again.
-        let mut rotated_from = None;
         if let Some(entry) = self.entry(&id) {
-            if let Some(key) = entry.key().filter(|k| *k != package.key)
-                && self.same_account(key, &package.key).await
-            {
-                rotated_from = Some(key.to_owned());
-            }
             if entry.item.builtin {
                 return Err(failed(super::manifest::RESERVED_ID_ERROR));
             }
@@ -266,13 +258,13 @@ impl Plugins {
         source.version = package.manifest.version.clone();
         source.installed_at = now_secs();
         let local = nia_rpc::caller().is_local();
-        let author = self.resolve_now(&package.key).await;
+        let author = self.author_of(&package.key);
         let plugins_dir = self.inner.plugins_dir.clone();
         let staged = package.clone();
         // Held while the folder is swapped: a scan in between would see it
         // gone and forget its decision.
         let scan_guard = self.inner.scan_lock.lock().await;
-        let replaced = blocking(move || install::install(&plugins_dir, &staged, &source, rotated_from.as_deref())).await?;
+        let replaced = blocking(move || install::install(&plugins_dir, &staged, &source)).await?;
         let record = capability::record(&package.manifest);
         if replaced.is_none() && !keep_storage {
             // New here: nothing a plugin once under this id kept is its.
@@ -307,8 +299,9 @@ impl Plugins {
                     );
                 }
             }
-            // Signed by its author's new key: what you allowed stands
-            // against that key now, and asks you again.
+            // Signed by another key: who that is can't be told apart any
+            // more, so what you allowed stands against the new key only
+            // after you say so again.
             Some(old) if old.key != package.key => {
                 if let Some(d) = state.decisions.get_mut(&id)
                     && d.allowed
@@ -319,9 +312,9 @@ impl Plugins {
                 }
             }
             Some(old) => {
-                // Allowed by its content (an author not known): the update
-                // is signed by the same key, but nobody knows whose that is,
-                // so it waits for you again.
+                // Allowed unsigned, so by its content: now signed, where
+                // that content is still what was allowed, the decision
+                // binds the new version's and asks again.
                 if let Some(d) = state.decisions.get_mut(&id)
                     && d.allowed
                     && d.author_key.is_none()
@@ -412,12 +405,7 @@ impl Plugins {
                 allowed: &c.allowed,
             };
             match install::fetch_again(&source, &scratch).await {
-                Ok(Some((fetched, source))) => match install::compare(
-                    &installed,
-                    &fetched,
-                    source,
-                    fetched.key != c.key && self.same_account(&c.key, &fetched.key).await,
-                ) {
+                Ok(Some((fetched, source))) => match install::compare(&installed, &fetched, source) {
                     Some(found) => {
                         let keep = found.refused.is_none().then_some(&fetched);
                         if let Err(error) = install::keep_found(&plugins_dir, &id, &found, keep) {

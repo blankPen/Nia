@@ -37,7 +37,7 @@ local function plugin(id: string, name: string, status: string?, hash: string?):
 		name = name,
 		version = "1.0.0",
 		description = `What {name} does.`,
-		author = { kind = "unknown" },
+		author = { kind = "other" },
 		status = status or "pending",
 		permissions = { "ui.add" },
 		allowed = if waiting then {} else { "ui.add" },

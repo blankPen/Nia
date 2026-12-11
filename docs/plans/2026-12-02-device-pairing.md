@@ -43,7 +43,7 @@ relay stores ciphertext only. The Node relay carries every room, chat2
 included (76 tests).
 
 Still open: two surfaces the hosted edge used to carry have no relay route yet —
-`/plugin-keys` (plugin authorship reads as unknown until a directory exists) and
+`/plugin-keys` (removed: plugin authorship is the signing key alone) and
 error telemetry (now opt-in through `NIA_TELEMETRY_URL`).
 The WorkOS account path still compiles in the engine/client, but no server
 answers it; the mobile library and both apps no longer carry it.

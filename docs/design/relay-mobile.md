@@ -199,7 +199,7 @@ inherited environment first: an engine with none of this set would touch product
 python3 proxy.py 27660 27650   # any TCP forwarder you can kill, for playing a dead network
 
 env -u NIA_APP -u NIA_DATA_DIR -u NIA_EDGE_URL -u NIA_IPC_PORT -u NIA_MANAGED_ENGINE \
-    -u NIA_WORKOS_CLIENT_ID -u NIA_CALLBACK_PORT \
+    -u NIA_CALLBACK_PORT \
   NIA_DATA_DIR=/tmp/relay-host NIA_IPC_PORT=27811 NIA_DEVICE_NAME=relay-host \
   NIA_EDGE_URL=http://localhost:27650 NIA_EDGE_TOKEN=relaytest@org1 NIA_ORG_ID=org1 \
   NIA_HARNESS=mock NIA_MOCK_DELAY_MS=400 NIA_RELAY_LAYER=1 RUST_LOG=info \

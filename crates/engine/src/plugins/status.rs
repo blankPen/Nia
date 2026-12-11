@@ -1,12 +1,12 @@
 //! The engine's per-plugin state (`.state.json`) and the status decision
 //! table (contract "Engine state").
 //!
-//! A decision binds what was allowed: the author's key (or, for an Unknown
-//! author, the exact content) and the capability record shown at consent
-//! (`capability.rs`). Anything that grows past that record asks again, for
-//! every author but Nia: a same-key update, an edit to your own plugin.
-//! Own plugins get no automatic decision: one asking for nothing is `on` at
-//! once; one asking for anything waits for Review.
+//! A decision binds what was allowed: the signing key it was made for (or,
+//! for an unsigned plugin, the exact content) and the capability record
+//! shown at consent (`capability.rs`). Anything that grows past that record
+//! asks again, for every plugin but Nia's: a same-key update, an edit to your
+//! own plugin. Own plugins get no automatic decision: one asking for nothing
+//! is `on` at once; one asking for anything waits for Review.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -28,7 +28,8 @@ pub struct State {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
     pub allowed: bool,
-    /// The signing key the decision was made for; `null` for an unknown author.
+    /// The signing key the decision was made for; `null` for an unsigned
+    /// plugin.
     #[serde(default)]
     pub author_key: Option<String>,
     #[serde(default)]
@@ -42,8 +43,8 @@ pub struct Decision {
     /// before records were kept, which allowed its permissions alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants: Option<serde_json::Value>,
-    /// Updated since it was allowed and bound to content (an Unknown
-    /// author's): waits for you again, whatever it asks.
+    /// Updated since it was allowed and bound to content (an unsigned
+    /// plugin's): waits for you again, whatever it asks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reask: bool,
 }
@@ -87,32 +88,9 @@ pub enum Author {
     You,
     /// One of Nia's own, shipped inside the app (`SetBuiltinPlugins`).
     Nia,
-    Verified {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        username: Option<String>,
-        /// Signed on another of your devices: still asked, like anyone's.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        mine: bool,
-    },
-    Unknown {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reason: Option<String>,
-    },
-}
-
-impl Author {
-    pub fn unknown(reason: &str) -> Self {
-        Author::Unknown {
-            reason: Some(reason.to_owned()),
-        }
-    }
-
-    pub fn verified(username: &str) -> Self {
-        Author::Verified {
-            username: Some(username.to_owned()),
-            mine: false,
-        }
-    }
+    /// Someone else's. A signed plugin carries the key that signed it, and
+    /// that key is its identity, so a decision binds to the key.
+    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -138,12 +116,10 @@ pub struct Facts<'a> {
 }
 
 impl Facts<'_> {
-    /// The key a decision is recorded against: none for an unknown author.
+    /// The key a decision is recorded against: the signing key it checks
+    /// out with, if it has one.
     pub fn decision_key(&self) -> Option<String> {
-        match self.author {
-            Author::Unknown { .. } => None,
-            _ => self.key.map(str::to_owned),
-        }
+        self.key.map(str::to_owned)
     }
 
     /// The decision DecidePlugin records now.
@@ -245,19 +221,33 @@ pub fn decide(facts: &Facts<'_>, decision: Option<&Decision>) -> Verdict {
             None if asked.is_empty() => verdict(Status::On, Vec::new(), Vec::new()),
             None => verdict(Status::Pending, Vec::new(), all()),
         },
-        Author::Verified { .. } => match decision {
-            Some(d) if d.author_key.as_deref() == facts.key => settled(d),
-            // Someone else's now.
-            Some(_) | None => verdict(Status::Pending, Vec::new(), all()),
-        },
-        Author::Unknown { .. } => match decision {
-            // Exactly the content allowed (its hash moves only with an
-            // update its own key signed, which waits for you: `reask`).
-            Some(d) if d.author_key.is_none() && d.content_hash.as_deref() == Some(facts.hash) => {
-                settled(d)
+        Author::Other => match decision {
+            // Signed: the key that signed it is its identity, so the
+            // decision holds for that key and asks again when another key
+            // signs it now.
+            Some(d) if d.author_key.is_some() => {
+                if d.author_key.as_deref() == facts.key {
+                    settled(d)
+                } else if facts.key.is_none() {
+                    // Its signature no longer checks out: its files were
+                    // changed under you.
+                    verdict(Status::Tampered, sorted(&d.permissions), all())
+                } else {
+                    verdict(Status::Pending, Vec::new(), all())
+                }
             }
-            // Allowed, then changed under the user.
-            Some(d) => verdict(Status::Tampered, sorted(&d.permissions), all()),
+            // Unsigned: the decision was for the exact content.
+            Some(d) => {
+                if d.content_hash.as_deref() == Some(facts.hash) {
+                    settled(d)
+                } else if facts.key.is_some() {
+                    // Now signed by someone: a new signer asks again.
+                    verdict(Status::Pending, Vec::new(), all())
+                } else {
+                    // Allowed, then changed under the user.
+                    verdict(Status::Tampered, sorted(&d.permissions), all())
+                }
+            }
             None => verdict(Status::Pending, Vec::new(), all()),
         },
     }
@@ -271,8 +261,9 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
-    fn verified() -> Author {
-        Author::verified("ada")
+    /// A signed third-party plugin: its signing key is its identity.
+    fn other() -> Author {
+        Author::Other
     }
 
     /// The record of a plugin asking `asked` and nothing else.
@@ -423,10 +414,10 @@ mod tests {
     }
 
     #[test]
-    fn plugins_status_verified_same_author_new_version_loads_silently() {
+    fn plugins_status_signed_same_key_new_version_loads_silently() {
         let asked = perms(&["ui.add"]);
         let decision = allowed(&["ui.add", "tools"], Some("K"), None);
-        let a = verified();
+        let a = other();
         assert_eq!(
             decide(&facts(&asked, &a, Some("K"), "v2"), Some(&decision)).status,
             Status::On
@@ -440,9 +431,9 @@ mod tests {
     }
 
     #[test]
-    fn plugins_status_verified_new_permission_asks() {
+    fn plugins_status_signed_new_permission_asks() {
         let asked = perms(&["ui.add", "network"]);
-        let a = verified();
+        let a = other();
         let v = decide(
             &facts(&asked, &a, Some("K"), "v2"),
             Some(&allowed(&["ui.add"], Some("K"), None)),
@@ -450,10 +441,12 @@ mod tests {
         assert_eq!((v.status, v.ask), (Status::Pending, perms(&["network"])));
     }
 
+    /// Another signing key is another author: its decision does not carry
+    /// over, so it asks again.
     #[test]
-    fn plugins_status_different_author_asks() {
+    fn plugins_status_different_signing_key_asks() {
         let asked = perms(&["ui.add"]);
-        let a = verified();
+        let a = other();
         let v = decide(
             &facts(&asked, &a, Some("OTHER"), "v2"),
             Some(&allowed(&["ui.add"], Some("K"), None)),
@@ -466,10 +459,12 @@ mod tests {
         );
     }
 
+    /// An unsigned plugin's decision is for its exact content: change it
+    /// and the plugin asks again.
     #[test]
-    fn plugins_status_unknown_author() {
+    fn plugins_status_unsigned_plugin() {
         let asked = perms(&["ui.add"]);
-        let a = Author::unknown("x");
+        let a = other();
         // No decision.
         assert_eq!(
             decide(&facts(&asked, &a, None, "h"), None).status,
@@ -485,18 +480,19 @@ mod tests {
         let v = decide(&facts(&asked, &a, None, "h2"), Some(&decision));
         assert_eq!(v.status, Status::Tampered);
         assert_eq!(v.ask, perms(&["ui.add"]));
-        // Signed by someone when allowed, unknown now.
-        let signed = allowed(&["ui.add"], Some("K"), None);
+        // Allowed for this exact content, and now signed: the content is
+        // what the decision was for, so it still holds.
+        let signed = allowed(&["ui.add"], None, Some("h"));
         assert_eq!(
             decide(&facts(&asked, &a, Some("K"), "h"), Some(&signed)).status,
-            Status::Tampered
+            Status::On
         );
     }
 
     #[test]
     fn plugins_status_declined_stays_off_until_anything_changes() {
         let asked = perms(&["ui.add"]);
-        let a = verified();
+        let a = other();
         let f = facts(&asked, &a, Some("K"), "h");
         let declined = f.record(false);
         assert!(!declined.allowed);
@@ -516,9 +512,8 @@ mod tests {
             decide(&facts(&more, &a, Some("K"), "h"), Some(&declined)).status,
             Status::Pending
         );
-        // Unknown authors decline by hash.
-        let u = Author::unknown("x");
-        let f = facts(&asked, &u, Some("K"), "h");
+        // An unsigned plugin declines by hash.
+        let f = facts(&asked, &a, None, "h");
         let declined = f.record(false);
         assert_eq!(declined.author_key, None);
         assert_eq!(decide(&f, Some(&declined)).status, Status::Off);
@@ -527,12 +522,13 @@ mod tests {
     #[test]
     fn plugins_status_record_shapes() {
         let asked = perms(&["tools", "ui.add"]);
-        let a = verified();
+        let a = other();
+        // A signed plugin's decision is bound to the key that signed it.
         let d = facts(&asked, &a, Some("K"), "h").record(true);
         assert_eq!(d.author_key.as_deref(), Some("K"));
         assert_eq!(d.content_hash, None);
-        let u = Author::unknown("x");
-        let d = facts(&asked, &u, Some("K"), "h").record(true);
+        // An unsigned plugin's decision is bound to its exact content.
+        let d = facts(&asked, &a, None, "h").record(true);
         assert_eq!(d.author_key, None);
         assert_eq!(d.content_hash.as_deref(), Some("h"));
         let json = serde_json::to_value(&d).unwrap();
@@ -556,7 +552,7 @@ mod tests {
         let v1 = manifest(serde_json::json!({}));
         let v1_record = capability::record(&v1);
         let asked = v1.permissions.clone();
-        for author in [Author::You, verified()] {
+        for author in [Author::You, other()] {
             let f1 = Facts { broken: false, asked: &asked, author: &author, key: Some("K"), hash: "h1", record: &v1_record };
             let decision = f1.record(true);
             assert_eq!(decide(&f1, Some(&decision)).status, Status::On);
@@ -591,18 +587,22 @@ mod tests {
         assert_eq!(decide(&f, Some(&declined)).status, Status::Pending);
     }
 
-    /// R3: an Unknown author's update moved its content binding silently.
-    /// Now the update keeps it waiting (`reask`) until you decide again.
+    /// An unsigned plugin's update moved its content binding silently.
+    /// Now the update keeps it waiting (`reask`) until you decide again,
+    /// and content that changed under the user is tampered.
     #[test]
-    fn plugins_status_unknown_author_update_waits() {
+    fn plugins_status_unsigned_update_waits() {
         let asked = perms(&["ui.add"]);
-        let a = Author::unknown("x");
+        let a = other();
         let mut d = facts(&asked, &a, None, "h2").record(true);
         d.reask = true;
         let v = decide(&facts(&asked, &a, None, "h2"), Some(&d));
         assert_eq!((v.status, v.allowed.clone(), v.ask.clone()), (Status::Pending, perms(&["ui.add"]), perms(&["ui.add"])));
         d.reask = false;
         assert_eq!(decide(&facts(&asked, &a, None, "h2"), Some(&d)).status, Status::On);
+        // The content changed under the user.
+        let v = decide(&facts(&asked, &a, None, "h3"), Some(&d));
+        assert_eq!(v.status, Status::Tampered);
     }
 
     #[test]

@@ -65,7 +65,6 @@
 pub(crate) mod catalog;
 mod elicitation;
 mod normalize;
-pub mod npm_repair;
 pub mod realtime;
 mod subagents;
 

@@ -195,7 +195,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: INSTALL_PLUGIN,
-            description: "Install someone's Nia plugin from a .nia-plugin file (`path`) or a link (`url`): a link to a .nia-plugin file, a GitHub release (…/releases/latest or …/releases/tag/<tag>, its .nia-plugin asset), or a git repository (owner/repo, its GitHub page, …/tree/<branch>/<folder>, or any https git URL; `ref` a branch or tag, `folder` where the plugin is in it). Nia checks the signature over every file first: an unsigned or changed plugin is refused. Whatever you install waits for the person to allow it in Nia's window, which shows who signed it and what it asks: you can't allow it for them (`waiting` says so). Installing over a plugin already installed is an update, and only when the same key signed both.",
+            description: "Install someone's Nia plugin from a .nia-plugin file (`path`) or a link (`url`): a link to a .nia-plugin file, a GitHub release (…/releases/latest or …/releases/tag/<tag>, its .nia-plugin asset), or a git repository (owner/repo, its GitHub page, …/tree/<branch>/<folder>, or any https git URL; `ref` a branch or tag, `folder` where the plugin is in it). Nia checks the signature over every file first: an unsigned or changed plugin is refused. Whatever you install waits for the person to allow it in Nia's window, which shows whether it's signed and what it asks: you can't allow it for them (`waiting` says so). Installing over a plugin already installed is an update, and only when the same key signed both.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -302,7 +302,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: IMPORT_TEMPLATE,
-            description: "Install a template from a .nia-template file (`path`) or a link (`url`: to a .nia-template file, or a GitHub repository or release with one; a template from a link is checked there for updates). Nia checks its signature over every file first: an unsigned or changed package is refused. One signed on this device installs at once (using it still runs as a preview until the person keeps it). Anyone else's waits for the person: a template runs as Nia's own code with all its powers, so they must allow it in Nia's window (Templates shows it waiting, with who signed it); you can't allow it for them. The reply says which: `installed` (its id), or `pending` with `needs_consent`. Files no template may replace are never installed (`ignored` names them). list_templates shows it once installed.",
+            description: "Install a template from a .nia-template file (`path`) or a link (`url`: to a .nia-template file, or a GitHub repository or release with one; a template from a link is checked there for updates). Nia checks its signature over every file first: an unsigned or changed package is refused. One signed on this device installs at once (using it still runs as a preview until the person keeps it). Anyone else's waits for the person: a template runs as Nia's own code with all its powers, so they must allow it in Nia's window (Templates shows it waiting, and whether it's signed); you can't allow it for them. The reply says which: `installed` (its id), or `pending` with `needs_consent`. Files no template may replace are never installed (`ignored` names them). list_templates shows it once installed.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -566,7 +566,7 @@ impl Tools {
                     "id": p.get("id"),
                     "name": p.get("name"),
                     "status": p.get("status"),
-                    "author": p.get("author"),
+                    "signature": p.get("signature"),
                     "dir": p.get("dir"),
                 });
                 // Someone else's: where it came from, and a newer version there.
@@ -688,7 +688,7 @@ fn installed(reply: Value) -> Value {
         "name": plugin["name"],
         "version": plugin["version"],
         "status": plugin["status"],
-        "author": plugin["author"],
+        "signature": plugin["signature"],
         "update": reply["update"],
         "added": reply["added"],
         "removed": reply["removed"],
@@ -793,7 +793,7 @@ mod tests {
                     "dirs": { "plugins": "/d/plugins", "templates": "/d/templates" },
                     "plugins": [{
                         "id": "focus", "name": "Focus", "version": "1.2.0", "dir": "/d/plugins/focus",
-                        "status": "pending", "author": { "kind": "verified", "username": "ada" },
+                        "status": "pending", "signature": "signed",
                         "hash": "abc", "permissions": ["ui.add"],
                     }],
                 })),
@@ -837,17 +837,17 @@ mod tests {
                     }
                     _ => RpcReply::Value(json!({
                         "pending": "midnight-1", "id": "midnight", "name": "Midnight", "key": "k2",
-                        "author": { "kind": "verified", "username": "ada" }, "needs_consent": true,
+                        "author": { "kind": "other" }, "needs_consent": true,
                     })),
                 },
                 methods::INSTALL_PLUGIN => RpcReply::Value(json!({
                     "plugin": { "id": "focus", "name": "Focus", "version": "1.0.0", "status": "pending",
-                                "author": { "kind": "verified", "username": "ada" } },
+                                "signature": "signed" },
                     "update": false, "added": [], "removed": [], "waiting": true,
                 })),
                 methods::UPDATE_PLUGIN => RpcReply::Value(json!({
                     "plugin": { "id": params["id"], "name": "Focus", "version": "2.0.0", "status": "on",
-                                "author": { "kind": "verified", "username": "ada" } },
+                                "signature": "signed" },
                     "update": true, "from": "1.0.0", "added": [], "removed": ["links.open"], "waiting": false,
                 })),
                 methods::CHECK_PLUGIN_UPDATES => RpcReply::Value(json!({
@@ -1223,7 +1223,7 @@ mod tests {
             listed,
             json!({ "plugins": [{
                 "id": "focus", "name": "Focus", "status": "pending",
-                "author": { "kind": "verified", "username": "ada" }, "dir": "/d/plugins/focus",
+                "signature": "signed", "dir": "/d/plugins/focus",
             }] })
         );
         assert_eq!(

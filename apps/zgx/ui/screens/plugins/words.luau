@@ -4,7 +4,6 @@
 -- screen is. One place, so the sheet and the page always say the same thing.
 --
 --   words.permission(item, "ui.change")  { title, detail?, risky?, icon }
---   words.author(item)                    "by you" / "by @ada" / "Unknown author"
 --   words.place(".session-row")          "a sidebar row"
 
 local M = {}
@@ -488,29 +487,29 @@ function M.lines(item: any, permissions: { string }?): { Line }
 	return calm
 end
 
-function M.author(item: any): string
-	local a = item.author or {}
-	if a.kind == "nia" then
-		return s("plugins.words.author.nia")
-	elseif a.kind == "you" then
-		return s("plugins.words.author.you")
-	elseif a.kind == "verified" and a.username then
-		return s("plugins.words.author.verified", { username = a.username })
-	end
-	-- (Who made it can't be told: where it came from instead, beside the
-	-- Unverified badge.)
-	return M.from(item.source) or s("plugins.words.author.unknown")
-end
-
--- Whether Nia can't vouch for who made it: someone else's, signed by no
--- one Nia knows (Nia's own and yours never). A template's item is its
--- `imported`'s author, as a plugin's is its own.
+-- Whether Nia can't vouch for the plugin's files: it isn't signed, or
+-- what it ships doesn't match its signature. (Who made it isn't a thing
+-- Nia can know, so it never says.)
 function M.unverified(item: any): boolean
-	if type(item) ~= "table" or item.builtin or item.own then
+	if type(item) ~= "table" or item.builtin then
 		return false
 	end
-	local a = item.author
-	return type(a) == "table" and a.kind == "unknown"
+	local signature = item.signature
+	return signature == "unsigned" or signature == "files_differ" or signature == "bad_signature"
+end
+
+-- What its signature says about it, in the host's words: nothing at all
+-- when the signature is fine.
+function M.signature(item: any): string?
+	local signature = item.signature
+	if signature == "unsigned" then
+		return s("plugins.signature.unsigned")
+	elseif signature == "files_differ" then
+		return s("plugins.signature.files_differ")
+	elseif signature == "bad_signature" then
+		return s("plugins.signature.bad_signature")
+	end
+	return nil
 end
 
 -- Where someone else's came from, as a person reads a link

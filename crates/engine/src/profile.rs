@@ -537,31 +537,6 @@ pub fn adopt_workspace_store(data_dir: &Path, device_id: &str) -> std::io::Resul
     Ok(Some(source))
 }
 
-/// Copy this installation's local workspace into a group it just joined.
-///
-/// Kept for the legacy account layout: a synced profile under `orgs/` still
-/// owns its own tree. Pairing profiles share [`workspace_root`] and never
-/// need a copy — the local chats are already there.
-///
-/// A group store that already holds anything wins: two CRDT stores are not
-/// merged by a copy, and the group's own history is the one that counts.
-pub fn adopt_local_store(
-    data_dir: &Path,
-    group_id: &str,
-    device_id: &str,
-) -> std::io::Result<Option<u64>> {
-    let local_root = data_dir.join("profiles").join("local");
-    let group_root = data_dir
-        .join("groups")
-        .join(sanitize_path_id(group_id))
-        .join(sanitize_path_id(device_id));
-    if !store_holds_content(&local_root) || store_holds_content(&group_root) {
-        return Ok(None);
-    }
-    let bytes = copy_tree(&local_root, &group_root)?;
-    Ok(Some(bytes))
-}
-
 /// How much a legacy store holds, as a number that ranks one above another.
 ///
 /// The registry lives in `docs.sqlite3` (the pre-rename name was
@@ -635,54 +610,6 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_paired_device_adopts_its_local_workspace_into_the_group() {
-        let dir = tempfile::tempdir().unwrap();
-        let local = dir.path().join("profiles/local");
-        std::fs::create_dir_all(local.join("uploads")).unwrap();
-        std::fs::write(local.join("chats.sqlite3"), b"rows").unwrap();
-        std::fs::write(local.join("uploads/a.png"), b"png").unwrap();
-        let group = "ab".repeat(16);
-        let device = "cd".repeat(16);
-
-        let adopted = adopt_local_store(dir.path(), &group, &device).unwrap();
-        assert!(adopted.expect("the local tree was adopted") > 0);
-
-        let group_root = dir.path().join("groups").join(&group).join(&device);
-        assert!(
-            group_root.join("chats.sqlite3").is_file(),
-            "the group's store holds the chats this device had"
-        );
-        assert!(group_root.join("uploads/a.png").is_file());
-        assert!(
-            local.join("chats.sqlite3").is_file(),
-            "the local tree stays: a copy, not a move"
-        );
-
-        // A second adoption adopts nothing: the group store has content.
-        assert_eq!(adopt_local_store(dir.path(), &group, &device).unwrap(), None);
-    }
-
-    #[test]
-    fn a_group_store_that_holds_its_own_history_is_not_overwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let local = dir.path().join("profiles/local");
-        std::fs::create_dir_all(&local).unwrap();
-        std::fs::write(local.join("chats.sqlite3"), b"local rows").unwrap();
-        let group = "ab".repeat(16);
-        let device = "cd".repeat(16);
-        let group_root = dir.path().join("groups").join(&group).join(&device);
-        std::fs::create_dir_all(&group_root).unwrap();
-        std::fs::write(group_root.join("chats.sqlite3"), b"group rows").unwrap();
-
-        assert_eq!(adopt_local_store(dir.path(), &group, &device).unwrap(), None);
-        assert_eq!(
-            std::fs::read(group_root.join("chats.sqlite3")).unwrap(),
-            b"group rows",
-            "the group's own history wins"
-        );
-    }
 
     #[test]
     fn a_paired_profile_lives_in_the_stable_workspace_not_under_its_group() {

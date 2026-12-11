@@ -25,18 +25,18 @@ local PACKAGES: { [string]: any } = {
 		ignored = { "screens/plugins/page.luau", "account/sessions.luau" },
 		hash = "ledger-hash-1",
 		source = "ledger.nia-template",
-		author = { kind = "verified", username = "ada" },
+		author = { kind = "other" },
 	},
 	mystery = {
 		pending = "mystery-1700000001",
 		id = "mystery",
 		name = "Mystery",
 		version = "",
-		key = "ZyXwVuTsRqPoNmLkJiHg",
+		key = "",
 		files = 1,
 		ignored = {},
 		hash = "mystery-hash-1",
-		author = { kind = "unknown", reason = "Checking who made it…" },
+		author = { kind = "other" },
 	},
 	-- A template in preview, to keep (an agent made it on this device).
 	sleek = {
@@ -47,7 +47,7 @@ local PACKAGES: { [string]: any } = {
 		version = "",
 		files = 7,
 		hash = "sleek-digest-1",
-		author = { kind = "unknown", reason = "Made on this device, by you or an agent." },
+		author = { kind = "you" },
 	},
 }
 
@@ -80,7 +80,7 @@ ui.command {
 	id = "found",
 	title = "Mystery's signer is looked up",
 	run = function()
-		PACKAGES.mystery.author = { kind = "verified", username = "grace" }
+		PACKAGES.mystery.author = { kind = "other" }
 		show("mystery")
 	end,
 }
