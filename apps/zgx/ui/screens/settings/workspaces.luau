@@ -501,7 +501,7 @@ local function auto_badge(): Node
 			items = "center",
 			gap = "$space.2",
 			px = "$space.2",
-			py = 2,
+			py = "$space.1",
 			rounded = "$radius.sm",
 			bg = "$nia.settings.tint",
 			ui.show(function(): boolean
@@ -960,26 +960,34 @@ local function panel_row(candidate: Candidate): Node
 			},
 		},
 		-- Opened: what it is, then the word to go look at it.
-		ui.show(is_open, ui.column {
+		ui.show(is_open, ui.row {
 			w_full = true,
-			gap = "$space.2",
-			pl = "$space.7",
-			pr = "$space.4",
-			ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
+			items = "start",
+			gap = "$space.3",
+			px = "$space.4",
+			-- A spacer the width of the box above: what opens hangs off the
+			-- name's line, not off a number that has to be kept in step.
+			ui.div { w = 16, shrink = 0 },
 			ui.column {
-				w_full = true,
-				gap = "$space.1",
-				py = "$space.2",
-				table.unpack(table_rows),
-			},
-			ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
-			ui.row {
-				pt = "$space.2",
-				ds.Button {
-					ui.t("settings.workspaces.candidate.open"),
-					tone = "secondary",
-					size = "sm",
-					on_click = open_it,
+				grow = 1,
+				min_w = 0,
+				gap = "$space.2",
+				ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
+				ui.column {
+					w_full = true,
+					gap = "$space.1",
+					py = "$space.2",
+					table.unpack(table_rows),
+				},
+				ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
+				ui.row {
+					pt = "$space.2",
+					ds.Button {
+						ui.t("settings.workspaces.candidate.open"),
+						tone = "secondary",
+						size = "sm",
+						on_click = open_it,
+					},
 				},
 			},
 		}),
