@@ -88,6 +88,6 @@
 
 **不建议给**：自己建/改 Bot 配置、原始终端命令执行（worker 已经能做，主会话不需要）。
 改自己的人格与记忆**是给的**——主会话的 cwd 就是 Bot 目录，文件工具能直接改
-`SOUL.md` / `MEMORY.md` / `memory/<主题>.md`，规矩写在 `.agents/skills/workspace/SKILL.md`，
+`SOUL.md` / `MEMORY.md` / `memory/<主题>.md`，规矩写在 `AGENTS.md`，
 人格块每轮指向它；`bot_memory_remember` 只是便捷写法。代价是人改过的内容可能被
 机器人改掉，所以每条记忆行都带来源（`· from: owner` / `· from: topic`）。

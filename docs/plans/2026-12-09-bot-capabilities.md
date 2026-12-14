@@ -829,15 +829,15 @@ Bot 主会话迟早会撑满上下文。规则（照 Orca 的 Home Chat 轮换�
 │   ├── <topic>.md     # 细节（每个主题 ≤3000 字）
 │   └── archive.md     # 被淘汰的行
 ├── memory/history.jsonl  # 变更历史（90 天，可 Undo）
-├── .agents/skills/workspace/SKILL.md  # Agent 改这些文件的规矩
-├── .agents/skills/operations/SKILL.md # Agent 跑活的流程：分诊、开单、盯 worker、收工
+├── AGENTS.md  # Agent 改这些文件的规矩
+├── .agents/skills/bot-guide/SKILL.md # Agent 跑活的流程：分诊、开单、盯 worker、收工
 └── home/              # 放临时文件的地方
 ```
 
 主会话的 `cwd` 就是 Bot 目录本身，`workspace-write` 沙箱的可写根也是它——agent 用文件
 工具能**直接改** `SOUL.md` / `MEMORY.md` / `memory/<主题>.md`。规矩写在
-`.agents/skills/workspace/SKILL.md`（同一份内容也放进 `.claude/skills/workspace/SKILL.md`），
-人格块每轮指向它。`bot_memory_remember` 是便捷写法，不是唯一入口。
+`AGENTS.md`（harness 自己会加载它），人格块每轮也指向它。
+`bot_memory_remember` 是便捷写法，不是唯一入口。
 
 `<folder>` 由名字派生（NFKD → 小写 → 非字母数字转 `-` → 截 40 字符，撞名加后缀），
 跟 Orca 的 `botFolderName` 同一套规则，避免中文名与大小写造成目录混乱。
@@ -847,7 +847,7 @@ Bot 主会话迟早会撑满上下文。规则（照 Orca 的 Home Chat 轮换�
 1. 写 `SOUL.md` 模板：名字、用途、工作守则、禁止事项、汇报偏好；默认模板给的是
    「一个干什么的 Bot」的骨架，人可以马上改。
 2. 写空的 `MEMORY.md`（`# Memory` + 一行提示）、`memory/` 目录、`home/` 目录与
-   `.agents/skills/workspace/SKILL.md` 操作手册。
+   `AGENTS.md` 操作手册。
 3. 在 `bots.sqlite3` 的 `bots` 表插一行：`id`（`bot_<ulid>`）、`name`、`folder`、
    `harness`、`model`、`home_chat_id`、`host_device_id`、`policy`、`created_at`。
 4. 建主会话：一个顶层 chat（`bot_id = bot_<ulid>`），标题就是 Bot 名字，`cwd` 指向
@@ -976,28 +976,32 @@ struct ProjectBinding {
 一期做完了「机制」，但没做「流程」：Bot 拿到一句话之后该分诊、该开单、该盯着 worker、
 什么时候算完，代码里只有 `prompt.rs` 的两句话。于是 Bot 的行为全靠它临场发挥。
 
-**这一轮先落手册**（`crates/bot/src/files.rs` 的 `operations_skill_template()`），
-照 `workspace` 手册的同一套办法：写成 skill（`.agents/skills/operations/SKILL.md`，
-另抄一份到 `.claude/skills/operations/SKILL.md`），人格块每轮指向它，Bot 在要开单或
-要处理 worker 时自己打开读。手册有七节：
+**这一轮先落手册**：一份 `AGENTS.md`（讲清楚 `SOUL.md` / `MEMORY.md` / `memory/<主题>.md`
+各是什么、怎么写——harness 自己会加载它，像 OpenClaw 那样）+ 一份
+`.agents/skills/bot-guide/SKILL.md`（有哪些工具、什么时候用；另抄一份到
+`.claude/skills/bot-guide/SKILL.md`），人格块每轮指向 bot-guide，Bot 在要开单或
+要处理 worker 时自己打开读。正文放在 `crates/bot/templates/` 下（普通 Markdown 文件，
+`include_str!` 编译进二进制），不写在 Rust 字符串里。手册有七节：
 
-1. **分诊**：三种来话（要做事 / 问已经发生的事 / 说不清）三种处理；开单前问三个问题
-   （有明确完成的样子吗？哪个项目？是一件事吗？）；`title` / `doneMeans` / `request` /
-   `brief` 各写什么。
-2. **工单状态即协议**：`todo/running/waiting/done/cancelled` 各是什么；引擎替你做什么
-   （建单即派工、失败重排 3 次后交给人）、**不替你做什么**（没人叫醒你）。
-3. **怎么盯一个 worker**：`bot_ticket_list` 拿会话 id → `read_chat` 看它在干嘛 →
-   `get_chat` 看 `status`/`statusAgeSecs`/`lastMessageAt` → `wait_for_turn` 等这一轮结束
-   （别把 timeout 开太大）。
-4. **worker 不动了怎么办**：它在问你（`respond_to_input`，审批类永远不自己批）→
-   它跑偏了（`send_message` 纠偏）→ 它卡住了（`read_chat` 确认 → `interrupt_chat` 让引擎
-   退回 `todo` 重排，并把原因记进 `MEMORY.md`）→ 它自己报错了（引擎重排 3 次后转
-   `waiting{unblock}` 交给人）。
-5. **收工**：引擎在 worker 报告完成那一刻就把工单置成了终态（`done`），**关上的单改不动**。
-   所以 Bot 判的是**结果**而不是状态：达标 → 什么都不用做；没达标 → **开一张新单**接着做；
-   判不了、要人验收 → 在主会话里直接问人。
-6. **不要做的事**：不替人批准、不在主会话里干 worker 的活、不超并发上限、不改已关的单。
-7. **你还不能指望的**：没有自动巡检、引擎重启会丢监听、`waiting` 的单不会推给你。
+`bot-guide` 的正文分四块：
+
+1. **专用工具**：六个 `bot_*` 工具各在什么时候用（`bot_ticket_create` / `list` / `get` /
+   `update` / `bot_project_list` / `bot_memory_remember`），每条带关键约束
+   （`bot_ticket_update` 置 `waiting` 时 `note` 必填；**改回 `todo` 不会立刻重派**）。
+2. **看住 worker 用的通用工具**：`read_chat` / `get_chat` / `wait_for_turn` /
+   `send_message` / `interrupt_chat` / `respond_to_input` 各在什么时候用；对 worker 用
+   `send_message` / `interrupt_chat` / `respond_to_input` 要带 `peer: true`
+   （worker 不是 Bot 主会话的子会话）。
+3. **三条要紧的**：没人叫醒你（每次醒来先扫一遍工单）；收工时判的是**结果**不是状态
+   （引擎在 worker 报完成那刻就把单关成 `done`，关上的单改不动，没做完就开新单）；
+   不替人批准、不在主会话里干 worker 的活。
+4. **出问题的时候**：它卡住了（`read_chat` 确认 → `interrupt_chat` → 记一句为什么卡住）；
+   它报错了（引擎退回 `todo` 重排 3 次后转 `waiting{unblock}`，**worker 报错不会给你发
+   消息**）；引擎重启后 `running` 的单可能等不到回报。
+
+原来那份七节的作业流程（分诊 / 工单状态即协议 / 怎么盯 worker / worker 不动了怎么办 /
+收工 / 不要做的事 / 你还不能指望的）被压成了上面这四块 —— 核心是「有哪些工具、什么时候用」，
+细节靠工具描述和 `AGENTS.md` 兜底。
 
 **下一轮要补的机制缺口**（这一轮只记下来，不做）：
 
@@ -1034,7 +1038,7 @@ struct ProjectBinding {
 
 ```text
 ~/.nia/bots/<folder>/
-  SOUL.md            # 人格与守则（人写；Bot 也能改，规矩见 .agents/skills/workspace/SKILL.md）
+  SOUL.md            # 人格与守则（人写；Bot 也能改，规矩见 AGENTS.md）
   MEMORY.md          # 一行一条事实，最新的在上
   memory/<topic>.md  # 长笔记（按项目 / 人 / 主题分文件）
   memory/archive.md  # 整理时迁出的旧行
@@ -1057,7 +1061,7 @@ struct ProjectBinding {
 三条路：
 
 1. **Bot 直接编辑文件**：它本来就有文件工具，主会话的 cwd 就是 Bot 目录，`SOUL.md` /
-   `MEMORY.md` / `memory/*.md` 都能直接改。规矩写在 `.agents/skills/workspace/SKILL.md`
+   `MEMORY.md` / `memory/*.md` 都能直接改。规矩写在 `AGENTS.md`
    （`SOUL.md` 怎么改、`MEMORY.md` 一行一条的格式、主题文件写完要在索引里留指针）。
 2. **显式工具**：`bot_memory_remember { text, topic? }` 追加一行（带 `topic` 时写进
    `memory/<topic>.md` 并在 `MEMORY.md` 顶部留一行指针）；`memory_forget { text | query }`
@@ -1397,7 +1401,7 @@ trait ChannelAdapter: Send + Sync {
 | 记忆同步 | **只在本机**，不随设备组同步（配置与工单账本仍可跨设备看） |
 | 权限档位 | **全部 `Auto`**：用 agent 自己的分类器放行安全动作，升级到人问；harness 不支持 `Auto` 时退回 `Supervised` |
 | 主会话位置 | **固定在会话列表顶部**，带 Bot 图标；worker 缩进在它下面 |
-| 主会话 cwd | **`bots/<folder>/`**（Bot 目录本身）：`workspace-write` 的可写根就是它，agent 能直接改 `SOUL.md` / `MEMORY.md` / `memory/`；规矩写在 `.agents/skills/workspace/SKILL.md`，人格块每轮指向它 |
+| 主会话 cwd | **`bots/<folder>/`**（Bot 目录本身）：`workspace-write` 的可写根就是它，agent 能直接改 `SOUL.md` / `MEMORY.md` / `memory/`；规矩写在 `AGENTS.md`，人格块每轮指向它 |
 | 工单完成判定 | **Bot 自己判定 `done`**（开单时写死 `done_means`），不设人工验收；`Review` 降级为可选。主会话那一轮结束仍未表态，watcher 按 `done` 收尾并记 `actor=auto` |
 | Worker 会话 | **顶层会话**，不挂在主会话下——子会话不能再建会话，会限制 worker 自己拆活；关联记在账本（`bots.home_chat_id` / `tickets.worker_chat_id`），**不改 `Chat` 结构** |
 | Bot 的入口 | **两处**：侧边栏 Bots 区块（干活：主会话 + worker）与 设置 → Bots（管人）；同一份数据 |

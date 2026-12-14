@@ -354,7 +354,7 @@
         <tr><td>选项目的优先级</td><td>显式指定 → 消息里的别名 → 唯一绑定 → 模型在候选里挑 → 问人</td><td>模型只能在白名单里挑；挑不出就问，不猜</td></tr>
         <tr><td>并发</td><td>默认 <b>5</b>（可配），满员时新单停在 <code>todo</code></td><td>并发闸门放新的 Scheduler，不改 Sessions（引擎本身没有全局闸门）</td></tr>
         <tr><td>工单状态</td><td>四态 <code>todo / running / waiting / done</code>（+<code>cancelled</code>），等待原因放 <code>need.kind</code></td><td>状态只回答「归谁管」；提问/审批/验收/卡住不必各占一态</td></tr>
-        <tr><td>记忆怎么写</td><td>Agent 直接改文件（规矩见 <code>.agents/skills/workspace/SKILL.md</code>）+ 便捷工具 <code>bot_memory_remember</code></td><td>文件是真相、没有派生索引；自动总结与夜间整理放三期</td></tr>
+        <tr><td>记忆怎么写</td><td>Agent 直接改文件（规矩见 <code>AGENTS.md</code>）+ 便捷工具 <code>bot_memory_remember</code></td><td>文件是真相、没有派生索引；自动总结与夜间整理放三期</td></tr>
         <tr><td>账本落点</td><td><code>~/.nia/profiles/local/bots.sqlite3</code> + <code>bots/&lt;folder&gt;/</code></td><td>跟着 scope 走（照 <code>project-actions.json</code> 的做法），一期不同步</td></tr>
         <tr><td>会话归属</td><td>不改 Chat 结构，靠 <code>bots.home_chat_id</code> / <code>tickets.worker_chat_id</code></td><td>加 <code>Chat.bot_id</code> 要动会话文档的列与迁移，代价大于收益</td></tr>
         <tr><td>权限档</td><td>默认 <code>Auto</code>，harness 不支持时退回 <code>Supervised</code>；Bot 不代签审批</td><td>沿用 <code>agent_gate</code> 的既有规则</td></tr>

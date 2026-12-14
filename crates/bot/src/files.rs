@@ -4,12 +4,13 @@
 //! bots/<folder>/
 //! ├── SOUL.md              # persona and rules — the only truth about them
 //! ├── MEMORY.md            # one fact per line, newest first
+//! ├── AGENTS.md            # what each of these files is for
 //! ├── memory/
 //! │   ├── <topic>.md       # longer notes, one file per topic
 //! │   ├── archive.md       # lines that fell out of MEMORY.md (reserved, not written yet)
 //! │   └── history.jsonl    # every memory write: {at, by, op, line, topic} (reserved, not written yet)
-//! ├── .agents/skills/workspace/SKILL.md  # how to read and edit the files above
-//! ├── .claude/skills/workspace/SKILL.md  # the same manual, where Claude Code looks
+//! ├── .agents/skills/bot-guide/SKILL.md  # the tools a Bot has, and when to use them
+//! ├── .claude/skills/bot-guide/SKILL.md  # the same guide, where Claude Code looks
 //! └── home/                # scratch space; the home chat's cwd is the root
 //! ```
 //!
@@ -153,31 +154,32 @@ pub fn soul_template(name: &str) -> String {
 /// The header a new `MEMORY.md` starts with.
 pub const MEMORY_HEADER: &str = "# Memory";
 
-/// The manual a Bot reads before it edits its own files.
+/// The guide to a Bot's own workspace: what each file is for and how to
+/// write it.
 ///
-/// It is a skill rather than a paragraph in the prompt because it only
-/// matters when the Bot is about to write: the prompt says where the manual
-/// is, and the Bot opens it when it needs the rules. That keeps the running
-/// context small and lets the manual be long enough to be useful.
+/// It sits in `AGENTS.md`, the file harnesses load for themselves, so the
+/// Bot gets it without anyone pointing at it.
 ///
 /// The body lives as a plain file — [`include_str!`] bakes it into the binary
 /// while keeping it editable and reviewable as Markdown — at
-/// `crates/bot/templates/skills/workspace/SKILL.md`.
-pub fn workspace_skill_template() -> String {
-    include_str!("../templates/skills/workspace/SKILL.md").to_string()
+/// `crates/bot/templates/AGENTS.md`.
+pub fn agent_guide_template() -> String {
+    include_str!("../templates/AGENTS.md").to_string()
 }
 
-/// The manual a Bot reads before it runs work.
+/// The guide to the tools a Bot has: the Bot-specific ones and the general
+/// ones it needs to look after a worker.
 ///
-/// Same shape as the workspace manual: a skill rather than a paragraph in
-/// the prompt, because the flow only matters when the Bot is about to open
-/// a ticket or deal with a worker.
+/// It is a skill rather than a paragraph in the prompt because it only
+/// matters when the Bot is about to act: the prompt says where the guide is,
+/// and the Bot opens it when it needs the tool list. That keeps the running
+/// context small.
 ///
 /// The body lives as a plain file — [`include_str!`] bakes it into the binary
 /// while keeping it editable and reviewable as Markdown — at
-/// `crates/bot/templates/skills/operations/SKILL.md`.
-pub fn operations_skill_template() -> String {
-    include_str!("../templates/skills/operations/SKILL.md").to_string()
+/// `crates/bot/templates/skills/bot-guide/SKILL.md`.
+pub fn bot_guide_template() -> String {
+    include_str!("../templates/skills/bot-guide/SKILL.md").to_string()
 }
 
 /// One Bot's directory.
@@ -225,31 +227,26 @@ impl BotFiles {
         self.memory_dir().join(format!("{}.md", topic_slug(topic)))
     }
 
-    /// The workspace manual: the skill a Bot reads before it edits its own
-    /// files. It is written in two places because harnesses look for skills in
-    /// different places — `.agents/skills` is the shared one, `.claude/skills`
-    /// the one Claude Code offers by itself.
+    /// The workspace guide: what each of the Bot's files is for. Harnesses
+    /// load `AGENTS.md` themselves, so it sits at the root of the workspace.
+    pub fn agent_guide_path(&self) -> PathBuf {
+        self.root.join("AGENTS.md")
+    }
+
+    /// The tool guide: the skill a Bot reads when it is about to open a
+    /// ticket or look after a worker. It is written in two places because
+    /// harnesses look for skills in different places — `.agents/skills` is
+    /// the shared one, `.claude/skills` the one Claude Code offers by itself.
     pub fn skill_path(&self) -> PathBuf {
-        self.root.join(".agents/skills/workspace/SKILL.md")
+        self.root.join(".agents/skills/bot-guide/SKILL.md")
     }
 
     pub fn claude_skill_path(&self) -> PathBuf {
-        self.root.join(".claude/skills/workspace/SKILL.md")
-    }
-
-    /// The operations manual: the skill a Bot reads before it opens a ticket
-    /// or deals with a worker. Written in two places for the same reason as
-    /// the workspace manual — harnesses look for skills in different places.
-    pub fn ops_skill_path(&self) -> PathBuf {
-        self.root.join(".agents/skills/operations/SKILL.md")
-    }
-
-    pub fn claude_ops_skill_path(&self) -> PathBuf {
-        self.root.join(".claude/skills/operations/SKILL.md")
+        self.root.join(".claude/skills/bot-guide/SKILL.md")
     }
 
     /// Create the directory tree and seed `SOUL.md`, `MEMORY.md` and the
-    /// manuals.
+    /// guides.
     pub fn create(&self, name: &str) -> Result<()> {
         for dir in [
             self.root.clone(),
@@ -263,14 +260,6 @@ impl BotFiles {
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| self.root.clone()),
-            self.ops_skill_path()
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| self.root.clone()),
-            self.claude_ops_skill_path()
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| self.root.clone()),
         ] {
             std::fs::create_dir_all(&dir).map_err(io_error("create", &dir))?;
         }
@@ -279,39 +268,50 @@ impl BotFiles {
             &self.memory_path(),
             format!("{MEMORY_HEADER}\n\n").as_bytes(),
         )?;
-        self.write_workspace_skill()?;
-        self.write_operations_skill()
+        self.write_bot_guide()
     }
 
-    /// Write the workspace manual in both places, if it is not there yet.
+    /// Write `AGENTS.md` and the tool guide, if they are not there yet, and
+    /// drop the manuals this one replaced.
     ///
-    /// Bots created before the manual existed have no file for the prompt to
+    /// Bots created before the guides existed have no file for the prompt to
     /// point at, so this heals them on the next look.
-    pub fn write_workspace_skill(&self) -> Result<()> {
-        let manual = workspace_skill_template();
-        for path in [self.skill_path(), self.claude_skill_path()] {
+    pub fn write_bot_guide(&self) -> Result<()> {
+        for path in [
+            self.agent_guide_path(),
+            self.skill_path(),
+            self.claude_skill_path(),
+        ] {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(io_error("create", dir))?;
             }
             if path.exists() {
                 continue;
             }
-            self.write_atomic(&path, manual.as_bytes())?;
+            let body = if path == self.agent_guide_path() {
+                agent_guide_template()
+            } else {
+                bot_guide_template()
+            };
+            self.write_atomic(&path, body.as_bytes())?;
         }
-        Ok(())
+        self.remove_replaced_manuals()
     }
 
-    /// Write the operations manual in both places, if it is not there yet.
-    pub fn write_operations_skill(&self) -> Result<()> {
-        let manual = operations_skill_template();
-        for path in [self.ops_skill_path(), self.claude_ops_skill_path()] {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(io_error("create", dir))?;
-            }
-            if path.exists() {
+    /// Remove the two manuals the tool guide replaced. They would still be
+    /// discovered as skills, and a Bot reading a superseded manual is worse
+    /// than one reading none.
+    fn remove_replaced_manuals(&self) -> Result<()> {
+        for dir in [
+            self.root.join(".agents/skills/workspace"),
+            self.root.join(".claude/skills/workspace"),
+            self.root.join(".agents/skills/operations"),
+            self.root.join(".claude/skills/operations"),
+        ] {
+            if !dir.exists() {
                 continue;
             }
-            self.write_atomic(&path, manual.as_bytes())?;
+            std::fs::remove_dir_all(&dir).map_err(io_error("remove", &dir))?;
         }
         Ok(())
     }
@@ -630,17 +630,33 @@ mod tests {
     }
 
     #[test]
-    fn creating_a_bot_writes_both_manuals() {
+    fn creating_a_bot_writes_its_guides() {
         let (_dir, files) = scratch();
         // The prompt points at these files, so they have to be there before
-        // the Bot's first turn — and in both places harnesses look.
+        // the Bot's first turn — and the skill in both places harnesses look.
+        assert!(files.agent_guide_path().is_file());
         assert!(files.skill_path().is_file());
         assert!(files.claude_skill_path().is_file());
-        assert!(files.ops_skill_path().is_file());
-        assert!(files.claude_ops_skill_path().is_file());
-        let ops = std::fs::read_to_string(files.ops_skill_path()).unwrap();
-        assert!(ops.contains("name: operations"), "{ops}");
-        assert!(ops.contains("bot_ticket_create"), "{ops}");
+        let guide = std::fs::read_to_string(files.skill_path()).unwrap();
+        assert!(guide.contains("name: bot-guide"), "{guide}");
+        assert!(guide.contains("bot_ticket_create"), "{guide}");
+        let agents = std::fs::read_to_string(files.agent_guide_path()).unwrap();
+        assert!(agents.contains("SOUL.md"), "{agents}");
+        assert!(agents.contains("MEMORY.md"), "{agents}");
+    }
+
+    #[test]
+    fn the_manuals_the_guide_replaced_are_removed() {
+        let (_dir, files) = scratch();
+        let stale = files.root().join(".agents/skills/workspace");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("SKILL.md"), "old").unwrap();
+
+        files.write_bot_guide().unwrap();
+
+        // A superseded manual would still be discovered as a skill, and a Bot
+        // reading one is worse than a Bot reading none.
+        assert!(!stale.exists());
     }
 
     #[test]

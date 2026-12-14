@@ -22,8 +22,8 @@ pub mod state;
 pub mod store;
 
 pub use files::{
-    BotFiles, FileError, HistoryEntry, MemoryLine, operations_skill_template, soul_template,
-    workspace_skill_template,
+    BotFiles, FileError, HistoryEntry, MemoryLine, agent_guide_template, bot_guide_template,
+    soul_template,
 };
 pub use ids::{
     folder_slug, new_bot_id, new_ulid, ticket_id, title_slug, unique_folder_slug,

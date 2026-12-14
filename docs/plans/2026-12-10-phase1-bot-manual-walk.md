@@ -193,7 +193,7 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
 - **建议的清法**：`append_history` / `history` / `history_path` / `archive_path` /
   `MAX_MEMORY_TOPICS` 全删（纯预留，从没跑过，二期真要做夜间整理时按 Nia 的形态重写更干净）；
   `home/` 留着 —— cwd 就是根目录，它正好是根下现成的临时文件落点，
-  `.agents/skills/workspace/SKILL.md` 里也写了「临时文件放这儿」，清了得连手册一起改。
+  `AGENTS.md` 里也写了「临时文件放这儿」，清了得连手册一起改。
   顺手把模块注释里两处 `(reserved, not written yet)` 去掉。
 
 ## 走查结果（2026-12-10，dev 版）
@@ -272,7 +272,7 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
   一期的注入面就是「`MEMORY.md` 前 200 行 + 指针」，够用。
 - **怎么记**：Agent 用文件工具直接改 `MEMORY.md` / `memory/<主题>.md` / `SOUL.md`
   （主会话的 cwd 就是 Bot 目录，可写根也是它），规矩写在 Bot 目录里的
-  `.agents/skills/workspace/SKILL.md`，人格块每轮指向它。`bot_memory_remember` 保留为便捷写法，
+  `AGENTS.md`，人格块每轮指向它。`bot_memory_remember` 保留为便捷写法，
   带 `topic` 时写进主题文件并在 `MEMORY.md` 顶部留一行指针。
 - **二期/三期**：夜间整理与 Undo 落地时再谈检索；那时若要召回，也是让 Agent 读文件，
   不一定需要索引。

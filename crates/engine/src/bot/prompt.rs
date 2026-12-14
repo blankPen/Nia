@@ -53,13 +53,11 @@ pub fn persona_block(bot: &Bot, files: &BotFiles) -> String {
     }
     out.push_str(&format!(
         "\n<bot_workspace>\n你的文件夹在 `{}`，主会话的 cwd 就是它。\
-         `SOUL.md`、`MEMORY.md`、`memory/<主题>.md` 都是你的文件，你可以用文件工具直接读写 —— \
-         写人格和记忆不只走 `bot_memory_remember` 工具。\
-         改之前先读 `{}`（也可以读 `{}`）：那是写这些文件的规矩，\
-         什么该记、写成什么格式、怎么留指针，都在里面。\n</bot_workspace>",
+         `SOUL.md`、`MEMORY.md`、`memory/<主题>.md`、`AGENTS.md` 都是你的文件，\
+         你可以用文件工具直接读写 —— 写人格和记忆不只走 `bot_memory_remember` 工具。\
+         `{}` 讲清楚每个文件是什么、怎么写：改自己的文件之前先读它。\n</bot_workspace>",
         files.root().display(),
-        files.skill_path().display(),
-        files.claude_skill_path().display()
+        files.agent_guide_path().display()
     ));
     out.push_str(&format!(
         "\n<bot_tickets>\n有人对你说的话，凡是「要去做一件事」的，都先用 `bot_ticket_create` 开工单\
@@ -67,14 +65,10 @@ pub fn persona_block(bot: &Bot, files: &BotFiles) -> String {
          不要在对话里直接动手做那些本该交给工单去做的事。\
          `bot_ticket_list` 的每一行带着 worker 的会话 id：worker 在跑的时候，\
          拿它配 `read_chat` / `wait_for_turn` / `interrupt_chat`，就能看住自己的工单。\
-         </bot_tickets>"
-    ));
-    out.push_str(&format!(
-        "\n<bot_operations>\n你的作业流程写在 `{}`（也可以读 `{}`）：\
-         怎么分诊、怎么开单、怎么盯 worker、worker 不动了怎么办、什么时候算完。\
-         开工单之前读一遍；worker 卡住或者不知道下一步该干什么时，再读一遍。\n</bot_operations>",
-        files.ops_skill_path().display(),
-        files.claude_ops_skill_path().display()
+         你有哪些工具、什么时候用，写在 `{}`（也可以读 `{}`）：\
+         开工单之前读一遍，worker 卡住或者不知道下一步该干什么时，再读一遍。\n</bot_tickets>",
+        files.skill_path().display(),
+        files.claude_skill_path().display()
     ));
     out.push_str("\n</bot>\n");
     out
@@ -188,24 +182,24 @@ mod tests {
 
         let block = persona_block(&bot_at(), &files);
         // The Bot may edit its own files, so the prompt has to say where they
-        // are and which manual spells out the rules.
-        assert!(block.contains(&files.skill_path().display().to_string()), "{block}");
+        // are and which file spells out the rules.
+        assert!(block.contains(&files.agent_guide_path().display().to_string()), "{block}");
         assert!(block.contains("bot_ticket_create"), "{block}");
         // The recall tool is gone; the prompt must not point at it.
         assert!(!block.contains("memory_recall"), "{block}");
     }
 
     #[test]
-    fn persona_points_at_the_operations_manual() {
+    fn persona_points_at_the_tool_guide() {
         let dir = tempfile::tempdir().expect("temp dir");
         let files = BotFiles::new(dir.path());
         files.create("管家").expect("create");
 
         let block = persona_block(&bot_at(), &files);
-        // Running work is a flow, not a fact: it lives in a manual the Bot
+        // Running work is a flow, not a fact: it lives in a skill the Bot
         // opens when it is about to open a ticket or deal with a worker.
-        assert!(block.contains(&files.ops_skill_path().display().to_string()), "{block}");
-        assert!(block.contains(&files.claude_ops_skill_path().display().to_string()), "{block}");
+        assert!(block.contains(&files.skill_path().display().to_string()), "{block}");
+        assert!(block.contains(&files.claude_skill_path().display().to_string()), "{block}");
     }
 
     #[test]
