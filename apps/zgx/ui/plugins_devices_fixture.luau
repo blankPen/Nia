@@ -23,7 +23,8 @@ local function plugin(id: string, name: string, status: string, extra: { [string
 		name = name,
 		version = "1.0.0",
 		description = `What {name} does.`,
-		author = { kind = "verified", username = "ada" },
+		signature = "signed",
+		claimable = true,
 		status = status,
 		permissions = { "ui.add" },
 		allowed = if status == "on" or status == "off" then { "ui.add" } else {},
@@ -39,14 +40,14 @@ end
 -- What each computer has.
 local HERE = {
 	plugin("focus", "Focus", "on"),
-	plugin("compact-sidebar", "Compact sidebar", "off", { author = { kind = "you" }, own = true }),
+	plugin("compact-sidebar", "Compact sidebar", "off", { signature = "signed", own = true }),
 }
 local DEVBOX = {
 	plugin("checkout", "Checkout status", "on", {
 		icon_svg = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="currentColor"/></svg>',
 		update = { version = "1.1.0", added = {}, removed = {} },
 	}),
-	plugin("ping", "Ping", "pending", { author = { kind = "unknown" } }),
+	plugin("ping", "Ping", "pending", { signature = "unsigned", claimable = true }),
 	plugin("teleport", "Teleport", "broken", { error = "Its manifest asks for a permission Nia doesn't know: teleport" }),
 }
 

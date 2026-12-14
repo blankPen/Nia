@@ -316,7 +316,7 @@ Bot 的执行面**只落在 Nia 内部**；Orca 的经验只借「Bot 可以是�
 | IPC | 引擎 localhost IPC（发布 28654 / 开发 28871，实际端口写 `ipc-port`），`ipc-token`（0600）Bearer；`x-nia-chat` 头标识身份 | Bot host 跑在引擎内，直接调内部 API，不走 IPC 往返 |
 | 能力协商惯例 | `crates/proto/src/workspace.rs:8` `capabilities`（`MESSAGE_QUEUE_V1` / `ASYNC_DELEGATION_V1` / …） | 新能力沿用「flag + 跨设备 gate」，旧设备自然降级 |
 | 本地通知 | `crates/notify` | Bot 的「结果就绪」可用于桌面通知 |
-| 多设备同步 | `crates/sync` + relay（`docs/design/relay-layer.md`） | Bot 的账本可以跟着人走；但**同一时刻只允许一个设备托管 Bot** |
+| 多设备同步 | `crates/sync` + relay（chat2 房间日志） | Bot 的账本可以跟着人走；但**同一时刻只允许一个设备托管 Bot** |
 
 **三条会改变设计的既有约束**：
 
@@ -1400,7 +1400,7 @@ trait ChannelAdapter: Send + Sync {
 **Nia**：
 
 - `docs/delegation.md`、`docs/mcp.md`、`docs/reference/message-queue.md`、
-  `docs/todo-panel.md`、`docs/context-usage.md`、`docs/design/relay-layer.md`、
+  `docs/todo-panel.md`、`docs/context-usage.md`、
   `docs/plans/2026-12-02-device-pairing.md`。
 - 代码：`crates/proto/src/entities.rs`（Chat / Session / Space）、
   `crates/proto/src/delegation.rs`、`crates/engine/src/delegation.rs`、

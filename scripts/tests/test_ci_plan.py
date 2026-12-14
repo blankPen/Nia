@@ -91,7 +91,7 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(all(plan.plan(None, "full", nightly=True).values()))
 
     def test_voice_runs_only_nightly(self):
-        change = files("crates/audio/src/aec.rs", patch="+let x = 1;")
+        change = files("crates/voice-media/src/lib.rs", patch="+let x = 1;")
         self.assertFalse(plan.plan(change, "fast")["voice"])
         self.assertFalse(plan.plan(change, "full")["voice"])
         self.assertTrue(plan.plan(change, "full", nightly=True)["voice"])

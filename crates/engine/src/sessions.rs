@@ -5724,20 +5724,12 @@ impl SubagentSink {
             .unwrap_or(false)
     }
 
-    /// Flush withheld state into the live subagent `SessionDoc` and return a
-    /// withheld JSON snapshot for initial R2 publication while keeping the
-    /// sink open for final reveal/redaction once the CLI grant drops.
-    fn flush_withheld_snapshot(&mut self, device_id: &str, status: MessageStatus) -> Option<String> {
+    /// Flush withheld state into the live subagent `SessionDoc`, keeping the
+    /// sink open for the final reveal/redaction once the CLI grant drops.
+    fn flush_withheld_snapshot(&mut self, device_id: &str, status: MessageStatus) {
         self.dirty = true;
         self.flush(device_id, true);
-        let mut entries = nia_doc::join_continuation_entries(self.doc.read_entries().ok()?);
-        for entry in &mut entries {
-            entry.parts = render_parts_with_policy(&entry.parts, true);
-        }
-        if let Some(last) = entries.last_mut() {
-            last.status = Some(status);
-        }
-        serde_json::to_string(&entries).ok()
+        let _ = status;
     }
 
     /// Final flush + entry finalize; returns the transcript JSON for the
@@ -5747,12 +5739,7 @@ impl SubagentSink {
     /// When `false`, any pre-steer withheld segments are revealed in place
     /// BEFORE reading the final doc entries so ordinary commands never stay
     /// stuck as `"running…"`.
-    fn finish(
-        mut self,
-        device_id: &str,
-        status: MessageStatus,
-        withhold_unresolved_execs: bool,
-    ) -> Option<String> {
+    fn finish(mut self, device_id: &str, status: MessageStatus, withhold_unresolved_execs: bool) {
         if !withhold_unresolved_execs {
             for seg in self.withheld_segments.drain(..) {
                 let rendered = render_parts(&seg.folded);
@@ -5782,13 +5769,6 @@ impl SubagentSink {
         if let Err(err) = finished {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent sink finish failed");
         }
-        let mut entries = nia_doc::join_continuation_entries(self.doc.read_entries().ok()?);
-        if withhold_unresolved_execs {
-            for entry in &mut entries {
-                entry.parts = render_parts_with_policy(&entry.parts, true);
-            }
-        }
-        serde_json::to_string(&entries).ok()
     }
 }
 
@@ -6705,7 +6685,6 @@ fn redact_committed_docs(
     inner: &Inner,
     chat_id: &str,
     parent_doc: &SessionDoc,
-    frozen_subagent_docs: &std::collections::HashSet<String>,
     to_redact: &[(String, String, bool)],
 ) {
     if to_redact.is_empty() {
@@ -6725,59 +6704,19 @@ fn redact_committed_docs(
             }
         } else if let Some(host) = inner.doc_host()
             && let Ok(handle) = host.open(doc_id)
+            && let Err(err) = handle.doc().suppress_tool_parts_by_execution_keys(&keys)
         {
-            match handle.doc().suppress_tool_parts_by_execution_keys(&keys) {
-                Ok(true) if frozen_subagent_docs.contains(doc_id) => {
-                    if let Ok(entries) = handle.doc().read_entries() {
-                        let joined = nia_doc::join_continuation_entries(entries);
-                        if let Ok(json) = serde_json::to_string(&joined) {
-                            host.upload_tool_sidecar_durable(
-                                chat_id,
-                                nia_doc::SidecarPayload {
-                                    part_id: doc_id.to_owned(),
-                                    output: Some(json),
-                                    diff: None,
-                                },
-                            );
-                        }
-                    }
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::warn!(doc = %doc_id, error = %err, "failed to redact committed subagent tool parts");
-                }
-            }
+            tracing::warn!(doc = %doc_id, error = %err, "failed to redact committed subagent tool parts");
         }
     }
 }
 
 /// Flush any pending-reveal finished subagents whose folded parts were mutated
-/// by a delayed privacy redaction while the run's CLI grant is still live,
-/// durably publishing the redacted snapshot at a strictly higher revision.
-fn flush_dirty_pending_subagents(
-    pending: &mut [PendingSubagentFreeze],
-    inner: &Inner,
-    chat_id: &str,
-    device_id: &str,
-    frozen_subagent_docs: &std::collections::HashSet<String>,
-) {
+/// by a delayed privacy redaction while the run's CLI grant is still live.
+fn flush_dirty_pending_subagents(pending: &mut [PendingSubagentFreeze], device_id: &str) {
     for p in pending.iter_mut() {
-        if !p.sink.dirty {
-            continue;
-        }
-        let doc_id = p.sink.doc_id.clone();
-        if let Some(json) = p.sink.flush_withheld_snapshot(device_id, p.status)
-            && frozen_subagent_docs.contains(&doc_id)
-            && let Some(host) = inner.doc_host()
-        {
-            host.upload_tool_sidecar_durable(
-                chat_id,
-                nia_doc::SidecarPayload {
-                    part_id: doc_id,
-                    output: Some(json),
-                    diff: None,
-                },
-            );
+        if p.sink.dirty {
+            p.sink.flush_withheld_snapshot(device_id, p.status);
         }
     }
 }
@@ -7446,8 +7385,6 @@ async fn drive_run(
     let mut exec_correlator = ExecCliCorrelator::for_grant(active_grant_id);
     let mut withheld_parent_segments: Vec<WithheldSegment> = Vec::new();
     let mut pending_frozen_subagents: Vec<PendingSubagentFreeze> = Vec::new();
-    let mut frozen_subagent_docs: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
     let dispatch_wake = inner.register_dispatch_wake(&chat_id);
     struct DispatchWakeGuard {
         inner: Arc<Inner>,
@@ -8301,16 +8238,9 @@ async fn drive_run(
                             &inner,
                             &chat_id,
                             doc_ref,
-                            &frozen_subagent_docs,
                             &obs.redact_committed,
                         );
-                        flush_dirty_pending_subagents(
-                            &mut pending_frozen_subagents,
-                            &inner,
-                            &chat_id,
-                            &device_id,
-                            &frozen_subagent_docs,
-                        );
+                        flush_dirty_pending_subagents(&mut pending_frozen_subagents, &device_id);
                         if obs.mutated_current && !dirty {
                             dirty = true;
                             flush_at = next_commit(last_flush);
@@ -8347,16 +8277,9 @@ async fn drive_run(
                                 &inner,
                                 &chat_id,
                                 doc_ref,
-                                &frozen_subagent_docs,
                                 &obs.redact_committed,
                             );
-                            flush_dirty_pending_subagents(
-                                &mut pending_frozen_subagents,
-                                &inner,
-                                &chat_id,
-                                &device_id,
-                                &frozen_subagent_docs,
-                            );
+                            flush_dirty_pending_subagents(&mut pending_frozen_subagents, &device_id);
                             if obs.mutated_current {
                                 dirty = true;
                             }
@@ -8453,16 +8376,9 @@ async fn drive_run(
                             &inner,
                             &chat_id,
                             doc_ref,
-                            &frozen_subagent_docs,
                             &obs.redact_committed,
                         );
-                        flush_dirty_pending_subagents(
-                            &mut pending_frozen_subagents,
-                            &inner,
-                            &chat_id,
-                            &device_id,
-                            &frozen_subagent_docs,
-                        );
+                        flush_dirty_pending_subagents(&mut pending_frozen_subagents, &device_id);
                     }
                     if !folded.is_empty() || writer.is_some() {
                         match finish_segment(
@@ -8720,16 +8636,9 @@ async fn drive_run(
                         &inner,
                         &chat_id,
                         doc_ref,
-                        &frozen_subagent_docs,
                         &obs.redact_committed,
                     );
-                    flush_dirty_pending_subagents(
-                        &mut pending_frozen_subagents,
-                        &inner,
-                        &chat_id,
-                        &device_id,
-                        &frozen_subagent_docs,
-                    );
+                    flush_dirty_pending_subagents(&mut pending_frozen_subagents, &device_id);
                     if obs.mutated_current && !dirty {
                         dirty = true;
                         flush_at = next_commit(last_flush);
@@ -8752,49 +8661,19 @@ async fn drive_run(
                 inner.set_running_subagents(&chat_id, subagents.len());
                 if cli_grant_active && sink.has_unresolved_execs() {
                     // While the run's CLI grant is live, withhold sensitive
-                    // fields of unresolved `Exec`s from BOTH the live doc and
-                    // the initial R2 sidecar upload (a later correction cannot
-                    // retract an earlier read). Keep the sink queued until the
-                    // grant drops at run teardown to publish the final state.
-                    let doc_id = sink.doc_id.clone();
-                    if let Some(json) = sink.flush_withheld_snapshot(&device_id, status)
-                        && let Some(host) = inner.doc_host()
-                    {
-                        frozen_subagent_docs.insert(doc_id.clone());
-                        host.upload_tool_sidecar(
-                            &chat_id,
-                            nia_doc::SidecarPayload {
-                                part_id: doc_id,
-                                output: Some(json),
-                                diff: None,
-                            },
-                        );
-                    }
+                    // fields of unresolved `Exec`s from the live doc. Keep the
+                    // sink queued until the grant drops at run teardown to
+                    // publish the final state.
+                    sink.flush_withheld_snapshot(&device_id, status);
                     pending_frozen_subagents.push(PendingSubagentFreeze {
                         parent_tool_use_id: parent_tool_use_id.clone(),
                         sink,
                         status,
                     });
                 } else {
-                    let doc_id = sink.doc_id.clone();
-                    // FREEZE: the finished transcript uploads as a static R2
-                    // blob (`blob/{chatId}/{subDocId}`) so viewers of
-                    // finished subagents never wake the doc's room; dropping
-                    // the sink unpins the doc for the LRU and the room
-                    // idles. The live doc remains the fallback.
-                    if let Some(json) = sink.finish(&device_id, status, false)
-                        && let Some(host) = inner.doc_host()
-                    {
-                        frozen_subagent_docs.insert(doc_id.clone());
-                        host.upload_tool_sidecar(
-                            &chat_id,
-                            nia_doc::SidecarPayload {
-                                part_id: doc_id,
-                                output: Some(json),
-                                diff: None,
-                            },
-                        );
-                    }
+                    // The live doc is the record: the finished transcript is
+                    // what viewers read, and dropping the sink unpins the doc.
+                    sink.finish(&device_id, status, false);
                 }
             }
             continue;
@@ -9156,16 +9035,9 @@ async fn drive_run(
                     &inner,
                     &chat_id,
                     doc_ref,
-                    &frozen_subagent_docs,
                     &obs.redact_committed,
                 );
-                flush_dirty_pending_subagents(
-                    &mut pending_frozen_subagents,
-                    &inner,
-                    &chat_id,
-                    &device_id,
-                    &frozen_subagent_docs,
-                );
+                flush_dirty_pending_subagents(&mut pending_frozen_subagents, &device_id);
             }
             match finish_segment(
                 doc_ref,
@@ -9347,16 +9219,9 @@ async fn drive_run(
                 &inner,
                 &chat_id,
                 doc_ref,
-                &frozen_subagent_docs,
                 &obs.redact_committed,
             );
-            flush_dirty_pending_subagents(
-                &mut pending_frozen_subagents,
-                &inner,
-                &chat_id,
-                &device_id,
-                &frozen_subagent_docs,
-            );
+            flush_dirty_pending_subagents(&mut pending_frozen_subagents, &device_id);
             if obs.mutated_current && !dirty {
                 dirty = true;
                 flush_at = next_commit(last_flush);
@@ -9430,16 +9295,9 @@ async fn drive_run(
                     &inner,
                     &chat_id,
                     doc_ref,
-                    &frozen_subagent_docs,
                     &obs.redact_committed,
                 );
-                flush_dirty_pending_subagents(
-                    &mut pending_frozen_subagents,
-                    &inner,
-                    &chat_id,
-                    &device_id,
-                    &frozen_subagent_docs,
-                );
+                flush_dirty_pending_subagents(&mut pending_frozen_subagents, &device_id);
             }
             // A Done landing on a PARKED session with nothing streamed (the
             // idle reaper's or an interrupt's own teardown) has no entry to
@@ -9617,7 +9475,6 @@ async fn drive_run(
                 &inner,
                 &chat_id,
                 doc_ref,
-                &frozen_subagent_docs,
                 &obs.redact_committed,
             );
         }
@@ -9640,19 +9497,7 @@ async fn drive_run(
             exec_correlator.redact_suppressed_parts(&doc_id, &mut seg.folded);
         }
         exec_correlator.redact_suppressed_parts(&doc_id, &mut pending_sub.sink.folded);
-        if let Some(json) = pending_sub.sink.finish(&device_id, pending_sub.status, false)
-            && let Some(host) = inner.doc_host()
-        {
-            frozen_subagent_docs.insert(doc_id.clone());
-            host.upload_tool_sidecar_durable(
-                &chat_id,
-                nia_doc::SidecarPayload {
-                    part_id: doc_id,
-                    output: Some(json),
-                    diff: None,
-                },
-            );
-        }
+        pending_sub.sink.finish(&device_id, pending_sub.status, false);
     }
     // Any subagent still streaming when the run ends freezes as-is: the
     // parent process is gone, so nothing more can arrive on this stream.
@@ -9663,19 +9508,7 @@ async fn drive_run(
         }
         exec_correlator.redact_suppressed_parts(&doc_id, &mut sink.folded);
         let _ = doc_ref.update_subagent_chip(&parent_id, None, Some("failed"), None);
-        if let Some(json) = sink.finish(&device_id, MessageStatus::Aborted, false)
-            && let Some(host) = inner.doc_host()
-        {
-            frozen_subagent_docs.insert(doc_id.clone());
-            host.upload_tool_sidecar_durable(
-                &chat_id,
-                nia_doc::SidecarPayload {
-                    part_id: doc_id,
-                    output: Some(json),
-                    diff: None,
-                },
-            );
-        }
+        sink.finish(&device_id, MessageStatus::Aborted, false);
     }
     // Only now — after the CLI grant is revoked, final observations are
     // drained, and parent/subagent docs are revealed/redacted — record final
@@ -12014,7 +11847,6 @@ mod tests {
         let active_grant = Some(42);
         let mut no_subs: Vec<(&str, &mut Vec<MessagePart>, &mut bool)> = Vec::new();
         let parent_doc = SessionDoc::init(chat).unwrap();
-        let no_frozen = std::collections::HashSet::new();
 
         // 1. Native MCP (from_cli = false) and foreign-run grant_id must be ignored.
         sessions.inner.note_auth_tool_dispatch(
@@ -12279,7 +12111,7 @@ mod tests {
             &journal,
             chat,
         );
-        redact_committed_docs(&sessions.inner, chat, &parent_doc, &no_frozen, &obs_direct.redact_committed);
+        redact_committed_docs(&sessions.inner, chat, &parent_doc, &obs_direct.redact_committed);
         correlator.on_exec_close(
             chat,
             "cli-1",
@@ -12382,7 +12214,7 @@ mod tests {
         let overflowed = sessions.inner.take_auth_tool_dispatches(chat, active_grant);
         assert!(overflowed.overflowed, "per-grant dispatch buffer must flag overflow past 64");
         let obs = correlator.observe_dispatches(overflowed, &mut folded2, &mut no_subs, &journal, chat);
-        redact_committed_docs(&sessions.inner, chat, &parent_doc, &no_frozen, &obs.redact_committed);
+        redact_committed_docs(&sessions.inner, chat, &parent_doc, &obs.redact_committed);
 
         // Verify state-transition deduplication: a second ambiguous dispatch
         // MUST NOT append redundant lines to `{chat}.tool-policy`!
@@ -13183,7 +13015,9 @@ mod tests {
             correlator.redact_suppressed_parts(&sub_doc_id, &mut seg.folded);
         }
         correlator.redact_suppressed_parts(&sub_doc_id, &mut sink.folded);
-        let revealed_sub_json = sink.finish("host", MessageStatus::Complete, false).unwrap();
+        sink.finish("host", MessageStatus::Complete, false);
+        let revealed_sub = doc_host.open(&sub_doc_id).unwrap();
+        let sub_entries = revealed_sub.doc().read_entries().unwrap();
         correlator.finalize_run(&journal, chat);
 
         // Verify (#1) post-reveal parent doc & ReadToolOutput:
@@ -13205,8 +13039,6 @@ mod tests {
 
         // Verify (#7) steered subagent preserved pre-steer ordinary command AND
         // kept post-steer authenticated MCP tool suppressed!
-        let sub_entries: Vec<SessionMessageEntry> =
-            serde_json::from_str(&revealed_sub_json).unwrap();
         assert!(
             sub_entries.iter().any(|e| e.parts.iter().any(|p| matches!(
                 p,
@@ -13217,7 +13049,7 @@ mod tests {
                     ..
                 } if command == "echo pre-steer"
             ))),
-            "pre-steer ordinary command must be revealed instead of stuck as running…: {revealed_sub_json}"
+            "pre-steer ordinary command must be revealed instead of stuck as running…"
         );
         let sub_chunk = sessions
             .read_tool_output(&sub_doc_id, "s1", Some(&s1_key), 0)

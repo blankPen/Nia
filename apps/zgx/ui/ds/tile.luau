@@ -1,6 +1,10 @@
--- A project's tile: its initial on its hue (the palette's 500, inked in its
+-- A project's tile: its initials on its hue (the palette's 500, inked in its
 -- 50). One tile wherever a project shows: the sidebar, a dropdown, the
 -- composer's project.
+--
+-- A project's tile wears its name's first and last letters ("Nia" wears
+-- "NA"), so two projects whose names begin alike don't look alike. Another
+-- tile (a plugin's, an agent's) wears its name's first character alone.
 --
 -- `Tile { label = "Nia", hue = "violet", size = 18 }`; `inside` puts a
 -- glyph where the initial goes (pinned's pin), and `hue` may be nil for a
@@ -52,6 +56,36 @@ local function read(v: (string | () -> string?)?): string?
 	end
 	return v :: string?
 end
+
+-- A project's name's first and last letters, uppercased: "Nia" wears "NA",
+-- so two projects whose names begin alike don't look alike. Two only when
+-- both are letters: a Chinese name's first character alone fills its tile,
+-- and a name of one letter wears that one.
+local function letters(name: string): string
+	local trimmed = string.match(name, "^%s*(.-)%s*$") or name
+	local first = string.match(trimmed, "^" .. utf8.charpattern) or ""
+	if first == "" then
+		return ""
+	end
+	local last = first
+	local at = 1
+	while true do
+		local nxt = utf8.offset(trimmed, 2, at)
+		if not nxt then
+			break
+		end
+		last = string.sub(trimmed, at, nxt - 1)
+		at = nxt
+	end
+	if last == first or not string.match(first, "^%a$") or not string.match(last, "^%a$") then
+		return string.upper(first)
+	end
+	return string.upper(first .. last)
+end
+
+-- Two capitals side by side, in em: how wide a project's two letters are,
+-- and so how small their font has to be to keep them inside a small tile.
+local PAIR = 1.4
 
 local function tile(props: Props): Node
 	local size = props.size or 18
@@ -120,11 +154,18 @@ local function tile(props: Props): Node
 	end
 	local function hued(): Node
 		local hue = props.hue
+		-- (A tile that is a project's wears two letters; another's one.)
+		local project = props.project ~= nil
 		local function initial(): string
-			-- (Its first character, whole: a name may start past ASCII.)
 			local name = control.text(props.label) or ""
-			local first = string.match(name, "^" .. utf8.charpattern) or ""
-			return string.upper(first)
+			-- (A project's tile wears its name's first and last letters;
+			-- another's (a plugin's, an agent's) its first character, whole:
+			-- a name may start past ASCII.)
+			if not project then
+				local first = string.match(name, "^" .. utf8.charpattern) or ""
+				return string.upper(first)
+			end
+			return letters(name)
 		end
 		return ui.div {
 			w = size,
@@ -149,9 +190,13 @@ local function tile(props: Props): Node
 			justify = "center",
 			props.inside or ui.text {
 				if type(props.label) == "function" or control.is_message(props.label) then initial else initial(),
-				-- (A big tile's initial grows with it: half its side.)
+				-- (A big tile's initial grows with it: half its side. A
+				-- project's two letters are wider, so a small tile's font
+				-- gives up a point to keep them inside it.)
 				text_size = if size >= 32
 					then ui.raw(math.floor(size * 0.46 + 0.5), "a big tile's initial, in proportion to it")
+					elseif project
+					then ui.raw(math.min(11, math.floor((size - 2) / PAIR + 0.5)), "a project's two letters, fitted to its tile")
 					else "$font.size.xs",
 				weight = "$font.weight.semibold",
 			},

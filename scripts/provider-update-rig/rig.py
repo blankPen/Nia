@@ -176,7 +176,7 @@ def engine_env(home, data, port, path, harness, extra_env, root):
     return {
         "HOME": home, "PATH": path, "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
         "NIA_DATA_DIR": data, "NIA_IPC_PORT": str(port), "NIA_NO_LOGIN_SHELL": "1",
-        "NIA_WORKOS_CLIENT_ID": "", "NIA_EDGE_URL": "http://127.0.0.1:1",
+        "NIA_EDGE_URL": "http://127.0.0.1:1",
         "NIA_DISABLE_NOTIFICATIONS": "1", "NIA_AUTO_UPDATE": "0",
         "XDG_CONFIG_HOME": f"{home}/.config", "XDG_DATA_HOME": f"{home}/.local/share",
         "XDG_CACHE_HOME": f"{home}/.cache", "RUST_LOG": "warn",

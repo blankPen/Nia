@@ -127,6 +127,11 @@ return function(): Node
 		if panel and panel.find_in_browser and (panel.find_in_browser :: any)() == true then
 			return true
 		end
+		-- (And a terminal with it, searching its own scrollback:
+		-- screens/panel/terminal_find.)
+		if panel and panel.find_in_terminal and (panel.find_in_terminal :: any)() == true then
+			return true
+		end
 		-- (So does a chat's lane with it: its own transcript's.)
 		if panel and panel.find_in_lane and (panel.find_in_lane :: any)() == true then
 			return true

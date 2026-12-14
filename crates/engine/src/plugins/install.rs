@@ -306,15 +306,14 @@ fn installed(dir: &Path) -> Result<(String, Replaced), String> {
 }
 
 /// Install `package` under `plugins_dir`, from `source`. Over an installed
-/// plugin only when the same key signed both, or the installed one's key is
-/// `rotated_from` (checked by the caller to be the same account's as the
-/// package's); never over anything else. Returns what it replaced.
-pub fn install(plugins_dir: &Path, package: &Package, source: &Source, rotated_from: Option<&str>) -> Result<Option<Replaced>, String> {
+/// plugin only when the same key signed both; never over anything else.
+/// Returns what it replaced.
+pub fn install(plugins_dir: &Path, package: &Package, source: &Source) -> Result<Option<Replaced>, String> {
     let id = package.id().to_owned();
     let dir = plugins_dir.join(&id);
     let replaced = if std::fs::symlink_metadata(&dir).is_ok() {
         let (key, replaced) = installed(&dir)?;
-        if key != package.key && rotated_from != Some(key.as_str()) {
+        if key != package.key {
             return Err(failure(
                 reason::OTHER_SIGNER,
                 format!("A plugin called {id} is installed already, signed by someone else. Remove it first to install this one."),
@@ -916,9 +915,7 @@ pub struct Installed<'a> {
 
 /// What a check of `installed` found in `fetched`: nothing new, or an
 /// update (refused when someone else signed it, or it isn't later).
-/// `same_account`: `fetched`'s key, though not the installed one's, is a
-/// live key of the same account (checked by the caller).
-pub fn compare(installed: &Installed<'_>, fetched: &Package, source: Source, same_account: bool) -> Option<Found> {
+pub fn compare(installed: &Installed<'_>, fetched: &Package, source: Source) -> Option<Found> {
     let Installed { id, key, version, permissions, hash, allowed } = *installed;
     if fetched.hash == hash {
         return None;
@@ -926,7 +923,7 @@ pub fn compare(installed: &Installed<'_>, fetched: &Package, source: Source, sam
     let change = grant_change(permissions, &fetched.manifest.permissions);
     let refused = if fetched.id() != id {
         Some(failure(reason::DIFFERENT_PLUGIN, format!("The new version is a different plugin ({})", fetched.id())))
-    } else if fetched.key != key && !same_account {
+    } else if fetched.key != key {
         Some(failure(reason::NEW_SIGNER, "The new version is signed by someone else, so it won't be installed"))
     } else if !newer(&fetched.manifest.version, version) {
         Some(not_newer(&fetched.manifest.version, version))
@@ -971,7 +968,7 @@ pub(crate) mod tests {
         let package = parse(raw.clone()).unwrap();
         assert_eq!((package.id(), package.key.as_str()), ("focus", key.public().as_str()));
         let source = Source { kind: "file".into(), url: None, path: Some("/x.nia-plugin".into()), git_ref: None, commit: None, version: "1.0.0".into(), installed_at: 1 };
-        assert!(install(dir.path(), &package, &source, None).unwrap().is_none());
+        assert!(install(dir.path(), &package, &source).unwrap().is_none());
         let installed = scan::inspect(&dir.path().join("focus"), true);
         assert_eq!(installed.sig, SigCheck::Valid(key.public()));
         assert_eq!(installed.hash, package.hash);
@@ -984,12 +981,12 @@ pub(crate) mod tests {
 
         // An update by the same key replaces it; by another key, refused.
         let newer = parse(signed_package(&key, "focus", "1.1.0", &["ui.add", "links.open"], "return 2")).unwrap();
-        let replaced = install(dir.path(), &newer, &source, None).unwrap().unwrap();
+        let replaced = install(dir.path(), &newer, &source).unwrap().unwrap();
         assert_eq!((replaced.version.as_str(), replaced.hash.as_str()), ("1.0.0", package.hash.as_str()));
         assert_eq!(grant_change(&replaced.permissions, &newer.manifest.permissions), GrantChange { added: vec!["links.open".into()], removed: vec![] });
         let (eve, _) = SigningKey::generate().unwrap();
         let theirs = parse(signed_package(&eve, "focus", "9.0.0", &[], "return 3")).unwrap();
-        assert!(install(dir.path(), &theirs, &source, None).unwrap_err().contains("signed by someone else"));
+        assert!(install(dir.path(), &theirs, &source).unwrap_err().contains("signed by someone else"));
         assert_eq!(scan::inspect(&dir.path().join("focus"), true).hash, newer.hash);
 
         // A package carrying its own nia-plugin.json as a file, refused.
@@ -1043,13 +1040,13 @@ pub(crate) mod tests {
         let record = crate::plugins::capability::record(&installed.manifest);
         let key_public = key.public();
         let was = Installed { id: "focus", key: &key_public, version: "1.0.0", permissions: &perms, hash: &installed.hash, allowed: &record };
-        assert_eq!(compare(&was, &installed, source.clone(), false), None);
+        assert_eq!(compare(&was, &installed, source.clone()), None);
         let later = parse(signed_package(&key, "focus", "1.1.0", &["github"], "return 2")).unwrap();
-        let found = compare(&was, &later, source.clone(), false).unwrap();
+        let found = compare(&was, &later, source.clone()).unwrap();
         assert_eq!((found.version.as_str(), found.added.clone(), found.removed.clone(), found.refused.clone()), ("1.1.0", vec!["github".to_string()], vec!["ui.add".to_string()], None));
         assert_eq!(found.digest_diff.unwrap()["permissions_added"], json!(["github"]));
         let theirs = parse(signed_package(&eve, "focus", "2.0.0", &[], "return 3")).unwrap();
-        assert!(compare(&was, &theirs, source, false).unwrap().refused.is_some());
+        assert!(compare(&was, &theirs, source).unwrap().refused.is_some());
     }
 
     /// R25(d): a git install's `path` was joined to the clone as written,
@@ -1120,18 +1117,18 @@ pub(crate) mod tests {
         let (key, _) = SigningKey::generate().unwrap();
         let source = Source { kind: "file".into(), url: None, path: None, git_ref: None, commit: None, version: String::new(), installed_at: 0 };
         let v2 = parse(signed_package(&key, "focus", "2.0.0", &[], "return 2")).unwrap();
-        install(dir.path(), &v2, &source, None).unwrap();
+        install(dir.path(), &v2, &source).unwrap();
         let v1 = parse(signed_package(&key, "focus", "1.0.0", &[], "return 1")).unwrap();
-        assert!(install(dir.path(), &v1, &source, None).unwrap_err().contains("isn't later"));
+        assert!(install(dir.path(), &v1, &source).unwrap_err().contains("isn't later"));
         let same_version = parse(signed_package(&key, "focus", "2.0.0", &[], "return 666")).unwrap();
-        assert!(install(dir.path(), &same_version, &source, None).unwrap_err().contains("isn't later"));
+        assert!(install(dir.path(), &same_version, &source).unwrap_err().contains("isn't later"));
         // The same package again is no change.
-        assert!(install(dir.path(), &v2, &source, None).is_ok());
+        assert!(install(dir.path(), &v2, &source).is_ok());
         let perms = Vec::new();
         let record = crate::plugins::capability::record(&v2.manifest);
         let key_public = key.public();
         let was = Installed { id: "focus", key: &key_public, version: "2.0.0", permissions: &perms, hash: &v2.hash, allowed: &record };
-        assert!(compare(&was, &v1, source, false).unwrap().refused.unwrap().contains("isn't later"));
+        assert!(compare(&was, &v1, source).unwrap().refused.unwrap().contains("isn't later"));
         assert_eq!(scan::inspect(&dir.path().join("focus"), true).hash, v2.hash);
     }
 }

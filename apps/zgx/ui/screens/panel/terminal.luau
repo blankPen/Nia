@@ -15,6 +15,7 @@
 local ds = require("@ds")
 local state = require("@app/screens/panel/state")
 local api = require("@app/screens/panel/terminal_api")
+local Find = require("@app/screens/panel/terminal_find")
 local files_paths = require("@app/screens/files/paths")
 
 type Tab = state.Tab
@@ -197,17 +198,23 @@ M.Terminal = ui.component(function(props: Props): Node
 					term:focus()
 				end
 			end))
+			-- (Its find bar ends with it.)
+			ui.on_cleanup(function()
+				Find.forget(id)
+			end)
 			-- (The room round it on a box of its own: zgx's terminal fits its
 			-- grid to its node and lays its rows out from that node's corner,
 			-- so it takes no padding itself. And `relative`: its rows are
 			-- placed absolutely, and would otherwise hang from the nearest
-			-- placed box above it, the window's top, under the tab strip.)
+			-- placed box above it, the window's top, under the tab strip. The
+			-- find bar floats in that box, over the terminal.)
 			return ui.column {
 				w_full = true,
 				grow = 1,
 				min_h = 0,
 				px = "$space.2",
 				pt = "$space.2",
+				relative = true,
 				api.view {
 					term = term,
 					label = ui.t("panel.terminal.label"),
@@ -216,6 +223,7 @@ M.Terminal = ui.component(function(props: Props): Node
 					grow = 1,
 					min_h = 0,
 				},
+				Find.Bar(term, id),
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
 	}

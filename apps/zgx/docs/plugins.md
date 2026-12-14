@@ -390,7 +390,7 @@ end, function(err)
 end)
 ```
 
-**Each device decides for itself.** A device runs your service only if the plugin is installed there, on, and allowed (with `service`), in the same version as the caller's, signed by the same author. Its `commands` run as the person on that device, with that device's sign-ins. The person allows it once per device, as with every plugin.
+**Each device decides for itself.** A device runs your service only if the plugin is installed there, on, and allowed (with `service`), in the same version as the caller's, signed by the same key. Its `commands` run as the person on that device, with that device's sign-ins. The person allows it once per device, as with every plugin.
 
 **In service.luau**, `require("./nia")(id)` gives the service's helpers (the window's `ui.*` isn't there):
 
@@ -463,7 +463,7 @@ A plugin can watch how much of your agents' plans you've used, switch which save
 
 **Switching.** A switch happens at once, chats running or not; pass `when_idle = true` to switch once that provider's chats on that device have finished (within 30 minutes). Switching to the account that's active already is refused (`already`). Each change says which plugin made it: in its event (`by = { plugin, name }`), and in `plugin_status` (`agents.actions`).
 
-**Another device.** Name it per call (`device = id`, a session's or project's `device`): that device decides with what it allowed your plugin there (installed, on, the same version by the same author, and the permission), as a service call does. A service acts on its own device; to act on another, call your service there.
+**Another device.** Name it per call (`device = id`, a session's or project's `device`): that device decides with what it allowed your plugin there (installed, on, the same version by the same key, and the permission), as a service call does. A service acts on its own device; to act on another, call your service there.
 
 ### Events
 
@@ -688,7 +688,7 @@ Nia checks the signature over every file before anything is written, so an unsig
 When installing or updating fails, the error reads `"<reason>: <words>"`, for example `rate_limited: GitHub is turning away requests…`. The reason is a stable word (`git_missing`, `repo_unreadable`, `rate_limited`, `release_not_found`, `no_package`, `download_failed`, `tampered`, `other_signer`, `not_newer`, …); Nia's window says each one in the person's language. `rate_limited` means GitHub answered 403 or 429: wait, or sign in with `gh auth login` (Nia looks up releases as you when `gh` is signed in, or `GITHUB_TOKEN`/`GH_TOKEN` is set). `git_missing` means installing from a repository needs git on that device; a release or a `.nia-plugin` file doesn't.
 - **Signed with this device's key, installed from Nia's window:** what it does inside its sandbox is allowed at once. Anything outside it (`commands`, `native`, `service`, `devices`, `ui.replace`, `accounts.switch`, `models.set`, `messages.send`) waits for the person. Installed by an agent, it waits.
 - **Signed by anyone else:** it waits until the person allows it in Nia. The reply says `waiting`; you can't allow it for them.
-- **An update:** it must be signed by the same key as the installed version, or by another live key of the same account (the author on a new machine; an old key revoked still counts as theirs). One signed by a new key installs but waits for the person to allow it again. One that asks for a new permission still installs, but waits for the person to allow just that.
+- **An update:** it must be signed by the same key as the installed version. One signed by another key is someone else's: it is refused, and the installed one stays. One that asks for a new permission still installs, but waits for the person to allow just that.
 - **Removing a plugin** (Settings) takes away its folder, what it stored, its pages and its placements.
 
 ### Making a package
@@ -702,18 +702,17 @@ Then attach that file to a GitHub release, or send it. People install it from th
 
 ### Who made it
 
-Nia says who made a plugin from its signature, never from its manifest. Each device makes a signing key of its own and registers it to the Nia account signed in there (a new key needs a fresh sign-in). To check a plugin, Nia asks Nia's servers whose key signed it. The answer is kept for an hour, so a key revoked elsewhere stops counting within that.
+Nia never shows a person's name: it says only what the signature tells. Each device makes a signing key of its own, and your plugins are signed with it. Anything signed with another key is someone else's, and who that is can't be told: there is no directory to ask.
 
 | what people see | it means |
 |---|---|
 | by Nia | one of Nia's own, shipped in the app |
-| by you, Made by you | signed with this device's key |
-| Made on one of your devices | signed with your account's key from another of your devices. It's still asked, like anyone's |
-| by @username, Made by @username | signed with a key registered to the account that holds that username, and not revoked |
-| Unverified, Unknown author | Nia can't confirm who made it: it's unsigned, its key was never registered or was revoked, its author has no username yet, or Nia couldn't check (offline, signed out). The sheet says which, and where it came from |
-| Changed since you allowed it | its files changed after you allowed it, in a way its author's signature doesn't vouch for (edited on disk, or an unverified plugin replaced). It doesn't run, and it can't be allowed as it is: its sheet offers Remove, or Reinstall (fetched again from where it came from, then asked again) |
+| Made by you, by you | signed with this device's key |
+| Signed | signed, and the signature checks out. It waits for you once, like anyone else's |
+| Unverified, Not signed | it isn't signed, so Nia can't tell whether it was changed. The sheet says where it came from |
+| Changed since you allowed it | its files don't match its signature (or an unsigned plugin you allowed was edited). It doesn't run, and it can't be allowed as it is: its sheet offers Remove, or Reinstall (fetched again from where it came from, then asked again) |
 
-**Claiming a username.** Your plugins read as "by @username" to others only once your account has a username. You claim it once, in Nia's setup right after you sign in: 3 to 20 letters, digits, `_` or `-`, starting with a letter or digit, kept lowercase. It can't be changed afterwards, and names that look like Nia's, its staff's or a brand's are reserved. Until you have one, your plugins show as Unverified to everyone else.
+**What a decision covers.** Allowing a signed plugin allows the key it was signed with: a later version by the same key goes on without asking, until it asks for a new permission. A version signed by another key is someone else's, and waits again. Allowing an unsigned plugin allows exactly the files you saw: when they change it stops running.
 
 A plugin you wrote that shows as Unverified here (one you copied in unsigned, say) can be made yours: the consent sheet's "It's mine…" signs it with this device's key. A plugin someone else signed can't be taken over; copy it under a new id to make your own version.
 

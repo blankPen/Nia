@@ -30,12 +30,12 @@ local function open(): any
 	return app
 end
 
-test("each plugin shows who made it and what it can do now", function()
+test("each plugin shows what it can do now, and no one who made it", function()
 	local app = open()
 	local tree = app:tree()
 	expect(tree).to_contain("Compact sidebar")
-	expect(tree).to_contain("by you")
-	expect(tree).to_contain("by @ada")
+	expect(tree).never.to_contain("by @ada")
+	expect(tree).never.to_contain("Unknown author")
 	expect(app:has('role:switch "Focus"')).to_be(true)
 	expect(app:has('role:button "Review"')).to_be(false)
 end)
@@ -52,7 +52,7 @@ test("a plugin arriving, a new version and a status change keep every row", func
 	app:command("arrive")
 	app:frames(20)
 	expect(app:has('role:button "Review"')).to_be(true)
-	expect(app:tree()).to_contain("Unknown author")
+	expect(app:tree()).to_contain("Unverified")
 	expect(`compact @{row(app, "Compact sidebar")}`).to_be(`compact @{compact}`)
 	expect(`focus @{row(app, "Focus")}`).to_be(`focus @{focus}`)
 	expect(`switch @{node(app, "switch", "Focus")}`).to_be(`switch @{focus_switch}`)
@@ -307,7 +307,7 @@ test("one Nia can't vouch for says Unverified by its version, and where it came 
 		local _, n = string.gsub(app:tree(), '"Unverified"', "")
 		return n
 	end
-	-- Nia's own, yours and a verified author's: never.
+	-- Nia's own, yours and a signed one's: never.
 	app:command("builtin")
 	app:frames(20)
 	expect(badges()).to_be(0)
@@ -315,12 +315,11 @@ test("one Nia can't vouch for says Unverified by its version, and where it came 
 	app:command("arrive")
 	app:frames(20)
 	expect(badges()).to_be(1)
-	expect(app:tree()).to_contain("Unknown author")
-	-- Where it came from, once known, in place of "Unknown author".
+	expect(app:tree()).to_contain("Unverified")
+	-- Where it came from, once known.
 	app:command("ping_from_github")
 	app:frames(20)
 	expect(app:tree()).to_contain("From github.com/eve/ping")
-	expect(app:tree()).never.to_contain("Unknown author")
 	expect(badges()).to_be(1)
 end)
 
