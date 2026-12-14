@@ -506,6 +506,50 @@ impl nia_sync::chat_client::ChatTransport for EdgeChatTransport {
                 .map_err(|e| SyncError::WebSocket(describe_http_error(e)))
         })
     }
+
+    /// The host-published tail sidecar: the last 64 messages, sealed with the
+    /// group's key and stored verbatim by the relay. A reader fetches it in
+    /// parallel with the checkpoint so the conversation's visible end can be
+    /// painted before the whole history arrives. Not published yet (the host
+    /// publishes when the chat goes idle) is `None`, not an error.
+    fn fetch_tail(&self) -> BoxFuture<'static, Result<Option<Vec<u8>>, SyncError>> {
+        let priority = self.priority;
+        let http = self.http.clone();
+        let edge = self.edge.clone();
+        let url = format!(
+            "{}/chat2/{}/tail",
+            edge.url.trim_end_matches('/'),
+            self.chat_id
+        );
+        Box::pin(async move {
+            let _permit = nia_sync::budget::shared().http(priority).await?;
+            let bearer = edge.bearer().await.map_err(SyncError::from)?;
+            let res = http
+                .get(&url)
+                .bearer_auth(&bearer)
+                .send()
+                .await
+                .map_err(|e| SyncError::WebSocket(describe_http_error(e)))?;
+            if res.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !res.status().is_success() {
+                let status = res.status();
+                return Err(if status.is_server_error()
+                    || matches!(status.as_u16(), 408 | 429)
+                {
+                    SyncError::TemporarilyUnavailable(format!("chat tail http {status}"))
+                } else {
+                    SyncError::Protocol(format!("chat tail http {status}"))
+                });
+            }
+            let bytes = res
+                .bytes()
+                .await
+                .map_err(|e| SyncError::WebSocket(describe_http_error(e)))?;
+            Ok(Some(bytes.to_vec()))
+        })
+    }
 }
 
 

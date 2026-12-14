@@ -62,10 +62,6 @@ const QUOTA_RETRY: Duration = Duration::from_secs(5);
 /// server counts rejected pushes too, so retrying faster than this can keep
 /// the window permanently exhausted — the retry clock backs off to it.
 const QUOTA_WINDOW: Duration = Duration::from_secs(60);
-/// A catch-up whose checkpoint is at least this big also fetches the room's
-/// tail sidecar (last 64 messages): a reader can paint the visible end of the
-/// conversation while the full history downloads.
-const TAIL_PREVIEW_MIN: u64 = 1024 * 1024;
 /// Client-side push cap: the DO's per-row cap (`chat-log.ts MAX_ROW_BYTES`,
 /// 1 MiB) minus frame-overhead headroom. The headroom matters: the runtime
 /// closes WS messages at 1 MiB BEFORE the DO runs, so a payload within a
@@ -1664,9 +1660,11 @@ impl Actor {
         // Long-catch-up first screen: the tail sidecar is small and holds the
         // LAST messages, so fetching it in parallel lets a reader paint the
         // conversation's visible end while the checkpoint/rows stream in. It
-        // never touches the doc — the real rows are authoritative.
+        // never touches the doc — the real rows are authoritative. Fetched on
+        // every checkpoint catch-up, not just multi-MB ones: a cold reader of
+        // *any* non-empty session wants its end shown before the full mirror.
         if matches!(plan, CatchUpPlan::CheckpointThenRows { .. })
-            && state.checkpoint_size >= TAIL_PREVIEW_MIN
+            && state.checkpoint_size > 0
             && let Some(transport) = self.transport.clone()
         {
             let slot = self.tail.clone();
@@ -1784,9 +1782,25 @@ impl Actor {
             if let Some(bytes) = bytes {
                 match self.open_checkpoint(&bytes, state.checkpoint_seq) {
                     Ok(bytes) => {
-                        if let Err(err) = self.sink.apply_checkpoint(&bytes, state.checkpoint_seq) {
-                            tracing::warn!(error = %err, "chat2: checkpoint import failed");
-                            return SessionEnd::Reconnect;
+                        let sink = self.sink.clone();
+                        let seq = state.checkpoint_seq;
+                        // Importing the checkpoint runs the Loro decode +
+                        // import, the slow step of a cold open on a long
+                        // session. Run it off the async runtime so a multi-MB
+                        // import neither pins a worker nor stalls this room's
+                        // (or any other room's) row socket while it decodes.
+                        let imported = tokio::task::spawn_blocking(move || sink.apply_checkpoint(&bytes, seq))
+                            .await;
+                        match imported {
+                            Ok(Ok(())) => {}
+                            Ok(Err(err)) => {
+                                tracing::warn!(error = %err, "chat2: checkpoint import failed");
+                                return SessionEnd::Reconnect;
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "chat2: checkpoint import task failed");
+                                return SessionEnd::Reconnect;
+                            }
                         }
                     }
                     Err(_) => {
@@ -2285,11 +2299,27 @@ impl Actor {
                                         &bytes,
                                     ) {
                                         Ok(bytes) => {
-                                            if sink.apply_checkpoint(&bytes, state.checkpoint_seq)
-                                                .is_err()
-                                            {
-                                                busy.store(false, Relaxed);
-                                                return;
+                                            let sink = sink.clone();
+                                            let seq = state.checkpoint_seq;
+                                            // Same as the WS path: import off the
+                                            // async runtime (Loro decode + import
+                                            // is the slow step of a cold open).
+                                            let imported = tokio::task::spawn_blocking(move || {
+                                                sink.apply_checkpoint(&bytes, seq)
+                                            })
+                                            .await;
+                                            match imported {
+                                                Ok(Ok(())) => {}
+                                                Ok(Err(err)) => {
+                                                    tracing::warn!(error = %err, "chat2: checkpoint import failed");
+                                                    busy.store(false, Relaxed);
+                                                    return;
+                                                }
+                                                Err(err) => {
+                                                    tracing::warn!(error = %err, "chat2: checkpoint import task failed");
+                                                    busy.store(false, Relaxed);
+                                                    return;
+                                                }
                                             }
                                         }
                                         Err(_) => {

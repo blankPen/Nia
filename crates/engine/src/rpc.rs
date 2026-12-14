@@ -3142,21 +3142,48 @@ async fn opening_doc_messages_stream(
     chat_id: String,
     options: nia_doc::DiffOptions,
 ) -> Result<BoxStream<'static, serde_json::Value>, RpcError> {
-    let (handle, preview) = tokio::task::spawn_blocking(move || {
-        let handle = host.open(&chat_id)?;
-        let entries = handle.doc().read_opening_tail(128)?;
-        let mut preview = serde_json::to_value(nia_doc::TranscriptUpdate {
-            frame: nia_doc::TranscriptFrame::reset(&entries),
-            context_usage: handle.doc().context_usage(),
-            replay_baseline: Some(nia_doc::TranscriptBaseline::capture(&entries)),
-        })
-        .map_err(|e| crate::EngineError::Other(e.to_string()))?;
-        preview["historyPending"] = serde_json::Value::Bool(true);
-        Ok::<_, crate::EngineError>((handle, preview))
+    let handle = {
+        let host = host.clone();
+        tokio::task::spawn_blocking(move || host.open(&chat_id))
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+    };
+    let mut entries = tokio::task::spawn_blocking({
+        let handle = handle.clone();
+        move || handle.doc().read_opening_tail(128)
     })
     .await
     .map_err(|e| RpcError::Failed(e.to_string()))?
     .map_err(|e| RpcError::Failed(e.to_string()))?;
+    // On a cold device the local tail is empty. Wait, briefly, for the room's
+    // tail sidecar (last 64 messages) so first paint shows the conversation's
+    // end instead of a blank list. Bounded and skipped as soon as a tail shows
+    // up; a device with no tail (old relay, checkpoint not yet published) falls
+    // through to the authoritative full mirror on the next poll, as before.
+    if entries.is_empty() && host.edge().is_some() {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if let Some(tail) = host.room_tail(&handle) {
+                // An empty tail is still an answer: the room has published and
+                // the conversation really is empty (or the reader arrived
+                // before the first message). Waiting longer buys nothing.
+                entries = tail;
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    let mut preview = serde_json::to_value(nia_doc::TranscriptUpdate {
+        frame: nia_doc::TranscriptFrame::reset(&entries),
+        context_usage: handle.doc().context_usage(),
+        replay_baseline: Some(nia_doc::TranscriptBaseline::capture(&entries)),
+    })
+    .map_err(|e| RpcError::Failed(e.to_string()))?;
+    preview["historyPending"] = serde_json::Value::Bool(true);
     // Do not build the full mirror before yielding the preview.
     // The next poll attaches normally and begins with a complete
     // authoritative reset; subsequent frames use normal deltas.

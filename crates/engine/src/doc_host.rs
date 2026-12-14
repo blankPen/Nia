@@ -883,6 +883,11 @@ pub struct ChatDocHandle {
     /// chat2 relay client (docs/chat2-sync.md C3) — populated once the
     /// registry names roomGen 2 for this chat and the join resolves.
     chat2: Mutex<Option<nia_sync::ChatClient>>,
+    /// The room's tail sidecar, decrypted: the last messages the host
+    /// published, which a cold reader paints before the whole history
+    /// arrives. Cached against the sealed blob it came from — a reader
+    /// polling for the tail decrypts and parses it once, not once per poll.
+    room_tail_cache: Mutex<Option<(Arc<Vec<u8>>, Vec<nia_doc::SessionMessageEntry>)>>,
     sync_started: AtomicBool,
     sync_requested: AtomicBool,
     sync_background: AtomicBool,
@@ -2358,6 +2363,7 @@ impl DocHost {
             tail_attempted: AtomicU64::new(0),
             tail_posting: Arc::new(AtomicBool::new(false)),
             chat2: Mutex::new(None),
+            room_tail_cache: Mutex::new(None),
             sync_started: AtomicBool::new(false),
             sync_requested: AtomicBool::new(false),
             sync_background: AtomicBool::new(false),
@@ -4483,6 +4489,26 @@ impl DocHost {
         };
         let tail = nia_doc::materialize_tail(&handle.doc, now_ms(), nia_doc::TAIL_MESSAGE_COUNT)?;
         Ok(Some(serde_json::to_value(tail).map_err(|e| EngineError::Other(e.to_string()))?))
+    }
+
+    /// The room's tail sidecar, decoded into joined transcript entries, for a
+    /// cold reader waiting on its first paint. `None` while the room has not
+    /// delivered a tail, this device holds no group key, or the envelope won't
+    /// open. A preview only — the authoritative checkpoint/rows still replace
+    /// it on import.
+    pub fn room_tail(&self, handle: &ChatDocHandle) -> Option<Vec<nia_doc::SessionMessageEntry>> {
+        let sealed = lock(&handle.chat2).as_ref()?.tail()?;
+        let mut cache = lock(&handle.room_tail_cache);
+        if let Some((cached, messages)) = cache.as_ref()
+            && Arc::ptr_eq(cached, &sealed)
+        {
+            return Some(messages.clone());
+        }
+        let group_key = self.inner.config.edge.as_ref()?.group_key_source();
+        let plain = nia_sync::cipher::open_with(group_key.as_deref(), &sealed).ok()?;
+        let tail: nia_doc::SessionTail = serde_json::from_slice(&plain).ok()?;
+        *cache = Some((sealed.clone(), tail.messages.clone()));
+        Some(tail.messages)
     }
 
     /// Drop a chat's doc unconditionally and delete its local snapshot — the

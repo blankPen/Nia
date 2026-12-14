@@ -1537,6 +1537,68 @@ async fn a_large_checkpoint_fetches_the_tail_preview() {
     client.shutdown().await;
 }
 
+/// A SMALL checkpoint fetches the tail sidecar too. The sidecar is what a
+/// cold reader paints while the checkpoint downloads, so the size of the
+/// checkpoint is no reason to skip it: a session that is only a few hundred
+/// kilobytes still spends seconds on the wire, and the reader shows nothing
+/// until it lands.
+#[tokio::test(start_paused = true)]
+async fn a_small_checkpoint_also_fetches_the_tail_preview() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"checkpoint");
+    let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let transport = Arc::new(TailTransport { calls: calls.clone() });
+
+    let server = tokio::spawn(async move {
+        expect_kind(&mut end, frame_type::HELLO).await;
+        send(
+            &mut end,
+            frame_type::STATE,
+            serde_json::json!({"headSeq": 3, "seqFloor": 3, "checkpointSeq": 3,
+                "checkpointSize": 4096, "rowCount": 0, "rowBytes": 0}),
+            b"frontier",
+        )
+        .await;
+        let req = expect_kind(&mut end, frame_type::ROWS_REQ).await;
+        assert_eq!(req.header["after"].as_u64(), Some(3));
+        send(
+            &mut end,
+            frame_type::ROWS_DONE,
+            serde_json::json!({"headSeq": 3}),
+            &[],
+        )
+        .await;
+        end
+    });
+    let client = ChatClient::connect_full(
+        connector(vec![pipe]),
+        sink,
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+        Some(transport),
+        None,
+    )
+    .await
+    .expect("join succeeds");
+    let end = server.await.unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while client.tail().is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "tail fetch never landed"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(&**client.tail().unwrap(), b"{\"messages\":[]}");
+    drop(end);
+    client.shutdown().await;
+}
+
 /// A persisted cursor over a CHECKPOINT-LESS room gets amnesty to zero on
 /// the first join: if any past import parked (the wedge left on disk by the
 /// pre-fix race), the full refetch materializes it — bounded by the
