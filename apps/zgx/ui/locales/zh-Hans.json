@@ -3125,7 +3125,13 @@
       "offline": "Nia 暂时无法连接到此会话的设备。",
       "update": "更新 Nia 以在此使用终端。",
       "failed": "终端未能打开",
-      "label": "终端"
+      "label": "终端",
+      "find": {
+        "find": "查找",
+        "toolbar": "在终端中查找",
+        "previous": "上一个匹配项",
+        "next": "下一个匹配项"
+      }
     },
     "browser": {
       "command": {

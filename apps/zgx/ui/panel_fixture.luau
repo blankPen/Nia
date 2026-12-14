@@ -24,6 +24,8 @@ end
 local busy = ui.state("test_term_busy", false)
 local opened = 0
 local sessions: { [string]: any } = {}
+-- Which terminal's view has the keyboard (zgx's terminal says of itself).
+local term_focus = ui.state("test_term_focused", {} :: { [string]: boolean })
 -- A new one: its bridge opens it (term-N), its id claimed after.
 tapi.start = function(_target: any): any
 	opened += 1
@@ -52,6 +54,7 @@ tapi.term = function(key: string, options: any?): any
 		term_note(`start:{key}:{options.command}`)
 		s = {
 			title = nil,
+			key = key,
 			close = function()
 				term_note(`end:{key}`)
 				sessions[key] = nil
@@ -64,7 +67,23 @@ tapi.term = function(key: string, options: any?): any
 				el:focus()
 			end
 		end
+		-- (And given up, as the find bar opened over it takes it.)
+		s.blur = function(self: any)
+			local el = if self.node then self.node:peek() else nil
+			if el then
+				el:blur()
+			end
+			term_note(`blur:{key}`)
+		end
+		-- (Its own search's actions: what the find bar asks of it.)
+		s.binding = function(_self: any, action: string)
+			term_note(`bind:{action}`)
+		end
 		sessions[key] = s
+	end
+	if s then
+		-- (Whether it has the keyboard: zgx's terminal says, its view's.)
+		s.focused = term_focus:peek()[key] == true
 	end
 	return s
 end
@@ -81,6 +100,17 @@ tapi.view = function(props: any): Node
 		focusable = true,
 		label = "Terminal",
 		grow = 1,
+		-- (Its keyboard, said as zgx's terminal says it: the find bar reads it.)
+		on_focus = function()
+			if props.term and props.term.key then
+				term_focus:set_key(props.term.key, true)
+			end
+		end,
+		on_blur = function()
+			if props.term and props.term.key then
+				term_focus:set_key(props.term.key, false)
+			end
+		end,
 		on_key = function(e): boolean?
 			if e.cmd or e.ctrl then
 				return nil
@@ -398,12 +428,19 @@ ui.command {
 		Panel.show_terminal()
 	end,
 }
--- The app's ⌘F, as the shell calls it: what the panel answered.
+-- The app's ⌘F, as the shell calls it: what the panel answered (a
+-- terminal's, then a browser's, as the shell asks them).
 local found = ui.state("test_find_in_browser", "")
+local found_terminal = ui.state("test_find_in_terminal", "")
 ui.command {
 	id = "test.find",
 	title = "Find",
 	run = function()
+		local answer = Panel.find_in_terminal()
+		found_terminal:set(tostring(answer))
+		if answer then
+			return
+		end
 		found:set(tostring(Panel.find_in_browser()))
 	end,
 }
