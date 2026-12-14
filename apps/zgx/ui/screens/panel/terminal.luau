@@ -13,6 +13,8 @@
 --   Terminal.close(tab)            the tab's terminal ended
 
 local ds = require("@ds")
+local ContextMenu = require("@ds/context_menu")
+local locale = require("@ds/locale")
 local state = require("@app/screens/panel/state")
 local api = require("@app/screens/panel/terminal_api")
 local files_paths = require("@app/screens/files/paths")
@@ -29,6 +31,92 @@ local target_of = files_paths.target_of
 local function session_of(tab_id: string): any?
 	local ok, t = pcall(api.term, tab_id)
 	return if ok then t else nil
+end
+
+-- The words selected in a terminal, if any: Ghostty has no call that
+-- hands a selection back, so copy it through the clipboard (putting back
+-- what was on it) and read it. Nothing new on the clipboard means nothing
+-- was selected.
+local function selected_text(term: any): string?
+	local clip = ui.clipboard
+	if not clip or type(clip.read) ~= "function" or type(term.binding) ~= "function" then
+		return nil
+	end
+	local ok_before, before = pcall(clip.read)
+	before = if ok_before and type(before) == "string" then before :: string else ""
+	local copied = pcall(function()
+		term:binding("copy_to_clipboard")
+	end)
+	if not copied then
+		return nil
+	end
+	local ok_after, after = pcall(clip.read)
+	if not ok_after or type(after) ~= "string" or after == "" or after == before then
+		return nil
+	end
+	if type(clip.write) == "function" then
+		pcall(clip.write, before)
+	end
+	return after
+end
+
+-- Put the terminal's selection into the chat's draft (the way a plugin's
+-- nia.compose.insert or a shortcut does: on a line of its own, composer
+-- focused), if there is one.
+local function add_selection_to_chat(term: any)
+	local text = selected_text(term)
+	if not text then
+		return
+	end
+	local ok, store = pcall(require, "@app/screens/chat/store")
+	if ok and store and type(store.insert) == "function" then
+		store.insert(text)
+	end
+end
+
+-- The terminal's menu: what a secondary click (or Control-click) on it
+-- offers. Each action is a Ghostty binding; only the tab's terminal being
+-- shown has one, so the menu opens none before it is ready.
+local function menu_entries(term: any): { any }
+	local function act(action: string): () -> ()
+		return function()
+			pcall(function()
+				term:binding(action)
+			end)
+		end
+	end
+	return {
+		{
+			label = locale.s("ds.file_tree.add_to_chat"),
+			icon = "chat-add",
+			on_select = function()
+				add_selection_to_chat(term)
+			end,
+		},
+		{
+			label = locale.s("common.copy"),
+			icon = "copy",
+			shortcut = "cmd+c",
+			on_select = act("copy_to_clipboard"),
+		},
+		{
+			label = locale.s("ds.editor_menu.paste"),
+			icon = "clipboard",
+			shortcut = "cmd+v",
+			on_select = act("paste_from_clipboard"),
+		},
+		{
+			label = locale.s("ds.selection_menu.select_all"),
+			icon = "wrap-text",
+			shortcut = "cmd+a",
+			on_select = act("select_all"),
+		},
+		{
+			label = locale.s("ds.transcript.jump_to_latest"),
+			icon = "alt-arrow-down",
+			on_select = act("scroll_to_bottom"),
+		},
+	}
 end
 
 function M.title(tab: Tab): string?
@@ -168,11 +256,21 @@ M.Terminal = ui.component(function(props: Props): Node
 		local t = tab()
 		return if t and t.command then "ready" else "opening"
 	end
-	return ui.column {
+	return ContextMenu {
 		id = `panel-terminal-{id}`,
 		w_full = true,
 		grow = 1,
 		min_h = 0,
+		items = function(): { any }?
+			if kind() ~= "ready" then
+				return nil
+			end
+			local term = session_of(id)
+			if not term or type(term.binding) ~= "function" then
+				return nil
+			end
+			return menu_entries(term)
+		end,
 		ui.presence(kind, function(which: string): Node
 			if which == "failed" then
 				local why = failed:peek()
