@@ -605,6 +605,13 @@
       "dictate": "听写",
       "queue_message": "将消息加入队列",
       "send_message": "发送消息",
+      "busy_send": {
+        "heading": "代理工作时",
+        "steer": "立即发送",
+        "steer_hint": "引导：把它送进正在跑的这一轮。",
+        "queue": "队列发送",
+        "queue_hint": "排队：这一轮结束后再发。"
+      },
       "send_auto_unavailable": "此智能体不支持自动模式。请选择其他访问模式后再发送。",
       "stop": "停止",
       "back": "返回",
@@ -713,7 +720,7 @@
     },
     "ruler": {
       "earlier": "更早的消息",
-      "later": "更新的消息",
+      "later": "更新的消息"
     },
     "transcript": {
       "copy_message": "拷贝消息",
