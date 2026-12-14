@@ -1265,3 +1265,22 @@ test("a side chats' group has the sidebar's \"+\" under the pointer: a new side 
 	app:frames(20)
 	expect(app:state(`chat_lane_project_{id2}`)).to_be("p1")
 end)
+
+test("⌘T (panel.new_tab) adds a tab of the front tab's kind, its command the shell's", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	show_chat(app, "Fix the build")
+	open_home(app)
+	app:key("t")
+	expect(eventually(app, function(): boolean
+		return kinds(app, "a1") == "terminal"
+	end)).to_be(true)
+	-- (The key is the panel's while the panel has the keyboard
+	-- (tests/keymap.test.luau); what it runs, here.)
+	app:command("panel.new_tab")
+	expect(eventually(app, function(): boolean
+		return kinds(app, "a1") == "terminal,terminal"
+	end)).to_be(true)
+	expect(app:error()).to_be_nil()
+end)

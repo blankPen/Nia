@@ -2665,6 +2665,7 @@
         "shell_toggle_terminal": "Toggle terminal",
         "panel_annotate": "Annotate Element",
         "panel_new_browser_tab": "New Browser Tab",
+        "panel_new_tab": "New Tab",
         "panel_focus_address": "Open Location",
         "panel_reload_page": "Reload Page",
         "panel_zoom_in": "Zoom In",

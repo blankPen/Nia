@@ -63,6 +63,10 @@ M.RULES = {
 	-- browser tab shows.)
 	{ id = "panel.annotate", title = "Annotate Element", key = "cmd+shift+i", group = "Panels", menu = "View", elsewhere = true },
 	{ id = "panel.new_browser_tab", title = "New Browser Tab", key = "cmd+t", group = "Panels", menu = "File", elsewhere = true },
+	-- (⌘T with the panel's keyboard is the panel's: a tab beside the front
+	-- one, of its kind (the browser's another page, a terminal's another
+	-- shell). The browser's keeps it elsewhere.)
+	{ id = "panel.new_tab", title = "New Tab", key = "cmd+t", group = "Panels", menu = "File", when = "panelFocus" },
 	-- (⌘L where the page has the keyboard, as a browser's is; elsewhere ⌘L
 	-- toggles the panel.)
 	{ id = "panel.focus_address", title = "Open Location", key = "cmd+l", group = "Panels", menu = "View", elsewhere = true, when = "browserFocus" },
