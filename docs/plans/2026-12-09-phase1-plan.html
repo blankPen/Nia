@@ -211,7 +211,7 @@
     <text x="76" y="372" fill="#e7eaf0" font-size="12.5" font-weight="600">两处「接入现有系统」的改动（不新增运行时）</text>
     <text x="76" y="392" fill="#98a2b3" font-size="11">① 人格注入：sessions.rs 的 nia_system_instructions() 追加 &lt;bot_soul&gt; 块 → harness 按 digest 判断重发（改 SOUL.md 下一轮生效）</text>
     <text x="76" y="410" fill="#98a2b3" font-size="11">② 工具可见性：仿 SIDE_CHATS_ONLY_ENV 加 NIA_BOT_ID → 只有 Bot 主会话的 run 能看到 bot_ticket_* / bot_memory_*</text>
-    <text x="76" y="428" fill="#6b7480" font-size="10.5">③ Bot 工具：crates/mcp/src/tools.rs 加 6 个工具（bot_ticket_create/update/list/get · bot_project_list · bot_memory_remember）</text>
+    <text x="76" y="428" fill="#6b7480" font-size="10.5">③ Bot 工具：crates/mcp/src/tools.rs 加 8 个工具（bot_ticket_create/update/list/get · bot_ticket_steer/answer · bot_project_list · bot_memory_remember）</text>
 
     <!-- existing -->
     <line x1="550" y1="452" x2="550" y2="480" stroke="#57d9a3" stroke-width="1.8" marker-end="url(#ar)"/>

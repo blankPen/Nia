@@ -985,8 +985,9 @@ struct ProjectBinding {
 
 `bot-guide` 的正文分四块：
 
-1. **专用工具**：六个 `bot_*` 工具各在什么时候用（`bot_ticket_create` / `list` / `get` /
-   `update` / `bot_project_list` / `bot_memory_remember`），每条带关键约束
+1. **专用工具**：八个 `bot_*` 工具各在什么时候用（`bot_ticket_create` / `list` / `get` /
+   `update` / `bot_ticket_steer` / `bot_ticket_answer` / `bot_project_list` /
+   `bot_memory_remember`），每条带关键约束
    （`bot_ticket_update` 置 `waiting` 时 `note` 必填；**改回 `todo` 不会立刻重派**）。
 2. **看住 worker 用的通用工具**：`read_chat` / `get_chat` / `wait_for_turn` /
    `send_message` / `interrupt_chat` / `respond_to_input` 各在什么时候用；对 worker 用
@@ -1007,7 +1008,7 @@ struct ProjectBinding {
 
 | 缺口 | 现状 | 要做的 |
 | --- | --- | --- |
-| Bot 指挥不了 worker | worker 是顶层会话（`parent=None`），而 `send_message` / `interrupt_chat` / `respond_to_input` 都过 `ensure_within_reach`，Bot 不带 `peer: true` 就被拒 | 要么加 `bot_ticket_steer` / `bot_ticket_answer` 两个 Bot 专用工具（工单 id 进、作用域自明），要么把 worker 挂成 Bot 主会话的子会话 |
+| ~~Bot 指挥不了 worker~~ **（已做）** | worker 是顶层会话（`parent=None`），而 `send_message` / `interrupt_chat` / `respond_to_input` 都过 `ensure_within_reach`，Bot 不带 `peer: true` 就被拒 | 加了 `bot_ticket_steer` / `bot_ticket_answer` 两个 Bot 专用工具：给 `ticketId` 就够，工具内部按工单找 worker 会话，不露 `peer`。审批类提问仍然拒绝（那是人批的） |
 | 卡死没人发现 | `watcher` 只在派工时创建，引擎里没有针对 Bot 的定时器；`capabilities` §7.6 写过的「静默巡检」没实现 | 引擎侧加巡检 tick：超过阈值无事件就 `read_chat` 一次，没进展就把工单转 `waiting{unblock}` 并给 Bot 一条消息 |
 | 引擎重启丢监听 | `watcher::spawn` 只有 `dispatch.rs` 一处调用，重启后 `running` 的单永远等不到 `Done` | 启动时重建 running 工单的 watcher（会话还在就接上，session 没了就转 `waiting`） |
 | `waiting` 不推给 Bot | worker 提问 → 工单进 `waiting` → 只有桌面端收件箱看得到，Bot 不知道 | watcher 在 `InputRequested` 时给 Bot 主会话排一条消息（现在只有终态才排） |
