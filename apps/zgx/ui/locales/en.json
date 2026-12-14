@@ -3132,7 +3132,13 @@
       "offline": "Nia can't reach this session's device right now.",
       "update": "Update Nia to use terminals here.",
       "failed": "The terminal didn't open",
-      "label": "Terminal"
+      "label": "Terminal",
+      "find": {
+        "find": "Find",
+        "toolbar": "Find in terminal",
+        "previous": "Previous Match",
+        "next": "Next Match"
+      }
     },
     "browser": {
       "command": {
