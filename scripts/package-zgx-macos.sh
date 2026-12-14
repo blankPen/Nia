@@ -28,6 +28,9 @@
 #   ZGX_DMG=0           no dmg
 #   CARGO_FLAGS         extra cargo flags (CI: --locked)
 #   CODESIGN_IDENTITY   "Developer ID Application: …" to sign (ad hoc otherwise)
+#                       — without it, the local identity from
+#                       scripts/macos-local-signing.sh is used, so macOS
+#                       permissions survive a rebuild
 #   NOTARY_KEY_PATH + NOTARY_KEY_ID + NOTARY_ISSUER_ID
 #                       an App Store Connect API key (.p8): all three set →
 #                       notarize and staple the app and the dmg
@@ -159,9 +162,23 @@ cp "$ROOT/crates/voice/NOTICE.md" "$APP/Contents/Resources/licenses/speech-model
 
 # Signed inside out: the engine (its identifier), then the bundle that seals
 # it. Hardened runtime and a secure timestamp are notarization's requirements.
+#
+# Without a signing identity the app is ad-hoc signed: its designated
+# requirement is then the binary's cdhash, so macOS treats every rebuild as a
+# new app and asks for the screen recording permission again. A local stable
+# identity (scripts/macos-local-signing.sh) keeps that requirement the same
+# across rebuilds. A self-signed one can't be timestamped, so it signs
+# without a timestamp.
+LOCAL_IDENTITY="${NIA_LOCAL_SIGNING_IDENTITY:-Nia Local Signing}"
+if [[ -z "${CODESIGN_IDENTITY:-}" ]]; then
+  CODESIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null |
+    sed -n 's/.*"\(.*\)"/\1/p' | grep -Fx "$LOCAL_IDENTITY" || true)"
+fi
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier sh.nia.app.engine "$APP/Contents/MacOS/Nia Engine"
-  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
+  SIGN_OPTIONS=(--options runtime)
+  [[ "$CODESIGN_IDENTITY" == "Developer ID Application:"* ]] && SIGN_OPTIONS+=(--timestamp)
+  codesign --entitlements "$ENTITLEMENTS" --force "${SIGN_OPTIONS[@]}" --sign "$CODESIGN_IDENTITY" --identifier sh.nia.app.engine "$APP/Contents/MacOS/Nia Engine"
+  codesign --entitlements "$ENTITLEMENTS" --force "${SIGN_OPTIONS[@]}" --sign "$CODESIGN_IDENTITY" "$APP"
 else
   codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier sh.nia.app.engine "$APP/Contents/MacOS/Nia Engine"
   codesign --force --entitlements "$ENTITLEMENTS" --sign - "$APP"
