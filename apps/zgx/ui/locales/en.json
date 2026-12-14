@@ -605,6 +605,13 @@
       "dictate": "Dictate",
       "queue_message": "Queue message",
       "send_message": "Send message",
+      "busy_send": {
+        "heading": "While the agent works",
+        "steer": "Send now",
+        "steer_hint": "Steer: join the running turn with it.",
+        "queue": "Queue",
+        "queue_hint": "Queue: it goes when the turn ends."
+      },
       "send_auto_unavailable": "Auto isn't available for this agent. Choose another access mode to send.",
       "stop": "Stop",
       "back": "Back",
@@ -713,7 +720,7 @@
     },
     "ruler": {
       "earlier": "Earlier messages",
-      "later": "Later messages",
+      "later": "Later messages"
     },
     "transcript": {
       "copy_message": "Copy message",
