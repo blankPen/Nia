@@ -2672,6 +2672,7 @@
         "shell_toggle_terminal": "切换终端",
         "panel_annotate": "标注元素",
         "panel_new_browser_tab": "新建浏览器标签页",
+        "panel_new_tab": "新建标签页",
         "panel_focus_address": "打开位置",
         "panel_reload_page": "重新载入页面",
         "panel_zoom_in": "放大",

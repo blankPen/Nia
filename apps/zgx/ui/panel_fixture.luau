@@ -428,6 +428,14 @@ ui.command {
 		Panel.show_terminal()
 	end,
 }
+-- ⌘T with the panel's keyboard, as the shell calls it (Panel.new_tab).
+ui.command {
+	id = "test.new_tab",
+	title = "New Tab",
+	run = function()
+		Panel.new_tab()
+	end,
+}
 -- The app's ⌘F, as the shell calls it: what the panel answered (a
 -- terminal's, then a browser's, as the shell asks them).
 local found = ui.state("test_find_in_browser", "")

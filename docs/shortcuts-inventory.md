@@ -11,8 +11,10 @@
 > `when` 求值器、上下文状态与上下文都已接上（§P4 解决）：面板开合、
 > 面板/文件/终端/浏览器的焦点、composer 的焦点、输入型焦点（`editableFocus`）、
 > 草稿是否为空、模型选择器是否开着、回合是否在跑、平台。
-> 默认规则里只有 `shell.find` 带条件
-> （`!browserFocus`，让浏览器页拿走 `⌘F` 做页内查找），其余 34 条的键值与
+> 默认规则里带 `when` 的有三条：`shell.find`（`!browserFocus`，让浏览器页拿走
+> `⌘F` 做页内查找）、`panel.focus_address`（`browserFocus`，浏览器页有键盘时
+> `⌘L` 打开地址、否则切面板）、`panel.new_tab`（`panelFocus`，面板有键盘时
+> `⌘T` 在面板里新开一个同类 tab、否则是浏览器的 `⌘T`）。其余规则的键值与
 > 行为与文中完全一致。其余问题（§P2 菜单栏一键一命令、§P5 裸字母键、
 > §P6/P7）保持原状。
 
@@ -106,11 +108,12 @@ Luau: ui.command { id, title, menu, key, run }
 | 28 | `shell.reload_interface` | Reload interface | *(无)* | View | 同上 | ✅ |
 | 29 | `panel.annotate` | Annotate Element | `cmd+shift+i` | View | `panel/browser.luau:154` | ✅ |
 | 30 | `panel.new_browser_tab` | New Browser Tab | `cmd+t` | File | `panel/browser.luau:157` | ✅ |
-| 31 | `panel.focus_address` | Open Location | `cmd+l` | View | `panel/browser.luau:163` | ✅ |
-| 32 | `panel.reload_page` | Reload Page | `cmd+shift+r` | View | `panel/browser.luau:178` | ✅ |
-| 33 | `panel.zoom_in` | Zoom In | `cmd+=` | View | `panel/browser.luau:211` | ❌ **硬编码** |
-| 34 | `panel.zoom_out` | Zoom Out | `cmd+-` | View | `panel/browser.luau:212` | ❌ **硬编码** |
-| 35 | `panel.zoom_reset` | Actual Size | `cmd+0` | View | `panel/browser.luau:213` | ❌ **硬编码** |
+| 31 | `panel.new_tab` | New Tab | `cmd+t` | File | `panel/init.luau`（`M.new_tab`，`when = "panelFocus"`） | ✅ |
+| 32 | `panel.focus_address` | Open Location | `cmd+l` | View | `panel/browser.luau:163` | ✅ |
+| 33 | `panel.reload_page` | Reload Page | `cmd+shift+r` | View | `panel/browser.luau:178` | ✅ |
+| 34 | `panel.zoom_in` | Zoom In | `cmd+=` | View | `panel/browser.luau:211` | ❌ **硬编码** |
+| 35 | `panel.zoom_out` | Zoom Out | `cmd+-` | View | `panel/browser.luau:212` | ❌ **硬编码** |
+| 36 | `panel.zoom_reset` | Actual Size | `cmd+0` | View | `panel/browser.luau:213` | ❌ **硬编码** |
 
 **35 条里只有 32 条出现在 Settings → Shortcuts**，三条 zoom 因为 key 是字面量
 （`browser.luau:200` `key = key`）而不是 `keys.key(id)` 函数，既**不可重绑定**、

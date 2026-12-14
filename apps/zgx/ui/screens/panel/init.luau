@@ -319,7 +319,9 @@ tell = function()
 	local active = if s and s.active then state.find(k, s.active) else nil
 	local kind = if active then active.kind else nil
 	local open = panel_open()
-	local focused = focus_in ~= nil
+	-- (A terminal's keyboard is its own view's, which the panel's focus
+	-- tracking never sees: it says so itself.)
+	local focused = focus_in ~= nil or (k ~= nil and terminal_focused(k))
 	keymap.set("panelOpen", open)
 	keymap.set("fileTreeOpen", open and kind == "files")
 	keymap.set("terminalOpen", open and kind == "terminal")
@@ -402,6 +404,27 @@ function M.show_terminal(): boolean
 		return false
 	end
 	state.open(k, "terminal")
+	set_panel(true)
+	return true
+end
+
+-- ⌘T with the panel's keyboard (screens/shell/keymap `panel.new_tab`): a tab
+-- beside the front one, of its kind — a browser's another page, a terminal's
+-- another shell, files' another tree; on any other, or none, the panel's
+-- empty page, where what to open is picked (the strip's +). Whether it acted.
+function M.new_tab(): boolean
+	local k = route_key() or (if shown_key then shown_key() else nil)
+	if not k then
+		return false
+	end
+	local s = state.of(k)
+	local active = if s.active then state.find(k, s.active) else nil
+	local kind = if active then active.kind else nil
+	if kind == "browser" or kind == "terminal" or kind == "files" then
+		state.open(k, kind)
+	else
+		state.activate(k, nil)
+	end
 	set_panel(true)
 	return true
 end
