@@ -5,8 +5,9 @@
 //! * `SOUL.md` is who it is. It is the only truth about that, and the engine
 //!   reads it fresh on every turn, so editing it takes effect on the next
 //!   one.
-//! * `MEMORY.md` is one fact per line. A derived index makes it searchable;
-//!   the file stays the truth.
+//! * `MEMORY.md` is one fact per line, newest first. It is an index, not a
+//!   database: the detail behind a line lives in `memory/<topic>.md`, and the
+//!   Bot opens that file when it needs it.
 //! * The ledger (`bots.sqlite3`) holds what needs querying: which Bots
 //!   exist, which projects they may touch, and the tickets they opened.
 //!
@@ -22,8 +23,13 @@ pub mod state;
 pub mod store;
 
 pub use completion::{check_completion, is_human_actor};
-pub use files::{BotFiles, FileError, HistoryEntry, MemoryLine, soul_template};
-pub use ids::{folder_slug, new_bot_id, new_ulid, ticket_id, unique_folder_slug};
+pub use files::{
+    BotFiles, FileError, HistoryEntry, MemoryLine, agent_guide_template, bot_guide_template,
+    soul_template,
+};
+pub use ids::{
+    folder_slug, new_bot_id, new_ulid, ticket_id, title_slug, unique_folder_slug,
+};
 pub use model::{
     Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,
     ProjectBinding, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus,

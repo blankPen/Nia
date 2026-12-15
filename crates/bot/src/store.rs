@@ -1368,79 +1368,6 @@ impl BotStore {
             })
             .collect())
     }
-
-    // ---- Memory index (derived) -----------------------------------------
-
-    /// Replace a Bot's memory index with `lines`. The files are the truth;
-    /// this is rebuilt from them.
-    pub fn rebuild_memory_index(
-        &self,
-        bot_id: &str,
-        lines: &[(String, String, Option<String>, String, i64)],
-    ) -> Result<()> {
-        self.with(|conn| {
-            let transaction = conn.transaction()?;
-            transaction.execute("DELETE FROM memory_index WHERE bot_id = ?1", [bot_id])?;
-            transaction.execute("DELETE FROM memory_fts WHERE bot_id = ?1", [bot_id])?;
-            for (line_id, text, topic, source, created_at) in lines {
-                transaction.execute(
-                    "INSERT OR REPLACE INTO memory_index
-                        (bot_id, line_id, text, topic, source, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![bot_id, line_id, text, topic, source, created_at],
-                )?;
-                transaction.execute(
-                    "INSERT INTO memory_fts (bot_id, line_id, text, topic)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![bot_id, line_id, text, topic],
-                )?;
-            }
-            transaction.commit()?;
-            Ok(())
-        })
-    }
-
-    /// Search a Bot's memory index. `query` is split into words that must all
-    /// appear; anything FTS5 would read as syntax is quoted away.
-    pub fn search_memory(&self, bot_id: &str, query: &str, limit: usize) -> Result<Vec<String>> {
-        let words: Vec<String> = query
-            .split_whitespace()
-            .map(|word| word.replace('"', ""))
-            .filter(|word| !word.is_empty())
-            .collect();
-        if words.is_empty() {
-            return Ok(Vec::new());
-        }
-        let expression = words
-            .iter()
-            .map(|word| format!("\"{word}\"*"))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        self.with(|conn| {
-            let mut statement = conn.prepare(
-                "SELECT text FROM memory_fts
-                 WHERE bot_id = ?1 AND memory_fts MATCH ?2
-                 ORDER BY rank LIMIT ?3",
-            )?;
-            let hits = statement
-                .query_map(params![bot_id, expression, limit as i64], |row| row.get(0))?
-                .collect::<std::result::Result<Vec<String>, _>>()
-                .map_err(|error| {
-                    // A malformed expression is a bad query, not a broken
-                    // ledger: treat it as no matches.
-                    if matches!(error, rusqlite::Error::SqliteFailure(..)) {
-                        StoreError::Invalid(format!("could not search memory: {error}"))
-                    } else {
-                        StoreError::Sql(error.to_string())
-                    }
-                });
-            match hits {
-                Ok(hits) => Ok(hits),
-                Err(StoreError::Invalid(_)) => Ok(Vec::new()),
-                Err(other) => Err(other),
-            }
-        })
-    }
 }
 
 fn prepare(conn: &Connection) -> Result<()> {
@@ -1558,19 +1485,6 @@ fn prepare(conn: &Connection) -> Result<()> {
             ticket_id TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             PRIMARY KEY (bot_id, event_id)
-        );
-        CREATE TABLE IF NOT EXISTS memory_index (
-            bot_id TEXT NOT NULL,
-            line_id TEXT NOT NULL,
-            text TEXT NOT NULL,
-            topic TEXT,
-            source TEXT,
-            created_at INTEGER NOT NULL,
-            last_used_at INTEGER,
-            PRIMARY KEY (bot_id, line_id)
-        );
-        CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-            bot_id UNINDEXED, line_id UNINDEXED, text, topic UNINDEXED
         );",
     )?;
     // A ledger opened before the result columns existed still opens: add the
@@ -2096,46 +2010,6 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].bot_name, "Code Steward");
         assert_eq!(items[0].need.kind, NeedKind::Approval);
-    }
-
-    #[test]
-    fn memory_search_finds_what_was_indexed() {
-        let store = store();
-        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
-        store
-            .rebuild_memory_index(
-                "bot_1",
-                &[
-                    (
-                        "line_1".into(),
-                        "nia 仓库验证用 scripts/dev.sh affected".into(),
-                        None,
-                        "tool".into(),
-                        0,
-                    ),
-                    (
-                        "line_2".into(),
-                        "relay 用 npm test".into(),
-                        Some("relay".into()),
-                        "owner".into(),
-                        0,
-                    ),
-                ],
-            )
-            .unwrap();
-        let hits = store.search_memory("bot_1", "scripts affected", 10).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert!(hits[0].contains("dev.sh"));
-        // Rebuilding replaces rather than duplicates.
-        store
-            .rebuild_memory_index(
-                "bot_1",
-                &[("line_1".into(), "nia 仓库验证用 scripts/dev.sh affected".into(), None, "tool".into(), 0)],
-            )
-            .unwrap();
-        assert_eq!(store.search_memory("bot_1", "npm", 10).unwrap().len(), 0);
-        // Garbage queries just find nothing.
-        assert!(store.search_memory("bot_1", "\"", 10).unwrap().is_empty());
     }
 
     // ---- dispatch leases ---------------------------------------------------

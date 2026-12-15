@@ -7240,8 +7240,8 @@ public struct CoreConfig: Equatable, Hashable {
     public var platform: String
     public var appVersion: String
     /**
-     * Run the relay layer (docs/design/relay-mobile.md). Off, this device sends what
-     * a shipped phone does, and holds its account's chats on stored rows.
+     * Read the account's registry over the relay's room rather than polling
+     * stored rows over HTTPS.
      */
     public var relayLayer: Bool
 

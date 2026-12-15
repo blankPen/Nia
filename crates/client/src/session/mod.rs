@@ -195,8 +195,6 @@ pub(crate) struct SessionCore {
     room: Mutex<Option<Arc<crate::live::room::Room>>>,
     /// Verified cursor restored with the local snapshot (room join cursor).
     initial_cursor: u64,
-    /// Newest relay journal row replayed with that snapshot.
-    journaled: std::sync::atomic::AtomicI64,
     /// When a view last attached (ms): the idle clock's and the load's starting point.
     attached_at_ms: std::sync::atomic::AtomicI64,
     refresh_wake: Arc<tokio::sync::Notify>,
@@ -241,7 +239,6 @@ impl SessionCore {
             client: Arc::downgrade(client),
             room: Mutex::new(None),
             initial_cursor: cursor,
-            journaled: std::sync::atomic::AtomicI64::new(0),
             attached_at_ms: std::sync::atomic::AtomicI64::new(0),
             refresh_wake: refresh_wake.clone(),
             tasks: tasks.clone(),
@@ -376,9 +373,7 @@ impl SessionCore {
                 on_applied,
                 on_status,
                 cancel: client.cancel.clone(),
-                relay_layer: client.config.relay_layer,
-                route: self.relay_route(client, &chat),
-                journaled: self.journaled.load(Ordering::Acquire),
+                host: chat.device_id.clone(),
                 path: client.path_gate(),
                 // A paired device seals its room payloads with the group's
                 // key; an account or dev client has none and keeps the
@@ -393,40 +388,13 @@ impl SessionCore {
         }
     }
 
-    /// Note the relay journal rows the local load replayed.
-    pub(crate) fn set_journaled(&self, ordinal: i64) {
-        self.journaled.store(ordinal, Ordering::Release);
-    }
-
-    /// Where this chat stands for the relay layer, right now.
-    fn relay_route(
-        &self,
-        client: &Arc<ClientInner>,
-        chat: &nia_proto::Chat,
-    ) -> crate::live::room::RelayRoute {
-        use nia_proto::relay_gen::CHAT_RELAY_CAPABILITY;
-        let workspace = client.workspace.snapshot();
-        let device = workspace.device(&chat.device_id);
-        let host_online = device.is_some_and(|d| d.online);
-        let on_screen = self.view_attached();
-        let generation = chat.room_gen.unwrap_or(1);
-        crate::live::room::RelayRoute {
-            generation,
-            host: chat.device_id.clone(),
-            host_reads_queue: device
-                .is_some_and(|d| d.capabilities.iter().any(|c| c == CHAT_RELAY_CAPABILITY)),
-            on_screen,
-            host_online,
-        }
-    }
-
     /// The chat's row, this screen or the app's state may have changed.
-    pub(crate) fn refresh_relay(&self, client: &Arc<ClientInner>) {
+    pub(crate) fn refresh_room(&self, client: &Arc<ClientInner>) {
         let Some(room) = self.room() else { return };
         let Some(chat) = client.workspace.chat(&self.chat_id) else {
             return;
         };
-        room.set_route(&self.relay_route(client, &chat));
+        room.set_host(&chat.device_id);
     }
 
     /// Persist the doc now (backgrounding).
@@ -610,7 +578,7 @@ impl SessionCore {
             ChatIndicator::Working | ChatIndicator::AwaitingInput
         );
         let turn_running = host_indicator == ChatIndicator::Working || snapshot.streaming;
-        let transcript_load = self.transcript_load(client, &snapshot, row.as_deref(), device);
+        let transcript_load = self.transcript_load(client, &snapshot);
         let mut next = ComposerState {
             chat_id: self.chat_id.clone(),
             revision: 0,
@@ -667,8 +635,6 @@ impl SessionCore {
         &self,
         client: &Arc<ClientInner>,
         snapshot: &SessionSnapshot,
-        row: Option<&crate::workspace::SessionRow>,
-        device: Option<&crate::workspace::DeviceView>,
     ) -> TranscriptLoad {
         if client.is_demo() || !snapshot.entries.is_empty() {
             return TranscriptLoad::Ready;
@@ -683,9 +649,7 @@ impl SessionCore {
                 .is_some_and(|chat| chat.last_message_at.is_some()),
             network: client.network_online()
                 && client.connectivity().state != ConnectivityState::Offline,
-            generation: row.map_or(1, |r| r.room_gen),
             room_answered: room.is_some_and(|room| room.answered()),
-            host_online: device.is_some_and(|d| d.online),
             waited_too_long: self.view_attached()
                 && attached_at > 0
                 && now_ms() - attached_at >= LOAD_PATIENCE_MS,
@@ -1229,7 +1193,7 @@ impl SessionHandle {
             && let Ok(client) = self.core.client()
         {
             // On screen or not decides what the room may read while the host is away.
-            self.core.refresh_relay(&client);
+            self.core.refresh_room(&client);
             self.core.recompute_composer(&client);
         }
         if attached && !was {

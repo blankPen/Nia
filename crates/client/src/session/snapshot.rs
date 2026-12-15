@@ -297,8 +297,8 @@ pub enum TranscriptLoad {
     Reconnecting,
     /// No network: "Offline — this chat loads when you're back online".
     Offline,
-    /// Its room stores nothing and its host is away: "This chat lives on another
-    /// device — it loads when that device is back online". Nothing is lost.
+    /// No longer produced: the room stores every chat now. Kept for the
+    /// bindings' enum shape, which shipped apps match on.
     HostAway,
 }
 
@@ -308,17 +308,15 @@ pub(crate) struct LoadInputs {
     pub has_content: bool,
     pub has_messages: bool,
     pub network: bool,
-    pub generation: u32,
     /// The room has answered this device: stored rows and any checkpoint are in.
     pub room_answered: bool,
-    pub host_online: bool,
     /// Long enough that "still syncing" would be an endless spinner.
     pub waited_too_long: bool,
 }
 
 pub(crate) fn transcript_load(i: LoadInputs) -> TranscriptLoad {
-    // A retired legacy room has nothing to dial: what's here is all there is.
-    if i.has_content || !i.has_messages || i.generation < 2 {
+    // What's here always shows; only an empty transcript waits on the room.
+    if i.has_content || !i.has_messages {
         return TranscriptLoad::Ready;
     }
     if !i.network {
@@ -327,16 +325,8 @@ pub(crate) fn transcript_load(i: LoadInputs) -> TranscriptLoad {
     if !i.room_answered {
         return if i.waited_too_long { TranscriptLoad::Reconnecting } else { TranscriptLoad::Syncing };
     }
-    // A stored chat's room has told it everything.
-    if i.generation < nia_proto::relay_gen::RELAY_ROOM_GEN {
-        return TranscriptLoad::Ready;
-    }
-    // A relayed chat's room stores nothing, so only its host can fill this copy.
-    if i.host_online && !i.waited_too_long {
-        TranscriptLoad::Syncing
-    } else {
-        TranscriptLoad::HostAway
-    }
+    // The room has told it everything.
+    TranscriptLoad::Ready
 }
 
 /// Everything the composer and its status strip render. Transcript rows are
@@ -371,66 +361,45 @@ pub struct ComposerState {
 mod load_tests {
     use super::*;
 
-    fn relayed() -> LoadInputs {
+    fn waiting() -> LoadInputs {
         LoadInputs {
             has_messages: true,
             network: true,
-            generation: 3,
             room_answered: true,
-            host_online: true,
             ..Default::default()
         }
     }
 
     #[test]
     fn what_is_stored_here_always_shows() {
-        for has_content in [LoadInputs { has_content: true, network: false, ..relayed() },
-            LoadInputs { has_content: true, host_online: false, waited_too_long: true, ..relayed() }] {
+        for has_content in [LoadInputs { has_content: true, network: false, ..waiting() },
+            LoadInputs { has_content: true, waited_too_long: true, ..waiting() }] {
             assert_eq!(transcript_load(has_content), TranscriptLoad::Ready);
         }
     }
 
     #[test]
     fn a_chat_with_no_messages_is_really_empty() {
-        let empty = LoadInputs { has_messages: false, host_online: false, ..relayed() };
+        let empty = LoadInputs { has_messages: false, ..waiting() };
         assert_eq!(transcript_load(empty), TranscriptLoad::Ready);
     }
 
     #[test]
     fn no_network_says_offline_before_anything_else() {
-        let i = LoadInputs { network: false, room_answered: false, ..relayed() };
+        let i = LoadInputs { network: false, room_answered: false, ..waiting() };
         assert_eq!(transcript_load(i), TranscriptLoad::Offline);
-        let stored = LoadInputs { network: false, generation: 2, room_answered: false, ..relayed() };
-        assert_eq!(transcript_load(stored), TranscriptLoad::Offline);
     }
 
     #[test]
-    fn a_relayed_chat_waits_on_its_host_and_never_forever() {
-        assert_eq!(transcript_load(relayed()), TranscriptLoad::Syncing);
-        let away = LoadInputs { host_online: false, ..relayed() };
-        assert_eq!(transcript_load(away), TranscriptLoad::HostAway);
-        // Online by presence but not answering is the same to someone waiting.
-        let silent = LoadInputs { waited_too_long: true, ..relayed() };
-        assert_eq!(transcript_load(silent), TranscriptLoad::HostAway);
-    }
-
-    #[test]
-    fn a_stored_chat_believes_its_room() {
-        let stored = LoadInputs { generation: 2, host_online: false, ..relayed() };
-        assert_eq!(transcript_load(stored), TranscriptLoad::Ready);
+    fn an_answered_room_with_nothing_to_show_is_ready() {
+        assert_eq!(transcript_load(waiting()), TranscriptLoad::Ready);
     }
 
     #[test]
     fn a_room_that_doesnt_answer_stops_spinning() {
-        let i = LoadInputs { room_answered: false, ..relayed() };
+        let i = LoadInputs { room_answered: false, ..waiting() };
         assert_eq!(transcript_load(i), TranscriptLoad::Syncing);
         let i = LoadInputs { waited_too_long: true, ..i };
         assert_eq!(transcript_load(i), TranscriptLoad::Reconnecting);
-    }
-
-    #[test]
-    fn a_retired_room_has_nothing_to_wait_for() {
-        let i = LoadInputs { generation: 1, network: false, room_answered: false, ..relayed() };
-        assert_eq!(transcript_load(i), TranscriptLoad::Ready);
     }
 }

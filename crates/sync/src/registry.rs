@@ -88,8 +88,6 @@ pub enum RegistryEvent {
     Presence,
 }
 
-// ── who can't follow the relay layer ────────────────────────────────────────
-
 // ── wire frames (JSON text; mirror relay/src/registry-room.ts) ───────────────
 
 #[derive(Serialize)]

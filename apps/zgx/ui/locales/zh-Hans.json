@@ -605,6 +605,13 @@
       "dictate": "听写",
       "queue_message": "将消息加入队列",
       "send_message": "发送消息",
+      "busy_send": {
+        "heading": "代理工作时",
+        "steer": "立即发送",
+        "steer_hint": "引导：把它送进正在跑的这一轮。",
+        "queue": "队列发送",
+        "queue_hint": "排队：这一轮结束后再发。"
+      },
       "send_auto_unavailable": "此智能体不支持自动模式。请选择其他访问模式后再发送。",
       "stop": "停止",
       "back": "返回",
@@ -713,7 +720,7 @@
     },
     "ruler": {
       "earlier": "更早的消息",
-      "later": "更新的消息",
+      "later": "更新的消息"
     },
     "transcript": {
       "copy_message": "拷贝消息",
@@ -2671,6 +2678,7 @@
         "shell_toggle_terminal": "切换终端",
         "panel_annotate": "标注元素",
         "panel_new_browser_tab": "新建浏览器标签页",
+        "panel_new_tab": "新建标签页",
         "panel_focus_address": "打开位置",
         "panel_reload_page": "重新载入页面",
         "panel_zoom_in": "放大",
@@ -3131,7 +3139,13 @@
       "offline": "Nia 暂时无法连接到此会话的设备。",
       "update": "更新 Nia 以在此使用终端。",
       "failed": "终端未能打开",
-      "label": "终端"
+      "label": "终端",
+      "find": {
+        "find": "查找",
+        "toolbar": "在终端中查找",
+        "previous": "上一个匹配项",
+        "next": "下一个匹配项"
+      }
     },
     "browser": {
       "command": {

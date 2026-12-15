@@ -605,6 +605,13 @@
       "dictate": "Dictate",
       "queue_message": "Queue message",
       "send_message": "Send message",
+      "busy_send": {
+        "heading": "While the agent works",
+        "steer": "Send now",
+        "steer_hint": "Steer: join the running turn with it.",
+        "queue": "Queue",
+        "queue_hint": "Queue: it goes when the turn ends."
+      },
       "send_auto_unavailable": "Auto isn't available for this agent. Choose another access mode to send.",
       "stop": "Stop",
       "back": "Back",
@@ -713,7 +720,7 @@
     },
     "ruler": {
       "earlier": "Earlier messages",
-      "later": "Later messages",
+      "later": "Later messages"
     },
     "transcript": {
       "copy_message": "Copy message",
@@ -2671,6 +2678,7 @@
         "shell_toggle_terminal": "Toggle terminal",
         "panel_annotate": "Annotate Element",
         "panel_new_browser_tab": "New Browser Tab",
+        "panel_new_tab": "New Tab",
         "panel_focus_address": "Open Location",
         "panel_reload_page": "Reload Page",
         "panel_zoom_in": "Zoom In",
@@ -3131,7 +3139,13 @@
       "offline": "Nia can't reach this session's device right now.",
       "update": "Update Nia to use terminals here.",
       "failed": "The terminal didn't open",
-      "label": "Terminal"
+      "label": "Terminal",
+      "find": {
+        "find": "Find",
+        "toolbar": "Find in terminal",
+        "previous": "Previous Match",
+        "next": "Next Match"
+      }
     },
     "browser": {
       "command": {

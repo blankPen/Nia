@@ -91,6 +91,22 @@ test("a shortcut another screen makes is listed as it makes it", function()
 	expect(k.elsewhere).to_be(true)
 end)
 
+test("⌘T with the panel's keyboard is the panel's; a browser tab's elsewhere", function()
+	-- (A tab beside the front one there (screens/panel `M.new_tab`); a new
+	-- browser tab elsewhere, as the page's own.)
+	local k = keymap.get("panel.new_tab") :: any
+	expect(k.key).to_be("cmd+t")
+	expect(k.group).to_be("Panels")
+	expect(k.menu).to_be("File")
+	expect(k.when).to_be("panelFocus")
+	local in_panel = keymap.resolve(keymap.RULES, { panelFocus = true })
+	expect(in_panel["panel.new_tab"]).to_be("cmd+t")
+	expect(in_panel["panel.new_browser_tab"]).to_be(nil)
+	local elsewhere = keymap.resolve(keymap.RULES, {})
+	expect(elsewhere["panel.new_browser_tab"]).to_be("cmd+t")
+	expect(elsewhere["panel.new_tab"]).to_be(nil)
+end)
+
 test("the page's zoom is a rule now, so Settings shows it and it can be rebound", function()
 	-- (Its key was a literal in screens/panel/browser, where no other could
 	-- take it and the page never listed it.)

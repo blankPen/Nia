@@ -227,10 +227,9 @@ pub mod methods {
     /// One snapshot of the inbox.
     pub const LIST_BOT_INBOX: &str = "ListBotInbox";
     /// `{botId, text, topic?}` → `{stored}`. Writes one line into `MEMORY.md`
-    /// (or `memory/<topic>.md`); a duplicate is not written twice.
+    /// (or `memory/<topic>.md`, leaving an index line that points at it); a
+    /// duplicate is not written twice.
     pub const BOT_MEMORY_REMEMBER: &str = "BotMemoryRemember";
-    /// `{botId, query, limit?}` → `{lines}`. Searches this Bot's memory.
-    pub const BOT_MEMORY_RECALL: &str = "BotMemoryRecall";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -950,7 +949,6 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::CREATE_TICKET
             | methods::UPDATE_TICKET
             | methods::BOT_MEMORY_REMEMBER
-            | methods::BOT_MEMORY_RECALL
     )
 }
 

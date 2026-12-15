@@ -296,8 +296,8 @@ final class AppModel {
         }
     }
 
-    /// Whether this build follows relayed chats (docs/design/relay-mobile.md). The
-    /// room's answer decides the rest, so an edge with the flag off changes nothing.
+    /// Whether this build reads the registry over the relay's room. The room's
+    /// answer decides the rest, so a relay without that room changes nothing.
     /// `-no-relay-layer` behaves as a shipped build does, for testing an old phone in
     /// an account of new devices.
     static var runsRelayLayer: Bool {

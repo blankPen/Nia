@@ -117,6 +117,24 @@ do
 	end
 end
 
+-- A terminal's find bar (screens/panel/terminal_find), loaded the same way:
+-- what the panel does with it here is open it on ⌘F.
+type TerminalFindModule = {
+	open: (term: any, tab: string) -> (),
+	shown: (tab: string) -> boolean,
+}
+local TerminalFind: TerminalFindModule? = nil
+do
+	local ok, found = pcall(function(): TerminalFindModule
+		return (require :: any)("@app/screens/panel/terminal_find")
+	end)
+	if ok then
+		TerminalFind = found
+	else
+		print(`nia-zgx: the terminals' find bar didn't load: {found}`)
+	end
+end
+
 -- A lane's tab (a side chat, a subagent: screens/chat/lane_tab), loaded
 -- the same way; the lanes card opens them through `open_lane_tab`.
 type LaneModule = {
@@ -301,7 +319,9 @@ tell = function()
 	local active = if s and s.active then state.find(k, s.active) else nil
 	local kind = if active then active.kind else nil
 	local open = panel_open()
-	local focused = focus_in ~= nil
+	-- (A terminal's keyboard is its own view's, which the panel's focus
+	-- tracking never sees: it says so itself.)
+	local focused = focus_in ~= nil or (k ~= nil and terminal_focused(k))
 	keymap.set("panelOpen", open)
 	keymap.set("fileTreeOpen", open and kind == "files")
 	keymap.set("terminalOpen", open and kind == "terminal")
@@ -388,6 +408,27 @@ function M.show_terminal(): boolean
 	return true
 end
 
+-- ⌘T with the panel's keyboard (screens/shell/keymap `panel.new_tab`): a tab
+-- beside the front one, of its kind — a browser's another page, a terminal's
+-- another shell, files' another tree; on any other, or none, the panel's
+-- empty page, where what to open is picked (the strip's +). Whether it acted.
+function M.new_tab(): boolean
+	local k = route_key() or (if shown_key then shown_key() else nil)
+	if not k then
+		return false
+	end
+	local s = state.of(k)
+	local active = if s.active then state.find(k, s.active) else nil
+	local kind = if active then active.kind else nil
+	if kind == "browser" or kind == "terminal" or kind == "files" then
+		state.open(k, kind)
+	else
+		state.activate(k, nil)
+	end
+	set_panel(true)
+	return true
+end
+
 function M.toggle_files(): boolean
 	return toggle_kind("files")
 end
@@ -437,6 +478,36 @@ function M.find_in_browser(): boolean
 	end
 	Browser.open_find(tab)
 	return true
+end
+
+-- The app's ⌘F, in a terminal tab whose terminal has the keyboard: its find
+-- bar over the terminal: true; else false, and the shell goes on to its own
+-- Find. (The terminal is a native view and takes ⌘F itself unless the app's
+-- menu keeps it: screens/shell/keymap's rule is `reserved` for that.)
+function M.find_in_terminal(): boolean
+	local k = if shown_key then shown_key() else nil
+	if not k or not TerminalFind or not Terminal then
+		return false
+	end
+	local s = state.of(k)
+	local tab = if s.active then state.find(k, s.active) else nil
+	if not tab or tab.kind ~= "terminal" then
+		return false
+	end
+	-- (Open already, or the terminal had the keyboard: either way ⌘F is this
+	-- bar's — the field's keyboard back, the terminal's taken again if it
+	-- had it.)
+	if (TerminalFind :: any).shown(tab.id) == true or terminal_focused(k) then
+		local ok, term = pcall(function(): any
+			return (require :: any)("@app/screens/panel/terminal_api").term(tab.id)
+		end)
+		if not ok or not term then
+			return false
+		end
+		(TerminalFind :: any).open(term, tab.id)
+		return true
+	end
+	return false
 end
 
 -- The app's ⌘F, in a chat's lane with the keyboard: its own find bar, over its

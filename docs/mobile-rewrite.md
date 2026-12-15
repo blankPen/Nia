@@ -69,7 +69,6 @@ separate layer, split at the exact glyph offset.
 | Line breaks vs CoreText on the same font bytes | `NiaTests/LineBreakAccuracyTests`, `crates/text/tests/coretext.rs` |
 | Demo end-to-end (send → echo → reply, questions, queue, offline host) | `crates/client/tests/demo.rs`, `NiaUITests/SessionFlowTests` |
 | Live sync against an in-process edge | `crates/client/tests/live.rs` |
-| The relay layer: live frames, journal, queue, catch-up, checkpoints, flips ([relay-mobile.md](design/relay-mobile.md)) | `crates/client/tests/relay.rs` |
 | Real stack (wrangler dev edge + headless engine, mock harness) | `NiaUITests/LiveStackTests` |
 | Frame pacing (hitch ratio, idle + streaming) | `-lab -bench`, `NiaUITests/ScrollPerformanceTests` |
 

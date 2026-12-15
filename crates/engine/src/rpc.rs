@@ -1227,6 +1227,7 @@ impl EngineRpc {
             .ok_or_else(|| RpcError::Failed("agent updates unavailable".into()))
     }
 
+
     fn bot_host(&self) -> Result<crate::bot::BotHost, RpcError> {
         self.bot
             .clone()
@@ -3415,21 +3416,48 @@ async fn opening_doc_messages_stream(
     chat_id: String,
     options: nia_doc::DiffOptions,
 ) -> Result<BoxStream<'static, serde_json::Value>, RpcError> {
-    let (handle, preview) = tokio::task::spawn_blocking(move || {
-        let handle = host.open(&chat_id)?;
-        let entries = handle.doc().read_opening_tail(128)?;
-        let mut preview = serde_json::to_value(nia_doc::TranscriptUpdate {
-            frame: nia_doc::TranscriptFrame::reset(&entries),
-            context_usage: handle.doc().context_usage(),
-            replay_baseline: Some(nia_doc::TranscriptBaseline::capture(&entries)),
-        })
-        .map_err(|e| crate::EngineError::Other(e.to_string()))?;
-        preview["historyPending"] = serde_json::Value::Bool(true);
-        Ok::<_, crate::EngineError>((handle, preview))
+    let handle = {
+        let host = host.clone();
+        tokio::task::spawn_blocking(move || host.open(&chat_id))
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+    };
+    let mut entries = tokio::task::spawn_blocking({
+        let handle = handle.clone();
+        move || handle.doc().read_opening_tail(128)
     })
     .await
     .map_err(|e| RpcError::Failed(e.to_string()))?
     .map_err(|e| RpcError::Failed(e.to_string()))?;
+    // On a cold device the local tail is empty. Wait, briefly, for the room's
+    // tail sidecar (last 64 messages) so first paint shows the conversation's
+    // end instead of a blank list. Bounded and skipped as soon as a tail shows
+    // up; a device with no tail (old relay, checkpoint not yet published) falls
+    // through to the authoritative full mirror on the next poll, as before.
+    if entries.is_empty() && host.edge().is_some() {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if let Some(tail) = host.room_tail(&handle) {
+                // An empty tail is still an answer: the room has published and
+                // the conversation really is empty (or the reader arrived
+                // before the first message). Waiting longer buys nothing.
+                entries = tail;
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    let mut preview = serde_json::to_value(nia_doc::TranscriptUpdate {
+        frame: nia_doc::TranscriptFrame::reset(&entries),
+        context_usage: handle.doc().context_usage(),
+        replay_baseline: Some(nia_doc::TranscriptBaseline::capture(&entries)),
+    })
+    .map_err(|e| RpcError::Failed(e.to_string()))?;
+    preview["historyPending"] = serde_json::Value::Bool(true);
     // Do not build the full mirror before yielding the preview.
     // The next poll attaches normally and begins with a complete
     // authoritative reset; subsequent frames use normal deltas.
@@ -5117,44 +5145,14 @@ impl RpcService for EngineRpc {
                     topic: None,
                 };
                 let stored = match params.get("topic").and_then(serde_json::Value::as_str) {
-                    Some(topic) if !topic.trim().is_empty() => {
-                        files
-                            .remember_in_topic(topic.trim(), &line)
-                            .map_err(|error| RpcError::Failed(error.to_string()))?;
-                        true
-                    }
+                    Some(topic) if !topic.trim().is_empty() => files
+                        .remember_in_topic(topic.trim(), &line)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?,
                     _ => files
                         .remember(line)
                         .map_err(|error| RpcError::Failed(error.to_string()))?,
                 };
                 RpcReply::value(&serde_json::json!({ "stored": stored }))
-            }
-            methods::BOT_MEMORY_RECALL => {
-                let deps = self.bot_deps()?;
-                let bot_id = bot_str(&params, "botId")?;
-                self.bot_scope(&bot_id)?;
-                let bot = deps
-                    .bot
-                    .store()
-                    .bot(&bot_id)
-                    .map_err(|error| RpcError::Failed(error.to_string()))?
-                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
-                let query = bot_str(&params, "query")?;
-                let limit = params
-                    .get("limit")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(10)
-                    .clamp(1, 50) as usize;
-                let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
-                let lines: Vec<String> = files
-                    .recall(&query, limit)
-                    .into_iter()
-                    .map(|line| match line.topic {
-                        Some(topic) => format!("{} (memory/{topic}.md)", line.text),
-                        None => line.text,
-                    })
-                    .collect();
-                RpcReply::value(&serde_json::json!({ "lines": lines }))
             }
             methods::CANCEL_TICKET
             | methods::RETRY_TICKET

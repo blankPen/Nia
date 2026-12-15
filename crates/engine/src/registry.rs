@@ -1,6 +1,7 @@
-//! HarnessRegistry — the engine's harness catalog: eager instances (mock) plus lazy
-//! slots resolved on first use (claude-code spawns subprocess discovery; codex/cursor
-//! later). Lazy slots carry a static descriptor so `ListHarnesses` never forces a spawn.
+//! HarnessRegistry — the engine's harness catalog: the mock (a test rig, present only
+//! when `mock_enabled`) plus lazy slots resolved on first use (claude-code spawns
+//! subprocess discovery; codex/cursor later). Lazy slots carry a static descriptor so
+//! `ListHarnesses` never forces a spawn.
 //!
 //! Also owns the device's harness ENABLEMENT (Settings → Providers): which harnesses
 //! this device's composer offers, persisted in `{data_dir}/harness-prefs.json`.
@@ -68,10 +69,19 @@ fn default_installed() -> bool {
 
 /// Whether detection alone may switch a harness on. The mock always "resolves"
 /// but is a test rig, and counting it would let the last real agent be turned
-/// off (the composer needs something it can actually run); the dev rig opts it
-/// in through `COMET_HARNESS=mock`, which bypasses enablement in the pickers.
+/// off (the composer needs something it can actually run).
 fn auto_enabled(id: HarnessId) -> bool {
     id != HarnessId::Mock
+}
+
+/// Whether this run carries the mock harness at all. It is a test rig, so it
+/// exists for the test suites (debug builds) and for a run that asks for it —
+/// `NIA_HARNESS=mock` on the engine, or the desktop rig's `NIA_ZGX_MOCK=1`. A
+/// release build started normally never registers it.
+fn mock_enabled() -> bool {
+    cfg!(debug_assertions)
+        || nia_env::var("HARNESS").as_deref() == Some("mock")
+        || nia_env::var("ZGX_MOCK").as_deref() == Some("1")
 }
 
 /// A descriptor's effective enabled flag. `None` — a catalog from an engine
@@ -947,19 +957,19 @@ impl HarnessRegistry {
     }
 }
 
-/// The production registry: MockHarness (hidden from production pickers) plus a lazy
-/// `claude-code` slot resolved through `nia_harness` on first use (subprocess
-/// discovery only happens when a run/model call actually needs it).
+/// The production registry: a lazy `claude-code` slot resolved through
+/// `nia_harness` on first use (subprocess discovery only happens when a run or
+/// model call actually needs it). The mock harness rides along only for the
+/// rig (debug builds, or `NIA_HARNESS=mock`), never in a shipped app.
 pub fn default_registry() -> HarnessRegistry {
     full_registry()
 }
 
-fn full_registry() -> HarnessRegistry {
-    // Warm the login-shell PATH snapshot in the background so the first
-    // claude/codex resolve doesn't pay the shell-startup latency inline.
-    nia_harness::shell_env::prewarm();
-    let registry = HarnessRegistry::new();
-    registry.register(Arc::new(MockHarness {
+/// The dev rig's canned turn: a plausible-looking answer about the event
+/// pipeline with a couple of tool calls, so a UI can be driven end to end
+/// without a real agent installed. Registered only when [`mock_enabled`].
+fn mock_harness() -> Arc<dyn Harness> {
+    Arc::new(MockHarness {
         script: vec![
             AgentEvent::TextDelta {
                 text: "## Streaming pipeline\n\nEvery turn flows through the same path:\n\n".into(),
@@ -1008,7 +1018,19 @@ fn full_registry() -> HarnessRegistry {
                 session_id: None,
             },
         ],
-    }));
+    })
+}
+
+fn full_registry() -> HarnessRegistry {
+    // Warm the login-shell PATH snapshot in the background so the first
+    // claude/codex resolve doesn't pay the shell-startup latency inline.
+    nia_harness::shell_env::prewarm();
+    let registry = HarnessRegistry::new();
+    // The mock is a test rig: it rides along in debug builds and in a run
+    // that asks for it, never in a shipped app (see `mock_enabled`).
+    if mock_enabled() {
+        registry.register(mock_harness());
+    }
     registry.register_lazy(
         HarnessDescriptor {
             icon: None,
@@ -1345,27 +1367,29 @@ mod tests {
     }
 
     #[test]
-    fn default_registry_lists_mock_claude_codex_and_grok_slots() {
+    fn default_registry_lists_the_catalog_and_the_mock_only_for_the_rig() {
         let registry = default_registry();
         let ids: Vec<HarnessId> = registry.descriptors().iter().map(|d| d.id).collect();
-        assert_eq!(
-            ids,
-            vec![
-                HarnessId::Mock,
-                HarnessId::ClaudeCode,
-                HarnessId::Codex,
-                HarnessId::Cursor,
-                HarnessId::Devin,
-                HarnessId::Grok,
-                HarnessId::Hermes,
-                HarnessId::Fx,
-                HarnessId::Pi,
-                HarnessId::Opencode,
-                HarnessId::Antigravity,
-                HarnessId::Muse
-            ]
-        );
-        assert!(registry.resolve(HarnessId::Mock).is_ok());
+        // The mock is a test rig, so it is listed exactly when this run carries
+        // it (`mock_enabled`: debug builds, or NIA_HARNESS=mock).
+        let mut expected = vec![
+            HarnessId::ClaudeCode,
+            HarnessId::Codex,
+            HarnessId::Cursor,
+            HarnessId::Devin,
+            HarnessId::Grok,
+            HarnessId::Hermes,
+            HarnessId::Fx,
+            HarnessId::Pi,
+            HarnessId::Opencode,
+            HarnessId::Antigravity,
+            HarnessId::Muse,
+        ];
+        if mock_enabled() {
+            expected.insert(0, HarnessId::Mock);
+        }
+        assert_eq!(ids, expected);
+        assert_eq!(registry.resolve(HarnessId::Mock).is_ok(), mock_enabled());
         assert!(registry.resolve(HarnessId::ClaudeCode).is_ok());
         // A codex-configured chat resolves the right harness (construction is
         // cheap; CLI discovery is deferred to models()/run()).

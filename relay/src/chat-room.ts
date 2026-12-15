@@ -12,14 +12,12 @@
 // - store and serve the host-published `/tail` and `/diff` sidecars verbatim.
 //
 // All CRDT semantics live in the clients. Cold start is a table read; the
-// relay never parses an update. The Workers relay layer
-// (docs/design/relay-layer.md) is off in the self-hosted relay, so `state`
-// never advertises `relay` and relay frame types get a clean `bad_frame`.
+// relay never parses an update.
 
 import type { IncomingMessage } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { groupsOf, isMember, sharedGroup } from "./db.ts";
-import { decodeFrame, encodeFrame, FRAME, RELAY_FRAME_TYPES, type FrameType } from "./chat-frames.ts";
+import { decodeFrame, encodeFrame, FRAME, type FrameType } from "./chat-frames.ts";
 import {
   appendBlob,
   appendRow,
@@ -177,10 +175,6 @@ export class ChatHub {
     if (attached === undefined) return;
     if (frame === undefined) {
       this.send(socket, FRAME.error, { code: "bad_frame", message: "malformed frame" });
-      return;
-    }
-    if (RELAY_FRAME_TYPES.has(frame.type)) {
-      this.send(socket, FRAME.error, { code: "bad_frame", message: "the relay layer is off" });
       return;
     }
     switch (frame.type) {
@@ -525,12 +519,6 @@ export async function handleChatRequest(
     };
     if (range !== null) headers["content-range"] = `bytes ${range}-${size - 1}/${size}`;
     return { status: range === null ? 200 : 206, headers, body: bytes.subarray(range ?? 0) };
-  }
-
-  if (route === "/heal" && request.method === "POST") {
-    // The relay layer is off: a heal claim has nothing to answer. The client
-    // reads 404 as "unsupported" and sends the checkpoint.
-    return json({ error: "not_found" }, 404);
   }
 
   if (route === "/rows" && request.method === "GET") {

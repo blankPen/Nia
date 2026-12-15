@@ -179,11 +179,7 @@ fn new_projectless_cwd(
 
 /// This device's advertised capabilities: the binary's.
 fn device_capabilities() -> Vec<String> {
-    let mut capabilities = nia_proto::capabilities::current();
-    if crate::doc_host::relay_layer_enabled() {
-        capabilities.push(nia_proto::relay_gen::CHAT_RELAY_CAPABILITY.to_string());
-    }
-    capabilities
+    nia_proto::capabilities::current()
 }
 
 #[derive(Debug, Clone)]

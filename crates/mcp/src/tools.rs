@@ -49,13 +49,14 @@ pub struct ToolDef {
 
 /// The Bot tools. Only a Bot's main chat is offered them: a worker is told
 /// what to do by its packet, and an ordinary chat has no ledger to write to.
-pub const BOT_TICKET_CREATE: &str = "ticket_create";
-pub const BOT_TICKET_UPDATE: &str = "ticket_update";
-pub const BOT_TICKET_LIST: &str = "ticket_list";
-pub const BOT_TICKET_GET: &str = "ticket_get";
-pub const BOT_PROJECT_LIST: &str = "project_list";
-pub const BOT_MEMORY_REMEMBER: &str = "memory_remember";
-pub const BOT_MEMORY_RECALL: &str = "memory_recall";
+pub const BOT_TICKET_CREATE: &str = "bot_ticket_create";
+pub const BOT_TICKET_UPDATE: &str = "bot_ticket_update";
+pub const BOT_TICKET_LIST: &str = "bot_ticket_list";
+pub const BOT_TICKET_GET: &str = "bot_ticket_get";
+pub const BOT_PROJECT_LIST: &str = "bot_project_list";
+pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
+pub const BOT_TICKET_STEER: &str = "bot_ticket_steer";
+pub const BOT_TICKET_ANSWER: &str = "bot_ticket_answer";
 
 /// The Bot tool definitions, appended to the catalog and filtered out for
 /// every other chat.
@@ -63,7 +64,7 @@ fn bot_tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: BOT_TICKET_CREATE,
-            description: "Open a ticket: one piece of work for one worker, in one project. \"The bots do not do the work themselves\" — this is how work starts. Say what done means (`doneMeans`): the worker reads it as its acceptance, and you use it later to decide whether to close the ticket. `project` is a project name or Space id out of `project_list` — you choose it; when the request names a repository, pick that one and say in `brief` which one you picked and why. Give the worker everything it needs in `request` — it does not see this chat or your memory.",
+            description: "Open a ticket: one piece of work for one worker, in one project. \"The bots do not do the work themselves\" — this is how work starts. Say what done means (`doneMeans`): the worker reads it as its acceptance, and you use it later to decide whether to close the ticket. `project` is a project name or Space id out of `bot_project_list` — you choose it; when the request names a repository, pick that one and say in `brief` which one you picked and why. Give the worker everything it needs in `request` — it does not see this chat or your memory.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -71,7 +72,7 @@ fn bot_tools() -> Vec<ToolDef> {
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
                     "request": { "type": "string", "description": "The person's own words, quoted. The worker sees this verbatim." },
-                    "project": { "type": "string", "description": "A project name or Space id from `project_list`. Omit when there is only one." },
+                    "project": { "type": "string", "description": "A project name or Space id from `bot_project_list`. Omit when there is only one." },
                     "eventId": { "type": "string", "description": "Optional id for the thing that triggered this ticket. The same event id arriving twice returns the ticket it opened the first time instead of opening another. Omit when there is no external event id; the engine makes one up." },
                     "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review"], "description": "What evidence closing as `done` needs. `worker-report` (default): the worker's own result. `command-pass`: a check must have passed. `human-review`: a person must accept the result." }
                 },
@@ -80,7 +81,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_UPDATE,
-            description: "Change a ticket: move its status, leave a note, fill in what was missing. Allowed moves: todo → running (dispatch), todo/waiting/running → waiting (ask the person; `note` is required and is what they see), waiting → running/todo, running/todo/waiting → done (only you judge this — the worker's result met `doneMeans`), anything → cancelled. Closed tickets stay closed. Use `done` when the result is actually what was asked for, not when the worker simply stopped talking. Closing as `done` is only accepted with an auditable `result`: pass the worker's own result (read it back with `ticket_get`) or write what you found.",
+            description: "Change a ticket: move its status, leave a note, fill in what was missing. Allowed moves: todo → running (dispatch), todo/waiting/running → waiting (ask the person; `note` is required and is what they see), waiting → running/todo, waiting/running → done (only you judge this — the worker's result met `doneMeans`), anything → cancelled. A `todo` ticket cannot go straight to `done` — it never ran. Closed tickets stay closed. Use `done` when the result is actually what was asked for, not when the worker simply stopped talking. Closing as `done` is only accepted with an auditable `result`: pass the worker's own result (read it back with `ticket_get`) or write what you found: if the work is not finished, open a new ticket instead.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -114,7 +115,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_LIST,
-            description: "This Bot's tickets, newest first: id, title, status, project alias, and what a waiting ticket waits for.",
+            description: "This Bot's tickets, newest first: id, title, status, project alias, what a waiting ticket waits for, and the worker's chat id when one is running. The worker chat id is the handle you use with `read_chat` / `wait_for_turn` / `interrupt_chat` to see what your worker is doing.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -138,26 +139,38 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_MEMORY_REMEMBER,
-            description: "Write one durable fact about how this Bot's work goes — a preference the person stated, a project's quirk, a lesson from a failed run. One fact per call, phrased so it still makes sense in a month. Pass `topic` for a subject worth its own page (`release`, `testing`); omit it for the index line. Do not store what the ticket or the code already records.",
+            description: "Write one durable fact about how this Bot's work goes — a preference the person stated, a project's quirk, a lesson from a failed run. One fact per call, phrased so it still makes sense in a month. It goes to the top of `MEMORY.md`, the index that is loaded into every later session. With `topic` the fact goes to `memory/<topic>.md` and an index line pointing at that file is left in `MEMORY.md`. This is the shortcut, not the only way: `SOUL.md`, `MEMORY.md` and `memory/<topic>.md` are the Bot's own files and it may edit them with its file tools. Do not store what the ticket or the code already records.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "description": "One fact, under 500 characters." },
-                    "topic": { "type": "string", "description": "A short slug for a topic page, e.g. `release`." }
+                    "text": { "type": "string", "description": "One fact, one line — at most 500 characters. Longer goes in a topic file." },
+                    "topic": { "type": "string", "description": "A short slug for a topic page, e.g. `release`. The detail goes there; `MEMORY.md` keeps the pointer." }
                 },
                 "required": ["text"]
             }),
         },
         ToolDef {
-            name: BOT_MEMORY_RECALL,
-            description: "Search this Bot's memory index for facts matching the words. Use it before asking the person something they may have told you before.",
+            name: BOT_TICKET_STEER,
+            description: "Say something to the worker running one of your tickets: a correction, a changed requirement, or the answer to something it raised. It keeps going in the same turn when it is working; if it is idle the message starts a new one. Only for a ticket that still has a worker — a finished ticket needs a new one.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "description": "Default 10, max 50." }
+                    "ticketId": { "type": "string", "description": "The ticket whose worker to talk to." },
+                    "text": { "type": "string", "description": "What to tell it. Plain words: it is another agent, not a form." }
                 },
-                "required": ["query"]
+                "required": ["ticketId", "text"]
+            }),
+        },
+        ToolDef {
+            name: BOT_TICKET_ANSWER,
+            description: "Answer the question the worker on one of your tickets is waiting for. Only for questions it asked you: an approval is the person's to give, and this refuses those.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string", "description": "The ticket whose worker is waiting." },
+                    "answer": { "type": "string", "description": "The answer, in plain words. Pick one of the offered options verbatim when there are options." }
+                },
+                "required": ["ticketId", "answer"]
             }),
         },
     ]
@@ -1088,6 +1101,16 @@ fn parse_enum<T: serde::de::DeserializeOwned>(what: &str, raw: &str) -> Result<T
         .map_err(|_| format!("unknown {what}: {raw:?}"))
 }
 
+/// The ticket a Bot-tool call is about.
+fn ticket_id_of(args: &Value) -> anyhow::Result<String> {
+    args.get("ticketId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("ticketId is required"))
+}
+
 // ---- summaries ---------------------------------------------------------------
 
 /// Live posture of one chat as the tools report it.
@@ -1327,7 +1350,8 @@ impl Tools {
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
                 BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
-                | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_MEMORY_RECALL => is_bot,
+                | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_TICKET_STEER
+                | BOT_TICKET_ANSWER => is_bot,
                 mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL => has_pool,
                 _ => true,
             })
@@ -1400,7 +1424,10 @@ impl Tools {
             BOT_TICKET_GET => self.bot_ticket_get(args).await,
             BOT_PROJECT_LIST => self.bot_project_list().await,
             BOT_MEMORY_REMEMBER => self.bot_memory_remember(args).await,
-            BOT_MEMORY_RECALL => self.bot_memory_recall(args).await,
+            // These two carry a whole delivery inside them, and this match's
+            // future is already at the edge of the test harness's stack.
+            BOT_TICKET_STEER => Box::pin(self.bot_ticket_steer(args)).await,
+            BOT_TICKET_ANSWER => Box::pin(self.bot_ticket_answer(args)).await,
             other => anyhow::bail!("unknown tool: {other}"),
         }
     }
@@ -1513,6 +1540,11 @@ impl Tools {
                 if let Some(kind) = row.get("needKind") {
                     short["needKind"] = kind.clone();
                 }
+                // The handle on the worker's chat: the Bot can read it, wait
+                // on it and interrupt it with the ordinary chat tools.
+                if let Some(worker) = row.get("workerChatId") {
+                    short["workerChatId"] = worker.clone();
+                }
                 short
             })
             .collect();
@@ -1572,22 +1604,172 @@ impl Tools {
             .await
     }
 
-    async fn bot_memory_recall(&self, args: Value) -> anyhow::Result<Value> {
-        let bot_id = self.bot_id()?;
-        let query = args
-            .get("query")
+    /// Say something to the worker running a ticket.
+    async fn bot_ticket_steer(&self, args: Value) -> anyhow::Result<Value> {
+        let ticket_id = ticket_id_of(&args)?;
+        let text = args
+            .get("text")
             .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("query is required"))?;
-        let limit = args
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(10)
-            .clamp(1, 50);
-        self.bot_call(
-            nia_rpc::methods::BOT_MEMORY_RECALL,
-            json!({ "botId": bot_id, "query": query, "limit": limit }),
-        )
-        .await
+            .ok_or_else(|| anyhow::anyhow!("text is required"))?
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            anyhow::bail!("text is empty");
+        }
+        let (ticket, chat_id) = self.bot_worker_chat(&ticket_id).await?;
+        // The worker is another agent, and this is its Bot talking to it:
+        // the same chat the Bot would reach with `send_message`, minus the
+        // reach check that a top-level worker's chat would fail.
+        let delivered = self.deliver_to_worker(&chat_id, &text).await?;
+        Ok(json!({
+            "ticketId": ticket.get("id").cloned().unwrap_or_default(),
+            "status": ticket.get("status").cloned().unwrap_or_default(),
+            "chatId": chat_id,
+            "sent": delivered,
+        }))
+    }
+
+    /// Answer the question a worker's ticket is waiting for.
+    async fn bot_ticket_answer(&self, args: Value) -> anyhow::Result<Value> {
+        let ticket_id = ticket_id_of(&args)?;
+        let answer = args
+            .get("answer")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("answer is required"))?
+            .trim()
+            .to_string();
+        if answer.is_empty() {
+            anyhow::bail!("answer is empty");
+        }
+        let (ticket, chat_id) = self.bot_worker_chat(&ticket_id).await?;
+        let chat = self.nia.resolve_chat(&chat_id).await?;
+        let pending = self
+            .nia
+            .window_of(&chat, TranscriptWindow::tail(1))
+            .await?
+            .info
+            .pending_input
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the worker on {ticket_id} is not waiting for an answer right now"
+                )
+            })?;
+        let request_id = pending.request_id.clone();
+        if pending.questions.len() > 1 {
+            let asked = pending
+                .questions
+                .iter()
+                .map(|question| question.question.clone())
+                .collect::<Vec<_>>();
+            anyhow::bail!(
+                "the worker on {ticket_id} asked more than one thing ({}); answer them one at a time with respond_to_input",
+                asked.join(" / ")
+            );
+        }
+        let question = pending
+            .questions
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("the worker asked nothing"))?;
+        // An approval is the person's to give: the Bot may answer a
+        // question, but it does not get to say yes to running things.
+        if nia_proto::is_approval(&pending.questions) {
+            anyhow::bail!(
+                "the worker on {ticket_id} is waiting for an approval, and that is the person's to give"
+            );
+        }
+        let question_id = question.id.clone();
+        // A choice question wants one of its options, not prose.
+        if !question.options.is_empty()
+            && !question
+                .options
+                .iter()
+                .any(|option| option.eq_ignore_ascii_case(&answer))
+        {
+            anyhow::bail!(
+                "the question offers {:?}; answer one of those",
+                question.options
+            );
+        }
+        let labels = vec![answer];
+        let command_id = self
+            .nia
+            .queue_command(
+                &chat.id,
+                &SessionCommandPayload::RespondInput {
+                    request_id: request_id.clone(),
+                    answers: vec![UserInputAnswer { question_id, labels }],
+                },
+            )
+            .await?;
+        Ok(json!({
+            "ticketId": ticket.get("id").cloned().unwrap_or_default(),
+            "chatId": chat.id,
+            "requestId": request_id,
+            "commandId": command_id,
+        }))
+    }
+
+    /// The worker chat of one of this Bot's tickets, with the guards a Bot
+    /// needs before it talks to one: the ticket has to be its own, still
+    /// open, and have a worker running.
+    async fn bot_worker_chat(&self, ticket_id: &str) -> anyhow::Result<(Value, String)> {
+        let reply = self
+            .bot_call(nia_rpc::methods::GET_TICKET, json!({ "ticketId": ticket_id }))
+            .await?;
+        let ticket = reply.get("ticket").cloned().unwrap_or(reply);
+        let status = ticket.get("status").and_then(Value::as_str).unwrap_or("");
+        if matches!(status, "done" | "cancelled") {
+            anyhow::bail!(
+                "ticket {ticket_id} is {status}; open a new one to pick the work up again"
+            );
+        }
+        let chat_id = ticket
+            .get("workerChatId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                anyhow::anyhow!("ticket {ticket_id} has no worker running (it is {status})")
+            })?
+            .to_string();
+        Ok((ticket, chat_id))
+    }
+
+    /// Deliver a message to a worker chat, the way `send_message` would.
+    ///
+    /// It skips the reach check on purpose: a worker's chat is a top-level
+    /// one, not a child of the Bot's own chat, so `send_message` would
+    /// refuse it unless the Bot passed `peer: true` — a flag that means
+    /// "someone else told me to touch this chat", which is not what this is.
+    async fn deliver_to_worker(&self, chat_id: &str, text: &str) -> anyhow::Result<Value> {
+        let chat = self.nia.resolve_chat(chat_id).await?;
+        let (spaces, sessions) = tokio::try_join!(self.nia.spaces(), self.nia.sessions())?;
+        // Only a chat with no harness of its own needs its host's catalog:
+        // the others are delivered through the doc, host reachable or not.
+        let harnesses = if chat.config.is_some() {
+            Vec::new()
+        } else {
+            self.nia.harnesses_on(Some(&chat.device_id)).await?
+        };
+        let space = chat
+            .space_id
+            .as_deref()
+            .and_then(|id| spaces.iter().find(|s| s.id == id));
+        let baseline = session_for(&sessions, &chat);
+        let body = self.attribute(&chat, text).await;
+        let message_id = uuid::Uuid::new_v4().to_string();
+        // "auto" is what `send_message` does by default: it steers a worker
+        // that is working and starts a turn when it is idle.
+        let delivered = self
+            .deliver(
+                &chat,
+                space,
+                &harnesses,
+                baseline.as_ref(),
+                body,
+                "auto",
+                message_id,
+            )
+            .await?;
+        Ok(delivered.receipt)
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -1673,7 +1855,7 @@ impl Tools {
             // large enough that inlining seven more bodies overflows the
             // test harness's thread stack.
             BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
-            | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_MEMORY_RECALL
+            | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_TICKET_STEER | BOT_TICKET_ANSWER
                 if self.is_bot() =>
             {
                 return Box::pin(self.bot_tool(name, args))
@@ -3088,6 +3270,8 @@ mod tests {
         deep: bool,
         /// `ListAgentAccounts` reply; absent = the method is unknown.
         accounts: Option<Value>,
+        /// The ticket a Bot tool asks about (`GetTicket`).
+        bot_ticket: Option<Value>,
         remote_accounts: Option<Value>,
         beta_remote: bool,
         /// `dev-remote` is asleep: every read addressed to it fails, the way
@@ -3266,6 +3450,10 @@ mod tests {
                     }
                     RpcReply::Value(json!({ "commandId": "cmd-1", "id": "q-1" }))
                 }
+                methods::GET_TICKET => RpcReply::Value(json!({
+                    "ticket": self.bot_ticket.clone().unwrap_or(Value::Null),
+                    "events": []
+                })),
                 methods::DEVICE_STATS if self.stats.is_some() => {
                     self.reads
                         .lock()
@@ -4124,6 +4312,95 @@ mod tests {
 
     fn tools_from(world: &Arc<World>, chat: &str) -> Tools {
         tools(world.clone(), origin(chat))
+    }
+
+    /// A Bot's own view: its main chat, and the tools that come with it.
+    fn bot_tools(world: &Arc<World>) -> Tools {
+        tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-bot-1".into()),
+                bot_id: Some("bot_1".into()),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// A worker chat: a top-level one, the way the engine opens it.
+    fn worker_chat() -> Value {
+        json!({
+            "id": "chat-worker-9", "deviceId": "dev-local", "title": "tk-1 · fix the relay",
+            "archived": false, "spaceId": "space-1",
+            "config": { "harness": "claude-code", "model": "opus", "sandbox": "workspace-write" },
+            "createdAt": "2026-09-01T00:00:00Z"
+        })
+    }
+
+    #[tokio::test]
+    async fn a_bot_talks_to_its_worker_without_a_peer_flag() {
+        let world = Arc::new(World {
+            extra_chats: vec![worker_chat()],
+            bot_ticket: Some(json!({
+                "id": "tk-1", "status": "running", "workerChatId": "chat-worker-9"
+            })),
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+
+        let sent = tools
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "tk-1", "text": "先跑测试再改" }))
+            .await
+            .unwrap();
+        assert_eq!(sent["chatId"], "chat-worker-9");
+
+        // The worker got the words, not a note about them.
+        let writes = world.writes.lock().unwrap();
+        let command = writes
+            .iter()
+            .find(|(method, _)| method == methods::QUEUE_COMMAND)
+            .expect("the worker was sent something");
+        assert_eq!(command.1["chatId"], "chat-worker-9");
+        let prompt = command.1["command"]["request"]["prompt"]
+            .as_str()
+            .expect("a prompt for the worker");
+        assert!(prompt.contains("先跑测试再改"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn a_bot_cannot_talk_to_a_finished_tickets_worker() {
+        let world = Arc::new(World {
+            extra_chats: vec![worker_chat()],
+            bot_ticket: Some(json!({
+                "id": "tk-1", "status": "done", "workerChatId": "chat-worker-9"
+            })),
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+
+        let refused = tools
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "tk-1", "text": "再来一次" }))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("open a new one"),
+            "{refused}"
+        );
+        assert!(!world.writes.lock().unwrap().iter().any(|(m, _)| m == methods::QUEUE_COMMAND));
+    }
+
+    #[tokio::test]
+    async fn a_bot_cannot_talk_to_a_ticket_without_a_worker() {
+        let world = Arc::new(World {
+            bot_ticket: Some(json!({ "id": "tk-2", "status": "todo" })),
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+
+        let refused = tools
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "tk-2", "text": "开始吧" }))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("no worker running"), "{refused}");
     }
 
     #[tokio::test]

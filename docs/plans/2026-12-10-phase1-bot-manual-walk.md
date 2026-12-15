@@ -72,7 +72,7 @@ cd ../.. && . scripts/shared-target.sh && nia_use_target "$PWD" \
 ## 3. 让 Bot 开一张工单
 
 1. 在输入框里说：「帮我开一张工单：把 relay 的单元测试跑通并修好」，回车。
-2. 期望：agent 先调 `project_list` 看有哪些项目，自己挑一个再调 `ticket_create`
+2. 期望：agent 先调 `bot_project_list` 看有哪些项目，自己挑一个再调 `bot_ticket_create`
    （工具调用行显示这两个工具），工单出现在 Bot 页的 **看板**。
    派工包里会写明「我选了 X，因为 Y」——选错了就在看板上取消重派。
 3. 不对时看：
@@ -172,6 +172,30 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
   所以点「删除」走不到真回调。要么给 fixture 加 `bots.call` 的桩，要么让 `account/bots`
   的 store 改成惰性取用，两条都属 fixture／模块加载的改造，这一轮没做，删掉用例而不是留假覆盖。
 
+## 遗留：四个没人用的记忆文件设施（下轮处理）
+
+`crates/bot/src/files.rs` 里还有四处建了却没人用的东西。**2026-12-11 决定暂时留着、先记在这里**，
+清理单独做一次提交，不跟别的改动混。
+
+| 东西 | 本来的用途 | 怎么变成没人用的 |
+| --- | --- | --- |
+| `home/` 目录 + `home_dir()` | `d411a2a9`（T6）里主会话的 cwd 就是它，「主会话唯一能写的地方」 | `02a308f0` 把 cwd 改成 Bot 根目录（`files.root()`），好让 Agent 直接改自己的 `SOUL.md`／`MEMORY.md`。`home_dir()` 全仓只剩 `files.rs` 自己引用 |
+| `append_history()` / `history()` / `memory/history.jsonl` | `df40ff25`（T2）照 Orca：每次记忆变更记「谁、何时、改了什么」，供夜间整理与一键 Undo | **从第一天起就是空的** —— T2 那个提交里 `append_history()` 只有定义和单测调用，`remember()` 从来没调过它 |
+| `memory/archive.md` + `archive_path()` | 同上：夜间整理把淘汰的行从 `MEMORY.md` 迁出去 | 夜间整理（`2026-12-09-bot-capabilities.md` §8.5）没做，一期只做了「写入 + 注入」这一半。`topic_files()` 里专门排除 `archive`，免得被当主题读 |
+| `MAX_MEMORY_TOPICS`（=100） | 限制 topic 文件个数 | `remember_in_topic()` 从来没查过它 |
+
+- **共性是「Orca 的完整形态里那一半没做」**：整理、淘汰、撤销是一套，一期没做，配套的存储就空了。
+  另外 `home/` 不一样，它是被 `02a308f0` 的设计变更降级的。
+- **这一轮的记忆简化让 `history.jsonl` 更没法救**：`MEMORY.md` 现在允许人和 Agent 直接手改
+  （`remember()` 也从「整份重写」改成「插一行」了），引擎根本不知道手改了什么，就算把
+  `append_history` 接回去也记不全。**一期不做变更审计**是有意的取舍；要做就得换做法（比如按
+  文件 mtime + 整文件快照），不是把 Orca 那套照抄回来。
+- **建议的清法**：`append_history` / `history` / `history_path` / `archive_path` /
+  `MAX_MEMORY_TOPICS` 全删（纯预留，从没跑过，二期真要做夜间整理时按 Nia 的形态重写更干净）；
+  `home/` 留着 —— cwd 就是根目录，它正好是根下现成的临时文件落点，
+  `AGENTS.md` 里也写了「临时文件放这儿」，清了得连手册一起改。
+  顺手把模块注释里两处 `(reserved, not written yet)` 去掉。
+
 ## 走查结果（2026-12-10，dev 版）
 
 屏幕解锁后按上面各节走过一遍，另有五条引擎侧集成用例（`crates/engine/tests/bot_*.rs`）
@@ -183,9 +207,9 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
 | --- | --- |
 | 建 Bot（当时的六步向导） | 列表出现「走查管家」；`bots.sqlite3` 里 `bot_01M9EQ69…｜走查管家｜zou-cha-guan-jia｜claude-code`；目录 `bots/zou-cha-guan-jia/` 下 `SOUL.md`／`MEMORY.md`／`memory/`／`home/` 齐全 |
 | 主会话人格注入 | 主会话 journal 里 agent 自述「Also SOUL.md is given」；改 `SOUL.md` 后下一轮读到新的 |
-| Bot 的 MCP 工具可见可用 | agent 自己调 `project_list`／`ticket_list`／`memory_recall` 都拿到 schema 与结果（普通会话调 `GetBot` 仍被拒） |
-| 记忆往返 | `memory_remember{text,topic:"relay-pairing"}` 回 `{"stored":true}`，落 `memory/relay-pairing.md`；`memory_recall{"query":"relay 配对码"}` 命中 |
-| 开单 → 派工 → 完成 | `ticket_create` 后账本 `tk-1` 走 `created → todo → running → dispatched → done`；worktree 落在 `~/.nia/worktrees/target/tk-1-zai-readme-md-mo-wei-zhui-jia-yi`，分支 `nia/tk-1-zai-readme-md-mo-wei-zhui-jia-yi`，worker 提交 `8fd1207b README：末尾追加一行 hello from the bot`；走查完 worktree 与分支已删 |
+| Bot 的 MCP 工具可见可用 | agent 自己调 `bot_project_list`／`bot_ticket_list` 都拿到 schema 与结果（普通会话调 `GetBot` 仍被拒） |
+| 记忆往返 | `bot_memory_remember{text,topic:"relay-pairing"}` 回 `{"stored":true}`，落 `memory/relay-pairing.md`；记忆检索直接读 `memory/relay-pairing.md` 命中 |
+| 开单 → 派工 → 完成 | `bot_ticket_create` 后账本 `tk-1` 走 `created → todo → running → dispatched → done`；worktree 落在 `~/.nia/worktrees/target/tk-1-zai-readme-md-mo-wei-zhui-jia-yi`，分支 `nia/tk-1-zai-readme-md-mo-wei-zhui-jia-yi`，worker 提交 `8fd1207b README：末尾追加一行 hello from the bot`；走查完 worktree 与分支已删 |
 | 看板 | 空态「还没有工单 / 告诉 Bot 你想做什么…」正常 |
 | 重启后还在 | 重启 dev app 后 Bot 列表里两个 Bot 都在，人格摘要也在 |
 | 引擎侧五条用例 | `bot_dispatch`（真派工：worktree／分支／worker cwd／派工包／Done／主会话回报）、`bot_inbox`（worker 提问 → waiting → 回答 → Done）、`bot_restart`（重启后 Bot／记忆／人格还在）、`bot_scope`（工具只对 Bot 主会话开放）、`bot_ledger`（建 Bot 落盘与记忆） |
@@ -200,10 +224,11 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
    改 `send_replace`（`e3ae4de0`）。
 4. **Bot 的 MCP 工具被引擎拒**（已修）：`agent_allowed` 白名单 + 引擎侧按调用者判定
    「是不是 Bot 自己的主会话」（`691f5fd1`）。
-5. **带 topic 的记忆不进下一轮 prompt**（**未修，二期**）：`memory_remember{topic}` 只写
+5. **带 topic 的记忆不进下一轮 prompt**（**已修**）：`bot_memory_remember{topic}` 原先只写
    `memory/<topic>.md`，而人格注入只读 `MEMORY.md` 前 200 行。
-   现象：`memory_recall` 能搜到，下一轮对话里 agent 却不知道。影响：带 topic 的记忆只在
-   被主动检索时有效。二期把写入收口到引擎时一并解决（或让 `persona_block` 也拼 `memory/*.md`）。
+   现象：`memory/<topic>.md` 里能读到，下一轮对话里 agent 却不知道。
+   现在写主题文件的同时会在 `MEMORY.md` 顶部留一行指针（`… → memory/<topic>.md`），
+   指针进 prompt，Agent 知道去哪儿读细节。
 6. **侧边栏点「当前正在看的那个会话」不跳转**：route 的 held chat 已经是它，`open_session` 判定
    无需跳转。看起来像没反应，实际是对的；点别的会话正常。
 
@@ -233,18 +258,24 @@ cd apps/zgx && NIA_ZGX_ENGINE_PORT=28873 NIA_ZGX_ENGINE_DATA="$HOME/.nia-staging
   之上、没有侧边栏，进得去出不来一个会话。
 - **二期**：若飞书等渠道接进来，「Bot 设置」可能需要独立窗口（现在的 `ds.Sheet` 只够一期字段）。
 
-### 2. memory 检索：线性扫描文件，`memory_fts` 建了没填
+### 2. memory：没有检索，也没有旁路索引——Bot 自己读文件
 
-- **方案**：§4 说 `memory_recall` 走账本里的 `memory_index` + `memory_fts`（FTS5）检索。
-- **我们**：`memory_recall` 走 `crates/bot/src/files.rs` 的 `BotFiles::recall()`——现读
-  `MEMORY.md` 与 `memory/<topic>.md`，逐行做子串匹配。账本里的 `memory_index` /
-  `memory_fts` 表随 DDL 建好了，但一期不写入、不查询。
-- **为什么**：一期记忆的读取面就是「最近 200 行进 prompt」，行数少、扫描是微秒级；
-  FTS 的代价在**维护**（每次记住/淘汰/手改文件都要重建索引，而文件才是真相，
-  人在编辑器里改过之后索引就漂了）。等记忆有整批写入路径（三期的夜间整理）再让它
-  成为唯一的写入口，索引才不会漂。
-- **二期/三期**：夜间整理与 Undo 落地时，把写入统一收口到引擎，填 `memory_fts`
-  并在 `rebuild_memory_index()` 里做全量重建；`recall` 再切过去。
+- **方案**：§4 说记忆检索走账本里的 `memory_index` + `memory_fts`（FTS5）检索。
+- **我们**：账本里**不存记忆**。`memory_index` / `memory_fts` 两张表连同
+  `rebuild_memory_index()` / `search_memory()` 一起删了，`bot_memory_recall` 工具也删了。
+  记忆就是文件：`MEMORY.md` 一行一条事实（最新在最上，最多 200 行进 prompt），
+  `memory/<主题>.md` 放细节。
+- **为什么**：FTS 的代价在**维护**（每次记住/淘汰/手改文件都要重建索引，而文件才是真相，
+  人在编辑器里改过之后索引就漂了）。索引建了没人填、也没人查，是纯负债。更要紧的是
+  检索工具这条路本身走不通——调研里量过：给模型一个「自己去搜记忆」的工具，它几乎
+  不用（实测 1360 轮真实使用里只搜了 7 次）；自动注入比让模型自己调工具可靠得多。
+  一期的注入面就是「`MEMORY.md` 前 200 行 + 指针」，够用。
+- **怎么记**：Agent 用文件工具直接改 `MEMORY.md` / `memory/<主题>.md` / `SOUL.md`
+  （主会话的 cwd 就是 Bot 目录，可写根也是它），规矩写在 Bot 目录里的
+  `AGENTS.md`，人格块每轮指向它。`bot_memory_remember` 保留为便捷写法，
+  带 `topic` 时写进主题文件并在 `MEMORY.md` 顶部留一行指针。
+- **二期/三期**：夜间整理与 Undo 落地时再谈检索；那时若要召回，也是让 Agent 读文件，
+  不一定需要索引。
 
 ### 3. folder slug：中文走拼音转写，不是 ASCII-only 归一化
 
