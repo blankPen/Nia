@@ -128,8 +128,21 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
         .unwrap();
     let ticket_id = ticket["id"].as_str().expect("a ticket").to_owned();
 
-    // It goes to work: a worker session, in a worktree of its own.
-    let ticket = status_of(&person, core.bot.store(), &ticket_id, &["running", "done"]).await;
+    // It goes to work: a worker session, in a worktree of its own. The ticket
+    // is marked running when the dispatch claims it, a moment before the
+    // worker session exists, so wait for the session to show up.
+    let mut ticket = status_of(&person, core.bot.store(), &ticket_id, &["running", "done"]).await;
+    for _ in 0..120 {
+        if ticket["workerChatId"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let reply: Value = person
+            .call("GetTicket", json!({ "ticketId": ticket_id }))
+            .await
+            .unwrap();
+        ticket = reply["ticket"].clone();
+    }
     let worker = ticket["workerChatId"]
         .as_str()
         .expect("a worker session")

@@ -71,7 +71,8 @@ fn bot_tools() -> Vec<ToolDef> {
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
                     "request": { "type": "string", "description": "The person's own words, quoted. The worker sees this verbatim." },
-                    "project": { "type": "string", "description": "A project name or Space id from `project_list`. Omit when there is only one." }
+                    "project": { "type": "string", "description": "A project name or Space id from `project_list`. Omit when there is only one." },
+                    "eventId": { "type": "string", "description": "Optional id for the thing that triggered this ticket. The same event id arriving twice returns the ticket it opened the first time instead of opening another. Omit when there is no external event id; the engine makes one up." }
                 },
                 "required": ["title", "request"]
             }),
@@ -1396,6 +1397,7 @@ impl Tools {
             ("brief", "brief"),
             ("doneMeans", "doneMeans"),
             ("request", "request"),
+            ("eventId", "eventId"),
         ] {
             if let Some(value) = args.get(from).cloned() {
                 if !value.is_null() {

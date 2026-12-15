@@ -5013,19 +5013,31 @@ impl RpcService for EngineRpc {
                         .unwrap_or_default()
                         .to_owned()
                 };
+                // A trigger that arrives twice (the same external event
+                // delivered again) opens one ticket: the event id is what
+                // tells the two apart.
+                let event_id = params
+                    .get("eventId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|event_id| !event_id.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| crate::bot::lease::new_event_id("ev"));
                 let ticket = store
-                    .create_ticket(&nia_bot::NewTicket {
-                        bot_id: bot.id.clone(),
-                        title: text("title"),
-                        brief: text("brief"),
-                        done_means: text("doneMeans"),
-                        request: text("request"),
-                        project,
-                        requester: params
-                            .get("requester")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_owned),
-                    })
+                    .create_ticket_with_trigger(
+                        &event_id,
+                        &nia_bot::NewTicket {
+                            bot_id: bot.id.clone(),
+                            title: text("title"),
+                            brief: text("brief"),
+                            done_means: text("doneMeans"),
+                            request: text("request"),
+                            project,
+                            requester: params
+                                .get("requester")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                        },
+                    )
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 deps.bot.notify();
                 let deps_for_tick = deps.clone();

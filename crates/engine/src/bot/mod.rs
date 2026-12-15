@@ -11,10 +11,12 @@
 
 pub mod dispatch;
 pub mod host;
+pub mod lease;
 pub mod prompt;
 pub mod reporter;
 pub mod scheduler;
 pub mod watcher;
+pub mod worktrees;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +32,9 @@ use crate::EngineError;
 pub struct BotHost {
     store: Arc<BotStore>,
     root: PathBuf,
+    /// This engine's name for itself in the ledger. Dispatches are leased to
+    /// it, so a lease held by another name belongs to an engine that is gone.
+    owner: String,
     /// The ledger as lists, for the three watch streams. Every mutation calls
     /// [`BotHost::notify`]; a watcher that missed a frame still reads the
     /// whole list next time, so a lost send only costs a refresh.
@@ -53,6 +58,17 @@ impl BotHost {
     pub fn open(store_root: &Path) -> Result<Self, EngineError> {
         let store = BotStore::open(store_root.join("bots.sqlite3"))
             .map_err(|error| EngineError::Other(format!("open bot ledger: {error}")))?;
+        let owner = lease::new_owner();
+        // The engine that held these leases is gone — its watchers died with
+        // it, so nothing is keeping them alive. Recover before anything can
+        // dispatch: a ticket whose worker never existed goes back to the
+        // queue, a ticket whose worker may still be running waits for a
+        // person to look at it.
+        let _ = store.register_owner(&owner, std::process::id() as i64);
+        let recovered = lease::recover_stale(&store, &owner);
+        if !recovered.is_empty() {
+            tracing::info!(target: "nia::bot", count = recovered.len(), "recovered stale dispatches");
+        }
         let store = Arc::new(store);
         let root = store_root.join("bots");
         std::fs::create_dir_all(&root)?;
@@ -62,6 +78,7 @@ impl BotHost {
         let host = Self {
             store,
             root,
+            owner,
             bots,
             tickets,
             inbox,
@@ -73,6 +90,13 @@ impl BotHost {
     /// The ledger (`bots.sqlite3`).
     pub fn store(&self) -> &BotStore {
         &self.store
+    }
+
+    /// This engine's name for itself in the ledger. Dispatches are leased to
+    /// it, and a lease held under another name belongs to an engine that is
+    /// gone.
+    pub fn owner(&self) -> &str {
+        &self.owner
     }
 
     /// Where Bot folders live (`<store_root>/bots/<folder>/`).
