@@ -81,7 +81,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_UPDATE,
-            description: "Change a ticket: move its status, leave a note, fill in what was missing. Allowed moves: todo → running (dispatch), todo/waiting/running → waiting (ask the person; `note` is required and is what they see), waiting → running/todo, waiting/running → done (only you judge this — the worker's result met `doneMeans`), anything → cancelled. A `todo` ticket cannot go straight to `done` — it never ran. Closed tickets stay closed. Use `done` when the result is actually what was asked for, not when the worker simply stopped talking. Closing as `done` is only accepted with an auditable `result`: pass the worker's own result (read it back with `ticket_get`) or write what you found: if the work is not finished, open a new ticket instead.",
+            description: "Change a ticket: move its status, leave a note, fill in what was missing. Allowed moves: todo → running (dispatch), todo/waiting/running → waiting (ask the person; `note` is required and is what they see), waiting → running/todo, waiting/running → done (only you judge this — the worker's result met `doneMeans`), anything → cancelled. A `todo` ticket cannot go straight to `done` — it never ran. Closed tickets stay closed. Use `done` when the result is actually what was asked for, not when the worker simply stopped talking. Closing as `done` is only accepted with an auditable `result`: pass the worker's own result (read it back with `bot_ticket_get`) or write what you found: if the work is not finished, open a new ticket instead.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -5612,7 +5612,7 @@ mod tests {
         // Closing as done carries the result the Bot read back from the worker.
         let out = tools
             .call(
-                "ticket_update",
+                BOT_TICKET_UPDATE,
                 json!({
                     "ticketId": "tk-1",
                     "status": "done",
@@ -5641,7 +5641,7 @@ mod tests {
 
         // A done without a result leaves `result` off the RPC so the store refuses it.
         tools
-            .call("ticket_update", json!({ "ticketId": "tk-1", "status": "done" }))
+            .call(BOT_TICKET_UPDATE, json!({ "ticketId": "tk-1", "status": "done" }))
             .await
             .unwrap();
         {
@@ -5662,7 +5662,7 @@ mod tests {
 
         let out = tools
             .call(
-                "ticket_create",
+                BOT_TICKET_CREATE,
                 json!({
                     "title": "Keep the suite green",
                     "request": "keep the suite green",

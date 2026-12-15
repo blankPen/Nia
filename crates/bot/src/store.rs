@@ -1064,8 +1064,7 @@ impl BotStore {
                     // No worker was ever built: the ticket is safe to run
                     // again, so it goes back to the queue. Once the attempts
                     // run out it waits for a person instead.
-                    let status = crate::state::after_failure(attempt)
-                        .unwrap_or(TicketStatus::Waiting);
+                    let status = crate::state::after_failure(attempt);
                     if status == TicketStatus::Todo {
                         self.set_ticket_status(
                             &lease.ticket_id,
