@@ -13,6 +13,9 @@
 --   text_cut.head(s, chars)    its first `chars` characters
 --   text_cut.upper(s)          ASCII letters upper-cased, other text as it is
 --   text_cut.capitalize(s)     its first character upper-cased, the rest as is
+--   text_cut.floor(s, at)      the first byte of the character at `at`
+--   text_cut.end_of(s, at)     the last byte of the character at `at`
+--   text_cut.slice(s, a, b)    the bytes `a` to `b`, cut where characters are whole
 
 local M = {}
 
@@ -37,6 +40,76 @@ local function size(b: number): number
 		return 3
 	end
 	return 4
+end
+
+-- The first byte of the character that byte `at` of `s` falls in: the
+-- largest byte at or before `at` that starts a character (0 before the
+-- string). A byte `at` that is a character's last byte is in that
+-- character, so this is its first byte, not `at`.
+function M.floor(s: string, at: number): number
+	if at < 1 then
+		return 0
+	end
+	if at > #s then
+		at = #s
+	end
+	while at > 0 and not M.starts(s, at) do
+		at -= 1
+	end
+	return at
+end
+
+-- The last byte of the character that byte `at` of `s` falls in (the
+-- string's length past its end). The character is whole: a byte in its
+-- middle is in it too.
+function M.end_of(s: string, at: number): number
+	local n = #s
+	if at < 1 then
+		return 0
+	end
+	if at > n then
+		return n
+	end
+	local f = M.floor(s, at)
+	if f < 1 then
+		-- (A lead byte the string's end cut off is no character at all: the
+		-- byte stands for itself.)
+		return at
+	end
+	local b = string.byte(s, f) :: number
+	return math.min(n, f + size(b) - 1)
+end
+
+-- The bytes `a` to `b` of `s` (1-based, inclusive; to its end when `b` is
+-- nil), cut where characters are whole: a range that fell between the
+-- bytes of one character takes the whole of that character instead, so no
+-- piece of a character is ever handed on (a piece shows as U+FFFD).
+function M.slice(s: string, a: number, b: number?): string
+	local n = #s
+	if b == nil then
+		b = n
+	end
+	if a < 1 then
+		a = 1
+	end
+	if b > n then
+		b = n
+	end
+	if a > b then
+		return ""
+	end
+	local f = M.floor(s, a)
+	local t = M.end_of(s, b)
+	if f < 1 then
+		f = 1
+	end
+	if t > n then
+		t = n
+	end
+	if f > t then
+		return ""
+	end
+	return string.sub(s, f, t)
 end
 
 -- The bytes of the character byte `at` is in: where it starts and where it
