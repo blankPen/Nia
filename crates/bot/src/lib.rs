@@ -14,6 +14,7 @@
 //! This crate knows nothing about the engine, the harnesses or the UI. It
 //! only knows the model, so both sides can agree on it.
 
+pub mod completion;
 pub mod files;
 pub mod ids;
 pub mod model;
@@ -21,6 +22,7 @@ pub mod project;
 pub mod state;
 pub mod store;
 
+pub use completion::{check_completion, is_human_actor};
 pub use files::{
     BotFiles, FileError, HistoryEntry, MemoryLine, agent_guide_template, bot_guide_template,
     soul_template,
@@ -30,9 +32,14 @@ pub use ids::{
 };
 pub use model::{
     Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,
-    ProjectBinding, Ticket, TicketEvent, TicketStatus, TicketSummary, WorktreeRef,
-    DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_MAX_OPEN_TICKETS, MAX_CONCURRENT_TICKETS_LIMIT,
+    ProjectBinding, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus,
+    TicketSummary, WorktreeRef, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_MAX_OPEN_TICKETS,
+    MAX_CONCURRENT_TICKETS_LIMIT,
 };
 pub use project::{ProjectCandidate, ProjectResolution};
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
-pub use store::{BotStore, StoreError, LEDGER_FILE};
+pub use store::{
+    BotStore, BotWorktree, DispatchLease, Recovery, StoreError, DISPATCH_CLAIMED,
+    DISPATCH_DISPATCHED, DISPATCH_FAILED, DISPATCH_FINISHED, DISPATCH_LOST, DISPATCH_RELEASED,
+    LEDGER_FILE, WORKTREE_ACTIVE, WORKTREE_CLEANED, WORKTREE_PENDING_CLEANUP,
+};

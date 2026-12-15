@@ -25,11 +25,19 @@ pub fn report_result(
     let Some(home_chat_id) = bot.home_chat_id.clone() else {
         return;
     };
-    let body = result
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(|text| truncate(text, 4000))
-        .unwrap_or_else(|| "（worker 没有留下结论，去它的会话里看）".into());
+    let body = match ticket
+        .result
+        .as_ref()
+        .filter(|result| !result.is_empty())
+        .map(render_result)
+    {
+        Some(body) => body,
+        None => result
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| truncate(text, 4000))
+            .unwrap_or_else(|| "（worker 没有留下结论，去它的会话里看）".into()),
+    };
     let status = if ticket.status == TicketStatus::Done {
         "已完成"
     } else {
@@ -37,8 +45,7 @@ pub fn report_result(
     };
     let message = format!(
         "[工单回报] {} · {}\nworker 会话 `{}` {status}了。\n\n{body}\n\n—\n\
-         这张单已经关上了：引擎在 worker 报完成的那一刻就把它置成了终态，关掉的单改不动。\
-         收下就完了；没做完的，开一张新单接着做（`request` 里带上这张单的编号和差在哪）。",
+         收下就在 bot_ticket_update 里带上结果把单关掉（或忽略）；还有没做的，就 bot_ticket_update 把状态改回 todo 再跑。",
         ticket.id, ticket.title, worker_chat_id
     );
     if let Err(error) =
@@ -47,6 +54,28 @@ pub fn report_result(
     {
         tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat");
     }
+}
+
+/// The result as the Bot reads it: the summary first, then what backs it up.
+fn render_result(result: &nia_proto::bot::TicketResult) -> String {
+    let mut body = truncate(result.summary.trim(), 4000);
+    if !result.changed_files.is_empty() {
+        body.push_str("\n改了：");
+        body.push_str(&result.changed_files.join("、"));
+    }
+    if let Some(branch) = &result.branch {
+        body.push_str("\n分支：");
+        body.push_str(branch);
+    }
+    if !result.checks.is_empty() {
+        body.push_str("\n通过：" );
+        body.push_str(&result.checks.join("、"));
+    }
+    if !result.commands.is_empty() {
+        body.push_str("\n跑了：");
+        body.push_str(&result.commands.join("、"));
+    }
+    body
 }
 
 fn truncate(text: &str, max: usize) -> String {

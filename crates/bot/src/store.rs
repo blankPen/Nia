@@ -14,8 +14,8 @@ use std::sync::Mutex;
 use chrono::{DateTime, TimeZone, Utc};
 use nia_proto::agent::{AccessMode, HarnessId, SandboxLevel};
 use nia_proto::bot::{
-    Bot, BotPolicy, CheckoutMode, InboxItem, Need, NeedKind, ProjectBinding, Ticket, TicketEvent,
-    TicketStatus, TicketSummary, WorktreeRef,
+    Bot, BotPolicy, CheckoutMode, InboxItem, Need, NeedKind, ProjectBinding, Ticket,
+    TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -49,6 +49,98 @@ impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
         StoreError::Sql(error.to_string())
     }
+}
+
+// ---- dispatch leases ------------------------------------------------------
+
+/// The attempt was claimed; no worker exists yet.
+pub const DISPATCH_CLAIMED: &str = "claimed";
+/// The attempt has a worker; its lease is being renewed.
+pub const DISPATCH_DISPATCHED: &str = "dispatched";
+/// The worker finished.
+pub const DISPATCH_FINISHED: &str = "finished";
+/// The dispatch failed and the ticket went back to the queue.
+pub const DISPATCH_FAILED: &str = "failed";
+/// The worker is gone; the lease is not renewed any more.
+pub const DISPATCH_LOST: &str = "lost";
+/// The attempt was given up (recovered, or the ticket moved on).
+pub const DISPATCH_RELEASED: &str = "released";
+
+/// A worktree a dispatch made, still in use.
+pub const WORKTREE_ACTIVE: &str = "active";
+/// A worktree nobody owns any more; it can be cleaned.
+pub const WORKTREE_PENDING_CLEANUP: &str = "pending_cleanup";
+/// A worktree that was cleaned.
+pub const WORKTREE_CLEANED: &str = "cleaned";
+
+/// One dispatch attempt: the lease a running worker holds.
+///
+/// The lease answers one question — *is the worker still there?* — and it is
+/// answered two ways: the worker says so (a heartbeat, from the watcher that
+/// follows it) or it stops saying so and the lease runs out. A lease also
+/// names the engine process that took it, so a restart knows at once that
+/// the leases of the process before it are stale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchLease {
+    /// The attempt's own key. Every message about this attempt carries it.
+    pub attempt_key: String,
+    pub ticket_id: String,
+    pub bot_id: String,
+    /// The trigger that asked for the dispatch. The same trigger twice is
+    /// the same dispatch.
+    pub event_id: String,
+    pub attempt: u8,
+    /// The engine process that holds the lease.
+    pub owner: String,
+    /// One of the `DISPATCH_*` states.
+    pub state: String,
+    /// The worker's chat, once it exists.
+    pub worker_chat_id: Option<String>,
+    /// When the lease runs out.
+    pub lease_expires_at: DateTime<Utc>,
+    /// When the worker last said it was there.
+    pub heartbeat_at: DateTime<Utc>,
+}
+
+impl DispatchLease {
+    /// Whether the lease has run out: nobody said the worker was there.
+    pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        self.lease_expires_at <= now
+    }
+}
+
+/// What happened to a ticket whose dispatch went stale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recovery {
+    /// No worker was ever created: the ticket is queued again.
+    Requeued {
+        ticket_id: String,
+        attempt: u8,
+    },
+    /// A worker may still be running: the ticket waits for a person.
+    Waiting {
+        ticket_id: String,
+        attempt: u8,
+        /// The worker that may still be running, if one was ever created.
+        chat_id: Option<String>,
+    },
+}
+
+/// A worktree a Bot's dispatch made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotWorktree {
+    pub id: i64,
+    pub ticket_id: String,
+    pub attempt_key: Option<String>,
+    pub repo_path: String,
+    pub path: String,
+    pub branch: String,
+    /// The branch the worktree was cut from.
+    pub base_branch: String,
+    /// One of the `WORKTREE_*` states.
+    pub state: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 /// The ledger. Cheap to clone-share via `Arc`; internally serialized.
@@ -256,51 +348,64 @@ impl BotStore {
     pub fn create_ticket(&self, new: &NewTicket) -> Result<Ticket> {
         self.with(|conn| {
             let transaction = conn.transaction()?;
-            let number: i64 = transaction.query_row(
-                "SELECT COALESCE(MAX(number), 0) + 1 FROM tickets WHERE bot_id = ?1",
-                [&new.bot_id],
-                |row| row.get(0),
-            )?;
-            let now = Utc::now();
-            let id = format!("tk-{number}");
-            transaction.execute(
-                "INSERT INTO tickets (id, number, bot_id, title, brief, done_means, request,
-                     status, need_kind, need_note, need_question, need_options,
-                     space_id, alias, base_branch, checkout, instructions, project_max_concurrent,
-                     attempt, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', NULL, NULL, NULL, NULL,
-                     ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14)",
-                params![
-                    id,
-                    number,
-                    new.bot_id,
-                    new.title,
-                    new.brief,
-                    new.done_means,
-                    new.request,
-                    new.project.space_id,
-                    new.project.alias,
-                    new.project.base_branch,
-                    enum_text(&new.project.checkout),
-                    new.project.instructions,
-                    new.project.max_concurrent,
-                    now.timestamp(),
-                ],
-            )?;
-            let event = TicketEvent {
-                id: 0,
-                ticket_id: id.clone(),
-                at: now,
-                kind: "created".into(),
-                actor: "owner".into(),
-                data: serde_json::json!({ "requester": new.requester }),
-            };
-            insert_event(&transaction, &event)?;
+            let ticket = insert_ticket(&transaction, new)?;
             transaction.commit()?;
-            // Read it back on the same connection: `with` holds the ledger's
-            // lock, so calling `self.ticket` here would deadlock.
-            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [&id], read_ticket_row)
-                .map_err(StoreError::from)
+            Ok(ticket)
+        })
+    }
+
+    /// Open a ticket for a trigger, at most once per `(bot_id, event_id)`.
+    ///
+    /// The same external event delivered twice opens one ticket: the second
+    /// delivery finds the trigger in the ledger and returns the ticket the
+    /// first one opened. The trigger table is its own (`bot_triggers`), so
+    /// nothing on `tickets` changes.
+    pub fn create_ticket_with_trigger(&self, event_id: &str, new: &NewTicket) -> Result<Ticket> {
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            let opened: Option<String> = transaction
+                .query_row(
+                    "SELECT ticket_id FROM bot_triggers WHERE bot_id = ?1 AND event_id = ?2",
+                    params![new.bot_id, event_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(ticket_id) = opened {
+                let found = transaction
+                    .query_row(
+                        "SELECT * FROM tickets WHERE id = ?1",
+                        [&ticket_id],
+                        read_ticket_row,
+                    )
+                    .optional()?;
+                if let Some(ticket) = found {
+                    return Ok(ticket);
+                }
+            }
+            let ticket = insert_ticket(&transaction, new)?;
+            transaction.execute(
+                "INSERT INTO bot_triggers (bot_id, event_id, ticket_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(bot_id, event_id) DO NOTHING",
+                params![new.bot_id, event_id, ticket.id, Utc::now().timestamp()],
+            )?;
+            transaction.commit()?;
+            Ok(ticket)
+        })
+    }
+
+    /// The ticket a trigger already opened, if it fired before.
+    pub fn ticket_for_trigger(&self, bot_id: &str, event_id: &str) -> Result<Option<Ticket>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT t.* FROM tickets t
+                 JOIN bot_triggers g ON g.ticket_id = t.id
+                 WHERE g.bot_id = ?1 AND g.event_id = ?2",
+                params![bot_id, event_id],
+                read_ticket_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
         })
     }
 
@@ -393,6 +498,18 @@ impl BotStore {
             if current.status == status {
                 return Ok(current);
             }
+            // `done` is auditable: it may only be reached once the ticket
+            // carries a result, and the result has to satisfy the ticket's
+            // completion policy. A worker or a person records one first, or
+            // closes through `complete_ticket` which writes the two together.
+            if status == TicketStatus::Done {
+                crate::completion::check_completion(
+                    current.completion_policy,
+                    current.result.as_ref(),
+                    actor,
+                )
+                .map_err(StoreError::Invalid)?;
+            }
             let action = crate::state::TicketAction::Block(
                 need.clone().unwrap_or(Need {
                     kind: NeedKind::Input,
@@ -466,6 +583,87 @@ impl BotStore {
         })
     }
 
+    /// Record the auditable result a worker left, without moving the ticket.
+    /// The Bot reads this back before deciding whether to close.
+    pub fn record_result(
+        &self,
+        ticket_id: &str,
+        result: &TicketResult,
+        actor: &str,
+    ) -> Result<Ticket> {
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            write_result(&transaction, ticket_id, result)?;
+            insert_event(
+                &transaction,
+                &TicketEvent {
+                    id: 0,
+                    ticket_id: ticket_id.to_string(),
+                    at: Utc::now(),
+                    kind: "artifact".into(),
+                    actor: actor.to_string(),
+                    data: serde_json::json!({ "result": result }),
+                },
+            )?;
+            transaction.commit()?;
+            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .map_err(StoreError::from)
+        })
+    }
+
+    /// Record a result and close the ticket as `done` in the same transaction.
+    /// Either both land or neither does — the audit trail must never show a
+    /// `done` without its result, nor a result half-written on a closed ticket.
+    pub fn complete_ticket(
+        &self,
+        ticket_id: &str,
+        result: &TicketResult,
+        actor: &str,
+    ) -> Result<Ticket> {
+        self.with(|conn| {
+            let current = conn
+                .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .optional()?
+                .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))?;
+            crate::completion::check_completion(
+                current.completion_policy,
+                Some(result),
+                actor,
+            )
+            .map_err(StoreError::Invalid)?;
+            crate::state::transition(current.status, &crate::state::TicketAction::Finish)
+                .map_err(|error: TransitionError| StoreError::Invalid(error.to_string()))?;
+            let transaction = conn.transaction()?;
+            write_result(&transaction, ticket_id, result)?;
+            let now = Utc::now();
+            transaction.execute(
+                "UPDATE tickets SET status = 'done', need_kind = NULL, need_note = NULL,
+                     need_question = NULL, need_options = NULL, updated_at = ?2,
+                     closed_at = COALESCE(closed_at, ?3)
+                 WHERE id = ?1",
+                params![ticket_id, now.timestamp(), now.timestamp()],
+            )?;
+            insert_event(
+                &transaction,
+                &TicketEvent {
+                    id: 0,
+                    ticket_id: ticket_id.to_string(),
+                    at: now,
+                    kind: "status".into(),
+                    actor: actor.to_string(),
+                    data: serde_json::json!({
+                        "from": current.status.as_str(),
+                        "to": "done",
+                        "result": result,
+                    }),
+                },
+            )?;
+            transaction.commit()?;
+            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .map_err(StoreError::from)
+        })
+    }
+
     /// Record that a ticket was dispatched: its worker chat and worktree.
     pub fn set_ticket_dispatch(
         &self,
@@ -487,6 +685,557 @@ impl BotStore {
                     attempt,
                     Utc::now().timestamp(),
                 ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Set how many attempts a ticket has used.
+    ///
+    /// The attempt counter is the ticket's own: it says how many runs were
+    /// spent on it, lost ones included, and it is what the attempt limit is
+    /// counted against.
+    pub fn set_ticket_attempt(&self, ticket_id: &str, attempt: u8) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE tickets SET attempt = ?2, updated_at = ?3 WHERE id = ?1",
+                params![ticket_id, attempt, Utc::now().timestamp()],
+            )?;
+            Ok(())
+        })
+    }
+
+    // ---- dispatch leases ---------------------------------------------------
+
+    /// Claim a queued ticket for one dispatch attempt.
+    ///
+    /// The claim is one transaction and one conditional write: the ticket
+    /// moves from `todo` to `running` only when nobody else moved it first,
+    /// so two schedulers racing for the same ticket produce one worker
+    /// between them.
+    ///
+    /// `event_id` names the trigger that asked for the dispatch. The same
+    /// trigger twice is the same dispatch: while the first attempt is alive,
+    /// the second one is refused — a repeated trigger never makes a second
+    /// worker.
+    ///
+    /// A ticket that still carries a live lease is refused too, even if it
+    /// is back in `todo`: the worker that lease keeps heartbeating may still
+    /// be running (an interrupted turn puts the ticket back in the queue
+    /// while the worker carries on), and a second claim would put a second
+    /// worker on it. Only a lease that ran out — or was released when its
+    /// dispatch ended — lets the ticket be taken again.
+    ///
+    /// `owner` is the engine process taking the lease; `lease` is how long
+    /// the attempt may stay silent before it counts as stale.
+    pub fn claim_ticket(
+        &self,
+        ticket_id: &str,
+        event_id: &str,
+        owner: &str,
+        lease: std::time::Duration,
+    ) -> Result<Option<DispatchLease>> {
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            // The same trigger already owns this ticket.
+            let live: Option<String> = transaction
+                .query_row(
+                    "SELECT state FROM ticket_dispatches
+                     WHERE ticket_id = ?1 AND event_id = ?2
+                     ORDER BY updated_at DESC LIMIT 1",
+                    params![ticket_id, event_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if live.as_deref().is_some_and(|state| {
+                state == DISPATCH_CLAIMED || state == DISPATCH_DISPATCHED
+            }) {
+                return Ok(None);
+            }
+            let now = Utc::now();
+            // A ticket that still has a live lease is not claimable, even
+            // when it is back in `todo`. A worker whose turn was interrupted
+            // (the engine's progress nudge aborts a turn exactly like a
+            // person stopping the chat does) puts the ticket back in the
+            // queue while the worker itself carries on; the lease is what
+            // says that worker is still there. Taking the ticket now would
+            // put a second worker on the same ticket.
+            let busy: Option<String> = transaction
+                .query_row(
+                    "SELECT attempt_key FROM ticket_dispatches
+                     WHERE ticket_id = ?1
+                       AND state IN (?2, ?3)
+                       AND lease_expires_at > ?4
+                     LIMIT 1",
+                    params![
+                        ticket_id,
+                        DISPATCH_CLAIMED,
+                        DISPATCH_DISPATCHED,
+                        now.timestamp()
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if busy.is_some() {
+                return Ok(None);
+            }
+            // The claim itself: only a ticket that is still queued may be
+            // taken, and only one writer wins this row.
+            let claimed = transaction.execute(
+                "UPDATE tickets SET status = 'running', updated_at = ?2
+                 WHERE id = ?1 AND status = 'todo'",
+                params![ticket_id, now.timestamp()],
+            )?;
+            if claimed == 0 {
+                return Ok(None);
+            }
+            let (bot_id, attempt): (String, i64) = transaction.query_row(
+                "SELECT bot_id, attempt FROM tickets WHERE id = ?1",
+                [ticket_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let attempt_key = format!("dp_{}", uuid::Uuid::new_v4());
+            let expires_at = now + lease_delta(lease);
+            transaction.execute(
+                "INSERT INTO ticket_dispatches (attempt_key, ticket_id, bot_id, event_id,
+                     attempt, owner, state, worker_chat_id, lease_expires_at, heartbeat_at,
+                     created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?10)",
+                params![
+                    attempt_key,
+                    ticket_id,
+                    bot_id,
+                    event_id,
+                    attempt,
+                    owner,
+                    DISPATCH_CLAIMED,
+                    expires_at.timestamp(),
+                    now.timestamp(),
+                    now.timestamp(),
+                ],
+            )?;
+            insert_event(
+                &transaction,
+                &TicketEvent {
+                    id: 0,
+                    ticket_id: ticket_id.to_string(),
+                    at: now,
+                    kind: "status".into(),
+                    actor: "bot".into(),
+                    data: serde_json::json!({
+                        "from": TicketStatus::Todo.as_str(),
+                        "to": TicketStatus::Running.as_str(),
+                        "attemptKey": attempt_key,
+                        "eventId": event_id,
+                    }),
+                },
+            )?;
+            transaction.commit()?;
+            Ok(Some(DispatchLease {
+                attempt_key,
+                ticket_id: ticket_id.to_string(),
+                bot_id,
+                event_id: event_id.to_string(),
+                attempt: attempt as u8,
+                owner: owner.to_string(),
+                state: DISPATCH_CLAIMED.to_string(),
+                worker_chat_id: None,
+                lease_expires_at: expires_at,
+                heartbeat_at: now,
+            }))
+        })
+    }
+
+    /// The worker a claim produced: its chat, and the lease that keeps it.
+    pub fn attach_worker(
+        &self,
+        attempt_key: &str,
+        worker_chat_id: &str,
+        lease: std::time::Duration,
+    ) -> Result<()> {
+        self.with(|conn| {
+            let now = Utc::now();
+            let expires_at = now + lease_delta(lease);
+            conn.execute(
+                "UPDATE ticket_dispatches SET state = ?2, worker_chat_id = ?3,
+                     heartbeat_at = ?4, lease_expires_at = ?5, updated_at = ?4
+                 WHERE attempt_key = ?1",
+                params![
+                    attempt_key,
+                    DISPATCH_DISPATCHED,
+                    worker_chat_id,
+                    now.timestamp(),
+                    expires_at.timestamp(),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// A heartbeat: the worker is still there.
+    ///
+    /// `false` when the lease is not ours any more — the ticket was
+    /// recovered, finished or cancelled, and this attempt has nothing left
+    /// to say.
+    pub fn heartbeat(&self, attempt_key: &str, lease: std::time::Duration) -> Result<bool> {
+        self.with(|conn| {
+            let now = Utc::now();
+            let expires_at = now + lease_delta(lease);
+            let updated = conn.execute(
+                "UPDATE ticket_dispatches SET heartbeat_at = ?2, lease_expires_at = ?3,
+                     updated_at = ?2
+                 WHERE attempt_key = ?1 AND state IN (?4, ?5)",
+                params![
+                    attempt_key,
+                    now.timestamp(),
+                    expires_at.timestamp(),
+                    DISPATCH_CLAIMED,
+                    DISPATCH_DISPATCHED,
+                ],
+            )?;
+            Ok(updated > 0)
+        })
+    }
+
+    /// The attempt ends: the worker finished, failed or is gone.
+    pub fn end_dispatch(&self, attempt_key: &str, state: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE ticket_dispatches SET state = ?2, updated_at = ?3 WHERE attempt_key = ?1",
+                params![attempt_key, state, Utc::now().timestamp()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The attempt a ticket is running under, if it has one.
+    pub fn live_dispatch(&self, ticket_id: &str) -> Result<Option<DispatchLease>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT attempt_key, ticket_id, bot_id, event_id, attempt, owner, state,
+                        worker_chat_id, lease_expires_at, heartbeat_at
+                 FROM ticket_dispatches
+                 WHERE ticket_id = ?1 AND state IN (?2, ?3)
+                 ORDER BY updated_at DESC LIMIT 1",
+                params![ticket_id, DISPATCH_CLAIMED, DISPATCH_DISPATCHED],
+                read_dispatch_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })
+    }
+
+    /// One attempt, by its key — whatever state it is in.
+    pub fn dispatch_by_key(&self, attempt_key: &str) -> Result<Option<DispatchLease>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT attempt_key, ticket_id, bot_id, event_id, attempt, owner, state,
+                        worker_chat_id, lease_expires_at, heartbeat_at
+                 FROM ticket_dispatches WHERE attempt_key = ?1",
+                [attempt_key],
+                read_dispatch_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })
+    }
+
+    /// Every attempt a ticket went through, newest first.
+    pub fn dispatches_for_ticket(&self, ticket_id: &str) -> Result<Vec<DispatchLease>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT attempt_key, ticket_id, bot_id, event_id, attempt, owner, state,
+                        worker_chat_id, lease_expires_at, heartbeat_at
+                 FROM ticket_dispatches WHERE ticket_id = ?1 ORDER BY updated_at DESC",
+            )?;
+            Ok(statement
+                .query_map([ticket_id], read_dispatch_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Attempts whose lease ran out: the worker stopped saying it was there.
+    pub fn expired_leases(&self, now: DateTime<Utc>) -> Result<Vec<DispatchLease>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT attempt_key, ticket_id, bot_id, event_id, attempt, owner, state,
+                        worker_chat_id, lease_expires_at, heartbeat_at
+                 FROM ticket_dispatches
+                 WHERE state IN (?1, ?2) AND lease_expires_at < ?3",
+            )?;
+            Ok(statement
+                .query_map(
+                    params![DISPATCH_CLAIMED, DISPATCH_DISPATCHED, now.timestamp()],
+                    read_dispatch_row,
+                )?
+                .collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Attempts another engine process left behind. That process is gone,
+    /// and with it the watcher that renewed them.
+    pub fn foreign_leases(&self, owner: &str) -> Result<Vec<DispatchLease>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT attempt_key, ticket_id, bot_id, event_id, attempt, owner, state,
+                        worker_chat_id, lease_expires_at, heartbeat_at
+                 FROM ticket_dispatches
+                 WHERE state IN (?1, ?2) AND owner <> ?3",
+            )?;
+            Ok(statement
+                .query_map(
+                    params![DISPATCH_CLAIMED, DISPATCH_DISPATCHED, owner],
+                    read_dispatch_row,
+                )?
+                .collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Note that an engine process is holding this ledger.
+    ///
+    /// The process id is what makes a lease from a dead engine recognisable:
+    /// the ledger outlives the process that wrote it, so "who held this" is
+    /// only answerable with a liveness check.
+    pub fn register_owner(&self, owner: &str, pid: i64) -> Result<()> {
+        self.with(|conn| {
+            let now = Utc::now().timestamp();
+            conn.execute(
+                "INSERT INTO engine_boots (owner, pid, started_at, last_seen)
+                 VALUES (?1, ?2, ?3, ?3)
+                 ON CONFLICT(owner) DO UPDATE SET pid = excluded.pid, last_seen = excluded.last_seen",
+                params![owner, pid, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The process each known engine owner runs in.
+    pub fn owner_pids(&self) -> Result<std::collections::HashMap<String, i64>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare("SELECT owner, pid FROM engine_boots")?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            let mut pids = std::collections::HashMap::new();
+            for row in rows {
+                let (owner, pid) = row?;
+                pids.insert(owner, pid);
+            }
+            Ok(pids)
+        })
+    }
+
+    /// Recover stale attempts.
+    ///
+    /// The policy, in one place:
+    ///
+    /// * **No worker was ever created** — the dispatch died before the chat
+    ///   existed — so the ticket goes back to the queue and is dispatched
+    ///   again.
+    /// * **A worker may still be running** — the dispatch died after the
+    ///   chat was created — so the ticket waits for a person, with a note
+    ///   saying which chat to look at. Re-dispatching it here would be the
+    ///   one thing that could produce a second worker.
+    ///
+    /// A ticket the Bot (or the person) already moved on is left alone; only
+    /// its stale lease is released.
+    pub fn recover_leases(&self, leases: &[DispatchLease]) -> Result<Vec<Recovery>> {
+        let mut recovered = Vec::new();
+        for stale in leases {
+            // Read the attempt again: the caller's copy may predate the
+            // worker being attached, and whether a worker exists is the
+            // whole question here.
+            let lease = match self.dispatch_by_key(&stale.attempt_key)? {
+                Some(fresh) => fresh,
+                None => stale.clone(),
+            };
+            let Some(ticket) = self.ticket(&lease.ticket_id)? else {
+                let _ = self.end_dispatch(&lease.attempt_key, DISPATCH_RELEASED);
+                continue;
+            };
+            if ticket.status != TicketStatus::Running {
+                let _ = self.end_dispatch(&lease.attempt_key, DISPATCH_RELEASED);
+                continue;
+            }
+            let attempt = ticket.attempt.saturating_add(1);
+            self.set_ticket_attempt(&lease.ticket_id, attempt)?;
+            let outcome = match lease.worker_chat_id.clone() {
+                None => {
+                    // No worker was ever built: the ticket is safe to run
+                    // again, so it goes back to the queue. Once the attempts
+                    // run out it waits for a person instead.
+                    let status = crate::state::after_failure(attempt);
+                    if status == TicketStatus::Todo {
+                        self.set_ticket_status(
+                            &lease.ticket_id,
+                            TicketStatus::Todo,
+                            None,
+                            "recovery",
+                        )?;
+                        Recovery::Requeued {
+                            ticket_id: lease.ticket_id.clone(),
+                            attempt,
+                        }
+                    } else {
+                        let need = crate::state::unblock_need(attempt, "引擎重启时工单正在派发");
+                        self.set_ticket_status(
+                            &lease.ticket_id,
+                            TicketStatus::Waiting,
+                            Some(need),
+                            "recovery",
+                        )?;
+                        Recovery::Waiting {
+                            ticket_id: lease.ticket_id.clone(),
+                            attempt,
+                            chat_id: None,
+                        }
+                    }
+                }
+                Some(chat_id) => {
+                    let need = Need {
+                        kind: NeedKind::Unblock,
+                        note: format!(
+                            "引擎重启时 worker 会话 {chat_id} 可能还在运行；确认它停了再重试"
+                        ),
+                        question: Some(format!("检查会话 {chat_id} 是否还在运行")),
+                        options: Vec::new(),
+                    };
+                    self.set_ticket_status(
+                        &lease.ticket_id,
+                        TicketStatus::Waiting,
+                        Some(need),
+                        "recovery",
+                    )?;
+                    Recovery::Waiting {
+                        ticket_id: lease.ticket_id.clone(),
+                        attempt,
+                        chat_id: Some(chat_id),
+                    }
+                }
+            };
+            let _ = self.end_dispatch(&lease.attempt_key, DISPATCH_RELEASED);
+            self.append_event(&TicketEvent {
+                id: 0,
+                ticket_id: lease.ticket_id.clone(),
+                at: Utc::now(),
+                kind: "note".into(),
+                actor: "recovery".into(),
+                data: serde_json::json!({
+                    "recovered": format!("{:?}", outcome),
+                    "attemptKey": lease.attempt_key,
+                }),
+            })?;
+            recovered.push(outcome);
+        }
+        Ok(recovered)
+    }
+
+    /// Count the attempts a ticket went through.
+    pub fn dispatch_count(&self, ticket_id: &str) -> Result<u32> {
+        self.with(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM ticket_dispatches WHERE ticket_id = ?1",
+                [ticket_id],
+                |row| row.get(0),
+            )?;
+            Ok(count as u32)
+        })
+    }
+
+    // ---- worktrees ---------------------------------------------------------
+
+    /// Write down a worktree a dispatch made.
+    ///
+    /// The ledger learns about a worktree before anything else uses it, so a
+    /// crash from here on leaves a checkout the cleanup can still find.
+    pub fn record_worktree(
+        &self,
+        ticket_id: &str,
+        attempt_key: Option<&str>,
+        repo_path: &str,
+        worktree: &WorktreeRef,
+        base_branch: &str,
+    ) -> Result<()> {
+        self.with(|conn| {
+            let now = Utc::now().timestamp();
+            conn.execute(
+                "INSERT INTO bot_worktrees (ticket_id, attempt_key, repo_path, path, branch,
+                     base_branch, state, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+                 ON CONFLICT(path) DO UPDATE SET
+                     state = excluded.state,
+                     attempt_key = excluded.attempt_key,
+                     updated_at = excluded.updated_at",
+                params![
+                    ticket_id,
+                    attempt_key,
+                    repo_path,
+                    worktree.path,
+                    worktree.branch,
+                    base_branch,
+                    WORKTREE_ACTIVE,
+                    now,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The worktrees a Bot's dispatches made.
+    pub fn worktrees(&self, state: Option<&str>) -> Result<Vec<BotWorktree>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, ticket_id, attempt_key, repo_path, path, branch, base_branch, state,
+                        created_at, updated_at
+                 FROM bot_worktrees
+                 WHERE (?1 IS NULL OR state = ?1)
+                 ORDER BY path",
+            )?;
+            Ok(statement
+                .query_map([state], read_worktree_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// One worktree, by path.
+    pub fn worktree(&self, path: &str) -> Result<Option<BotWorktree>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT id, ticket_id, attempt_key, repo_path, path, branch, base_branch, state,
+                        created_at, updated_at
+                 FROM bot_worktrees WHERE path = ?1",
+                [path],
+                read_worktree_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })
+    }
+
+    /// The worktrees no live ticket owns: the ticket is gone or closed.
+    pub fn orphan_worktrees(&self) -> Result<Vec<BotWorktree>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT w.id, w.ticket_id, w.attempt_key, w.repo_path, w.path, w.branch,
+                        w.base_branch, w.state, w.created_at, w.updated_at
+                 FROM bot_worktrees w
+                 LEFT JOIN tickets t ON t.id = w.ticket_id
+                 WHERE w.state IN (?1, ?2)
+                   AND (t.id IS NULL OR t.status IN ('done', 'cancelled'))
+                 ORDER BY w.path",
+            )?;
+            Ok(statement
+                .query_map(params![WORKTREE_ACTIVE, WORKTREE_PENDING_CLEANUP], read_worktree_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Move a worktree to another state (`pending_cleanup`, `cleaned`).
+    pub fn set_worktree_state(&self, path: &str, state: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE bot_worktrees SET state = ?2, updated_at = ?3 WHERE path = ?1",
+                params![path, state, Utc::now().timestamp()],
             )?;
             Ok(())
         })
@@ -677,6 +1426,8 @@ fn prepare(conn: &Connection) -> Result<()> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             closed_at INTEGER,
+            result TEXT,
+            completion_policy TEXT NOT NULL DEFAULT 'worker-report',
             UNIQUE (bot_id, number)
         );
         CREATE INDEX IF NOT EXISTS idx_tickets_bot ON tickets(bot_id, status, updated_at DESC);
@@ -689,8 +1440,78 @@ fn prepare(conn: &Connection) -> Result<()> {
             actor TEXT NOT NULL,
             data TEXT NOT NULL DEFAULT '{}'
         );
-        CREATE INDEX IF NOT EXISTS idx_ticket_events ON ticket_events(ticket_id, id);",
+        CREATE INDEX IF NOT EXISTS idx_ticket_events ON ticket_events(ticket_id, id);
+        CREATE TABLE IF NOT EXISTS ticket_dispatches (
+            attempt_key TEXT PRIMARY KEY,
+            ticket_id TEXT NOT NULL,
+            bot_id TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            attempt INTEGER NOT NULL DEFAULT 0,
+            owner TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL,
+            worker_chat_id TEXT,
+            lease_expires_at INTEGER NOT NULL DEFAULT 0,
+            heartbeat_at INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ticket_dispatches_ticket
+            ON ticket_dispatches(ticket_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ticket_dispatches_owner
+            ON ticket_dispatches(owner, state, lease_expires_at);
+        CREATE TABLE IF NOT EXISTS bot_worktrees (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticket_id TEXT NOT NULL,
+            attempt_key TEXT,
+            repo_path TEXT NOT NULL DEFAULT '',
+            path TEXT NOT NULL,
+            branch TEXT NOT NULL DEFAULT '',
+            base_branch TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_worktrees_path ON bot_worktrees(path);
+        CREATE TABLE IF NOT EXISTS engine_boots (
+            owner TEXT PRIMARY KEY,
+            pid INTEGER NOT NULL,
+            started_at INTEGER NOT NULL,
+            last_seen INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS bot_triggers (
+            bot_id TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            ticket_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (bot_id, event_id)
+        );",
     )?;
+    // A ledger opened before the result columns existed still opens: add the
+    // columns it is missing so reads never trip over an absent column.
+    ensure_ticket_result_columns(conn)?;
+    Ok(())
+}
+
+/// Add `result` and `completion_policy` to a `tickets` table that predates
+/// them. `CREATE TABLE IF NOT EXISTS` only lays out fresh tables; an existing
+/// one is patched here, column by column, so the migration stays additive.
+fn ensure_ticket_result_columns(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(tickets)")?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    if !columns.iter().any(|name| name == "result") {
+        conn.execute("ALTER TABLE tickets ADD COLUMN result TEXT", [])?;
+    }
+    if !columns.iter().any(|name| name == "completion_policy") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN completion_policy TEXT NOT NULL DEFAULT 'worker-report'",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -794,7 +1615,99 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
         closed_at: row.get::<_, Option<i64>>("closed_at")?.map(timestamp),
+        // These two columns exist only after the additive migration, so a
+        // pre-result ledger reads them as `None` / the default policy.
+        result: read_result(row.get::<_, Option<String>>("result").ok().flatten()),
+        completion_policy: row
+            .get::<_, Option<String>>("completion_policy")
+            .ok()
+            .flatten()
+            .and_then(|policy| TicketCompletionPolicy::from_str_lossy(&policy))
+            .unwrap_or_default(),
     })
+}
+
+fn read_dispatch_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DispatchLease> {
+    Ok(DispatchLease {
+        attempt_key: row.get("attempt_key")?,
+        ticket_id: row.get("ticket_id")?,
+        bot_id: row.get("bot_id")?,
+        event_id: row.get("event_id")?,
+        attempt: row.get::<_, i64>("attempt")? as u8,
+        owner: row.get("owner")?,
+        state: row.get("state")?,
+        worker_chat_id: row.get("worker_chat_id")?,
+        lease_expires_at: timestamp(row.get("lease_expires_at")?),
+        heartbeat_at: timestamp(row.get("heartbeat_at")?),
+    })
+}
+
+fn read_worktree_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotWorktree> {
+    Ok(BotWorktree {
+        id: row.get("id")?,
+        ticket_id: row.get("ticket_id")?,
+        attempt_key: row.get("attempt_key")?,
+        repo_path: row.get("repo_path")?,
+        path: row.get("path")?,
+        branch: row.get("branch")?,
+        base_branch: row.get("base_branch")?,
+        state: row.get("state")?,
+        created_at: timestamp(row.get("created_at")?),
+        updated_at: timestamp(row.get("updated_at")?),
+    })
+}
+
+/// How far a lease reaches from now.
+fn lease_delta(lease: std::time::Duration) -> chrono::TimeDelta {
+    chrono::TimeDelta::from_std(lease).unwrap_or_else(|_| chrono::TimeDelta::seconds(90))
+}
+
+/// Insert one ticket row (`todo`) and its `created` event, inside the
+/// caller's transaction, and read it back on the same connection.
+fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
+    let number: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM tickets WHERE bot_id = ?1",
+        [&new.bot_id],
+        |row| row.get(0),
+    )?;
+    let now = Utc::now();
+    let id = format!("tk-{number}");
+    conn.execute(
+        "INSERT INTO tickets (id, number, bot_id, title, brief, done_means, request,
+             status, need_kind, need_note, need_question, need_options,
+             space_id, alias, base_branch, checkout, instructions, project_max_concurrent,
+             attempt, created_at, updated_at, completion_policy)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', NULL, NULL, NULL, NULL,
+             ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14, ?15)",
+        params![
+            id,
+            number,
+            new.bot_id,
+            new.title,
+            new.brief,
+            new.done_means,
+            new.request,
+            new.project.space_id,
+            new.project.alias,
+            new.project.base_branch,
+            enum_text(&new.project.checkout),
+            new.project.instructions,
+            new.project.max_concurrent,
+            now.timestamp(),
+            new.completion_policy.as_str(),
+        ],
+    )?;
+    let event = TicketEvent {
+        id: 0,
+        ticket_id: id.clone(),
+        at: now,
+        kind: "created".into(),
+        actor: "owner".into(),
+        data: serde_json::json!({ "requester": new.requester }),
+    };
+    insert_event(conn, &event)?;
+    conn.query_row("SELECT * FROM tickets WHERE id = ?1", [&id], read_ticket_row)
+        .map_err(StoreError::from)
 }
 
 fn insert_event(conn: &Connection, event: &TicketEvent) -> Result<i64> {
@@ -810,6 +1723,25 @@ fn insert_event(conn: &Connection, event: &TicketEvent) -> Result<i64> {
         ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Persist a ticket's result as one JSON column. An empty `result` is refused
+/// by the callers, not here — this writes whatever it is given.
+fn write_result(conn: &Connection, ticket_id: &str, result: &TicketResult) -> Result<()> {
+    conn.execute(
+        "UPDATE tickets SET result = ?2 WHERE id = ?1",
+        params![
+            ticket_id,
+            serde_json::to_string(result).unwrap_or_else(|_| "{}".into()),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Deserialize a ticket's result column. A `NULL` (or malformed) column is the
+/// same thing as "no result yet".
+fn read_result(json: Option<String>) -> Option<TicketResult> {
+    json.and_then(|text| serde_json::from_str(&text).ok())
 }
 
 fn timestamp(seconds: i64) -> DateTime<Utc> {
@@ -879,6 +1811,7 @@ mod tests {
                 max_concurrent: None,
             },
             requester: Some("owner".into()),
+            completion_policy: TicketCompletionPolicy::WorkerReport,
         }
     }
 
@@ -950,9 +1883,16 @@ mod tests {
             .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
             .unwrap();
         assert_eq!(running.status, TicketStatus::Running);
-        // Straight to done is allowed from running (the Bot decides).
+        // Done now needs a result; complete_ticket writes the two together.
         let done = store
-            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .complete_ticket(
+                "tk-1",
+                &TicketResult {
+                    summary: "finished".into(),
+                    ..Default::default()
+                },
+                "bot",
+            )
             .unwrap();
         assert!(done.closed_at.is_some());
         // A finished ticket stays finished.
@@ -1069,5 +2009,524 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].bot_name, "Code Steward");
         assert_eq!(items[0].need.kind, NeedKind::Approval);
+    }
+
+    // ---- dispatch leases ---------------------------------------------------
+
+    fn leased_ticket(store: &BotStore) -> String {
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("修登录超时")).unwrap().id
+    }
+
+    #[test]
+    fn the_same_trigger_opens_one_ticket() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let new = ticket("修登录超时");
+        let first = store.create_ticket_with_trigger("evt-42", &new).unwrap();
+        let second = store.create_ticket_with_trigger("evt-42", &new).unwrap();
+        assert_eq!(first.id, second.id, "the same trigger opens one ticket");
+        assert_eq!(store.all_tickets().unwrap().len(), 1);
+        assert_eq!(
+            store
+                .ticket_for_trigger("bot_1", "evt-42")
+                .unwrap()
+                .expect("the trigger is remembered")
+                .id,
+            first.id
+        );
+        // A different trigger opens its own ticket.
+        let other = store.create_ticket_with_trigger("evt-43", &new).unwrap();
+        assert_ne!(other.id, first.id);
+        assert_eq!(store.all_tickets().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn only_one_scheduler_can_claim_a_ticket() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let first = store
+            .claim_ticket(&ticket_id, "event_a", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap();
+        assert!(first.is_some(), "the first scheduler takes the ticket");
+        // The second scheduler reads the same queue and reaches for the same
+        // ticket: by then it is running, and nobody may take it again.
+        let second = store
+            .claim_ticket(&ticket_id, "event_b", "engine_2", std::time::Duration::from_secs(90))
+            .unwrap();
+        assert!(second.is_none(), "the ticket is already running");
+        let read = store.ticket(&ticket_id).unwrap().unwrap();
+        assert_eq!(read.status, TicketStatus::Running);
+        assert_eq!(store.dispatch_count(&ticket_id).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_same_trigger_claims_a_ticket_once() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let first = store
+            .claim_ticket(&ticket_id, "same_event", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap();
+        assert!(first.is_some());
+        // The same trigger, delivered twice, is the same dispatch.
+        let again = store
+            .claim_ticket(&ticket_id, "same_event", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap();
+        assert!(again.is_none(), "a repeated trigger makes no second worker");
+        assert_eq!(store.dispatch_count(&ticket_id).unwrap(), 1);
+        // Even if the ticket is queued again, the trigger's own attempt is
+        // still alive: the same trigger may not start a second one.
+        store
+            .set_ticket_status(&ticket_id, TicketStatus::Todo, None, "test")
+            .unwrap();
+        let third = store
+            .claim_ticket(&ticket_id, "same_event", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap();
+        assert!(third.is_none(), "the same trigger claimed it twice");
+        assert_eq!(store.dispatch_count(&ticket_id).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_live_lease_keeps_a_ticket_from_being_claimed_again() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let lease = store
+            .claim_ticket(&ticket_id, "event_a", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .unwrap();
+        store
+            .attach_worker(&lease.attempt_key, "chat_a", std::time::Duration::from_secs(90))
+            .unwrap();
+        // The worker's turn was interrupted (a progress nudge does that): the
+        // ticket is back in todo, the worker is still there, its lease alive.
+        store
+            .set_ticket_status(&ticket_id, TicketStatus::Todo, None, "worker")
+            .unwrap();
+        let again = store
+            .claim_ticket(&ticket_id, "event_b", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap();
+        assert!(again.is_none(), "a ticket with a live lease is not claimable");
+        assert_eq!(store.dispatch_count(&ticket_id).unwrap(), 1);
+        // Once the lease is gone (the dispatch ended, or the lease ran out)
+        // the ticket can be taken again.
+        store.end_dispatch(&lease.attempt_key, DISPATCH_RELEASED).unwrap();
+        let taken = store
+            .claim_ticket(&ticket_id, "event_c", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap();
+        assert!(taken.is_some(), "a released lease no longer blocks the ticket");
+        // A lease that ran out does not block it either.
+        store
+            .end_dispatch(&taken.unwrap().attempt_key, DISPATCH_RELEASED)
+            .unwrap();
+        store
+            .set_ticket_status(&ticket_id, TicketStatus::Todo, None, "worker")
+            .unwrap();
+        let expired = store
+            .claim_ticket(
+                &ticket_id,
+                "event_d",
+                "engine_1",
+                std::time::Duration::from_secs(0),
+            )
+            .unwrap();
+        assert!(expired.is_some(), "the released ticket is claimable");
+        store
+            .set_ticket_status(&ticket_id, TicketStatus::Todo, None, "worker")
+            .unwrap();
+        let after_expiry = store
+            .claim_ticket(
+                &ticket_id,
+                "event_e",
+                "engine_1",
+                std::time::Duration::from_secs(90),
+            )
+            .unwrap();
+        assert!(after_expiry.is_some(), "an expired lease does not block the ticket");
+    }
+
+    #[test]
+    fn a_heartbeat_keeps_the_lease_alive() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let lease = store
+            .claim_ticket(&ticket_id, "event_a", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .unwrap();
+        assert!(!lease.is_expired(Utc::now()));
+        store
+            .attach_worker(&lease.attempt_key, "chat_1", std::time::Duration::from_secs(90))
+            .unwrap();
+        assert!(store.heartbeat(&lease.attempt_key, std::time::Duration::from_secs(90)).unwrap());
+        let live = store.live_dispatch(&ticket_id).unwrap().unwrap();
+        assert_eq!(live.worker_chat_id.as_deref(), Some("chat_1"));
+        assert_eq!(live.state, DISPATCH_DISPATCHED);
+        // A lease nobody renews runs out.
+        assert!(store
+            .expired_leases(Utc::now() + chrono::Duration::minutes(5))
+            .unwrap()
+            .iter()
+            .any(|stale| stale.attempt_key == lease.attempt_key));
+    }
+
+    #[test]
+    fn a_lease_that_is_not_ours_any_more_stops_answering() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let lease = store
+            .claim_ticket(&ticket_id, "event_a", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .unwrap();
+        store.end_dispatch(&lease.attempt_key, DISPATCH_FINISHED).unwrap();
+        assert!(!store.heartbeat(&lease.attempt_key, std::time::Duration::from_secs(90)).unwrap());
+    }
+
+    #[test]
+    fn recovery_requeues_a_dispatch_that_never_made_a_worker() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let lease = store
+            .claim_ticket(&ticket_id, "event_a", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .unwrap();
+        let recovered = store.recover_leases(&[lease]).unwrap();
+        assert_eq!(
+            recovered,
+            vec![Recovery::Requeued {
+                ticket_id: ticket_id.clone(),
+                attempt: 1,
+            }]
+        );
+        let read = store.ticket(&ticket_id).unwrap().unwrap();
+        assert_eq!(read.status, TicketStatus::Todo);
+        assert_eq!(read.attempt, 1);
+        // The attempt is over: the same trigger may start a new one.
+        assert!(store
+            .claim_ticket(&ticket_id, "event_a", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn recovery_waits_when_a_worker_may_still_be_running() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let lease = store
+            .claim_ticket(&ticket_id, "event_a", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .unwrap();
+        store
+            .attach_worker(&lease.attempt_key, "chat_7", std::time::Duration::from_secs(90))
+            .unwrap();
+        let recovered = store.recover_leases(&[lease]).unwrap();
+        assert_eq!(
+            recovered,
+            vec![Recovery::Waiting {
+                ticket_id: ticket_id.clone(),
+                attempt: 1,
+                chat_id: Some("chat_7".into()),
+            }]
+        );
+        let read = store.ticket(&ticket_id).unwrap().unwrap();
+        assert_eq!(read.status, TicketStatus::Waiting);
+        let need = read.need.expect("the ticket says what it is waiting for");
+        assert_eq!(need.kind, NeedKind::Unblock);
+        assert!(need.note.contains("chat_7"), "the note names the chat: {}", need.note);
+    }
+
+    #[test]
+    fn a_ticket_that_moved_on_only_releases_its_lease() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let lease = store
+            .claim_ticket(&ticket_id, "event_a", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .unwrap();
+        store
+            .set_ticket_status(&ticket_id, TicketStatus::Cancelled, None, "person")
+            .unwrap();
+        let recovered = store.recover_leases(&[lease]).unwrap();
+        assert!(recovered.is_empty(), "a closed ticket is not recovered");
+        assert_eq!(
+            store.ticket(&ticket_id).unwrap().unwrap().status,
+            TicketStatus::Cancelled
+        );
+    }
+
+    // ---- worktrees ---------------------------------------------------------
+
+    #[test]
+    fn a_finished_ticket_leaves_its_worktree_orphaned() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let worktree = WorktreeRef {
+            path: "/tmp/wt/tk-1".into(),
+            branch: "nia/tk-1".into(),
+        };
+        store
+            .record_worktree(&ticket_id, None, "/tmp/repo", &worktree, "main")
+            .unwrap();
+        assert!(store.orphan_worktrees().unwrap().is_empty(), "the ticket still wants it");
+        // The ticket ran: a worker was dispatched and then finished it.
+        store
+            .claim_ticket(
+                &ticket_id,
+                "event_a",
+                "engine_1",
+                std::time::Duration::from_secs(90),
+            )
+            .unwrap()
+            .expect("the ticket is claimable");
+        store
+            .complete_ticket(
+                &ticket_id,
+                &TicketResult {
+                    summary: "finished".into(),
+                    ..Default::default()
+                },
+                "worker",
+            )
+            .unwrap();
+        let orphans = store.orphan_worktrees().unwrap();
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].path, "/tmp/wt/tk-1");
+        assert_eq!(orphans[0].base_branch, "main");
+    }
+
+    #[test]
+    fn a_worktree_is_remembered_by_its_path() {
+        let store = store();
+        let ticket_id = leased_ticket(&store);
+        let worktree = WorktreeRef {
+            path: "/tmp/wt/tk-1".into(),
+            branch: "nia/tk-1".into(),
+        };
+        store
+            .record_worktree(&ticket_id, Some("dp_1"), "/tmp/repo", &worktree, "main")
+            .unwrap();
+        store
+            .record_worktree(&ticket_id, Some("dp_2"), "/tmp/repo", &worktree, "main")
+            .unwrap();
+        assert_eq!(store.worktrees(None).unwrap().len(), 1);
+        store.set_worktree_state("/tmp/wt/tk-1", WORKTREE_CLEANED).unwrap();
+        assert!(store.worktrees(Some(WORKTREE_ACTIVE)).unwrap().is_empty());
+        assert_eq!(store.worktrees(Some(WORKTREE_CLEANED)).unwrap().len(), 1);
+    }
+
+    fn full_result() -> TicketResult {
+        TicketResult {
+            summary: "改好了，测试通过".into(),
+            changed_files: vec!["crates/bot/src/store.rs".into()],
+            worktree: Some("/wt/tk-1".into()),
+            branch: Some("nia/tk-1-one".into()),
+            commands: vec!["cargo test -p nia-bot".into()],
+            checks: vec!["scripts/dev.sh affected".into()],
+            artifacts: vec!["target/debug".into()],
+            commit: Some("abc123def".into()),
+            pull_request: Some("https://example.invalid/nia/pull/1".into()),
+        }
+    }
+
+    #[test]
+    fn done_is_refused_without_a_result() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let error = store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .unwrap_err();
+        assert!(error.to_string().contains("needs a result"), "{error}");
+        // Still running — the refusal didn't move it.
+        assert_eq!(
+            store.ticket("tk-1").unwrap().unwrap().status,
+            TicketStatus::Running
+        );
+    }
+
+    #[test]
+    fn a_recorded_result_round_trips_with_every_field() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let recorded = store.record_result("tk-1", &full_result(), "worker").unwrap();
+        // Recording does not close the ticket.
+        assert_eq!(recorded.status, TicketStatus::Running);
+        assert_eq!(recorded.result, Some(full_result()));
+        assert_eq!(store.ticket("tk-1").unwrap().unwrap().result, Some(full_result()));
+    }
+
+    #[test]
+    fn complete_ticket_writes_result_and_done_atomically() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        // Sabotage the status write so the result write must roll back too.
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_done BEFORE UPDATE OF status ON tickets
+                 WHEN NEW.status = 'done' BEGIN
+                     SELECT RAISE(ABORT, 'injected failure');
+                 END;",
+            )
+            .unwrap();
+        let error = store.complete_ticket("tk-1", &full_result(), "bot").unwrap_err();
+        assert!(error.to_string().contains("injected"), "{error}");
+        let read = store.ticket("tk-1").unwrap().unwrap();
+        assert_eq!(read.status, TicketStatus::Running);
+        assert_eq!(read.result, None);
+    }
+
+    #[test]
+    fn a_result_survives_a_reopen() {
+        let path = std::env::temp_dir().join(format!(
+            "nia-bot-result-reopen-{}.sqlite3",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let store = BotStore::open(&path).unwrap();
+            store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+            store.create_ticket(&ticket("one")).unwrap();
+            store
+                .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+                .unwrap();
+            store.record_result("tk-1", &full_result(), "worker").unwrap();
+        }
+        let store = BotStore::open(&path).unwrap();
+        let read = store.ticket("tk-1").unwrap().unwrap();
+        assert_eq!(read.result, Some(full_result()));
+        assert_eq!(read.completion_policy, TicketCompletionPolicy::WorkerReport);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_pre_result_ledger_opens_and_reads_defaults() {
+        let path = std::env::temp_dir().join(format!(
+            "nia-bot-old-ledger-{}.sqlite3",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tickets (
+                    id TEXT PRIMARY KEY,
+                    number INTEGER NOT NULL,
+                    bot_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    brief TEXT NOT NULL DEFAULT '',
+                    done_means TEXT NOT NULL DEFAULT '',
+                    request TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    need_kind TEXT,
+                    need_note TEXT,
+                    need_question TEXT,
+                    need_options TEXT,
+                    space_id TEXT NOT NULL,
+                    alias TEXT NOT NULL,
+                    base_branch TEXT NOT NULL,
+                    checkout TEXT NOT NULL DEFAULT 'worktree',
+                    instructions TEXT NOT NULL DEFAULT '',
+                    project_max_concurrent INTEGER,
+                    worker_chat_id TEXT,
+                    worktree_path TEXT,
+                    worktree_branch TEXT,
+                    attempt INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    closed_at INTEGER,
+                    UNIQUE (bot_id, number)
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tickets (id, number, bot_id, title, status, space_id, alias, base_branch, created_at, updated_at)
+                 VALUES ('tk-1', 1, 'bot_1', 'old', 'running', 'space_1', 'nia', 'main', 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = BotStore::open(&path).unwrap();
+        let read = store.ticket("tk-1").unwrap().unwrap();
+        assert_eq!(read.result, None);
+        assert_eq!(read.completion_policy, TicketCompletionPolicy::WorkerReport);
+        // An old row without a result still cannot be talked into done.
+        assert!(store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_command_pass_ticket_wants_a_check_that_ran() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let mut new = ticket("one");
+        new.completion_policy = TicketCompletionPolicy::CommandPass;
+        let created = store.create_ticket(&new).unwrap();
+        assert_eq!(created.completion_policy, TicketCompletionPolicy::CommandPass);
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let mut result = full_result();
+        result.checks.clear();
+        let error = store.complete_ticket("tk-1", &result, "worker").unwrap_err();
+        assert!(error.to_string().contains("passing check"), "{error}");
+        assert_eq!(
+            store.ticket("tk-1").unwrap().unwrap().status,
+            TicketStatus::Running
+        );
+        // The worker's evidence is kept even though the ticket stays open.
+        let recorded = store.record_result("tk-1", &result, "worker").unwrap();
+        assert_eq!(recorded.status, TicketStatus::Running);
+        assert_eq!(recorded.result, Some(result));
+        let error = store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .unwrap_err();
+        assert!(error.to_string().contains("passing check"), "{error}");
+        // Once a check passed, the ticket may close.
+        let closed = store.complete_ticket("tk-1", &full_result(), "worker").unwrap();
+        assert_eq!(closed.status, TicketStatus::Done);
+        assert_eq!(closed.result, Some(full_result()));
+    }
+
+    #[test]
+    fn a_human_review_ticket_wants_a_person() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let mut new = ticket("one");
+        new.completion_policy = TicketCompletionPolicy::HumanReview;
+        store.create_ticket(&new).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let error = store.complete_ticket("tk-1", &full_result(), "worker").unwrap_err();
+        assert!(error.to_string().contains("person"), "{error}");
+        assert_eq!(
+            store.ticket("tk-1").unwrap().unwrap().status,
+            TicketStatus::Running
+        );
+        store.record_result("tk-1", &full_result(), "worker").unwrap();
+        let error = store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .unwrap_err();
+        assert!(error.to_string().contains("person"), "{error}");
+        // A person may accept the result.
+        let closed = store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "owner")
+            .unwrap();
+        assert_eq!(closed.status, TicketStatus::Done);
+        assert_eq!(closed.result, Some(full_result()));
     }
 }

@@ -89,6 +89,44 @@ impl TicketStatus {
     }
 }
 
+/// How much evidence the Bot must have before a ticket may close as done.
+/// Fixed when the ticket is opened, and read off the ledger forever.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TicketCompletionPolicy {
+    /// The worker's own report of a finished result is enough.
+    WorkerReport,
+    /// A check — a test run, a build, a lint — must have passed.
+    CommandPass,
+    /// A person has to look at the result and accept it.
+    HumanReview,
+}
+
+impl TicketCompletionPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TicketCompletionPolicy::WorkerReport => "worker-report",
+            TicketCompletionPolicy::CommandPass => "command-pass",
+            TicketCompletionPolicy::HumanReview => "human-review",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Option<Self> {
+        match value {
+            "worker-report" => Some(TicketCompletionPolicy::WorkerReport),
+            "command-pass" => Some(TicketCompletionPolicy::CommandPass),
+            "human-review" => Some(TicketCompletionPolicy::HumanReview),
+            _ => None,
+        }
+    }
+}
+
+impl Default for TicketCompletionPolicy {
+    fn default() -> Self {
+        TicketCompletionPolicy::WorkerReport
+    }
+}
+
 /// What a waiting ticket is waiting for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -261,6 +299,57 @@ pub struct BotSummary {
     pub paused: bool,
 }
 
+/// What a ticket's worker left behind when it finished: the auditable record
+/// the Bot checks `done_means` against. Every field defaults, so an empty or
+/// missing record reads as "no result yet".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketResult {
+    /// One paragraph: what was done and whether it worked.
+    #[serde(default)]
+    pub summary: String,
+    /// Files the worker touched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<String>,
+    /// Where the work happened (an absolute worktree path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// The branch the work landed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Commands that were run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+    /// Checks that ran and passed — test suites, lints, builds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
+    /// Artifacts produced.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
+    /// The commit SHA, when the work was committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// A pull request URL or number, when one was opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<String>,
+}
+
+impl TicketResult {
+    /// True when there is nothing to audit: no summary, no files, no commands,
+    /// no checks, no artifacts, no commit, no pull request.
+    pub fn is_empty(&self) -> bool {
+        self.summary.trim().is_empty()
+            && self.changed_files.is_empty()
+            && self.worktree.is_none()
+            && self.branch.is_none()
+            && self.commands.is_empty()
+            && self.checks.is_empty()
+            && self.artifacts.is_empty()
+            && self.commit.is_none()
+            && self.pull_request.is_none()
+    }
+}
+
 /// A ticket: one unit of work a Bot handed to a worker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -297,6 +386,13 @@ pub struct Ticket {
     pub updated_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<DateTime<Utc>>,
+    /// The auditable record of what the worker did. `None` until a worker (or
+    /// a person) leaves one; `done` is refused while it is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<TicketResult>,
+    /// How much evidence closing needs, fixed when the ticket was opened.
+    #[serde(default)]
+    pub completion_policy: TicketCompletionPolicy,
 }
 
 /// One entry of a ticket's audit trail. Who moved the ticket where, and when.
@@ -415,5 +511,35 @@ mod tests {
             serde_json::to_string(&NeedKind::Approval).unwrap(),
             "\"approval\""
         );
+    }
+
+    #[test]
+    fn completion_policy_round_trips_through_its_wire_spelling() {
+        for policy in [
+            TicketCompletionPolicy::WorkerReport,
+            TicketCompletionPolicy::CommandPass,
+            TicketCompletionPolicy::HumanReview,
+        ] {
+            assert_eq!(
+                TicketCompletionPolicy::from_str_lossy(policy.as_str()),
+                Some(policy)
+            );
+        }
+        assert_eq!(TicketCompletionPolicy::from_str_lossy("nonsense"), None);
+    }
+
+    #[test]
+    fn an_empty_result_reads_as_all_defaults() {
+        let result: TicketResult = serde_json::from_str("{}").unwrap();
+        assert!(result.is_empty());
+        assert_eq!(result.summary, "");
+        assert!(result.changed_files.is_empty());
+        assert!(result.worktree.is_none());
+        assert!(result.pull_request.is_none());
+        assert!(!TicketResult {
+            summary: "did".into(),
+            ..TicketResult::default()
+        }
+        .is_empty());
     }
 }

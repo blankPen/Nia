@@ -5,12 +5,17 @@
 //! project bound in shared mode — those run in the project folder itself and
 //! are serialized per Space. Cross-project work is limited only by the Bot's
 //! own cap.
+//!
+//! The gate decides *what* to start; the claim decides *who* starts it. Every
+//! dispatch is claimed in the ledger in one transaction, so two schedulers
+//! (or the same trigger twice) never build two workers for one ticket.
 
 use std::collections::HashSet;
 
 use nia_proto::bot::{CheckoutMode, TicketStatus};
 
 use crate::bot::BotDeps;
+use crate::bot::dispatch::DispatchOutcome;
 
 /// Dispatch every ticket that fits. Returns the ticket ids started.
 ///
@@ -18,9 +23,24 @@ use crate::bot::BotDeps;
 /// its attempts run out) and is not retried in the same pass — otherwise a
 /// broken worktree would spin here.
 pub async fn dispatch_queued(deps: &BotDeps) -> Vec<String> {
+    let event_id = crate::bot::lease::new_event_id("sched");
+    dispatch_queued_for(deps, &event_id).await
+}
+
+/// Dispatch every ticket that fits, for one trigger.
+///
+/// `event_id` names the trigger. The same trigger arriving twice is the same
+/// dispatch: the second pass finds the tickets already claimed and starts
+/// nothing.
+pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> {
     let store = deps.bot.store();
     let mut started = Vec::new();
     let mut tried: HashSet<String> = HashSet::new();
+
+    // Attempts nobody is holding any more are recovered before anything new
+    // starts: a ticket whose worker never existed goes back to the queue,
+    // and one whose worker may still be running waits for a person.
+    crate::bot::lease::recover_stale(store, deps.bot.owner());
 
     let bots = match store.bots() {
         Ok(bots) => bots,
@@ -55,13 +75,18 @@ pub async fn dispatch_queued(deps: &BotDeps) -> Vec<String> {
             {
                 continue;
             }
-            match crate::bot::dispatch::dispatch_ticket(deps, &ticket.id).await {
-                Ok(_) => {
+            match crate::bot::dispatch::dispatch_ticket_for(deps, &ticket.id, event_id).await {
+                Ok(DispatchOutcome::Started(_)) => {
                     running += 1;
                     if ticket.project.checkout == CheckoutMode::Shared {
                         busy_projects.insert(ticket.project.space_id.clone());
                     }
                     started.push(ticket.id);
+                }
+                Ok(DispatchOutcome::Taken) => {
+                    // Another dispatch owns this ticket now. It is not ours
+                    // to run, and not ours to count as a failure.
+                    continue;
                 }
                 Err(error) => {
                     tracing::warn!(
