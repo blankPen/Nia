@@ -12,7 +12,7 @@ import {
   systemdUnit,
 } from "../src/cli.ts";
 
-test("with no arguments the relay binds loopback on its port and a data-dir DB", () => {
+test("with no arguments the relay listens on every interface, the default port, and a data-dir DB", () => {
   const command = parseArgs([], {});
   assert.equal(command.kind, "serve");
   if (command.kind !== "serve") return;
@@ -65,7 +65,7 @@ test("help and version short-circuit before any socket work", () => {
 });
 
 test("systemd-unit prints the service DEPLOY.md describes, with the data dir writable", () => {
-  const command = parseArgs(["systemd-unit", "--data-dir", "/var/lib/nia", "--port", "28641"], {});
+  const command = parseArgs(["systemd-unit", "--data-dir", "/var/lib/nia", "--port", "27641"], {});
   assert.equal(command.kind, "systemd-unit");
   if (command.kind !== "systemd-unit") return;
   const unit = systemdUnit({ ...command, node: "/usr/bin/node", entry: "/opt/nia-relay/bin/nia-relay.ts" });
@@ -114,10 +114,15 @@ test("a bogus --auto-update interval is a UsageError", () => {
 
 test("self-update parses, and --check flips check-only", () => {
   const update = parseArgs(["self-update"], {});
-  assert.deepEqual(update, { kind: "self-update", check: false });
+  assert.deepEqual(update, { kind: "self-update", check: false, restart: true });
 
   const check = parseArgs(["self-update", "--check"], {});
-  assert.deepEqual(check, { kind: "self-update", check: true });
+  assert.deepEqual(check, { kind: "self-update", check: true, restart: true });
+});
+
+test("self-update restarts the installed service unless --no-restart says otherwise", () => {
+  const manual = parseArgs(["self-update", "--no-restart"], {});
+  assert.deepEqual(manual, { kind: "self-update", check: false, restart: false });
 });
 
 test("systemd-unit stays on-failure by default and switches to always for auto-update", () => {

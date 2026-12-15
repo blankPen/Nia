@@ -5,9 +5,12 @@
 // Auto-update is opt-in (`--auto-update <interval>`, `NIA_RELAY_AUTO_UPDATE`)
 // and only ever applies to an npm-installed copy — a source checkout is left
 // alone, because `npm i -g` would install a *different* copy next to it.
+// The install targets the prefix that copy is installed under, so it replaces
+// the running copy instead of landing in the caller's default prefix.
 
 import { spawn } from "node:child_process";
-import { sep } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 
 export type UpdateStatus =
   | "up-to-date"
@@ -34,7 +37,7 @@ export interface UpdateToLatestOptions {
   /** Injectable for tests; defaults to the npm registry. */
   fetchLatest?: () => Promise<string | null>;
   /** Injectable for tests; defaults to `npm install -g`. */
-  runInstall?: (to: string) => Promise<void>;
+  runInstall?: (to: string, prefix?: string) => Promise<void>;
 }
 
 /**
@@ -91,10 +94,58 @@ export function isNpmInstall(entry: string): boolean {
   return false;
 }
 
-/** `npm install -g nia-relay@<version>`, inheriting stdio so progress shows. */
-export function installNpmLatest(to: string): Promise<void> {
+/**
+ * The npm prefix the running copy lives under, derived from its entry path.
+ *
+ * npm's global layout is `<prefix>/lib/node_modules/<pkg>` on POSIX and
+ * `<prefix>/node_modules/<pkg>` on Windows, so the prefix is the directory
+ * above `node_modules` (or above its `lib`).
+ *
+ * This matters: `npm install -g` without `--prefix` writes to the *invoking
+ * user's* default prefix, which is not necessarily where this copy lives
+ * (`sudo npm i -g` → `/usr/local`, but the service runs as another user with
+ * another prefix). The new version would then land next to the running copy
+ * instead of replacing it, and the service would keep serving the old code
+ * across every restart.
+ */
+export function npmPrefix(entry: string): string | null {
+  const segments = entry.split(sep);
+  const index = segments.indexOf("node_modules");
+  if (index === -1) return null;
+  const end = index > 0 && segments[index - 1] === "lib" ? index - 1 : index;
+  if (end <= 0) return null;
+  const prefix = segments.slice(0, end).join(sep);
+  return prefix.length > 0 ? prefix : sep;
+}
+
+/**
+ * The `npm` to run. A service's `PATH` is minimal (launchd and systemd give
+ * a short list), so the `npm` next to the running `node` is preferred; it is
+ * the one that shares the prefix the copy is installed under.
+ */
+export function npmCommand(): string {
+  const override = process.env.NIA_RELAY_NPM?.trim();
+  if (override !== undefined && override.length > 0) return override;
+  const sibling = join(
+    dirname(process.execPath),
+    process.platform === "win32" ? "npm.cmd" : "npm",
+  );
+  if (existsSync(sibling)) return sibling;
+  return "npm";
+}
+
+/**
+ * `npm install -g [--prefix <prefix>] nia-relay@<version>`, inheriting stdio
+ * so progress shows. The prefix is the one the running copy is installed
+ * under, so the install replaces *this* copy instead of landing in the
+ * invoking user's default prefix.
+ */
+export function installNpmLatest(to: string, prefix?: string): Promise<void> {
+  const args = ["install", "-g", "--no-audit", "--no-fund"];
+  if (prefix !== undefined) args.push("--prefix", prefix);
+  args.push(`nia-relay@${to}`);
   return new Promise((resolve, reject) => {
-    const child = spawn("npm", ["install", "-g", `nia-relay@${to}`], {
+    const child = spawn(npmCommand(), args, {
       stdio: "inherit",
     });
     child.on("error", reject);
@@ -125,8 +176,12 @@ export async function updateToLatest(options: UpdateToLatestOptions): Promise<Up
     return { status: "checkout", current, latest };
   }
   const runInstall = options.runInstall ?? installNpmLatest;
+  // Install into the prefix *this* copy lives under, not the invoking user's
+  // default one — otherwise the new version lands beside the running copy and
+  // the service keeps serving the old code across restarts.
+  const prefix = options.entry !== undefined ? npmPrefix(options.entry) : null;
   try {
-    await runInstall(latest);
+    await runInstall(latest, prefix ?? undefined);
   } catch (error) {
     return {
       status: "install-failed",
