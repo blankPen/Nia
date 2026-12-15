@@ -5013,6 +5013,16 @@ impl RpcService for EngineRpc {
                         .unwrap_or_default()
                         .to_owned()
                 };
+                let completion_policy = match params
+                    .get("completionPolicy")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    Some(raw) => nia_proto::bot::TicketCompletionPolicy::from_str_lossy(raw)
+                        .ok_or_else(|| {
+                            RpcError::Failed(format!("unknown completion policy: {raw}"))
+                        })?,
+                    None => nia_proto::bot::TicketCompletionPolicy::default(),
+                };
                 // A trigger that arrives twice (the same external event
                 // delivered again) opens one ticket: the event id is what
                 // tells the two apart.
@@ -5036,6 +5046,7 @@ impl RpcService for EngineRpc {
                                 .get("requester")
                                 .and_then(serde_json::Value::as_str)
                                 .map(str::to_owned),
+                            completion_policy,
                         },
                     )
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
@@ -5058,11 +5069,23 @@ impl RpcService for EngineRpc {
                 if let Some(status) = params.get("status").and_then(serde_json::Value::as_str) {
                     let status = nia_proto::bot::TicketStatus::from_str_lossy(status)
                         .ok_or_else(|| RpcError::Failed(format!("unknown status: {status}")))?;
-                    let need: Option<nia_proto::bot::Need> =
-                        bot_section(&params, "need")?.or_else(|| ticket.need.clone());
-                    ticket = store
-                        .set_ticket_status(&ticket_id, status, need, "bot")
-                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    let result: Option<nia_proto::bot::TicketResult> =
+                        bot_section(&params, "result")?;
+                    // Closing as done can carry the result in the same call;
+                    // the store writes both in one transaction. Without one,
+                    // `set_ticket_status` refuses done until a result exists.
+                    ticket = match (status, result) {
+                        (nia_proto::bot::TicketStatus::Done, Some(result)) => store
+                            .complete_ticket(&ticket_id, &result, "bot")
+                            .map_err(|error| RpcError::Failed(error.to_string()))?,
+                        (status, _) => {
+                            let need: Option<nia_proto::bot::Need> =
+                                bot_section(&params, "need")?.or_else(|| ticket.need.clone());
+                            store
+                                .set_ticket_status(&ticket_id, status, need, "bot")
+                                .map_err(|error| RpcError::Failed(error.to_string()))?
+                        }
+                    };
                 }
                 let title = params.get("title").and_then(serde_json::Value::as_str);
                 let brief = params.get("brief").and_then(serde_json::Value::as_str);

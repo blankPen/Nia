@@ -299,6 +299,8 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             closed_at: None,
+            result: None,
+            completion_policy: Default::default(),
         }
     }
 

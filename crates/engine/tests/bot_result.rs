@@ -1,0 +1,301 @@
+//! A ticket's result, through the RPC the app and the Bot's agent speak:
+//! `done` is refused without one, accepted with one, bound to the ticket's
+//! completion policy, and still there after the engine is rebuilt.
+#![cfg(unix)]
+
+use std::sync::Arc;
+
+use nia_engine::{default_registry, EngineCore, EngineProfile, HarnessId};
+use nia_rpc::memory_client;
+use serde_json::{Value, json};
+
+fn open(dir: &std::path::Path) -> EngineCore {
+    EngineCore::assemble_with_profile(
+        EngineProfile::local(dir).unwrap(),
+        Arc::new(default_registry()),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap()
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "Nia")
+        .env("GIT_AUTHOR_EMAIL", "nia@example.com")
+        .env("GIT_COMMITTER_NAME", "Nia")
+        .env("GIT_COMMITTER_EMAIL", "nia@example.com")
+        .status()
+        .expect("git runs");
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A Bot with one project, paused so no worker starts on its tickets.
+async fn paused_bot(rpc: &nia_rpc::RpcClient) -> String {
+    let bot: Value = rpc
+        .call(
+            "CreateBot",
+            json!({
+                "name": "Repo keeper",
+                "soul": "Keeps the relay's tests green.",
+                "harness": "mock",
+                "projects": [{
+                    "spaceId": "space-1",
+                    "alias": "repo",
+                    "baseBranch": "main",
+                    "checkout": "worktree",
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    rpc.call("UpdateBot", json!({ "botId": bot_id, "paused": true }))
+        .await
+        .unwrap();
+    bot_id
+}
+
+fn open_repo_space(core: &EngineCore, repo: &std::path::Path) {
+    core.workspace
+        .create_space(
+            "space-1",
+            &core.device_id,
+            repo.to_string_lossy().as_ref(),
+            Some("repo".into()),
+            true,
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn done_through_rpc_needs_a_result_and_keeps_it_across_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-b", "main"]);
+    std::fs::write(repo.path().join("README.md"), "the repo\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-m", "first"]);
+
+    let core = open(dir.path());
+    open_repo_space(&core, repo.path());
+    let rpc = memory_client(core.rpc_service());
+    let bot_id = paused_bot(&rpc).await;
+
+    let ticket: Value = rpc
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": bot_id,
+                "title": "Keep the tests green",
+                "brief": "The suite fails on a lost row.",
+                "doneMeans": "The suite passes.",
+                "request": "keep the suite green",
+            }),
+        )
+        .await
+        .unwrap();
+    let ticket_id = ticket["id"].as_str().unwrap().to_owned();
+    assert_eq!(ticket["status"], "todo");
+    assert!(ticket.get("result").is_none(), "{ticket}");
+
+    // Put it in the worker's hands without a worker (the Bot is paused).
+    let running: Value = rpc
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "status": "running" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(running["status"], "running");
+
+    // No result: done is refused, and the ticket does not move.
+    let refused = rpc
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "status": "done" }),
+        )
+        .await;
+    let error = refused.expect_err("done without a result must be refused");
+    assert!(error.to_string().contains("needs a result"), "{error}");
+    let fetched: Value = rpc
+        .call("GetTicket", json!({ "ticketId": ticket_id }))
+        .await
+        .unwrap();
+    assert_eq!(fetched["ticket"]["status"], "running");
+
+    // With a result: done lands, with the result on the ticket.
+    let done: Value = rpc
+        .call(
+            "UpdateTicket",
+            json!({
+                "ticketId": ticket_id,
+                "status": "done",
+                "result": {
+                    "summary": "改好了，测试通过",
+                    "changedFiles": ["crates/bot/src/store.rs"],
+                    "branch": "nia/tk-1-one",
+                    "commands": ["cargo test -p nia-bot"],
+                    "checks": ["cargo test -p nia-bot: passed"],
+                    "commit": "abc123def",
+                },
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["result"]["summary"], "改好了，测试通过");
+    assert_eq!(done["result"]["changedFiles"][0], "crates/bot/src/store.rs");
+    assert_eq!(done["result"]["checks"][0], "cargo test -p nia-bot: passed");
+
+    // A rebuilt engine reads the same result off the ledger.
+    drop(rpc);
+    drop(core);
+    let core = open(dir.path());
+    let rpc = memory_client(core.rpc_service());
+    let fetched: Value = rpc
+        .call("GetTicket", json!({ "ticketId": ticket_id }))
+        .await
+        .unwrap();
+    assert_eq!(fetched["ticket"]["status"], "done", "{fetched}");
+    assert_eq!(
+        fetched["ticket"]["result"]["summary"],
+        "改好了，测试通过"
+    );
+    assert_eq!(
+        fetched["ticket"]["result"]["commit"],
+        "abc123def"
+    );
+}
+
+#[tokio::test]
+async fn the_completion_policy_travels_through_rpc() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-b", "main"]);
+    std::fs::write(repo.path().join("README.md"), "the repo\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-m", "first"]);
+
+    let core = open(dir.path());
+    open_repo_space(&core, repo.path());
+    let rpc = memory_client(core.rpc_service());
+    let bot_id = paused_bot(&rpc).await;
+
+    let unknown = rpc
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": bot_id,
+                "title": "x",
+                "request": "please",
+                "completionPolicy": "rubber-stamp",
+            }),
+        )
+        .await;
+    let error = unknown.expect_err("an unknown policy is refused");
+    assert!(error.to_string().contains("unknown completion policy"), "{error}");
+
+    // CommandPass: a result with no check cannot close the ticket.
+    let ticket: Value = rpc
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": bot_id,
+                "title": "Needs a check",
+                "request": "please",
+                "completionPolicy": "command-pass",
+            }),
+        )
+        .await
+        .unwrap();
+    let ticket_id = ticket["id"].as_str().unwrap().to_owned();
+    assert_eq!(ticket["completionPolicy"], "command-pass", "{ticket}");
+    rpc.call(
+        "UpdateTicket",
+        json!({ "ticketId": ticket_id, "status": "running" }),
+    )
+    .await
+    .unwrap();
+    let refused = rpc
+        .call(
+            "UpdateTicket",
+            json!({
+                "ticketId": ticket_id,
+                "status": "done",
+                "result": { "summary": "做完了" },
+            }),
+        )
+        .await;
+    let error = refused.expect_err("no check: refused");
+    assert!(error.to_string().contains("passing check"), "{error}");
+    let done: Value = rpc
+        .call(
+            "UpdateTicket",
+            json!({
+                "ticketId": ticket_id,
+                "status": "done",
+                "result": {
+                    "summary": "做完了",
+                    "checks": ["cargo test -p nia-bot: passed"],
+                },
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+
+    // HumanReview: the Bot closing its own ticket is refused; a person's is not.
+    let ticket: Value = rpc
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": bot_id,
+                "title": "Needs a person",
+                "request": "please",
+                "completionPolicy": "human-review",
+            }),
+        )
+        .await
+        .unwrap();
+    let ticket_id = ticket["id"].as_str().unwrap().to_owned();
+    rpc.call(
+        "UpdateTicket",
+        json!({ "ticketId": ticket_id, "status": "running" }),
+    )
+    .await
+    .unwrap();
+    let refused = rpc
+        .call(
+            "UpdateTicket",
+            json!({
+                "ticketId": ticket_id,
+                "status": "done",
+                "result": { "summary": "做完了" },
+            }),
+        )
+        .await;
+    let error = refused.expect_err("human review: the bot may not close it");
+    assert!(error.to_string().contains("person"), "{error}");
+
+    // The worker's result is recorded, and the person closes it.
+    core.bot
+        .store()
+        .record_result(
+            &ticket_id,
+            &nia_proto::bot::TicketResult {
+                summary: "做完了".into(),
+                ..Default::default()
+            },
+            "worker",
+        )
+        .unwrap();
+    let closed: Value = rpc
+        .call("CloseTicket", json!({ "ticketId": ticket_id }))
+        .await
+        .unwrap();
+    assert_eq!(closed["status"], "done", "{closed}");
+    assert_eq!(closed["result"]["summary"], "做完了");
+}

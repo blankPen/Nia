@@ -25,11 +25,19 @@ pub fn report_result(
     let Some(home_chat_id) = bot.home_chat_id.clone() else {
         return;
     };
-    let body = result
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(|text| truncate(text, 4000))
-        .unwrap_or_else(|| "（worker 没有留下结论，去它的会话里看）".into());
+    let body = match ticket
+        .result
+        .as_ref()
+        .filter(|result| !result.is_empty())
+        .map(render_result)
+    {
+        Some(body) => body,
+        None => result
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| truncate(text, 4000))
+            .unwrap_or_else(|| "（worker 没有留下结论，去它的会话里看）".into()),
+    };
     let status = if ticket.status == TicketStatus::Done {
         "已完成"
     } else {
@@ -46,6 +54,28 @@ pub fn report_result(
     {
         tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat");
     }
+}
+
+/// The result as the Bot reads it: the summary first, then what backs it up.
+fn render_result(result: &nia_proto::bot::TicketResult) -> String {
+    let mut body = truncate(result.summary.trim(), 4000);
+    if !result.changed_files.is_empty() {
+        body.push_str("\n改了：");
+        body.push_str(&result.changed_files.join("、"));
+    }
+    if let Some(branch) = &result.branch {
+        body.push_str("\n分支：");
+        body.push_str(branch);
+    }
+    if !result.checks.is_empty() {
+        body.push_str("\n通过：" );
+        body.push_str(&result.checks.join("、"));
+    }
+    if !result.commands.is_empty() {
+        body.push_str("\n跑了：");
+        body.push_str(&result.commands.join("、"));
+    }
+    body
 }
 
 fn truncate(text: &str, max: usize) -> String {

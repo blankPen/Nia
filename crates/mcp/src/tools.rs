@@ -72,14 +72,15 @@ fn bot_tools() -> Vec<ToolDef> {
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
                     "request": { "type": "string", "description": "The person's own words, quoted. The worker sees this verbatim." },
                     "project": { "type": "string", "description": "A project name or Space id from `project_list`. Omit when there is only one." },
-                    "eventId": { "type": "string", "description": "Optional id for the thing that triggered this ticket. The same event id arriving twice returns the ticket it opened the first time instead of opening another. Omit when there is no external event id; the engine makes one up." }
+                    "eventId": { "type": "string", "description": "Optional id for the thing that triggered this ticket. The same event id arriving twice returns the ticket it opened the first time instead of opening another. Omit when there is no external event id; the engine makes one up." },
+                    "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review"], "description": "What evidence closing as `done` needs. `worker-report` (default): the worker's own result. `command-pass`: a check must have passed. `human-review`: a person must accept the result." }
                 },
                 "required": ["title", "request"]
             }),
         },
         ToolDef {
             name: BOT_TICKET_UPDATE,
-            description: "Change a ticket: move its status, leave a note, fill in what was missing. Allowed moves: todo → running (dispatch), todo/waiting/running → waiting (ask the person; `note` is required and is what they see), waiting → running/todo, running/todo/waiting → done (only you judge this — the worker's result met `doneMeans`), anything → cancelled. Closed tickets stay closed. Use `done` when the result is actually what was asked for, not when the worker simply stopped talking.",
+            description: "Change a ticket: move its status, leave a note, fill in what was missing. Allowed moves: todo → running (dispatch), todo/waiting/running → waiting (ask the person; `note` is required and is what they see), waiting → running/todo, running/todo/waiting → done (only you judge this — the worker's result met `doneMeans`), anything → cancelled. Closed tickets stay closed. Use `done` when the result is actually what was asked for, not when the worker simply stopped talking. Closing as `done` is only accepted with an auditable `result`: pass the worker's own result (read it back with `ticket_get`) or write what you found.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -91,7 +92,22 @@ fn bot_tools() -> Vec<ToolDef> {
                     "kind": { "type": "string", "enum": ["input", "approval", "review", "unblock"], "description": "Why you are waiting (default input)." },
                     "title": { "type": "string" },
                     "brief": { "type": "string" },
-                    "doneMeans": { "type": "string" }
+                    "doneMeans": { "type": "string" },
+                    "result": {
+                        "type": "object",
+                        "description": "The auditable result, required to close as `done`. At least `summary` (what was done and whether it worked).",
+                        "properties": {
+                            "summary": { "type": "string", "description": "One paragraph: what was done and whether it worked." },
+                            "changedFiles": { "type": "array", "items": { "type": "string" } },
+                            "worktree": { "type": "string" },
+                            "branch": { "type": "string" },
+                            "commands": { "type": "array", "items": { "type": "string" } },
+                            "checks": { "type": "array", "items": { "type": "string" } },
+                            "artifacts": { "type": "array", "items": { "type": "string" } },
+                            "commit": { "type": "string" },
+                            "pullRequest": { "type": "string" }
+                        }
+                    }
                 },
                 "required": ["ticketId"]
             }),
@@ -1410,6 +1426,9 @@ impl Tools {
             // against the pool this Bot may work in.
             params["project"] = json!(project);
         }
+        if let Some(policy) = args.get("completionPolicy").and_then(Value::as_str) {
+            params["completionPolicy"] = json!(policy);
+        }
         if params.get("request").is_none() {
             anyhow::bail!("request is required: quote what the person asked for");
         }
@@ -1445,6 +1464,13 @@ impl Tools {
                     "question": args.get("question").cloned().unwrap_or(Value::Null),
                     "options": args.get("options").cloned().unwrap_or_else(|| json!([])),
                 });
+            }
+            if status == "done" {
+                // Closing as done needs an auditable result; pass whatever the
+                // Bot provides (the store refuses an empty one).
+                if let Some(result) = args.get("result").filter(|value| !value.is_null()) {
+                    params["result"] = result.clone();
+                }
             }
         }
         for key in ["title", "brief", "doneMeans"] {
@@ -3246,6 +3272,30 @@ mod tests {
                         .unwrap()
                         .push((method.into(), params.clone()));
                     RpcReply::Value(self.stats.clone().unwrap_or_default())
+                }
+                methods::CREATE_TICKET => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": "tk-1",
+                        "number": 1,
+                        "status": "todo",
+                        "completionPolicy": params["completionPolicy"],
+                        "project": { "alias": "repo" },
+                    }))
+                }
+                methods::UPDATE_TICKET => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": params["ticketId"],
+                        "status": params.get("status").cloned().unwrap_or(json!("todo")),
+                        "result": params.get("result").cloned(),
+                    }))
                 }
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })
@@ -5272,5 +5322,84 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("channel_not_found"), "unexpected err: {err}");
+    }
+
+    #[tokio::test]
+    async fn ticket_update_passes_the_auditable_result_through() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin { chat_id: Some("chat-bot".into()), bot_id: Some("bot_1".into()), ..Default::default() },
+        );
+
+        // Closing as done carries the result the Bot read back from the worker.
+        let out = tools
+            .call(
+                "ticket_update",
+                json!({
+                    "ticketId": "tk-1",
+                    "status": "done",
+                    "result": {
+                        "summary": "改好了，测试通过",
+                        "changedFiles": ["crates/bot/src/store.rs"],
+                        "checks": ["cargo test -p nia-bot: passed"],
+                        "commit": "abc123def",
+                    },
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["status"], "done", "{out}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::UPDATE_TICKET);
+            assert_eq!(params["ticketId"], "tk-1");
+            assert_eq!(params["status"], "done");
+            assert_eq!(params["result"]["summary"], "改好了，测试通过");
+            assert_eq!(params["result"]["changedFiles"][0], "crates/bot/src/store.rs");
+            assert_eq!(params["result"]["checks"][0], "cargo test -p nia-bot: passed");
+            assert_eq!(params["result"]["commit"], "abc123def");
+        }
+
+        // A done without a result leaves `result` off the RPC so the store refuses it.
+        tools
+            .call("ticket_update", json!({ "ticketId": "tk-1", "status": "done" }))
+            .await
+            .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::UPDATE_TICKET);
+            assert!(params.get("result").is_none(), "{params}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ticket_create_passes_the_completion_policy_through() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin { chat_id: Some("chat-bot".into()), bot_id: Some("bot_1".into()), ..Default::default() },
+        );
+
+        let out = tools
+            .call(
+                "ticket_create",
+                json!({
+                    "title": "Keep the suite green",
+                    "request": "keep the suite green",
+                    "completionPolicy": "human-review",
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["ticketId"], "tk-1", "{out}");
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes.last().unwrap();
+        assert_eq!(method, methods::CREATE_TICKET);
+        assert_eq!(params["completionPolicy"], "human-review");
+        assert_eq!(params["title"], "Keep the suite green");
+        assert_eq!(params["request"], "keep the suite green");
     }
 }
