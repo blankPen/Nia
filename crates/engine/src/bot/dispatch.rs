@@ -4,16 +4,34 @@
 //! harness, same permissions, same approval flow as any chat the person
 //! starts. What makes it a worker is only that the ticket remembers its chat
 //! id and that its first message is the packet below.
+//!
+//! The order of the steps is the point of this module. The ticket is
+//! **claimed** in the ledger before anything is created: one transaction, one
+//! conditional write, so two schedulers racing for the same ticket produce
+//! one worker between them, and a crash in the middle leaves a lease to
+//! recover rather than a worker nobody knows about.
 
 use std::path::Path;
 
 use nia_bot::BotFiles;
+use nia_bot::{DISPATCH_FAILED, DispatchLease};
 use nia_proto::bot::{CheckoutMode, TicketStatus, WorktreeRef};
 use nia_proto::{ChatConfig, Ticket};
 
 use crate::EngineError;
 use crate::bot::BotDeps;
+use crate::bot::lease;
 use crate::repos::BranchName;
+
+/// What a dispatch attempt came to.
+#[derive(Debug)]
+pub enum DispatchOutcome {
+    /// The worker is running.
+    Started(Ticket),
+    /// Somebody else got the ticket first: another scheduler, or the same
+    /// trigger arriving twice. Nothing was created.
+    Taken,
+}
 
 /// Dispatch one ticket: create its worktree and worker chat, record both on
 /// the ticket, then send the packet that starts the turn.
@@ -22,6 +40,25 @@ use crate::repos::BranchName;
 /// a failed chat creation is recorded on the ticket anyway, so the cleanup
 /// prompt can find it; the ticket goes back to `todo` with `attempt + 1`.
 pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, EngineError> {
+    let event_id = lease::new_event_id("dispatch");
+    match dispatch_ticket_for(deps, ticket_id, &event_id).await? {
+        DispatchOutcome::Started(ticket) => Ok(ticket),
+        DispatchOutcome::Taken => Err(EngineError::Other(format!(
+            "ticket {ticket_id} was taken by another dispatch"
+        ))),
+    }
+}
+
+/// Dispatch one ticket for one trigger.
+///
+/// `event_id` names the trigger that asked for the dispatch. The same
+/// trigger twice is the same dispatch: while the first attempt is alive the
+/// second one is refused, so a repeated trigger never makes a second worker.
+pub async fn dispatch_ticket_for(
+    deps: &BotDeps,
+    ticket_id: &str,
+    event_id: &str,
+) -> Result<DispatchOutcome, EngineError> {
     let store = deps.bot.store();
     let ticket = store
         .ticket(ticket_id)?
@@ -34,6 +71,14 @@ pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, 
         .space(&ticket.project.space_id)?
         .ok_or_else(|| EngineError::Other(format!("no such space: {}", ticket.project.space_id)))?;
 
+    // Claim first. The ticket is `running` in the ledger before anything
+    // exists in the world, so a crash from here on leaves a lease behind —
+    // something recovery can act on — instead of a worker nobody owns.
+    let Some(lease) = store.claim_ticket(ticket_id, event_id, deps.bot.owner(), lease::LEASE)?
+    else {
+        return Ok(DispatchOutcome::Taken);
+    };
+
     // Worktree mode isolates the ticket from every other one; shared mode runs
     // in the project folder itself (and the scheduler keeps it alone there).
     let (path, branch, worktree) = match ticket.project.checkout {
@@ -42,14 +87,37 @@ pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, 
                 namespace: "nia".to_string(),
                 slug: worker_slug(&ticket),
             };
-            let made = deps
+            let made = match deps
                 .repos
                 .create_worktree_named(Path::new(&space.path), &ticket.project.base_branch, &name)
-                .await?;
+                .await
+            {
+                Ok(made) => made,
+                Err(error) => {
+                    give_up(deps, ticket_id, &lease, None, &error.to_string());
+                    return Err(error);
+                }
+            };
             let worktree = WorktreeRef {
                 path: made.path.clone(),
                 branch: made.branch.clone(),
             };
+            // Write the checkout down before anything else can use it: a
+            // crash from here on leaves a ledger row the cleanup can find.
+            if let Err(error) = store.record_worktree(
+                ticket_id,
+                Some(&lease.attempt_key),
+                &space.path,
+                &worktree,
+                &ticket.project.base_branch,
+            ) {
+                let _ = deps
+                    .repos
+                    .delete_worktree(Path::new(&space.path), Path::new(&made.path))
+                    .await;
+                give_up(deps, ticket_id, &lease, None, &error.to_string());
+                return Err(EngineError::Other(error.to_string()));
+            }
             (made.path, made.branch, Some(worktree))
         }
         CheckoutMode::Shared => (
@@ -69,7 +137,7 @@ pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, 
         plan: false,
     };
     let chat_id = uuid::Uuid::new_v4().to_string();
-    deps.workspace.create_chat_hosted(
+    if let Err(error) = deps.workspace.create_chat_hosted(
         &chat_id,
         Some(&space.id),
         None,
@@ -78,13 +146,26 @@ pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, 
         Some(path.clone()),
         None,
         None,
-    )?;
+    ) {
+        give_up(deps, ticket_id, &lease, worktree.as_ref(), &error.to_string());
+        return Err(error);
+    }
     let _ = deps
         .workspace
         .rename_chat(&chat_id, &format!("{} · {}", ticket.id, ticket.title));
     let _ = deps.workspace.set_chat_branch(&chat_id, &branch);
 
-    store.set_ticket_dispatch(ticket_id, &chat_id, worktree.as_ref(), ticket.attempt)?;
+    if let Err(error) =
+        store.set_ticket_dispatch(ticket_id, &chat_id, worktree.as_ref(), ticket.attempt)
+    {
+        let _ = deps.workspace.delete_chat(&chat_id);
+        give_up(deps, ticket_id, &lease, worktree.as_ref(), &error.to_string());
+        return Err(EngineError::Other(error.to_string()));
+    }
+    // The lease now knows the worker, so recovery can tell "no worker was
+    // ever built" from "a worker may still be running".
+    store.attach_worker(&lease.attempt_key, &chat_id, lease::LEASE)?;
+
     let files = BotFiles::new(deps.bot.folder(&bot.folder));
     let packet = crate::bot::prompt::dispatch_packet(&bot, &ticket, &files, &path);
     // Queued before the status moves: a packet that never lands is a ticket
@@ -96,10 +177,15 @@ pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, 
         let _ = deps
             .workspace
             .delete_chat(&chat_id);
+        give_up(deps, ticket_id, &lease, worktree.as_ref(), &error.to_string());
         return Err(error);
     }
-    let ticket = store.set_ticket_status(ticket_id, TicketStatus::Running, None, "bot")?;
-    crate::bot::watcher::spawn(deps.clone(), ticket_id.to_string(), chat_id.clone());
+    crate::bot::watcher::spawn(
+        deps.clone(),
+        ticket_id.to_string(),
+        chat_id.clone(),
+        lease.attempt_key.clone(),
+    );
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,
         ticket_id: ticket_id.to_string(),
@@ -110,10 +196,36 @@ pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, 
             "chatId": chat_id,
             "worktree": worktree.as_ref().map(|w| w.path.clone()),
             "branch": branch,
+            "attemptKey": lease.attempt_key,
+            "eventId": event_id,
         }),
     })?;
     deps.bot.notify();
-    Ok(ticket)
+    let ticket = store
+        .ticket(ticket_id)?
+        .ok_or_else(|| EngineError::Other(format!("ticket {ticket_id} vanished mid-dispatch")))?;
+    Ok(DispatchOutcome::Started(ticket))
+}
+
+/// The dispatch could not happen: let the ticket go back to the queue and
+/// release the lease, so recovery does not trip over it later.
+fn give_up(
+    deps: &BotDeps,
+    ticket_id: &str,
+    lease: &DispatchLease,
+    worktree: Option<&WorktreeRef>,
+    reason: &str,
+) {
+    let store = deps.bot.store();
+    // The worktree, if one was made, is remembered on the ticket even now:
+    // the cleanup has to be able to find it.
+    if worktree.is_some()
+        && let Ok(Some(ticket)) = store.ticket(ticket_id)
+    {
+        let _ = store.set_ticket_dispatch(ticket_id, "", worktree, ticket.attempt);
+    }
+    let _ = store.end_dispatch(&lease.attempt_key, DISPATCH_FAILED);
+    let _ = note_failure(deps, ticket_id, reason);
 }
 
 /// The branch leaf for a ticket: `tk-12-login-timeout`.
@@ -194,6 +306,8 @@ mod tests {
     fn worker_slug_names_the_ticket_and_its_branch_is_readable() {
         assert_eq!(worker_slug(&ticket(12, "Login timeout")), "tk-12-login-timeout");
         assert_eq!(worker_slug(&ticket(3, "改登录超时")), "tk-3-gai-deng-lu-chao-shi");
-        assert_eq!(worker_slug(&ticket(4, "!!!")), "tk-4");
+        // `folder_slug` falls back to "bot" when a title has nothing
+        // slug-worthy in it, so the branch keeps that word.
+        assert_eq!(worker_slug(&ticket(4, "!!!")), "tk-4-bot");
     }
 }

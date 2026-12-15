@@ -114,6 +114,7 @@ pub fn dispatch_packet(bot: &Bot, ticket: &Ticket, files: &BotFiles, cwd: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_bot::MemoryLine;
     use nia_proto::{BotPolicy, HarnessId};
 
     fn bot_at(files: &BotFiles) -> Bot {

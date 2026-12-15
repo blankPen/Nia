@@ -29,4 +29,8 @@ pub use model::{
 };
 pub use project::{ProjectCandidate, ProjectResolution};
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
-pub use store::{BotStore, StoreError, LEDGER_FILE};
+pub use store::{
+    BotStore, BotWorktree, DispatchLease, Recovery, StoreError, DISPATCH_CLAIMED,
+    DISPATCH_DISPATCHED, DISPATCH_FAILED, DISPATCH_FINISHED, DISPATCH_LOST, DISPATCH_RELEASED,
+    LEDGER_FILE, WORKTREE_ACTIVE, WORKTREE_CLEANED, WORKTREE_PENDING_CLEANUP,
+};
