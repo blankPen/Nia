@@ -7,8 +7,8 @@
 
 pub use nia_proto::bot::{
     Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, ProjectBinding, Ticket,
-    TicketEvent, TicketStatus, TicketSummary, WorktreeRef, DEFAULT_MAX_CONCURRENT_TICKETS,
-    DEFAULT_MAX_OPEN_TICKETS, MAX_CONCURRENT_TICKETS_LIMIT,
+    TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef,
+    DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_MAX_OPEN_TICKETS, MAX_CONCURRENT_TICKETS_LIMIT,
 };
 
 use chrono::{DateTime, Utc};
@@ -42,6 +42,8 @@ pub struct NewTicket {
     pub request: String,
     pub project: ProjectBinding,
     pub requester: Option<String>,
+    /// How much evidence closing needs; fixed when the ticket is opened.
+    pub completion_policy: TicketCompletionPolicy,
 }
 
 impl NewTicket {
@@ -84,6 +86,7 @@ mod tests {
                 max_concurrent: None,
             },
             requester: None,
+            completion_policy: TicketCompletionPolicy::WorkerReport,
         };
         let line = ticket.summary_line();
         assert!(line.starts_with("把登录超时改成 30 秒"));

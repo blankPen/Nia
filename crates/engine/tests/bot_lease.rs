@@ -122,6 +122,7 @@ fn open_ticket(core: &EngineCore, bot_id: &str, title: &str) -> String {
             request: "please".into(),
             project: bot.projects[0].clone(),
             requester: None,
+            completion_policy: Default::default(),
         })
         .unwrap()
         .id

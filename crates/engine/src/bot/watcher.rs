@@ -10,8 +10,10 @@
 //! lets its lease run out, and a lease that ran out is a stale attempt that
 //! recovery can act on.
 
-use nia_proto::agent::DoneStatus;
-use nia_proto::bot::{Need, NeedKind, TicketStatus};
+use std::collections::HashMap;
+
+use nia_proto::agent::{DoneStatus, ToolCall};
+use nia_proto::bot::{Need, NeedKind, TicketResult, TicketStatus};
 use crate::JournaledEvent;
 use nia_proto::AgentEvent;
 use tokio::sync::broadcast;
@@ -40,6 +42,77 @@ enum Watched {
     Finished,
 }
 
+/// What the worker has left behind so far, read off its own event stream.
+///
+/// The stream is the only place the evidence lives — harnesses rarely fill in
+/// `Done.result`, so the text it wrote, the commands it ran and the files it
+/// touched are gathered here as they go by.
+#[derive(Default)]
+struct Evidence {
+    text: String,
+    commands: Vec<String>,
+    checks: Vec<String>,
+    changed_files: Vec<String>,
+    /// Command by tool-call id, so a ToolResult can be attributed to it.
+    running: HashMap<String, String>,
+}
+
+impl Evidence {
+    fn observe(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::TextDelta { text } => self.text.push_str(text),
+            AgentEvent::ToolCall { id, call } => match call {
+                ToolCall::Exec { command } => {
+                    if !self.commands.contains(command) {
+                        self.commands.push(command.clone());
+                    }
+                    self.running.insert(id.clone(), command.clone());
+                }
+                ToolCall::WriteFile { path, .. }
+                | ToolCall::EditFile { path, .. }
+                | ToolCall::ApplyPatch { path: Some(path) } => {
+                    if !self.changed_files.contains(path) {
+                        self.changed_files.push(path.clone());
+                    }
+                }
+                _ => {}
+            },
+            AgentEvent::ToolResult {
+                id,
+                is_error,
+                exit_code,
+                ..
+            } => {
+                if let Some(command) = self.running.remove(id) {
+                    let passed = !is_error && exit_code.map_or(true, |code| code == 0);
+                    if passed && !self.checks.iter().any(|check| check.contains(&command)) {
+                        self.checks.push(format!("{command}: passed"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The auditable result: what the worker said, plus what it did.
+    fn into_result(&self, ticket: &nia_proto::bot::Ticket, report: Option<&str>) -> TicketResult {
+        let summary = report
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.text.trim().to_string());
+        TicketResult {
+            summary: truncate(&summary, 4000),
+            changed_files: self.changed_files.clone(),
+            worktree: ticket.worktree.as_ref().map(|worktree| worktree.path.clone()),
+            branch: ticket.worktree.as_ref().map(|worktree| worktree.branch.clone()),
+            commands: self.commands.clone(),
+            checks: self.checks.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 /// Follow one worker chat until it finishes.
 ///
 /// The replay a subscribe returns is the chat's history — already handled by
@@ -57,6 +130,10 @@ pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String, attempt_key: Str
                 return;
             }
         };
+        let mut evidence = Evidence::default();
+        for event in &replay {
+            evidence.observe(&event.event);
+        }
         let start = replay.last().map(|event| event.seq).unwrap_or(0);
         let mut ticker = tokio::time::interval(lease::HEARTBEAT);
         // The first tick is due at once; the lease was just taken.
@@ -95,7 +172,8 @@ pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String, attempt_key: Str
                     if event.seq <= start {
                         continue;
                     }
-                    match apply(&deps, &ticket_id, &chat_id, &attempt_key, &event) {
+                    evidence.observe(&event.event);
+                    match apply(&deps, &ticket_id, &chat_id, &attempt_key, &event, &evidence) {
                         Watched::Finished => break,
                         Watched::Interrupted => {
                             interrupted_at = Some(tokio::time::Instant::now());
@@ -157,8 +235,9 @@ fn apply(
     chat_id: &str,
     attempt_key: &str,
     event: &JournaledEvent,
+    evidence: &Evidence,
 ) -> Watched {
-    let watched = apply_event(deps, ticket_id, chat_id, attempt_key, event);
+    let watched = apply_event(deps, ticket_id, chat_id, attempt_key, event, evidence);
     deps.bot.notify();
     watched
 }
@@ -169,6 +248,7 @@ fn apply_event(
     chat_id: &str,
     attempt_key: &str,
     event: &JournaledEvent,
+    evidence: &Evidence,
 ) -> Watched {
     let store = deps.bot.store();
     // A ticket the person closed stays closed: a late question from a worker
@@ -233,20 +313,34 @@ fn apply_event(
         } => {
             match status {
                 DoneStatus::Completed => {
-                    // The Bot may already have closed this ticket from its own
-                    // reading of the worker; only an open ticket moves here.
-                    let open = store
+                    // The worker finishing is evidence, not the verdict: the
+                    // result it left is gathered off its stream and written to
+                    // the ledger. Under `worker-report` the ticket may close
+                    // with it; a stricter policy keeps the ticket open until
+                    // its own threshold is met (a passing check, a person).
+                    if let Some(ticket) = store
                         .ticket(ticket_id)
                         .ok()
                         .flatten()
-                        .is_some_and(|ticket| !ticket.status.is_closed());
-                    if open {
-                        let _ = store.set_ticket_status(
-                            ticket_id,
-                            TicketStatus::Done,
-                            None,
-                            "worker",
-                        );
+                        .filter(|ticket| !ticket.status.is_closed())
+                    {
+                        let outcome = evidence.into_result(&ticket, result.as_deref());
+                        if !outcome.is_empty() {
+                            if let Err(error) =
+                                store.complete_ticket(ticket_id, &outcome, "worker")
+                            {
+                                // The policy wants more than the worker gave
+                                // (a check that passed, a person's word). Keep
+                                // the evidence so the Bot can still decide.
+                                if let Err(error) =
+                                    store.record_result(ticket_id, &outcome, "worker")
+                                {
+                                    tracing::warn!(target: "nia::bot", %ticket_id, %error, "watch: result");
+                                } else {
+                                    tracing::info!(target: "nia::bot", %ticket_id, %error, "watch: result recorded, ticket left open");
+                                }
+                            }
+                        }
                     }
                     crate::bot::reporter::report_result(deps, ticket_id, chat_id, result.as_deref());
                     let _ = store.end_dispatch(attempt_key, nia_bot::DISPATCH_FINISHED);

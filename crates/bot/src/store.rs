@@ -14,8 +14,8 @@ use std::sync::Mutex;
 use chrono::{DateTime, TimeZone, Utc};
 use nia_proto::agent::{AccessMode, HarnessId, SandboxLevel};
 use nia_proto::bot::{
-    Bot, BotPolicy, CheckoutMode, InboxItem, Need, NeedKind, ProjectBinding, Ticket, TicketEvent,
-    TicketStatus, TicketSummary, WorktreeRef,
+    Bot, BotPolicy, CheckoutMode, InboxItem, Need, NeedKind, ProjectBinding, Ticket,
+    TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -498,6 +498,18 @@ impl BotStore {
             if current.status == status {
                 return Ok(current);
             }
+            // `done` is auditable: it may only be reached once the ticket
+            // carries a result, and the result has to satisfy the ticket's
+            // completion policy. A worker or a person records one first, or
+            // closes through `complete_ticket` which writes the two together.
+            if status == TicketStatus::Done {
+                crate::completion::check_completion(
+                    current.completion_policy,
+                    current.result.as_ref(),
+                    actor,
+                )
+                .map_err(StoreError::Invalid)?;
+            }
             let action = crate::state::TicketAction::Block(
                 need.clone().unwrap_or(Need {
                     kind: NeedKind::Input,
@@ -568,6 +580,87 @@ impl BotStore {
                 read_ticket_row,
             )
             .map_err(Into::into)
+        })
+    }
+
+    /// Record the auditable result a worker left, without moving the ticket.
+    /// The Bot reads this back before deciding whether to close.
+    pub fn record_result(
+        &self,
+        ticket_id: &str,
+        result: &TicketResult,
+        actor: &str,
+    ) -> Result<Ticket> {
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            write_result(&transaction, ticket_id, result)?;
+            insert_event(
+                &transaction,
+                &TicketEvent {
+                    id: 0,
+                    ticket_id: ticket_id.to_string(),
+                    at: Utc::now(),
+                    kind: "artifact".into(),
+                    actor: actor.to_string(),
+                    data: serde_json::json!({ "result": result }),
+                },
+            )?;
+            transaction.commit()?;
+            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .map_err(StoreError::from)
+        })
+    }
+
+    /// Record a result and close the ticket as `done` in the same transaction.
+    /// Either both land or neither does — the audit trail must never show a
+    /// `done` without its result, nor a result half-written on a closed ticket.
+    pub fn complete_ticket(
+        &self,
+        ticket_id: &str,
+        result: &TicketResult,
+        actor: &str,
+    ) -> Result<Ticket> {
+        self.with(|conn| {
+            let current = conn
+                .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .optional()?
+                .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))?;
+            crate::completion::check_completion(
+                current.completion_policy,
+                Some(result),
+                actor,
+            )
+            .map_err(StoreError::Invalid)?;
+            crate::state::transition(current.status, &crate::state::TicketAction::Finish)
+                .map_err(|error: TransitionError| StoreError::Invalid(error.to_string()))?;
+            let transaction = conn.transaction()?;
+            write_result(&transaction, ticket_id, result)?;
+            let now = Utc::now();
+            transaction.execute(
+                "UPDATE tickets SET status = 'done', need_kind = NULL, need_note = NULL,
+                     need_question = NULL, need_options = NULL, updated_at = ?2,
+                     closed_at = COALESCE(closed_at, ?3)
+                 WHERE id = ?1",
+                params![ticket_id, now.timestamp(), now.timestamp()],
+            )?;
+            insert_event(
+                &transaction,
+                &TicketEvent {
+                    id: 0,
+                    ticket_id: ticket_id.to_string(),
+                    at: now,
+                    kind: "status".into(),
+                    actor: actor.to_string(),
+                    data: serde_json::json!({
+                        "from": current.status.as_str(),
+                        "to": "done",
+                        "result": result,
+                    }),
+                },
+            )?;
+            transaction.commit()?;
+            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .map_err(StoreError::from)
         })
     }
 
@@ -1407,6 +1500,8 @@ fn prepare(conn: &Connection) -> Result<()> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             closed_at INTEGER,
+            result TEXT,
+            completion_policy TEXT NOT NULL DEFAULT 'worker-report',
             UNIQUE (bot_id, number)
         );
         CREATE INDEX IF NOT EXISTS idx_tickets_bot ON tickets(bot_id, status, updated_at DESC);
@@ -1478,6 +1573,32 @@ fn prepare(conn: &Connection) -> Result<()> {
             bot_id UNINDEXED, line_id UNINDEXED, text, topic UNINDEXED
         );",
     )?;
+    // A ledger opened before the result columns existed still opens: add the
+    // columns it is missing so reads never trip over an absent column.
+    ensure_ticket_result_columns(conn)?;
+    Ok(())
+}
+
+/// Add `result` and `completion_policy` to a `tickets` table that predates
+/// them. `CREATE TABLE IF NOT EXISTS` only lays out fresh tables; an existing
+/// one is patched here, column by column, so the migration stays additive.
+fn ensure_ticket_result_columns(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(tickets)")?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    if !columns.iter().any(|name| name == "result") {
+        conn.execute("ALTER TABLE tickets ADD COLUMN result TEXT", [])?;
+    }
+    if !columns.iter().any(|name| name == "completion_policy") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN completion_policy TEXT NOT NULL DEFAULT 'worker-report'",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -1581,6 +1702,15 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
         closed_at: row.get::<_, Option<i64>>("closed_at")?.map(timestamp),
+        // These two columns exist only after the additive migration, so a
+        // pre-result ledger reads them as `None` / the default policy.
+        result: read_result(row.get::<_, Option<String>>("result").ok().flatten()),
+        completion_policy: row
+            .get::<_, Option<String>>("completion_policy")
+            .ok()
+            .flatten()
+            .and_then(|policy| TicketCompletionPolicy::from_str_lossy(&policy))
+            .unwrap_or_default(),
     })
 }
 
@@ -1633,9 +1763,9 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
         "INSERT INTO tickets (id, number, bot_id, title, brief, done_means, request,
              status, need_kind, need_note, need_question, need_options,
              space_id, alias, base_branch, checkout, instructions, project_max_concurrent,
-             attempt, created_at, updated_at)
+             attempt, created_at, updated_at, completion_policy)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', NULL, NULL, NULL, NULL,
-             ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14)",
+             ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14, ?15)",
         params![
             id,
             number,
@@ -1651,6 +1781,7 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
             new.project.instructions,
             new.project.max_concurrent,
             now.timestamp(),
+            new.completion_policy.as_str(),
         ],
     )?;
     let event = TicketEvent {
@@ -1679,6 +1810,25 @@ fn insert_event(conn: &Connection, event: &TicketEvent) -> Result<i64> {
         ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Persist a ticket's result as one JSON column. An empty `result` is refused
+/// by the callers, not here — this writes whatever it is given.
+fn write_result(conn: &Connection, ticket_id: &str, result: &TicketResult) -> Result<()> {
+    conn.execute(
+        "UPDATE tickets SET result = ?2 WHERE id = ?1",
+        params![
+            ticket_id,
+            serde_json::to_string(result).unwrap_or_else(|_| "{}".into()),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Deserialize a ticket's result column. A `NULL` (or malformed) column is the
+/// same thing as "no result yet".
+fn read_result(json: Option<String>) -> Option<TicketResult> {
+    json.and_then(|text| serde_json::from_str(&text).ok())
 }
 
 fn timestamp(seconds: i64) -> DateTime<Utc> {
@@ -1748,6 +1898,7 @@ mod tests {
                 max_concurrent: None,
             },
             requester: Some("owner".into()),
+            completion_policy: TicketCompletionPolicy::WorkerReport,
         }
     }
 
@@ -1819,9 +1970,16 @@ mod tests {
             .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
             .unwrap();
         assert_eq!(running.status, TicketStatus::Running);
-        // Straight to done is allowed from running (the Bot decides).
+        // Done now needs a result; complete_ticket writes the two together.
         let done = store
-            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .complete_ticket(
+                "tk-1",
+                &TicketResult {
+                    summary: "finished".into(),
+                    ..Default::default()
+                },
+                "bot",
+            )
             .unwrap();
         assert!(done.closed_at.is_some());
         // A finished ticket stays finished.
@@ -2246,7 +2404,14 @@ mod tests {
             .unwrap()
             .expect("the ticket is claimable");
         store
-            .set_ticket_status(&ticket_id, TicketStatus::Done, None, "worker")
+            .complete_ticket(
+                &ticket_id,
+                &TicketResult {
+                    summary: "finished".into(),
+                    ..Default::default()
+                },
+                "worker",
+            )
             .unwrap();
         let orphans = store.orphan_worktrees().unwrap();
         assert_eq!(orphans.len(), 1);
@@ -2272,5 +2437,223 @@ mod tests {
         store.set_worktree_state("/tmp/wt/tk-1", WORKTREE_CLEANED).unwrap();
         assert!(store.worktrees(Some(WORKTREE_ACTIVE)).unwrap().is_empty());
         assert_eq!(store.worktrees(Some(WORKTREE_CLEANED)).unwrap().len(), 1);
+    }
+
+    fn full_result() -> TicketResult {
+        TicketResult {
+            summary: "改好了，测试通过".into(),
+            changed_files: vec!["crates/bot/src/store.rs".into()],
+            worktree: Some("/wt/tk-1".into()),
+            branch: Some("nia/tk-1-one".into()),
+            commands: vec!["cargo test -p nia-bot".into()],
+            checks: vec!["scripts/dev.sh affected".into()],
+            artifacts: vec!["target/debug".into()],
+            commit: Some("abc123def".into()),
+            pull_request: Some("https://example.invalid/nia/pull/1".into()),
+        }
+    }
+
+    #[test]
+    fn done_is_refused_without_a_result() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let error = store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .unwrap_err();
+        assert!(error.to_string().contains("needs a result"), "{error}");
+        // Still running — the refusal didn't move it.
+        assert_eq!(
+            store.ticket("tk-1").unwrap().unwrap().status,
+            TicketStatus::Running
+        );
+    }
+
+    #[test]
+    fn a_recorded_result_round_trips_with_every_field() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let recorded = store.record_result("tk-1", &full_result(), "worker").unwrap();
+        // Recording does not close the ticket.
+        assert_eq!(recorded.status, TicketStatus::Running);
+        assert_eq!(recorded.result, Some(full_result()));
+        assert_eq!(store.ticket("tk-1").unwrap().unwrap().result, Some(full_result()));
+    }
+
+    #[test]
+    fn complete_ticket_writes_result_and_done_atomically() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        // Sabotage the status write so the result write must roll back too.
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_done BEFORE UPDATE OF status ON tickets
+                 WHEN NEW.status = 'done' BEGIN
+                     SELECT RAISE(ABORT, 'injected failure');
+                 END;",
+            )
+            .unwrap();
+        let error = store.complete_ticket("tk-1", &full_result(), "bot").unwrap_err();
+        assert!(error.to_string().contains("injected"), "{error}");
+        let read = store.ticket("tk-1").unwrap().unwrap();
+        assert_eq!(read.status, TicketStatus::Running);
+        assert_eq!(read.result, None);
+    }
+
+    #[test]
+    fn a_result_survives_a_reopen() {
+        let path = std::env::temp_dir().join(format!(
+            "nia-bot-result-reopen-{}.sqlite3",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let store = BotStore::open(&path).unwrap();
+            store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+            store.create_ticket(&ticket("one")).unwrap();
+            store
+                .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+                .unwrap();
+            store.record_result("tk-1", &full_result(), "worker").unwrap();
+        }
+        let store = BotStore::open(&path).unwrap();
+        let read = store.ticket("tk-1").unwrap().unwrap();
+        assert_eq!(read.result, Some(full_result()));
+        assert_eq!(read.completion_policy, TicketCompletionPolicy::WorkerReport);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_pre_result_ledger_opens_and_reads_defaults() {
+        let path = std::env::temp_dir().join(format!(
+            "nia-bot-old-ledger-{}.sqlite3",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tickets (
+                    id TEXT PRIMARY KEY,
+                    number INTEGER NOT NULL,
+                    bot_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    brief TEXT NOT NULL DEFAULT '',
+                    done_means TEXT NOT NULL DEFAULT '',
+                    request TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    need_kind TEXT,
+                    need_note TEXT,
+                    need_question TEXT,
+                    need_options TEXT,
+                    space_id TEXT NOT NULL,
+                    alias TEXT NOT NULL,
+                    base_branch TEXT NOT NULL,
+                    checkout TEXT NOT NULL DEFAULT 'worktree',
+                    instructions TEXT NOT NULL DEFAULT '',
+                    project_max_concurrent INTEGER,
+                    worker_chat_id TEXT,
+                    worktree_path TEXT,
+                    worktree_branch TEXT,
+                    attempt INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    closed_at INTEGER,
+                    UNIQUE (bot_id, number)
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tickets (id, number, bot_id, title, status, space_id, alias, base_branch, created_at, updated_at)
+                 VALUES ('tk-1', 1, 'bot_1', 'old', 'running', 'space_1', 'nia', 'main', 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = BotStore::open(&path).unwrap();
+        let read = store.ticket("tk-1").unwrap().unwrap();
+        assert_eq!(read.result, None);
+        assert_eq!(read.completion_policy, TicketCompletionPolicy::WorkerReport);
+        // An old row without a result still cannot be talked into done.
+        assert!(store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_command_pass_ticket_wants_a_check_that_ran() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let mut new = ticket("one");
+        new.completion_policy = TicketCompletionPolicy::CommandPass;
+        let created = store.create_ticket(&new).unwrap();
+        assert_eq!(created.completion_policy, TicketCompletionPolicy::CommandPass);
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let mut result = full_result();
+        result.checks.clear();
+        let error = store.complete_ticket("tk-1", &result, "worker").unwrap_err();
+        assert!(error.to_string().contains("passing check"), "{error}");
+        assert_eq!(
+            store.ticket("tk-1").unwrap().unwrap().status,
+            TicketStatus::Running
+        );
+        // The worker's evidence is kept even though the ticket stays open.
+        let recorded = store.record_result("tk-1", &result, "worker").unwrap();
+        assert_eq!(recorded.status, TicketStatus::Running);
+        assert_eq!(recorded.result, Some(result));
+        let error = store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .unwrap_err();
+        assert!(error.to_string().contains("passing check"), "{error}");
+        // Once a check passed, the ticket may close.
+        let closed = store.complete_ticket("tk-1", &full_result(), "worker").unwrap();
+        assert_eq!(closed.status, TicketStatus::Done);
+        assert_eq!(closed.result, Some(full_result()));
+    }
+
+    #[test]
+    fn a_human_review_ticket_wants_a_person() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let mut new = ticket("one");
+        new.completion_policy = TicketCompletionPolicy::HumanReview;
+        store.create_ticket(&new).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let error = store.complete_ticket("tk-1", &full_result(), "worker").unwrap_err();
+        assert!(error.to_string().contains("person"), "{error}");
+        assert_eq!(
+            store.ticket("tk-1").unwrap().unwrap().status,
+            TicketStatus::Running
+        );
+        store.record_result("tk-1", &full_result(), "worker").unwrap();
+        let error = store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .unwrap_err();
+        assert!(error.to_string().contains("person"), "{error}");
+        // A person may accept the result.
+        let closed = store
+            .set_ticket_status("tk-1", TicketStatus::Done, None, "owner")
+            .unwrap();
+        assert_eq!(closed.status, TicketStatus::Done);
+        assert_eq!(closed.result, Some(full_result()));
     }
 }
