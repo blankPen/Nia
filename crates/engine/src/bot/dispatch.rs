@@ -309,8 +309,8 @@ mod tests {
     fn worker_slug_names_the_ticket_and_its_branch_is_readable() {
         assert_eq!(worker_slug(&ticket(12, "Login timeout")), "tk-12-login-timeout");
         assert_eq!(worker_slug(&ticket(3, "改登录超时")), "tk-3-gai-deng-lu-chao-shi");
-        // `folder_slug` falls back to "bot" when a title has nothing
-        // slug-worthy in it, so the branch keeps that word.
-        assert_eq!(worker_slug(&ticket(4, "!!!")), "tk-4-bot");
+        // `title_slug` has no fallback: a title with nothing slug-worthy
+        // in it leaves only the ticket number.
+        assert_eq!(worker_slug(&ticket(4, "!!!")), "tk-4");
     }
 }
