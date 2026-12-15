@@ -10,9 +10,9 @@
 //! (`PluginSend` → `PluginDeliver` → `WatchPluginChannel`).
 //!
 //! The pure parts live in submodules: [`manifest`], [`files`], [`signing`],
-//! [`status`] (state file + decision table), [`scan`], [`keys`],
-//! [`snapshot`], [`broker`], [`scaffold`]; [`templates`] stores whole-app
-//! templates for agents. This file does the IO around them.
+//! [`status`] (state file + decision table), [`scan`], [`snapshot`],
+//! [`broker`], [`scaffold`]; [`templates`] stores whole-app templates for
+//! agents. This file does the IO around them.
 
 pub mod agents;
 pub mod broker;
@@ -20,7 +20,6 @@ pub mod capability;
 pub mod files;
 pub mod guides;
 pub mod install;
-pub mod keys;
 mod lifecycle;
 pub mod manifest;
 pub mod package;
@@ -49,7 +48,6 @@ use tokio::sync::{mpsc, watch};
 use nia_rpc::{RpcError, RpcReply, methods, parse_params};
 
 use broker::{CallError, Slot, ToolAnswer, ToolBroker};
-use keys::{CachedKey, KeyCache, KeyDirectory};
 use manifest::MANIFEST_FILE;
 use scan::{Entry, Inspected};
 use signing::{SigCheck, SigningKey};
@@ -96,21 +94,9 @@ pub const MAX_CALL_BYTES: usize = 1024 * 1024;
 /// The author Nia's own plugins say they are across devices: never a
 /// key, so never the same as one.
 pub const BUILTIN_AUTHOR: &str = "nia";
-/// How often this device looks for signing keys added on the account's
-/// other devices, and rescans so authors looked up longer ago than
-/// `keys::CACHE_TTL_SECS` are looked up again (a key revoked elsewhere
-/// stops counting within the hour).
-const NEW_KEYS_EVERY: Duration = Duration::from_secs(15 * 60);
-/// A peer's word (`CheckPluginKey`) looks this device's key up at most this often.
-const OWN_KEY_CHECK_APART: Duration = Duration::from_secs(5);
-/// Until those checks can run (auth not ready, the edge not answering).
-const KEYS_RETRY: Duration = Duration::from_secs(30);
 
 const RESCAN_DEBOUNCE: Duration = Duration::from_millis(200);
 const RESIGN_DEBOUNCE: Duration = Duration::from_millis(300);
-/// A failed key lookup isn't retried sooner than this (sign-in resets it).
-const LOOKUP_RETRY: Duration = Duration::from_secs(5 * 60);
-const LOOKUP_NOW_TIMEOUT: Duration = Duration::from_secs(5);
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a device's windows watch another's service events per `@watch`,
 /// and how often this device renews its own while a window is open.
@@ -159,8 +145,6 @@ pub fn handles(method: &str) -> bool {
             | methods::PLUGIN_AGENTS
             | methods::SERVE_PLUGIN_AGENTS
             | methods::WATCH_PLUGIN_CHANNEL
-            | methods::PLUGIN_SIGNING_KEY
-            | methods::CHECK_PLUGIN_KEY
             | methods::LIST_TEMPLATES
             | methods::CREATE_TEMPLATE
             | methods::USE_TEMPLATE
@@ -186,7 +170,6 @@ const STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 /// (`DescribeElements`).
 pub const ELEMENTS_FILE: &str = ".elements.json";
 
-type AccountFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// Posts a plugin's notification: `(source, title, body, session)` → outcome.
 type NotifyFn = Arc<dyn Fn(&str, &str, &str, Option<&str>) -> String + Send + Sync>;
 /// This device's chats' and projects' folders (a service's `nia.folders`).
@@ -221,19 +204,11 @@ struct Inner {
     device_id: String,
     device_name: Mutex<String>,
     workspace: Mutex<Option<crate::WorkspaceHost>>,
-    directory: Mutex<Option<Arc<dyn KeyDirectory>>>,
-    /// Told when a directory is set or who is signed in may have changed:
-    /// key checks wait for both.
-    can_look_up: Arc<tokio::sync::Notify>,
     /// Scans of every plugin folder (tests).
     #[cfg(test)]
     scans: std::sync::atomic::AtomicUsize,
-    account: Mutex<Option<AccountFn>>,
     links: Mutex<Option<Arc<nia_rpc::LinkCache>>>,
     state: Mutex<State>,
-    cache: Mutex<KeyCache>,
-    lookup_failed: Mutex<HashMap<String, Instant>>,
-    lookups: Mutex<HashSet<String>>,
     entries: Mutex<Vec<Entry>>,
     scanned: AtomicBool,
     list_tx: watch::Sender<serde_json::Value>,
@@ -276,22 +251,7 @@ struct Inner {
     /// Plugin files on their way here from another of your devices
     /// (`StagePluginPackage`).
     uploads: Mutex<uploads::Uploads>,
-    /// The ticket of the sign-in just made (`Auth::step_up`), which
-    /// registering a new key needs.
-    step_up: Mutex<Option<StepUpFn>>,
-    /// Signing keys added on the account's other devices that this device
-    /// noticed (`PluginSigningKey`'s `new_keys`).
-    new_keys: Mutex<Vec<keys::KeyRow>>,
-    /// What the host says about the account's signing keys (a key added on
-    /// another device, this device's revoked): `{id, kind, words}`, carried
-    /// on the plugin list for the app's own strip, newest last.
-    key_notices: Mutex<Vec<serde_json::Value>>,
-    /// When this device's own key was last looked up on a peer's word
-    /// (`CheckPluginKey`): at most every few seconds.
-    own_key_checked: Mutex<Option<Instant>>,
 }
-
-type StepUpFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 #[derive(Deserialize)]
 struct IdParams {
@@ -497,7 +457,6 @@ impl Plugins {
         let plugins_dir = data_dir.join(PLUGINS_DIR);
         let storage = plugins_dir.join(".storage");
         let state = State::load(&plugins_dir);
-        let cache = KeyCache::load(data_dir);
         let empty = serde_json::json!({
             "dirs": {
                 "plugins": plugins_dir.display().to_string(),
@@ -514,16 +473,10 @@ impl Plugins {
                 device_id: device_id.to_owned(),
                 device_name: Mutex::new(crate::local_device_name(device_id)),
                 workspace: Mutex::new(None),
-                directory: Mutex::new(None),
-                can_look_up: Arc::new(tokio::sync::Notify::new()),
                 #[cfg(test)]
                 scans: Default::default(),
-                account: Mutex::new(None),
                 links: Mutex::new(None),
                 state: Mutex::new(state),
-                cache: Mutex::new(cache),
-                lookup_failed: Mutex::new(HashMap::new()),
-                lookups: Mutex::new(HashSet::new()),
                 entries: Mutex::new(Vec::new()),
                 scanned: AtomicBool::new(false),
                 list_tx,
@@ -549,10 +502,6 @@ impl Plugins {
                 watching: Mutex::new(HashSet::new()),
                 notifier: Mutex::new(None),
                 folders: Mutex::new(None),
-                step_up: Mutex::new(None),
-                new_keys: Mutex::new(Vec::new()),
-                key_notices: Mutex::new(Vec::new()),
-                own_key_checked: Mutex::new(None),
             }),
         };
         plugins.inner.services.set_hooks(Arc::new(ServiceHooks {
@@ -600,63 +549,12 @@ impl Plugins {
         &self.inner.plugins_dir
     }
 
-    /// Where key lookups and registration go (the edge, or a stand-in).
-    pub fn set_directory(&self, directory: Arc<dyn KeyDirectory>) {
-        *lock(&self.inner.directory) = Some(directory);
-        self.inner.can_look_up.notify_one();
-    }
-
-    /// Who is signed in (`None` = signed out). Key lookups are cached per account.
-    pub fn set_account(&self, account: impl Fn() -> Option<String> + Send + Sync + 'static) {
-        *lock(&self.inner.account) = Some(Arc::new(account));
-        self.inner.can_look_up.notify_one();
-    }
-
     pub fn set_workspace(&self, workspace: crate::WorkspaceHost) {
         *lock(&self.inner.workspace) = Some(workspace);
     }
 
     pub fn set_links(&self, links: Arc<nia_rpc::LinkCache>) {
         *lock(&self.inner.links) = Some(links);
-    }
-
-    /// Follow `auth`: the account for lookups, and on every identity change a
-    /// rescan (and key registration, where a directory can take it).
-    pub fn attach_auth(&self, auth: crate::Auth) {
-        let for_account = auth.clone();
-        self.set_account(move || for_account.user_id());
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let weak = Arc::downgrade(&self.inner);
-        let mut states = auth.watch_state();
-        let task = runtime.spawn(async move {
-            // Once for the account as it is now, then on every change.
-            let mut first = true;
-            loop {
-                if !std::mem::take(&mut first) && states.changed().await.is_err() {
-                    return;
-                }
-                let Some(inner) = weak.upgrade() else { return };
-                let plugins = Plugins { inner };
-                plugins.inner.can_look_up.notify_one();
-                lock(&plugins.inner.lookup_failed).clear();
-                plugins.settle_revokes().await;
-                plugins.register_key().await;
-                plugins.check_keys().await;
-                plugins.kick(Kick::Rescan);
-            }
-        });
-        lock(&self.inner.tasks).push(task);
-    }
-
-    fn account(&self) -> Option<String> {
-        let account = lock(&self.inner.account).clone();
-        account.and_then(|f| f())
-    }
-
-    fn directory(&self) -> Option<Arc<dyn KeyDirectory>> {
-        lock(&self.inner.directory).clone()
     }
 
     fn device_name(&self, device_id: &str) -> String {
@@ -690,7 +588,6 @@ impl Plugins {
             let _ = tokio::task::spawn_blocking(move || sweep_removed(&plugins_dir)).await;
             let watcher = this.clone();
             let _ = tokio::task::spawn_blocking(move || watcher.install_watch(tx)).await;
-            this.register_key().await;
             this.rescan().await;
         });
         // This device's windows' watches on other devices' services, renewed
@@ -720,30 +617,7 @@ impl Plugins {
                 }
             }
         });
-        let weak = Arc::downgrade(&self.inner);
-        // At start (as soon as auth and the edge answer: retried every
-        // half minute until they do), then every 15 minutes. Signed out (no
-        // account, or no directory to ask), nothing until that changes:
-        // there are no keys to look for and no lookups to renew, and a
-        // rescan each half minute only hashed every plugin folder again.
-        let can_look_up = self.inner.can_look_up.clone();
-        let new_keys = runtime.spawn(async move {
-            loop {
-                let Some(inner) = weak.upgrade() else { return };
-                let plugins = Plugins { inner };
-                if plugins.directory().is_none() || plugins.account().is_none() {
-                    drop(plugins);
-                    // (A change since the look left a permit: on at once.)
-                    can_look_up.notified().await;
-                    continue;
-                }
-                let checked = plugins.check_keys().await;
-                plugins.kick(Kick::Rescan);
-                drop(plugins);
-                tokio::time::sleep(if checked { NEW_KEYS_EVERY } else { KEYS_RETRY }).await;
-            }
-        });
-        lock(&self.inner.tasks).extend([worker, setup, renew, new_keys]);
+        lock(&self.inner.tasks).extend([worker, setup, renew]);
         self.spawn_update_checks();
     }
 
@@ -901,286 +775,24 @@ impl Plugins {
         }
     }
 
-    fn resign_all_own(&self) {
-        let own: Vec<String> = lock(&self.inner.state).own.iter().cloned().collect();
-        for id in own {
-            self.auto_resign(&id);
-        }
-    }
-
-    /// Register this device's key for the signed-in account (retried next
-    /// start, or next sign-in, when it fails).
-    async fn register_key(&self) {
-        if let Some(account) = self.account() {
-            self.register_key_as(&account).await;
-        }
-    }
-
-    /// [`Self::register_key`] in the background, when this device's key
-    /// isn't registered for the account signed in.
-    fn spawn_register(&self) {
-        let (Some(account), Ok(runtime)) = (self.account(), tokio::runtime::Handle::try_current()) else {
-            return;
-        };
-        let registered = signing::load_key(&self.inner.data_dir)
-            .is_some_and(|key| keys::Registration::load(&self.inner.data_dir).covers(&key.public(), &account));
-        if !registered {
-            let this = self.clone();
-            runtime.spawn(async move { this.register_key().await });
-        }
-    }
-
-    /// [`Self::register_key`] for `account` (a sign-in not yet announced).
-    async fn register_key_as(&self, account: &str) {
-        if let Some(directory) = self.directory() {
-            self.register_key_through(directory.as_ref(), account).await;
-        }
-    }
-
-    /// Register this device's key for `account` through `directory`.
-    async fn register_key_through(&self, directory: &dyn KeyDirectory, account: &str) {
-        let account = account.to_owned();
-        let step_up = lock(&self.inner.step_up).clone().and_then(|f| f());
-        match keys::ensure_registered(
-            &self.inner.data_dir,
-            directory,
-            &self.inner.device_id,
-            &account,
-            step_up.as_deref(),
-        )
-        .await
-        {
-            Ok(true) => {
-                let this = self.clone();
-                let _ = tokio::task::spawn_blocking(move || this.resign_all_own()).await;
-                self.kick(Kick::Rescan);
-            }
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, "plugins: signing key not registered yet"),
-        }
-    }
-
-    /// Revoke the keys owed a revoke on the account signed in now.
-    async fn settle_revokes(&self) {
-        if let (Some(directory), Some(account)) = (self.directory(), self.account()) {
-            keys::settle_revokes(&self.inner.data_dir, directory.as_ref(), &account).await;
-        }
-    }
-
-    /// Before signing out: this device's key revoked on the edge (or owed
-    /// a revoke when it can't be reached) and its private half deleted, so
-    /// nobody signs as this account with it again. (`SignOut`, with the
-    /// session still there to revoke with.)
-    pub async fn retire_signing_key(&self) {
-        let directory = self.directory();
-        keys::retire_key(&self.inner.data_dir, directory.as_deref(), self.account().as_deref()).await;
-        lock(&self.inner.new_keys).clear();
-    }
-
-    /// Look for signing keys added on the account's other devices since
-    /// last time; each is posted as a notice and kept for `PluginSigningKey`.
-    async fn look_for_new_keys(&self) -> bool {
-        let (Some(directory), Some(account)) = (self.directory(), self.account()) else {
-            return false;
-        };
-        match keys::new_keys_elsewhere(&self.inner.data_dir, directory.as_ref(), &self.inner.device_id, &account).await {
-            Ok(rows) => {
-                for row in &rows {
-                    let named = self.device_name(&row.device_id);
-                    let device = if named == row.device_id || named.trim().is_empty() { "another device".to_owned() } else { named };
-                    tracing::info!(device = %row.device_id, fingerprint = %row.fingerprint, "plugins: a new signing key on the account");
-                    self.key_notice(
-                        &format!("key-added:{}", row.key),
-                        "key_added",
-                        Some(&device),
-                        "A new signing key",
-                        &format!(
-                            "A new signing key was added to your account on {device}. If that wasn't you, revoke it in Settings → Account. (Fingerprint {}.)",
-                            row.fingerprint
-                        ),
-                    );
-                }
-                lock(&self.inner.new_keys).extend(rows);
-                true
-            }
-            Err(error) => {
-                tracing::info!(%error, "plugins: couldn't look for new signing keys yet");
-                false
-            }
-        }
-    }
-
-    /// Whether this device's key is still registered: one revoked from
-    /// another device (or gone from the edge) stops being yours at once. The
-    /// key is deleted, a fresh one made (registered with the next sign-in's
-    /// ticket), plugins it signed checked again like anyone's, your own
-    /// plugins re-signed and asked about again, and you're told.
-    async fn check_own_key(&self) -> bool {
-        let (Some(directory), Some(account)) = (self.directory(), self.account()) else {
-            return false;
-        };
-        let Some(key) = signing::load_key(&self.inner.data_dir).map(|k| k.public()) else {
-            return true;
-        };
-        let registered = keys::Registration::load(&self.inner.data_dir).covers(&key, &account);
-        *lock(&self.inner.own_key_checked) = Some(Instant::now());
-        let revoked = match directory.lookup(&key).await {
-            // Revoked on this account (whatever this device's file says).
-            Ok(keys::Lookup::Found { revoked: true, mine: true, .. }) => true,
-            // Registered here, and now gone or someone else's.
-            Ok(keys::Lookup::Found { mine: false, .. }) | Ok(keys::Lookup::Unknown) => registered,
-            Ok(keys::Lookup::Found { .. }) => false,
-            Err(error) => {
-                tracing::info!(%error, "plugins: couldn't check this device's signing key yet");
-                return false;
-            }
-        };
-        if revoked {
-            self.own_key_revoked(&key).await;
-        }
-        true
-    }
-
-    async fn own_key_revoked(&self, key: &str) {
-        tracing::warn!("plugins: this device's signing key was revoked elsewhere; making a new one");
-        // Revoked already: nothing to revoke, just never sign with it again.
-        signing::delete_key(&self.inner.data_dir);
-        let _ = std::fs::remove_file(self.inner.data_dir.join(keys::REGISTRATION_FILE));
-        let cached = {
-            let mut cache = lock(&self.inner.cache);
-            if let Some(account) = self.account() {
-                cache.0.insert(key.to_owned(), keys::CachedKey::from_lookup(&keys::Lookup::Unknown, &account, now_secs()));
-            }
-            cache.clone()
-        };
-        cached.save(&self.inner.data_dir);
-        // What runs outside their sandbox was allowed your own plugins as
-        // you: asked again (what stays inside it is kept).
-        let _ = self.update_state(|state| {
-            let own: Vec<String> = state.own.iter().cloned().collect();
-            for id in own {
-                if let Some(d) = state.decisions.get_mut(&id) {
-                    let inside = capability::inside_sandbox(&d.allowed_record());
-                    d.permissions.retain(|p| !capability::OUTSIDE_SANDBOX.contains(&p.as_str()));
-                    d.grants = Some(inside);
-                }
-            }
-        });
-        let this = self.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if signing::load_or_create_key(&this.inner.data_dir).is_ok() {
-                this.resign_all_own();
-            }
-        })
-        .await;
-        lock(&self.inner.new_keys).retain(|row| row.key != key);
-        let here = if cfg!(target_os = "macos") { "This Mac's" } else { "This device's" };
-        self.key_notice(
-            &format!("key-revoked:{key}"),
-            "own_key_revoked",
-            None,
-            "Signing key revoked",
-            &format!(
-                "{here} signing key was revoked from another device. Plugins it signed no longer count as yours; your own plugins' programs, services and other code-running powers wait for you to allow them again. Sign in again to register a new key."
-            ),
-        );
-        self.register_key().await;
-        self.kick(Kick::Rescan);
-    }
-
-    /// Tell `device` a key was revoked, so it checks its own now rather
-    /// than at its next regular check (best effort: offline, it checks then).
-    fn tell_key_revoked(&self, device: String) {
-        let (Some(links), Ok(runtime)) = (lock(&self.inner.links).clone(), tokio::runtime::Handle::try_current()) else {
-            return;
-        };
-        runtime.spawn(async move {
-            let told = tokio::time::timeout(DELIVER_TIMEOUT, async {
-                links.client(&device).await?.call(methods::CHECK_PLUGIN_KEY, serde_json::json!({})).await
-            })
-            .await;
-            if !matches!(told, Ok(Ok(_))) {
-                tracing::info!(%device, "plugins: couldn't tell the device its key was revoked; it checks on its own");
-            }
-        });
-    }
-
-    /// Said by the host (the app's toasts, from the plugin list, in its
-    /// own words from `kind` and `device`, the other device's name) and as
-    /// a desktop banner: once per `id`.
-    fn key_notice(&self, id: &str, kind: &str, device: Option<&str>, title: &str, words: &str) {
-        {
-            let mut notices = lock(&self.inner.key_notices);
-            if notices.iter().any(|n| n["id"] == id) {
-                return;
-            }
-            notices.push(serde_json::json!({ "id": id, "kind": kind, "device": device, "words": words }));
-            let excess = notices.len().saturating_sub(20);
-            notices.drain(..excess);
-        }
-        self.publish_list();
-        if let Some(notify) = lock(&self.inner.notifier).clone() {
-            notify("nia", title, words, None);
-        }
-    }
-
-    /// A peer said it revoked a key (`CheckPluginKey`): this device's own
-    /// looked up now, unless it was a moment ago.
-    async fn check_own_key_soon(&self) {
-        let recent = lock(&self.inner.own_key_checked).is_some_and(|at| at.elapsed() < OWN_KEY_CHECK_APART);
-        if !recent {
-            self.check_own_key().await;
-        }
-    }
-
-    /// The account's key checks: this device's own key's standing, and keys
-    /// added on other devices. Whether they could run (signed in, edge up).
-    async fn check_keys(&self) -> bool {
-        let own = self.check_own_key().await;
-        let others = self.look_for_new_keys().await;
-        own && others
-    }
-
     // ── Scanning ────────────────────────────────────────────────────────────
 
-    fn scan_blocking(&self) -> (Vec<Entry>, Vec<String>, bool) {
+    fn scan_blocking(&self) -> (Vec<Entry>, bool) {
         #[cfg(test)]
         self.inner.scans.fetch_add(1, Ordering::SeqCst);
         self.prune_state();
         let state = lock(&self.inner.state).clone();
-        let cache = lock(&self.inner.cache).clone();
-        let failed = lock(&self.inner.lookup_failed).clone();
         let own_key = signing::load_key(&self.inner.data_dir).map(|k| k.public());
-        let account = self.account();
-        let can_look_up = self.directory().is_some() && account.is_some();
-        let now = now_secs();
-        let mut owed = Vec::new();
         let mut entries: Vec<Entry> = scan::plugin_dirs(&self.inner.plugins_dir)
             .into_iter()
             .map(|dir| {
                 let inspected = scan::inspect(&dir, true);
                 let own = state.own.contains(&inspected.folder);
-                let author = match inspected.signature_author() {
-                    _ if own => Author::You,
-                    Ok(author) => author,
-                    Err(key) => {
-                        let gave_up = !can_look_up || failed.contains_key(&key);
-                        match keys::resolve_cached(
-                            &cache,
-                            &key,
-                            own_key.as_deref(),
-                            account.as_deref(),
-                            now,
-                            gave_up,
-                        ) {
-                            Ok(author) => author,
-                            Err(author) => {
-                                owed.push(key);
-                                author
-                            }
-                        }
-                    }
-                };
+                // Who made it, as far as the signature alone tells: this
+                // device's own, or someone else's. No directory to ask.
+                let mine = own
+                    || (own_key.is_some() && inspected.key() == own_key.as_deref());
+                let author = if mine { Author::You } else { Author::Other };
                 scan::entry(inspected, author, &state)
             })
             .collect();
@@ -1227,7 +839,7 @@ impl Plugins {
         }
         let keeps =
             lock(&self.inner.retention).sweep(&self.inner.plugins_dir, current, Instant::now());
-        (entries, owed, keeps)
+        (entries, keeps)
     }
 
     /// Forget own ids and decisions whose folder is gone (yours, or Nia's
@@ -1260,7 +872,7 @@ impl Plugins {
     pub async fn rescan(&self) {
         let _guard = self.inner.scan_lock.lock().await;
         let this = self.clone();
-        let Ok((entries, owed, keeps)) =
+        let Ok((entries, keeps)) =
             tokio::task::spawn_blocking(move || this.scan_blocking()).await
         else {
             return;
@@ -1270,7 +882,6 @@ impl Plugins {
         self.publish_list();
         self.publish_tools();
         self.sync_services();
-        self.spawn_lookups(owed);
         if keeps && !self.inner.sweep_scheduled.swap(true, Ordering::SeqCst) {
             let weak = Arc::downgrade(&self.inner);
             tokio::spawn(async move {
@@ -1292,14 +903,12 @@ impl Plugins {
     fn list_value(&self) -> serde_json::Value {
         let entries = lock(&self.inner.entries);
         let items: Vec<&scan::PluginItem> = entries.iter().map(|e| &e.item).collect();
-        let key_notices = lock(&self.inner.key_notices).clone();
         serde_json::json!({
             "dirs": {
                 "plugins": self.inner.plugins_dir.display().to_string(),
                 "templates": self.inner.data_dir.join(TEMPLATES_DIR).display().to_string(),
             },
             "plugins": items,
-            "key_notices": key_notices,
         })
     }
 
@@ -1354,82 +963,21 @@ impl Plugins {
         });
     }
 
-    fn spawn_lookups(&self, keys_owed: Vec<String>) {
-        let (Some(directory), Some(account)) = (self.directory(), self.account()) else {
-            return;
-        };
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        for key in keys_owed {
-            let recently_failed = lock(&self.inner.lookup_failed)
-                .get(&key)
-                .is_some_and(|at| at.elapsed() < LOOKUP_RETRY);
-            if recently_failed || !lock(&self.inner.lookups).insert(key.clone()) {
-                continue;
-            }
-            let this = self.clone();
-            let directory = directory.clone();
-            let account = account.clone();
-            runtime.spawn(async move {
-                this.look_up(directory.as_ref(), &key, &account).await;
-                lock(&this.inner.lookups).remove(&key);
-                this.kick(Kick::Rescan);
-            });
-        }
-    }
-
-    /// One lookup; the result lands in the cache (or the failure list).
-    async fn look_up(
-        &self,
-        directory: &dyn KeyDirectory,
-        key: &str,
-        account: &str,
-    ) -> Option<CachedKey> {
-        match directory.lookup(key).await {
-            Ok(lookup) => {
-                let entry = CachedKey::from_lookup(&lookup, account, now_secs());
-                let cache = {
-                    let mut cache = lock(&self.inner.cache);
-                    cache.0.insert(key.to_owned(), entry.clone());
-                    cache.clone()
-                };
-                cache.save(&self.inner.data_dir);
-                lock(&self.inner.lookup_failed).remove(key);
-                Some(entry)
-            }
-            Err(error) => {
-                tracing::debug!(%error, "plugins: key lookup failed");
-                lock(&self.inner.lookup_failed).insert(key.to_owned(), Instant::now());
-                None
-            }
-        }
-    }
-
-    /// Who signed with `key`, as the scan says it (own key, account, the
-    /// `plugin-keys.json` cache, the lookups given up on), without waiting:
-    /// a key still owed is looked up, so the next ask answers better. For a
-    /// template package's signer (plugins/template_packages.rs).
+    /// Who signed with `key`: this device's own key, or someone else's.
+    /// There is no directory to ask — nobody's name or account is known,
+    /// only the key itself, and a decision binds to that key.
     pub fn author_of(&self, key: &str) -> Author {
-        let cache = lock(&self.inner.cache).clone();
-        let own_key = signing::load_key(&self.inner.data_dir).map(|k| k.public());
-        let account = self.account();
-        let gave_up = self.directory().is_none()
-            || account.is_none()
-            || lock(&self.inner.lookup_failed).contains_key(key);
-        let resolved = keys::resolve_cached(&cache, key, own_key.as_deref(), account.as_deref(), now_secs(), gave_up);
-        if resolved.is_err() {
-            self.spawn_lookups(vec![key.to_owned()]);
+        let own = signing::load_key(&self.inner.data_dir).map(|k| k.public());
+        if own.as_deref() == Some(key) {
+            Author::You
+        } else {
+            Author::Other
         }
-        // What a template's install is decided by: stale or unchecked is
-        // Unknown, never the last author known.
-        keys::for_granting(resolved, gave_up)
     }
 
-    /// Who signed with `key`, waiting (briefly) on the edge if need be.
     /// `ListTemplates`' reply with who signed each template from someone
-    /// else (as known now), and the packages waiting for you, each with its
-    /// signer.
+    /// else (this device's own key, or another), and the packages waiting
+    /// for you, each with its signer.
     fn with_template_authors(&self, mut reply: serde_json::Value) -> serde_json::Value {
         let Some(list) = reply.get_mut("templates").and_then(|t| t.as_array_mut()) else {
             return reply;
@@ -1465,60 +1013,6 @@ impl Plugins {
             .collect();
         reply["pending"] = serde_json::json!(pending);
         reply
-    }
-
-    async fn resolve_now(&self, key: &str) -> Author {
-        let own_key = signing::load_key(&self.inner.data_dir).map(|k| k.public());
-        let account = self.account();
-        let cached = {
-            let cache = lock(&self.inner.cache);
-            keys::resolve_cached(
-                &cache,
-                key,
-                own_key.as_deref(),
-                account.as_deref(),
-                now_secs(),
-                false,
-            )
-        };
-        if let Ok(author) = cached {
-            return author;
-        }
-        let (Some(directory), Some(account)) = (self.directory(), account) else {
-            return Author::unknown(keys::COULD_NOT_CHECK);
-        };
-        match tokio::time::timeout(
-            LOOKUP_NOW_TIMEOUT,
-            self.look_up(directory.as_ref(), key, &account),
-        )
-        .await
-        {
-            Ok(Some(entry)) => entry.author(),
-            // Stale or offline: Unknown, never the last author known (a
-            // revoked key would keep passing for its owner).
-            _ => Author::unknown(keys::COULD_NOT_CHECK),
-        }
-    }
-
-    /// Whether `new` is another live key of the account that signed with
-    /// `old` ([`keys::same_account`]), asked of the edge now (never the
-    /// cache: a key revoked a minute ago mustn't take a plugin over).
-    /// Offline, signed out or slow: no.
-    pub(super) async fn same_account(&self, old: &str, new: &str) -> bool {
-        if old == new {
-            return false;
-        }
-        let (Some(directory), Some(account)) = (self.directory(), self.account()) else {
-            return false;
-        };
-        let look = |key: &str| {
-            let (directory, account, key) = (directory.clone(), account.clone(), key.to_owned());
-            async move { tokio::time::timeout(LOOKUP_NOW_TIMEOUT, self.look_up(directory.as_ref(), &key, &account)).await.ok().flatten() }
-        };
-        let (Some(old), Some(new)) = (look(old).await, look(new).await) else {
-            return false;
-        };
-        keys::same_account(&old, &new)
     }
 
     /// The plugin `id`: Nia's own when a folder of yours squats its id
@@ -1721,17 +1215,6 @@ impl Plugins {
                             .error
                             .unwrap_or_else(|| "It can't be turned on".into()),
                     ));
-                }
-                // Allowed for who made it as known now: a stale or offline
-                // lookup is Unknown, and what was shown must still hold.
-                if p.allow
-                    && !entry.item.own
-                    && !entry.item.builtin
-                    && let Some(key) = entry.key()
-                    && self.resolve_now(key).await != entry.item.author
-                {
-                    self.rescan().await;
-                    return Err(failed("Who made it couldn't be confirmed just now; review it again"));
                 }
                 let decision = entry.facts().record(p.allow);
                 self.update_state(|state| {
@@ -1961,9 +1444,6 @@ impl Plugins {
                 .await
                 .map_err(|_| failed("Couldn't sign it"))?
                 .map_err(failed)?;
-                // Signed with a key the edge doesn't know yet: registered
-                // now if a fresh sign-in's ticket is here (else at the next).
-                self.spawn_register();
                 match id {
                     Some(id) => {
                         self.rescan().await;
@@ -2331,82 +1811,6 @@ impl Plugins {
                 map["guide_summary"] = serde_json::json!(guides::PLUGINS_SUMMARY);
                 RpcReply::value(&map)
             }
-            methods::CHECK_PLUGIN_KEY => {
-                // Nothing in it is trusted: it only hastens the check.
-                let this = self.clone();
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move { this.check_own_key_soon().await });
-                }
-                RpcReply::value(&serde_json::json!({ "checking": true }))
-            }
-            methods::PLUGIN_SIGNING_KEY => {
-                // Settings → Account: the account's keys (`keys: true`), and
-                // revoking one (`revoke: <key>`; this device's own is also
-                // deleted here, and a fresh one made at the next sign-in).
-                #[derive(Deserialize, Default)]
-                struct KeyParams {
-                    #[serde(default)]
-                    keys: bool,
-                    #[serde(default)]
-                    revoke: Option<String>,
-                }
-                let p: KeyParams = parse_params(params)?;
-                if let Some(revoke) = p.revoke.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()) {
-                    let directory = self.directory().ok_or_else(|| failed("Sign in to revoke a key"))?;
-                    let own = signing::load_key(&self.inner.data_dir).map(|k| k.public());
-                    if own.as_deref() == Some(revoke.as_str()) {
-                        self.retire_signing_key().await;
-                    } else {
-                        // Whose device it's on, to tell it at once.
-                        let device = directory
-                            .keys_since(0)
-                            .await
-                            .ok()
-                            .and_then(|(rows, _)| rows.into_iter().find(|r| r.key == revoke).map(|r| r.device_id));
-                        directory.revoke(&revoke).await.map_err(|_| failed("Couldn't revoke it: the edge can't be reached"))?;
-                        if let Some(device) = device.filter(|d| !d.is_empty() && *d != self.inner.device_id) {
-                            self.tell_key_revoked(device);
-                        }
-                    }
-                    lock(&self.inner.new_keys).retain(|row| row.key != revoke);
-                    // Plugins it signed are checked again: no longer verified.
-                    lock(&self.inner.cache).0.remove(&revoke);
-                    self.kick(Kick::Rescan);
-                    return RpcReply::value(&serde_json::json!({ "revoked": revoke }));
-                }
-                let listed = if p.keys {
-                    let directory = self.directory().ok_or_else(|| failed("Sign in to see your keys"))?;
-                    let (rows, _) = directory.keys_since(0).await.map_err(|_| failed("Couldn't list your keys"))?;
-                    Some(rows)
-                } else {
-                    None
-                };
-                let data_dir = self.inner.data_dir.clone();
-                let key =
-                    tokio::task::spawn_blocking(move || signing::load_or_create_key(&data_dir))
-                        .await
-                        .map_err(|_| failed("Couldn't read this device's signing key"))?
-                        .map_err(failed)?;
-                let registered = self.account().is_some_and(|account| {
-                    keys::Registration::load(&self.inner.data_dir).covers(&key.public(), &account)
-                });
-                // Only the public half, ever: the private key never leaves
-                // the engine.
-                let new_keys = lock(&self.inner.new_keys).clone();
-                let mut reply = serde_json::json!({ "key": key.public(), "registered": registered, "new_keys": new_keys });
-                if let Some(rows) = listed {
-                    reply["keys"] = serde_json::json!(rows
-                        .iter()
-                        .map(|row| {
-                            let mut row_value = serde_json::json!(row);
-                            row_value["this_device"] = serde_json::json!(row.key == key.public());
-                            row_value["device_name"] = serde_json::json!(self.device_name(&row.device_id));
-                            row_value
-                        })
-                        .collect::<Vec<_>>());
-                }
-                RpcReply::value(&reply)
-            }
             method if lifecycle::handles(method) => self.lifecycle(method, params).await,
             _ => Err(RpcError::UnknownMethod(method.to_owned())),
         }
@@ -2428,19 +1832,18 @@ impl Plugins {
         let own = lock(&self.inner.state).own.contains(&inspected.folder)
             && std::fs::canonicalize(dir).ok()
                 == std::fs::canonicalize(self.inner.plugins_dir.join(&inspected.folder)).ok();
-        let author = match inspected.signature_author() {
-            _ if own => Author::You,
-            Ok(author) => author,
-            Err(key) => self.resolve_now(&key).await,
-        };
         let status = match (&inspected.error, &inspected.sig) {
             (Some(_), _) => "broken",
             (None, SigCheck::Unsigned) => "unsigned",
             (None, SigCheck::FilesDiffer | SigCheck::BadSignature) => "tampered",
             (None, SigCheck::Valid(_)) => "ok",
         };
-        let mut reply =
-            serde_json::json!({ "author": author, "status": status, "hash": inspected.hash });
+        let mut reply = serde_json::json!({
+            "signature": inspected.signature(),
+            "status": status,
+            "hash": inspected.hash,
+            "own": own,
+        });
         if let Some(error) = inspected.error {
             reply["error"] = serde_json::json!(error);
         }
@@ -2611,7 +2014,7 @@ impl Plugins {
         if size > MAX_SEND_BYTES {
             return outcome::TOO_BIG;
         }
-        if !self.same_author(&entry, p.author_key.as_deref()).await {
+        if !self.same_author(&entry, p.author_key.as_deref()) {
             return outcome::NOT_ALLOWED;
         }
         let from = self.sender(&p.from, p.unverified_from);
@@ -2633,25 +2036,20 @@ impl Plugins {
 
     /// Both sides have to be the same author, failing closed: Nia's own
     /// only with Nia's own; a signed one only with one signed by the same
-    /// key, or by a key of the same account (each looked up now: stale or
-    /// offline is Unknown, which matches nothing); unsigned only with
-    /// unsigned (the ids, already equal, are all there is).
-    async fn same_author(&self, entry: &Entry, there: Option<&str>) -> bool {
+    /// key; unsigned only with unsigned (the ids, already equal, are all
+    /// there is). Two keys of one account can't be told apart any more —
+    /// there is no directory to ask — so only the same key passes.
+    fn same_author(&self, entry: &Entry, there: Option<&str>) -> bool {
         let here = author_identity(entry);
-        let (here, there) = match (here.as_deref(), there) {
+        match (here.as_deref(), there) {
             (Some(BUILTIN_AUTHOR), there) | (there, Some(BUILTIN_AUTHOR)) => {
-                return entry.item.builtin && there == Some(BUILTIN_AUTHOR);
+                entry.item.builtin && there == Some(BUILTIN_AUTHOR)
             }
-            (None, None) => return true,
-            (Some(here), Some(there)) => (here.to_owned(), there.to_owned()),
+            (None, None) => true,
+            (Some(here), Some(there)) => here == there,
             // Exactly one side signed.
-            _ => return false,
-        };
-        if here == there {
-            return true;
+            _ => false,
         }
-        let (a, b) = futures::join!(self.resolve_now(&here), self.resolve_now(&there));
-        same_account(&a, &b)
     }
 }
 
@@ -2946,7 +2344,7 @@ impl Plugins {
             )
             .to_json();
         }
-        if !self.same_author(&entry, p.author_key.as_deref()).await {
+        if !self.same_author(&entry, p.author_key.as_deref()) {
             return Refusal::new(reason::OTHER_AUTHOR, format!("The {name} on {here} is someone else's plugin by the same name"))
                 .to_json();
         }
@@ -3156,7 +2554,7 @@ impl Plugins {
         {
             return Err(Refusal::new(reason::BAD_CALL, "That call's arguments are too big"));
         }
-        if !self.same_author(&entry, p.author_key.as_deref()).await {
+        if !self.same_author(&entry, p.author_key.as_deref()) {
             return Err(Refusal::new(
                 reason::OTHER_AUTHOR,
                 format!("The {name} on {here} is someone else's plugin by the same name"),
@@ -3200,18 +2598,6 @@ fn clamp_timeout(asked: Option<f64>) -> Duration {
     asked
         .filter(|s| s.is_finite() && *s > 0.0)
         .map_or(service::DEFAULT_TIMEOUT, |s| Duration::from_secs_f64(s).min(service::MAX_TIMEOUT))
-}
-
-/// Whether two resolved authors are the same account: this device's key
-/// and the account's other devices' keys are; two verified keys are when
-/// they have the same username. Unknown matches nothing.
-pub fn same_account(a: &Author, b: &Author) -> bool {
-    let mine = |x: &Author| matches!(x, Author::You | Author::Verified { mine: true, .. });
-    match (a, b) {
-        _ if mine(a) && mine(b) => true,
-        (Author::Verified { username: Some(x), .. }, Author::Verified { username: Some(y), .. }) => x == y,
-        _ => false,
-    }
 }
 
 /// What a device that isn't vouched for is called (`from`).
@@ -3271,8 +2657,6 @@ fn watch_stream(rx: watch::Receiver<serde_json::Value>) -> BoxStream<'static, se
 mod authority_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod identity_tests;
 #[cfg(test)]
 mod service_tests;
 #[cfg(test)]

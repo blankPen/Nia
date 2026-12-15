@@ -461,7 +461,8 @@ mod tests {
 
     /// A command an agent leaves running shows on its chat's row with its
     /// runtime's background processes: the person reads it (without taking
-    /// what the agent reads next) and stops it there; one that ends goes.    #[tokio::test]
+    /// what the agent reads next) and stops it there; one that ends goes.
+    #[tokio::test]
     async fn a_chat_shows_the_commands_its_agent_left_running() {
         let (_temp, core) = core().await;
         chat(&core, "free", "Free", "danger-full-access", "full-access").await;

@@ -216,7 +216,7 @@ local function matches(p: state.Item, q: string): boolean
 	if q == "" then
 		return true
 	end
-	local hay = string.lower(`{p.name} {p.description or ""} {words.author(p)}`)
+	local hay = string.lower(`{p.name} {p.description or ""}`)
 	return string.find(hay, q, 1, true) ~= nil
 end
 
@@ -226,7 +226,7 @@ local found = ui.computed(function(): { state.Item }
 	local mine = tab:get() == "yours"
 	local out: { state.Item } = {}
 	for _, p in state.shown:get() do
-		if (not mine or p.own or p.author.kind == "you") and matches(p, q) then
+		if (not mine or p.own) and matches(p, q) then
 			table.insert(out, p)
 		end
 	end
@@ -242,7 +242,7 @@ local function count(which: string): () -> number
 		end
 		local n = 0
 		for _, p in state.shown:get() do
-			if which == "installed" or p.own or p.author.kind == "you" then
+			if which == "installed" or p.own then
 				n += 1
 			end
 		end
@@ -438,10 +438,6 @@ local function row(p: state.Item, _i: number, now: State<any>): Node
 			end
 			return words.about(it)
 		end,
-		-- Who made it, on its own line.
-		byline = function(): string
-			return words.author(now:get())
-		end,
 		-- (Its icon from its device: the listing carries it.)
 		lead = words.tile(p, 32),
 		-- (Nia's own: what it's allowed, wrapped on a line of its own.)
@@ -453,7 +449,7 @@ local function row(p: state.Item, _i: number, now: State<any>): Node
 		detail_action = UpdateLink { now = now },
 		truncate = true,
 		-- Its version, centred on the row beside its controls; before it,
-		-- Unverified for one whose maker Nia can't vouch for.
+		-- Unverified for one that isn't signed.
 		control = ui.row {
 			gap = "$space.3",
 			items = "center",

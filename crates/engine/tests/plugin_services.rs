@@ -485,7 +485,8 @@ async fn one_device_installs_and_allows_a_plugin_on_another() {
     let item = listed(&a, Some("device-b"), "hello-devices").await.unwrap();
     assert_eq!(item["status"], "pending", "{item}");
     assert_eq!(item["ask"], json!(["commands", "service"]), "{item}");
-    assert_eq!(item["author"]["kind"], "unknown", "{item}");
+    assert_eq!(item["signature"], "signed", "{item}");
+    assert_eq!(item["claimable"], false, "{item}");
 
     // An agent on A can't mint a review on B, nor allow there.
     let refused = as_agent(&a, methods::REVIEW_PLUGIN, json!({ "targetDeviceId": "device-b", "id": item["id"], "hash": item["hash"] })).await;

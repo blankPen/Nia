@@ -9,7 +9,7 @@ Twelve plugins, each proving one thing Nia's plugins can do. They are **not buil
 | `keep-going` | Sending messages from a service with no window open (`messages.send`): when a chat's turn finishes and its reply ends with the line `[continue]`, it sends that chat "continue", as the composer would; a loop of its own is stopped at 16 in a row | `service`, `sessions.read`, `messages.read`, `messages.send` | you: sending messages is always asked, even for your own |
 | `checkout-status` | A service (`service.luau`, run headless by the engine on each device): a session row's menu asks the service on that session's device for its checkout's branch and changes (running that device's `git`), and agents get the same through a tool with no window open | `ui.add`, `sessions.read`, `files.read`, `service`, `commands` (`git`), `tools` | you, installed and allowed on each device that should answer |
 | `compact-sidebar` | Replacing a whole screen module (`ui.override` of `@app/screens/shell/sidebar`, wrapping `@app-original`) | `ui.replace` | you: loads once you've allowed `ui.replace` |
-| `focus` | A title-bar button (`nia.place` at `#titlebar-actions`) and a filtered sidebar (`sidebar.filter`) | `ui.add`, `ui.change` | another account: the consent sheet shows "Made by @…" |
+| `focus` | A title-bar button (`nia.place` at `#titlebar-actions`) and a filtered sidebar (`sidebar.filter`) | `ui.add`, `ui.change` | another account: the consent sheet says it isn't signed |
 | `notes-tool` | Luau tools agents call through Nia's MCP server (`count_words`, `open_chat`) | `tools`, `sessions.read` | you |
 | `ping` | A message between two of your devices, and back | `ui.add`, `devices` | you, installed on both devices |
 | `session-status` | A node placed in each chat's header that reads its session (`nia.need("session")`); placed where there's none, Settings says why | `ui.add`, `sessions.read` | you |
@@ -25,8 +25,8 @@ A plugin is a folder in `<data>/plugins/<id>/`:
 
 **Who made it.** The engine checks every plugin's signature against the account that owns the signing key.
 - **Signed by you:** it loads once you've allowed what it asks. After that, edits re-sign it automatically and load without asking, until it asks for something new.
-- **Signed by someone else:** it shows "Made by @username" and asks.
-- **Unsigned, or changed since it was signed:** it shows "Unknown author". An unsigned plugin you've allowed asks again after any edit.
+- **Signed by someone else:** it waits, and the sheet says it's signed without naming who.
+- **Unsigned, or changed since it was signed:** it shows "Unverified". An unsigned plugin you've allowed stops running after any edit.
 - **A program of its own for your agents** (`native`) always asks, even when it's yours.
 
 **Signing your own.** Use `nia plugin new <id>` (or New plugin in Settings → Plugins, or an agent's `create_plugin` tool), or `nia plugin sign <id>`. Either way, your plugins stay yours as you and your agents edit them.
@@ -39,7 +39,7 @@ A plugin is a folder in `<data>/plugins/<id>/`:
 - **Before it runs:** the signature is checked over every file first. Anyone else's waits until you allow what it asks; one signed by your own key turns on at once.
 - **Where it came from** is kept in its folder's `.source.json`. Nia checks there for updates, when Settings → Plugins opens and every few hours.
 - **A row with an update** says what the update adds to or drops from what the plugin asks, and has Update.
-- **An update must be signed by the same key**, or by another of your account's live keys (a new machine; it asks people again), or it's refused. One that asks for something new waits for you again.
+- **An update must be signed by the same key**; one signed by another key is someone else's and is refused. One that asks for something new waits for you again.
 - **Removing it** takes away its folder, its storage and everything it placed.
 
 ## Templates: Nia's whole interface, yours

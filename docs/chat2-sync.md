@@ -64,13 +64,20 @@ Stops new whales being born. No protocol changes; additive on the existing s2 ro
   whose journal is gone answers that the output isn't kept.
 
 **A2. Output sidecar.** *[PARKED 2026-08-10 (v0.1.30): product call — no R2
-uploads for now. The fold keeps small outputs inline (≤160 chars,
-fence-stripped) and summarizes big ones; full text survives only in the
-host's run journal. The machinery below (blob routes, `sidecar_payload`,
-`apply_sidecar_refs`, `upload_tool_sidecar`, UI upgrade path) is built,
-tested, and dormant — reintroduction is re-adding one call site in
-`sessions.rs`. M1's rebuild still returns sidecar payloads; the C3 cutover
-must decide their fate (upload or drop) before flipping `roomGen`.]* Full (still 4 KiB-capped at the harness boundary) outputs and
+uploads for now. REMOVED 2026-12-11: the uploader, its SQLite outbox
+(`sidecar_blobs`) and the `upload_tool_sidecar*` call sites are gone. A
+self-hosted relay serves no `/blob` route, so every upload answered 404 and
+retried forever; the fold keeps small outputs inline (≤160 chars,
+fence-stripped) and summarizes big ones, and the full text survives only in
+the host's local run journal. `ChatDocHandle::fetch_tool_blob` (GET
+`/blob/{chatId}/{partId}`) stays for blobs an older build uploaded to a Cloud
+edge. Reintroducing the sidecar means a relay route first (see Pending
+below), then the uploader again.]*
+
+**Pending (2026-12-11).** Tool-output full text is not shared across devices:
+the relay has no `/blob` route, so `outputRef` parts resolve only for blobs a
+Cloud edge already holds. Bringing it back needs a relay-side `/blob` route
+with the same owner auth, plus the uploader this change removed. Full (still 4 KiB-capped at the harness boundary) outputs and
 diffs go to R2 through a Worker route (no DO involvement — the `BLOBS` bucket already
 exists): `PUT/GET /blob/{chatId}/{partId}` , owner-auth via the existing Worker JWT
 check. Host uploads are debounced/batched per commit tick, fire-and-forget (a lost

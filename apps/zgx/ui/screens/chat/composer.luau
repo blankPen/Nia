@@ -880,7 +880,9 @@ local function Composer(): Node
 			own_notice:set { tone = "danger", key = send_failure(e), dismissable = true }
 		end)
 	end
-	local function send(text: string)
+	-- The text, and the mode it goes in while the agent works ("steer" into
+	-- the live turn, "queue" for its end).
+	local function send_in(text: string, mode: string)
 		-- Editing a queued message: Send saves it.
 		if editing:peek() then
 			end_edit("commit")
@@ -920,6 +922,15 @@ local function Composer(): Node
 			NiaCommands.run(nia, session_id:peek())
 			return
 		end
+		-- (A new chat that can't start where it's set to: the line above says
+		-- why, and the draft stays where it is — its words on the page, its
+		-- card in the sidebar if it's one of theirs, untouched. Checked before
+		-- `take`, which empties both.)
+		local id = session_id:peek()
+		if id == nil and where.blocked:peek() then
+			own_notice:set(nil)
+			return
+		end
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
@@ -928,7 +939,6 @@ local function Composer(): Node
 		-- what follows names it.)
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
 		local text_out = Carried.text(words, pack)
-		local id = session_id:peek()
 		own_notice:set(nil)
 		if id then
 			-- The prompt shows at once, rising to the view's top with its
@@ -945,7 +955,7 @@ local function Composer(): Node
 			-- its agent takes one; "queue" parks it for the turn's end. A
 			-- message with attachments or another agent/model waits either
 			-- way.)
-			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried), busy = prefs.busy_send:get() }
+			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried), busy = mode }
 			if pick then
 				for k, v in pick do
 					req[k] = v
@@ -1046,11 +1056,6 @@ local function Composer(): Node
 				req.harness = m.harness
 			end
 		end
-		-- Nowhere it can start (a project no longer there): the line above
-		-- says why, and the draft stays.
-		if where.blocked:peek() then
-			return
-		end
 		local plan = where.plan()
 		-- (`why`: what to say instead, as given in words.)
 		local failed = function(why: string?)
@@ -1120,6 +1125,12 @@ local function Composer(): Node
 				end
 				failed()
 			end)
+	end
+
+	-- The send button's own send: the mode in use (the one the button's
+	-- layer says it is).
+	local function send(text: string)
+		send_in(text, prefs.busy_send:get())
 	end
 
 	-- Where the open chat works, live: git's current branch in its own
@@ -1367,6 +1378,13 @@ local function Composer(): Node
 			end,
 			drop_overlay = false,
 			on_send = send,
+			-- What a message does while the agent works: the button's layer
+			-- says which way it goes and picks the other.
+			busy_send = prefs.busy_send,
+			on_busy_send = function(mode: string)
+				prefs.busy_send:set(mode)
+			end,
+			on_send_in = send_in,
 			on_stop = function()
 				local id = session_id:peek()
 				if id then

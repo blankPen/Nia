@@ -68,9 +68,9 @@ pub fn protected(rel: &str) -> bool {
     })
 }
 
-const UNSIGNED: &str = "This template isn't signed, so Nia can't tell who made it or whether it was changed. Ask its author to export it again from Nia.";
-const TAMPERED: &str = "This template was changed after it was signed, so Nia won't install it. Ask its author for a fresh copy.";
-const BAD_SIGNATURE: &str = "This template's signature doesn't check out, so Nia won't install it. Ask its author for a fresh copy.";
+const UNSIGNED: &str = "This template isn't signed, so Nia can't tell whether it was changed. Only install it if you trust where it came from. Nia.";
+const TAMPERED: &str = "This template was changed after it was signed, so Nia won't install it. Get a fresh copy from where it came from.";
+const BAD_SIGNATURE: &str = "This template's signature doesn't check out, so Nia won't install it. Get a fresh copy from where it came from.";
 const NOT_A_PACKAGE: &str = "This isn't a Nia template. Templates are shared as .nia-template files, exported from Nia.";
 
 /// A package, read and verified.
@@ -918,7 +918,7 @@ mod tests {
 
     /// `mine` is You; anyone else unknown.
     fn author_as(mine: &SigningKey) -> impl Fn(&str) -> Author + '_ {
-        move |k: &str| if k == mine.public() { Author::You } else { Author::unknown("Not registered") }
+        move |k: &str| if k == mine.public() { Author::You } else { Author::Other }
     }
 
     fn package_json(path: &Path) -> Value {
@@ -949,7 +949,7 @@ mod tests {
         assert_eq!(waiting["needs_consent"], true);
         assert_eq!(waiting["name"], "Midnight");
         assert_eq!(waiting["key"], alice.public());
-        assert_eq!(waiting["author"]["kind"], "unknown");
+        assert_eq!(waiting["author"]["kind"], "other");
         assert!(!bob_dir.join("midnight").exists());
         let listed = pending(&bob_dir);
         assert_eq!(listed.len(), 1);
@@ -967,7 +967,7 @@ mod tests {
         assert!(!t.join("screens/plugins").exists() && !t.join("account").exists() && !t.join(".luaurc").exists());
         let imported = imported(&t).unwrap();
         assert_eq!(imported["key"], alice.public());
-        assert_eq!(imported["author"]["kind"], "unknown");
+        assert_eq!(imported["author"]["kind"], "other");
         assert!(pending(&bob_dir).is_empty());
         // Listed with who it's from.
         write(&bob_dir.join(templates::NIA_DIR).join(MANIFEST), r#"{"nia_version":"0.9.0"}"#);

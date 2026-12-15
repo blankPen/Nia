@@ -49,6 +49,7 @@ local Math = require("@self/math")
 -- ```mermaid fences drawn as their diagrams (ds/mermaid).
 local Mermaid = require("@self/mermaid")
 local MarkdownFind = require("@self/markdown_find")
+local TextCut = require("@self/text_cut")
 local AttachmentMentions = require("@self/attachment_mentions")
 local locale = require("@self/locale")
 local look = require("@self/look")
@@ -432,11 +433,26 @@ local function veil_color(v: Veil, color: any, c: VeilChunk): any
 end
 -- The bytes `from` to `to` of a text, cut where a fading chunk starts and ends: each
 -- piece handed on with its chunk, nil for what's already shown.
-local function veil_pieces(fading: { VeilChunk }, from: number, to: number, piece: (s: number, e: number, c: VeilChunk?) -> ())
+--
+-- A chunk's edge is a byte place in the text, and the text it moved to can
+-- put that place between the bytes of one character. The edge then moves to
+-- that character's own edge: the piece before it ends a character early, the
+-- piece of the chunk starts with it whole. A piece of a character would
+-- reach the window as U+FFFD (zgx hands a script's string to the window
+-- through a UTF-8 decode).
+local function veil_pieces(
+	fading: { VeilChunk },
+	text: string,
+	from: number,
+	to: number,
+	piece: (s: number, e: number, c: VeilChunk?) -> ()
+)
 	local at = from
 	for _, c in fading do
 		local s, e = math.max(c.from + 1, from), math.min(c.to, to)
 		if s <= e then
+			s = TextCut.floor(text, s - from + 1) + from - 1
+			e = TextCut.end_of(text, e - from + 1) + from - 1
 			if s > at then
 				piece(at, s - 1, nil)
 			end
@@ -853,9 +869,9 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		end
 		-- Cut where a fading chunk starts and ends; its words' colour fading.
 		if #fading > 0 and #marks == 0 and span[1] == text and veil then
-			veil_pieces(fading, from, to, function(s: number, e: number, c: VeilChunk?)
+			veil_pieces(fading, text, from, to, function(s: number, e: number, c: VeilChunk?)
 				local piece = table.clone(span)
-				piece[1] = string.sub(text, s - from + 1, e - from + 1)
+				piece[1] = TextCut.slice(text, s - from + 1, e - from + 1)
 				if c then
 					piece.color = veil_color(veil, span.color or props.color, c)
 				end
@@ -871,13 +887,19 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		for i, m in marks do
 			local s, e = math.max(m[1], from), math.min(m[2], to)
 			if s <= e then
+				-- (A match's place is a byte place too, and a byte place can
+				-- fall between the bytes of one character: the same move to
+				-- that character's own edge, so no piece of a character
+				-- reaches the window.)
+				s = TextCut.floor(text, s - from + 1) + from - 1
+				e = TextCut.end_of(text, e - from + 1) + from - 1
 				if s > at then
 					local before = table.clone(span)
-					before[1] = string.sub(text, at - from + 1, s - from)
+					before[1] = TextCut.slice(text, at - from + 1, s - from)
 					table.insert(props, ui.span(before))
 				end
 				local hit = table.clone(span)
-				hit[1] = string.sub(text, s - from + 1, e - from + 1)
+				hit[1] = TextCut.slice(text, s - from + 1, e - from + 1)
 				hit.bg = if base + i == cur then "$nia.editor.match_current" else "$nia.editor.match"
 				table.insert(props, ui.span(hit))
 				at = e + 1
@@ -885,7 +907,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		end
 		if at <= to then
 			local rest = table.clone(span)
-			rest[1] = string.sub(text, at - from + 1)
+			rest[1] = TextCut.slice(text, at - from + 1)
 			table.insert(props, ui.span(rest))
 		end
 	end

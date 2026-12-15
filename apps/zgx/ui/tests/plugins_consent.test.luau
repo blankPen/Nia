@@ -1,9 +1,9 @@
--- The consent sheet says who made a plugin and what it asks, in plain
--- words, the risky asks last, with what it names as written; Allow and Not
--- now answer with exactly what was shown (its hash), Allow only once the
--- sheet has shown a moment; an unknown author says so, and can be made
--- you after asking once more; a plugin asking again asks only for what's
--- new, and says what grew. On the sheet in ui/consent_fixture.luau.
+-- The consent sheet says what a plugin asks, in plain words, the risky
+-- asks last, with what it names as written; Allow and Not now answer with
+-- exactly what was shown (its hash), Allow only once the sheet has shown a
+-- moment; an unsigned plugin says so, and can be made yours after asking
+-- once more; a plugin asking again asks only for what's new, and says what
+-- grew. On the sheet in ui/consent_fixture.luau.
 
 -- Past the moment before Allow takes a click (screens/plugins/consent
 -- ARM_MS, 800 ms: 48 frames).
@@ -26,11 +26,11 @@ local function order(app: any, words: { string }): { number }
 	return at
 end
 
-test("a verified author's plugin lists what it asks, the risky last", function()
+test("a signed plugin lists what it asks, the risky last", function()
 	local app = open()
 	local tree = app:tree("#consent")
 	expect(tree).to_contain("Allow Focus?")
-	expect(tree).to_contain("Made by @ada")
+	expect(tree).never.to_contain("Made by")
 	expect(tree).to_contain("Add things to Nia's interface")
 	expect(tree).to_contain("Change how the sidebar shows")
 	expect(tree).to_contain("See your sessions' titles and status")
@@ -75,7 +75,7 @@ test("Allow takes no click until the sheet has shown a moment", function()
 	expect(app:state("calls")).never.to_contain("decide:ping:true")
 end)
 
-test("an unknown author is named so, and 'It's mine' makes it yours after asking once more", function()
+test("an unsigned plugin says so, and 'It's mine' makes it yours after asking once more", function()
 	local app = open()
 	app:command("ping")
 	app:frames(20)
@@ -97,7 +97,7 @@ test("an unknown author is named so, and 'It's mine' makes it yours after asking
 	app:click("#consent-mine-sign")
 	app:frames(20)
 	expect(app:state("calls")).to_contain("sign:ping")
-	expect(app:tree("#consent")).to_contain("Made by you")
+	expect(app:tree("#consent")).never.to_contain("Unverified")
 	-- Its own program still asks, even as yours.
 	expect(app:tree("#consent")).to_contain("Run its own program")
 end)
@@ -208,7 +208,7 @@ test("one Nia can't vouch for says so plainly, with where it came from", functio
 	app:frames(20)
 	local tree = app:tree("#consent")
 	expect(tree).to_contain("Unverified")
-	expect(app:has('#consent >> ~"Nia can\'t confirm who made this"')).to_be(true)
+	expect(app:has('#consent >> ~"It isn\'t signed"')).to_be(true)
 	expect(tree).never.to_contain("Unknown author")
 	app:command("ping_github")
 	app:frames(20)

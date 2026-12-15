@@ -215,7 +215,8 @@ test("many empty projects opened: the list builds only the rows in view", functi
 end)
 
 test("the row reads Empty, a stack of project tiles (at most 5), and the count", function()
-	-- The tiles in the row: the fixture's are letters, one each.
+	-- The tiles in the row: the fixture's are their projects' initials,
+	-- one or two letters each.
 	local app: any
 	local function stacked(label: string): number
 		local n, inside, indent = 0, false, 0
@@ -225,7 +226,7 @@ test("the row reads Empty, a stack of project tiles (at most 5), and the count",
 				inside, indent = true, pad
 			elseif inside and pad <= indent then
 				break
-			elseif inside and line:match(' text "[^"%d]" ') then
+			elseif inside and line:match(' text "[A-Z][A-Z]?" ') then
 				n += 1
 			end
 		end

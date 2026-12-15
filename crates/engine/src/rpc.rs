@@ -983,7 +983,6 @@ pub struct EngineRpc {
     links: Option<std::sync::Arc<LinkCache>>,
     updater: Option<nia_update::Updater>,
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
-    local_import: Option<crate::local_import::LocalImporter>,
     /// Viewports' window focus, for desktop banners.
     viewport_focus: crate::desktop_notify::ViewportFocus,
     /// The plugins service (absent in bare test assemblies).
@@ -1089,7 +1088,6 @@ impl EngineRpc {
             links: None,
             updater: None,
             harness_updates: None,
-            local_import: None,
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
@@ -1182,12 +1180,6 @@ impl EngineRpc {
         self
     }
 
-    /// Attach the local→synced profile importer (synced runtimes only).
-    pub fn with_local_import(mut self, importer: crate::local_import::LocalImporter) -> Self {
-        self.local_import = Some(importer);
-        self
-    }
-
     #[cfg(test)]
     pub(crate) fn with_github(mut self, github: GitHubCli) -> Self {
         self.github = github;
@@ -1234,6 +1226,7 @@ impl EngineRpc {
             .as_ref()
             .ok_or_else(|| RpcError::Failed("agent updates unavailable".into()))
     }
+
 
     fn bot_host(&self) -> Result<crate::bot::BotHost, RpcError> {
         self.bot
@@ -1395,13 +1388,6 @@ impl EngineRpc {
             }
         }
     }
-
-    fn local_importer(&self) -> Result<&crate::local_import::LocalImporter, RpcError> {
-        self.local_import
-            .as_ref()
-            .ok_or_else(|| RpcError::Failed("local import requires a synced workspace".into()))
-    }
-
     fn local_project_action_space(&self, space_id: &str) -> Result<Space, RpcError> {
         let space = self
             .workspace
@@ -3429,21 +3415,48 @@ async fn opening_doc_messages_stream(
     chat_id: String,
     options: nia_doc::DiffOptions,
 ) -> Result<BoxStream<'static, serde_json::Value>, RpcError> {
-    let (handle, preview) = tokio::task::spawn_blocking(move || {
-        let handle = host.open(&chat_id)?;
-        let entries = handle.doc().read_opening_tail(128)?;
-        let mut preview = serde_json::to_value(nia_doc::TranscriptUpdate {
-            frame: nia_doc::TranscriptFrame::reset(&entries),
-            context_usage: handle.doc().context_usage(),
-            replay_baseline: Some(nia_doc::TranscriptBaseline::capture(&entries)),
-        })
-        .map_err(|e| crate::EngineError::Other(e.to_string()))?;
-        preview["historyPending"] = serde_json::Value::Bool(true);
-        Ok::<_, crate::EngineError>((handle, preview))
+    let handle = {
+        let host = host.clone();
+        tokio::task::spawn_blocking(move || host.open(&chat_id))
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+    };
+    let mut entries = tokio::task::spawn_blocking({
+        let handle = handle.clone();
+        move || handle.doc().read_opening_tail(128)
     })
     .await
     .map_err(|e| RpcError::Failed(e.to_string()))?
     .map_err(|e| RpcError::Failed(e.to_string()))?;
+    // On a cold device the local tail is empty. Wait, briefly, for the room's
+    // tail sidecar (last 64 messages) so first paint shows the conversation's
+    // end instead of a blank list. Bounded and skipped as soon as a tail shows
+    // up; a device with no tail (old relay, checkpoint not yet published) falls
+    // through to the authoritative full mirror on the next poll, as before.
+    if entries.is_empty() && host.edge().is_some() {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if let Some(tail) = host.room_tail(&handle) {
+                // An empty tail is still an answer: the room has published and
+                // the conversation really is empty (or the reader arrived
+                // before the first message). Waiting longer buys nothing.
+                entries = tail;
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    let mut preview = serde_json::to_value(nia_doc::TranscriptUpdate {
+        frame: nia_doc::TranscriptFrame::reset(&entries),
+        context_usage: handle.doc().context_usage(),
+        replay_baseline: Some(nia_doc::TranscriptBaseline::capture(&entries)),
+    })
+    .map_err(|e| RpcError::Failed(e.to_string()))?;
+    preview["historyPending"] = serde_json::Value::Bool(true);
     // Do not build the full mirror before yielding the preview.
     // The next poll attaches normally and begins with a complete
     // authoritative reset; subsequent frames use normal deltas.
@@ -3799,13 +3812,6 @@ impl RpcService for EngineRpc {
         }
         if voice_remote::handles(method) {
             return self.voice_remote(method, params).await;
-        }
-        // Signing out retires this device's plugin signing key first, while
-        // the session can still revoke it on the edge.
-        if method == methods::SIGN_OUT
-            && let Some(plugins) = self.plugins.clone()
-        {
-            Box::pin(plugins.retire_signing_key()).await;
         }
         if AuthRpc::handles(method) {
             return AuthRpc::new(self.auth()?.clone())
@@ -5164,42 +5170,6 @@ impl RpcService for EngineRpc {
             }
             methods::LOCAL_DEVICE => {
                 RpcReply::value(&serde_json::json!({ "deviceId": self.doc_host.device_id() }))
-            }
-            methods::LOCAL_IMPORT_STATUS => {
-                let importer = self.local_importer()?.clone();
-                let status = tokio::task::spawn_blocking(move || importer.status())
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&status)
-            }
-            methods::IMPORT_LOCAL_WORKSPACE => {
-                let importer = self.local_importer()?.clone();
-                // Progress rides an unbounded channel: the importer is
-                // blocking (sqlite + fs) and must never wedge on a slow
-                // viewer; items are tiny and bounded by the chat count.
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
-                tokio::task::spawn_blocking(move || {
-                    let emit = |event: crate::local_import::ImportEvent| {
-                        if let Ok(item) = serde_json::to_value(&event) {
-                            let _ = tx.send(item);
-                        }
-                    };
-                    if let Err(err) = importer.run(emit) {
-                        tracing::error!(error = %err, "local import failed");
-                        let _ = tx.send(serde_json::json!({
-                            "kind": "summary",
-                            "importedChats": 0, "importedSpaces": 0,
-                            "skippedChats": 0, "skippedSpaces": 0,
-                            "journalsCopied": 0, "ledgerRowsMerged": 0,
-                            "errors": [format!("{err}")],
-                        }));
-                    }
-                    // tx drops here — the stream ends after the summary item.
-                });
-                Ok(RpcReply::Stream(Box::pin(futures::stream::poll_fn(
-                    move |cx| rx.poll_recv(cx),
-                ))))
             }
             methods::UPDATE_STATUS => Ok(RpcReply::Stream(watch_stream(self.updater()?.watch()))),
             methods::APPLY_UPDATE => {

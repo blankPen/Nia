@@ -165,12 +165,12 @@ test("In use follows the name; Use's room holds, so a row's end holds still", fu
 	expect((box("airy", 'button "More for Airy"'))).to_be(more_x)
 end)
 
-test("someone else's template says who signed it, and isn't yours", function()
+test("someone else's template says where it came from, and isn't yours", function()
 	local app = open()
 	app:command("imported")
 	app:frames(20)
 	local tree = app:tree()
-	expect(tree).to_contain("by @ada")
+	expect(tree).to_contain("by someone else")
 	-- One Nia can't vouch for: where it came from, and Unverified by its
 	-- version; never on a verified author's, yours or Nia's own.
 	expect(tree).to_contain("From github.com/eve/mystery")

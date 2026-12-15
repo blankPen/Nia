@@ -68,7 +68,7 @@ jobs:
           scope desktop "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zgx scripts/ci/apt-install.sh
           windows_package_paths=(dist/windows scripts/package-windows.ps1 scripts/test-windows-installer.ps1)
           scope native "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/nia \
-            apps/zgx/src apps/zgx/native apps/zgx/pixels apps/zgx/assets apps/zgx/.cargo \
+            apps/zgx/src apps/zgx/native apps/zgx/pixels apps/zgx/.cargo \
             apps/zgx/build.rs apps/zgx/Cargo.toml apps/zgx/Cargo.lock \
             dist/macos scripts/package-zgx-macos.sh "${windows_package_paths[@]}"
           scope relay relay

@@ -63,6 +63,10 @@ M.RULES = {
 	-- browser tab shows.)
 	{ id = "panel.annotate", title = "Annotate Element", key = "cmd+shift+i", group = "Panels", menu = "View", elsewhere = true },
 	{ id = "panel.new_browser_tab", title = "New Browser Tab", key = "cmd+t", group = "Panels", menu = "File", elsewhere = true },
+	-- (⌘T with the panel's keyboard is the panel's: a tab beside the front
+	-- one, of its kind (the browser's another page, a terminal's another
+	-- shell). The browser's keeps it elsewhere.)
+	{ id = "panel.new_tab", title = "New Tab", key = "cmd+t", group = "Panels", menu = "File", when = "panelFocus" },
 	-- (⌘L where the page has the keyboard, as a browser's is; elsewhere ⌘L
 	-- toggles the panel.)
 	{ id = "panel.focus_address", title = "Open Location", key = "cmd+l", group = "Panels", menu = "View", elsewhere = true, when = "browserFocus" },
@@ -90,7 +94,10 @@ for _, k in
 		-- first menu. `Application` is zgx-desktop's APPLICATION_MENU.)
 		{ id = "shell.check_updates", title = "Check for Updates…", key = "", group = "App", menu = "Application", rule = true },
 		{ id = "shell.settings", title = "Settings", key = "cmd+,", group = "App", menu = "Application", reserved = true },
-		{ id = "shell.find", title = "Find", key = "cmd+f", group = "App", menu = "Edit", when = "!browserFocus" },
+		-- (`reserved`: a terminal takes ⌘F itself — its own start_search —
+		-- unless the app keeps it; what has focus in zgx still has it first,
+		-- the code editor's own Find, a field.)
+		{ id = "shell.find", title = "Find", key = "cmd+f", group = "App", menu = "Edit", reserved = true, when = "!browserFocus" },
 		-- (Held: screens/chat/dictation makes its command.)
 		{ id = "shell.dictate", title = "Hold to dictate", key = "cmd+d", group = "App", menu = "Edit", elsewhere = true },
 		{ id = "shell.close", title = "Close", key = "cmd+w", group = "App", menu = "File", reserved = true },

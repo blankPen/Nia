@@ -1,7 +1,5 @@
 //! The service around the pure parts: methods end to end on a temp data dir.
 
-use super::keys::Lookup;
-use super::keys::tests::FakeDirectory;
 use super::*;
 
 struct Fixture {
@@ -77,7 +75,7 @@ async fn plugins_new_plugin_scaffolds_signs_and_is_on() {
     .await
     .unwrap();
     assert_eq!(made["status"], "on", "{made}");
-    assert_eq!(made["author"], serde_json::json!({ "kind": "you" }));
+    assert_eq!(made["signature"], "signed");
     assert_eq!(made["own"], true);
     assert_eq!(made["entry"], "init.luau");
     assert_eq!(made["ask"], serde_json::json!([]));
@@ -198,7 +196,7 @@ async fn plugins_own_plugin_with_permissions_waits_then_reloads_silently() {
     let more = item(&f.plugins, "focus").await;
     assert_eq!(more["status"], "pending");
     assert_eq!(more["ask"], serde_json::json!(["network"]));
-    assert_eq!(more["author"]["kind"], "you");
+    assert_eq!(more["signature"], "signed");
 
     // Off / on.
     let mut manifest: serde_json::Value =
@@ -349,7 +347,7 @@ async fn plugins_watcher_re_signs_own_plugin_on_save() {
 }
 
 #[tokio::test]
-async fn plugins_unknown_author_allowed_then_tampered() {
+async fn plugins_unsigned_plugin_allowed_then_tampered() {
     let f = fixture();
     write_plugin(
         f.plugins.plugins_dir(),
@@ -359,10 +357,8 @@ async fn plugins_unknown_author_allowed_then_tampered() {
     );
     let found = item(&f.plugins, "loose").await;
     assert_eq!(found["status"], "pending");
-    assert_eq!(
-        found["author"],
-        serde_json::json!({ "kind": "unknown", "reason": "It isn't signed" })
-    );
+    assert_eq!(found["signature"], "unsigned");
+    assert_eq!(found["claimable"], true);
     let on = call(
         &f.plugins,
         methods::DECIDE_PLUGIN,
@@ -400,31 +396,10 @@ async fn plugins_unknown_author_allowed_then_tampered() {
 }
 
 #[tokio::test]
-async fn plugins_verified_author_and_different_author() {
+async fn plugins_signed_elsewhere_or_by_yours() {
     let f = fixture();
-    let fake = Arc::new(FakeDirectory::default());
     let (ada, _) = SigningKey::generate().unwrap();
     let (eve, _) = SigningKey::generate().unwrap();
-    fake.keys.lock().unwrap().insert(
-        ada.public(),
-        Lookup::Found {
-            username: Some("ada".into()),
-            mine: false,
-            revoked: false,
-            verified: None,
-        },
-    );
-    fake.keys.lock().unwrap().insert(
-        eve.public(),
-        Lookup::Found {
-            username: Some("eve".into()),
-            mine: false,
-            revoked: false,
-            verified: None,
-        },
-    );
-    f.plugins.set_directory(fake.clone());
-    f.plugins.set_account(|| Some("user-1".into()));
     write_plugin(
         f.plugins.plugins_dir(),
         "focus",
@@ -432,57 +407,36 @@ async fn plugins_verified_author_and_different_author() {
         Some(&ada),
     );
     let first = item(&f.plugins, "focus").await;
-    assert_eq!(first["author"]["reason"], keys::CHECKING);
-    // The lookup lands; the next scan knows.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let known = item(&f.plugins, "focus").await;
-    assert_eq!(
-        known["author"],
-        serde_json::json!({ "kind": "verified", "username": "ada" })
-    );
-    assert_eq!(known["status"], "pending");
+    assert_eq!(first["signature"], "signed");
+    assert_eq!(first["claimable"], false, "a signed plugin isn't yours to claim: {first}");
+    assert_eq!(first["status"], "pending");
     call(
         &f.plugins,
         methods::DECIDE_PLUGIN,
-        serde_json::json!({ "id": "focus", "allow": true, "hash": known["hash"] }),
+        serde_json::json!({ "id": "focus", "allow": true, "hash": first["hash"] }),
     )
     .await
     .unwrap();
-    // A new version, same author and permissions: silent.
-    let mut manifest = serde_json::json!({ "permissions": ["ui.add"], "version": "1.1.0" });
+    // A new version by the same key: silent.
     write_plugin(
         f.plugins.plugins_dir(),
         "focus",
-        manifest.clone(),
+        serde_json::json!({ "permissions": ["ui.add"], "version": "1.1.0" }),
         Some(&ada),
     );
     assert_eq!(item(&f.plugins, "focus").await["status"], "on");
-    // The same id by someone else asks again.
+    // The same id signed by another key is someone else: it asks again.
     write_plugin(
         f.plugins.plugins_dir(),
         "focus",
-        manifest.clone(),
+        serde_json::json!({ "permissions": ["ui.add"], "version": "1.1.0" }),
         Some(&eve),
     );
-    let _ = item(&f.plugins, "focus").await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let other = item(&f.plugins, "focus").await;
-    assert_eq!(other["author"]["username"], "eve");
+    assert_eq!(other["signature"], "signed");
     assert_eq!(other["status"], "pending");
     assert_eq!(other["ask"], serde_json::json!(["ui.add"]));
-    // Unreachable and not cached.
-    let (zed, _) = SigningKey::generate().unwrap();
-    fake.unreachable.store(true, Ordering::SeqCst);
-    manifest["version"] = serde_json::json!("2");
-    write_plugin(f.plugins.plugins_dir(), "other", manifest, Some(&zed));
-    let _ = item(&f.plugins, "other").await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(
-        item(&f.plugins, "other").await["author"]["reason"],
-        keys::COULD_NOT_CHECK
-    );
-    // Its own key is you, with no lookup, even signed out.
-    f.plugins.set_account(|| None);
+    // This device's own key is you, with no directory to ask.
     let own = signing::load_or_create_key(&f.data).unwrap();
     write_plugin(
         f.plugins.plugins_dir(),
@@ -491,7 +445,7 @@ async fn plugins_verified_author_and_different_author() {
         Some(&own),
     );
     let mine = item(&f.plugins, "mykey").await;
-    assert_eq!(mine["author"]["kind"], "you");
+    assert_eq!(mine["signature"], "signed");
     assert_eq!(mine["own"], false);
     assert_eq!(mine["status"], "on");
 }
@@ -611,7 +565,7 @@ async fn plugins_verify_any_folder_and_sign_only_in_the_plugins_folder() {
     sign_folder(&folder, &key).unwrap();
     let signed = call(&f.plugins, methods::VERIFY_PLUGIN, serde_json::json!({ "path": path })).await.unwrap();
     assert_eq!(signed["status"], "ok");
-    assert_eq!(signed["author"]["kind"], "you");
+    assert_eq!(signed["signature"], "signed");
     std::fs::write(folder.join("extra.luau"), "x").unwrap();
     let tampered = call(
         &f.plugins,
@@ -621,7 +575,7 @@ async fn plugins_verify_any_folder_and_sign_only_in_the_plugins_folder() {
     .await
     .unwrap();
     assert_eq!(tampered["status"], "tampered");
-    assert_eq!(tampered["author"]["reason"], scan::FILES_DIFFER);
+    assert_eq!(tampered["signature"], scan::FILES_DIFFER);
     // Not added to own: it isn't under the plugins folder.
     assert!(State::load(f.plugins.plugins_dir()).own.is_empty());
 
@@ -643,15 +597,6 @@ async fn plugins_verify_any_folder_and_sign_only_in_the_plugins_folder() {
     assert_eq!(adopted["status"], "pending", "no automatic decision");
     assert_eq!(adopted["ask"], serde_json::json!(["tools"]));
 
-    let key = call(
-        &f.plugins,
-        methods::PLUGIN_SIGNING_KEY,
-        serde_json::json!({}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(key["key"], signing::load_key(&f.data).unwrap().public());
-    assert_eq!(key["registered"], false);
 }
 
 /// A plugin, `on`, with `extra` permissions allowed.
@@ -825,32 +770,15 @@ async fn plugins_deliver_checks_on_the_receiving_side() {
     assert_eq!(message["data"], serde_json::json!({ "n": 1 }));
     assert!(message["at"].as_i64().unwrap() > 0);
 
-    // Signed on both sides: the keys' accounts must match.
-    let fake = Arc::new(FakeDirectory::default());
-    let (ada1, _) = SigningKey::generate().unwrap();
-    let (ada2, _) = SigningKey::generate().unwrap();
+    // Signed: only the key the decision was made for may deliver.
+    let (ada, _) = SigningKey::generate().unwrap();
     let (eve, _) = SigningKey::generate().unwrap();
-    for (key, user) in [(&ada1, "ada"), (&ada2, "ada"), (&eve, "eve")] {
-        fake.keys.lock().unwrap().insert(
-            key.public(),
-            Lookup::Found {
-                username: Some(user.into()),
-                mine: false,
-                revoked: false,
-                verified: None,
-            },
-        );
-    }
-    f.plugins.set_directory(fake);
-    f.plugins.set_account(|| Some("u".into()));
     write_plugin(
         f.plugins.plugins_dir(),
         "signed",
         serde_json::json!({ "permissions": ["devices"] }),
-        Some(&ada1),
+        Some(&ada),
     );
-    let _ = item(&f.plugins, "signed").await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let found = item(&f.plugins, "signed").await;
     call(
         &f.plugins,
@@ -859,6 +787,7 @@ async fn plugins_deliver_checks_on_the_receiving_side() {
     )
     .await
     .unwrap();
+    // Someone else's key is a different author.
     let r = call(
         &f.plugins,
         methods::PLUGIN_DELIVER,
@@ -867,18 +796,11 @@ async fn plugins_deliver_checks_on_the_receiving_side() {
     .await
     .unwrap();
     assert_eq!(r["outcome"], "not_allowed");
+    // The key it was allowed for.
     let r = call(
         &f.plugins,
         methods::PLUGIN_DELIVER,
-        deliver("signed", Some(ada2.public())),
-    )
-    .await
-    .unwrap();
-    assert_eq!(r["outcome"], "delivered");
-    let r = call(
-        &f.plugins,
-        methods::PLUGIN_DELIVER,
-        deliver("signed", Some(ada1.public())),
+        deliver("signed", Some(ada.public())),
     )
     .await
     .unwrap();
@@ -1042,7 +964,7 @@ async fn plugins_nia_s_own_are_allowed_what_they_ask_turn_off_and_never_go() {
     let list = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
     let all = list["plugins"].as_array().unwrap();
     let theirs = all.iter().find(|p| p["id"] == "github" && p["builtin"] == true).expect("Nia's");
-    assert_eq!(theirs["author"]["kind"], "nia");
+    assert_eq!(theirs["signature"], "unsigned");
     assert_eq!(theirs["status"], "on");
     assert_eq!(theirs["allowed"], serde_json::json!(["github", "ui.add"]));
     assert!(theirs["snapshot"].is_string(), "on means a snapshot to load: {theirs}");
@@ -1089,15 +1011,9 @@ async fn plugins_nia_s_own_load_from_the_app_s_folder_with_none_of_yours_beside_
 
 use super::install::tests::signed_package;
 
-/// `key` known to the directory as `username`'s (someone else's).
-fn someone(f: &Fixture, fake: &Arc<FakeDirectory>, username: &str) -> SigningKey {
+/// A key that isn't this device's (someone else signed with it).
+fn someone() -> SigningKey {
     let (key, _) = SigningKey::generate().unwrap();
-    fake.keys.lock().unwrap().insert(
-        key.public(),
-        Lookup::Found { username: Some(username.into()), mine: false, revoked: false, verified: None },
-    );
-    f.plugins.set_directory(fake.clone());
-    f.plugins.set_account(|| Some("user-1".into()));
     key
 }
 
@@ -1111,15 +1027,14 @@ fn package_file(f: &Fixture, name: &str, raw: &[u8]) -> PathBuf {
 #[tokio::test]
 async fn plugins_install_from_a_package_waits_for_consent_unless_yours() {
     let f = fixture();
-    let fake = Arc::new(FakeDirectory::default());
-    let ada = someone(&f, &fake, "ada");
+    let ada = someone();
     let path = package_file(&f, "focus.nia-plugin", &signed_package(&ada, "focus", "1.0.0", &["ui.add"], "return 1"));
     let installed = call(&f.plugins, methods::INSTALL_PLUGIN, serde_json::json!({ "path": path })).await.unwrap();
     assert_eq!(installed["update"], false);
     assert_eq!(installed["waiting"], true, "{installed}");
     let plugin = &installed["plugin"];
     assert_eq!(plugin["status"], "pending");
-    assert_eq!(plugin["author"], serde_json::json!({ "kind": "verified", "username": "ada" }));
+    assert_eq!(plugin["signature"], "signed");
     assert_eq!(plugin["ask"], serde_json::json!(["ui.add"]));
     assert_eq!(plugin["source"]["kind"], "file");
     assert!(plugin["source"].get("path").is_none(), "never a local path in the list");
@@ -1153,8 +1068,7 @@ async fn plugins_install_from_a_package_waits_for_consent_unless_yours() {
 #[tokio::test]
 async fn plugins_updates_keep_consent_ask_for_new_permissions_and_refuse_tampering() {
     let f = fixture();
-    let fake = Arc::new(FakeDirectory::default());
-    let ada = someone(&f, &fake, "ada");
+    let ada = someone();
     let path = package_file(&f, "focus.nia-plugin", &signed_package(&ada, "focus", "1.0.0", &["ui.add"], "return 1"));
     let installed = call(&f.plugins, methods::INSTALL_PLUGIN, serde_json::json!({ "path": path })).await.unwrap();
     call(&f.plugins, methods::DECIDE_PLUGIN, serde_json::json!({ "id": "focus", "allow": true, "hash": installed["plugin"]["hash"] }))
@@ -1177,7 +1091,7 @@ async fn plugins_updates_keep_consent_ask_for_new_permissions_and_refuse_tamperi
     assert_eq!((kept["version"].as_str(), kept["status"].as_str()), (Some("1.0.0"), Some("on")));
 
     // Signed by someone else: found, but refused.
-    let eve = someone(&f, &fake, "eve");
+    let eve = someone();
     std::fs::write(&path, signed_package(&eve, "focus", "6.6.6", &[], "return 6")).unwrap();
     let checked = call(&f.plugins, methods::CHECK_PLUGIN_UPDATES, serde_json::json!({})).await.unwrap();
     assert!(checked["updates"][0]["refused"].as_str().unwrap().contains("someone else"), "{checked}");
@@ -1211,24 +1125,22 @@ async fn plugins_updates_keep_consent_ask_for_new_permissions_and_refuse_tamperi
 }
 
 #[tokio::test]
-async fn plugins_an_unknown_authors_update_keeps_consent_by_key() {
+async fn plugins_a_signed_plugins_update_keeps_its_consent() {
     let f = fixture();
     // Signed out: no author can be checked.
     let (zed, _) = SigningKey::generate().unwrap();
     let path = package_file(&f, "z.nia-plugin", &signed_package(&zed, "zed", "1", &["ui.add"], "return 1"));
     let installed = call(&f.plugins, methods::INSTALL_PLUGIN, serde_json::json!({ "path": path })).await.unwrap();
-    assert_eq!(installed["plugin"]["author"]["kind"], "unknown");
+    assert_eq!(installed["plugin"]["signature"], "signed");
     call(&f.plugins, methods::DECIDE_PLUGIN, serde_json::json!({ "id": "zed", "allow": true, "hash": installed["plugin"]["hash"] }))
         .await
         .unwrap();
-    // Updated, signed by the same key: nobody knows whose key that is, and
-    // the decision was for the content, so it waits for you again (R3).
+    // Updated, signed by the same key: the decision was made for that key,
+    // so a later version by it keeps it.
     std::fs::write(&path, signed_package(&zed, "zed", "2", &["ui.add"], "return 2")).unwrap();
     let updated = call(&f.plugins, methods::UPDATE_PLUGIN, serde_json::json!({ "id": "zed" })).await.unwrap();
-    assert_eq!(updated["plugin"]["status"], "pending", "same key, same asks: {updated}");
-    call(&f.plugins, methods::DECIDE_PLUGIN, serde_json::json!({ "id": "zed", "allow": true, "hash": updated["plugin"]["hash"] }))
-        .await
-        .unwrap();
+    assert_eq!(updated["plugin"]["status"], "on", "same key, same asks: {updated}");
+    // A new permission still waits for you, asking only that.
     std::fs::write(&path, signed_package(&zed, "zed", "3", &["ui.add", "notifications"], "return 3")).unwrap();
     let updated = call(&f.plugins, methods::UPDATE_PLUGIN, serde_json::json!({ "id": "zed" })).await.unwrap();
     assert_eq!(updated["plugin"]["status"], "pending");
@@ -1264,8 +1176,7 @@ async fn plugins_an_unknown_authors_update_keeps_consent_by_key() {
 #[tokio::test]
 async fn plugins_install_from_git_and_update_from_its_branch() {
     let f = fixture();
-    let fake = Arc::new(FakeDirectory::default());
-    let ada = someone(&f, &fake, "ada");
+    let ada = someone();
     // A repository holding the plugin in a folder, as an author publishes it.
     let repo = f.data.join("repo");
     let folder = repo.join("plugins/focus");
@@ -1322,8 +1233,7 @@ async fn plugins_install_from_git_and_update_from_its_branch() {
 #[tokio::test]
 async fn plugins_uninstall_removes_its_folder_decision_storage_and_update() {
     let f = fixture();
-    let fake = Arc::new(FakeDirectory::default());
-    let ada = someone(&f, &fake, "ada");
+    let ada = someone();
     let path = package_file(&f, "focus.nia-plugin", &signed_package(&ada, "focus", "1.0.0", &["ui.add"], "return 1"));
     let installed = call(&f.plugins, methods::INSTALL_PLUGIN, serde_json::json!({ "path": path })).await.unwrap();
     call(&f.plugins, methods::DECIDE_PLUGIN, serde_json::json!({ "id": "focus", "allow": true, "hash": installed["plugin"]["hash"] }))
@@ -1397,69 +1307,32 @@ async fn theme_methods_write_this_device_s_files_and_tell_the_window() {
     assert!(nia_theme::catalog::chosen(&f.data).is_empty());
 }
 
-// ── Launch checklist: key rotation, squatted ids, what removing leaves ─────
+// ── Launch checklist: another key, squatted ids, what removing leaves ─────
 
-/// B4: an update had to be signed by the installed one's own key, so an
-/// author on a new machine stranded everyone. Another live key of the same
-/// account updates it, and asks again; anyone else's, a revoked one, or one
-/// that can't be checked doesn't.
+/// Identity is the key: an update signed by any other key is someone else's,
+/// refused, and the installed one stays.
 #[tokio::test]
-async fn plugins_an_authors_new_key_updates_and_asks_again() {
+async fn plugins_another_key_is_someone_else() {
     let f = fixture();
-    let fake = Arc::new(FakeDirectory::default());
-    let laptop = someone(&f, &fake, "ada");
+    let laptop = someone();
     let path = package_file(&f, "focus.nia-plugin", &signed_package(&laptop, "focus", "1.0.0", &["ui.add"], "return 1"));
     let installed = call(&f.plugins, methods::INSTALL_PLUGIN, serde_json::json!({ "path": path })).await.unwrap();
     call(&f.plugins, methods::DECIDE_PLUGIN, serde_json::json!({ "id": "focus", "allow": true, "hash": installed["plugin"]["hash"] }))
         .await
         .unwrap();
 
-    // Ada's new machine: found, not refused, said to be a new key.
-    let desktop = someone(&f, &fake, "ada");
+    // Another key is another author: refused, the installed one kept.
+    let desktop = someone();
     std::fs::write(&path, signed_package(&desktop, "focus", "1.1.0", &["ui.add"], "return 2")).unwrap();
     let checked = call(&f.plugins, methods::CHECK_PLUGIN_UPDATES, serde_json::json!({})).await.unwrap();
     let found = &checked["updates"][0];
-    assert!(found.get("refused").is_none(), "{checked}");
-    assert_eq!(found["new_key"], true, "{checked}");
-    // Installed, and it waits for you, with what you allowed shown.
-    let updated = call(&f.plugins, methods::UPDATE_PLUGIN, serde_json::json!({ "id": "focus" })).await.unwrap();
-    assert_eq!((updated["update"].as_bool(), updated["waiting"].as_bool()), (Some(true), Some(true)), "{updated}");
-    let waiting = item(&f.plugins, "focus").await;
-    assert_eq!((waiting["version"].as_str(), waiting["status"].as_str()), (Some("1.1.0"), Some("pending")));
-    assert_eq!(waiting["allowed"], serde_json::json!(["ui.add"]));
-    call(&f.plugins, methods::DECIDE_PLUGIN, serde_json::json!({ "id": "focus", "allow": true, "hash": waiting["hash"] }))
-        .await
-        .unwrap();
-    assert_eq!(item(&f.plugins, "focus").await["status"], "on");
-
-    // The old machine lost and its key revoked: still Ada's, so a later
-    // key of hers updates it (installing straight from the file too).
-    fake.keys.lock().unwrap().insert(
-        desktop.public(),
-        Lookup::Found { username: Some("ada".into()), mine: false, revoked: true, verified: Some(false) },
-    );
-    let phone = someone(&f, &fake, "ada");
-    let path = package_file(&f, "focus-2.nia-plugin", &signed_package(&phone, "focus", "1.2.0", &["ui.add"], "return 3"));
-    let again = call(&f.plugins, methods::INSTALL_PLUGIN, serde_json::json!({ "path": path })).await.unwrap();
-    assert_eq!((again["plugin"]["version"].as_str(), again["waiting"].as_bool()), (Some("1.2.0"), Some(true)), "{again}");
-
-    // Someone else's key, a revoked key of Ada's, or Ada's when the edge
-    // can't be reached: refused, the installed one kept.
-    let eve = someone(&f, &fake, "eve");
-    let stolen = someone(&f, &fake, "ada");
-    fake.keys.lock().unwrap().insert(
-        stolen.public(),
-        Lookup::Found { username: Some("ada".into()), mine: false, revoked: true, verified: Some(false) },
-    );
-    let unchecked = someone(&f, &fake, "ada");
-    for (key, offline) in [(&eve, false), (&stolen, false), (&unchecked, true)] {
-        fake.unreachable.store(offline, std::sync::atomic::Ordering::SeqCst);
-        let path = package_file(&f, "focus-x.nia-plugin", &signed_package(key, "focus", "9.0.0", &["ui.add"], "return 9"));
-        let refused = call(&f.plugins, methods::INSTALL_PLUGIN, serde_json::json!({ "path": path })).await.unwrap_err();
-        assert!(refused.contains("signed by someone else"), "{refused}");
-    }
-    fake.unreachable.store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(item(&f.plugins, "focus").await["version"], "1.2.0");
+    assert!(found["refused"].as_str().unwrap().contains("someone else"), "{checked}");
+    assert!(call(&f.plugins, methods::UPDATE_PLUGIN, serde_json::json!({ "id": "focus" })).await.unwrap_err().contains("someone else"));
+    assert_eq!(item(&f.plugins, "focus").await["version"], "1.0.0");
+    // Straight from the file, with the id installed already: refused too.
+    let refused = call(&f.plugins, methods::INSTALL_PLUGIN, serde_json::json!({ "path": path })).await.unwrap_err();
+    assert!(refused.contains("signed by someone else"), "{refused}");
+    assert_eq!(item(&f.plugins, "focus").await["version"], "1.0.0");
 }
 
 /// B11 (R25c): a folder of yours under a built-in's id was the plugin
@@ -1499,8 +1372,7 @@ async fn plugins_removing_a_folder_that_squats_a_builtin_keeps_the_builtins() {
 #[tokio::test]
 async fn plugins_storage_and_removed_folders_go_with_the_plugin() {
     let f = fixture();
-    let fake = Arc::new(FakeDirectory::default());
-    let ada = someone(&f, &fake, "ada");
+    let ada = someone();
     let storage = f.plugins.plugins_dir().join(".storage");
     std::fs::create_dir_all(&storage).unwrap();
     // Left by a plugin once called "focus", before this one.

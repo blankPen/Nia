@@ -1,6 +1,6 @@
 --!strict
--- Allowing a plugin: who made it, and each thing it asks for in plain
--- words, the risky ones last and in the danger's ink, with what it names
+-- Allowing a plugin: whether it's signed, and each thing it asks for in
+-- plain words, the risky ones last and in the danger's ink, with what it names
 -- exactly as it names it (selectors, screens, programs, its agents' tools).
 -- Its window is its own (ui/consent.luau): no plugin and no template runs
 -- there, and only that window can allow anything (`plugins.decide`), so
@@ -146,27 +146,18 @@ local function section(heading: string | Message, lines: { words.Line }): Node
 	}
 end
 
--- Who made it, as the signature says.
-local function author(it: any): Node
-	local kind = it.author and it.author.kind
-	if kind == "you" then
-		return ds.Badge { ui.t("plugins.consent.made_by_you"), tone = "success", icon = "shield-check" }
-	elseif kind == "verified" and it.author.mine == true then
-		return ds.Badge { ui.t("plugins.consent.made_on_your_device"), tone = "info", icon = "shield-check" }
-	elseif kind == "verified" and type(it.author.username) == "string" and it.author.username ~= "" then
-		return ds.Badge { ui.t("plugins.consent.made_by", { username = it.author.username }), tone = "info", icon = "shield-check" }
-	end
-	return ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", icon = "danger-triangle" }
-end
-
--- (The host's reason as it gives it; else Nia's words.)
-local function why_unknown(it: any): string | Message
-	local reason = it.author and it.author.reason
+-- Why Nia can't vouch for the files (never who made them: it can't know).
+local function why_unverified(it: any): string | Message
 	if it.status == "tampered" then
 		return if type(it.source) == "table" then ui.t("plugins.consent.tampered_why") else ui.t("plugins.consent.tampered_why_no_source")
 	end
+	if it.signature == "files_differ" then
+		return ui.t("plugins.consent.files_differ_why")
+	elseif it.signature == "bad_signature" then
+		return ui.t("plugins.consent.bad_signature_why")
+	end
 	local where = words.where(it.source)
-	return reason or (if where then ui.t("plugins.consent.unverified_why_from", { where = where }) else ui.t("plugins.consent.unverified_why"))
+	return if where then ui.t("plugins.consent.unverified_why_from", { where = where }) else ui.t("plugins.consent.unverified_why")
 end
 
 -- What it asks, as of this plugin's state: all of it for a new one, what's
@@ -196,8 +187,8 @@ local Sheet = ui.component(function(props: { it: any, elsewhere: string? }): Nod
 	local lines = words.lines(shown, asked(it))
 	local grew = words.diff(shown)
 	local again = it.allowed and #it.allowed > 0 and it.status == "pending"
-	local unknown = not (it.author and (it.author.kind == "you" or it.author.kind == "verified"))
-	local claimable = unknown and it.status ~= "tampered" and not elsewhere
+	local unverified = words.unverified(it)
+	local claimable = it.claimable == true and it.status ~= "tampered" and not elsewhere
 	local v = version(it)
 
 	local asks: Node
@@ -350,17 +341,16 @@ local Sheet = ui.component(function(props: { it: any, elsewhere: string? }): Nod
 							gap = "$space.2",
 							items = "center",
 							flex_wrap = true,
-							author(it),
 							if v then ui.text { v, font = "$font.mono", text_size = "$font.size.sm", color = "$text.secondary" } else nil,
 							if elsewhere then ds.Badge { ui.t("plugins.consent.on_device", { device = elsewhere }), icon = "laptop" } else nil,
 						},
 					},
 				},
-				if unknown
+				if unverified
 					then ds.Callout {
 						tone = "warning",
 						title = if it.status == "tampered" then ui.t("plugins.consent.tampered") else ui.t("plugins.words.unverified"),
-						body = why_unknown(it),
+						body = why_unverified(it),
 					}
 					else nil,
 				if #grew > 0 then section(ui.t("plugins.consent.grew"), grew) else nil,
@@ -488,7 +478,7 @@ function M.View(): Node
 			if not it then
 				return "none"
 			end
-			return `{consent:get().device_name or ""}/{it.id}@{it.hash}:{it.author and it.author.kind or ""}`
+			return `{consent:get().device_name or ""}/{it.id}@{it.hash}:{it.signature or ""}`
 		end, body, { w_full = true, h_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 	}
 end

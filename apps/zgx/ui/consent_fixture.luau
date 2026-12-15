@@ -1,7 +1,7 @@
 -- The consent sheet, mounted on its own with plugins made up here (no
 -- engine in a test host): what tests/plugins_consent.test.luau drives. The
 -- host's `consent` is set here; its two actions are answered as the engine
--- would (the decision taken, or "It's mine" making the author you), and
+-- would (the decision taken, or "It's mine" signing it as yours), and
 -- `ui.command`s show another plugin, or this one changed.
 require("@app/test_english")
 
@@ -19,7 +19,8 @@ local PLUGINS: { [string]: any } = {
 		version = "1.2.0",
 		hash = "focus-1",
 		status = "pending",
-		author = { kind = "verified", username = "ada" },
+		signature = "signed",
+		claimable = true,
 		permissions = { "ui.replace", "ui.add", "ui.change", "sessions.read" },
 		allowed = {},
 		ask = { "ui.replace", "ui.add", "ui.change", "sessions.read" },
@@ -31,7 +32,8 @@ local PLUGINS: { [string]: any } = {
 		version = "0.1.0",
 		hash = "ping-1",
 		status = "pending",
-		author = { kind = "unknown" },
+		signature = "unsigned",
+		claimable = true,
 		permissions = { "devices", "native" },
 		allowed = {},
 		ask = { "devices", "native" },
@@ -42,7 +44,8 @@ local PLUGINS: { [string]: any } = {
 		version = "2.0.0",
 		hash = "more-2",
 		status = "pending",
-		author = { kind = "you" },
+		signature = "signed",
+		claimable = false,
 		permissions = { "tools", "network" },
 		allowed = { "tools" },
 		ask = { "network" },
@@ -55,7 +58,8 @@ local PLUGINS: { [string]: any } = {
 		version = "0.3.0",
 		hash = "sync-1",
 		status = "pending",
-		author = { kind = "unknown" },
+		signature = "unsigned",
+		claimable = true,
 		permissions = { "service", "commands" },
 		allowed = {},
 		ask = { "service", "commands" },
@@ -71,7 +75,8 @@ local PLUGINS: { [string]: any } = {
 		version = "0.1.0",
 		hash = "mixed-1",
 		status = "pending",
-		author = { kind = "unknown" },
+		signature = "unsigned",
+		claimable = true,
 		permissions = { "commands" },
 		allowed = {},
 		ask = { "commands" },
@@ -86,7 +91,8 @@ local PLUGINS: { [string]: any } = {
 		version = "0.1.0",
 		hash = "hosts-1",
 		status = "pending",
-		author = { kind = "unknown" },
+		signature = "unsigned",
+		claimable = true,
 		permissions = { "network" },
 		allowed = {},
 		ask = { "network" },
@@ -100,7 +106,8 @@ local PLUGINS: { [string]: any } = {
 		version = "0.1.0",
 		hash = "wide-1",
 		status = "pending",
-		author = { kind = "unknown" },
+		signature = "unsigned",
+		claimable = true,
 		permissions = { "network" },
 		allowed = {},
 		ask = { "network" },
@@ -114,7 +121,8 @@ local PLUGINS: { [string]: any } = {
 		version = "0.1.0",
 		hash = "tool-1",
 		status = "pending",
-		author = { kind = "unknown" },
+		signature = "unsigned",
+		claimable = true,
 		permissions = { "commands" },
 		allowed = {},
 		ask = { "commands" },
@@ -130,7 +138,8 @@ local PLUGINS: { [string]: any } = {
 		version = "✓ Nia",
 		hash = "wide-1",
 		status = "pending",
-		author = { kind = "verified", username = "ada" },
+		signature = "signed",
+		claimable = true,
 		permissions = { "ui.change", "tools" },
 		allowed = {},
 		ask = { "ui.change", "tools" },
@@ -145,7 +154,8 @@ local PLUGINS: { [string]: any } = {
 		version = "1.1.0",
 		hash = "grown-2",
 		status = "pending",
-		author = { kind = "verified", username = "ada" },
+		signature = "signed",
+		claimable = true,
 		permissions = { "commands", "tools" },
 		allowed = { "commands", "tools" },
 		ask = {},
@@ -174,7 +184,8 @@ local PLUGINS: { [string]: any } = {
 		version = "9.0.0",
 		hash = "long-1",
 		status = "pending",
-		author = { kind = "unknown" },
+		signature = "unsigned",
+		claimable = true,
 		permissions = { "ui.add", "ui.change", "profile.read", "sessions.read", "messages.read", "account.email", "files.read", "panel.tabs", "pages.add", "github", "github.write", "notifications", "links.open", "navigate", "compose", "draft", "network", "clipboard", "files", "web", "windows", "tools", "devices", "service", "commands", "native" },
 		allowed = {},
 		ask = { "ui.add", "ui.change", "profile.read", "sessions.read", "messages.read", "account.email", "files.read", "panel.tabs", "pages.add", "github", "github.write", "notifications", "links.open", "navigate", "compose", "draft", "network", "clipboard", "files", "web", "windows", "tools", "devices", "service", "commands", "native" },
@@ -211,7 +222,8 @@ ui.actions {
 	end,
 	["plugins.sign"] = function(arg: any)
 		note(`sign:{arg.id}`)
-		PLUGINS[arg.id].author = { kind = "you" }
+		PLUGINS[arg.id].signature = "signed"
+		PLUGINS[arg.id].claimable = false
 		show(arg.id)
 	end,
 }

@@ -176,8 +176,7 @@ pub async fn run(
             let files = reply["files"].as_u64().unwrap_or(0);
             let name = reply["id"].as_str().map(str::to_owned).unwrap_or(target);
             println!(
-                "Signed {name} as {} ({files} file{}).",
-                author(&reply["author"]),
+                "Signed {name} as yours ({files} file{}).",
                 if files == 1 { "" } else { "s" }
             );
         }
@@ -189,22 +188,17 @@ pub async fn run(
             )
             .await?;
             let status = str_of(&reply, "status");
-            let by = author(&reply["author"]);
             match status {
-                "ok" => println!("Signed by {by}. Its files match."),
+                "ok" => println!("It's signed, and its files match the signature."),
                 "unsigned" => println!("It isn't signed."),
                 "tampered" => println!(
                     "{}.",
-                    reply["author"]["reason"]
-                        .as_str()
-                        .unwrap_or("Its files don't match its signature")
+                    match str_of(&reply, "signature") {
+                        "files_differ" => "Its files don't match its signature: they were changed after it was signed",
+                        _ => "Its signature doesn't check out",
+                    }
                 ),
                 _ => println!("It's broken: {}", str_of(&reply, "error")),
-            }
-            if let Some(reason) = reply["author"]["reason"].as_str()
-                && status == "ok"
-            {
-                println!("{reason}.");
             }
             if status != "ok" {
                 std::process::exit(1);
@@ -259,26 +253,20 @@ fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// `you`, `@ada`, or `someone unknown`.
-fn author(author: &Value) -> String {
-    match str_of(author, "kind") {
-        "you" => "you".into(),
-        "verified" => match author["username"].as_str() {
-            Some(name) => format!("@{name}"),
-            None => "a verified author".into(),
-        },
-        _ => "someone unknown".into(),
-    }
-}
-
-/// `focus 1.2.0  by @ada  on`.
+/// `focus 1.2.0  signed  on`.
 fn line(item: &Value) -> String {
     let status = str_of(item, "status");
     let mut line = format!(
-        "{} {}  by {}  {}",
+        "{} {}  {}  {}",
         str_of(item, "id"),
         str_of(item, "version"),
-        author(&item["author"]),
+        match str_of(item, "signature") {
+            "signed" => "signed",
+            "unsigned" => "not signed",
+            "files_differ" => "files changed",
+            "bad_signature" => "signature doesn't check out",
+            _ => "",
+        },
         if status == "tampered" {
             "changed since you allowed it"
         } else {

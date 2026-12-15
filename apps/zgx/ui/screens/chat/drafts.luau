@@ -12,6 +12,7 @@
 --   drafts.all()          the drafts, the newest first
 --   drafts.by_id(id)      one of them
 --   drafts.add(draft)     a new one (the newest first; the oldest let go)
+--   drafts.update(id, d)  its words again, as they've changed where it was opened
 --   drafts.remove(id)     one thrown away
 --   drafts.title_of(text) what a draft's row says of its words
 
@@ -107,6 +108,42 @@ function M.add(draft: {
 	end
 	drafts:set(list)
 	return made
+end
+
+-- Its words again, as they changed where it was opened (the new chat's
+-- page, its card kept in the sidebar): the same draft, saying what they say
+-- now, in the place it had in the list. `project` and `device` only when
+-- given — a page that doesn't say where it goes leaves them as they were.
+function M.update(id: string, draft: {
+	text: string,
+	atoms: { any }?,
+	cargo: { any }?,
+	quotes: { [string]: string }?,
+	project: string?,
+	device: string?,
+}): Draft?
+	local list = drafts:peek()
+	for i, d in list do
+		if d.id == id then
+			local made: Draft = {
+				id = id,
+				title = M.title_of(draft.text),
+				text = draft.text,
+				atoms = draft.atoms or {},
+				cargo = draft.cargo or {},
+				quotes = draft.quotes or {},
+				project = if draft.project ~= nil then draft.project else d.project,
+				device = if draft.device ~= nil then draft.device else d.device,
+				created = d.created,
+				updated = os.time(),
+			}
+			local out = table.clone(list)
+			out[i] = made
+			drafts:set(out)
+			return made
+		end
+	end
+	return nil
 end
 
 -- One thrown away (the person did it, or it was sent).

@@ -153,6 +153,13 @@ end)
 -- the key of the one shown.
 local kept = ui.shared("chat.composer.drafts", {} :: { [string]: any })
 local here = ui.shared("chat.composer.here", "")
+-- The draft the new chat's page is holding, if any: its card stays in the
+-- sidebar, and what's typed on the page is written back into it (as it's
+-- typed, at the pace the page's own draft was saved). Not kept across
+-- launches: a launch brings the card back, not the page (a draft is the
+-- sidebar's, the page is only ever a way to go on with one).
+local opened = ui.shared("chat.draft_opened", "")
+
 -- Bumped, the composer takes the keys.
 M.focus = ui.state("chat_focus", 0)
 -- The docked composer's height, as laid out, and its destination height
@@ -209,6 +216,24 @@ local function save_new()
 	local now: any = nil
 	if here:peek() == "" then
 		local text, atoms, cargo, quotes = M.text:peek(), ComposerAtoms.live(M.atoms), M.cargo:peek(), M.quotes:peek()
+		-- (A draft opened here holds its words itself: the card in the
+		-- sidebar follows them as they're typed, and a launch brings the card
+		-- back with them. The page's own saved copy would bring them back
+		-- twice — out on an empty page and in the list.)
+		local id = opened:peek()
+		if id ~= "" then
+			-- (Emptied, it's left as it was: the card goes with the page,
+			-- where the page leaves it — nothing typed there is no draft.)
+			if text ~= "" or #cargo > 0 then
+				if Drafts.update(id, { text = text, atoms = atoms, cargo = cargo, quotes = quotes }) == nil then
+					opened:set("")
+				end
+			end
+			if saved_new:peek() ~= nil then
+				saved_new:set(nil)
+			end
+			return
+		end
 		if text ~= "" or #cargo > 0 then
 			now = { text = text, atoms = atoms, cargo = cargo, quotes = quotes }
 		end
@@ -331,6 +356,13 @@ function M.take(): (string, { any }, string, { ComposerAtoms.AtomEntry })
 	-- next turn, which a quit in between would never reach (the message
 	-- coming back as the draft at the next launch).
 	if here:peek() == "" then
+		-- (An opened draft's words going out: it's a chat now, and its card
+		-- goes with the words.)
+		local id = opened:peek()
+		if id ~= "" then
+			opened:set("")
+			Drafts.remove(id)
+		end
 		save_new()
 	end
 	return text, cargo, raw, atoms
@@ -341,6 +373,9 @@ end
 -- always — what was in it is a draft now, not the next new chat's.
 -- `project` and `device` are where it was to be sent. Whether it left
 -- anything behind: nothing typed and nothing carried is no draft.
+-- A draft opened on the page (drafts.opened): they go back into it, its card
+-- where it was, rather than into a new one; emptied, the card keeps what it
+-- had (a page emptied says nothing of the words it was going on with).
 function M.leave_new_chat(project: string?, device: string?): boolean
 	-- (The page still showing: its words are the composer's own; one left,
 	-- they're the draft put away under "" as any move puts it away.)
@@ -355,7 +390,13 @@ function M.leave_new_chat(project: string?, device: string?): boolean
 		end
 		text, atoms, cargo, quotes = put.text or "", put.atoms or {}, put.cargo or {}, put.quotes or {}
 	end
+	local opened_id = opened:peek()
 	if text == "" and #cargo == 0 then
+		-- (An opened draft, emptied: nothing of it left to come back to — the
+		-- card keeps what it had, and the page's words are the page's again.)
+		if opened_id ~= "" then
+			opened:set("")
+		end
 		return false
 	end
 	ui.batch(function()
@@ -373,24 +414,38 @@ function M.leave_new_chat(project: string?, device: string?): boolean
 		if saved_new:peek() ~= nil then
 			saved_new:set(nil)
 		end
-		Drafts.add({
-			text = text,
-			atoms = atoms,
-			cargo = cargo,
-			quotes = quotes,
-			project = project,
-			device = device,
-		})
+		if opened_id ~= "" then
+			opened:set("")
+			Drafts.update(opened_id, {
+				text = text,
+				atoms = atoms,
+				cargo = cargo,
+				quotes = quotes,
+				project = project,
+				device = device,
+			})
+		else
+			Drafts.add({
+				text = text,
+				atoms = atoms,
+				cargo = cargo,
+				quotes = quotes,
+				project = project,
+				device = device,
+			})
+		end
 	end)
 	return true
 end
 
 -- A draft put back on the new chat's page, to go on with: its words, chips
 -- and passages out, waiting for its project to be opened (the caller asks
--- for it). What the page then holds is the new chat's own draft again
--- (put away as the page is left, as any draft is).
+-- for it). Its card stays in the sidebar (it's the draft's, still): what the
+-- page holds is written back into it as it's typed, and leaving the page
+-- leaves it where it was.
 function M.restore_draft(d: Drafts.Draft)
 	local atoms = ComposerAtoms.restyle(d.atoms)
+	opened:set(d.id)
 	if here:peek() == "" then
 		-- (The page already shows a new chat: its words come out here.)
 		ui.batch(function()

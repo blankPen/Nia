@@ -221,16 +221,16 @@ ui.effect(function()
 		return
 	end
 	if id and id ~= route.chat:peek().session then
-		-- A draft chosen: its words back on the new page, and gone from the
-		-- list (they're the page's now), to go on with there. (The page's
-		-- own words, if it showed some: a draft of theirs first.)
+		-- A draft chosen: its words back on the new page, its card kept where
+		-- it was (it's the page's to go on with now, and its words are written
+		-- back into it as they're typed). (The page's own words, if it showed
+		-- some: a draft of theirs first.)
 		local draft = Drafts.by_id(id)
 		if draft then
 			shared.selected:set(nil)
 			if chat_shared.showing() == "" then
 				chat_shared.leave_new_chat(nil, nil)
 			end
-			Drafts.remove(draft.id)
 			chat_shared.restore_draft(draft)
 			route.new_chat(draft.project, draft.device)
 			return

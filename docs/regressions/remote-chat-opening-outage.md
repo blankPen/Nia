@@ -169,9 +169,9 @@ INFO nia_sync::chat_client: chat2: one-time legacy cursor repair from=1 to=0
 With the fix, in two runs, the smoke passes and the rejoin repairs nothing
 (`cursor repairs on B: 0`). The extra step was a scratch script and example
 outside the repository; the harness itself is unchanged. A shell started from
-inside Nia inherits its `NIA_*` environment, and `NIA_WORKOS_CLIENT_ID`
-alone turns the harness's dev-mode engines into local profiles that never
-sync, so the run cleared the environment (`env -i`).
+inside Nia inherits its `NIA_*` environment, and those variables alone turn
+the harness's dev-mode engines into local profiles that never sync, so the
+run cleared the environment (`env -i`).
 
 ## Counter-review
 

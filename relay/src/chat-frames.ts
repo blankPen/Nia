@@ -24,36 +24,9 @@ export const FRAME = {
   probeOk: 0x0a,
   error: 0x0b,
 
-  // relay layer (docs/design/relay-layer.md). The self-hosted relay runs with
-  // it off: these are recognised so a client gets a clean `bad_frame` rather
-  // than a close, and are never relayed.
-  relay: 0x0c,
-  announce: 0x0d,
-  syncReq: 0x0e,
-  syncData: 0x0f,
-  enqueue: 0x10,
-  queued: 0x11,
-  queueReq: 0x12,
-  queueDone: 0x13,
-  delivered: 0x14,
-  legacyPeer: 0x15,
 } as const;
 
 export type FrameType = (typeof FRAME)[keyof typeof FRAME];
-
-/** Frames that exist only with the relay layer on. */
-export const RELAY_FRAME_TYPES: ReadonlySet<number> = new Set([
-  FRAME.relay,
-  FRAME.announce,
-  FRAME.syncReq,
-  FRAME.syncData,
-  FRAME.enqueue,
-  FRAME.queued,
-  FRAME.queueReq,
-  FRAME.queueDone,
-  FRAME.delivered,
-  FRAME.legacyPeer,
-]);
 
 export interface Frame {
   type: FrameType;
