@@ -57,7 +57,7 @@ local look = require("@app/screens/shell/project_look")
 
 local M = {}
 
-export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string? }
+export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string?, tab: string? }
 export type Project = { id: string, device: string?, path: string?, name: string? }
 export type Session = { id: string, device: string?, cwd: string?, title: string?, project: string? }
 export type Choice = { value: string, label: string, hue: string?, src: string?, emoji: string?, project: string? }
@@ -67,6 +67,7 @@ local ROUTES = {
 	session = "/session/:id",
 	settings = "/settings/:page",
 	plugin = "/plugin/:plugin/:page",
+	bots = "/bots/:tab",
 }
 -- The router, made by the shell as it's built (`M.make`, from the app's
 -- script, which runs again on every reload) rather than as this module
@@ -92,6 +93,10 @@ local function parse(path: string): Route
 	if plugin then
 		return { name = "plugin", params = { plugin = plugin, page = ppage }, path = path }
 	end
+	local tab = string.match(path, "^/bots/([^/]+)$")
+	if tab then
+		return { name = "bots", params = { tab = tab }, path = path }
+	end
 	return { name = "home", params = {}, path = "/" }
 end
 -- Where it was left, across a relaunch: the chats' route as a path (a
@@ -107,7 +112,7 @@ local function saved(): string?
 		return nil
 	end
 	local r = parse(p)
-	return if r.name == "settings" then nil else r.path
+	return if r.name == "settings" or r.name == "bots" then nil else r.path
 end
 local start = ui.state("shell_launch_start", saved() or "")
 -- Where it is, across a reload of the scripts; a launch starts where it
@@ -308,6 +313,8 @@ local where = steady(function(): Current
 		return { name = "settings", page = r.params.page }
 	elseif r.name == "plugin" then
 		return { name = "plugin", plugin = r.params.plugin, page = r.params.page }
+	elseif r.name == "bots" then
+		return { name = "bots", tab = r.params.tab }
 	end
 	local p = chosen:get()
 	-- A chosen project since deleted: none chosen.
@@ -318,6 +325,11 @@ local where = steady(function(): Current
 end)
 M.current = where
 
+-- A route over the chats (settings' pages, the Bots screens): a page of its
+-- own, its chat route held under it.
+local function over(r: Current): boolean
+	return r.name == "settings" or r.name == "bots"
+end
 -- Where the chats are: the route's, or, while settings shows (a page of
 -- its own over the window), the chat route it was opened from, held, so
 -- what shows a chat (the page, the composer, the files pane) keeps it. A
@@ -327,13 +339,13 @@ M.current = where
 local held = ui.state("shell_chat_route", { name = "home" } :: Current)
 ui.effect(function()
 	local now = where:get()
-	if now.name ~= "settings" and not same(now, held:peek()) then
+	if not over(now) and not same(now, held:peek()) then
 		held:set(now)
 	end
 end)
 M.chat = steady(function(): Current
 	local now = where:get()
-	if now.name ~= "settings" then
+	if not over(now) then
 		return now
 	end
 	return held:get()
@@ -515,7 +527,7 @@ end)
 -- somewhere it will settle from).
 ui.effect(function()
 	local r = here()
-	if not M.launched:get() or r.name == "settings" then
+	if not M.launched:get() or over(r) then
 		return
 	end
 	if last:peek() ~= r.path then
@@ -734,6 +746,41 @@ end
 -- chat route it holds.
 function M.leave_settings()
 	if at().name ~= "settings" then
+		return
+	end
+	if router and router.can_back:peek() then
+		router.back()
+		return
+	end
+	local c = M.chat:peek()
+	if c.name == "session" and c.session then
+		go("session", { id = c.session })
+	else
+		go("home")
+	end
+end
+
+-- To the Bots screens (a tab: "bots", "board" or "inbox"; the one open,
+-- else the one shown last, else the list). One tab replaces another, so a
+-- step back from any of them is back to the chats.
+local bots_tab = ui.persist("shell_bots_tab", nil :: string?)
+function M.bots(tab: string?)
+	local r = at()
+	local to = tab or (if r.name == "bots" then r.params.tab else nil) or bots_tab:peek() or "bots"
+	bots_tab:set(to)
+	if r.name == "bots" then
+		if r.params.tab ~= to then
+			go("bots", { tab = to }, true)
+		end
+		return
+	end
+	go("bots", { tab = to })
+end
+
+-- Out of the Bots screens, back where the chats were (a step back, so
+-- forward opens them again; or, with none to take, to the held chat).
+function M.leave_bots()
+	if at().name ~= "bots" then
 		return
 	end
 	if router and router.can_back:peek() then

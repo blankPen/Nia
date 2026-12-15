@@ -404,7 +404,8 @@ function M.view(): Node
 				-- with the folder).
 				ui.column { w_full = true, row("worktrees", {
 					label = ui.t("settings.general.worktrees.label"),
-					-- (A folder's path runs long: it fades, the switch stays.)
+					-- (A folder's path runs long: it has the switch's room
+					-- and a second line there, the switch stays.)
 					truncate = true,
 					description = function()
 						if failed:get().worktrees then

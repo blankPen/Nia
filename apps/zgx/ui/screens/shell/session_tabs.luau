@@ -231,7 +231,22 @@ ui.effect(function()
 	end
 end)
 
+-- A Bot's own chat is not closed: it is there while its Bot is, and goes when
+-- the Bot does (its menu is the Bot's, and it has no × either).
+local bots = require("@account/bots")
+local function fixed(key: string): boolean
+	for _, bot in bots.bots:get() do
+		if bot.homeChatId == key then
+			return true
+		end
+	end
+	return false
+end
+
 local function close(key: string)
+	if fixed(key) then
+		return
+	end
 	local before = shown:peek()
 	local at = table.find(before, key)
 	local alone = #splits.panes(key) == 1
@@ -733,8 +748,9 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 		shrink = 0,
 		items = function(): { any }
 			local out: { any } = {}
-			-- (The window's title isn't a tab: there's nothing there to close.)
-			if not bare(id) then
+			-- (The window's title isn't a tab: there's nothing there to close;
+			-- nor a Bot's own chat, which goes with its Bot.)
+			if not bare(id) and not fixed(id) then
 				table.insert(out, {
 					label = ui.t("panel.tab.close"):get(),
 					icon = "close-thin",
@@ -926,7 +942,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				-- is at work. (The window's title isn't a tab: it has no ×, and
 				-- isn't closed.)
 				ui.presence(function(): string
-					if hovered:get() and not bare(id) then
+					if hovered:get() and not bare(id) and not fixed(id) then
 						return "close"
 					end
 					return tab_state(id) or ""

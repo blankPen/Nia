@@ -11,6 +11,7 @@
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
+local bots = require("@account/bots")
 local project_calls = require("@account/projects")
 -- The project editor (screens/shell/project_editor, its emoji picker and
 -- the emoji's data): loaded as it's first opened, not with the window, and
@@ -310,6 +311,8 @@ end
 -- stay on the Archived shelf, as everyone's do, so Show → Archived changes
 -- nothing here.
 local NO_PROJECT = "none"
+-- The Bots' fold: one group above the projects, its header's "+" making a Bot
+-- (a project group's, so the "+" comes with it).
 -- What an agent asks of you, by chat (the chat page's, `chat.asks`): it
 -- says which of "input" a session waiting on you is, an approval or a
 -- question.
@@ -545,6 +548,14 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		by[id] = made[group]
 	end
 	local loose = made[NO_PROJECT]
+	-- (The Bots stand over the projects, as their own block: see
+	-- screens/bots/section. Their main chats are not listed again below.)
+	local bot_homes: { [string]: boolean } = {}
+	for _, bot in bots.bots:get() do
+		if bot.homeChatId then
+			bot_homes[bot.homeChatId] = true
+		end
+	end
 	-- (Which have sessions listed, and which archived ones.)
 	-- (By group: a repository isn't empty while any clone of it has a session.)
 	local just_group = if just then by[just] else nil
@@ -598,6 +609,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	for _, c in now.chats do
 		if just and not (just_group and c.project and by[c.project] == just_group) then
+			continue
+		end
+		if bot_homes[c.id] then
 			continue
 		end
 		local group = (c.project and by[c.project]) or loose
@@ -1380,6 +1394,50 @@ local function ask_delete(ids: { string })
 	end
 end
 
+-- A Bot's main chat's menu (Orca's, as the card's): rename it, its own
+-- settings, pausing the Bot, copying where it works, marking it unread, its
+-- notifications, and taking the Bot away. No archive and no delete of the
+-- chat: the chat goes with the Bot, and only the Bot can be deleted.
+local function bot_menu(chat: sessions.Chat, bot: bots.BotSummary): { any }
+	local paused = bot.paused == true
+	local function call(method: string, params: any)
+		bots.call(method, params):after(function()
+			bots.refresh()
+		end, function()
+			ds.toast.show { title = ui.t("bots.settings.toast_save"):get(), tone = "danger" }
+		end)
+	end
+	return {
+		{ label = locale.s("common.rename"), icon = "pen", on_select = function()
+			M.rename(chat.id)
+		end },
+		{ label = ui.t("bots.menu.settings"):get(), icon = "settings-minimalistic", on_select = function()
+			require("@app/screens/panel").open_bot_tab(chat.id, bot.id)
+		end },
+		{ label = ui.t(if paused then "bots.menu.resume" else "bots.menu.pause"):get(), icon = if paused then "action-play" else "stop", on_select = function()
+			call("UpdateBot", { botId = bot.id, paused = not paused })
+		end },
+		{ separator = true },
+		{ label = ui.t("bots.menu.copy_path"):get(), icon = "copy", disabled = if chat.cwd then nil else ui.t("bots.menu.copy_path_none"):get(), on_select = function()
+			if chat.cwd then
+				ui.clipboard.write(chat.cwd)
+			end
+		end },
+		{ label = ui.t("bots.menu.unread"):get(), icon = "chat-round-line", on_select = function()
+			local m = table.clone(shared.marked:peek())
+			m[chat.id] = true
+			shared.marked:set(m)
+		end },
+		{ label = ui.t("bots.menu.mute"):get(), icon = "bell", disabled = ui.t("bots.settings.soon"):get(), on_select = function() end },
+		{ separator = true },
+		{ label = ui.t("bots.menu.delete"):get(), icon = "trash-bin-minimalistic", danger = true, on_select = function()
+			bot_delete:set({ id = bot.id, name = bot.name, chat = bot.homeChatId or chat.id })
+		end },
+	}
+end
+local bot_delete = ui.state("shell_bot_delete", nil :: { id: string, name: string, chat: string? }?)
+local bot_deleting = ui.state("shell_bot_deleting", false)
+
 -- A session's menu, as the gallery's (Nia's sidebar chat menu): rename,
 -- pin, copy, move into one of your sections, archive (kept: Settings →
 -- Archived lists it), delete (for good, asked once more); then plugins'
@@ -1419,6 +1477,14 @@ local function menu_of(wanted: { string }): { any }?
 		return nil
 	end
 	local one = if #ids == 1 then chats[1] else nil
+	-- (A Bot's own chat's: the Bot's menu, not a chat's.)
+	if one then
+		for _, bot in bots.bots:get() do
+			if bot.homeChatId == one.id then
+				return bot_menu(one, bot)
+			end
+		end
+	end
 	-- (A side chat's: without what doesn't apply to it.)
 	local side = one ~= nil and is_side(one.id)
 	local pinned = all_in(ids, shared.places:peek().pinned)
@@ -1817,6 +1883,59 @@ local function rename_dialog(): Node
 	}
 end
 
+-- The Bots screens' own row in the sidebar, over the plugins' pages: one
+-- line to the Bots (their list, board and inbox are tabs of it).
+local BOTS_PAGE = "bots"
+local plugin_pages = ui.shared("plugins.pages", {} :: { any })
+local sidebar_pages = ui.computed(function(): { any }
+	local out: { any } = { { plugin = BOTS_PAGE, id = "board", class = "bots-page-row", title = ui.t("bots.tickets_row"):get(), icon = "list" } }
+	for _, page in plugin_pages:get() do
+		if page.plugin ~= BOTS_PAGE then
+			table.insert(out, page)
+		end
+	end
+	return out
+end)
+
+-- A Bot taken away, asked once: its folder and its ledger row go; the
+-- tickets it opened and the chats they ran in stay.
+local function bot_dialog(): Node
+	local open = ui.computed(function(): boolean
+		return bot_delete:get() ~= nil
+	end)
+	return ds.Dialog {
+		open = open,
+		title = ui.t("bots.settings.remove_title"):get(),
+		size = "sm",
+		tone = "danger",
+		body = ui.t("bots.settings.remove_body"):get(),
+		confirm = {
+			label = ui.t("bots.settings.remove_confirm"):get(),
+			busy = function(): boolean
+					return bot_deleting:get()
+				end,
+			on_click = function()
+				local which = bot_delete:peek()
+				if which == nil then
+					return
+				end
+				bot_deleting:set(true)
+				bots.call("DeleteBot", { botId = which.id }):after(function()
+					bot_deleting:set(false)
+					bot_delete:set(nil)
+					-- (Its own chat is gone with it: the window closes it.)
+					bots.gone(which.chat)
+					bots.refresh()
+				end, function()
+					bot_deleting:set(false)
+					ds.toast.show { title = ui.t("bots.settings.toast_remove"):get(), tone = "danger" }
+				end)
+			end,
+		},
+		cancel = ui.t("bots.settings.cancel"):get(),
+	}
+end
+
 M.Sidebar = ui.component(function(props: Props): Node
 	-- (Made again, a reload: no row is rested on yet.)
 	if not props.island then
@@ -1871,8 +1990,12 @@ M.Sidebar = ui.component(function(props: Props): Node
 		on_unarchive = function(id: string)
 			sessions.unarchive(id)
 		end,
-		pages = ui.shared("plugins.pages", {} :: { any }),
+		pages = sidebar_pages,
 		on_page = function(page: any)
+			if page.plugin == BOTS_PAGE then
+				route.bots(page.id or "board")
+				return
+			end
 			route.plugin_page(page.plugin, page.id)
 		end,
 		on_search = function()
@@ -1891,7 +2014,15 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$nia.list.gap", project_filter(), filter_notice() },
+			else ui.column {
+				w_full = true,
+				gap = "$nia.list.gap",
+				-- (The Bots, as Orca keeps them: a block of their own at the
+				-- top of the sidebar, above the projects.)
+				require("@app/screens/bots/section").view(),
+				project_filter(),
+				filter_notice(),
+			},
 		tip = if props.island then nil else foot_notes(),
 		-- (The rail has no list to scroll, and its own folds.)
 		offset = if props.island then nil else shared.offset,
@@ -1940,6 +2071,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 	table.insert(holder, bar)
 	table.insert(holder, rename_dialog())
 	table.insert(holder, delete_dialog())
+	table.insert(holder, bot_dialog())
 	table.insert(holder, sleep_dialog())
 	table.insert(holder, project_dialogs())
 	return ui.div(holder)

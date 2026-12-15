@@ -28,6 +28,7 @@
 #![cfg_attr(all(windows, feature = "beta"), windows_subsystem = "windows")]
 
 mod about;
+mod bots;
 #[cfg(all(windows, feature = "beta"))]
 mod windows_install;
 mod acp_registry;
@@ -888,6 +889,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         visuals::install(cx, &host);
         // Settings' account and engine calls (src/settings.rs).
         settings::install(cx, &host);
+        // Bots: their ledger, tickets and inbox (src/bots.rs).
+        bots::install(cx, &host);
         // The installed fonts, for Settings → Appearance's font pickers
         // (src/fonts.rs).
         fonts::install(&host);

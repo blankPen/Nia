@@ -46,6 +46,9 @@ pub struct Origin {
     /// The host launched the agent without its own subagent tools
     /// ([`nia_proto::McpServer::SIDE_CHATS_ONLY_ENV`]).
     pub side_chats_only: bool,
+    /// The Bot whose main chat this is (`bot_<ulid>`); only then the bot
+    /// tools exist.
+    pub bot_id: Option<String>,
     /// The agent's runtime brings it back on its own as background work
     /// ends, so it may say it waits on that work
     /// ([`nia_proto::McpServer::WAITS_ON_BACKGROUND_ENV`]).
@@ -79,6 +82,7 @@ impl Default for Origin {
         Self {
             chat_id: None,
             device_id: None,
+            bot_id: None,
             side_chats_only: false,
             waits_on_background: false,
             delegation: Delegation::Off,
@@ -142,6 +146,7 @@ impl Origin {
         Self {
             chat_id: read("NIA_CHAT_ID"),
             device_id: read("NIA_DEVICE_ID"),
+            bot_id: read(nia_proto::McpServer::BOT_ID_ENV),
             side_chats_only: read(nia_proto::McpServer::SIDE_CHATS_ONLY_ENV).as_deref()
                 == Some("1"),
             waits_on_background: read(nia_proto::McpServer::WAITS_ON_BACKGROUND_ENV)

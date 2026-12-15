@@ -115,11 +115,11 @@
         <li>人格每轮注入系统提示，改文件下一轮生效</li>
         <li>项目清单：绑 Nia 的 Space（别名 / 基分支 / 工作区模式 / 项目说明）</li>
         <li>主会话：每个 Bot 一个顶层 chat</li>
-        <li>开单：<code>ticket_create</code> → 账本一张工单</li>
+        <li>开单：<code>bot_ticket_create</code> → 账本一张工单</li>
         <li>派工：每单一个 worktree + 顶层 worker 会话 + 派工包</li>
         <li>并发默认 5（可配），超出的排队</li>
         <li>状态推进 + 主会话汇总汇报</li>
-        <li><code>memory_remember</code> / <code>memory_recall</code></li>
+        <li><code>bot_memory_remember</code>（Bot 也能直接改自己的文件）</li>
       </ul>
     </div>
     <div class="card no"><b>不做（推到后面）</b>
@@ -210,8 +210,8 @@
     <rect x="60" y="352" width="980" height="84" rx="10" fill="#12181d" stroke="#2f3a3a"/>
     <text x="76" y="372" fill="#e7eaf0" font-size="12.5" font-weight="600">两处「接入现有系统」的改动（不新增运行时）</text>
     <text x="76" y="392" fill="#98a2b3" font-size="11">① 人格注入：sessions.rs 的 nia_system_instructions() 追加 &lt;bot_soul&gt; 块 → harness 按 digest 判断重发（改 SOUL.md 下一轮生效）</text>
-    <text x="76" y="410" fill="#98a2b3" font-size="11">② 工具可见性：仿 SIDE_CHATS_ONLY_ENV 加 NIA_BOT_ID → 只有 Bot 主会话的 run 能看到 ticket_* / memory_*</text>
-    <text x="76" y="428" fill="#6b7480" font-size="10.5">③ Bot 工具：crates/mcp/src/tools.rs 加 7 个工具（ticket_create/update/list/get · project_list · memory_remember/recall）</text>
+    <text x="76" y="410" fill="#98a2b3" font-size="11">② 工具可见性：仿 SIDE_CHATS_ONLY_ENV 加 NIA_BOT_ID → 只有 Bot 主会话的 run 能看到 bot_ticket_* / bot_memory_*</text>
+    <text x="76" y="428" fill="#6b7480" font-size="10.5">③ Bot 工具：crates/mcp/src/tools.rs 加 8 个工具（bot_ticket_create/update/list/get · bot_ticket_steer/answer · bot_project_list · bot_memory_remember）</text>
 
     <!-- existing -->
     <line x1="550" y1="452" x2="550" y2="480" stroke="#57d9a3" stroke-width="1.8" marker-end="url(#ar)"/>
@@ -330,7 +330,7 @@
   <h3 style="font-size:14px;margin:22px 0 8px">C. 一条请求走完全程</h3>
   <div class="flowline">
     <div class="fs"><div class="n">01</div><p>人跟主会话说话</p><small>「把 nia 的登录超时改成 30 秒」</small></div>
-    <div class="fs"><div class="n">02</div><p>主会话 agent 判断</p><small>调 ticket_create（项目 nia）</small></div>
+    <div class="fs"><div class="n">02</div><p>主会话 agent 判断</p><small>调 bot_ticket_create（项目 nia）</small></div>
     <div class="fs"><div class="n">03</div><p>闸门放行</p><small>running &lt; 5 → 派工</small></div>
     <div class="fs"><div class="n">04</div><p>建 worktree</p><small>nia/tk-12-login-timeout</small></div>
     <div class="fs"><div class="n">05</div><p>起 worker 会话</p><small>顶层 chat + 派工包</small></div>
@@ -354,7 +354,7 @@
         <tr><td>选项目的优先级</td><td>显式指定 → 消息里的别名 → 唯一绑定 → 模型在候选里挑 → 问人</td><td>模型只能在白名单里挑；挑不出就问，不猜</td></tr>
         <tr><td>并发</td><td>默认 <b>5</b>（可配），满员时新单停在 <code>todo</code></td><td>并发闸门放新的 Scheduler，不改 Sessions（引擎本身没有全局闸门）</td></tr>
         <tr><td>工单状态</td><td>四态 <code>todo / running / waiting / done</code>（+<code>cancelled</code>），等待原因放 <code>need.kind</code></td><td>状态只回答「归谁管」；提问/审批/验收/卡住不必各占一态</td></tr>
-        <tr><td>记忆怎么写</td><td>只做工具（<code>memory_remember</code> / <code>memory_recall</code>）+ 人直接改文件</td><td>文件是真相、索引是派生；自动总结与夜间整理放三期</td></tr>
+        <tr><td>记忆怎么写</td><td>Agent 直接改文件（规矩见 <code>AGENTS.md</code>）+ 便捷工具 <code>bot_memory_remember</code></td><td>文件是真相、没有派生索引；自动总结与夜间整理放三期</td></tr>
         <tr><td>账本落点</td><td><code>~/.nia/profiles/local/bots.sqlite3</code> + <code>bots/&lt;folder&gt;/</code></td><td>跟着 scope 走（照 <code>project-actions.json</code> 的做法），一期不同步</td></tr>
         <tr><td>会话归属</td><td>不改 Chat 结构，靠 <code>bots.home_chat_id</code> / <code>tickets.worker_chat_id</code></td><td>加 <code>Chat.bot_id</code> 要动会话文档的列与迁移，代价大于收益</td></tr>
         <tr><td>权限档</td><td>默认 <code>Auto</code>，harness 不支持时退回 <code>Supervised</code>；Bot 不代签审批</td><td>沿用 <code>agent_gate</code> 的既有规则</td></tr>

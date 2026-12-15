@@ -40,6 +40,8 @@ export type Props = {
 	-- Settings stand where the page and its panel do: only the top bar's left.
 	away: (() -> boolean)?,
 	settings: (() -> Node)?,
+	-- The Bots screens stand in the page's place, in the chat's.
+	bots: (() -> Node)?,
 }
 
 -- The title bar's height (Nia's): the pages start under it, the
@@ -98,6 +100,11 @@ return function(props: Props): Node
 	-- it was but not seen (its wallpaper, its view, the composer).
 	local function on_plugin(): boolean
 		return route.current:get().name == "plugin"
+	end
+	-- The Bots screens open: a page of their own in the chat's place (the
+	-- sidebar keeps its bots' groups beside it).
+	local function on_bots(): boolean
+		return route.current:get().name == "bots"
 	end
 
 	-- What the chat route shows, under the title bar: a new chat, or a
@@ -1881,7 +1888,7 @@ return function(props: Props): Node
 		h_full = true,
 		relative = true,
 		hidden = function(): boolean
-			return away()
+			return away() or on_bots()
 		end,
 		on_mount = function(el: any)
 			splits.set_area(el)
@@ -2018,6 +2025,20 @@ return function(props: Props): Node
 					return not away()
 				end,
 				props.settings(),
+			}
+			else nil,
+		-- (The Bots screens, in the page's place: the chats step aside.)
+		if props.bots
+			then ui.column {
+				grow = 1,
+				min_w = 0,
+				h_full = true,
+				overflow = "hidden",
+				pointer_events = "auto",
+				hidden = function(): boolean
+					return not on_bots()
+				end,
+				props.bots(),
 			}
 			else nil,
 		beside,

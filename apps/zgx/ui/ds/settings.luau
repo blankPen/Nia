@@ -381,10 +381,11 @@ function M.EachList(list: State<{ any }>, row: (item: any, i: State<number>, now
 	)
 end
 
--- How tall a `truncate`d Row with a line under its name stands (each one line,
--- so its height is known; a line with nothing to say still takes its height):
--- its padding round its words or its `lead`, at the row's least. In the
--- window's text size, which scales the lines.
+-- How tall a `truncate`d Row with a line under its name stands (the name one
+-- line, so its height is known; a line with nothing to say still takes its
+-- height): its padding round its words or its `lead`, at the row's least. A
+-- line under the name that needs a second one makes the row taller than this.
+-- In the window's text size, which scales the lines.
 function M.truncated_row_h(lead: number?): number
 	local scaled = look.text_theme() or {}
 	local function token(name: string, default: number): number
@@ -423,9 +424,10 @@ export type RowProps = {
 	disabled: Props_disabled,
 	-- The name in the danger's ink (Sign out, Delete account).
 	danger: boolean?,
-	-- The name and its line under it each on one line, fading at the end
-	-- where they don't fit, and the control kept beside them (an address, a
-	-- path, a list of repositories): never wrapped under.
+	-- The name on one line, fading at the end where it doesn't fit, and the
+	-- control kept beside it (an address, a path, a list of repositories):
+	-- never wrapped under. The line under the name has the room the control
+	-- leaves, and takes a second line there rather than being cut through.
 	truncate: boolean?,
 	-- The name, or the line under it, is an email address: blurred while
 	-- addresses are hidden (ds.PrivateText).
@@ -448,6 +450,10 @@ function M.Row(props: RowProps): Node
 		min_w = 0,
 		gap = "$nia.space.hair",
 		ui.row {
+			-- (The row's width is the text's room: what the control beside it
+			-- leaves, never the words' own, so a long name fades where the
+			-- control begins rather than running under it.)
+			w_full = true,
 			gap = "$space.2",
 			items = "center",
 			min_w = 0,
@@ -486,7 +492,7 @@ function M.Row(props: RowProps): Node
 		},
 		props.under,
 		if props.byline and props.truncate
-			then FadeText { props.byline, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" }
+			then FadeText { props.byline, w_full = true, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" }
 			elseif props.byline
 			then ui.text { props.byline, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary", wrap = true }
 			else nil,
@@ -499,7 +505,19 @@ function M.Row(props: RowProps): Node
 				color = "$text.tertiary",
 			}
 			elseif props.description and props.truncate
-			then FadeText { props.description, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" }
+			then ui.text {
+				props.description,
+				-- (The line under the name has the room the control leaves it,
+				-- and says its whole piece there: where one line cannot hold
+				-- it it goes on to a second, never cut through the middle of
+				-- a line.)
+				w_full = true,
+				wrap = true,
+				lines = 2,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.tertiary",
+			}
 			elseif props.description
 			then ui.text { props.description, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary", wrap = true }
 			else nil,

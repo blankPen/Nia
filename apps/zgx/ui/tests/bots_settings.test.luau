@@ -1,0 +1,138 @@
+-- One Bot's own settings, in its chat's panel as a tab that is always there
+-- (ui/screens/bots/settings_tab.luau), in Orca's shape: the Bot's card, then
+-- the groups down one column — the agent it thinks with, its plan, the
+-- tickets it keeps, its soul and memory, what it may reach, and taking it
+-- away.
+
+local function open_tab(): any
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	return app
+end
+
+test("bots: the groups run down one column", function()
+	local app = open_tab()
+	local tree = app:tree()
+	expect(tree).to_contain("Agent")
+	expect(tree).to_contain("Plan")
+	expect(tree).to_contain("Items")
+	expect(tree).to_contain("Soul & memory")
+	expect(tree).to_contain("Access")
+	expect(tree).to_contain("Notifications")
+end)
+
+test("bots: the agent's own rows say what it thinks with", function()
+	local app = open_tab()
+	local tree = app:tree()
+	expect(tree).to_contain("Claude Code")
+	expect(tree).to_contain("Same as the chat")
+	expect(tree).to_contain("This Mac")
+	expect(tree).to_contain("Enabled")
+end)
+
+test("bots: the ticket and memory rows are there", function()
+	local app = open_tab()
+	local tree = app:tree()
+	expect(tree).to_contain("Tickets at once")
+	expect(tree).to_contain("12 lines in 2 files")
+end)
+
+test("bots: taking it away is at the bottom", function()
+	local app = open_tab()
+	local tree = app:tree()
+	expect(tree).to_contain("Delete this Bot")
+end)
+
+-- Taking it away asks once, and the ask's confirm works: the dialog's
+-- confirm was given a state where it wanted a way of asking, and calling a
+-- state as a function blew up on the click.
+
+test("bots: the delete asks once, and its confirm goes through", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1600)
+	app:frames(30)
+	app:click('role:button "Delete this Bot"')
+	app:frames(20)
+	expect(app:has('role:dialog >> "Delete this Bot?"')).to_be(true)
+	app:click('role:dialog >> role:button "Delete"')
+	app:frames(20)
+	expect(app:error()).to_be_nil()
+end)
+
+-- The panel at its least width (the right pane never narrows past 360), where
+-- Orca's card and rows still have to hold: face and name on one line, each
+-- control on its row's line instead of folded under the words, and the soul
+-- editor inset from the panel's edges.
+
+local function place(app: any, needle: string, after_y: number): (number, number, number, number)
+	for line in app:tree():gmatch("[^\n]+") do
+		local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)$")
+		if x and (tonumber(y) :: number) >= after_y and line:find(needle, 1, true) then
+			return tonumber(x) :: number, tonumber(y) :: number, tonumber(w) :: number, tonumber(h) :: number
+		end
+	end
+	error(`no "{needle}" in the tree`)
+end
+
+local function middle(app: any, needle: string, after_y: number): number
+	local _, y, _, h = place(app, needle, after_y)
+	return y + h / 2
+end
+
+test("bots: at its least width the card and its rows hold", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(360, 900)
+	app:frames(30)
+
+	-- (Its face and its name stand on one line, and the name stays one line.)
+	local face = middle(app, " img ", 0)
+	local name_x, name_y, name_w, name_h = place(app, '"Repo keeper"', 0)
+	expect(math.abs(face - (name_y + name_h / 2)) <= 3).to_be(true)
+	expect(name_h < 30).to_be(true)
+	expect(name_x + name_w <= 360).to_be(true)
+
+	-- (Each row's control is on its name's line — nothing folded under it.)
+	for _, row in ipairs {
+		{ 'button "Agent"', 'text "Agent"', 100 },
+		{ 'button "Permission"', 'text "Permission"', 150 },
+		{ 'button "Tickets at once"', 'text "Tickets at once"', 500 },
+		{ 'button "Open tickets kept"', 'text "Open tickets kept"', 560 },
+	} do
+		local control_x, control_y, control_w, _ = place(app, row[1], row[3])
+		local _, said_y, _, said_h = place(app, row[2], row[3])
+		-- (It starts on its name's line rather than under the words.)
+		expect(control_y < said_y + said_h).to_be(true)
+		expect(control_x + control_w <= 344).to_be(true)
+	end
+
+	-- (The soul editor sits inside the panel with air on every side.)
+	app:click('role:button "Edit"')
+	app:frames(10)
+	local box_x, box_y, box_w, box_h = place(app, "textbox", 0)
+	expect(box_x >= 24).to_be(true)
+	expect(box_x + box_w <= 336).to_be(true)
+	expect(box_y > 0 and box_h >= 120).to_be(true)
+end)
+
+-- The line under a row's name has the room the control beside it leaves: it
+-- is laid out in that room rather than at its own length, where it ran on
+-- under the control and was cut through the middle of a line.
+
+test("bots: a row's line under its name keeps out of its control's way", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(360, 900)
+	app:frames(30)
+
+	for _, row in ipairs {
+		{ 'button "Tickets at once"', "How many tickets it may run together", 500 },
+		{ 'button "Open tickets kept"', "How many tickets may sit open", 560 },
+	} do
+		local control_x = place(app, row[1], row[3])
+		local said_x, _, said_w, said_h = place(app, row[2], row[3])
+		-- (Its words end where the control begins, inside the panel.)
+		expect(said_x + said_w <= control_x).to_be(true)
+		expect(said_x >= 0 and said_x + said_w <= 360).to_be(true)
+		expect(said_h > 0).to_be(true)
+	end
+end)

@@ -1009,6 +1009,27 @@ function M.close(id: string)
 	end
 end
 
+-- A chat gone for good (its Bot taken away): out of whichever tab it was in,
+-- that tab closed where it was alone in it.
+function M.forget(id: string)
+	local gone = false
+	local list: { Node } = {}
+	for _, t in trees:peek() do
+		if holds(t, id) then
+			gone = true
+			local rest = without(t, id)
+			if rest then
+				table.insert(list, keyed(rest, key_of(t)))
+			end
+		else
+			table.insert(list, t)
+		end
+	end
+	if gone then
+		trees:set(list)
+	end
+end
+
 function M.focus(id: string)
 	route.open_session(id)
 end
