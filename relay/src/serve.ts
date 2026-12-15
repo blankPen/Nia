@@ -17,7 +17,7 @@ export async function runRelay(options: ServeOptions): Promise<void> {
   let closing = false;
   let autoUpdateTimer: NodeJS.Timeout | undefined;
   let firstCheckTimer: NodeJS.Timeout | undefined;
-  const shutdown = (signal: string): void => {
+  const shutdown = (signal: string, exitCode = 0): void => {
     if (closing) return;
     closing = true;
     console.log(`[relay] ${signal}: closing`);
@@ -25,7 +25,7 @@ export async function runRelay(options: ServeOptions): Promise<void> {
     if (firstCheckTimer !== undefined) clearTimeout(firstCheckTimer);
     // Long-lived sockets can hold `server.close()` open; let them drain
     // briefly, then leave anyway (SQLite is WAL, so an exit is safe).
-    const exit = setTimeout(() => process.exit(0), 3000);
+    const exit = setTimeout(() => process.exit(exitCode), 3000);
     exit.unref();
     relay
       .close()
@@ -36,7 +36,7 @@ export async function runRelay(options: ServeOptions): Promise<void> {
         } catch {
           // already closed
         }
-        process.exit(0);
+        process.exit(exitCode);
       });
   };
 
@@ -55,13 +55,31 @@ export async function runRelay(options: ServeOptions): Promise<void> {
           current: packageVersion(),
           entry: entryScript(),
         });
-        if (result.status === "updated") {
-          console.log(`[relay] auto-update: ${result.current} -> ${result.latest}; restarting to load it`);
-          shutdown("auto-update");
-        } else if (result.status === "install-failed") {
-          console.warn(`[relay] auto-update: install failed (${result.error}); will retry`);
-        } else if (result.status === "checkout") {
-          console.warn("[relay] auto-update: not an npm install (source checkout); skipping");
+        switch (result.status) {
+          case "updated":
+            console.log(
+              `[relay] auto-update: ${result.current} -> ${result.latest}; restarting to load it`,
+            );
+            // Exit non-zero: a clean exit is not a failure, and a unit with
+            // `Restart=on-failure` would leave the relay down instead of
+            // bringing up the new code.
+            shutdown("auto-update", 70);
+            break;
+          case "install-failed":
+            console.warn(`[relay] auto-update: install failed (${result.error}); will retry`);
+            break;
+          case "checkout":
+            console.warn("[relay] auto-update: not an npm install (source checkout); skipping");
+            break;
+          case "offline":
+            console.warn("[relay] auto-update: could not reach the npm registry; will retry");
+            break;
+          case "update-available":
+            console.log(`[relay] auto-update: ${result.latest} is published; installing`);
+            break;
+          case "up-to-date":
+            console.log(`[relay] auto-update: ${result.current} is current`);
+            break;
         }
       } catch (error) {
         console.warn("[relay] auto-update check failed", error);

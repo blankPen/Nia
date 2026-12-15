@@ -26,13 +26,15 @@ From npm — this is the short path:
 
 ```sh
 npm i -g nia-relay            # no dependencies; Node ≥ 22.18
-nia-relay                     # [relay] listening on http://127.0.0.1:28641
+nia-relay                     # [relay] listening on http://0.0.0.0:27641
 nia-relay --help
 ```
 
 `nia-relay` defaults to `~/.nia/relay.sqlite`; `--host`, `--port`,
 `--data-dir`, and `--db` override that, and the old `NIA_RELAY_*` variables
-still work. Without installing: `npx nia-relay`.
+still work. It binds every interface (`0.0.0.0:27641`) unless told otherwise —
+behind a TLS proxy, pass `--host 127.0.0.1` so only the proxy can reach it.
+Without installing: `npx nia-relay`.
 
 From a checkout (development, or if you prefer sources):
 
@@ -45,8 +47,8 @@ npm start                # db ./nia-relay.sqlite
 Then point the app at it (the default already is that address):
 
 ```sh
-NIA_RELAY_URL=http://127.0.0.1:28641 nia        # CLI / headless
-NIA_RELAY_URL=http://127.0.0.1:28641 nia-zgx    # desktop app
+NIA_RELAY_URL=http://127.0.0.1:27641 nia        # CLI / headless
+NIA_RELAY_URL=http://127.0.0.1:27641 nia-zgx    # desktop app
 ```
 
 The match code is generated **on the device**, never by the relay: open
@@ -61,11 +63,11 @@ the CLI — it writes the unit, enables it and starts it, no `launchctl` or
 `systemctl` by hand:
 
 ```sh
-nia-relay startup install      # macOS: a LaunchAgent; Linux: a systemd user unit
-nia-relay startup status       # is it running?
-nia-relay startup restart      # reload it after a change
-nia-relay startup uninstall    # stop it and remove the unit
-nia-relay startup start | stop
+nia-relay daemon install      # macOS: a LaunchAgent; Linux: a systemd user unit
+nia-relay daemon status       # is it running?
+nia-relay daemon restart      # reload it after a change
+nia-relay daemon uninstall    # stop it and remove the unit
+nia-relay daemon start | stop
 ```
 
 macOS gets a LaunchAgent in `~/Library/LaunchAgents`; Linux a systemd **user**
@@ -106,7 +108,7 @@ nia-relay systemd-unit --user nia --data-dir /var/lib/nia \
   | sudo tee /etc/systemd/system/nia-relay.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now nia-relay
-curl -s http://127.0.0.1:28641/health   # {"ok":true,"service":"nia-relay","version":"0.3.0"}
+curl -s http://127.0.0.1:27641/health   # {"ok":true,"service":"nia-relay","version":"0.3.0"}
 journalctl -u nia-relay -f            # logs
 ```
 
@@ -125,7 +127,7 @@ Type=simple
 User=nia
 Group=nia
 WorkingDirectory=/var/lib/nia
-ExecStart=/usr/bin/node /usr/local/lib/node_modules/nia-relay/dist/bin/nia-relay.js --host 127.0.0.1 --port 28641 --db /var/lib/nia/relay.sqlite
+ExecStart=/usr/bin/node /usr/local/lib/node_modules/nia-relay/dist/bin/nia-relay.js --host 127.0.0.1 --port 27641 --db /var/lib/nia/relay.sqlite
 # Behind the TLS proxy every device arrives from 127.0.0.1, so the pairing
 # throttle (which is keyed on the client address) would put the whole relay in
 # one bucket. The proxy sets X-Forwarded-For; trust it for that key only.
@@ -158,7 +160,7 @@ The relay is an ordinary long-running Node process, so pm2 runs it too:
 
 ```sh
 pm2 start "$(which nia-relay)" --name nia-relay -- \
-  --host 127.0.0.1 --port 28641 --db /var/lib/nia/relay.sqlite
+  --host 127.0.0.1 --port 27641 --db /var/lib/nia/relay.sqlite
 pm2 save && pm2 startup      # start it again after a reboot
 ```
 
@@ -177,7 +179,7 @@ package outside `/home` (a system NodeSource/nvm-free install is simplest).
 
 ```caddyfile
 relay.example.com {
-    reverse_proxy 127.0.0.1:28641
+    reverse_proxy 127.0.0.1:27641
 }
 ```
 
@@ -193,7 +195,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/relay.example.com/privkey.pem;
 
     location / {
-        proxy_pass http://127.0.0.1:28641;
+        proxy_pass http://127.0.0.1:27641;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -283,19 +285,39 @@ nia-relay --auto-update 24h            # check every 24h
 ```
 
 On a timer the relay checks the registry; when a newer `nia-relay` is
-published it runs `npm install -g nia-relay@latest`, exits cleanly, and the
-service manager relaunches it on the new code. The generated unit/agent wires
-the interval in for you:
+published it runs `npm install -g --prefix <prefix> nia-relay@<version>`,
+exits, and the service manager relaunches it on the new code. The generated
+unit/agent wires the interval in for you:
 
 ```sh
 sudo nia-relay systemd-unit --data-dir /var/lib/nia --auto-update 24h \
   > /etc/systemd/system/nia-relay.service
 ```
 
-With auto-update on, the unit switches to `Restart=always` (a clean exit is
-not a failure, and the update relies on that restart); without it, it uses
-`Restart=on-failure`. launchd's `KeepAlive` already relaunches on any exit,
-and the plist adds an `EnvironmentVariables` entry for the interval.
+Three things worth knowing about that install:
+
+- **It goes into the prefix the running copy lives under**, not the prefix
+  `npm` would pick by default. The copy's own path decides it (`--prefix`),
+  so a relay installed under `/usr/local` is replaced in place, and one under
+  an fnm/nvm prefix is replaced there. Without this the new version lands
+  next to the running copy and the service keeps serving the old code — even
+  after a restart.
+- **The `npm` next to the running `node` is the one that runs**, because a
+  service's `PATH` is short (launchd and systemd give a handful of
+  directories). `NIA_RELAY_NPM` overrides it with an absolute path.
+- **The exit is non-zero**, so a unit with `Restart=on-failure` relaunches it
+  too — a clean exit is not a failure, and the relay would stay down instead
+  of coming back on the new code.
+
+`self-update` does the same install and then restarts the service it finds
+installed (the launchd agent, the systemd user unit, or the root-owned
+systemd system unit), so the new code is what runs. `--no-restart` keeps it
+to the install alone; `--check` only reports whether a newer version exists.
+
+With auto-update on, the unit switches to `Restart=always` (the update relies
+on that restart); without it, it uses `Restart=on-failure`. launchd's
+`KeepAlive` already relaunches on any exit, and the plist adds an
+`EnvironmentVariables` entry for the interval.
 
 Two limits to know:
 
@@ -303,15 +325,12 @@ Two limits to know:
   checkout logs "not an npm install" and stays put, so a global install never
   lands next to a checkout you are editing.
 - **The service user must be able to write the npm prefix.** `npm install -g`
-  writes to the prefix Node was installed under; the `nia` user of the
+  writes to the prefix the relay is installed under; the `nia` user of the
   production unit cannot write `/usr/local`. Install Node *and* the package
   under a prefix that user owns (nvm/fnm, or `npm config set prefix /opt/nia`),
   or keep auto-update off and upgrade manually below. When the install fails
   (for example `EACCES`), the relay logs it, keeps running the old version, and
   retries on the next interval.
-
-`self-update --check` reports whether a newer version exists without
-installing.
 
 ## Upgrading manually
 
@@ -319,6 +338,10 @@ installing.
 sudo npm i -g nia-relay@latest
 sudo systemctl restart nia-relay     # launchd: launchctl kickstart -k gui/$(id -u)/sh.nia.relay
 ```
+
+`nia-relay self-update` does both halves — the install into the prefix the
+running copy is under, and the restart of the installed service — so a manual
+upgrade is one command. The two lines above are the same thing spelled out.
 
 The package version is the app's version — the release tag, `Cargo.toml` and
 `relay/package.json` carry one number. The npm package is published from that

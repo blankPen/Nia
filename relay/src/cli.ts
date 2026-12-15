@@ -9,19 +9,20 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_DATA_DIR,
-  STARTUP_ACTIONS,
+  DAEMON_ACTIONS,
   launchdPlist,
-  realStartupHost,
-  runStartup,
+  realDaemonHost,
+  restartInstalledService,
+  runDaemon,
   systemdUnit,
-  type StartupAction,
-  type StartupOptions,
-} from "./startup.ts";
+  type DaemonAction,
+  type DaemonOptions,
+} from "./daemon.ts";
 import { parseInterval, updateToLatest } from "./updater.ts";
 import { packageVersion } from "./version.ts";
 
-export const DEFAULT_HOST = "127.0.0.1";
-export const DEFAULT_PORT = 28641;
+export const DEFAULT_HOST = "0.0.0.0";
+export const DEFAULT_PORT = 27641;
 /// The systemd unit's data directory (`DEPLOY.md`'s production layout).
 export const SYSTEMD_DATA_DIR = "/var/lib/nia";
 
@@ -39,8 +40,8 @@ export type Command =
   | { kind: "serve"; options: ServeOptions }
   | ({ kind: "systemd-unit"; user: string; dataDir: string } & ServeOptions)
   | ({ kind: "launchd-plist" } & ServeOptions)
-  | { kind: "startup"; action: StartupAction; options: StartupOptions }
-  | { kind: "self-update"; check: boolean }
+  | { kind: "daemon"; action: DaemonAction; options: DaemonOptions }
+  | { kind: "self-update"; check: boolean; restart: boolean }
   | { kind: "help" }
   | { kind: "version" };
 
@@ -64,7 +65,7 @@ export function parseArgs(
 ): Command {
   const args = [...argv];
   let command: Command["kind"] = "serve";
-  let startupAction: StartupAction = "install";
+  let daemonAction: DaemonAction = "install";
   const first = args[0];
   if (first !== undefined && !first.startsWith("-")) {
     args.shift();
@@ -72,7 +73,7 @@ export function parseArgs(
       first === "systemd-unit" ||
       first === "launchd-plist" ||
       first === "self-update" ||
-      first === "startup"
+      first === "daemon"
     ) {
       command = first;
     } else if (first === "help") {
@@ -81,16 +82,16 @@ export function parseArgs(
       throw new UsageError(`unknown command: ${first}`);
     }
   }
-  if (command === "startup") {
-    // `nia-relay startup` alone installs; an explicit action word follows it.
+  if (command === "daemon") {
+    // `nia-relay daemon` alone installs; an explicit action word follows it.
     const next = args[0];
     if (next !== undefined && !next.startsWith("-")) {
-      if (!STARTUP_ACTIONS.includes(next as StartupAction)) {
+      if (!DAEMON_ACTIONS.includes(next as DaemonAction)) {
         throw new UsageError(
-          `unknown startup action: ${next} (expected ${STARTUP_ACTIONS.join(", ")})`,
+          `unknown daemon action: ${next} (expected ${DAEMON_ACTIONS.join(", ")})`,
         );
       }
-      startupAction = next as StartupAction;
+      daemonAction = next as DaemonAction;
       args.shift();
     }
   }
@@ -102,6 +103,7 @@ export function parseArgs(
   let user = env.NIA_RELAY_USER ?? "nia";
   let autoUpdate = env.NIA_RELAY_AUTO_UPDATE?.trim() || undefined;
   let check = false;
+  let restart = true;
 
   const value = (flag: string, at: number): string => {
     const next = args[at + 1];
@@ -139,6 +141,9 @@ export function parseArgs(
       case "--check":
         check = true;
         break;
+      case "--no-restart":
+        restart = false;
+        break;
       case "--help":
       case "-h":
         return { kind: "help" };
@@ -159,7 +164,7 @@ export function parseArgs(
     throw new UsageError(`invalid auto-update interval: ${autoUpdate}`);
   }
   if (command === "self-update") {
-    return { kind: "self-update", check };
+    return { kind: "self-update", check, restart };
   }
 
   const directory =
@@ -179,10 +184,10 @@ export function parseArgs(
   if (command === "launchd-plist") {
     return { kind: "launchd-plist", ...options };
   }
-  if (command === "startup") {
+  if (command === "daemon") {
     return {
-      kind: "startup",
-      action: startupAction,
+      kind: "daemon",
+      action: daemonAction,
       options: {
         host,
         port,
@@ -238,7 +243,7 @@ export function helpText(): string {
 
 Usage:
   nia-relay [options]                 run the relay in the foreground
-  nia-relay startup [action] [options] bind the relay to the machine's boot
+  nia-relay daemon [action] [options] bind the relay to the machine's boot
   nia-relay self-update [--check]     update to the latest npm version
   nia-relay systemd-unit [options]    print a systemd unit (Linux servers)
   nia-relay launchd-plist [options]   print a LaunchAgent (macOS)
@@ -251,15 +256,16 @@ Options:
   --auto-update <t>   update interval, e.g. 6h  (env NIA_RELAY_AUTO_UPDATE)
   --user <name>       service user, systemd-unit only (default nia)
   --check             self-update only: report, don't install
+  --no-restart        self-update only: install, but don't restart the service
   -h, --help          this help
   -V, --version       print the version
 
 Run it at boot, without touching a service file by hand:
-  nia-relay startup install      # macOS: a LaunchAgent; Linux: a systemd user unit
-  nia-relay startup status       # is it running?
-  nia-relay startup uninstall    # stop it and remove the unit
-  nia-relay startup restart      # reload it after a change
-  nia-relay startup start | stop
+  nia-relay daemon install      # macOS: a LaunchAgent; Linux: a systemd user unit
+  nia-relay daemon status       # is it running?
+  nia-relay daemon uninstall    # stop it and remove the unit
+  nia-relay daemon restart      # reload it after a change
+  nia-relay daemon start | stop
 
 The service starts with your user session (Linux: add
 \`loginctl enable-linger $USER\` to start it at boot without one) and
@@ -276,6 +282,9 @@ Install as a system service instead (root-owned, behind a reverse proxy):
 
 Self-update from the npm registry:
   sudo nia-relay self-update
+
+It installs into the npm prefix this copy is under (so it replaces this copy,
+not a neighbour), and restarts the installed service afterwards.
 
 Update automatically in the background (opt-in):
   nia-relay --auto-update 24h
@@ -332,12 +341,12 @@ export async function main(
         }),
       );
       return;
-    case "startup": {
+    case "daemon": {
       try {
-        const lines = runStartup(
+        const lines = runDaemon(
           command.action,
           command.options,
-          realStartupHost({ node: process.execPath, entry: entryScript() }),
+          realDaemonHost({ node: process.execPath, entry: entryScript() }),
         );
         for (const line of lines) console.log(line);
       } catch (error) {
@@ -360,9 +369,35 @@ export async function main(
           console.log(`nia-relay ${result.latest} is available (running ${result.current})`);
           console.log("run `nia-relay self-update` (without --check) to install it");
           return;
-        case "updated":
-          console.log(`nia-relay updated ${result.current} -> ${result.latest}; restart it to load the new code`);
+        case "updated": {
+          console.log(`nia-relay updated ${result.current} -> ${result.latest}`);
+          if (!command.restart) {
+            console.log("restart it to load the new code (`nia-relay daemon restart`)");
+            return;
+          }
+          // The new code is on disk; the running process still has the old
+          // one in memory. Restart the service that is installed, so the
+          // update takes effect without a manual restart.
+          try {
+            const lines = restartInstalledService(
+              realDaemonHost({ node: process.execPath, entry: entryScript() }),
+            );
+            if (lines === undefined) {
+              console.log("no installed service found — restart the relay to load the new code");
+              return;
+            }
+            for (const line of lines) console.log(line);
+          } catch (error) {
+            console.error(
+              `nia-relay: installed, but the service did not restart: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+            console.error("restart it to load the new code (`nia-relay daemon restart`)");
+            process.exitCode = 1;
+          }
           return;
+        }
         case "offline":
           console.error("nia-relay: could not reach the npm registry");
           process.exitCode = 1;
@@ -375,6 +410,9 @@ export async function main(
           return;
         case "install-failed":
           console.error(`nia-relay: install failed: ${result.error}`);
+          console.error(
+            "the service user must be able to write the npm prefix the relay is installed under",
+          );
           process.exitCode = 1;
           return;
       }

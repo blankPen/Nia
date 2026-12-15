@@ -16,17 +16,20 @@ From npm (the package has no dependencies; Node ≥ 22.18):
 
 ```sh
 npm i -g nia-relay
-nia-relay                    # http://127.0.0.1:28641, db ~/.nia/relay.sqlite
+nia-relay                    # http://0.0.0.0:27641, db ~/.nia/relay.sqlite
 nia-relay --help
 npx nia-relay               # try it without installing
 ```
+
+It listens on all interfaces (`0.0.0.0:27641`) — pass `--host 127.0.0.1` to
+keep it to this machine, or set `NIA_RELAY_HOST`.
 
 From a checkout:
 
 ```sh
 cd relay
 npm test            # node --test (no dependencies to install)
-npm start           # http://127.0.0.1:28641, db ./nia-relay.sqlite
+npm start           # http://0.0.0.0:27641, db ./nia-relay.sqlite
 npm install && npm run typecheck   # optional: full TypeScript check
 ```
 
@@ -34,10 +37,10 @@ Run it at boot with one command — no service file to write, no `launchctl` or
 `systemctl` to remember:
 
 ```sh
-nia-relay startup install      # macOS: a LaunchAgent; Linux: a systemd user unit
-nia-relay startup status       # is it running?
-nia-relay startup restart      # reload it after a change
-nia-relay startup uninstall    # stop it and remove the unit
+nia-relay daemon install      # macOS: a LaunchAgent; Linux: a systemd user unit
+nia-relay daemon status       # is it running?
+nia-relay daemon restart      # reload it after a change
+nia-relay daemon uninstall    # stop it and remove the unit
 ```
 
 The service starts with your user session and relaunches the relay after a
@@ -58,21 +61,27 @@ background (opt-in; only an npm-installed copy is upgraded, a source checkout
 is left alone):
 
 ```sh
-sudo nia-relay self-update            # check now, install if newer
+sudo nia-relay self-update            # check now, install if newer, restart the service
 nia-relay --auto-update 24h           # check every 24h while it runs
 ```
+
+The install goes into the npm prefix the running copy is installed under (so
+it replaces that copy rather than landing beside it), and `self-update`
+restarts the installed service afterwards. `--no-restart` skips the restart,
+`--check` only reports.
 
 Environment (flags win over these):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NIA_RELAY_PORT` | `28641` | Listen port |
-| `NIA_RELAY_HOST` | `127.0.0.1` | Listen host |
+| `NIA_RELAY_PORT` | `27641` | Listen port |
+| `NIA_RELAY_HOST` | `0.0.0.0` | Listen host |
 | `NIA_RELAY_DB` | `~/.nia/relay.sqlite` (`nia-relay` CLI) / `nia-relay.sqlite` (`npm start`) | SQLite path |
 | `NIA_RELAY_PEPPER` | a file beside the database | The secret that keys the stored match-code verifiers (64 hex characters or base64). Without it a stolen database is a code oracle. |
 | `NIA_RELAY_TRUST_PROXY` | unset | `1` reads the client address from `X-Forwarded-For` (behind a reverse proxy) |
 | `NIA_RELAY_METRICS_TOKEN` | unset | When set, `/metrics` requires `Authorization: Bearer <token>` |
 | `NIA_RELAY_AUTO_UPDATE` | unset | Update interval (e.g. `6h`, `1d`); enables background self-update |
+| `NIA_RELAY_NPM` | the `npm` next to `node` | Which `npm` the self-updater runs; set an absolute path when the service's `PATH` doesn't have one |
 
 Requires Node ≥ 22.18 (native TypeScript type stripping and `node:sqlite`). No
 npm dependencies.

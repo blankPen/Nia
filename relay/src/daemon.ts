@@ -1,4 +1,4 @@
-// `nia-relay startup …` — bind the relay to the machine's boot, plus the unit
+// `nia-relay daemon …` — bind the relay to the machine's boot, plus the unit
 // texts a deployment can install by hand.
 //
 // macOS gets a launchd LaunchAgent in `~/Library/LaunchAgents` (starts at
@@ -151,7 +151,7 @@ WantedBy=multi-user.target
 }
 
 /**
- * A systemd **user** unit (`~/.config/systemd/user`): what `startup install`
+ * A systemd **user** unit (`~/.config/systemd/user`): what `daemon install`
  * writes. No `User=` (a user unit already runs as its owner), no
  * `ProtectHome` (the database lives in the home directory), and
  * `WantedBy=default.target` — the user session's target.
@@ -203,10 +203,10 @@ export function systemdUnitPath(home: string, xdgConfigHome?: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// The startup commands
+// The daemon commands
 // ---------------------------------------------------------------------------
 
-export type StartupAction =
+export type DaemonAction =
   | "install"
   | "uninstall"
   | "start"
@@ -214,7 +214,7 @@ export type StartupAction =
   | "restart"
   | "status";
 
-export const STARTUP_ACTIONS: readonly StartupAction[] = [
+export const DAEMON_ACTIONS: readonly DaemonAction[] = [
   "install",
   "uninstall",
   "start",
@@ -223,7 +223,7 @@ export const STARTUP_ACTIONS: readonly StartupAction[] = [
   "status",
 ];
 
-export interface StartupOptions {
+export interface DaemonOptions {
   host: string;
   port: number;
   database: string;
@@ -245,7 +245,7 @@ export interface CommandOutcome {
  * The machine the commands act on. Everything that touches the system goes
  * through this, so the commands can be tested without a service manager.
  */
-export interface StartupHost {
+export interface DaemonHost {
   platform: NodeJS.Platform;
   home: string;
   /** The user's uid — the launchd `gui/<uid>` domain. */
@@ -261,13 +261,13 @@ export interface StartupHost {
 }
 
 /** The real machine: `launchctl` / `systemctl`, and this user's home. */
-export function realStartupHost(input: {
+export function realDaemonHost(input: {
   node: string;
   entry: string;
   platform?: NodeJS.Platform;
   home?: string;
   uid?: number;
-}): StartupHost {
+}): DaemonHost {
   const platform = input.platform ?? process.platform;
   const home = input.home ?? homedir();
   const uid = input.uid ?? process.getuid?.() ?? 0;
@@ -308,13 +308,13 @@ export function realStartupHost(input: {
 }
 
 /**
- * Run one startup action. Returns the lines to print (the caller prints
+ * Run one daemon action. Returns the lines to print (the caller prints
  * them); a failed service-manager call throws.
  */
-export function runStartup(
-  action: StartupAction,
-  options: StartupOptions,
-  host: StartupHost,
+export function runDaemon(
+  action: DaemonAction,
+  options: DaemonOptions,
+  host: DaemonHost,
 ): string[] {
   if (host.platform === "darwin") {
     switch (action) {
@@ -349,7 +349,7 @@ export function runStartup(
     }
   }
   throw new Error(
-    `nia-relay startup is only supported on macOS (launchd) and Linux (systemd); this is ${host.platform}`,
+    `nia-relay daemon is only supported on macOS (launchd) and Linux (systemd); this is ${host.platform}`,
   );
 }
 
@@ -357,15 +357,15 @@ export function runStartup(
 // macOS (launchd)
 // ---------------------------------------------------------------------------
 
-function launchdDomain(host: StartupHost): string {
+function launchdDomain(host: DaemonHost): string {
   return `gui/${host.uid}`;
 }
 
-function launchdTarget(host: StartupHost): string {
+function launchdTarget(host: DaemonHost): string {
   return `${launchdDomain(host)}/${LAUNCHD_LABEL}`;
 }
 
-function installLaunchd(options: StartupOptions, host: StartupHost): string[] {
+function installLaunchd(options: DaemonOptions, host: DaemonHost): string[] {
   const plist = launchdPlistPath(host.home);
   host.makeDir(dirname(plist));
   host.makeDir(options.dataDir);
@@ -398,39 +398,39 @@ function installLaunchd(options: StartupOptions, host: StartupHost): string[] {
   return lines;
 }
 
-function uninstallLaunchd(_options: StartupOptions, host: StartupHost): string[] {
+function uninstallLaunchd(_options: DaemonOptions, host: DaemonHost): string[] {
   host.run("launchctl", ["bootout", launchdTarget(host)]);
   const plist = launchdPlistPath(host.home);
   if (!host.removeFile(plist)) return ["Not installed."];
   return [`Removed ${plist}.`];
 }
 
-function startLaunchd(options: StartupOptions, host: StartupHost): string[] {
+function startLaunchd(options: DaemonOptions, host: DaemonHost): string[] {
   requireInstalled(host, launchdPlistPath(host.home));
   mustRun(host, "launchctl", ["kickstart", launchdTarget(host)]);
   return ["Started."];
 }
 
-function stopLaunchd(_options: StartupOptions, host: StartupHost): string[] {
+function stopLaunchd(_options: DaemonOptions, host: DaemonHost): string[] {
   mustRun(host, "launchctl", ["bootout", launchdTarget(host)]);
   return ["Stopped."];
 }
 
-function restartLaunchd(options: StartupOptions, host: StartupHost): string[] {
+function restartLaunchd(options: DaemonOptions, host: DaemonHost): string[] {
   requireInstalled(host, launchdPlistPath(host.home));
   mustRun(host, "launchctl", ["kickstart", "-k", launchdTarget(host)]);
   return ["Restarted."];
 }
 
-function statusLaunchd(_options: StartupOptions, host: StartupHost): string[] {
+function statusLaunchd(_options: DaemonOptions, host: DaemonHost): string[] {
   const outcome = host.run("launchctl", ["print", launchdTarget(host)]);
   if (outcome.status !== 0) {
     const installed = host.fileExists(launchdPlistPath(host.home));
     return [
       `${LAUNCHD_LABEL}: not loaded${
         installed
-          ? " (installed — `nia-relay startup start`)"
-          : " (not installed — `nia-relay startup install`)"
+          ? " (installed — `nia-relay daemon start`)"
+          : " (not installed — `nia-relay daemon install`)"
       }`,
     ];
   }
@@ -454,7 +454,7 @@ function statusLaunchd(_options: StartupOptions, host: StartupHost): string[] {
 }
 
 /** The `StandardOutPath` of the installed LaunchAgent, if it is readable. */
-function installedLogPath(host: StartupHost): string | undefined {
+function installedLogPath(host: DaemonHost): string | undefined {
   const plist = host.readFile(launchdPlistPath(host.home));
   if (plist === undefined) return undefined;
   const match = /<key>StandardOutPath<\/key>\s*<string>([\s\S]*?)<\/string>/.exec(plist);
@@ -478,7 +478,7 @@ function versionManagerHint(node: string): string | undefined {
     /\.nvm\/versions\//.test(node) ||
     /\.asdf\/installs\/nodejs\//.test(node)
   ) {
-    return "Node lives in a version manager's directory — after upgrading Node, run `nia-relay startup install` again so the service points at the new binary.";
+    return "Node lives in a version manager's directory — after upgrading Node, run `nia-relay daemon install` again so the service points at the new binary.";
   }
   return undefined;
 }
@@ -487,7 +487,7 @@ function versionManagerHint(node: string): string | undefined {
 // Linux (systemd --user)
 // ---------------------------------------------------------------------------
 
-function installSystemd(options: StartupOptions, host: StartupHost): string[] {
+function installSystemd(options: DaemonOptions, host: DaemonHost): string[] {
   const unit = systemdUnitPath(host.home, options.xdgConfigHome);
   host.makeDir(dirname(unit));
   host.makeDir(options.dataDir);
@@ -516,7 +516,7 @@ function installSystemd(options: StartupOptions, host: StartupHost): string[] {
   return lines;
 }
 
-function uninstallSystemd(options: StartupOptions, host: StartupHost): string[] {
+function uninstallSystemd(options: DaemonOptions, host: DaemonHost): string[] {
   host.run("systemctl", ["--user", "disable", "--now", SYSTEMD_UNIT_NAME]);
   const unit = systemdUnitPath(host.home, options.xdgConfigHome);
   if (!host.removeFile(unit)) return ["Not installed."];
@@ -524,22 +524,22 @@ function uninstallSystemd(options: StartupOptions, host: StartupHost): string[] 
   return [`Removed ${unit}.`];
 }
 
-function startSystemd(_options: StartupOptions, host: StartupHost): string[] {
+function startSystemd(_options: DaemonOptions, host: DaemonHost): string[] {
   mustRun(host, "systemctl", ["--user", "start", SYSTEMD_UNIT_NAME]);
   return ["Started."];
 }
 
-function stopSystemd(_options: StartupOptions, host: StartupHost): string[] {
+function stopSystemd(_options: DaemonOptions, host: DaemonHost): string[] {
   mustRun(host, "systemctl", ["--user", "stop", SYSTEMD_UNIT_NAME]);
   return ["Stopped."];
 }
 
-function restartSystemd(_options: StartupOptions, host: StartupHost): string[] {
+function restartSystemd(_options: DaemonOptions, host: DaemonHost): string[] {
   mustRun(host, "systemctl", ["--user", "restart", SYSTEMD_UNIT_NAME]);
   return ["Restarted."];
 }
 
-function statusSystemd(_options: StartupOptions, host: StartupHost): string[] {
+function statusSystemd(_options: DaemonOptions, host: DaemonHost): string[] {
   const outcome = host.run("systemctl", [
     "--user",
     "--no-pager",
@@ -551,23 +551,57 @@ function statusSystemd(_options: StartupOptions, host: StartupHost): string[] {
     .map((line) => line.trimEnd())
     .filter((line) => line.length > 0);
   if (outcome.status !== 0 && lines.length === 0) {
-    return [`${SYSTEMD_UNIT_NAME}: not installed — \`nia-relay startup install\``];
+    return [`${SYSTEMD_UNIT_NAME}: not installed — \`nia-relay daemon install\``];
   }
   return lines;
+}
+
+// ---------------------------------------------------------------------------
+// Restarting an installed service
+// ---------------------------------------------------------------------------
+
+/**
+ * Restart the service that is already installed, so a freshly installed
+ * version is the one that runs. Returns `undefined` when no service file is
+ * installed — nothing to restart, and the caller says so.
+ *
+ * The unit the relay is registered as decides which manager is asked: a
+ * launchd agent in `~/Library/LaunchAgents`, a systemd **user** unit in
+ * `~/.config/systemd/user`, or a root-owned systemd **system** unit in
+ * `/etc/systemd/system` (the layout `DEPLOY.md` describes for a VPS).
+ */
+export function restartInstalledService(host: DaemonHost): string[] | undefined {
+  if (host.platform === "darwin") {
+    if (!host.fileExists(launchdPlistPath(host.home))) return undefined;
+    mustRun(host, "launchctl", ["kickstart", "-k", launchdTarget(host)]);
+    return [`Restarted ${LAUNCHD_LABEL}.`];
+  }
+  if (host.platform === "linux") {
+    if (host.fileExists(systemdUnitPath(host.home))) {
+      mustRun(host, "systemctl", ["--user", "restart", SYSTEMD_UNIT_NAME]);
+      return [`Restarted ${SYSTEMD_UNIT_NAME}.`];
+    }
+    if (host.fileExists(join("/etc", "systemd", "system", SYSTEMD_UNIT_NAME))) {
+      mustRun(host, "systemctl", ["restart", SYSTEMD_UNIT_NAME]);
+      return [`Restarted ${SYSTEMD_UNIT_NAME}.`];
+    }
+    return undefined;
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function requireInstalled(host: StartupHost, path: string): void {
+function requireInstalled(host: DaemonHost, path: string): void {
   if (!host.fileExists(path)) {
-    throw new Error(`not installed — run \`nia-relay startup install\` first`);
+    throw new Error(`not installed — run \`nia-relay daemon install\` first`);
   }
 }
 
 /** Run a command and fail loudly when the service manager says no. */
-function mustRun(host: StartupHost, program: string, args: string[]): void {
+function mustRun(host: DaemonHost, program: string, args: string[]): void {
   const outcome = host.run(program, args);
   if (outcome.status !== 0) {
     const detail = outcome.stderr.trim() || outcome.stdout.trim();

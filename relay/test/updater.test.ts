@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   compareVersions,
   isNpmInstall,
+  npmPrefix,
   parseInterval,
   updateToLatest,
 } from "../src/updater.ts";
@@ -124,4 +125,36 @@ test("updateToLatest --check reports newer without installing", async () => {
   });
   assert.deepEqual(result, { status: "update-available", current: "0.4.0", latest: "0.6.0" });
   assert.deepEqual(installed, []);
+});
+
+test("npmPrefix reads the prefix the running copy is installed under", () => {
+  assert.equal(
+    npmPrefix("/usr/local/lib/node_modules/nia-relay/dist/bin/nia-relay.js"),
+    "/usr/local",
+  );
+  assert.equal(
+    npmPrefix("/home/nia/.nvm/versions/node/v22.18.0/lib/node_modules/nia-relay/dist/bin/nia-relay.js"),
+    "/home/nia/.nvm/versions/node/v22.18.0",
+  );
+  assert.equal(
+    npmPrefix("/opt/nia/node_modules/nia-relay/dist/bin/nia-relay.js"),
+    "/opt/nia",
+  );
+  assert.equal(npmPrefix("/home/me/nia/relay/dist/bin/nia-relay.js"), null);
+});
+
+test("the install goes into the running copy's prefix, not the caller's default", async () => {
+  const seen: { to: string; prefix?: string }[] = [];
+  const result = await updateToLatest({
+    current: "0.4.0",
+    entry: "/usr/local/lib/node_modules/nia-relay/dist/bin/nia-relay.js",
+    fetchLatest: async () => "0.6.0",
+    runInstall: async (to, prefix) => {
+      seen.push({ to, prefix });
+    },
+  });
+  assert.equal(result.status, "updated");
+  // Without this, `npm install -g` writes to the invoking user's default
+  // prefix and the running copy is never replaced.
+  assert.deepEqual(seen, [{ to: "0.6.0", prefix: "/usr/local" }]);
 });
