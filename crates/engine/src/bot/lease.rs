@@ -88,6 +88,7 @@ pub fn stale_leases(store: &BotStore, owner: &str) -> Vec<DispatchLease> {
 }
 
 /// Whether a process is still running.
+#[cfg(unix)]
 fn process_is_alive(pid: i64) -> bool {
     if pid <= 0 {
         return false;
@@ -101,6 +102,35 @@ fn process_is_alive(pid: i64) -> bool {
     }
     // EPERM means the process is there and belongs to somebody else.
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Whether a process is still running.
+#[cfg(windows)]
+fn process_is_alive(pid: i64) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid <= 0 || pid > u32::MAX as i64 {
+        return false;
+    }
+    // SAFETY: the handle is checked before use and closed once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let read = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        read != 0 && code == STILL_ACTIVE as u32
+    }
+}
+
+/// Whether a process is still running.
+#[cfg(not(any(unix, windows)))]
+fn process_is_alive(_pid: i64) -> bool {
+    false
 }
 
 /// Recover the attempts nobody is holding.
