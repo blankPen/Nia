@@ -69,3 +69,24 @@ test("bots: one Bots block, empty or not", function()
 	expect(top(app, "Bots") > 0).to_be(true)
 	expect(app:tree(SIDE):find("No Bots yet", 1, true) ~= nil).to_be(true)
 end)
+
+test("bots: a Bot's main chat shared from another device stays out of the sessions", function()
+	local app = open()
+	-- (No local Bots list: the chat alone says it is a Bot's.)
+	app:set_state("bots", { state = "ready", bots = {} } :: any)
+	app:command("fixture.remote_bot_chat")
+	app:frames(40)
+	expect(app:tree(SIDE):find(' button "Remote keeper"', 1, true)).to_be(nil)
+
+	-- (The shared Bot is listed in the Bots module beside the local one, says
+	-- which device it lives on, and its card opens its main chat.)
+	app:set_state("bots", { state = "ready", bots = {
+		{ id = "bot_1", name = "Keeper", homeChatId = "a1" },
+		{ id = "bot_remote", name = "Remote keeper", homeChatId = "rb1", deviceId = "box", avatar = "preset:orbit" },
+	} } :: any)
+	app:frames(40)
+	-- (Its card is the one row for it: the name and where it lives read as
+	-- the card's label, and there is no second row for the chat below.)
+	expect(app:tree(SIDE):find(' button "Remote keeper From devbox"', 1, true) ~= nil).to_be(true)
+	expect(select(2, app:tree(SIDE):gsub(' button "Remote keeper', ""))) .to_be(1)
+end)

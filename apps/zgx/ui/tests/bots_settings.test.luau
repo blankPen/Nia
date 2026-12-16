@@ -94,8 +94,8 @@ test("bots: at its least width the card and its rows hold", function()
 
 	-- (Each row's control is on its name's line — nothing folded under it.)
 	for _, row in ipairs {
-		{ 'button "Agent"', 'text "Agent"', 100 },
-		{ 'button "Permission"', 'text "Permission"', 150 },
+		{ 'button "Agent"', 'text "Agent"', 250 },
+		{ 'button "Permission"', 'text "Permission"', 300 },
 		{ 'button "Tickets at once"', 'text "Tickets at once"', 500 },
 		{ 'button "Open tickets kept"', 'text "Open tickets kept"', 560 },
 	} do
@@ -107,6 +107,8 @@ test("bots: at its least width the card and its rows hold", function()
 	end
 
 	-- (The soul editor sits inside the panel with air on every side.)
+	app:scroll("#bots-settings-scroll", 300)
+	app:frames(5)
 	app:click('role:button "Edit"')
 	app:frames(10)
 	local box_x, box_y, box_w, box_h = place(app, "textbox", 0)
@@ -135,4 +137,17 @@ test("bots: a row's line under its name keeps out of its control's way", functio
 		expect(said_x >= 0 and said_x + said_w <= 360).to_be(true)
 		expect(said_h > 0).to_be(true)
 	end
+end)
+
+test("bots: a built-in animated avatar is chosen from the dialog", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(420, 900)
+	app:frames(30)
+	app:click('role:button "Change"')
+	app:frames(10)
+	expect(app:tree():find("Orbit", 1, true) ~= nil).to_be(true)
+	app:click('role:button "Orbit"')
+	app:frames(30)
+	-- (The Bot took the preset.)
+	expect(app:state("fixture_saved_avatar")).to_be("preset:orbit")
 end)

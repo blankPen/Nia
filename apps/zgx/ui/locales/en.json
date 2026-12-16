@@ -3906,7 +3906,8 @@
       "projects": "{n, plural, one {# project} other {# projects}}",
       "running": "{n, plural, one {# running} other {# running}}",
       "todo": "{n, plural, one {# to do} other {# to do}}",
-      "paused": "paused"
+      "paused": "paused",
+      "from_device": "From {device} · {about}"
     },
     "board": {
       "todo": "To do",
@@ -4004,7 +4005,25 @@
       "group_notice": "Notifications",
       "mute": "Mute notifications",
       "when_done": "When it finishes",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "group_avatar": "Avatar",
+      "avatar": "Avatar",
+      "avatar_hint": "Its picture beside its name and in its chat.",
+      "avatar_change": "Change",
+      "avatar_pick_hint": "Pick a built-in animated face, or choose a picture from this computer.",
+      "avatar_choose": "Choose image…",
+      "avatar_images": "Images",
+      "avatar_default": "Use the default",
+      "avatar_preset_orbit": "Orbit",
+      "avatar_preset_blink": "Blink",
+      "avatar_preset_pulse": "Pulse",
+      "avatar_preset_spark": "Spark",
+      "avatar_preset_wave": "Wave",
+      "avatar_preset_bounce": "Bounce",
+      "avatar_remote": "Shared from another device",
+      "avatar_remote_hint": "Its avatar and settings change where the Bot lives.",
+      "computer_remote": "On {device}",
+      "toast_avatar": "The avatar wasn't changed"
     },
     "tickets_row": "Tickets",
     "panel_tab": "Settings",
@@ -4021,7 +4040,8 @@
     "section": {
       "none_title": "No Bots yet",
       "none_body": "Make one to keep a persona and hand it work.",
-      "title": "Bots"
+      "title": "Bots",
+      "from_device": "From {device}"
     }
   }
 }

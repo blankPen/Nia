@@ -20,6 +20,7 @@
 local ds = require("@ds")
 local toast = require("@ds/toast")
 local bots = require("@account/bots")
+local face = require("@app/screens/bots/face")
 
 local M = {}
 
@@ -41,6 +42,12 @@ local editing_soul = ui.state("bots_tab_editing_soul", false)
 local saving = ui.state("bots_tab_saving", false)
 local removing = ui.state("bots_tab_removing", false)
 local confirm = ui.state("bots_tab_confirm", false)
+local avatar = ui.state("bots_tab_avatar", "")
+local avatar_file = ui.state("bots_tab_avatar_file", "")
+local remote = ui.state("bots_tab_remote", false)
+local device = ui.state("bots_tab_device", "")
+local avatar_picker = ui.state("bots_tab_avatar_picker", false)
+local avatar_saving = ui.state("bots_tab_avatar_saving", false)
 
 local HARNESSES = {
 	{ value = "claude-code", label = "Claude Code" },
@@ -98,6 +105,11 @@ function M.load(bot_id: string)
 			memory_files:set(0)
 			memory_lines:set(0)
 			editing_soul:set(false)
+			avatar:set("")
+			avatar_file:set("")
+			remote:set(false)
+			device:set("")
+			avatar_picker:set(false)
 		end)
 	end
 	bots.call("GetBot", { botId = bot_id }):after(function(bot: any)
@@ -105,6 +117,7 @@ function M.load(bot_id: string)
 			return
 		end
 		local p = bot.policy or {}
+		local elsewhere = bot.remote == true or (bot.deviceId ~= nil and bot.deviceId ~= "")
 		ui.batch(function()
 			name:set(bot.name or "")
 			home:set(bot.homeChatId or "")
@@ -118,6 +131,10 @@ function M.load(bot_id: string)
 			paused:set(bot.paused == true)
 			memory_files:set(bot.memoryFiles or 0)
 			memory_lines:set(bot.memoryLines or 0)
+			avatar:set(bot.avatar or "")
+			avatar_file:set(bot.avatarFile or "")
+			remote:set(elsewhere)
+			device:set(if elsewhere then bots.device_name(bot.deviceId) else "")
 		end)
 	end, function()
 		toast.show { title = ui.t("bots.settings.toast_read"):get(), tone = "danger" }
@@ -139,6 +156,41 @@ local function save()
 	end, function()
 		saving:set(false)
 		toast.show { title = ui.t("bots.settings.toast_save"):get(), tone = "danger" }
+	end)
+end
+
+-- Changing just the picture: the rest of the Bot's fields ride untouched.
+local function save_avatar(params: any)
+	if remote:get() then
+		return
+	end
+	avatar_saving:set(true)
+	params.botId = id:get()
+	bots.call("UpdateBot", params):after(function()
+		avatar_saving:set(false)
+		avatar_picker:set(false)
+		bots.refresh()
+		M.load(id:get())
+	end, function()
+		avatar_saving:set(false)
+		toast.show { title = ui.t("bots.settings.toast_avatar"):get(), tone = "danger" }
+	end)
+end
+
+local function choose_avatar()
+	ui.open_files({
+		title = ui.t("bots.settings.avatar_choose"):get(),
+		filters = {
+			{
+				ui.t("bots.settings.avatar_images"):get(),
+				{ "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff" },
+			},
+		},
+	}):after(function(files: { File })
+		local picked = files[1]
+		if picked then
+			save_avatar({ avatarPath = picked.path })
+		end
 	end)
 end
 
@@ -204,29 +256,145 @@ local function card(): Node
 			pb = "$space.2",
 			pl = "$space.3",
 			pr = "$space.3",
-			ds.Surface {
-				kind = "sunken",
-				w = 36,
-				h = 36,
-				items = "center",
-				justify = "center",
-				ds.Icon { name = "bot", size = 20, color = "$text.secondary" },
+			face.view {
+				avatar = function(): string
+					return avatar:get()
+				end,
+				avatar_file = function(): string
+					return avatar_file:get()
+				end,
+				size = 56,
 			},
 			-- (One line, fading: a long name must not wrap under the face and
 			-- push it out of line.)
-			ds.FadeText {
-				function(): string
-					return name:get()
-				end,
+			ui.column {
 				grow = 1,
 				min_w = 0,
-				text_size = "$font.size.lg",
-				line_height = "$font.line.lg",
-				weight = "$font.weight.medium",
-				color = "$text.primary",
+				gap = "$space.1",
+				ds.FadeText {
+					function(): string
+						return name:get()
+					end,
+					grow = 1,
+					min_w = 0,
+					text_size = "$font.size.lg",
+					line_height = "$font.line.lg",
+					weight = "$font.weight.medium",
+					color = "$text.primary",
+				},
+				ui.show(ui.computed(function(): boolean
+					return device:get() ~= ""
+				end), ui.row {
+					gap = "$space.1",
+					items = "center",
+					ds.Icon { name = "monitor", size = 12, color = "$text.tertiary" },
+					ds.FadeText {
+						function(): string
+							return ui.t("bots.section.from_device", { device = device:get() }):get()
+						end,
+						text_size = "$font.size.sm",
+						color = "$text.tertiary",
+					},
+				}),
 			},
 		},
 	}
+end
+
+local function preset_cell(name: string): Node
+	local value = `preset:{name}`
+	return ds.Surface {
+		kind = "plain",
+		interactive = true,
+		selected = function(): boolean
+			return avatar:get() == value
+		end,
+		on_click = function()
+			save_avatar({ avatar = value })
+		end,
+		ui.column {
+			gap = "$space.1",
+			items = "center",
+			p = "$space.2",
+			face.view { avatar = value, avatar_file = "", size = 44 },
+			ds.Text {
+				ui.t(`bots.settings.avatar_preset_{name}`):get(),
+				style = "caption",
+				tone = "secondary",
+			},
+		},
+	}
+end
+
+local function avatar_dialog(): Node
+	return ds.Dialog {
+		open = avatar_picker,
+		title = ui.t("bots.settings.avatar"):get(),
+		size = "sm",
+		ds.Text {
+			ui.t("bots.settings.avatar_pick_hint"):get(),
+			style = "caption",
+			tone = "secondary",
+		},
+		ui.row {
+			w_full = true,
+			gap = "$space.2",
+			ui.each(face.PRESETS, preset_cell, { key = function(value: string): string
+				return value
+			end }),
+		},
+		ui.row {
+			w_full = true,
+			gap = "$space.2",
+			items = "center",
+			ds.Button {
+				ui.t("bots.settings.avatar_choose"):get(),
+				tone = "primary",
+				size = "sm",
+				disabled = avatar_saving,
+				on_click = function()
+					choose_avatar()
+				end,
+			},
+			ui.show(ui.computed(function(): boolean
+				return avatar:get() ~= ""
+			end), ds.Button {
+				ui.t("bots.settings.avatar_default"):get(),
+				tone = "ghost",
+				size = "sm",
+				disabled = avatar_saving,
+				on_click = function()
+					save_avatar({ avatar = "" })
+				end,
+			}),
+		},
+		cancel = ui.t("bots.settings.cancel"):get(),
+	}
+end
+
+local function avatar_rows(): Node
+	return group(ui.t("bots.settings.group_avatar"):get(), ui.column {
+		ds.Settings.Row {
+			icon = "gallery",
+			label = ui.t("bots.settings.avatar"):get(),
+			description = ui.t("bots.settings.avatar_hint"):get(),
+			truncate = true,
+			control = ds.Button {
+				ui.t("bots.settings.avatar_change"):get(),
+				tone = "ghost",
+				size = "sm",
+				disabled = remote,
+				on_click = function()
+					avatar_picker:set(true)
+				end,
+			},
+		},
+		ui.show(remote, ds.Settings.Row {
+			icon = "monitor",
+			label = ui.t("bots.settings.avatar_remote"):get(),
+			description = ui.t("bots.settings.avatar_remote_hint"):get(),
+		}),
+	})
 end
 
 local function agent_rows(): Node
@@ -246,6 +414,7 @@ local function agent_rows(): Node
 				end)(),
 				name = ui.t("bots.settings.harness"):get(),
 				w = 170,
+				disabled = remote,
 				on_change = function(value: string)
 					harness:set(value)
 					save()
@@ -261,6 +430,7 @@ local function agent_rows(): Node
 				options = access_options(),
 				name = ui.t("bots.settings.access"):get(),
 				w = 170,
+				disabled = remote,
 				on_change = function(value: string)
 					access:set(value)
 					save()
@@ -270,13 +440,19 @@ local function agent_rows(): Node
 		ds.Settings.Row {
 			icon = "monitor",
 			label = ui.t("bots.settings.computer"):get(),
-			control = said(ui.t("bots.settings.computer_local"):get()),
+			description = ui.t("bots.settings.computer_hint"):get(),
+			control = said(function(): string
+				if remote:get() then
+					return ui.t("bots.settings.computer_remote", { device = device:get() }):get()
+				end
+				return ui.t("bots.settings.computer_local"):get()
+			end),
 		},
 		ds.Settings.Row {
 			icon = "status-working",
 			label = ui.t("bots.settings.enabled"):get(),
 			description = ui.t("bots.settings.enabled_hint"):get(),
-			control = toggle(paused, true),
+			control = toggle(paused, not remote),
 		},
 	})
 end
@@ -310,6 +486,7 @@ local function item_rows(): Node
 				options = counted(1, 8),
 				name = ui.t("bots.settings.concurrency"):get(),
 				w = 90,
+				disabled = remote,
 				on_change = function(value: number)
 					concurrency:set(value)
 					save()
@@ -326,6 +503,7 @@ local function item_rows(): Node
 				options = counted(1, 40),
 				name = ui.t("bots.settings.open_tickets"):get(),
 				w = 90,
+				disabled = remote,
 				on_change = function(value: number)
 					open_tickets:set(value)
 					save()
@@ -345,6 +523,7 @@ local function soul_rows(): Node
 				ui.t("bots.settings.soul_edit"):get(),
 				tone = "ghost",
 				size = "sm",
+				disabled = remote,
 				on_click = function()
 					editing_soul:set(not editing_soul:get())
 				end,
@@ -429,7 +608,9 @@ local function notice_rows(): Node
 end
 
 local function remove_row(): Node
-	return ui.column {
+	return ui.show(ui.computed(function(): boolean
+		return not remote:get()
+	end), ui.column {
 		w_full = true,
 		pt = "$space.4",
 		pb = "$space.6",
@@ -441,7 +622,7 @@ local function remove_row(): Node
 				confirm:set(true)
 			end,
 		},
-	}
+	})
 end
 
 -- The tab's page, for the Bot whose main chat's panel shows it.
@@ -452,6 +633,7 @@ function M.view(bot_id: string): Node
 		h_full = true,
 		min_h = 0,
 		ui.scroll {
+			id = "bots-settings-scroll",
 			grow = 1,
 			w_full = true,
 			min_h = 0,
@@ -463,6 +645,7 @@ function M.view(bot_id: string): Node
 				pr = "$space.4",
 				gap = "$space.1",
 				card(),
+				avatar_rows(),
 				agent_rows(),
 				plan_rows(),
 				item_rows(),
@@ -489,6 +672,7 @@ function M.view(bot_id: string): Node
 			},
 			cancel = ui.t("bots.settings.cancel"):get(),
 		},
+		avatar_dialog(),
 	}
 end
 
