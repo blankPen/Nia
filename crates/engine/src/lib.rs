@@ -429,6 +429,9 @@ impl EngineCore {
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         let bot = bot::BotHost::open(profile.store_root())?;
+        // Bot rows travel through the synced registry so every device's Bots
+        // module shows them side by side.
+        bot.attach_workspace(workspace.clone());
         // Sessions read a Bot's soul through this handle when they build a
         // chat's instructions.
         sessions.set_bot_host(bot.clone());

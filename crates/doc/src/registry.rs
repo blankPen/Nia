@@ -46,6 +46,8 @@ pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 /// A repository's name and icon, shared by its copies; see `repository_looks`.
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
+mod bots;
+pub use bots::{KIND_BOTS, SyncedBot};
 mod cloud_agents;
 pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
 mod repository_looks;
@@ -149,6 +151,9 @@ pub fn private_field(kind: &str, field: &str) -> bool {
         // run (which can carry a token or a path) and the agent's one-line
         // description of it.
         KIND_SESSIONS => matches!(field, "backgroundTasks" | "waiting"),
+        // A Bot's identity is user content too: its name, its soul summary,
+        // the projects (with their notes) and the avatar picture.
+        KIND_BOTS => matches!(field, "name" | "soulSummary" | "projects" | "avatar"),
         _ => false,
     }
 }
@@ -2816,6 +2821,7 @@ impl RegistryDoc {
             ),
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
             ("childKind", opt_str(chat.child_kind.map(nia_proto::ChildKind::as_str))),
+            ("botId", opt_str(chat.bot_id.as_deref())),
         ]);
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
@@ -2969,6 +2975,22 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("title", json!(title))]),
+        );
+        Ok(true)
+    }
+
+    /// Mark (or clear) the Bot whose home chat this is. LWW per field, so a
+    /// device that sees the chat later learns it is a Bot's even if the Bot
+    /// row itself never reaches it.
+    pub fn set_chat_bot(&mut self, chat_id: &str, bot_id: Option<&str>) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("botId", opt_str(bot_id))]),
         );
         Ok(true)
     }

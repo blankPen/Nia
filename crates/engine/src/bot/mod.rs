@@ -6,8 +6,10 @@
 //! opened here together and handed out as one thing.
 //!
 //! The ledger is per scope: a local engine keeps `bots.sqlite3` under its
-//! local profile root, a synced one under the account's root. Bots are not
-//! synced across devices in this phase.
+//! local profile root, a synced one under the account's root. Bot rows are
+//! mirrored into the synced registry (`bots` kind) so the Bots module shows
+//! every device's Bots side by side; the ledger and the folders stay local
+//! to the device that owns the Bot, and so do its tickets and workers.
 
 pub mod dispatch;
 pub mod host;
@@ -22,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nia_bot::{BotStore, StoreError};
+use nia_doc::SyncedBot;
 use nia_proto::bot::{BotSummary, InboxItem, TicketSummary};
 use tokio::sync::watch;
 
@@ -32,6 +35,9 @@ use crate::EngineError;
 pub struct BotHost {
     store: Arc<BotStore>,
     root: PathBuf,
+    /// Where custom avatars (their bytes kept in the ledger as a `data:`
+    /// URL) are written as files the UI can show.
+    avatar_dir: PathBuf,
     /// This engine's name for itself in the ledger. Dispatches are leased to
     /// it, so a lease held by another name belongs to an engine that is gone.
     owner: String,
@@ -41,6 +47,14 @@ pub struct BotHost {
     bots: watch::Sender<Vec<BotSummary>>,
     tickets: watch::Sender<Vec<TicketSummary>>,
     inbox: watch::Sender<Vec<InboxItem>>,
+    /// Set once the engine is assembled: the registry mirror for this
+    /// device's Bots and the source of peers' Bots.
+    workspace: Arc<std::sync::Mutex<Option<crate::WorkspaceHost>>>,
+    /// Bot rows in the registry whose ledger lives on another device.
+    remote: Arc<std::sync::Mutex<Vec<SyncedBot>>>,
+    /// The last local list written to the registry, so `notify` doesn't
+    /// re-write (and bump HLCs) when nothing about the Bots changed.
+    mirrored: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl std::fmt::Debug for BotHost {
@@ -75,16 +89,94 @@ impl BotHost {
         let (bots, _) = watch::channel(Vec::new());
         let (tickets, _) = watch::channel(Vec::new());
         let (inbox, _) = watch::channel(Vec::new());
+        let avatar_dir = store_root.join("bot-avatars");
         let host = Self {
             store,
             root,
+            avatar_dir,
             owner,
             bots,
             tickets,
             inbox,
+            workspace: Arc::new(std::sync::Mutex::new(None)),
+            remote: Arc::new(std::sync::Mutex::new(Vec::new())),
+            mirrored: Arc::new(std::sync::Mutex::new(None)),
         };
         host.notify();
         Ok(host)
+    }
+
+    /// Give the host the workspace's synced registry: local Bot rows go into
+    /// it (`bots` kind), and every device's Bot rows come back on
+    /// [`BotHost::watch_bots`] beside the local ones.
+    pub fn attach_workspace(&self, workspace: crate::WorkspaceHost) {
+        let initial = workspace.read_synced_bots();
+        if let Ok(mut remote) = self.remote.lock() {
+            *remote = initial;
+        }
+        if let Ok(mut slot) = self.workspace.lock() {
+            *slot = Some(workspace.clone());
+        }
+        self.notify();
+        let host = self.clone();
+        let mut rx = workspace.watch_synced_bots();
+        tokio::spawn(async move {
+            loop {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+                let rows = rx.borrow_and_update().clone();
+                if let Ok(mut remote) = host.remote.lock() {
+                    *remote = rows;
+                }
+                host.notify();
+            }
+        });
+    }
+
+    /// Bot rows synced from other devices.
+    pub fn synced_bots(&self) -> Vec<SyncedBot> {
+        self.remote.lock().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    /// A synced row for a Bot whose ledger is on another device.
+    pub fn synced_bot(&self, bot_id: &str) -> Option<SyncedBot> {
+        self.synced_bots().into_iter().find(|s| s.bot.id == bot_id)
+    }
+
+    /// Whether this device's ledger owns the Bot (as opposed to a synced
+    /// read-only row from another device).
+    pub fn owns(&self, bot_id: &str) -> bool {
+        self.store.bot(bot_id).ok().flatten().is_some()
+    }
+
+    /// A file holding a custom (`data:`) avatar, written under the store so
+    /// `ui.image` can show it (it reads files, not data URLs). Named by
+    /// content hash, so a replaced picture never serves a stale file.
+    pub fn avatar_file(&self, bot_id: &str, avatar: Option<&str>) -> Option<String> {
+        use base64::Engine as _;
+
+        let rest = avatar?.strip_prefix("data:")?;
+        let (header, payload) = rest.split_once(',')?;
+        let ext = if header.contains("png") {
+            "png"
+        } else if header.contains("gif") {
+            "gif"
+        } else if header.contains("webp") {
+            "webp"
+        } else {
+            "jpg"
+        };
+        let bytes = base64::engine::general_purpose::STANDARD.decode(payload).ok()?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&bytes, &mut hasher);
+        let hash = std::hash::Hasher::finish(&hasher);
+        std::fs::create_dir_all(&self.avatar_dir).ok()?;
+        let path = self.avatar_dir.join(format!("{bot_id}-{hash:016x}.{ext}"));
+        if !path.exists() {
+            std::fs::write(&path, &bytes).ok()?;
+        }
+        Some(path.to_string_lossy().into_owned())
     }
 
     /// The ledger (`bots.sqlite3`).
@@ -128,26 +220,129 @@ impl BotHost {
     /// every write; an unreadable ledger keeps the last good lists.
     pub fn notify(&self) {
         if let Ok(bots) = self.store.bots() {
-            let summaries = bots
-                .into_iter()
-                .map(|bot| {
-                    let (running, todo) = self.store.ticket_counts(&bot.id).unwrap_or((0, 0));
-                    BotSummary {
-                        soul_summary: nia_bot::BotFiles::new(self.folder(&bot.folder))
-                            .soul_summary(),
-                        project_count: bot.projects.len(),
-                        running_tickets: running as usize,
-                        todo_tickets: todo as usize,
-                        home_chat_id: bot.home_chat_id.clone(),
-                        id: bot.id,
-                        name: bot.name,
-                        folder: bot.folder,
-                        harness: bot.harness,
-                        model: bot.model,
-                        paused: bot.paused,
+            let mut local_ids = std::collections::HashSet::new();
+            let mut payload = Vec::with_capacity(bots.len());
+            let mut summaries = Vec::with_capacity(bots.len());
+            for bot in bots {
+                local_ids.insert(bot.id.clone());
+                let (running, todo) = self.store.ticket_counts(&bot.id).unwrap_or((0, 0));
+                let soul_summary =
+                    nia_bot::BotFiles::new(self.folder(&bot.folder)).soul_summary();
+                payload.push((bot.clone(), soul_summary.clone()));
+                summaries.push(BotSummary {
+                    soul_summary,
+                    project_count: bot.projects.len(),
+                    running_tickets: running as usize,
+                    todo_tickets: todo as usize,
+                    home_chat_id: bot.home_chat_id.clone(),
+                    avatar: bot.avatar.clone(),
+                    device_id: None,
+                    avatar_file: self.avatar_file(&bot.id, bot.avatar.as_deref()),
+                    id: bot.id,
+                    name: bot.name,
+                    folder: bot.folder,
+                    harness: bot.harness,
+                    model: bot.model,
+                    paused: bot.paused,
+                });
+            }
+            // Mirror the local list into the registry (only when it changed:
+            // every write takes a fresh HLC and wakes sync).
+            let workspace = self.workspace.lock().ok().and_then(|w| w.clone());
+            if let Some(workspace) = &workspace {
+                let fingerprint = serde_json::to_string(
+                    &payload
+                        .iter()
+                        .map(|(bot, soul)| {
+                            serde_json::json!([
+                                bot.id,
+                                bot.name,
+                                bot.folder,
+                                bot.harness,
+                                bot.model,
+                                bot.home_chat_id,
+                                bot.policy,
+                                bot.projects,
+                                bot.paused,
+                                bot.avatar,
+                                bot.updated_at,
+                                soul,
+                            ])
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap_or_default();
+                let changed = self
+                    .mirrored
+                    .lock()
+                    .map(|last| last.as_deref() != Some(fingerprint.as_str()))
+                    .unwrap_or(false);
+                if changed {
+                    let known: std::collections::HashSet<String> = payload
+                        .iter()
+                        .map(|(bot, _)| bot.id.clone())
+                        .collect();
+                    for (bot, soul) in &payload {
+                        workspace.sync_bot(bot, soul);
                     }
-                })
-                .collect();
+                    // Tombstone rows this device used to publish and no
+                    // longer has. Peers' rows are left alone: only the
+                    // owning device removes its own.
+                    let device_id = workspace.device_id().to_string();
+                    for row in workspace.read_synced_bots() {
+                        if row.bot.device_id.as_deref() == Some(device_id.as_str())
+                            && !known.contains(&row.bot.id)
+                        {
+                            workspace.remove_synced_bot(&row.bot.id);
+                        }
+                    }
+                    if let Ok(mut last) = self.mirrored.lock() {
+                        *last = Some(fingerprint);
+                    }
+                }
+            }
+            // Peers' Bots beside the local ones (read-only; the ledger and
+            // workers stay on the device that owns them).
+            let remote: Vec<SyncedBot> = self
+                .remote
+                .lock()
+                .map(|r| r.clone())
+                .unwrap_or_default();
+            let local_device = workspace
+                .as_ref()
+                .map(|w| w.device_id().to_string())
+                .unwrap_or_default();
+            let mut seen: std::collections::HashSet<String> = local_ids.clone();
+            for row in remote {
+                if local_ids.contains(&row.bot.id) {
+                    continue;
+                }
+                // A row this device published in an earlier session whose
+                // ledger is gone for good (not a peer's).
+                if row.bot.device_id.as_deref() == Some(local_device.as_str()) {
+                    continue;
+                }
+                if !seen.insert(row.bot.id.clone()) {
+                    continue;
+                }
+                let bot = row.bot;
+                summaries.push(BotSummary {
+                    soul_summary: row.soul_summary,
+                    project_count: bot.projects.len(),
+                    running_tickets: 0,
+                    todo_tickets: 0,
+                    home_chat_id: bot.home_chat_id.clone(),
+                    avatar: bot.avatar.clone(),
+                    device_id: bot.device_id.clone(),
+                    avatar_file: self.avatar_file(&bot.id, bot.avatar.as_deref()),
+                    id: bot.id,
+                    name: bot.name,
+                    folder: bot.folder,
+                    harness: bot.harness,
+                    model: bot.model,
+                    paused: bot.paused,
+                });
+            }
             // (`send_replace`, not `send`: a watch channel nobody reads yet
             // keeps no value, and the first reader would find an empty
             // list.)
@@ -179,6 +374,20 @@ mod tests {
         assert!(dir.path().join("bots.sqlite3").exists());
         assert!(host.root().is_dir());
         assert_eq!(host.folder("alpha"), host.root().join("alpha"));
+    }
+
+    #[test]
+    fn a_custom_avatar_is_written_as_a_file_named_by_content() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let host = BotHost::open(dir.path()).expect("open bot host");
+        let url = "data:image/png;base64,iVBORw0KGgo=";
+        let one = host.avatar_file("bot_1", Some(url)).expect("a file");
+        assert!(std::path::Path::new(&one).is_file());
+        assert!(one.ends_with(".png"), "{one}");
+        assert_eq!(host.avatar_file("bot_1", Some(url)).as_deref(), Some(one.as_str()));
+        // A preset and the default need no file.
+        assert!(host.avatar_file("bot_1", Some("preset:orbit")).is_none());
+        assert!(host.avatar_file("bot_1", None).is_none());
     }
 }
 

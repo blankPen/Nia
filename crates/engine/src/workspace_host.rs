@@ -210,6 +210,8 @@ struct WorkspaceHostInner {
     reg: Arc<Mutex<RegistryDoc>>,
     chats_tx: watch::Sender<Vec<Chat>>,
     devices_tx: watch::Sender<Vec<Device>>,
+    /// Bot rows synced through the registry (all devices).
+    bots_tx: watch::Sender<Vec<nia_doc::SyncedBot>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     spaces_tx: watch::Sender<Vec<Space>>,
     sidebar_preferences_tx: watch::Sender<SidebarPreferencesState>,
@@ -285,6 +287,7 @@ struct PublishedVersions {
     sessions: u64,
     devices: u64,
     spaces: u64,
+    bots: u64,
 }
 
 /// The registry replica a store holds: its whole snapshot plus the row
@@ -434,6 +437,7 @@ impl WorkspaceHost {
         let state = doc.read_all()?;
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
+        let (bots_tx, _) = watch::channel(doc.synced_bots());
         let (sessions_tx, _) = watch::channel(state.sessions);
         let (spaces_tx, _) = watch::channel(state.spaces);
         let preferences = doc.sidebar_preferences();
@@ -459,6 +463,7 @@ impl WorkspaceHost {
                 reg: Arc::new(Mutex::new(doc)),
                 chats_tx,
                 devices_tx,
+                bots_tx,
                 sessions_tx,
                 spaces_tx,
                 sidebar_preferences_tx,
@@ -835,6 +840,11 @@ impl WorkspaceHost {
 
     pub fn read_chats(&self) -> Result<Vec<Chat>, EngineError> {
         Ok(self.read(|doc| doc.read_chats())?)
+    }
+
+    /// A single chat row as currently known (overlay view).
+    pub fn read_synced_bot(&self, bot_id: &str) -> Option<nia_doc::SyncedBot> {
+        self.read(|doc| doc.synced_bot(bot_id))
     }
 
     pub fn read_devices(&self) -> Result<Vec<Device>, EngineError> {
@@ -1309,6 +1319,7 @@ impl WorkspaceHost {
                 child_kind: child_kind.filter(|_| parent.is_some()),
                 parent_chat_id: parent,
                 sleep: None,
+                bot_id: None,
             })
         })?;
         Ok(())
@@ -1447,6 +1458,32 @@ impl WorkspaceHost {
 
     pub fn rename_chat(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_chat(chat_id, title))?)
+    }
+
+    /// Mark a chat as a Bot's home chat (synced with the chat row).
+    pub fn set_chat_bot(&self, chat_id: &str, bot_id: Option<&str>) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_bot(chat_id, bot_id))?)
+    }
+
+    /// Publish (or update) a local Bot row in the synced registry.
+    pub fn sync_bot(&self, bot: &nia_proto::Bot, soul_summary: &str) {
+        self.mutate(|doc| doc.sync_bot(bot, soul_summary));
+    }
+
+    /// Tombstone a local Bot row in the synced registry.
+    pub fn remove_synced_bot(&self, bot_id: &str) {
+        self.mutate(|doc| doc.remove_bot(bot_id));
+    }
+
+    /// Every Bot row currently in the synced registry (this device's and
+    /// peers').
+    pub fn read_synced_bots(&self) -> Vec<nia_doc::SyncedBot> {
+        self.read(|doc| doc.synced_bots())
+    }
+
+    /// Bot rows synced through the registry (changes on any device).
+    pub fn watch_synced_bots(&self) -> watch::Receiver<Vec<nia_doc::SyncedBot>> {
+        self.inner.bots_tx.subscribe()
     }
 
     /// Backdate a chat's activity timestamps (epoch ms). Returns false when
@@ -1693,6 +1730,7 @@ impl WorkspaceHostInner {
             devices: doc.kind_version(nia_doc::KIND_DEVICES),
             spaces: doc.kind_version(nia_doc::KIND_SPACES)
                 .wrapping_add(doc.kind_version(nia_doc::KIND_REPOSITORY_LOOKS)),
+            bots: doc.kind_version(nia_doc::KIND_BOTS),
         };
         let last = *published;
         let changed = |pick: fn(&PublishedVersions) -> u64| last.is_none_or(|last| pick(&last) != pick(&now));
@@ -1700,6 +1738,7 @@ impl WorkspaceHostInner {
         let sessions = changed(|v| v.sessions).then(|| doc.read_sessions());
         let devices = (clock_tick || changed(|v| v.devices)).then(|| doc.read_devices());
         let spaces = changed(|v| v.spaces).then(|| doc.read_spaces());
+        let bots = changed(|v| v.bots).then(|| doc.synced_bots());
         // Pins reconcile against the chats as they read now: just read, or
         // (unchanged) as last published.
         let reconciled = match &chats {
@@ -1773,6 +1812,9 @@ impl WorkspaceHostInner {
                 tracing::warn!(error = %err, "registry read failed");
             }
             None => {}
+        }
+        if let Some(bots) = bots {
+            publish_if_changed(&self.bots_tx, bots);
         }
         // A failed read retries every list on the next publish.
         *published = (!failed).then_some(now);
