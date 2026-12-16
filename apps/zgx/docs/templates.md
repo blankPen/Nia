@@ -4,11 +4,12 @@ A template is a whole interface for Nia, like a WordPress theme. It's a folder h
 
 ## Nia's templates
 
-Three come with Nia, listed first on the Templates page, by Nia:
+Four come with Nia, listed first on the Templates page, by Nia:
 
 - **Nia v4** (id `nia`), the default. The chat and its panel are rounded cards set into the window under the title bar, chats can sit side by side (drag one from the sidebar, or a pane's head, to a chat's edge, up to 6: `screens/shell/split.luau`), and the sessions stand in one flat list of cards (no project tree: each card carries its own project), as in the panel's own lists. A card reads as T3Code's does: the project's tile and name above the title, its state (or how long ago it moved) beside them, the branch and the agent's mark under it, and a title too long for the card cut to "…". Every session wears the full card but the archived ones, which keep the small one: the project above the title, nothing under it. The tree is there to be asked for, in Organize.
 - **Nia v3** (id `nia-v3`), the interface from before Nia v4: every session a line, with a second line under it (where it runs, and on what). It's a template like yours, laying 3 files over the default (`ui/templates/nia-v3/` in Nia's source). Nia installs it and updates it with each version, and it can't be deleted.
 - **Nia v2** (id `nia-v2`), the single-page layout from before Nia v3: one chat at a time, no cards. It lays 8 files over the default (`ui/templates/nia-v2/` in Nia's source), and Nia installs it and updates it with each version, and it can't be deleted.
+- **T3 Code** (id `t3code`), T3 Code's session overview: the default, plus a floating session overview card at a session's right, opened and closed by the menu button at the title bar's top right. It lays 3 files over the default (`ui/templates/t3code/` in Nia's source: the card, the session page that mounts it, and the title bar with its toggle), and Nia installs it and updates it with each version, and it can't be deleted.
 
 To make one from any of them, `create_template` with `from` set to its id.
 

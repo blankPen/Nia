@@ -1,0 +1,94 @@
+-- T3 Code's session overview card (templates/t3code/ds/session_overview),
+-- for tests/t3code_overview.test.luau. No engine: one session on this Mac
+-- in a project, two earlier agents (side chats), and the files host's stub
+-- (files_stub.luau) with its git status filled in here.
+require("@app/test_english")
+
+ui.theme.strict("warn")
+local ds = require("@ds")
+ds.setup()
+local stub = require("@app/files_stub")
+local sessions = require("@account/sessions")
+local store = require("@app/screens/chat/store")
+local files = require("@app/screens/files/api")
+local Overview = require("@app/templates/t3code/ds/session_overview")
+
+local NOW = os.time()
+local children = {
+	{ id = "side-a", parent = "chat-1", title = "梳理 channel 与 runtime 接口", device = "d", status = "done", updated = NOW - 120, created = NOW - 300, child_kind = "side" },
+	{ id = "side-b", parent = "chat-1", title = "梳理 WebUI 与配置面", device = "d", status = "done", updated = NOW - 240, created = NOW - 420, child_kind = "side" },
+}
+sessions.now:set({
+	state = "ready",
+	here = "d",
+	devices = { { id = "d", name = "pz的 Mac mini", platform = "macos", here = true } },
+	projects = { { id = "p1", name = "router-agent", device = "d", path = "/proj", git = true } },
+	chats = {
+		{
+			id = "chat-1",
+			title = "设计解耦的工单路由核心服务",
+			project = "p1",
+			device = "d",
+			branch = "t3/extract-core-ticket-router-service",
+			cwd = "/proj",
+			updated = NOW,
+			created = NOW - 3600,
+			side_chats = #children,
+		},
+	},
+	archived = {},
+	children = { ["chat-1"] = table.clone(children) },
+	places = { pinned = {}, sections = {} },
+	places_ready = true,
+} :: any)
+store.session:set({
+	id = "chat-1",
+	state = "ready",
+	title = "设计解耦的工单路由核心服务",
+	project = "p1",
+	device = "d",
+	branch = "t3/extract-core-ticket-router-service",
+	cwd = "/proj",
+} :: any)
+
+-- The worktree's git status as the files host publishes it.
+files.git:set({
+	["d:/proj"] = {
+		["src/core.luau"] = "modified",
+		["src/new.luau"] = "untracked",
+		["src/old.luau"] = "deleted",
+		["src/moved.luau"] = "renamed",
+	},
+})
+
+ui.command { id = "no_branch", title = "The session has no branch", run = function()
+	local now = sessions.now:peek() :: any
+	local chats = table.clone(now.chats)
+	chats[1] = table.clone(chats[1])
+	chats[1].branch = nil
+	now.chats = chats
+	sessions.now:set(now)
+	local s = table.clone(store.session:peek() :: any)
+	s.branch = nil
+	store.session:set(s)
+end }
+ui.command { id = "close_card", title = "Close the overview card", run = function()
+	Overview.open:set(false)
+end }
+ui.command { id = "open_card", title = "Open the overview card", run = function()
+	Overview.open:set(true)
+end }
+ui.command { id = "read_open", title = "Read the remembered switch", run = function()
+	ui.state("test_overview_open", false):set(Overview.open:get())
+end }
+
+-- A page to float the card over, the session it is for.
+return ui.column {
+	id = "overview-page",
+	w_full = true,
+	h_full = true,
+	bg = "$background",
+	Overview.Overlay(function(): string?
+		return "chat-1"
+	end),
+}

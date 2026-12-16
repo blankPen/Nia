@@ -617,6 +617,35 @@ fn every_drop_indicator_stands_over_the_composer_it_covers() {
     });
 }
 
+/// T3 Code's template lays its session overview card over a session page,
+/// at the page's right under the title bar, and the title bar's menu button
+/// opens and closes it (remembered across the click).
+#[test]
+fn t3code_floats_its_session_overview_and_its_menu_button_toggles_it() {
+    let root = scratch("t3code");
+    let t = root.join("templates");
+    live::sync_nia(&ui(), &t).unwrap();
+    compose(&t, "t3code");
+    let storage = root.join("state");
+    let mut app = mount_at(&t.join(live::LIVE).join("shell_fixture.luau"), &storage);
+    open(&mut app, "Fix the build");
+    let page = app.bounds("shell-page");
+    let card = app.bounds("#session-overview");
+    assert!(
+        card.x + card.width > page.x + page.width - 40. && card.y >= page.y,
+        "the card floats at the page's right, under the title bar: card {card:?}, page {page:?}\n{}",
+        app.tree()
+    );
+    assert!(app.find("#titlebar-overview-toggle").is_some(), "the title bar's menu button:\n{}", app.tree());
+    assert!(app.find("#session-overview >> \"Open in Finder\"").is_some(), "the card's rows:\n{}", app.tree());
+    app.click("#titlebar-overview-toggle");
+    app.frames(20);
+    assert!(app.find("#session-overview").is_none(), "the menu button closes the card");
+    app.click("#titlebar-overview-toggle");
+    app.frames(20);
+    assert!(app.find("#session-overview").is_some(), "and opens it again");
+}
+
 // ── Focus: one source of truth ──────────────────────────────────────────────
 
 /// The host's chats, as the fixture plays them (`fixture.chats`): one record
