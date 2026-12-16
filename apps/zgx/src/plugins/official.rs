@@ -60,6 +60,11 @@ pub const OFFICIAL: &[Official] = &[
         description: "The interface from before Nia v4: every session a line, with a second line under it.",
     },
     Official { id: "nia-v2", name: "Nia v2", description: "The single-page layout from before Nia v3." },
+    Official {
+        id: "t3code",
+        name: "T3 Code",
+        description: "T3 Code's session overview: a floating card at a session's right, opened from the title bar.",
+    },
 ];
 
 /// The default template's name and description (its id is `live::BUILTIN`).
@@ -379,6 +384,36 @@ mod tests {
         in_step_with_the_default(&official("nia-v2"), "NIA_V2_BLESS");
     }
 
+    /// T3 Code's session overview: only the title bar (its menu button),
+    /// the session page (where the card floats) and the card itself, laid
+    /// over the default.
+    #[test]
+    fn t3code_is_in_step_with_the_default() {
+        in_step_with_the_default(&official("t3code"), "T3CODE_BLESS");
+    }
+
+    #[test]
+    fn t3code_adds_the_overview_card_and_nothing_else() {
+        let t3 = official("t3code");
+        let files = overlay_of(&t3);
+        assert_eq!(
+            files,
+            ["ds/session_overview.luau", "screens/chat/session.luau", "screens/shell/title_bar.luau"],
+            "T3 Code's files"
+        );
+        assert!(!ui().join("ds/session_overview.luau").exists(), "the card is the template's own, not the default's");
+        for rel in ["screens/chat/session.luau", "screens/shell/title_bar.luau"] {
+            let old = std::fs::read_to_string(source(&ui(), &t3).join(rel)).unwrap();
+            let now = std::fs::read_to_string(ui().join(rel)).unwrap();
+            assert_ne!(old, now, "{rel}: t3code's copy is the default's own; leave it out");
+            assert!(!live::never_templated(rel), "{rel}");
+        }
+        let bar = std::fs::read_to_string(source(&ui(), &t3).join("screens/shell/title_bar.luau")).unwrap();
+        assert!(bar.contains("titlebar-overview-toggle"), "the title bar's menu button opens the card");
+        let session = std::fs::read_to_string(source(&ui(), &t3).join("screens/chat/session.luau")).unwrap();
+        assert!(session.contains("overview.Overlay(which)"), "the session page floats the card");
+    }
+
     /// v2 replaces only the files where the two layouts part, each with
     /// something of its own (never the default's bytes again), and none
     /// that are never a template's.
@@ -448,7 +483,7 @@ mod tests {
         write(&t, "nia-v2/nia-template.json", r#"{"name":"My v2","author":"you"}"#);
         write(&t, "nia-v2/screens/shell/page.luau", "-- mine");
         let ids = install(&ui(), &t);
-        assert_eq!(ids, ["nia-v3", "nia-v2-2"]);
+        assert_eq!(ids, ["nia-v3", "nia-v2-2", "t3code"]);
         assert_eq!(std::fs::read_to_string(t.join("nia-v2/screens/shell/page.luau")).unwrap(), "-- mine", "yours, untouched");
         assert!(verified_at(&ui(), &t.join("nia-v2")).is_none());
         let at = t.join("nia-v2-2");
@@ -489,7 +524,7 @@ mod tests {
         assert!(!missing(&ui(), &gone));
         std::fs::remove_dir_all(gone.join("nia-v2")).unwrap();
         assert!(missing(&ui(), &gone));
-        assert_eq!(install(&ui(), &t), ["nia-v3", "nia-v2-3"]);
+        assert_eq!(install(&ui(), &t), ["nia-v3", "nia-v2-3", "t3code"]);
         assert_eq!(std::fs::read_to_string(at.join("screens/extra.luau")).unwrap(), "-- an agent's");
     }
 
@@ -533,7 +568,7 @@ mod tests {
         let listed = live::installed(&t);
         assert_eq!(
             listed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-            [live::BUILTIN, "nia-v3", "nia-v2", "my-v2"],
+            [live::BUILTIN, "nia-v3", "nia-v2", "t3code", "my-v2"],
             "the default, Nia's, then the rest"
         );
         assert_eq!(listed[1].official, Some(official("nia-v3")));
