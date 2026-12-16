@@ -198,15 +198,15 @@ impl BotStore {
             transaction.execute(
                 "INSERT INTO bots (id, name, folder, harness, model, home_chat_id,
                      max_concurrent_tickets, max_open_tickets, access, sandbox, paused,
-                     created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                     created_at, updated_at, avatar)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(id) DO UPDATE SET
                      name=excluded.name, folder=excluded.folder, harness=excluded.harness,
                      model=excluded.model, home_chat_id=excluded.home_chat_id,
                      max_concurrent_tickets=excluded.max_concurrent_tickets,
                      max_open_tickets=excluded.max_open_tickets, access=excluded.access,
                      sandbox=excluded.sandbox, paused=excluded.paused,
-                     updated_at=excluded.updated_at",
+                     updated_at=excluded.updated_at, avatar=excluded.avatar",
                 params![
                     bot.id,
                     bot.name,
@@ -221,6 +221,7 @@ impl BotStore {
                     bot.paused as i64,
                     bot.created_at.timestamp(),
                     bot.updated_at.timestamp(),
+                    bot.avatar,
                 ],
             )?;
             transaction.execute("DELETE FROM project_bindings WHERE bot_id = ?1", [&bot.id])?;
@@ -1388,7 +1389,8 @@ fn prepare(conn: &Connection) -> Result<()> {
             sandbox TEXT NOT NULL DEFAULT 'workspace-write',
             paused INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            avatar TEXT
         );
         CREATE TABLE IF NOT EXISTS project_bindings (
             bot_id TEXT NOT NULL,
@@ -1489,6 +1491,23 @@ fn prepare(conn: &Connection) -> Result<()> {
     // A ledger opened before the result columns existed still opens: add the
     // columns it is missing so reads never trip over an absent column.
     ensure_ticket_result_columns(conn)?;
+    ensure_bot_avatar_column(conn)?;
+    Ok(())
+}
+
+/// Add `avatar` to a `bots` table that predates it. Optional column: old
+/// rows read back as `None` (the default avatar) and the ledger opens as-is.
+fn ensure_bot_avatar_column(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(bots)")?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    if !columns.iter().any(|name| name == "avatar") {
+        conn.execute("ALTER TABLE bots ADD COLUMN avatar TEXT", [])?;
+    }
     Ok(())
 }
 
@@ -1540,6 +1559,8 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         paused: row.get::<_, i64>("paused")? != 0,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
+        avatar: row.get("avatar")?,
+        device_id: None,
     })
 }
 
@@ -1790,6 +1811,8 @@ mod tests {
                 max_concurrent: None,
             }],
             paused: false,
+            avatar: None,
+            device_id: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -2465,6 +2488,56 @@ mod tests {
         assert!(store
             .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
             .is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_pre_avatar_ledger_opens_with_the_default_avatar() {
+        let path = std::env::temp_dir().join(format!(
+            "nia-bot-old-avatar-ledger-{}.sqlite3",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            // The bots table as it was before `avatar` existed.
+            conn.execute_batch(
+                "CREATE TABLE bots (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    folder TEXT NOT NULL UNIQUE,
+                    harness TEXT NOT NULL,
+                    model TEXT,
+                    home_chat_id TEXT,
+                    max_concurrent_tickets INTEGER NOT NULL DEFAULT 5,
+                    max_open_tickets INTEGER NOT NULL DEFAULT 20,
+                    access TEXT NOT NULL DEFAULT 'full-access',
+                    sandbox TEXT NOT NULL DEFAULT 'workspace-write',
+                    paused INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO bots (id, name, folder, harness, created_at, updated_at)
+                 VALUES ('bot_1', 'Old timer', 'old-timer', 'claude-code', 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = BotStore::open(&path).unwrap();
+        let read = store.bot("bot_1").unwrap().unwrap();
+        assert_eq!(read.name, "Old timer");
+        assert_eq!(read.avatar, None, "an old Bot has the default avatar");
+        // Setting one afterwards sticks through the patched column.
+        let mut updated = read;
+        updated.avatar = Some("preset:orbit".into());
+        store.upsert_bot(&updated).unwrap();
+        assert_eq!(
+            store.bot("bot_1").unwrap().unwrap().avatar.as_deref(),
+            Some("preset:orbit")
+        );
         let _ = std::fs::remove_file(&path);
     }
 

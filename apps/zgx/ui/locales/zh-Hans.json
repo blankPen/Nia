@@ -3906,7 +3906,8 @@
       "projects": "{n, plural, one {# 个项目} other {# 个项目}}",
       "running": "{n, plural, one {# 个进行中} other {# 个进行中}}",
       "todo": "{n, plural, one {# 个待办} other {# 个待办}}",
-      "paused": "已暂停"
+      "paused": "已暂停",
+      "from_device": "来自 {device} · {about}"
     },
     "board": {
       "todo": "待办",
@@ -4004,7 +4005,25 @@
       "group_notice": "通知",
       "mute": "静音通知",
       "when_done": "做完时",
-      "cancel": "取消"
+      "cancel": "取消",
+      "group_avatar": "头像",
+      "avatar": "头像",
+      "avatar_hint": "它名字旁边和会话里的样子。",
+      "avatar_change": "更换",
+      "avatar_pick_hint": "选一个内置动态头像，或从这台电脑挑一张图片。",
+      "avatar_choose": "选择图片…",
+      "avatar_images": "图片",
+      "avatar_default": "用默认头像",
+      "avatar_preset_orbit": "星轨",
+      "avatar_preset_blink": "眨眼",
+      "avatar_preset_pulse": "脉动",
+      "avatar_preset_spark": "星火",
+      "avatar_preset_wave": "波浪",
+      "avatar_preset_bounce": "弹跳",
+      "avatar_remote": "来自另一台设备",
+      "avatar_remote_hint": "头像和设置要在 Bot 所在的设备上改。",
+      "computer_remote": "在 {device} 上",
+      "toast_avatar": "头像没换成功"
     },
     "tickets_row": "工单",
     "panel_tab": "设置",
@@ -4021,7 +4040,8 @@
     "section": {
       "none_title": "还没有 Bot",
       "none_body": "建一个，给它人格，也把活交给它。",
-      "title": "Bots"
+      "title": "Bots",
+      "from_device": "来自 {device}"
     }
   }
 }

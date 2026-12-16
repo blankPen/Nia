@@ -4,7 +4,8 @@
 //! row in the ledger plus one home chat. Tickets are the unit of work a Bot
 //! hands out; each one gets its own worktree and its own worker chat.
 //!
-//! Nothing here is synced across devices in phase 1 — the ledger is local.
+//! The Bot row is mirrored into the synced registry (`bots` kind) so other
+//! devices can see it; the ledger itself (`bots.sqlite3`) stays local.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -273,6 +274,16 @@ pub struct Bot {
     /// are untouched.
     #[serde(default)]
     pub paused: bool,
+    /// Its avatar: `None` = the default, `preset:<id>` = a built-in animated
+    /// avatar shipped with the app, `data:image/...;base64,...` = a picture
+    /// the person picked. Optional so bots written before avatars read as
+    /// the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// The device this Bot belongs to. `None` on the device that owns it;
+    /// the id of the source device when read back from the synced registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -297,6 +308,16 @@ pub struct BotSummary {
     pub running_tickets: usize,
     pub todo_tickets: usize,
     pub paused: bool,
+    /// Avatar (see [`Bot::avatar`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// Source device for a Bot synced from another device; `None` = local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    /// A local file holding a custom (`data:`) avatar, materialized on this
+    /// device for the UI to show (not synced; derived from `avatar`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_file: Option<String>,
 }
 
 /// What a ticket's worker left behind when it finished: the auditable record
@@ -490,6 +511,8 @@ mod tests {
                 max_concurrent: None,
             }],
             paused: false,
+            avatar: None,
+            device_id: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };

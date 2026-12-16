@@ -147,6 +147,8 @@ mod tests {
             policy: BotPolicy::default(),
             projects: Vec::new(),
             paused: false,
+            avatar: None,
+            device_id: None,
             created_at: now,
             updated_at: now,
         }

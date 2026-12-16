@@ -192,6 +192,8 @@ struct RowWith {
     working_side_chats: u32,
     known_project: bool,
     agent_icon: Option<String>,
+    /// The Bot whose home chat this is (`botId` on the chat row), if any.
+    bot_id: Option<String>,
     /// The last turn its agent finished, as its session row marks it
     /// (`lastCompletedTurn`): what a "finished" chime rings on moving.
     turn: Option<String>,
@@ -637,6 +639,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         working_side_chats: 0,
         known_project: false,
         agent_icon: harness.and_then(crate::agents::registry_icon),
+        bot_id: c["botId"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
         turn: None,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
@@ -663,6 +666,8 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("agent", harness.and_then(crate::agents::glyph).map_or(Value::Nil, |g| Value::from(g.as_str()))),
         // An agent from the ACP registry: its icon, as listed.
         ("agent_icon", with.agent_icon.as_deref().map_or(Value::Nil, Value::from)),
+        // The Bot whose home chat this is; the dynamic list keeps these out.
+        ("bot_id", with.bot_id.as_deref().map_or(Value::Nil, Value::from)),
         // Started by a Nia chat through Nia's tools ("subagent" or
         // "side"); none for a side chat the person started.
         ("child_kind", opt(c["childKind"].as_str())),
@@ -707,6 +712,7 @@ fn top_row(
         working_side_chats,
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
+        bot_id: c["botId"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
         turn: finished_turn(session, at).0,
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
@@ -733,6 +739,8 @@ fn top_row(
         ("agent", harness.and_then(crate::agents::glyph).map_or(Value::Nil, |g| Value::from(g.as_str()))),
         // An agent from the ACP registry: its icon, as listed.
         ("agent_icon", with.agent_icon.as_deref().map_or(Value::Nil, Value::from)),
+        // The Bot whose home chat this is; the dynamic list keeps these out.
+        ("bot_id", with.bot_id.as_deref().map_or(Value::Nil, Value::from)),
         ("model", opt(c["config"]["model"].as_str())),
         // (Its harness's own id for it: the menu's Copy.)
         ("harness_session", opt(c["harnessSessionId"].as_str())),

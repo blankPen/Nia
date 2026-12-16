@@ -6,7 +6,9 @@
 --   bots.now:get()      { state = "loading" | "ready", bots = { { id, name,
 --                        folder, harness, model?, soulSummary, homeChatId?,
 --                        projectCount, runningTickets, todoTickets,
---                        paused } } }
+--                        paused, avatar?, deviceId?, avatarFile? } } }
+--   A Bot shared from another device carries `deviceId` (its source
+--   device; nil on the Bot's own device) and is read-only here.
 --   bots.tickets:get()  { state, tickets = { { id, botId, number, title,
 --                        status, alias, needKind?, workerChatId?, updatedAt } } }
 --   bots.inbox:get()    { state, items = { { ticketId, botId, botName,
@@ -35,6 +37,9 @@ export type BotSummary = {
 	runningTickets: number,
 	todoTickets: number,
 	paused: boolean,
+	avatar: string?,
+	deviceId: string?,
+	avatarFile: string?,
 }
 
 export type Need = { kind: string, note: string, question: string?, options: { string }? }
@@ -85,6 +90,29 @@ function M.bot(id: string?): BotSummary?
 		end
 	end
 	return nil
+end
+
+-- Whether a Bot comes from another device (its row is shared here, its
+-- ledger and folder live there).
+function M.is_remote(bot: BotSummary?): boolean
+	return bot ~= nil and bot.deviceId ~= nil and bot.deviceId ~= ""
+end
+
+-- The name the person gave a device ("" for no device id). Known devices
+-- come from the sessions list; an unknown one still says it's elsewhere.
+function M.device_name(device_id: string?): string
+	if device_id == nil or device_id == "" then
+		return ""
+	end
+	local ok, sessions = pcall(require, "@account/sessions")
+	if ok then
+		for _, d in sessions.devices:get() do
+			if d.id == device_id then
+				return d.name or ""
+			end
+		end
+	end
+	return ui.t("shell.sidebar.unknown_device"):get()
 end
 
 -- What a ticket's status is called in the screens.

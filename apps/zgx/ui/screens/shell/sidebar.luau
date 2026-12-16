@@ -611,7 +611,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
-		if bot_homes[c.id] then
+		if bot_homes[c.id] or c.bot_id then
 			continue
 		end
 		local group = (c.project and by[c.project]) or loose

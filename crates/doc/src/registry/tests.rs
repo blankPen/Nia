@@ -327,6 +327,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         last_seen_at: None,
         room_gen: None,
         sleep: None,
+        bot_id: None,
     }
 }
 
@@ -4214,4 +4215,74 @@ fn two_devices_at_one_path_are_two_projects() {
     doc.upsert_space(&space("sp-a", "dev-a", "/srv/app")).unwrap();
     doc.upsert_space(&space("sp-b", "dev-b", "/srv/app")).unwrap();
     assert_eq!(doc.read_spaces().unwrap().len(), 2);
+}
+
+// ── bots kind and Chat.bot_id ───────────────────────────────────────────────
+
+fn bot_row(id: &str, name: &str, avatar: Option<&str>) -> nia_proto::bot::Bot {
+    nia_proto::bot::Bot {
+        id: id.into(),
+        name: name.into(),
+        folder: name.to_lowercase(),
+        harness: HarnessId::ClaudeCode,
+        model: None,
+        home_chat_id: Some(format!("chat-{id}")),
+        policy: Default::default(),
+        projects: Vec::new(),
+        paused: false,
+        avatar: avatar.map(str::to_string),
+        device_id: None,
+        created_at: ts(1_000),
+        updated_at: ts(2_000),
+    }
+}
+
+#[test]
+fn a_bot_syncs_to_a_peer_with_its_source_device_and_avatar() {
+    let mut a = RegistryDoc::new("dev-a");
+    let mut b = RegistryDoc::new("dev-b");
+    a.sync_bot(&bot_row("bot_1", "Keeper", Some("preset:orbit")), "Keeps the tests green");
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let synced = b.synced_bots();
+    assert_eq!(synced.len(), 1);
+    assert_eq!(synced[0].bot.id, "bot_1");
+    assert_eq!(synced[0].bot.name, "Keeper");
+    assert_eq!(synced[0].bot.device_id.as_deref(), Some("dev-a"));
+    assert_eq!(synced[0].bot.avatar.as_deref(), Some("preset:orbit"));
+    assert_eq!(synced[0].soul_summary, "Keeps the tests green");
+    // A row without an avatar still syncs and reads back as None.
+    a.sync_bot(&bot_row("bot_2", "Plain", None), "");
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let plain = b.synced_bot("bot_2").expect("the second Bot came over");
+    assert_eq!(plain.bot.avatar, None);
+    // Removing it leaves a tombstone; the peer stops seeing it.
+    a.remove_bot("bot_1");
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert!(b.synced_bot("bot_1").is_none());
+    assert!(b.synced_bot("bot_2").is_some());
+}
+
+#[test]
+fn chat_bot_id_syncs_and_an_old_row_without_it_still_reads() {
+    let mut a = RegistryDoc::new("dev-a");
+    let mut b = RegistryDoc::new("dev-b");
+    let mut home = chat("chat-home", "dev-a");
+    home.bot_id = Some("bot_1".into());
+    a.upsert_chat(&home).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(b.chat("chat-home").unwrap().unwrap().bot_id.as_deref(), Some("bot_1"));
+    // Clearing it goes through too.
+    a.set_chat_bot("chat-home", None).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(b.chat("chat-home").unwrap().unwrap().bot_id, None);
+    // A chat row written before botId existed reads back without it.
+    let mut old = chat("chat-old", "dev-a");
+    old.bot_id = None;
+    a.upsert_chat(&old).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(b.chat("chat-old").unwrap().unwrap().bot_id, None);
 }

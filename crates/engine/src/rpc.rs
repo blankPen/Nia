@@ -4842,33 +4842,72 @@ impl RpcService for EngineRpc {
             )),
             methods::WATCH_BOTS => Ok(RpcReply::Stream(watch_stream(self.bot_host()?.watch_bots()))),
             methods::LIST_BOTS => {
-                let bots = self
-                    .bot_host()?
+                let host = self.bot_host()?;
+                let mut bots = host
                     .store()
                     .bots()
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
+                // Bots shared from other devices: read-only rows beside the
+                // local ones.
+                let local_ids: std::collections::HashSet<String> =
+                    bots.iter().map(|bot| bot.id.clone()).collect();
+                let local_device = self.workspace.device_id().to_string();
+                for row in host.synced_bots() {
+                    if local_ids.contains(&row.bot.id) {
+                        continue;
+                    }
+                    if row.bot.device_id.as_deref() == Some(local_device.as_str()) {
+                        continue;
+                    }
+                    bots.push(row.bot);
+                }
                 RpcReply::value(&serde_json::json!(bots))
             }
             methods::GET_BOT => {
                 let bot_id = bot_str(&params, "botId")?;
                 self.bot_scope(&bot_id)?;
                 let host = self.bot_host()?;
-                let bot = host
+                let local = host
                     .store()
                     .bot(&bot_id)
-                    .map_err(|error| RpcError::Failed(error.to_string()))?
-                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
-                // Its persona as its file holds it now (the Bot's settings
-                // edits it; every turn reads the file, not this).
-                let files = nia_bot::BotFiles::new(host.folder(&bot.folder));
-                let soul_text = files.read_soul().unwrap_or_default();
-                let memory_lines = files.read_memory().map(|lines| lines.len()).unwrap_or(0);
-                let memory_files = files.topic_files().len();
-                let mut body = serde_json::json!(bot);
-                body["soulText"] = serde_json::Value::String(soul_text);
-                body["memoryLines"] = serde_json::Value::from(memory_lines);
-                body["memoryFiles"] = serde_json::Value::from(memory_files);
-                RpcReply::value(&body)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if let Some(bot) = local {
+                    // Its persona as its file holds it now (the Bot's
+                    // settings edits it; every turn reads the file, not
+                    // this).
+                    let files = nia_bot::BotFiles::new(host.folder(&bot.folder));
+                    let soul_text = files.read_soul().unwrap_or_default();
+                    let memory_lines =
+                        files.read_memory().map(|lines| lines.len()).unwrap_or(0);
+                    let memory_files = files.topic_files().len();
+                    let mut body = serde_json::json!(bot);
+                    body["soulText"] = serde_json::Value::String(soul_text);
+                    body["memoryLines"] = serde_json::Value::from(memory_lines);
+                    body["memoryFiles"] = serde_json::Value::from(memory_files);
+                    if let Some(file) = host.avatar_file(&bot_id, bot.avatar.as_deref()) {
+                        body["avatarFile"] = serde_json::Value::String(file);
+                    }
+                    RpcReply::value(&body)
+                } else {
+                    // A Bot shared from another device: its row is here, its
+                    // folder and ledger live there.
+                    let row = host
+                        .synced_bot(&bot_id)
+                        .filter(|row| {
+                            row.bot.device_id.as_deref()
+                                != Some(self.workspace.device_id())
+                        })
+                        .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                    let mut body = serde_json::json!(row.bot);
+                    body["soulText"] = serde_json::Value::String(row.soul_summary);
+                    body["memoryLines"] = serde_json::Value::from(0);
+                    body["memoryFiles"] = serde_json::Value::from(0);
+                    body["remote"] = serde_json::Value::from(true);
+                    if let Some(file) = host.avatar_file(&bot_id, row.bot.avatar.as_deref()) {
+                        body["avatarFile"] = serde_json::Value::String(file);
+                    }
+                    RpcReply::value(&body)
+                }
             }
             methods::LIST_BOT_PROJECTS => {
                 let bot_id = bot_str(&params, "botId")?;
@@ -4917,7 +4956,38 @@ impl RpcService for EngineRpc {
                 let mut bot = store
                     .bot(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
-                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                    .ok_or_else(|| {
+                        if deps.bot.synced_bot(&bot_id).is_some() {
+                            RpcError::Failed(format!(
+                                "Bot {bot_id} lives on another device and can't be edited here"
+                            ))
+                        } else {
+                            RpcError::Failed(format!("no such bot: {bot_id}"))
+                        }
+                    })?;
+                if let Some(path) = params.get("avatarPath").and_then(serde_json::Value::as_str) {
+                    // A picture picked from a local file: shrink it to a
+                    // small JPEG data URL that fits one registry op.
+                    bot.avatar = Some(
+                        crate::bot::host::avatar_data_url(path)
+                            .map_err(|error| RpcError::Failed(error.to_string()))?,
+                    );
+                } else if let Some(avatar) = params.get("avatar") {
+                    bot.avatar = match avatar.as_str() {
+                        None | Some("") => None,
+                        Some(value)
+                            if value.starts_with("preset:")
+                                || value.starts_with("data:image/") =>
+                        {
+                            Some(value.to_owned())
+                        }
+                        Some(_) => {
+                            return Err(RpcError::Failed(
+                                "avatar must be a preset or an image".into(),
+                            ));
+                        }
+                    };
+                }
                 if let Some(name) = params.get("name").and_then(serde_json::Value::as_str) {
                     if !name.trim().is_empty() {
                         bot.name = name.trim().to_owned();
@@ -4963,6 +5033,11 @@ impl RpcService for EngineRpc {
             methods::DELETE_BOT => {
                 let deps = self.bot_deps()?;
                 let bot_id = bot_str(&params, "botId")?;
+                if deps.bot.synced_bot(&bot_id).is_some() && !deps.bot.owns(&bot_id) {
+                    return Err(RpcError::Failed(format!(
+                        "Bot {bot_id} lives on another device and can't be deleted here"
+                    )));
+                }
                 crate::bot::host::delete_bot(&deps, &bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 deps.bot.notify();

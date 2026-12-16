@@ -340,6 +340,11 @@ pub struct Chat {
     /// peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep: Option<ChatSleep>,
+    /// The Bot whose home chat this is. Set when a Bot's home chat is made,
+    /// synced with the chat so every device can keep it out of the ordinary
+    /// session/activity lists even before (or without) seeing the Bot row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
 }
 
 /// A chat put to sleep ([`Chat::sleep`]).

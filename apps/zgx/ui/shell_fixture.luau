@@ -783,6 +783,16 @@ ui.command {
 }
 -- No session at all, so nothing works and nothing breathes: a chat's ring
 -- would keep the window asking for frames for as long as it was open.
+-- A Bot's main chat shared from another device: it says it is a Bot's with
+-- `bot_id`, the same field the synced chat carries.
+ui.command {
+	id = "fixture.remote_bot_chat",
+	title = "Fixture: a Bot's main chat shared from devbox",
+	run = function()
+		table.insert(model.chats, { id = "rb1", title = "Remote keeper", project = "borealis", device = "box", updated = NOW - 30, created = NOW - HOUR, agent = "claude", bot_id = "bot_remote" })
+		publish()
+	end,
+}
 ui.command {
 	id = "fixture.no_sessions",
 	title = "Fixture: no session at all, nothing working",

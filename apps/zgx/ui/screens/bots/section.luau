@@ -13,14 +13,24 @@ local ds = require("@ds")
 local bots = require("@account/bots")
 local route = require("@app/screens/shell/route")
 local wizard = require("@app/screens/bots/wizard")
+local face = require("@app/screens/bots/face")
 
 local M = {}
 
 -- (Open unless folded away: the way into a Bot is its card.)
 local folded = ui.persist("shell_bots_folded", false)
 
--- One Bot's card: its face, its name, and what it is for.
+-- One Bot's card: its face, its name, and what it is for — and when it
+-- comes from another device, whose it is.
 local function card(bot: bots.BotSummary): Node
+	local from = ui.computed(function(): string
+		if not bots.is_remote(bot) then
+			return ""
+		end
+		return ui.t("bots.section.from_device", {
+			device = bots.device_name(bot.deviceId),
+		}):get()
+	end)
 	return ds.Surface {
 		kind = "plain",
 		w_full = true,
@@ -36,14 +46,7 @@ local function card(bot: bots.BotSummary): Node
 			items = "center",
 			px = "$space.2",
 			py = "$space.2",
-			ds.Surface {
-				kind = "sunken",
-				w = 28,
-				h = 28,
-				items = "center",
-				justify = "center",
-				ds.Icon { name = "bot", size = 16, color = "$text.secondary" },
-			},
+			face.view { avatar = bot.avatar, avatar_file = bot.avatarFile, size = 36 },
 			ui.column {
 				grow = 1,
 				min_w = 0,
@@ -55,6 +58,20 @@ local function card(bot: bots.BotSummary): Node
 					bot.soulSummary or "",
 					text_size = "$font.size.sm",
 					color = "$text.tertiary",
+				}),
+				ui.show(ui.computed(function(): boolean
+					return from:get() ~= ""
+				end), ui.row {
+					gap = "$space.1",
+					items = "center",
+					ds.Icon { name = "monitor", size = 11, color = "$text.tertiary" },
+					ds.FadeText {
+						function(): string
+							return from:get()
+						end,
+						text_size = "$font.size.sm",
+						color = "$text.tertiary",
+					},
 				}),
 			},
 		},

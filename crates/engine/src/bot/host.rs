@@ -68,6 +68,8 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
         policy: new.policy.clone(),
         projects: new.projects,
         paused: false,
+        avatar: None,
+        device_id: None,
         created_at: now,
         updated_at: now,
     };
@@ -101,6 +103,9 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
         None,
     )?;
     deps.workspace.rename_chat(&chat_id, name)?;
+    // Mark the chat as a Bot's home chat so every device (including ones
+    // that haven't seen the Bot row yet) keeps it out of the dynamic list.
+    let _ = deps.workspace.set_chat_bot(&chat_id, Some(&bot.id));
     store.set_home_chat(&bot.id, &chat_id)?;
 
     // The first turn: the soul arrives as the chat's own instructions on
@@ -117,6 +122,51 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
     let mut bot = bot;
     bot.home_chat_id = Some(chat_id);
     Ok(bot)
+}
+
+/// Read a local image file and return it as a small `data:` URL suitable for
+/// a Bot's avatar: centre-cropped to a square, 128×128 JPEG, kept under the
+/// registry op budget (one op carries ~16 KB).
+pub fn avatar_data_url(path: &str) -> Result<String, EngineError> {
+    use base64::Engine as _;
+
+    const SIZE: u32 = 128;
+    // base64 of the JPEG should leave room for the rest of the Bot row in a
+    // single registry op.
+    const MAX_BASE64: usize = 8 * 1024;
+    let bytes = std::fs::read(path)
+        .map_err(|error| EngineError::Other(format!("read avatar image: {error}")))?;
+    let image = image::load_from_memory(&bytes)
+        .map_err(|error| EngineError::Other(format!("decode avatar image: {error}")))?;
+    let side = image.width().min(image.height()).max(1);
+    let square = image.crop_imm(
+        (image.width() - side) / 2,
+        (image.height() - side) / 2,
+        side,
+        side,
+    );
+    let small = square.resize_exact(SIZE, SIZE, image::imageops::FilterType::Lanczos3);
+    let mut chosen: Option<Vec<u8>> = None;
+    for quality in [75u8, 50, 30] {
+        let mut out = Vec::new();
+        let mut cursor = std::io::Cursor::new(&mut out);
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, quality)
+            .encode_image(&small)
+            .map_err(|error| EngineError::Other(format!("encode avatar image: {error}")))?;
+        if out.len() * 4 / 3 <= MAX_BASE64 {
+            chosen = Some(out);
+            break;
+        }
+        chosen = Some(out);
+    }
+    let out = chosen.ok_or_else(|| EngineError::Other("avatar image not encoded".into()))?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(out);
+    if encoded.len() > MAX_BASE64 {
+        return Err(EngineError::Other(
+            "that image is too detailed to fit as a Bot avatar".into(),
+        ));
+    }
+    Ok(format!("data:image/jpeg;base64,{encoded}"))
 }
 
 /// Delete a Bot: its folder, its ledger row, and its main chat (archived, not
@@ -149,4 +199,26 @@ pub fn folder_preview(deps: &BotDeps, name: &str) -> String {
     let slug = unique_folder_slug(name, |candidate| existing.iter().any(|f| f == candidate));
     let _ = folder_slug(name);
     slug
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_image_becomes_a_small_jpeg_data_url() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pic.png");
+        let img = image::RgbImage::from_fn(256, 128, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 120])
+        });
+        image::DynamicImage::ImageRgb8(img).save(&path).expect("write png");
+        let url = avatar_data_url(path.to_str().unwrap()).expect("a data url");
+        assert!(url.starts_with("data:image/jpeg;base64,"), "{url}");
+        assert!(url.len() <= "data:image/jpeg;base64,".len() + 8 * 1024);
+        // A file that isn't an image is refused.
+        let bad = dir.path().join("note.txt");
+        std::fs::write(&bad, "not a picture").expect("write text");
+        assert!(avatar_data_url(bad.to_str().unwrap()).is_err());
+    }
 }

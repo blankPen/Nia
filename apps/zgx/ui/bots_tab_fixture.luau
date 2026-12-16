@@ -4,6 +4,7 @@
 require("@app/test_english")
 
 local bots = require("@account/bots")
+local saved_avatar = ui.state("fixture_saved_avatar", "")
 bots.call = function(method: string, params: any?): any
 	if method == "GetBot" and params and params.botId == "bot_01" then
 		return {
@@ -14,6 +15,8 @@ bots.call = function(method: string, params: any?): any
 					harness = "claude-code",
 					soulText = "Keeps the relay's tests green.",
 					paused = false,
+					avatar = saved_avatar:get(),
+					avatarFile = "",
 					memoryFiles = 2,
 					memoryLines = 12,
 					policy = {
@@ -23,6 +26,16 @@ bots.call = function(method: string, params: any?): any
 						sandbox = "workspace-write",
 					},
 				})
+			end,
+		}
+	end
+	if method == "UpdateBot" and params and params.botId == "bot_01" then
+		if params.avatar ~= nil then
+			saved_avatar:set(params.avatar)
+		end
+		return {
+			after = function(_self: any, ok: (any) -> ())
+				ok({})
 			end,
 		}
 	end

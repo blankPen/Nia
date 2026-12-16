@@ -772,6 +772,9 @@ pub(crate) struct RawChat {
     slept_at: Option<i64>,
     #[serde(default)]
     sleep_woke_at: Option<i64>,
+    /// The Bot whose home chat this is (absent on older peers).
+    #[serde(default)]
+    bot_id: Option<String>,
 }
 
 /// Decode a chat row's `config` leniently: unknown enum values (a newer
@@ -820,6 +823,7 @@ impl From<RawChat> for Chat {
                 at: dt(raw.slept_at.unwrap_or(until)),
                 woke_at: raw.sleep_woke_at.map(dt),
             }),
+            bot_id: raw.bot_id,
         }
     }
 }
@@ -962,6 +966,7 @@ mod tests {
             last_seen_at: None,
             room_gen: None,
             sleep: None,
+            bot_id: None,
         }
     }
 

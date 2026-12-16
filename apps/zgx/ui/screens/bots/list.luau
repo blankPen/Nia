@@ -7,6 +7,7 @@ local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local bots = require("@account/bots")
 local wizard = require("@app/screens/bots/wizard")
+local face = require("@app/screens/bots/face")
 
 local M = {}
 
@@ -28,9 +29,16 @@ end
 
 local function row(bot: bots.BotSummary): Node
 	local about = if bot.soulSummary ~= "" then bot.soulSummary else counts(bot)
+	if bots.is_remote(bot) then
+		about = ui.t("bots.list.from_device", {
+			device = bots.device_name(bot.deviceId),
+			about = about,
+		}):get()
+	end
 	return ds.Settings.Row {
 		label = bot.name,
 		description = about,
+		lead = face.view { avatar = bot.avatar, avatar_file = bot.avatarFile, size = 28 },
 		control = ds.Button {
 			ui.t("bots.list.open"):get(),
 			tone = "ghost",
