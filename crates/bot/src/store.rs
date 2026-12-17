@@ -1430,6 +1430,7 @@ fn prepare(conn: &Connection) -> Result<()> {
             closed_at INTEGER,
             result TEXT,
             completion_policy TEXT NOT NULL DEFAULT 'worker-report',
+            branch_slug TEXT NOT NULL DEFAULT '',
             UNIQUE (bot_id, number)
         );
         CREATE INDEX IF NOT EXISTS idx_tickets_bot ON tickets(bot_id, status, updated_at DESC);
@@ -1491,7 +1492,28 @@ fn prepare(conn: &Connection) -> Result<()> {
     // A ledger opened before the result columns existed still opens: add the
     // columns it is missing so reads never trip over an absent column.
     ensure_ticket_result_columns(conn)?;
+    ensure_ticket_branch_slug_column(conn)?;
     ensure_bot_avatar_column(conn)?;
+    Ok(())
+}
+
+/// Add `branch_slug` to a `tickets` table that predates it. Optional column:
+/// old rows read back as the empty string (no semantic slug, so the worker's
+/// branch falls back to a slug of the title) and the ledger opens as-is.
+fn ensure_ticket_branch_slug_column(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(tickets)")?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    if !columns.iter().any(|name| name == "branch_slug") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN branch_slug TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -1611,6 +1633,9 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
         bot_id: row.get("bot_id")?,
         number: row.get::<_, i64>("number")? as u32,
         title: row.get("title")?,
+        // Added after the original table, so a pre-slug ledger reads it as
+        // empty (the column is `NOT NULL DEFAULT ''`).
+        branch_slug: row.get::<_, String>("branch_slug").ok().unwrap_or_default(),
         brief: row.get("brief")?,
         done_means: row.get("done_means")?,
         request: row.get("request")?,
@@ -1697,9 +1722,9 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
         "INSERT INTO tickets (id, number, bot_id, title, brief, done_means, request,
              status, need_kind, need_note, need_question, need_options,
              space_id, alias, base_branch, checkout, instructions, project_max_concurrent,
-             attempt, created_at, updated_at, completion_policy)
+             attempt, created_at, updated_at, completion_policy, branch_slug)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', NULL, NULL, NULL, NULL,
-             ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14, ?15)",
+             ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14, ?15, ?16)",
         params![
             id,
             number,
@@ -1716,6 +1741,7 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
             new.project.max_concurrent,
             now.timestamp(),
             new.completion_policy.as_str(),
+            new.branch_slug,
         ],
     )?;
     let event = TicketEvent {
@@ -1822,6 +1848,7 @@ mod tests {
         NewTicket {
             bot_id: "bot_1".into(),
             title: title.into(),
+            branch_slug: String::new(),
             brief: "do it".into(),
             done_means: "tests pass".into(),
             request: "please".into(),
@@ -1895,6 +1922,23 @@ mod tests {
         let events = store.events("tk-1").unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "created");
+    }
+
+    #[test]
+    fn a_ticket_round_trips_its_branch_slug() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let mut new = ticket("把登录超时改成 30 秒");
+        new.branch_slug = "limit-login-timeout".into();
+        let created = store.create_ticket(&new).unwrap();
+        assert_eq!(created.branch_slug, "limit-login-timeout");
+        let read = store.ticket("tk-1").unwrap().unwrap();
+        assert_eq!(read.branch_slug, "limit-login-timeout");
+
+        // A ticket opened without a slug round-trips as empty.
+        let plain = store.create_ticket(&ticket("two")).unwrap();
+        assert_eq!(plain.branch_slug, "");
+        assert_eq!(store.ticket("tk-2").unwrap().unwrap().branch_slug, "");
     }
 
     #[test]
@@ -2488,6 +2532,69 @@ mod tests {
         assert!(store
             .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
             .is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_pre_branch_slug_ledger_opens_with_an_empty_slug() {
+        let path = std::env::temp_dir().join(format!(
+            "nia-bot-old-branch-slug-ledger-{}.sqlite3",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            // The tickets table as it was before `branch_slug` existed.
+            conn.execute_batch(
+                "CREATE TABLE tickets (
+                    id TEXT PRIMARY KEY,
+                    number INTEGER NOT NULL,
+                    bot_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    brief TEXT NOT NULL DEFAULT '',
+                    done_means TEXT NOT NULL DEFAULT '',
+                    request TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    need_kind TEXT,
+                    need_note TEXT,
+                    need_question TEXT,
+                    need_options TEXT,
+                    space_id TEXT NOT NULL,
+                    alias TEXT NOT NULL,
+                    base_branch TEXT NOT NULL,
+                    checkout TEXT NOT NULL DEFAULT 'worktree',
+                    instructions TEXT NOT NULL DEFAULT '',
+                    project_max_concurrent INTEGER,
+                    worker_chat_id TEXT,
+                    worktree_path TEXT,
+                    worktree_branch TEXT,
+                    attempt INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    closed_at INTEGER,
+                    result TEXT,
+                    completion_policy TEXT NOT NULL DEFAULT 'worker-report',
+                    UNIQUE (bot_id, number)
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tickets (id, number, bot_id, title, status, space_id, alias, base_branch, created_at, updated_at)
+                 VALUES ('tk-1', 1, 'bot_1', 'old', 'running', 'space_1', 'nia', 'main', 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = BotStore::open(&path).unwrap();
+        // The column was added on open; the old row reads as empty so its
+        // worker branch falls back to the title.
+        assert_eq!(store.ticket("tk-1").unwrap().unwrap().branch_slug, "");
+        // New rows write through the patched column.
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let mut new = ticket("next");
+        new.branch_slug = "semantic-branch".into();
+        let created = store.create_ticket(&new).unwrap();
+        assert_eq!(created.branch_slug, "semantic-branch");
         let _ = std::fs::remove_file(&path);
     }
 

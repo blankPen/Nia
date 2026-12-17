@@ -37,6 +37,10 @@ pub struct TicketDraft {
 pub struct NewTicket {
     pub bot_id: String,
     pub title: String,
+    /// The semantic English branch slug the Bot supplied, cleaned by the
+    /// engine before it becomes the branch leaf. Empty means "make one from
+    /// the title".
+    pub branch_slug: String,
     pub brief: String,
     pub done_means: String,
     pub request: String,
@@ -74,6 +78,7 @@ mod tests {
         let ticket = NewTicket {
             bot_id: "bot_1".into(),
             title: "把登录超时改成 30 秒".into(),
+            branch_slug: String::new(),
             brief: String::new(),
             done_means: "scripts/dev.sh affected 通过".into(),
             request: "把 nia 的登录超时改成 30 秒".into(),

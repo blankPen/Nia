@@ -59,6 +59,37 @@ pub fn title_slug(title: &str) -> String {
     slug_core(title)
 }
 
+/// Longest a Bot-supplied branch slug may be. The worker's branch leaf is
+/// `tk-<number>-<slug>`, so this stays short enough to read in a branch list.
+const MAX_BRANCH_SLUG_LENGTH: usize = 32;
+
+/// Clean the semantic branch slug a Bot supplies when it opens a ticket
+/// (`limit-bot-reply-length`), before the engine prefixes `tk-<number>-`.
+///
+/// Unlike [`title_slug`] this does *not* transliterate Han characters to
+/// pinyin: the whole point of the field is a semantic English slug the Bot
+/// wrote itself, so a Chinese character is dropped rather than turned into
+/// pinyin (which is the behaviour this field replaces). Lower-case ASCII
+/// letters and digits are kept; every other character separates words or is
+/// dropped. An empty result tells the caller to fall back to the title.
+pub fn branch_slug(slug: &str) -> String {
+    let mut out = String::new();
+    for c in slug.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let mut out: String = out.trim_matches('-').chars().take(MAX_BRANCH_SLUG_LENGTH).collect();
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
 /// The slug of `name` before any fallback: NFKD-folded, lower case,
 /// non-alphanumerics folded to `-`, trimmed, at most [`MAX_FOLDER_LENGTH`]
 /// characters.
@@ -174,6 +205,22 @@ mod tests {
         // caller can leave it out of the name instead of calling it a bot.
         assert_eq!(title_slug("!!!"), "");
         assert_eq!(title_slug("   "), "");
+    }
+
+    #[test]
+    fn branch_slug_cleans_without_transliterating_han() {
+        assert_eq!(branch_slug("limit-bot-reply-length"), "limit-bot-reply-length");
+        assert_eq!(branch_slug("  Limit Bot Reply  "), "limit-bot-reply");
+        assert_eq!(branch_slug("limit_bot.reply"), "limit-bot-reply");
+        // Han characters are dropped, not turned into pinyin: if nothing
+        // English survives the caller falls back to the title instead.
+        assert_eq!(branch_slug("限制回复长度"), "");
+        assert_eq!(branch_slug("中文-abc"), "abc");
+        // Not an ASCII word: trimming and the length cap leave no trailing dash.
+        assert_eq!(branch_slug("!!!"), "");
+        assert_eq!(branch_slug(&"a".repeat(40)).len(), 32);
+        let long = format!("{}-tail", "b".repeat(31));
+        assert!(!branch_slug(&long).ends_with('-'));
     }
 
     #[test]
