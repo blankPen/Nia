@@ -90,3 +90,32 @@ test("bots: a Bot's main chat shared from another device stays out of the sessio
 	expect(app:tree(SIDE):find(' button "Remote keeper From devbox"', 1, true) ~= nil).to_be(true)
 	expect(select(2, app:tree(SIDE):gsub(' button "Remote keeper', ""))) .to_be(1)
 end)
+
+test("bots: a main chat warns when context is nearly full, and other chats never do", function()
+	local app = open()
+	app:set_state("bots", { state = "ready", bots = {
+		{ id = "bot_1", name = "Keeper", homeChatId = "a1", contextRotatePercent = 80 },
+	} } :: any)
+	app:set_state("fixture.chats", {
+		a1 = { session = { id = "a1", state = "ready", title = "Fix the build", device = "mac", cwd = "/work/atlas", context = 0.5 } },
+		a2 = { session = { id = "a2", state = "ready", title = "Write the docs", device = "mac", cwd = "/work/atlas", context = 0.99 } },
+	} :: any)
+	app:frames(30)
+	app:click('#shell-sidebar >> role:button "Keeper"')
+	app:frames(30)
+	expect(app:tree()).never.to_contain("This chat is almost out of context")
+	-- (Under the threshold: no prompt.)
+	expect(app:tree()).never.to_contain("Switch to a new chat")
+	-- (At the threshold: the non-blocking prompt and its button.)
+	app:set_state("fixture.chats", {
+		a1 = { session = { id = "a1", state = "ready", title = "Fix the build", device = "mac", cwd = "/work/atlas", context = 0.85 } },
+		a2 = { session = { id = "a2", state = "ready", title = "Write the docs", device = "mac", cwd = "/work/atlas", context = 0.99 } },
+	} :: any)
+	app:frames(30)
+	expect(app:tree()).to_contain("This chat is almost out of context")
+	expect(app:tree()).to_contain("Switch to a new chat")
+	-- (An ordinary chat over the same usage gets no prompt.)
+	app:click('#shell-sidebar >> role:button "Write the docs"')
+	app:frames(30)
+	expect(app:tree()).never.to_contain("This chat is almost out of context")
+end)

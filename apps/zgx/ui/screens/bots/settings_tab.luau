@@ -35,6 +35,7 @@ local access = ui.state("bots_tab_access", "full-access")
 local sandbox = ui.state("bots_tab_sandbox", "workspace-write")
 local concurrency = ui.state("bots_tab_concurrency", 5)
 local open_tickets = ui.state("bots_tab_open", 20)
+local rotate_percent = ui.state("bots_tab_rotate_percent", 80)
 local paused = ui.state("bots_tab_paused", false)
 local memory_files = ui.state("bots_tab_memory_files", 0)
 local memory_lines = ui.state("bots_tab_memory_lines", 0)
@@ -93,6 +94,7 @@ local function policy(): any
 		maxOpenTickets = open_tickets:get(),
 		access = access:get(),
 		sandbox = sandbox:get(),
+		contextRotatePercent = rotate_percent:get(),
 	}
 end
 
@@ -141,6 +143,7 @@ function M.load(bot_id: string)
 			sandbox:set(p.sandbox or "workspace-write")
 			concurrency:set(p.maxConcurrentTickets or 5)
 			open_tickets:set(p.maxOpenTickets or 20)
+			rotate_percent:set(p.contextRotatePercent or 80)
 			paused:set(bot.paused == true)
 			memory_files:set(bot.memoryFiles or 0)
 			memory_lines:set(bot.memoryLines or 0)
@@ -756,6 +759,29 @@ local function item_rows(): Node
 				disabled = remote,
 				on_change = function(value: number)
 					open_tickets:set(value)
+					save()
+				end,
+			},
+		},
+		ds.Settings.Row {
+			icon = "refresh",
+			label = ui.t("bots.settings.rotate_percent"):get(),
+			truncate = true,
+			description = ui.t("bots.settings.rotate_percent_hint"):get(),
+			control = ds.Select {
+				value = rotate_percent,
+				options = (function(): { { value: any, label: string } }
+					local out = {}
+					for _, n in { 50, 60, 70, 75, 80, 85, 90, 95 } do
+						table.insert(out, { value = n, label = n .. "%" })
+					end
+					return out
+				end)(),
+				name = ui.t("bots.settings.rotate_percent"):get(),
+				w = 90,
+				disabled = remote,
+				on_change = function(value: number)
+					rotate_percent:set(value)
 					save()
 				end,
 			},

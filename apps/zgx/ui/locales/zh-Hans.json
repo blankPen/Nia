@@ -2916,7 +2916,14 @@
       "missing_body": "它可能已归档，或所在设备尚未同步。",
       "new_chat": "新建对话",
       "offline_title": "暂时无法载入此对话",
-      "offline_body": "Nia 重新连接到智能体后将立即显示。"
+      "offline_body": "Nia 重新连接到智能体后将立即显示。",
+      "rotate_title": "会话快超出上下文上限",
+      "rotate_body": "继续聊会变慢、变贵，也容易忘事。换到新会话，会带上人格、记忆和未结工单继续。",
+      "rotate_action": "换到新会话",
+      "rotate_failed": "新会话没开起来",
+      "old_home_title": "上一段已归档的主会话",
+      "old_home_body": "这个 Bot 的主会话已经换到新会话；在这里回话不会把主会话换回来。",
+      "old_home_action": "去新主会话"
     },
     "home": {
       "title": "添加项目以开始使用",
@@ -4041,7 +4048,9 @@
       "project_branch_placeholder": "分支名",
       "project_branch_available": "仓库现有分支：{branches}",
       "project_branch_no_branches": "仓库里没有分支。",
-      "project_branch_missing_hint": "改为仓库里存在的分支后才能创建工单。"
+      "project_branch_missing_hint": "改为仓库里存在的分支后才能创建工单。",
+      "rotate_percent": "换脑提示阈值",
+      "rotate_percent_hint": "主会话上下文用到这个比例时提示换到新会话；不会自动切换。"
     },
     "tickets_row": "工单",
     "panel_tab": "设置",
