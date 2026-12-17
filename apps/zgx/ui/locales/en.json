@@ -3367,6 +3367,11 @@
       "detail": "Keep running in the background until they finish, or stop them now?",
       "keep": "Keep Running",
       "stop": "Stop Them Now"
+    },
+    "restart": {
+      "detail": "Restarting Nia stops and starts its engine service. Work still running is interrupted; the chats stay and can be continued afterwards. Restart now?",
+      "now": "Restart Now",
+      "cancel": "Cancel"
     }
   },
   "plugins": {

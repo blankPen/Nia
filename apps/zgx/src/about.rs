@@ -8,8 +8,11 @@
 //! background, "Restart to update" installs it and relaunches, and one
 //! nobody restarted for installs when the app quits ([`install_on_quit`]).
 //! "Get beta updates" chooses the channel; leaving beta installs Stable's
-//! release even when it's older. The engine follows the new bundle by
-//! itself once nothing runs.
+//! release even when it's older. A restart (onto the new bundle, or onto a
+//! new bundle the engine already installed) stops this app's engine first,
+//! so the relaunched app starts the engine from the bundle on disk. Chats
+//! still working are asked about before they're interrupted
+//! (src/restart_prompt.rs).
 //!
 //! **A development build** has no bundle to update: the page shows the
 //! engine's updater (the engine on this computer, which knows its version and the
@@ -26,7 +29,7 @@
 //!   about.apply      the app: download, or with one ready, restart onto it;
 //!                    a development build: the engine updates itself.
 //!                    { version }; rejects with unmanaged, current, offline,
-//!                    held or failed
+//!                    held, cancelled or failed
 //!   about.channel(beta)  get beta updates or not; rejects with why not
 
 use std::{
@@ -61,9 +64,6 @@ struct About {
     /// To quit for "Restart to update".
     windows: RefCell<Option<WindowFactory>>,
 }
-
-/// How long a restart to update waits on the engine going with it.
-const ENGINE_STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(8);
 
 thread_local! {
     static ABOUT: Rc<About> = Rc::default();
@@ -369,11 +369,38 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                     eprintln!("nia-zgx: updates: held: {why}");
                     return Err("held".to_string());
                 }
+                // A restart stops the engine, so it comes back on the bundle
+                // on disk rather than running on from the old one: working
+                // chats are asked about first, and a "no" leaves everything
+                // (and the update) as it was. (Only asked when this call is
+                // actually restarting: a download leaves the engine alone.)
+                let engine = engine::get();
+                let before_restart = async {
+                    let gate = engine.gate_restart().await;
+                    if let engine::RestartGate::Ready { working } = gate
+                        && working > 0
+                        && !crate::restart_prompt::confirm(working)
+                    {
+                        eprintln!("nia-zgx: updates: restart cancelled with {working} chats working");
+                        return None;
+                    }
+                    Some(gate)
+                };
                 // Its engine already updated this Mac, from another device: the
                 // new bundle is on disk, so this window only has to reopen on it.
-                // (The engine is new already, and stays up.)
+                // (The engine is stopped first so the new app starts the new
+                // bundle's.)
                 let moved_on = moved_on_to(&a.status.borrow(), APP_VERSION);
                 if let (Some(version), InstallKind::MacApp { bundle }) = (moved_on, &desktop.install) {
+                    let Some(gate) = before_restart.await else {
+                        return Err("cancelled".to_string());
+                    };
+                    if let engine::RestartGate::Ready { working } = gate {
+                        let outcome = engine.stop_prepared(working).await;
+                        if outcome != engine::RestartOutcome::Stopped {
+                            eprintln!("nia-zgx: updates: the engine didn't stop before relaunch: {outcome:?}");
+                        }
+                    }
                     nia_update::relaunch_after_exit(std::path::Path::new("/usr/bin/open"), bundle);
                     if let Some(windows) = a.windows.borrow().as_ref() {
                         windows.quit();
@@ -381,6 +408,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                     return Ok(Value::record([("version", Value::from(version.as_str()))]));
                 }
                 if matches!(*desktop.flow.borrow(), Flow::Ready { .. }) {
+                    let Some(gate) = before_restart.await else {
+                        return Err("cancelled".to_string());
+                    };
                     let version = desktop.install_for_restart().map_err(|message| {
                         eprintln!("nia-zgx: updates: install failed: {message}");
                         publish();
@@ -389,22 +419,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                     publish();
                     // (The engine goes with it, so it comes back on the new
                     // bundle's rather than running on from the old: what's
-                    // running stops cleanly, and carries on after.)
-                    // (Not for long: the update's in, and a stuck engine mustn't
-                    // keep the window from going.)
-                    let engine = engine::get();
-                    if engine.config().is_some_and(|c| c.follows_bundle()) {
-                        let stopped = std::rc::Rc::new(std::cell::Cell::new(false));
-                        let done = stopped.clone();
-                        engine.spawn(async move {
-                            if let Err(error) = engine::get().stop().await {
-                                eprintln!("nia-zgx: updates: the engine didn't stop: {error}");
-                            }
-                            done.set(true);
-                        });
-                        let started = std::time::Instant::now();
-                        while !stopped.get() && started.elapsed() < ENGINE_STOP_PATIENCE {
-                            zgx::timer::sleep(std::time::Duration::from_millis(50)).await;
+                    // running stops cleanly, and carries on after. A stuck
+                    // engine mustn't keep the window from going.)
+                    if let engine::RestartGate::Ready { working } = gate {
+                        let outcome = engine.stop_prepared(working).await;
+                        if outcome != engine::RestartOutcome::Stopped {
+                            eprintln!("nia-zgx: updates: the engine didn't stop before relaunch: {outcome:?}");
                         }
                     }
                     if let Some(windows) = a.windows.borrow().as_ref() {

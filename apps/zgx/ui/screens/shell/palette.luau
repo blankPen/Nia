@@ -495,7 +495,8 @@ local function root(): { Item }
 		end
 	end
 	-- The app itself, for when something has left it in a bad state:
-	-- relaunched whole (the engine keeps running, the chat open comes back),
+	-- relaunched whole (its engine restarts too, after asking if chats are
+	-- working; the chat open comes back),
 	-- or its interface's scripts evaluated again in place. (Their keys, if
 	-- Settings → Shortcuts gave them any.)
 	local function key_of(id: string): string?

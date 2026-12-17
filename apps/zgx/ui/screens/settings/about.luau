@@ -87,7 +87,8 @@ M.now = ui.shared("about", { app_version = "", available = false } :: About)
 
 -- What this window is doing about an update ("" nothing): "checking",
 -- "updating", "updated" (the engine starting again on `M.version`), or how
--- the last try ended: "current", "unmanaged", "offline", "failed".
+-- the last try ended: "current", "unmanaged", "offline", "failed" (and
+-- "cancelled", which leaves the page as it was).
 M.doing = ui.state("about_doing", "")
 -- The version an update went to.
 local updated_to = ui.state("about_updated_to", "")
@@ -152,8 +153,10 @@ function M.update()
 		M.doing:set("updated")
 	end, function(err: any)
 		local word = err.message
-		-- (Held: the page says why from `about.held`.)
-		M.doing:set(if word == "held" then "" elseif word == "unmanaged" or word == "current" or word == "offline" then word else "failed")
+		-- (Held: the page says why from `about.held`. Cancelled: chats were
+		-- working and the person chose to keep them running; the update stays
+		-- ready to restart.)
+		M.doing:set(if word == "held" or word == "cancelled" then "" elseif word == "unmanaged" or word == "current" or word == "offline" then word else "failed")
 	end)
 end
 

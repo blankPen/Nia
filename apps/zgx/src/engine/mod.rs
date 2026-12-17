@@ -20,6 +20,7 @@ pub mod rpc;
 
 use std::{
     cell::{Cell, RefCell},
+    path::Path,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -87,6 +88,10 @@ pub struct Engine {
     paired: Cell<bool>,
     /// A restart asked of this connection's engine (once each).
     restarting: Cell<bool>,
+    /// While set, the supervisor starts no engine: a relaunch is stopping
+    /// this one and this process is about to quit, so the next launch starts
+    /// the engine on disk instead.
+    hold_spawn: Cell<bool>,
     listeners: RefCell<Vec<Listener>>,
     /// An engine has answered in this run.
     answered: Cell<bool>,
@@ -133,7 +138,9 @@ pub fn install(cx: &mut WindowContext) {
 /// supervisor finds none: the engine starts up beside the window's.
 pub fn start_ahead() {
     let engine = get();
-    if let Ok(config) = &engine.config {
+    if let Ok(config) = &engine.config
+        && !engine.hold_spawn.get()
+    {
         engine.spawner.borrow_mut().start_if_due(config);
     }
 }
@@ -164,6 +171,7 @@ impl Engine {
             scope: RefCell::default(),
             paired: Cell::new(false),
             restarting: Cell::new(false),
+            hold_spawn: Cell::new(false),
             listeners: RefCell::default(),
             answered: Cell::new(false),
             down_since: Cell::new(Instant::now()),
@@ -206,6 +214,112 @@ impl Engine {
             Ok(_) => Ok(()),
             Err(error) if error == "closed" => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Whether stopping the engine is this app's to do now, and how many
+    /// chats/turns are working in it (the engine's own count: running chats,
+    /// chats waiting on a person, background runs and bot workers).
+    pub async fn gate_restart(&self) -> RestartGate {
+        let Some(config) = self.config().cloned() else {
+            return RestartGate::Offline;
+        };
+        let Some(rpc) = self.current().filter(|rpc| !rpc.is_closed()) else {
+            return RestartGate::Offline;
+        };
+        if !self.may_stop(&rpc, &config).await {
+            return RestartGate::NotOurs;
+        }
+        let working = match rpc.call("QuitCheck", json!({})).await {
+            Ok(check) => check["working"].as_u64().unwrap_or(0) as usize,
+            Err(error) if error == "closed" => return RestartGate::Offline,
+            Err(error) => {
+                // An engine too old to say: it still stops, without asking.
+                eprintln!("nia-zgx: engine: didn't say what's running ({error}); stopping it as idle");
+                0
+            }
+        };
+        RestartGate::Ready { working }
+    }
+
+    /// Whether `rpc`'s engine is one this app may stop: Nia.app's own (its
+    /// bundle's), or in development one it started that can be started again.
+    async fn may_stop(&self, rpc: &Rpc, config: &Config) -> bool {
+        if config.follows_bundle() {
+            return true;
+        }
+        if config.startable().is_none() {
+            return false;
+        }
+        let Ok(info) = rpc.call("EngineInfo", json!({})).await else {
+            return false;
+        };
+        let running = info["build"].as_str();
+        running.is_some() && manager::started_build(config).as_deref() == running
+    }
+
+    /// Stops the engine [`gate_restart`] looked at (`working` chats in it),
+    /// holding off the supervisor so this process starts no engine in its
+    /// place. With working chats they are interrupted first (`AppQuitting`
+    /// with `stopWork`: their turns stop, their chats stay) and the engine
+    /// exits once they and its quiet stretch are done; past the wait it is
+    /// stopped with `StopEngine`. The caller quits (a relaunch) or calls
+    /// [`release_spawn`] (a restart in place).
+    pub async fn stop_prepared(&self, working: usize) -> RestartOutcome {
+        let Some(config) = self.config().cloned() else {
+            return RestartOutcome::Offline;
+        };
+        let Some(rpc) = self.current().filter(|rpc| !rpc.is_closed()) else {
+            return RestartOutcome::Stopped;
+        };
+        self.hold_spawn.set(true);
+        if working > 0 {
+            match rpc.call("AppQuitting", json!({ "stopWork": true })).await {
+                Ok(_) => {}
+                Err(error) if error == "closed" => {}
+                Err(error) => {
+                    eprintln!("nia-zgx: engine: couldn't interrupt its chats ({error}); stopping it");
+                    let _ = rpc.call("StopEngine", json!({})).await;
+                }
+            }
+            if wait_for_exit(&rpc, &config.data_dir, INTERRUPT_PATIENCE).await {
+                return RestartOutcome::Stopped;
+            }
+            eprintln!("nia-zgx: engine: still running after its chats were stopped; stopping it");
+        }
+        match rpc.call("StopEngine", json!({})).await {
+            Ok(_) => {}
+            Err(error) if error == "closed" => {}
+            Err(error) => eprintln!("nia-zgx: engine: StopEngine failed: {error}"),
+        }
+        if wait_for_exit(&rpc, &config.data_dir, STOP_PATIENCE).await {
+            RestartOutcome::Stopped
+        } else {
+            eprintln!("nia-zgx: engine: didn't stop within {STOP_PATIENCE:?}");
+            RestartOutcome::TimedOut
+        }
+    }
+
+    /// Lets the supervisor start an engine again after [`stop_prepared`]:
+    /// it starts the one on disk in place of the one that stopped.
+    pub fn release_spawn(&self) {
+        self.hold_spawn.set(false);
+    }
+
+    /// Stops and (once this is released) starts again the engine in place:
+    /// `engine.restart`'s work. `confirm` decides when chats are working.
+    pub async fn restart_in_place(&self, confirm: impl FnOnce(usize) -> bool) -> RestartOutcome {
+        match self.gate_restart().await {
+            RestartGate::Offline => RestartOutcome::Offline,
+            RestartGate::NotOurs => RestartOutcome::NotOurs,
+            RestartGate::Ready { working } => {
+                if working > 0 && !confirm(working) {
+                    return RestartOutcome::Cancelled;
+                }
+                let outcome = self.stop_prepared(working).await;
+                self.release_spawn();
+                outcome
+            }
         }
     }
 
@@ -375,7 +489,9 @@ impl Engine {
             // wait (and eventually say why) when another one does. The
             // spawner makes that call; asking it only when the lock is free
             // would leave a held-but-not-serving data dir silent forever.
-            self.spawner.borrow_mut().start_if_due(config);
+            if !self.hold_spawn.get() {
+                self.spawner.borrow_mut().start_if_due(config);
+            }
             match dial_engine(config, token.clone()).await {
                 Ok(rpc) => {
                     delay = Duration::from_millis(250);
@@ -408,12 +524,14 @@ impl Engine {
                 }
                 Err(DialError::Refused) => {
                     refused = None;
-                    // (Started one, one this app started is still coming up,
-                    // or an engine is about to let go of the data dir: it's a
-                    // moment away, not worth backing off.)
-                    let mut spawner = self.spawner.borrow_mut();
-                    if spawner.start_if_due(config) || spawner.held() || spawner.starting() {
-                        delay = Duration::from_millis(100);
+                    if !self.hold_spawn.get() {
+                        // (Started one, one this app started is still coming up,
+                        // or an engine is about to let go of the data dir: it's a
+                        // moment away, not worth backing off.)
+                        let mut spawner = self.spawner.borrow_mut();
+                        if spawner.start_if_due(config) || spawner.held() || spawner.starting() {
+                            delay = Duration::from_millis(100);
+                        }
                     }
                 }
                 // A new engine is writing its token: try again shortly. The
@@ -563,6 +681,57 @@ pub fn outcome(error: &str) -> &'static str {
         "signed_out"
     } else {
         "failed"
+    }
+}
+
+/// What [`Engine::gate_restart`] found: whether the engine may be stopped
+/// now, and how many chats are working in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartGate {
+    /// No engine is connected; nothing to stop.
+    Offline,
+    /// The running engine wasn't started by this app (or there's no engine
+    /// binary this app may start): it is left running.
+    NotOurs,
+    /// The engine may be stopped; `working` chats/turns are running in it.
+    Ready { working: usize },
+}
+
+/// How stopping the engine went ([`Engine::stop_prepared`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartOutcome {
+    /// The engine exited and released its data dir.
+    Stopped,
+    /// There was no engine connected to stop.
+    Offline,
+    /// The engine wasn't this app's to stop; it was left running.
+    NotOurs,
+    /// Chats were working and the person chose not to interrupt them.
+    Cancelled,
+    /// The engine didn't exit within the wait; it may still be running.
+    TimedOut,
+}
+
+/// How long an idle engine gets to exit after `StopEngine`.
+const STOP_PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long an engine gets to interrupt its chats and exit after
+/// `AppQuitting`: it waits for them to stop, then a quiet stretch before
+/// letting go of its data dir.
+const INTERRUPT_PATIENCE: Duration = Duration::from_secs(20);
+
+/// Waits up to `patience` for `rpc`'s engine to have closed its connection
+/// and released `data_dir` (its process gone).
+async fn wait_for_exit(rpc: &Rpc, data_dir: &Path, patience: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        if rpc.is_closed() && !nia_launch::data_dir_held(data_dir) {
+            return true;
+        }
+        if started.elapsed() >= patience {
+            return false;
+        }
+        zgx::timer::sleep(Duration::from_millis(50)).await;
     }
 }
 

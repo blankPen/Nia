@@ -57,6 +57,16 @@ ui.effect(function()
 	}
 	-- (A fixture or a test host has no such action.)
 	pcall(ui.invoke, "app.quit_words", words)
+	-- The question when a restart of Nia (or its engine) would interrupt
+	-- working chats (src/restart_prompt.rs).
+	local restart = {
+		one = ui.t("engine.quit.working", { n = 1 }):get(),
+		other = ui.t("engine.quit.working", { n = 999999 }):get(),
+		detail = ui.t("engine.restart.detail"):get(),
+		now = ui.t("engine.restart.now"):get(),
+		cancel = ui.t("engine.restart.cancel"):get(),
+	}
+	pcall(ui.invoke, "app.restart_words", restart)
 end)
 
 function M.options(): { { value: string, label: string } }

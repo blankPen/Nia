@@ -12,12 +12,15 @@
 //! Shared state `engine.update`: `{ stale, ours }`. The scripts restart an
 //! idle one at once and offer a stale one that's busy a quiet "Restart to
 //! update" (screens/engine/update). Host action:
-//!   engine.restart     stop the engine this app started; the supervisor
-//!                      starts the one on disk in its place
+//!   engine.restart     stop the engine this app started and let the
+//!                      supervisor start the one on disk in its place; when
+//!                      chats are working, ask first and interrupt them
+//!                      (src/restart_prompt.rs, src/engine/mod.rs)
 //!
-//! Nia.app's beta manages Nia.app's own engine, which restarts into its
-//! bundle's by itself (src/engine/manager.rs): no staleness of this app's to
-//! judge there, and `engine.restart` stops it at once. Instead each
+//! Nia.app's beta manages Nia.app's own engine (src/engine/manager.rs): no
+//! staleness of this app's to judge there, and `engine.restart` may always
+//! stop it (the app stops it the same way before a relaunch or after an
+//! update). Instead each
 //! connection asks whether the engine serves this interface (its
 //! `zgx-interface-v1` capability, crates/proto): shared `engine.interface`,
 //! `{ supported }`. An older engine (the stable app's from before the beta,
@@ -267,33 +270,54 @@ const PROBLEM_EVERY: Duration = Duration::from_secs(2);
 fn install_restart(host: &ScriptHost) {
     crate::plugins::app_async_action(&host, "engine.restart", |_| { let allowed = crate::plugins::preview::refuse("engine.restart"); async move { allowed?;
         let engine = engine::get();
-        let Some(config) = engine.config() else {
+        let Some(config) = engine.config().cloned() else {
             return Err("Nia isn't available here".into());
         };
         // (Only one this app started, and only while it can start another;
         // in the beta, Nia.app's own, which its bundle's replaces.)
-        let Some(rpc) = engine.current() else {
+        if engine.current().filter(|rpc| !rpc.is_closed()).is_none() {
             return Err("offline".into());
-        };
+        }
         if config.follows_bundle() {
             eprintln!("nia-zgx: engine: restarting Nia's engine");
-            engine.stop().await?;
-            return Ok(Value::Nil);
+        } else {
+            eprintln!("nia-zgx: engine: starting the engine on disk in place of an older one");
         }
-        let info = rpc.call("EngineInfo", json!({})).await?;
-        let running = info["build"].as_str().map(str::to_owned);
-        if config.startable().is_none() || running.is_none() || running != manager::started_build(config) {
-            return Err("This engine wasn't started by this app.".into());
+        // (Working chats are asked about first: a restart stops the engine,
+        // which interrupts turns and bot workers; the chats stay.)
+        match restart_error(engine.restart_in_place(crate::restart_prompt::confirm).await) {
+            None => Ok(Value::Nil),
+            Some(why) => Err(why.into()),
         }
-        eprintln!("nia-zgx: engine: starting the engine on disk in place of an older one");
-        engine.stop().await?;
-        Ok(Value::Nil)
     } });
+}
+
+/// Why `engine.restart` rejects, or nothing when the engine stopped (the
+/// supervisor starts the one on disk in its place).
+fn restart_error(outcome: engine::RestartOutcome) -> Option<&'static str> {
+    match outcome {
+        engine::RestartOutcome::Stopped => None,
+        engine::RestartOutcome::Cancelled => Some("cancelled"),
+        engine::RestartOutcome::Offline => Some("offline"),
+        engine::RestartOutcome::NotOurs => Some("This engine wasn't started by this app."),
+        engine::RestartOutcome::TimedOut => Some("the engine didn't stop"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::judge;
+
+    /// A restart that didn't stop the engine says why; a stopped one succeeds.
+    #[test]
+    fn restart_outcomes_map_to_what_the_scripts_hear() {
+        use crate::engine::RestartOutcome::*;
+        assert_eq!(super::restart_error(Stopped), None);
+        assert_eq!(super::restart_error(Cancelled), Some("cancelled"));
+        assert_eq!(super::restart_error(Offline), Some("offline"));
+        assert_eq!(super::restart_error(NotOurs), Some("This engine wasn't started by this app."));
+        assert_eq!(super::restart_error(TimedOut), Some("the engine didn't stop"));
+    }
 
     /// The beta serves only an engine with the interface's capability (the
     /// stable engine from before the beta has none); a development build
