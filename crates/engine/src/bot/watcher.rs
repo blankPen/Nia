@@ -102,7 +102,9 @@ impl Evidence {
             .map(str::to_owned)
             .unwrap_or_else(|| self.text.trim().to_string());
         TicketResult {
-            summary: truncate(&summary, 4000),
+            // The ledger is the full record; only the message into the main
+            // chat is shortened (see reporter.rs).
+            summary,
             changed_files: self.changed_files.clone(),
             worktree: ticket.worktree.as_ref().map(|worktree| worktree.path.clone()),
             branch: ticket.worktree.as_ref().map(|worktree| worktree.branch.clone()),
@@ -400,4 +402,43 @@ fn truncate(text: &str, max: usize) -> String {
     let mut out: String = trimmed.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket() -> nia_proto::bot::Ticket {
+        serde_json::from_value(serde_json::json!({
+            "id": "tk-1",
+            "botId": "bot_1",
+            "number": 1,
+            "title": "长回报",
+            "status": "running",
+            "project": { "spaceId": "s1", "alias": "nia" },
+            "attempt": 1,
+            "createdAt": "2026-12-17T00:00:00Z",
+            "updatedAt": "2026-12-17T00:00:00Z",
+            "completionPolicy": "worker-report",
+        }))
+        .expect("ticket")
+    }
+
+    #[test]
+    fn the_ledger_result_keeps_the_full_summary() {
+        let long = "完整的结论。".repeat(3000);
+        assert!(long.chars().count() > 4000);
+        let evidence = Evidence::default();
+        let result = evidence.into_result(&ticket(), Some(&long));
+        // The ledger is the record: nothing is trimmed there.
+        assert_eq!(result.summary, long);
+    }
+
+    #[test]
+    fn the_ledger_result_falls_back_to_worker_text() {
+        let mut evidence = Evidence::default();
+        evidence.text.push_str("worker 自己写的结论");
+        let result = evidence.into_result(&ticket(), None);
+        assert_eq!(result.summary, "worker 自己写的结论");
+    }
 }

@@ -120,8 +120,9 @@ pub fn dispatch_packet(bot: &Bot, ticket: &Ticket, files: &BotFiles, cwd: &str) 
          拿不准的时候停下来问，不要猜。\n"
     ));
     out.push_str(&format!(
-        "[回报] 结束时说清楚：做了什么、改了哪些文件、怎么验证的、还有什么没做完。\
-         这一段会原样回传给「{}」的主会话。\n",
+        "[回报] 结束时简短说清楚：做了什么、关键改动的文件、怎么验证的、还有什么没做完。\
+         只写要点，几段话以内，不要贴完整文件清单和命令清单——完整记录会自动进工单，\
+         你的回报会摘要后发给「{}」的主会话。\n",
         bot.name
     ));
     out.push_str(&format!("\n[请求]\n{}\n", ticket.request.trim()));
