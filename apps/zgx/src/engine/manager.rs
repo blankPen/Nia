@@ -126,8 +126,9 @@ impl Config {
         nia_launch::free_port(self.port)
     }
 
-    /// Whether this is Nia.app's engine, which follows its bundle by
-    /// itself (no "older than the one on disk" of this app's to judge).
+    /// Whether this is Nia.app's engine, which the app may always stop and
+    /// start again from its bundle (no "older than the one on disk" of this
+    /// app's to judge; the app stops it before a relaunch or update).
     pub fn follows_bundle(&self) -> bool {
         self.managed
     }

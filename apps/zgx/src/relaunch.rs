@@ -1,9 +1,12 @@
 //! Reload Nia (the palette's, `app.relaunch`): the app quits and starts
 //! again, a fresh process on the same command line, in the same folder and
 //! environment as this launch had (a production run's variables,
-//! `main --inspect`). The engine isn't restarted: it runs detached, and the
-//! new app connects to it as any launch does; the last chat viewed opens
-//! again as it does on any launch.
+//! `main --inspect`). Its engine service is restarted too: before quitting,
+//! this app stops the engine it talks to (one it started itself; another's is
+//! left alone), so the fresh launch starts the engine on disk rather than
+//! reconnecting to the old one. Chats still working are interrupted only after
+//! the person confirms (`src/restart_prompt.rs`); a cancel keeps everything
+//! running. The last chat viewed opens again as it does on any launch.
 //!
 //! The windows close first (each saves its `ui.persist` state, devtools let
 //! go of their socket, the Nia app gives up its application ID), then the
@@ -65,6 +68,29 @@ pub fn remember() {
     if let Some(pid) = predecessor {
         wait_for_exit(pid, WAIT_AT_MOST);
     }
+}
+
+/// Reload Nia from the UI: stop the engine this app talks to (asking first
+/// when chats are working), then ask for the relaunch. A cancel or an engine
+/// this app didn't start leaves the app running.
+pub async fn restart(quit: impl FnOnce()) {
+    use crate::engine::{self, RestartGate, RestartOutcome};
+    let engine = engine::get();
+    match engine.gate_restart().await {
+        RestartGate::Ready { working } => {
+            if working > 0 && !crate::restart_prompt::confirm(working) {
+                eprintln!("nia-zgx: relaunch: cancelled with {working} chats working");
+                return;
+            }
+            let outcome = engine.stop_prepared(working).await;
+            if outcome != RestartOutcome::Stopped {
+                eprintln!("nia-zgx: relaunch: engine before relaunch: {outcome:?}");
+            }
+        }
+        RestartGate::Offline => {}
+        gate => eprintln!("nia-zgx: relaunch: leaving the engine alone ({gate:?})"),
+    }
+    ask(quit);
 }
 
 /// Asks for a relaunch: `quit` ends the app (its windows close and save),

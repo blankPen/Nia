@@ -365,8 +365,8 @@ return function(): Node
 			end
 		end
 	end
-	-- Reload Nia: the app quits and starts again, the same launch, its
-	-- engine left running (src/relaunch.rs). Reload interface: every script
+	-- Reload Nia: the app quits and starts again, the same launch, and its
+	-- engine restarts with it (src/relaunch.rs). Reload interface: every script
 	-- evaluated again in place, as a save does (src/main.rs `serve`).
 	-- (Through settings' host calls, which a fixture answers.)
 	runs["shell.reload"] = function()

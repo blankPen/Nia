@@ -135,6 +135,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     crate::quit_prompt::install(host);
+    crate::restart_prompt::install(host);
     // The relay's address (Settings → Devices): where this installation
     // syncs through. Kept in the engine's data dir, so a launch from Finder
     // finds it and a development build keeps its own — and asked whether a

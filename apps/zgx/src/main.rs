@@ -64,6 +64,7 @@ mod previews;
 mod projects;
 mod quit_prompt;
 mod relaunch;
+mod restart_prompt;
 mod session_home;
 mod sessions;
 mod settings;
@@ -757,10 +758,16 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // bar's slide with it).
     let window = cx.window.clone();
     crate::plugins::app_action(&host, "window.full_screen", move |on| window.set_fullscreen(matches!(on, Value::Bool(true))));
-    // Reload Nia: the app quits and starts again, the same launch
-    // (src/relaunch.rs).
+    // Reload Nia: the engine stops (after asking if chats are working) and
+    // the app quits and starts again, the same launch (src/relaunch.rs).
     let windows = cx.windows.clone();
-    crate::plugins::app_action(&host, "app.relaunch", move |_| relaunch::ask(|| windows.quit()));
+    crate::plugins::app_async_action(&host, "app.relaunch", move |_| {
+        let windows = windows.clone();
+        async move {
+            relaunch::restart(move || windows.quit()).await;
+            Ok(Value::Nil)
+        }
+    });
     // Setup finished: remembered, and the main window opens in its place.
     let (window, windows) = (cx.window.clone(), cx.windows.clone());
     let left = std::cell::Cell::new(false);
