@@ -94,7 +94,7 @@ test("bots: at its least width the card and its rows hold", function()
 
 	-- (Each row's control is on its name's line — nothing folded under it.)
 	for _, row in ipairs {
-		{ 'button "Agent"', 'text "Agent"', 250 },
+		{ 'button "Agent"', 'text "Agent"', 430 },
 		{ 'button "Permission"', 'text "Permission"', 300 },
 		{ 'button "Tickets at once"', 'text "Tickets at once"', 500 },
 		{ 'button "Open tickets kept"', 'text "Open tickets kept"', 560 },
@@ -172,4 +172,62 @@ test("bots: a Bot can go back to the default face", function()
 	app:click('role:button "Use the default"')
 	app:frames(30)
 	expect(app:state("fixture_saved_avatar")).to_be("")
+end)
+
+-- The projects a Bot may work in: each shows its base branch (and says when
+-- the saved branch is not in the repository), and can be changed to a branch
+-- the repository has or typed by hand. Saving sends the whole binding list.
+
+-- The first button with this word, by its node (two projects each have one).
+local function first_button(app: any, text: string): string
+	for line in app:tree():gmatch("[^\n]+") do
+		local id = line:match('@(%d+) button "' .. text .. '"')
+		if id then
+			return "@" .. id
+		end
+	end
+	error(`no button "{text}" in the tree`)
+end
+
+test("bots: a project's base branch is shown, and a missing one is flagged", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1200)
+	app:frames(30)
+	local tree = app:tree()
+	expect(tree).to_contain("Projects")
+	expect(tree).to_contain("relay")
+	expect(tree).to_contain("main (not in repository)")
+	expect(tree).to_contain("docs")
+end)
+
+test("bots: a project's base branch can be picked from the repository branches", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1200)
+	app:frames(30)
+	app:click(first_button(app, "Edit branch"))
+	app:frames(10)
+	expect(app:tree()).to_contain("Repository branches: master、release")
+	app:click('role:button "Base branch"')
+	app:frames(10)
+	app:click('role:menuitem "master"')
+	app:frames(10)
+	app:click('role:button "Save"')
+	app:frames(30)
+	local saved = app:state("fixture_saved_projects")
+	expect(saved[1].baseBranch).to_be("master")
+	expect(app:tree()).to_contain("master")
+end)
+
+test("bots: a project's base branch can be typed by hand", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1200)
+	app:frames(30)
+	app:click(first_button(app, "Edit branch"))
+	app:frames(10)
+	app:fill('role:textbox "Base branch"', "release")
+	app:frames(10)
+	app:click('role:button "Save"')
+	app:frames(30)
+	local saved = app:state("fixture_saved_projects")
+	expect(saved[1].baseBranch).to_be("release")
 end)

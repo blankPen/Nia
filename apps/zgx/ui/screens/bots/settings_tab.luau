@@ -48,6 +48,14 @@ local remote = ui.state("bots_tab_remote", false)
 local device = ui.state("bots_tab_device", "")
 local avatar_picker = ui.state("bots_tab_avatar_picker", false)
 local avatar_saving = ui.state("bots_tab_avatar_saving", false)
+-- (The Bot's project bindings as saved, then every project it can work in
+-- with each repository's branches: base branches live on the Bot's
+-- ProjectBinding, so this is where the person sees and changes them.)
+local projects = ui.state("bots_tab_projects", {})
+local project_rows = ui.state("bots_tab_project_rows", {})
+local editing_project = ui.state("bots_tab_editing_project", "")
+local project_draft = ui.state("bots_tab_project_draft", "")
+local project_saving = ui.state("bots_tab_project_saving", false)
 
 local HARNESSES = {
 	{ value = "claude-code", label = "Claude Code" },
@@ -110,6 +118,10 @@ function M.load(bot_id: string)
 			remote:set(false)
 			device:set("")
 			avatar_picker:set(false)
+			projects:set({})
+			project_rows:set({})
+			editing_project:set("")
+			project_draft:set("")
 		end)
 	end
 	bots.call("GetBot", { botId = bot_id }):after(function(bot: any)
@@ -118,6 +130,7 @@ function M.load(bot_id: string)
 		end
 		local p = bot.policy or {}
 		local elsewhere = bot.remote == true or (bot.deviceId ~= nil and bot.deviceId ~= "")
+		local saved = bot.projects or {}
 		ui.batch(function()
 			name:set(bot.name or "")
 			home:set(bot.homeChatId or "")
@@ -135,7 +148,41 @@ function M.load(bot_id: string)
 			avatar_file:set(bot.avatarFile or "")
 			remote:set(elsewhere)
 			device:set(if elsewhere then bots.device_name(bot.deviceId) else "")
+			projects:set(saved)
 		end)
+		-- (A Bot on another device has no local bindings to list; show what
+		-- its row carries without branches.)
+		local function fallback_rows(): { any }
+			local rows = {}
+			for _, binding in saved do
+				table.insert(rows, {
+					spaceId = binding.spaceId,
+					alias = binding.alias or binding.spaceId,
+					path = "",
+					baseBranch = binding.baseBranch or "",
+					baseBranchValid = true,
+					detectedBaseBranch = "",
+					branches = {},
+					bound = true,
+				})
+			end
+			return rows
+		end
+		if elsewhere then
+			project_rows:set(fallback_rows())
+		else
+			bots.call("ListBotProjects", { botId = bot_id }):after(function(rows: any)
+				if id:get() ~= bot_id then
+					return
+				end
+				project_rows:set(rows or {})
+			end, function()
+				if id:get() ~= bot_id then
+					return
+				end
+				project_rows:set(fallback_rows())
+			end)
+		end
 	end, function()
 		toast.show { title = ui.t("bots.settings.toast_read"):get(), tone = "danger" }
 	end)
@@ -213,6 +260,199 @@ local function remove()
 	end)
 end
 
+-- What a saved binding looks like when sent back whole (UpdateBot replaces
+-- the list, so a field nobody touched keeps its value).
+local function copy_binding(binding: any): any
+	local copy = {
+		spaceId = binding.spaceId,
+		alias = binding.alias,
+		baseBranch = binding.baseBranch or "",
+		checkout = binding.checkout or "worktree",
+		instructions = binding.instructions or "",
+	}
+	if binding.maxConcurrent ~= nil then
+		copy.maxConcurrent = binding.maxConcurrent
+	end
+	return copy
+end
+
+local function save_project_branch(row: any)
+	if project_saving:peek() or remote:peek() then
+		return
+	end
+	local branch = string.match(project_draft:peek(), "^%s*(.-)%s*$") or ""
+	local next_projects = {}
+	local found = false
+	for _, binding in projects:peek() do
+		local copy = copy_binding(binding)
+		if copy.spaceId == row.spaceId then
+			copy.baseBranch = branch
+			found = true
+		end
+		table.insert(next_projects, copy)
+	end
+	if not found then
+		table.insert(next_projects, {
+			spaceId = row.spaceId,
+			alias = row.alias,
+			baseBranch = branch,
+			checkout = "worktree",
+			instructions = "",
+		})
+	end
+	project_saving:set(true)
+	bots.call("UpdateBot", { botId = id:get(), projects = next_projects }):after(function()
+		project_saving:set(false)
+		editing_project:set("")
+		bots.refresh()
+		M.load(id:get())
+	end, function()
+		project_saving:set(false)
+		toast.show { title = ui.t("bots.settings.toast_save"):get(), tone = "danger" }
+	end)
+end
+
+local function project_cell(row: any): Node
+	local branches: { string } = row.branches or {}
+	local function branch_text(): string
+		local base = row.baseBranch or ""
+		if base == "" then
+			return ui.t("bots.settings.project_branch_unset"):get()
+		end
+		if row.baseBranchValid == false then
+			return ui.t("bots.settings.project_branch_missing", { branch = base }):get()
+		end
+		return base
+	end
+	local function branch_options(): { { value: string, label: string } }
+		local out = {}
+		local seen = {}
+		local draft = project_draft:get()
+		if draft ~= "" then
+			table.insert(out, { value = draft, label = draft })
+			table.insert(seen, draft)
+		end
+		for _, name in branches do
+			if not table.find(seen, name) then
+				table.insert(seen, name)
+				table.insert(out, { value = name, label = name })
+			end
+		end
+		return out
+	end
+	local function branch_list(): string
+		if #branches == 0 then
+			return ui.t("bots.settings.project_branch_no_branches"):get()
+		end
+		return ui.t("bots.settings.project_branch_available", {
+			branches = table.concat(branches, "、"),
+		}):get()
+	end
+	return ui.column {
+		w_full = true,
+		ds.Settings.Row {
+			icon = "folder",
+			label = if (row.alias or "") ~= "" then row.alias else row.spaceId,
+			description = function(): string
+				local base = row.baseBranch or ""
+				if base == "" or row.baseBranchValid == false then
+					return ui.t("bots.settings.project_branch_missing_hint"):get()
+				end
+				return row.path or ""
+			end,
+			truncate = true,
+			control = ui.row {
+				items = "center",
+				gap = "$space.2",
+				ui.text {
+					branch_text,
+					text_size = "$font.size.sm",
+					color = function(): string
+						local base = row.baseBranch or ""
+						if base == "" or row.baseBranchValid == false then
+							return "$danger"
+						end
+						return "$text.secondary"
+					end,
+				},
+				ds.Button {
+					ui.t("bots.settings.project_branch_edit"):get(),
+					tone = "ghost",
+					size = "sm",
+					disabled = remote,
+					on_click = function()
+						local base = row.baseBranch or ""
+						project_draft:set(if base ~= "" then base else (row.detectedBaseBranch or ""))
+						editing_project:set(row.spaceId)
+					end,
+				},
+			},
+		},
+		ui.show(function(): boolean
+			return editing_project:get() == row.spaceId
+		end, ds.Surface {
+			kind = "sunken",
+			w_full = true,
+			ui.column {
+				w_full = true,
+				gap = "$space.2",
+				p = "$space.3",
+				ui.row {
+					w_full = true,
+					gap = "$space.2",
+					items = "center",
+					ds.Select {
+						value = project_draft,
+						options = branch_options,
+						placeholder = ui.t("bots.settings.project_branch_pick"):get(),
+						name = ui.t("bots.settings.project_branch"):get(),
+						w = 150,
+						disabled = #branches == 0,
+						on_change = function(value: string)
+							project_draft:set(value)
+						end,
+					},
+					ds.TextField {
+						value = project_draft,
+						placeholder = ui.t("bots.settings.project_branch_placeholder"):get(),
+						name = ui.t("bots.settings.project_branch"):get(),
+						grow = 1,
+						min_w = 0,
+					},
+				},
+				ui.text {
+					branch_list,
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+					wrap = true,
+				},
+				ui.row {
+					w_full = true,
+					gap = "$space.2",
+					justify = "end",
+					ds.Button {
+						ui.t("bots.settings.project_branch_cancel"):get(),
+						tone = "ghost",
+						size = "sm",
+						on_click = function()
+							editing_project:set("")
+						end,
+					},
+					ds.Button {
+						ui.t("bots.settings.project_branch_save"):get(),
+						tone = "primary",
+						size = "sm",
+						busy = project_saving,
+						on_click = function()
+							save_project_branch(row)
+						end,
+					},
+				},
+			},
+		}),
+	}
+end
+
 -- Orca's group heading: a small word above its card of rows, no card of its
 -- own.
 local function group(title: string, rows: Node?): Node
@@ -223,6 +463,16 @@ local function group(title: string, rows: Node?): Node
 		ds.Text { title, style = "label", tone = "tertiary" },
 		ds.Settings.Group { rows or nil },
 	}
+end
+
+local function project_rows_group(): Node
+	return ui.show(function(): boolean
+		return #project_rows:get() > 0
+	end, group(ui.t("bots.settings.group_projects"):get(), ui.column {
+		ui.each(project_rows, project_cell, { key = function(row: any): string
+			return row.spaceId
+		end }),
+	}))
 end
 
 -- A row that only says something (no chevron, no switch).
@@ -645,6 +895,7 @@ function M.view(bot_id: string): Node
 				pr = "$space.4",
 				gap = "$space.1",
 				card(),
+				project_rows_group(),
 				avatar_rows(),
 				agent_rows(),
 				plan_rows(),
