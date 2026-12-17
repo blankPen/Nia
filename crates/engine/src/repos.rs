@@ -570,6 +570,82 @@ impl Repos {
         })
     }
 
+    /// The branch a repository treats as its default, or `None` when no
+    /// branch can be named (not a repository, no commits, detached with no
+    /// familiar branch). Never guesses `main`.
+    ///
+    /// `origin/HEAD` wins — the remote's own idea of its default — then the
+    /// branch checked out in the main worktree, then the repository's own
+    /// branches among the usual default names.
+    pub async fn default_branch(&self, repo_path: &Path) -> Option<String> {
+        if let Ok(short) = self
+            .git(
+                &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                Some(repo_path),
+            )
+            .await
+        {
+            let short = short.trim();
+            if let Some((_, name)) = short.split_once('/')
+                && !name.is_empty()
+                && name != "HEAD"
+            {
+                return Some(name.to_string());
+            }
+        }
+        if let Ok(current) = self.current_branch(repo_path).await
+            && !current.is_empty()
+            && current != "HEAD"
+        {
+            return Some(current);
+        }
+        let branches = self.branches(repo_path).await.unwrap_or_default();
+        for name in ["main", "master", "develop", "trunk"] {
+            if branches.iter().any(|branch| branch == name) {
+                return Some(name.to_string());
+            }
+        }
+        None
+    }
+
+    /// Whether `branch` names a commit the repository can start from: a
+    /// local branch, a remote-tracking branch, a tag, or any other
+    /// commit-ish.
+    pub async fn branch_resolves(&self, repo_path: &Path, branch: &str) -> bool {
+        let spec = format!("{}^{{commit}}", branch.trim());
+        matches!(
+            self.git(&["rev-parse", "--verify", "--quiet", &spec], Some(repo_path))
+                .await,
+            Ok(out) if !out.is_empty()
+        )
+    }
+
+    /// Why `base_branch` can't start a ticket in `repo_path`, or `None` when
+    /// it can. The message is for the person: which branch is missing, which
+    /// ones the repository has, and where to change it.
+    pub async fn base_branch_problem(
+        &self,
+        repo_path: &Path,
+        alias: &str,
+        base_branch: &str,
+    ) -> Option<String> {
+        let base = base_branch.trim();
+        let branches = self.branches(repo_path).await.unwrap_or_default();
+        if base.is_empty() {
+            return Some(format!(
+                "项目「{alias}」还没有设置基分支。{}",
+                branch_choice_hint(&branches)
+            ));
+        }
+        if self.branch_exists(repo_path, base).await {
+            return None;
+        }
+        Some(format!(
+            "项目「{alias}」的基分支「{base}」在仓库里不存在。{}",
+            branch_choice_hint(&branches)
+        ))
+    }
+
     /// Commit checked out at `path`, or `None` for a repository without an
     /// initial commit.
     pub async fn head_sha(&self, path: &Path) -> Result<Option<String>, EngineError> {
@@ -3015,6 +3091,25 @@ fn windows_git_worktree_path(path: &str) -> String {
         }
     }
     path
+}
+
+/// How to pick a base branch, listing the repository's branches when it has
+/// any. Shared by the engine's base-branch errors.
+fn branch_choice_hint(branches: &[String]) -> String {
+    if branches.is_empty() {
+        "仓库里还没有任何分支（确认目录是 git 仓库且至少有一次提交）；请到 Bot 设置 → 项目里填写可用的基分支。".to_string()
+    } else {
+        let listed = if branches.len() > 12 {
+            format!(
+                "{} …（共 {} 个）",
+                branches[..12].join("、"),
+                branches.len()
+            )
+        } else {
+            branches.join("、")
+        };
+        format!("仓库现有分支：{listed}；请到 Bot 设置 → 项目里修改该项目的基分支。")
+    }
 }
 
 #[cfg(test)]

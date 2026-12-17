@@ -83,6 +83,20 @@ pub async fn dispatch_ticket_for(
     // in the project folder itself (and the scheduler keeps it alone there).
     let (path, branch, worktree) = match ticket.project.checkout {
         CheckoutMode::Worktree => {
+            // The ticket's base branch may have been renamed or deleted since
+            // it was opened: say so in the person's words before git does.
+            if let Some(problem) = deps
+                .repos
+                .base_branch_problem(
+                    Path::new(&space.path),
+                    &ticket.project.alias,
+                    &ticket.project.base_branch,
+                )
+                .await
+            {
+                give_up(deps, ticket_id, &lease, None, &problem);
+                return Err(EngineError::Other(problem));
+            }
             let name = BranchName {
                 namespace: "nia".to_string(),
                 slug: worker_slug(&ticket),

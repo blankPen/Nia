@@ -5,6 +5,45 @@ require("@app/test_english")
 
 local bots = require("@account/bots")
 local saved_avatar = ui.state("fixture_saved_avatar", "")
+local saved_projects = ui.state("fixture_saved_projects", {
+	{
+		spaceId = "space_01",
+		alias = "relay",
+		baseBranch = "main",
+		checkout = "worktree",
+		instructions = "",
+	},
+})
+local fixture_projects = {
+	{
+		spaceId = "space_01",
+		alias = "relay",
+		path = "/Users/ada/relay",
+		git = true,
+		repository = "",
+		baseBranch = "main",
+		baseBranchValid = false,
+		detectedBaseBranch = "master",
+		branches = { "master", "release" },
+		checkout = "worktree",
+		instructions = "",
+		bound = true,
+	},
+	{
+		spaceId = "space_02",
+		alias = "docs",
+		path = "/Users/ada/docs",
+		git = true,
+		repository = "",
+		baseBranch = "master",
+		baseBranchValid = true,
+		detectedBaseBranch = "master",
+		branches = { "master" },
+		checkout = "worktree",
+		instructions = "",
+		bound = false,
+	},
+}
 bots.call = function(method: string, params: any?): any
 	if method == "GetBot" and params and params.botId == "bot_01" then
 		return {
@@ -19,6 +58,7 @@ bots.call = function(method: string, params: any?): any
 					avatarFile = "",
 					memoryFiles = 2,
 					memoryLines = 12,
+					projects = saved_projects:get(),
 					policy = {
 						maxConcurrentTickets = 5,
 						maxOpenTickets = 20,
@@ -29,9 +69,36 @@ bots.call = function(method: string, params: any?): any
 			end,
 		}
 	end
+	if method == "ListBotProjects" and params and params.botId == "bot_01" then
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				local rows = {}
+				for _, row in fixture_projects do
+					local copy = {}
+					for k, v in pairs(row) do
+						copy[k] = v
+					end
+					local bound = false
+					for _, binding in saved_projects:get() do
+						if binding.spaceId == row.spaceId then
+							bound = true
+							copy.baseBranch = binding.baseBranch
+							copy.baseBranchValid = table.find(row.branches, binding.baseBranch) ~= nil
+						end
+					end
+					copy.bound = bound
+					table.insert(rows, copy)
+				end
+				ok(rows)
+			end,
+		}
+	end
 	if method == "UpdateBot" and params and params.botId == "bot_01" then
 		if params.avatar ~= nil then
 			saved_avatar:set(params.avatar)
+		end
+		if params.projects ~= nil then
+			saved_projects:set(params.projects)
 		end
 		return {
 			after = function(_self: any, ok: (any) -> ())

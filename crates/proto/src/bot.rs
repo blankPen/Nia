@@ -198,7 +198,9 @@ pub struct ProjectBinding {
     pub space_id: String,
     /// Local nickname. The Bot can name a project by alias in a request.
     pub alias: String,
-    #[serde(default = "default_base_branch")]
+    /// The branch tickets start from. Empty means "not chosen yet": the
+    /// engine fills it with the repository's real default branch.
+    #[serde(default)]
     pub base_branch: String,
     #[serde(default)]
     pub checkout: CheckoutMode,
@@ -208,10 +210,6 @@ pub struct ProjectBinding {
     /// Per-project concurrency cap. `None` means the Bot's global cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent: Option<u8>,
-}
-
-fn default_base_branch() -> String {
-    "main".to_string()
 }
 
 /// A Bot's limits and permissions.

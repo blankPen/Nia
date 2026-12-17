@@ -1262,7 +1262,7 @@ impl EngineRpc {
     /// The projects a Bot may work in: the spaces this device knows, plus
     /// whatever the Bot was bound to before (older rows). A Bot picks its
     /// own project by name, so the pool is a list, not a binding set.
-    fn bot_project_pool(
+    async fn bot_project_pool(
         &self,
         bot: &nia_proto::Bot,
     ) -> Result<Vec<nia_proto::ProjectBinding>, RpcError> {
@@ -1279,7 +1279,7 @@ impl EngineRpc {
             .workspace
             .read_spaces()
             .map_err(|error| RpcError::Failed(error.to_string()))?;
-        for space in spaces {
+        for space in &spaces {
             // A project on another device is not one this Bot can work in.
             if space.device_id != device_id || seen.contains(&space.id) {
                 continue;
@@ -1292,45 +1292,105 @@ impl EngineRpc {
             pool.push(nia_proto::ProjectBinding {
                 space_id: space.id.clone(),
                 alias,
-                base_branch: "main".to_owned(),
+                // The repository's own default (origin/HEAD, current branch,
+                // or a familiar branch), never a guessed hard-coded `main`.
+                base_branch: self
+                    .repos
+                    .default_branch(std::path::Path::new(&space.path))
+                    .await
+                    .unwrap_or_default(),
                 checkout: nia_proto::bot::CheckoutMode::Worktree,
                 instructions: String::new(),
                 max_concurrent: None,
             });
         }
+        // A binding saved before the branch was known carries an empty
+        // base_branch: fill it the same way for this listing.
+        for project in &mut pool {
+            if !project.base_branch.trim().is_empty() {
+                continue;
+            }
+            if let Some(space) = spaces.iter().find(|space| space.id == project.space_id) {
+                project.base_branch = self
+                    .repos
+                    .default_branch(std::path::Path::new(&space.path))
+                    .await
+                    .unwrap_or_default();
+            }
+        }
         Ok(pool)
     }
 
+    /// Give bindings that came in without a base branch the repository's
+    /// detected default (older rows, or a UI that only picked the project).
+    async fn fill_empty_base_branches(&self, projects: &mut [nia_proto::ProjectBinding]) {
+        for project in projects {
+            if !project.base_branch.trim().is_empty() {
+                continue;
+            }
+            let Ok(Some(space)) = self.workspace.space(&project.space_id) else {
+                continue;
+            };
+            project.base_branch = self
+                .repos
+                .default_branch(std::path::Path::new(&space.path))
+                .await
+                .unwrap_or_default();
+        }
+    }
+
     /// The same pool, with what the Bot needs to choose by meaning: where
-    /// the project is and what it holds.
-    fn bot_project_rows(
+    /// the project is and what it holds, plus the branches the person can
+    /// pick a base from.
+    async fn bot_project_rows(
         &self,
         bot: &nia_proto::Bot,
     ) -> Result<Vec<serde_json::Value>, RpcError> {
-        let pool = self.bot_project_pool(bot)?;
+        let pool = self.bot_project_pool(bot).await?;
         let spaces = self
             .workspace
             .read_spaces()
             .map_err(|error| RpcError::Failed(error.to_string()))?;
-        Ok(pool
-            .iter()
-            .map(|project| {
-                let space = spaces.iter().find(|space| space.id == project.space_id);
-                serde_json::json!({
-                    "spaceId": project.space_id,
-                    "alias": project.alias,
-                    "path": space.map(|space| space.path.clone()).unwrap_or_default(),
-                    "git": space.map(|space| space.git_detected).unwrap_or(false),
-                    "repository": space
-                        .and_then(|space| space.repository_id.clone())
-                        .unwrap_or_default(),
-                    "baseBranch": project.base_branch,
-                    "checkout": project.checkout,
-                    "instructions": project.instructions,
-                    "bound": bot.projects.iter().any(|bound| bound.space_id == project.space_id),
-                })
-            })
-            .collect())
+        let mut rows = Vec::with_capacity(pool.len());
+        for project in &pool {
+            let space = spaces.iter().find(|space| space.id == project.space_id);
+            let path = space.map(|space| space.path.clone()).unwrap_or_default();
+            let repo = std::path::Path::new(&path);
+            let branches = if path.is_empty() {
+                Vec::new()
+            } else {
+                self.repos.branches(repo).await.unwrap_or_default()
+            };
+            let detected = if path.is_empty() {
+                String::new()
+            } else {
+                self.repos
+                    .default_branch(repo)
+                    .await
+                    .unwrap_or_default()
+            };
+            let base_branch = project.base_branch.trim();
+            let base_valid = !base_branch.is_empty()
+                && !path.is_empty()
+                && self.repos.branch_resolves(repo, base_branch).await;
+            rows.push(serde_json::json!({
+                "spaceId": project.space_id,
+                "alias": project.alias,
+                "path": path,
+                "git": space.map(|space| space.git_detected).unwrap_or(false),
+                "repository": space
+                    .and_then(|space| space.repository_id.clone())
+                    .unwrap_or_default(),
+                "baseBranch": project.base_branch,
+                "baseBranchValid": base_valid,
+                "detectedBaseBranch": detected,
+                "branches": branches,
+                "checkout": project.checkout,
+                "instructions": project.instructions,
+                "bound": bot.projects.iter().any(|bound| bound.space_id == project.space_id),
+            }));
+        }
+        Ok(rows)
     }
 
     /// Whether the caller may act for this Bot. The person (the app, the
@@ -4918,11 +4978,14 @@ impl RpcService for EngineRpc {
                     .bot(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
-                let rows = self.bot_project_rows(&bot)?;
+                let rows = self.bot_project_rows(&bot).await?;
                 RpcReply::value(&serde_json::json!(rows))
             }
             methods::CREATE_BOT => {
                 let deps = self.bot_deps()?;
+                let mut projects: Vec<nia_proto::ProjectBinding> =
+                    bot_section(&params, "projects")?.unwrap_or_default();
+                self.fill_empty_base_branches(&mut projects).await;
                 let new = crate::bot::host::NewBot {
                     name: bot_str(&params, "name")?,
                     soul: params
@@ -4942,7 +5005,7 @@ impl RpcService for EngineRpc {
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_owned),
                     policy: bot_section(&params, "policy")?.unwrap_or_default(),
-                    projects: bot_section(&params, "projects")?.unwrap_or_default(),
+                    projects,
                 };
                 let bot = crate::bot::host::create_bot(&deps, new)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
@@ -4996,7 +5059,8 @@ impl RpcService for EngineRpc {
                 if let Some(policy) = bot_section(&params, "policy")? {
                     bot.policy = policy;
                 }
-                if let Some(projects) = bot_section(&params, "projects")? {
+                if let Some(mut projects) = bot_section::<Vec<nia_proto::ProjectBinding>>(&params, "projects")? {
+                    self.fill_empty_base_branches(&mut projects).await;
                     bot.projects = projects;
                 }
                 if let Some(paused) = params.get("paused").and_then(serde_json::Value::as_bool) {
@@ -5099,7 +5163,7 @@ impl RpcService for EngineRpc {
                     .bot(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
-                let pool = self.bot_project_pool(&bot)?;
+                let pool = self.bot_project_pool(&bot).await?;
                 let named = params
                     .get("project")
                     .and_then(serde_json::Value::as_str)
@@ -5109,6 +5173,28 @@ impl RpcService for EngineRpc {
                     params.get("spaceId").and_then(serde_json::Value::as_str),
                     named,
                 )?;
+                if project.checkout == nia_proto::bot::CheckoutMode::Worktree {
+                    let spaces = self
+                        .workspace
+                        .read_spaces()
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    let path = spaces
+                        .iter()
+                        .find(|space| space.id == project.space_id)
+                        .map(|space| space.path.clone())
+                        .unwrap_or_default();
+                    if let Some(problem) = self
+                        .repos
+                        .base_branch_problem(
+                            std::path::Path::new(&path),
+                            &project.alias,
+                            &project.base_branch,
+                        )
+                        .await
+                    {
+                        return Err(RpcError::Failed(problem));
+                    }
+                }
                 let text = |key: &str| {
                     params
                         .get(key)
