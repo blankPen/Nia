@@ -684,6 +684,15 @@ return function(props: Props): Node
 	local shown = ui.computed(function(): boolean
 		return props.files:get() and (in_session() or on_plugin() or home()) and fit.current:get().right
 	end)
+	-- The title bar's actions row (the controls at the window's right: the
+	-- session overview's toggle and the panel's, a session's details),
+	-- measured by title_bar.luau as it lays out; the page's own controls
+	-- clear it by their gap. (Before the first measure: the panel toggle.)
+	local row_w = ui.shared("shell_titlebar_actions_w", 0)
+	local function actions_w(): number
+		local w = row_w:get()
+		return if w > 0 then w else 24
+	end
 	-- Where the sidebar settles in the window's fit (its width, or none).
 	local function sidebar_settled(): number
 		local f = fit.current:get()
@@ -2060,9 +2069,9 @@ return function(props: Props): Node
 				local button = (ui.theme.get("nia.icon_button.md") :: number?) or 24
 				return past + button + 8
 			end,
-			-- (Clear of the panel toggle, and of Expand while the panel's open.)
+			-- (Clear of the title bar's actions, and of Expand while the panel's open.)
 			right = function(): number
-				local toggle = 34 + 8 - 10 + ds.TitleBar.actions_right()
+				local toggle = actions_w() + 8 + ds.TitleBar.actions_right()
 				return if shown:get() then toggle + EXPAND + 8 else toggle
 			end,
 		},
@@ -2073,7 +2082,7 @@ return function(props: Props): Node
 		end, ui.div {
 			absolute = true,
 			right = function(): number
-				return ui.raw(24 + 8 + ds.TitleBar.actions_right(), "off the panel toggle")
+				return ui.raw(actions_w() + 8 + ds.TitleBar.actions_right(), "off the title bar's actions")
 			end,
 			top = function(): number
 				return ds.TitleBar.middle() - EXPAND / 2

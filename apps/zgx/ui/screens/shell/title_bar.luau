@@ -14,7 +14,7 @@ local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
 
 -- The actions' last width, kept across a reload of the scripts.
-local actions_width = ui.state("shell_titlebar_actions_w", 0)
+local actions_width = ui.shared("shell_titlebar_actions_w", 0)
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -60,8 +60,51 @@ local function corner_card(size: number): Node
 	}
 end
 
+-- T3 Code's menu glyph: a rounded square holding three lines. It opens and
+-- closes the session overview card (ds/session_overview).
+local function menu_glyph(size: number): Node
+	local s = size / 24
+	local stroke = 1.9
+	local function raw(v: number): any
+		return ui.raw(v, "the glyph's own geometry, scaled from its 24-unit source")
+	end
+	local function bar(top: number): Node
+		return ui.div {
+			absolute = true,
+			left = 6.5 * s,
+			top = top * s,
+			w = 11 * s,
+			h = stroke * s,
+			rounded = raw((stroke / 2) * s),
+			bg = "$nia.bar.ink",
+		}
+	end
+	return ui.div {
+		w = size,
+		h = size,
+		shrink = 0,
+		ui.div {
+			absolute = true,
+			left = (3 - stroke / 2) * s,
+			top = (3 - stroke / 2) * s,
+			w = (18 + stroke) * s,
+			h = (18 + stroke) * s,
+			rounded = raw((4 + stroke / 2) * s),
+			border = "$nia.glyph.stroke",
+			border_color = "$nia.bar.ink",
+		},
+		bar(8.2),
+		bar(11.05),
+		bar(13.9),
+	}
+end
+
 return function(props: Props): Node
 	local size = ds.island.metrics().control
+	-- The session overview card (ds/session_overview): its remembered switch.
+	local function overview(): any
+		return boundary.load("@ds/session_overview")
+	end
 	-- The session's lanes (side chats, subagents: screens/chat/lanes), where
 	-- that screen is there.
 	local function lanes(): any
@@ -136,6 +179,37 @@ return function(props: Props): Node
 						},
 					}
 				),
+			}
+		),
+		-- The session overview card's toggle, T3 Code's menu button at the
+		-- window's top right: opens and closes the card on a session.
+		ui.show(
+			function(): boolean
+				local o = overview()
+				return route.current:get().name == "session" and o ~= nil and o.open ~= nil
+			end,
+			ds.IconButton {
+				id = "titlebar-overview-toggle",
+				label = function(): string
+					local o = overview()
+					local open = o and o.open and o.open:get()
+					return if open then "Hide session overview" else "Show session overview"
+				end,
+				tooltip_side = "bottom",
+				w = size,
+				h = size,
+				tone = "bar",
+				lit = function(): boolean
+					local o = overview()
+					return o ~= nil and o.open ~= nil and o.open:get() == true
+				end,
+				on_click = function()
+					local o = overview()
+					if o and o.toggle then
+						o.toggle()
+					end
+				end,
+				menu_glyph(16),
 			}
 		),
 		ui.show(

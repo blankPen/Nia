@@ -81,6 +81,7 @@ const TOGGLE: &str = "#titlebar >> role:button \"Toggle sidebar\"";
 const BACK: &str = "#titlebar >> role:button \"Back\"";
 const FORWARD: &str = "#titlebar >> role:button \"Forward\"";
 const PANEL: &str = "#titlebar >> role:button \"Panel\"";
+const OVERVIEW: &str = "#titlebar-overview-toggle";
 const VIEW: &str = "role:button \"Sidebar view options\"";
 const TAB: &str = "#session-tabs >> role:tab";
 
@@ -146,7 +147,7 @@ fn beside_windows_caption_buttons_nias_controls_start_at_the_left_on_their_line(
     // but for the controls and the tab.
     for x in [60., 400., 700., caption - 60.] {
         let mut boxes = Vec::new();
-        for t in [TOGGLE, BACK, FORWARD, PANEL, TAB] {
+        for t in [TOGGLE, BACK, FORWARD, OVERVIEW, PANEL, TAB] {
             if app.find(t).is_some() {
                 boxes.push(app.bounds(t));
             }

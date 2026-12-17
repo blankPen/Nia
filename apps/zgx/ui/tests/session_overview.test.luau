@@ -1,7 +1,8 @@
--- T3 Code's session overview card (templates/t3code/ds/session_overview):
+-- The session overview card (ds/session_overview) in the default template:
 -- the device, its folder, branch, changes and earlier agents from Nia's
 -- own session, project and git data; rows act on what they show; the
--- remembered switch closes it. On ui/overview_fixture.luau.
+-- remembered switch closes it; the card keeps beside the conversation's
+-- column at the chat's width. On ui/overview_fixture.luau.
 
 local function open(): any
 	local app = mount("overview_fixture.luau")
@@ -77,5 +78,25 @@ test("the card follows the remembered switch", function()
 	expect(app:state("test_overview_open")).to_be(false)
 	app:command("open_card")
 	app:frames(20)
+	expect(app:has("#session-overview")).to_be(true)
+end)
+
+test("the card's device row shows an icon, not the word laptop", function()
+	local app = open()
+	local row = app:tree("#overview-device") or ""
+	expect(row).to_contain("pz的 Mac mini")
+	-- (The glyph is drawn as an icon now: no stray "laptop" text in the row.)
+	expect(row:find("laptop", 1, true) == nil).to_be(true)
+end)
+
+test("the card stays over the chat at every conversation width", function()
+	local app = open()
+	for _, width in { "default", "wide", "full" } do
+		app:set_state("shell_chat_width", width)
+		app:frames(20)
+		expect(app:has("#session-overview")).to_be(true)
+	end
+	app:resize(1700, 900)
+	app:frames(30)
 	expect(app:has("#session-overview")).to_be(true)
 end)

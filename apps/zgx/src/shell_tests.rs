@@ -83,6 +83,8 @@ const BAR: &[&str] = &[
     "role:button \"Show session details\"",
     "role:button \"Hide session details\"",
     "role:button \"Collapse panel\"",
+    "role:button \"Show session overview\"",
+    "role:button \"Hide session overview\"",
     "\"Resize sidebar\"",
     "\"Resize files\"",
 ];

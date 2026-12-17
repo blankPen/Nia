@@ -1,5 +1,5 @@
--- T3 Code's session overview card (templates/t3code/ds/session_overview),
--- for tests/t3code_overview.test.luau. No engine: one session on this Mac
+-- The session overview card (ds/session_overview), for
+-- tests/session_overview.test.luau. No engine: one session on this Mac
 -- in a project, two earlier agents (side chats), and the files host's stub
 -- (files_stub.luau) with its git status filled in here.
 require("@app/test_english")
@@ -11,7 +11,7 @@ local stub = require("@app/files_stub")
 local sessions = require("@account/sessions")
 local store = require("@app/screens/chat/store")
 local files = require("@app/screens/files/api")
-local Overview = require("@app/templates/t3code/ds/session_overview")
+local Overview = require("@ds/session_overview")
 
 local NOW = os.time()
 local children = {
@@ -81,6 +81,9 @@ end }
 ui.command { id = "read_open", title = "Read the remembered switch", run = function()
 	ui.state("test_overview_open", false):set(Overview.open:get())
 end }
+-- A chat `width()` across (the test sets it): the card keeps beside the
+-- conversation's column with it, as the session page does with its own.
+local page_w = ui.state("overview_fixture_w", 1200)
 
 -- A page to float the card over, the session it is for.
 return ui.column {
@@ -88,7 +91,12 @@ return ui.column {
 	w_full = true,
 	h_full = true,
 	bg = "$background",
+	on_resize = function(size: { w: number, h: number })
+		page_w:set(size.w)
+	end,
 	Overview.Overlay(function(): string?
 		return "chat-1"
+	end, function(): number
+		return page_w:get()
 	end),
 }

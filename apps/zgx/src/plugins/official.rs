@@ -60,11 +60,19 @@ pub const OFFICIAL: &[Official] = &[
         description: "The interface from before Nia v4: every session a line, with a second line under it.",
     },
     Official { id: "nia-v2", name: "Nia v2", description: "The single-page layout from before Nia v3." },
-    Official {
-        id: "t3code",
-        name: "T3 Code",
-        description: "T3 Code's session overview: a floating card at a session's right, opened from the title bar.",
-    },
+];
+
+/// The official template retired when its card moved into the default:
+/// T3 Code's session overview card is ds/session_overview (the default's
+/// own), opened from the title bar's overview button.
+const RETIRED_ID: &str = "t3code";
+/// What an install of it held: its manifest and base, and its three files.
+const RETIRED_FILES: &[&str] = &[
+    BASE,
+    MANIFEST,
+    "ds/session_overview.luau",
+    "screens/chat/session.luau",
+    "screens/shell/title_bar.luau",
 ];
 
 /// The default template's name and description (its id is `live::BUILTIN`).
@@ -291,6 +299,61 @@ pub fn verified(dir: &Path) -> Option<Official> {
     found
 }
 
+/// Whether `id` in `templates` is the retired T3 Code template as Nia
+/// wrote it: a real folder at `t3code` (or `t3code-N`, where yours had that
+/// id), marked `t3code` by Nia, holding only the files Nia wrote there
+/// (no symlink, nothing more: an imported package's record, an agent's
+/// screen). Someone's own `t3code` folder is never this.
+fn retired_by_nia(templates: &Path, id: &str) -> bool {
+    let at_its_id =
+        id == RETIRED_ID || id.strip_prefix(&format!("{RETIRED_ID}-")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    if !at_its_id {
+        return false;
+    }
+    let dir = templates.join(id);
+    let Some(held) = contents(&dir) else { return false };
+    if !held.contains_key(MANIFEST) || !held.contains_key(BASE) || !held.keys().all(|rel| RETIRED_FILES.contains(&rel.as_str())) {
+        return false;
+    }
+    let manifest = read_json(&dir.join(MANIFEST));
+    manifest[MARK].as_str() == Some(RETIRED_ID) && manifest["author"] == "Nia"
+}
+
+/// The retired T3 Code templates in `templates` gone: one in use first
+/// moved to the default template (the overview card is the default's own
+/// now); its folder goes only when Nia wrote it (`retired_by_nia`). The
+/// retired ids removed.
+pub fn retire(templates: &Path) -> Vec<String> {
+    let mut removed = Vec::new();
+    let active = live::chosen(templates);
+    if retired_by_nia(templates, &active)
+        && let Err(error) = live::set_active(templates, live::BUILTIN)
+    {
+        // (Still in use: it stays, to try again next launch.)
+        eprintln!("nia-zgx: the T3 Code template {active} is still in use: {error}");
+        return removed;
+    }
+    let Ok(entries) = std::fs::read_dir(templates) else { return removed };
+    let mut ids: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|id| id == RETIRED_ID || id.strip_prefix(&format!("{RETIRED_ID}-")).is_some())
+        .collect();
+    ids.sort();
+    for id in ids {
+        if retired_by_nia(templates, &id) {
+            match std::fs::remove_dir_all(templates.join(&id)) {
+                Ok(()) => {
+                    forget(&templates.join(&id));
+                    removed.push(id);
+                }
+                Err(error) => eprintln!("nia-zgx: the T3 Code template {id} wasn't removed: {error}"),
+            }
+        }
+    }
+    removed
+}
+
 /// A template's place in the Templates page's list: the default first,
 /// then the official ones in Nia's order, then the rest (by name).
 pub fn order(id: &str, official: Option<Official>) -> usize {
@@ -384,34 +447,20 @@ mod tests {
         in_step_with_the_default(&official("nia-v2"), "NIA_V2_BLESS");
     }
 
-    /// T3 Code's session overview: only the title bar (its menu button),
-    /// the session page (where the card floats) and the card itself, laid
-    /// over the default.
+    /// The session overview card is the default's own: no official
+    /// template for it (T3 Code was one, retired), and the default's
+    /// title bar, session page and card carry it.
     #[test]
-    fn t3code_is_in_step_with_the_default() {
-        in_step_with_the_default(&official("t3code"), "T3CODE_BLESS");
-    }
-
-    #[test]
-    fn t3code_adds_the_overview_card_and_nothing_else() {
-        let t3 = official("t3code");
-        let files = overlay_of(&t3);
-        assert_eq!(
-            files,
-            ["ds/session_overview.luau", "screens/chat/session.luau", "screens/shell/title_bar.luau"],
-            "T3 Code's files"
-        );
-        assert!(!ui().join("ds/session_overview.luau").exists(), "the card is the template's own, not the default's");
-        for rel in ["screens/chat/session.luau", "screens/shell/title_bar.luau"] {
-            let old = std::fs::read_to_string(source(&ui(), &t3).join(rel)).unwrap();
-            let now = std::fs::read_to_string(ui().join(rel)).unwrap();
-            assert_ne!(old, now, "{rel}: t3code's copy is the default's own; leave it out");
-            assert!(!live::never_templated(rel), "{rel}");
-        }
-        let bar = std::fs::read_to_string(source(&ui(), &t3).join("screens/shell/title_bar.luau")).unwrap();
-        assert!(bar.contains("titlebar-overview-toggle"), "the title bar's menu button opens the card");
-        let session = std::fs::read_to_string(source(&ui(), &t3).join("screens/chat/session.luau")).unwrap();
-        assert!(session.contains("overview.Overlay(which)"), "the session page floats the card");
+    fn the_session_overview_is_the_default_s() {
+        assert!(find("t3code").is_none(), "no T3 Code template ships");
+        assert!(!source(&ui(), &official("nia-v2")).join("ds/session_overview.luau").exists());
+        assert!(!source(&ui(), &official("nia-v3")).join("ds/session_overview.luau").exists());
+        let bar = std::fs::read_to_string(ui().join("screens/shell/title_bar.luau")).unwrap();
+        assert!(bar.contains("titlebar-overview-toggle"), "the title bar's overview button opens the card");
+        let session = std::fs::read_to_string(ui().join("screens/chat/session.luau")).unwrap();
+        assert!(session.contains("overview.Overlay(which"), "the session page floats the card");
+        let card = std::fs::read_to_string(ui().join("ds/session_overview.luau")).unwrap();
+        assert!(card.contains("local function glyph("), "the card is the default's ds/session_overview.luau");
     }
 
     /// v2 replaces only the files where the two layouts part, each with
@@ -483,7 +532,7 @@ mod tests {
         write(&t, "nia-v2/nia-template.json", r#"{"name":"My v2","author":"you"}"#);
         write(&t, "nia-v2/screens/shell/page.luau", "-- mine");
         let ids = install(&ui(), &t);
-        assert_eq!(ids, ["nia-v3", "nia-v2-2", "t3code"]);
+        assert_eq!(ids, ["nia-v3", "nia-v2-2"]);
         assert_eq!(std::fs::read_to_string(t.join("nia-v2/screens/shell/page.luau")).unwrap(), "-- mine", "yours, untouched");
         assert!(verified_at(&ui(), &t.join("nia-v2")).is_none());
         let at = t.join("nia-v2-2");
@@ -524,7 +573,7 @@ mod tests {
         assert!(!missing(&ui(), &gone));
         std::fs::remove_dir_all(gone.join("nia-v2")).unwrap();
         assert!(missing(&ui(), &gone));
-        assert_eq!(install(&ui(), &t), ["nia-v3", "nia-v2-3", "t3code"]);
+        assert_eq!(install(&ui(), &t), ["nia-v3", "nia-v2-3"]);
         assert_eq!(std::fs::read_to_string(at.join("screens/extra.luau")).unwrap(), "-- an agent's");
     }
 
@@ -568,10 +617,80 @@ mod tests {
         let listed = live::installed(&t);
         assert_eq!(
             listed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-            [live::BUILTIN, "nia-v3", "nia-v2", "t3code", "my-v2"],
+            [live::BUILTIN, "nia-v3", "nia-v2", "my-v2"],
             "the default, Nia's, then the rest"
         );
         assert_eq!(listed[1].official, Some(official("nia-v3")));
         assert_eq!(listed[2].official, Some(v2));
+    }
+
+    /// An earlier Nia's install of the retired T3 Code template, as
+    /// `install_one` wrote it: marked, by Nia, its base and three files.
+    fn retired_install(templates: &Path, id: &str) {
+        write(
+            templates,
+            &format!("{id}/nia-template.json"),
+            &format!(
+                r#"{{ "id": "{id}", "name": "T3 Code", "description": "T3 Code's session overview: a floating card at a session's right, opened from the title bar.", "author": "Nia", "version": "0.2.131", "nia_version": "0.2.131", "builtin_template": "t3code" }}"#
+            ),
+        );
+        write(
+            templates,
+            &format!("{id}/.base.json"),
+            r#"{"ds/session_overview.luau":"bd60acb658c79e45","screens/chat/session.luau":"1a29ed0ec6545516","screens/shell/title_bar.luau":"f04781d9e4000dad"}"#,
+        );
+        write(templates, &format!("{id}/ds/session_overview.luau"), "-- the card");
+        write(templates, &format!("{id}/screens/chat/session.luau"), "-- the session");
+        write(templates, &format!("{id}/screens/shell/title_bar.luau"), "-- the bar");
+    }
+
+    /// T3 Code's template, retired when its card moved into the default:
+    /// one in use is moved to the default and its folder goes; one not in
+    /// use just goes.
+    #[test]
+    fn the_retired_t3code_template_goes_and_the_default_takes_over() {
+        let t = dir("retire-active");
+        retired_install(&t, "t3code");
+        live::set_active(&t, "t3code").unwrap();
+        assert_eq!(live::active(&t), "t3code");
+        assert_eq!(retire(&t), ["t3code"]);
+        assert!(!t.join("t3code").exists(), "the retired template's folder is gone");
+        assert_eq!(live::active(&t), live::BUILTIN, "the default takes over");
+
+        // Installed twice (a second place beside a folder of yours): both
+        // of Nia's go.
+        let t = dir("retire-beside");
+        write(&t, "t3code/nia-template.json", r#"{"name":"My own t3code","author":"you"}"#);
+        write(&t, "t3code/screens/shell/title_bar.luau", "-- mine");
+        retired_install(&t, "t3code-2");
+        assert_eq!(retire(&t), ["t3code-2"]);
+        assert!(!t.join("t3code-2").exists(), "the retired template's folder is gone");
+        assert_eq!(std::fs::read_to_string(t.join("t3code/screens/shell/title_bar.luau")).unwrap(), "-- mine", "yours, untouched");
+    }
+
+    /// Only a folder shaped as Nia's own retired template is taken: not
+    /// one of yours, not one with anything more in it.
+    #[test]
+    fn a_folder_of_yours_is_never_retired() {
+        let t = dir("retire-posing");
+        // Marked as t3code's, by Nia, but with a file Nia never wrote there.
+        retired_install(&t, "t3code");
+        write(&t, "t3code/screens/shell/extra.luau", "-- an agent's");
+        live::set_active(&t, "t3code").unwrap();
+        assert!(retire(&t).is_empty());
+        assert!(t.join("t3code").exists(), "not Nia's own shape: untouched");
+        assert_eq!(live::active(&t), "t3code", "still in use: no move");
+        // Marked as t3code's, but not by Nia.
+        let t = dir("retire-author");
+        retired_install(&t, "t3code");
+        write(&t, "t3code/nia-template.json", r#"{"name":"Mine","author":"you","builtin_template":"t3code"}"#);
+        assert!(retire(&t).is_empty());
+        assert!(t.join("t3code").exists());
+        // Not marked at all.
+        let t = dir("retire-unmarked");
+        retired_install(&t, "t3code");
+        write(&t, "t3code/nia-template.json", r#"{"name":"My t3code","author":"you"}"#);
+        assert!(retire(&t).is_empty());
+        assert!(t.join("t3code").exists());
     }
 }

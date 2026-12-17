@@ -15,6 +15,9 @@ local route = require("@app/screens/shell/route")
 -- Its side chats and subagents, in a card at the top right (the title
 -- bar's "Show session details").
 local lanes = require("@app/screens/chat/lanes")
+-- The session overview card, floating beside the conversation (its switch
+-- is the title bar's overview button).
+local overview = require("@ds/session_overview")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
@@ -177,6 +180,10 @@ local function Session(id: Id?): Node
 	-- built outside a component.)
 	made += 1
 	local waited = ui.state(`chat_session_waited_{made}`, "")
+	-- The room the chat itself has (its pane's width), followed as the
+	-- panel opens, the sidebar folds or the window splits: the overview
+	-- card keeps beside the conversation's column with it, not the window's.
+	local span = ui.state(`chat_session_span_{made}`, 0)
 	ui.effect(function()
 		local want = which()
 		waited:set("")
@@ -212,6 +219,9 @@ local function Session(id: Id?): Node
 	return ui.column {
 		id = "chat-session",
 		provide = { session = session },
+		on_resize = function(size: { w: number, h: number })
+			span:set(size.w)
+		end,
 		on_file_hover = zone.on_file_hover,
 		on_file_drop = zone.on_file_drop,
 		drop_when = zone.drop_when,
@@ -363,6 +373,11 @@ local function Session(id: Id?): Node
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
 		lanes.Overlay(),
+		-- The session overview card (ds/session_overview): the title bar's
+		-- overview button opens and closes it.
+		overview.Overlay(which, function(): number
+			return span:get()
+		end),
 	}
 end
 

@@ -1,10 +1,12 @@
 --!strict
 -- Session overview: T3 Code's overview card, floating at a session's right
--- (under the title bar), opened and closed by the title bar's menu button.
+-- beside its conversation, opened and closed by the title bar's overview
+-- button (screens/shell/title_bar).
 --
---   Overlay { id? }   the card, placed in a session page's root (absolute,
---                     at its top right); nothing while it is closed
---   Panel { id? }     the card itself
+--   Overlay { id?, width? }   the card, placed in a session page's root
+--                     (absolute, beside the conversation's column); nothing
+--                     while it is closed
+--   Panel { id?, width? }     the card itself
 --   open() / toggle() the remembered switch; `open` is persisted, so it
 --                     stays as it was across a reload and a relaunch
 --
@@ -23,6 +25,7 @@ local files = require("@app/screens/files/api")
 local control = require("@ds/control")
 local toast = require("@ds/toast")
 local status = require("@ds/status")
+local prefs = require("@app/screens/settings/prefs")
 
 local M = {}
 
@@ -33,6 +36,14 @@ local WIDTH = 340
 local PAD = "$space.2"
 local ROW_RADIUS = "$radius.sm"
 local PANEL_ID = "session-overview"
+-- How much wider than the conversation's measure the transcript runs (its
+-- side, each way, so text fades as it passes behind): screens/chat/session.
+local COLUMN_SIDE = 24
+-- The conversation settings button (an `sm` IconButton, at the chat's top
+-- right: screens/shell/page) and the room the card keeps clear of it.
+local GEAR = 22
+local GAP = 8
+local INSET = 12
 
 -- The remembered switch and folds. A reload keeps them (module state kept
 -- across a reload of the scripts, as ui.persist keeps them across launches).
@@ -176,7 +187,9 @@ local function Row(props: { [any]: any }, ...: any): Node
 end
 
 local function glyph(name: any, color: string?): Node
-	local inside: any = if type(name) == "string" then ds.Icon { name = name, size = ICON, color = color or "$text.secondary" } else name
+	-- An icon by name, or a name taken each time it is drawn (`ds.Icon`'s
+	-- own way): the device's glyph follows the session, so it comes as one.
+	local inside: any = if type(name) == "string" or type(name) == "function" then ds.Icon { name = name, size = ICON, color = color or "$text.secondary" } else name
 	return ui.row {
 		w = ICON,
 		h = ICON,
@@ -323,9 +336,32 @@ end
 
 export type PanelProps = {
 	id: (() -> string?)?,
+	-- The room the chat has (its page's width), followed as the panel opens,
+	-- the sidebar folds or the window splits: the card sits at the
+	-- conversation's right edge with it, not at the window's.
+	width: (() -> number)?,
 }
 
-function M.Panel(id: (() -> string?)?): Node
+function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
+	-- Where the card sits in a chat `width()` across: beside the
+	-- conversation's column (its room right of it, centred at the settings'
+	-- measure: the chat's "width" pick) when that room fits the card;
+	-- otherwise INSET in from the chat's own right edge — the column wide,
+	-- or the chat too narrow for both. Never the window's edge: the chat's
+	-- own width follows the panel, the sidebar and a split. And under the
+	-- conversation settings button where their places meet.
+	local function place(): { right: number, top: number }
+		local w = if width then width() else 0
+		local column = prefs.conversation_measure() + COLUMN_SIDE
+		local margin = (w - column) / 2
+		local beside = margin - GAP - WIDTH
+		-- (Beside the column only when the card's right edge still clears the
+		-- settings button at the chat's top right.)
+		if beside >= INSET + GEAR + GAP then
+			return { right = beside, top = INSET }
+		end
+		return { right = INSET, top = INSET + GEAR + GAP }
+	end
 	local function sid(): string?
 		if id then
 			local got = id()
@@ -496,8 +532,12 @@ function M.Panel(id: (() -> string?)?): Node
 	local card = ds.Glass {
 		id = PANEL_ID,
 		absolute = true,
-		top = ui.raw(12, "the card's inset from the page's corner"),
-		right = ui.raw(12, "the card's inset from the page's corner"),
+		top = function(): any
+			return ui.raw(place().top, "the card's inset from the chat's top")
+		end,
+		right = function(): any
+			return ui.raw(place().right, "the card's inset from the conversation's right edge")
+		end,
 		w = WIDTH,
 		kind = "menu",
 		rounded = "$radius.xl",
@@ -830,8 +870,8 @@ function M.Panel(id: (() -> string?)?): Node
 	return card
 end
 
-function M.Overlay(id: (() -> string?)?): Node
-	return ui.show(M.open, M.Panel(id))
+function M.Overlay(id: (() -> string?)?, width: (() -> number)?): Node
+	return ui.show(M.open, M.Panel(id, width))
 end
 
 return M
