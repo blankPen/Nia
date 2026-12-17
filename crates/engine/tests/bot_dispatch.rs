@@ -120,6 +120,7 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
             json!({
                 "botId": bot_id,
                 "title": "Keep the tests green",
+                "branchSlug": "force-green-suite",
                 "brief": "The test suite fails on a lost row.",
                 "doneMeans": "The suite passes.",
             }),
@@ -154,6 +155,8 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
         "the worktree is not the test's: {path}"
     );
     assert!(branch.starts_with("nia/tk-"), "{branch}");
+    // The Bot's own semantic slug (not a slug of the title) names the branch.
+    assert_eq!(branch, "nia/tk-1-force-green-suite", "{branch}");
     // The worker works in that worktree, nowhere else.
     let chat = core
         .workspace

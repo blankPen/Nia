@@ -243,7 +243,15 @@ fn give_up(
 }
 
 /// The branch leaf for a ticket: `tk-12-login-timeout`.
+///
+/// A semantic English slug the Bot supplied wins (`limit-bot-reply-length`);
+/// only when it gave none — or nothing ASCII survived cleaning — does the
+/// old title path run (Han titles become pinyin there).
 fn worker_slug(ticket: &Ticket) -> String {
+    let slug = nia_bot::branch_slug(&ticket.branch_slug);
+    if !slug.is_empty() {
+        return format!("tk-{}-{}", ticket.number, slug);
+    }
     let title = nia_bot::title_slug(&ticket.title);
     let title = title.trim_matches('-');
     if title.is_empty() {
@@ -295,6 +303,7 @@ mod tests {
             bot_id: "bot_1".into(),
             number,
             title: title.into(),
+            branch_slug: String::new(),
             brief: String::new(),
             done_means: String::new(),
             request: String::new(),
@@ -326,5 +335,30 @@ mod tests {
         // `title_slug` has no fallback: a title with nothing slug-worthy
         // in it leaves only the ticket number.
         assert_eq!(worker_slug(&ticket(4, "!!!")), "tk-4");
+    }
+
+    #[test]
+    fn worker_slug_prefers_the_bots_semantic_slug() {
+        let mut named = ticket(13, "限制 Bot 回复长度");
+        named.branch_slug = "limit-bot-reply-length".into();
+        // The English slug wins even though the title is Chinese, instead of
+        // being transliterated to pinyin.
+        assert_eq!(worker_slug(&named), "tk-13-limit-bot-reply-length");
+
+        // Dirty input is cleaned: case, separators, stray symbols.
+        let mut dirty = ticket(7, "anything");
+        dirty.branch_slug = "  Limit_Bot / Reply!! ".into();
+        assert_eq!(worker_slug(&dirty), "tk-7-limit-bot-reply");
+
+        // A slug with nothing ASCII left falls back to the title, not to an
+        // empty branch leaf.
+        let mut lost = ticket(8, "Login timeout");
+        lost.branch_slug = "中文".into();
+        assert_eq!(worker_slug(&lost), "tk-8-login-timeout");
+
+        // An empty slug is the old title behaviour.
+        let mut empty = ticket(9, "改登录超时");
+        empty.branch_slug = String::new();
+        assert_eq!(worker_slug(&empty), "tk-9-gai-deng-lu-chao-shi");
     }
 }

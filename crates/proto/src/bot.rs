@@ -378,6 +378,13 @@ pub struct Ticket {
     pub bot_id: String,
     pub number: u32,
     pub title: String,
+    /// A semantic English kebab-case slug the Bot supplied when it opened the
+    /// ticket, naming the work itself (`limit-bot-reply-length`). Empty when
+    /// the Bot gave none; the worker's branch then falls back to a slug of the
+    /// title. The engine cleans it and prefixes `tk-<number>-`, so the Bot
+    /// should leave out the `tk-` prefix and any `nia/` namespace.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch_slug: String,
     /// What to do, in the Bot's words.
     #[serde(default)]
     pub brief: String,

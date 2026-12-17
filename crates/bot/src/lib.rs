@@ -28,7 +28,7 @@ pub use files::{
     soul_template,
 };
 pub use ids::{
-    folder_slug, new_bot_id, new_ulid, ticket_id, title_slug, unique_folder_slug,
+    branch_slug, folder_slug, new_bot_id, new_ulid, ticket_id, title_slug, unique_folder_slug,
 };
 pub use model::{
     Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,

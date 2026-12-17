@@ -63,6 +63,9 @@ pub fn persona_block(bot: &Bot, files: &BotFiles) -> String {
         "\n<bot_tickets>\n有人对你说的话，凡是「要去做一件事」的，都先用 `bot_ticket_create` 开工单\
          （项目从 `bot_project_list` 里挑），再用 `bot_ticket_list` / `bot_ticket_get` 看进展，\
          不要在对话里直接动手做那些本该交给工单去做的事。\
+         开工单时用 `branchSlug` 给一个语义化英文 kebab-case 分支名（2–5 个描述任务的词，\
+         如 `limit-bot-reply-length`，小写字母数字与连字符，不要带 `tk-` 前缀或 `nia/`）——\
+         不给就会退回用中文标题的拼音。\
          `bot_ticket_list` 的每一行带着 worker 的会话 id：worker 在跑的时候，\
          拿它配 `read_chat` / `wait_for_turn` / `interrupt_chat`，就能看住自己的工单。\
          你有哪些工具、什么时候用，写在 `{}`（也可以读 `{}`）：\

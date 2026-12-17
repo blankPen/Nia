@@ -5227,6 +5227,7 @@ impl RpcService for EngineRpc {
                         &nia_bot::NewTicket {
                             bot_id: bot.id.clone(),
                             title: text("title"),
+                            branch_slug: text("branchSlug"),
                             brief: text("brief"),
                             done_means: text("doneMeans"),
                             request: text("request"),
