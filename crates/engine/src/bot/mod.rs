@@ -16,6 +16,7 @@ pub mod host;
 pub mod lease;
 pub mod prompt;
 pub mod reporter;
+pub mod rotate;
 pub mod scheduler;
 pub mod watcher;
 pub mod worktrees;
@@ -244,6 +245,7 @@ impl BotHost {
                     harness: bot.harness,
                     model: bot.model,
                     paused: bot.paused,
+                    context_rotate_percent: bot.policy.context_rotate_percent,
                 });
             }
             // Mirror the local list into the registry (only when it changed:
@@ -341,6 +343,7 @@ impl BotHost {
                     harness: bot.harness,
                     model: bot.model,
                     paused: bot.paused,
+                    context_rotate_percent: bot.policy.context_rotate_percent,
                 });
             }
             // (`send_replace`, not `send`: a watch channel nobody reads yet

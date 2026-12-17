@@ -2916,7 +2916,14 @@
       "missing_body": "It may have been archived, or it's on a device that hasn't synced yet.",
       "new_chat": "New chat",
       "offline_title": "Can't load this chat right now",
-      "offline_body": "Nia will show it as soon as it can reach your agents again."
+      "offline_body": "Nia will show it as soon as it can reach your agents again.",
+      "rotate_title": "This chat is almost out of context",
+      "rotate_body": "It is about to slow down, cost more and forget things. Switch to a new chat to carry on with its soul, memory and open tickets.",
+      "rotate_action": "Switch to a new chat",
+      "rotate_failed": "The new chat couldn't be started",
+      "old_home_title": "Archived earlier main chat",
+      "old_home_body": "This Bot's main chat is now the new one. Replies here won't move it back.",
+      "old_home_action": "Go to the new main chat"
     },
     "home": {
       "title": "Add a project to get started",
@@ -4041,7 +4048,9 @@
       "project_branch_placeholder": "Branch name",
       "project_branch_available": "Repository branches: {branches}",
       "project_branch_no_branches": "No branches found in this repository.",
-      "project_branch_missing_hint": "Tickets will fail until this points at a branch the repository has."
+      "project_branch_missing_hint": "Tickets will fail until this points at a branch the repository has.",
+      "rotate_percent": "Switch-chat prompt at",
+      "rotate_percent_hint": "When the main chat uses this share of its context, a prompt offers switching to a new chat. Nothing switches on its own."
     },
     "tickets_row": "Tickets",
     "panel_tab": "Settings",

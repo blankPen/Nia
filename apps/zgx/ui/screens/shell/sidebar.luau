@@ -611,7 +611,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
-		if bot_homes[c.id] or c.bot_id then
+		-- (A Bot's main chat is its card above; an old main chat of a Bot
+		-- stands here again once it is revived by a reply, not as a home.)
+		if bot_homes[c.id] or (c.bot_id and (bots.state:get() ~= "ready" or bots.bot(c.bot_id) == nil)) then
 			continue
 		end
 		local group = (c.project and by[c.project]) or loose

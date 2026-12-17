@@ -35,6 +35,8 @@ local pictures = ReplyImages.for_session(function(): any
 end)
 -- The pictures sent with its messages: on another device, read from there.
 local sessions = require("@account/sessions")
+local Bots = require("@account/bots")
+local toast = require("@ds/toast")
 local sent_pictures = ReplyImages.for_attachments(function(): any
 	local s = store.session:get()
 	if not s or s.state == "missing" then
@@ -44,6 +46,72 @@ local sent_pictures = ReplyImages.for_attachments(function(): any
 end)
 
 export type Id = string | () -> string? | State<string?> | nil
+
+-- Dismissed context warnings, per chat, for this app run.
+local rotate_dismissed = ui.shared("chat.rotate_dismissed", {} :: { [string]: boolean })
+local rotating = ui.shared("chat.rotate_busy", false)
+
+-- The Bot that owns the chat `chat_id`: the latest main chat via
+-- `homeChatId`, otherwise the Bot that owns an old main chat (`bot_id`).
+local function row_bot_id(chat_id: string): string?
+	local now = sessions.now:get()
+	for _, c in now.chats or {} do
+		if c.id == chat_id then
+			return c.bot_id
+		end
+	end
+	for _, c in now.archived or {} do
+		if c.id == chat_id then
+			return c.bot_id
+		end
+	end
+	return nil
+end
+
+-- The Bot's current main chat, when this chat is the Bot's home chat whose
+-- context has reached the configured threshold and the warning isn't put
+-- away. Only Bot main chats ever get a prompt; ordinary chats don't.
+local function context_full(s: any): any?
+	if not s or s.state == "missing" then
+		return nil
+	end
+	local bot = Bots.for_chat(s.id)
+	if not bot or Bots.is_remote(bot) then
+		return nil
+	end
+	local fraction = s.context
+	if fraction == nil and s.context_tokens and s.context_window and s.context_window > 0 then
+		fraction = s.context_tokens / s.context_window
+	end
+	if fraction == nil then
+		return nil
+	end
+	local percent = bot.contextRotatePercent or 80
+	if fraction * 100 < percent then
+		return nil
+	end
+	if rotate_dismissed:get()[s.id] then
+		return nil
+	end
+	return { bot = bot, percent = percent, fraction = fraction }
+end
+
+-- An old main chat of a Bot (archived, or revived by a reply): it still
+-- belongs to the Bot, but the Bot's main chat is somewhere else now.
+local function old_home(s: any): any?
+	if not s or s.state == "missing" then
+		return nil
+	end
+	local bot_id = row_bot_id(s.id)
+	if not bot_id then
+		return nil
+	end
+	local bot = Bots.bot(bot_id)
+	if not bot or not bot.homeChatId or bot.homeChatId == s.id then
+		return nil
+	end
+	return bot
+end
 
 -- The docked composer's geometry and the room the transcript keeps under
 -- it (screens/chat/dock: a side chat's tab docks its composer the same).
@@ -280,6 +348,70 @@ local function Session(id: Id?): Node
 				min_h = 0,
 				-- Under the composer, to its footer's line.
 				pb = Dock.page_pad(),
+				ui.column {
+					w_full = true,
+					ui.show(ui.computed(function(): boolean
+						return old_home(store.session:get()) ~= nil
+					end), ds.Banner {
+						edge = true,
+						tone = "info",
+						title = ui.t("chat.session.old_home_title") :: any,
+						body = ui.t("chat.session.old_home_body") :: any,
+						action = {
+							label = ui.t("chat.session.old_home_action") :: any,
+							on_click = function()
+								local bot = old_home(store.session:peek())
+								if bot and bot.homeChatId then
+									route.open_session(bot.homeChatId)
+								end
+							end,
+						},
+					}),
+					ui.show(ui.computed(function(): boolean
+						return context_full(store.session:get()) ~= nil
+					end), ds.Banner {
+						edge = true,
+						tone = "warning",
+						title = ui.t("chat.session.rotate_title") :: any,
+						body = ui.t("chat.session.rotate_body") :: any,
+						action = {
+							label = ui.t("chat.session.rotate_action") :: any,
+							on_click = function()
+								local full = context_full(store.session:peek())
+								if not full or rotating:get() then
+									return
+								end
+								local from = store.session:peek()
+								if not from then
+									return
+								end
+								rotating:set(true)
+								Bots.call("RotateBotHomeChat", { botId = full.bot.id, fromChatId = from.id }):after(function(res: any)
+									rotating:set(false)
+									Bots.refresh()
+									if res and res.chatId then
+										route.open_session(res.chatId)
+									end
+								end, function(err: any)
+									rotating:set(false)
+									local message = if type(err) == "table" and err.message then err.message else ui.t("chat.session.rotate_failed"):get()
+									toast.show { title = message, tone = "danger" }
+								end)
+							end,
+						},
+						on_dismiss = function()
+							local s = store.session:peek()
+							if s then
+								local next = {}
+								for k, v in rotate_dismissed:get() do
+									next[k] = v
+								end
+								next[s.id] = true
+								rotate_dismissed:set(next)
+							end
+						end,
+					}),
+				},
 				ui.column {
 					w_full = true,
 					grow = 1,
