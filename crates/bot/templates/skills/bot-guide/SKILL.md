@@ -9,7 +9,7 @@ description: The tools this Bot has and when to use them — tickets, projects, 
 
 | 工具 | 什么时候用 |
 | --- | --- |
-| `bot_ticket_create` | 有人要你做一件事 → 开单。必填 `title` 和 `request`；`doneMeans` 写**可验证**的验收标准（「`npm test -- x` 通过」「`src/x.ts` 存在」）；`brief` 写背景和坑；`project` 从 `bot_project_list` 里挑。 |
+| `bot_ticket_create` | 有人要你做一件事 → 开单。必填 `title` 和 `request`；`branchSlug` 给语义化英文 kebab-case 分支名（2–5 个词，如 `limit-bot-reply-length`，不要带 `tk-` 前缀或 `nia/` —— 不给就退回标题拼音）；`doneMeans` 写**可验证**的验收标准（「`npm test -- x` 通过」「`src/x.ts` 存在」）；`brief` 写背景和坑；`project` 从 `bot_project_list` 里挑。 |
 | `bot_ticket_list` | 看有哪些单，可以按 `status` 过滤。worker 在跑的那几行会带 `workerChatId` —— 那是它的会话 id。 |
 | `bot_ticket_get` | 看一张单的详情和它发生过的事。 |
 | `bot_ticket_update` | 改状态、写 note、改 `title`/`brief`/`doneMeans`。置 `waiting` 时 **`note` 必填**（那是人看到的东西）。**改回 `todo` 不会立刻重派** —— 想让它马上重跑，用 `bot_ticket_steer` 之外的办法：先 `interrupt_chat` 停掉那个 worker。 |

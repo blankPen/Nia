@@ -69,6 +69,7 @@ fn bot_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "One line, imperative: what the worker should do." },
+                    "branchSlug": { "type": "string", "description": "Optional semantic English kebab-case slug naming the work itself, 2–5 words (`limit-bot-reply-length`). Lowercase ASCII letters, digits and single hyphens only. Do not add the `tk-N` prefix (the engine adds it) or a `nia/` namespace. When omitted, the engine falls back to a slug of `title`." },
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
                     "request": { "type": "string", "description": "The person's own words, quoted. The worker sees this verbatim." },
@@ -1437,6 +1438,7 @@ impl Tools {
         let mut params = json!({ "botId": bot_id });
         for (from, to) in [
             ("title", "title"),
+            ("branchSlug", "branchSlug"),
             ("brief", "brief"),
             ("doneMeans", "doneMeans"),
             ("request", "request"),
@@ -5679,5 +5681,46 @@ mod tests {
         assert_eq!(params["completionPolicy"], "human-review");
         assert_eq!(params["title"], "Keep the suite green");
         assert_eq!(params["request"], "keep the suite green");
+    }
+
+    #[tokio::test]
+    async fn ticket_create_passes_the_branch_slug_through() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin { chat_id: Some("chat-bot".into()), bot_id: Some("bot_1".into()), ..Default::default() },
+        );
+
+        tools
+            .call(
+                BOT_TICKET_CREATE,
+                json!({
+                    "title": "限制 Bot 回复长度",
+                    "request": "限制 Bot 回复长度",
+                    "branchSlug": "limit-bot-reply-length",
+                }),
+            )
+            .await
+            .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::CREATE_TICKET);
+            assert_eq!(params["branchSlug"], "limit-bot-reply-length");
+        }
+
+        // Omitted, the slug is left off the RPC entirely.
+        tools
+            .call(
+                BOT_TICKET_CREATE,
+                json!({ "title": "x", "request": "x" }),
+            )
+            .await
+            .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes.last().unwrap();
+            assert!(params.get("branchSlug").is_none(), "{params}");
+        }
     }
 }
