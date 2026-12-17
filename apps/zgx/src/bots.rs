@@ -36,6 +36,7 @@ use crate::plugins::{json_value, value_json};
 const BOT_METHODS: &[&str] = &[
     "ListBots",
     "GetBot",
+    "ListBotProjects",
     "CreateBot",
     "UpdateBot",
     "DeleteBot",
