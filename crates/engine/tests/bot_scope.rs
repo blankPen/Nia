@@ -22,7 +22,36 @@ fn open(dir: &std::path::Path) -> EngineCore {
 #[tokio::test]
 async fn a_bots_tools_are_for_its_own_agent() {
     let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["add", "."][..],
+        &["commit", "-m", "first"][..],
+    ] {
+        if args[0] == "add" {
+            std::fs::write(repo.path().join("README.md"), "the repo\n").unwrap();
+        }
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .env("GIT_AUTHOR_NAME", "Nia")
+            .env("GIT_AUTHOR_EMAIL", "nia@example.com")
+            .env("GIT_COMMITTER_NAME", "Nia")
+            .env("GIT_COMMITTER_EMAIL", "nia@example.com")
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
     let core = open(dir.path());
+    core.workspace
+        .create_space(
+            "space-1",
+            &core.device_id,
+            repo.path().to_string_lossy().as_ref(),
+            Some("repo".into()),
+            true,
+        )
+        .unwrap();
     let person = memory_client(core.rpc_service());
 
     // A Bot with a project, so a ticket can be opened.
