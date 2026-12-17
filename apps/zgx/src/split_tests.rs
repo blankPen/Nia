@@ -617,33 +617,99 @@ fn every_drop_indicator_stands_over_the_composer_it_covers() {
     });
 }
 
-/// T3 Code's template lays its session overview card over a session page,
-/// at the page's right under the title bar, and the title bar's menu button
-/// opens and closes it (remembered across the click).
+/// The default template's session overview card (ds/session_overview): it
+/// floats over a session beside the conversation, at the chat's own right
+/// edge (never the window's: a right panel moves it in), and the title
+/// bar's overview button opens and closes it. That button is a button of
+/// the title bar's actions row like the panel's: neither on top of it, nor
+/// on the conversation width's gear, nor opening the width's menu.
 #[test]
-fn t3code_floats_its_session_overview_and_its_menu_button_toggles_it() {
-    let root = scratch("t3code");
+fn the_default_floats_its_session_overview_and_its_title_bar_toggle_works() {
+    let root = scratch("overview");
     let t = root.join("templates");
     live::sync_nia(&ui(), &t).unwrap();
-    compose(&t, "t3code");
+    let live_dir = compose(&t, live::BUILTIN);
     let storage = root.join("state");
-    let mut app = mount_at(&t.join(live::LIVE).join("shell_fixture.luau"), &storage);
+    let mut app = mount_at(&live_dir.join("shell_fixture.luau"), &storage);
     open(&mut app, "Fix the build");
-    let page = app.bounds("shell-page");
-    let card = app.bounds("#session-overview");
+
+    // The title bar's actions row: the overview button sits beside the
+    // panel's, a gap apart; the conversation width's gear is the chat's
+    // own button, below the title bar, not under either.
+    let toggle = app.bounds("#titlebar-overview-toggle");
+    let panel = app.bounds("#titlebar >> role:button \"Panel\"");
+    let gear = app.bounds("#conversation-settings");
     assert!(
-        card.x + card.width > page.x + page.width - 40. && card.y >= page.y,
-        "the card floats at the page's right, under the title bar: card {card:?}, page {page:?}\n{}",
+        toggle.x + toggle.width + 1. <= panel.x,
+        "the overview button is left of the panel button, not on it: overview {toggle:?}, panel {panel:?}\n{}",
         app.tree()
     );
-    assert!(app.find("#titlebar-overview-toggle").is_some(), "the title bar's menu button:\n{}", app.tree());
+    assert!(
+        toggle.y + toggle.height <= gear.y && panel.y + panel.height <= gear.y,
+        "the gear (the conversation width's button) is below the title bar: gear {gear:?}, toggle {toggle:?}, panel {panel:?}"
+    );
+    assert!(app.find("#conversation-settings-menu").is_none(), "the width's menu starts closed");
+
+    // Clicking the overview button closes the card: it doesn't fall
+    // through to the gear's width menu.
+    let card = app.bounds("#session-overview");
+    let section = app.bounds("#chat-session");
+    assert!(
+        card.x >= section.x && card.x + card.width <= section.x + section.width && card.y >= section.y,
+        "the card is over the chat, not the window: card {card:?}, chat {section:?}"
+    );
+    assert!(
+        card.x + card.width > section.x + section.width - 40.,
+        "the card is near the chat's right edge: card {card:?}, chat {section:?}"
+    );
+    assert!(
+        !(card.x < gear.x + gear.width && gear.x < card.x + card.width && card.y < gear.y + gear.height && gear.y < card.y + card.height),
+        "the card clears the conversation width's gear: card {card:?}, gear {gear:?}"
+    );
     assert!(app.find("#session-overview >> \"Open in Finder\"").is_some(), "the card's rows:\n{}", app.tree());
     app.click("#titlebar-overview-toggle");
     app.frames(20);
-    assert!(app.find("#session-overview").is_none(), "the menu button closes the card");
+    assert!(app.find("#session-overview").is_none(), "the overview button closes the card");
+    assert!(app.find("#conversation-settings-menu").is_none(), "and doesn't open the width's menu");
     app.click("#titlebar-overview-toggle");
     app.frames(20);
     assert!(app.find("#session-overview").is_some(), "and opens it again");
+    app.click("#titlebar-overview-toggle");
+    app.frames(20);
+
+    // The card stays the chat's: opening the right panel moves the chat's
+    // right edge in, and the card with it; closing it puts the card back.
+    let before = app.bounds("#chat-session");
+    app.click("#titlebar >> role:button \"Panel\"");
+    app.frames(30);
+    let panel_on = app.bounds("#chat-session");
+    assert!(panel_on.width < before.width - 100., "the panel took room from the chat: {panel_on:?} vs {before:?}");
+    app.click("#titlebar-overview-toggle");
+    app.frames(20);
+    let card = app.bounds("#session-overview");
+    assert!(
+        card.x + card.width <= panel_on.x + panel_on.width && card.x + card.width > panel_on.x + panel_on.width - 40.,
+        "the card moved in with the chat's right edge: card {card:?}, chat {panel_on:?}"
+    );
+    app.click("#titlebar >> role:button \"Panel\"");
+    app.frames(30);
+
+    // Every conversation width: the card still sits inside the chat, and
+    // the width's button still opens its menu when clicked itself.
+    for width in ["default", "wide", "full"] {
+        app.host.set_state("shell_chat_width", zgx_script::Value::from(width)).unwrap();
+        app.frames(30);
+        let chat = app.bounds("#chat-session");
+        let card = app.bounds("#session-overview");
+        assert!(
+            card.x >= chat.x && card.x + card.width <= chat.x + chat.width && card.y >= chat.y,
+            "at {width} width the card is over the chat: card {card:?}, chat {chat:?}\n{}",
+            app.tree()
+        );
+    }
+    app.click("#conversation-settings");
+    app.frames(20);
+    assert!(app.find("#conversation-settings-menu").is_some(), "the gear opens the width's menu");
 }
 
 // ── Focus: one source of truth ──────────────────────────────────────────────
