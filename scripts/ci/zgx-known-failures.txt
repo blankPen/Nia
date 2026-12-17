@@ -100,7 +100,6 @@ luau: a local checkout of a ref with its own worktree runs there
 luau: a send in a new worktree goes off the chosen ref
 luau: a send on another device's project goes to that project there
 luau: a worktree picked waits out a folder with no git for the next repository
-luau: no project: made on the device chosen, no ref
 #
 # A transcript scrolled away from its end: where it comes back to. The view
 # puts the reader back on the message they were on, correcting itself as the
@@ -128,7 +127,6 @@ luau: composer footer: short of room the access name gives way before where it w
 luau: composer place: on the tray the chips keep the pill's inset, lined up with + and Send
 luau: composer place: short of room the branch gives way first, then the checkout switch
 luau: composer place: the checkout switch leads the left, the branch the right
-luau: composer place: Work in submenus open immediately on hover
 #
 # A long list: the rows in view, the keys walking it. The runner's font and
 # its rows differ, so the branch row the list offers is not the one asked for.

@@ -312,61 +312,62 @@ test("composer footer: the model sits on the pill's foot, not in the footer", fu
 	expect(app:error()).to_be_nil()
 end)
 
-test("composer place: Work in submenus open immediately on hover", function()
+test("composer place: Work in opens the project list directly", function()
 	local app = mounted()
-	app:set_state("test_place_devices", {
-		{ value = "fedora", label = "fedora", you = true },
-		{ value = "mac", label = "Mac" },
-	})
-	app:set_state("test_place_device", "fedora")
-	settle(app)
 	app:click('role:button "Work in"')
 	settle(app)
-	app:hover('role:menuitem "Device"')
-	expect(app:has('"Search devices…"')).to_be(true)
-	expect(app:has('"Mac"')).to_be(true)
-	app:hover('role:menuitem "Project"')
-	expect(showing(app, '"Search devices…"')).to_be(false)
-	expect(app:has('"Search projects…"')).to_be(true)
-	expect(app:has('"Atlas Platform Monorepo"')).to_be(true)
-	app:hover('role:menuitem "Checkout"')
-	expect(showing(app, '"Search projects…"')).to_be(false)
-	expect(app:has('"An isolated copy, on a branch of its own."')).to_be(true)
-	app:hover('role:option "Local checkout Work in the project\'s own folder."')
-	app:click('role:option "Local checkout Work in the project\'s own folder."')
-	settle(app)
-	expect(app:has("#composer-place-lead >> .place-lead-folder")).to_be(true)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(true)
+	expect(app:has('role:option ~"Atlas Platform Monorepo"')).to_be(true)
+	expect(app:has('role:option ~"nia"')).to_be(true)
+	-- No cascading first level ("Work in" heading and device/project rows).
+	expect(app:has('role:menuitem "Device"')).to_be(false)
+	expect(app:has('role:menuitem "Project"')).to_be(false)
+	-- The actions stay reachable at the foot.
+	expect(app:has('~"Don\'t work in a project"')).to_be(true)
+	expect(app:has('~"New project"')).to_be(true)
+	-- Picking one sets it and closes the panel.
+	app:click('role:option ~"Atlas Platform Monorepo"')
+	rested(app)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(false)
+	expect(app:text("#composer-place-project[1]")).to_be("Atlas Platform Monorepo")
 	expect(app:error()).to_be(nil)
 end)
 
-test("composer place: hover submenus close after leaving the row and panel", function()
+test("composer place: the project panel searches and closes on Escape", function()
 	local app = mounted()
 	app:click('role:button "Work in"')
 	settle(app)
-	app:hover('role:menuitem "Project"')
-	expect(showing(app, '"Search projects…"')).to_be(true)
-	-- Leaving the row without entering its panel closes it.
-	app:hover('role:button "Work in"')
-	app:wait("#never-shown", { timeout_ms = 250 })
-	expect(showing(app, '"Search projects…"')).to_be(false)
-	app:hover('role:menuitem "Project"')
-	-- Crossing into the panel cancels the pending close, so it remains
-	-- possible to browse and select an option.
-	app:hover('"Atlas Platform Monorepo"')
-	app:wait("#never-shown", { timeout_ms = 250 })
-	expect(showing(app, '"Search projects…"')).to_be(true)
-	-- Returning to the row also keeps the submenu open.
-	app:hover('role:menuitem "Project"')
-	app:wait("#never-shown", { timeout_ms = 250 })
-	expect(showing(app, '"Search projects…"')).to_be(true)
-	app:hover('"Atlas Platform Monorepo"')
-	app:hover('role:button "Work in"')
-	app:wait("#never-shown", { timeout_ms = 250 })
-	expect(showing(app, '"Search projects…"')).to_be(false)
-	-- (The branch list is the other end's chip: this panel has only where it
-	-- works, and stays open.)
-	expect(app:has('"Search branches…"')).to_be(false)
-	expect(showing(app, 'role:menuitem "Project"')).to_be(true)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(true)
+	app:click('role:textbox "Search projects…"')
+	app:type('role:textbox "Search projects…"', "atlas")
+	settle(app)
+	expect(app:has('role:option ~"Atlas Platform Monorepo"')).to_be(true)
+	expect(app:has('role:option ~"nia"')).to_be(false)
+	app:key("Escape")
+	settle(app)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("composer place: the project panel's keys move, pick and go back", function()
+	local app = mounted()
+	app:click('role:button "Work in"')
+	settle(app)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(true)
+	-- The chosen project (nia) is highlighted first; down moves to the next
+	-- (Atlas) and Enter picks it, closing the panel.
+	app:key("ArrowDown")
+	app:key("Enter")
+	rested(app)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(false)
+	expect(app:text("#composer-place-project[1]")).to_be("Atlas Platform Monorepo")
+	-- Return: Escape closes without changing the choice.
+	app:click('role:button "Work in"')
+	settle(app)
+	app:key("Escape")
+	settle(app)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(false)
+	expect(app:text("#composer-place-project[1]")).to_be("Atlas Platform Monorepo")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -394,7 +395,7 @@ test("composer place: an existing chat's chip opens where it works, with nothing
 	expect(app:error()).to_be(nil)
 end)
 
-test("composer place: Work in submenus keep a slight gap from the parent dropdown", function()
+test("composer place: Work in opens a single panel, and no project is still reachable", function()
 	local app = mounted()
 	app:set_state("test_place_devices", {
 		{ value = "fedora", label = "fedora", you = true },
@@ -404,18 +405,13 @@ test("composer place: Work in submenus keep a slight gap from the parent dropdow
 	settle(app)
 	app:click('role:button "Work in"')
 	settle(app)
-	app:hover('role:menuitem "Device"')
-	settle(app)
-	local function rect(sel: string): (number, number, number, number)
-		local first = string.match(app:tree(sel), "[^\n]+") or ""
-		local x, y, w, h = string.match(first, " (%-?%d+),(%-?%d+) (%d+)x(%d+)")
-		return tonumber(x) or -1, tonumber(y) or -1, tonumber(w) or -1, tonumber(h) or -1
-	end
-	local px, _, pw = rect(".dropdown-panel[1]")
-	local sx, _, sw = rect(".dropdown-panel[2]")
-	-- The submenu opens beside the panel, a slight gap off it (which side
-	-- depends on the room the panel has).
-	local gap = if sx < px then px - (sx + sw) else sx - (px + pw)
-	expect(gap >= 1 and gap <= 4).to_be(true)
+	-- One panel, the flat project list: nothing cascades beside it.
+	expect(app:count(".dropdown-panel")).to_be(1)
+	expect(app:has('role:menuitem "Device"')).to_be(false)
+	expect(app:has('role:menuitem "Project"')).to_be(false)
+	app:click('~"Don\'t work in a project"')
+	rested(app)
+	expect(app:state("test_place_project")).to_be("none")
+	expect(app:text("#composer-place-project[1]")).to_be("No project")
 	expect(app:error()).to_be(nil)
 end)
