@@ -198,15 +198,16 @@ impl BotStore {
             transaction.execute(
                 "INSERT INTO bots (id, name, folder, harness, model, home_chat_id,
                      max_concurrent_tickets, max_open_tickets, access, sandbox, paused,
-                     created_at, updated_at, avatar)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     created_at, updated_at, avatar, context_rotate_percent)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(id) DO UPDATE SET
                      name=excluded.name, folder=excluded.folder, harness=excluded.harness,
                      model=excluded.model, home_chat_id=excluded.home_chat_id,
                      max_concurrent_tickets=excluded.max_concurrent_tickets,
                      max_open_tickets=excluded.max_open_tickets, access=excluded.access,
                      sandbox=excluded.sandbox, paused=excluded.paused,
-                     updated_at=excluded.updated_at, avatar=excluded.avatar",
+                     updated_at=excluded.updated_at, avatar=excluded.avatar,
+                     context_rotate_percent=excluded.context_rotate_percent",
                 params![
                     bot.id,
                     bot.name,
@@ -222,6 +223,7 @@ impl BotStore {
                     bot.created_at.timestamp(),
                     bot.updated_at.timestamp(),
                     bot.avatar,
+                    bot.policy.context_rotate_percent,
                 ],
             )?;
             transaction.execute("DELETE FROM project_bindings WHERE bot_id = ?1", [&bot.id])?;
@@ -1390,7 +1392,8 @@ fn prepare(conn: &Connection) -> Result<()> {
             paused INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
-            avatar TEXT
+            avatar TEXT,
+            context_rotate_percent INTEGER NOT NULL DEFAULT 80
         );
         CREATE TABLE IF NOT EXISTS project_bindings (
             bot_id TEXT NOT NULL,
@@ -1494,6 +1497,7 @@ fn prepare(conn: &Connection) -> Result<()> {
     ensure_ticket_result_columns(conn)?;
     ensure_ticket_branch_slug_column(conn)?;
     ensure_bot_avatar_column(conn)?;
+    ensure_bot_context_rotate_column(conn)?;
     Ok(())
 }
 
@@ -1529,6 +1533,25 @@ fn ensure_bot_avatar_column(conn: &Connection) -> Result<()> {
     };
     if !columns.iter().any(|name| name == "avatar") {
         conn.execute("ALTER TABLE bots ADD COLUMN avatar TEXT", [])?;
+    }
+    Ok(())
+}
+
+/// Add `context_rotate_percent` to a `bots` table that predates it. Old
+/// rows read back as the default (80).
+fn ensure_bot_context_rotate_column(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(bots)")?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    if !columns.iter().any(|name| name == "context_rotate_percent") {
+        conn.execute(
+            "ALTER TABLE bots ADD COLUMN context_rotate_percent INTEGER NOT NULL DEFAULT 80",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -1576,6 +1599,10 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
                 &row.get::<_, String>("sandbox")?,
                 SandboxLevel::WorkspaceWrite,
             ),
+            context_rotate_percent: row
+                .get::<_, Option<i64>>("context_rotate_percent")?
+                .map(|value| value.clamp(1, 100) as u8)
+                .unwrap_or(nia_proto::bot::DEFAULT_CONTEXT_ROTATE_PERCENT),
         },
         projects: Vec::new(),
         paused: row.get::<_, i64>("paused")? != 0,

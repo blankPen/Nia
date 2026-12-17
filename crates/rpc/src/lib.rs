@@ -230,6 +230,8 @@ pub mod methods {
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
     pub const BOT_MEMORY_REMEMBER: &str = "BotMemoryRemember";
+    /// Swap a Bot's home chat for a fresh one, on the person's click.
+    pub const ROTATE_BOT_HOME_CHAT: &str = "RotateBotHomeChat";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";

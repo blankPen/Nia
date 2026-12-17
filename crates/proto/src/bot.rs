@@ -16,6 +16,12 @@ use crate::{AccessMode, HarnessId, SandboxLevel};
 pub const DEFAULT_MAX_CONCURRENT_TICKETS: u8 = 5;
 /// Default number of unfinished tickets a Bot may hold.
 pub const DEFAULT_MAX_OPEN_TICKETS: u8 = 20;
+/// Default context-usage percentage at which the main chat offers to rotate.
+pub const DEFAULT_CONTEXT_ROTATE_PERCENT: u8 = 80;
+
+fn default_context_rotate_percent() -> u8 {
+    DEFAULT_CONTEXT_ROTATE_PERCENT
+}
 /// Ceiling on the per-bot concurrency dial (the wizard rejects more).
 pub const MAX_CONCURRENT_TICKETS_LIMIT: u8 = 8;
 
@@ -224,6 +230,11 @@ pub struct BotPolicy {
     pub access: AccessMode,
     #[serde(default = "default_sandbox")]
     pub sandbox: SandboxLevel,
+    /// Context usage (percent of the window, 1–100) at which the home chat
+    /// shows the "start a fresh session" prompt. Manual: nothing rotates
+    /// until the person clicks.
+    #[serde(default = "default_context_rotate_percent")]
+    pub context_rotate_percent: u8,
 }
 
 fn default_sandbox() -> SandboxLevel {
@@ -245,6 +256,7 @@ impl Default for BotPolicy {
             max_open_tickets: DEFAULT_MAX_OPEN_TICKETS,
             access: AccessMode::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
+            context_rotate_percent: DEFAULT_CONTEXT_ROTATE_PERCENT,
         }
     }
 }
@@ -316,6 +328,10 @@ pub struct BotSummary {
     /// device for the UI to show (not synced; derived from `avatar`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_file: Option<String>,
+    /// Context-usage percentage at which the home chat offers to rotate
+    /// (see [`BotPolicy::context_rotate_percent`]).
+    #[serde(default = "default_context_rotate_percent")]
+    pub context_rotate_percent: u8,
 }
 
 /// What a ticket's worker left behind when it finished: the auditable record

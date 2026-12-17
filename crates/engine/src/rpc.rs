@@ -5004,7 +5004,16 @@ impl RpcService for EngineRpc {
                         .get("model")
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_owned),
-                    policy: bot_section(&params, "policy")?.unwrap_or_default(),
+                    policy: {
+                        let policy: nia_proto::BotPolicy =
+                            bot_section(&params, "policy")?.unwrap_or_default();
+                        if policy.context_rotate_percent == 0 || policy.context_rotate_percent > 100 {
+                            return Err(RpcError::Failed(
+                                "policy.contextRotatePercent must be between 1 and 100".into(),
+                            ));
+                        }
+                        policy
+                    },
                     projects,
                 };
                 let bot = crate::bot::host::create_bot(&deps, new)
@@ -5056,7 +5065,12 @@ impl RpcService for EngineRpc {
                         bot.name = name.trim().to_owned();
                     }
                 }
-                if let Some(policy) = bot_section(&params, "policy")? {
+                if let Some(policy) = bot_section::<nia_proto::BotPolicy>(&params, "policy")? {
+                    if policy.context_rotate_percent == 0 || policy.context_rotate_percent > 100 {
+                        return Err(RpcError::Failed(
+                            "policy.contextRotatePercent must be between 1 and 100".into(),
+                        ));
+                    }
                     bot.policy = policy;
                 }
                 if let Some(mut projects) = bot_section::<Vec<nia_proto::ProjectBinding>>(&params, "projects")? {
@@ -5315,6 +5329,28 @@ impl RpcService for EngineRpc {
                         .map_err(|error| RpcError::Failed(error.to_string()))?,
                 };
                 RpcReply::value(&serde_json::json!({ "stored": stored }))
+            }
+            methods::ROTATE_BOT_HOME_CHAT => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                // Only the person (app/CLI) may rotate, never an agent:
+                // the agent's own chat is one of the two being swapped.
+                if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed(
+                        "only a person can rotate a Bot's main chat".into(),
+                    ));
+                }
+                let from_chat_id = params
+                    .get("fromChatId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let rotated = crate::bot::rotate::rotate_home_chat(
+                    &deps,
+                    &bot_id,
+                    from_chat_id.as_deref(),
+                )
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(rotated))
             }
             methods::CANCEL_TICKET
             | methods::RETRY_TICKET
