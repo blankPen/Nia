@@ -45,6 +45,13 @@ end
 local ds = require("@ds")
 ds.setup()
 
+-- (What picture the default face picks in each scheme, for the test.)
+local face = require("@app/screens/bots/face")
+ui.state("fixture_default_faces", {
+	light = face.default_src(true),
+	dark = face.default_src(false),
+})
+
 bots.now:set({
 	state = "ready",
 	bots = {
