@@ -92,8 +92,9 @@ test("a shortcut another screen makes is listed as it makes it", function()
 end)
 
 test("⌘T with the panel's keyboard is the panel's; a browser tab's elsewhere", function()
-	-- (A tab beside the front one there (screens/panel `M.new_tab`); a new
-	-- browser tab elsewhere, as the page's own.)
+	-- (The panel's empty page there, where a letter picks what to open
+	-- (screens/panel `M.new_tab`); a new browser tab elsewhere, as the
+	-- page's own.)
 	local k = keymap.get("panel.new_tab") :: any
 	expect(k.key).to_be("cmd+t")
 	expect(k.group).to_be("Panels")

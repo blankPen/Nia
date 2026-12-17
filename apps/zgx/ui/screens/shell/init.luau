@@ -212,7 +212,25 @@ return function(): Node
 	runs["shell.toggle_files"] = function()
 		local name = route.chat:peek().name
 		if name == "session" or name == "plugin" or name == "home" then
+			local was = view.files:peek() == true
 			fit.toggle_panel()
+			local panel: any = boundary.load("@app/screens/panel")
+			if was == false and view.files:peek() == true then
+				-- (Opened: the keyboard comes with it, into the panel, so its
+				-- letters and tabs are at once at hand.)
+				if panel and panel.focus then
+					(panel.focus :: any)()
+				end
+			elseif was == true and view.files:peek() ~= true then
+				-- (Closed: had the panel the keyboard? Then it goes back to the
+				-- chat's composer, as from any other control leaving.)
+				if panel and panel.left and (panel.left :: any)() == true then
+					local shared: any = boundary.load("@app/screens/chat/shared")
+					if shared and shared.focus then
+						shared.focus:add(1)
+					end
+				end
+			end
 		end
 	end
 	-- ⌘W closes the visible right panel's active tab first, regardless of
@@ -306,8 +324,9 @@ return function(): Node
 	end
 	runs["shell.toggle_files_tab"] = panel_call("toggle_files")
 	runs["shell.toggle_terminal"] = panel_call("toggle_terminal")
-	-- ⌘T: with the panel's keyboard, a tab beside the front one, of its kind
-	-- (screens/panel `M.new_tab`); a browser tab's otherwise, as the page's.
+	-- ⌘T: with the panel's keyboard, its empty page where the kind to open is
+	-- picked by a letter (screens/panel `M.new_tab`); a browser tab's
+	-- otherwise, as the page's.
 	runs["panel.new_tab"] = panel_call("new_tab")
 	-- ⌘/: the composer's model picker (a focused code editor keeps ⌘/ for
 	-- its comments: it takes the key first).

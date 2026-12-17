@@ -47,6 +47,20 @@ local M = {}
 -- it shows, and where a letter it has no row for goes.
 type Live = { letters: { [string]: () -> () }, showing: () -> boolean, pass: (letter: string) -> () }
 local live: Live? = nil
+-- (The home's scroll while one shows: what takes the keyboard when the panel
+-- opens on its empty page, or ⌘T goes back to it. One home shows at a time.)
+local home_view: any = nil
+
+-- Put the keyboard on the home showing: through its scroll, onto its first
+-- focusable row, from where Tab walks the rest and the home's letters work
+-- at once. Whether it took it.
+function M.focus(): boolean
+	local el = if home_view then home_view:peek() else nil
+	if el and el.focus then
+		return el:focus() == true
+	end
+	return false
+end
 
 -- Each press of a letter the home has no row for (kept outside the views:
 -- a reload's rows see the press they saw last as seen).
@@ -1293,6 +1307,12 @@ M.Page = ui.component(function(props: Props): Node
 	-- never more than the room left: taller than the panel, it starts at the
 	-- top and scrolls, nothing pushed out of reach.
 	local view = ui.ref()
+	home_view = view
+	ui.on_cleanup(function()
+		if home_view == view then
+			home_view = nil
+		end
+	end)
 	local block = ui.ref()
 	local room = ui.use_state(0)
 	-- (Its middle that far over the scroll's: the composer's offset from the
