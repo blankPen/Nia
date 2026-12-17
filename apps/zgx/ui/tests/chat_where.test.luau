@@ -32,32 +32,27 @@ local function home(app: any)
 end
 
 local function panel(app: any)
-	if not showing(app, 'role:menuitem "Device"') then
+	if not showing(app, 'role:textbox "Search projects…"') then
 		app:click('role:button "Work in"')
 		settle(app)
 	end
 end
 
-local function pick_in(app: any, row: string, option: string)
+-- Picks a project directly from the grouped list (the old two-level
+-- cascade's row name, when passed, is ignored).
+local function pick_in(app: any, ...)
+	local args = { ... }
+	local option = args[#args]
 	panel(app)
-	app:click(`role:menuitem "{row}"`)
-	settle(app)
 	app:click(`role:option ~"{option}"`)
 	settle(app)
 end
 
--- What the panel's rows say: the project and the device chosen.
+-- What the chip says: the project and the device chosen.
 local function chosen(app: any, row: string): string
 	rested(app)
-	-- (Its whole line: a project's tile letter, then its name.)
-	local words = {}
-	for line in app:tree(`role:menuitem "{row}"`):gmatch("[^\n]+") do
-		local t = line:match('text "([^"]*)"')
-		if t then
-			table.insert(words, t)
-		end
-	end
-	return table.concat(words, " ")
+	local id = if row == "Device" then "#composer-place-device" else "#composer-place-project"
+	return app:text(id .. "[1]") or ""
 end
 
 -- What the chip at the footer's right end names, once it has rolled to it:
@@ -110,23 +105,24 @@ end)
 test("another device brings its projects and their branches", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
-	pick_in(app, "Device", "Build box")
+	-- The Work in chip opens the project list directly: every device's
+	-- projects, grouped under its own title, with no cascading first level.
+	panel(app)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(true)
+	expect(app:has('role:menuitem "Device"')).to_be(false)
+	expect(app:has('role:menuitem "Project"')).to_be(false)
+	expect(app:has('role:option ~"Borealis"')).to_be(true)
+	expect(app:has('role:option ~"Atlas"')).to_be(true)
+	expect(app:has('.dropdown-group >> ~"MacBook Pro"')).to_be(true)
+	expect(app:has('.dropdown-group >> ~"Build box"')).to_be(true)
+	pick_in(app, "Borealis")
 	expect(chosen(app, "Device")).to_contain("Build box")
 	expect(chosen(app, "Project")).to_contain("Borealis")
 	-- The box's project's branches, asked of the box.
 	expect(app:state("calls")).to_contain("refs:/srv/borealis:box")
 	expect(chip(app)).to_be("trunk")
-	-- The project list is every device's, one list under its own device:
-	-- the box's here, this Mac's too.
-	panel(app)
-	app:click('role:menuitem "Project"')
-	settle(app)
-	expect(app:has('role:option ~"Borealis"')).to_be(true)
-	expect(app:has('role:option ~"Atlas"')).to_be(true)
-	-- Under their devices' titles.
-	expect(app:has('.dropdown-group >> ~"MacBook Pro"')).to_be(true)
-	expect(app:has('.dropdown-group >> ~"Build box"')).to_be(true)
 	-- Picking another device's project moves the device with it.
+	panel(app)
 	app:click('role:option ~"Atlas"')
 	settle(app)
 	expect(chosen(app, "Device")).to_contain("MacBook Pro")
@@ -138,8 +134,6 @@ test("the project list is one searchable list, grouped by device", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
 	panel(app)
-	app:click('role:menuitem "Project"')
-	settle(app)
 	-- Every device's projects, under its own title.
 	expect(app:has('role:option ~"Borealis"')).to_be(true)
 	expect(app:has('role:option ~"Atlas"')).to_be(true)
@@ -154,24 +148,23 @@ test("the project list is one searchable list, grouped by device", function()
 	expect(app:has('role:option ~"Atlas"')).to_be(false)
 	expect(app:has('.dropdown-group >> ~"Build box"')).to_be(true)
 	expect(app:has('.dropdown-group >> ~"MacBook Pro"')).to_be(false)
+	-- "Don't work in a project" and "New project" stay at the foot while
+	-- searching too.
+	expect(app:has('~"Don\'t work in a project"')).to_be(true)
+	expect(app:has('~"New project"')).to_be(true)
 end)
 
 test("a device out of reach shows why, and can't be picked", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
 	panel(app)
-	app:click('role:menuitem "Device"')
-	settle(app)
-	expect(app:has('role:option ~"Old laptop" >> ~"Offline · last seen"')).to_be(true)
-	app:click('role:option ~"Old laptop"')
-	settle(app)
-	expect(chosen(app, "Device")).to_contain("MacBook Pro")
-	-- Its projects too: shown, saying why, and not to be picked.
-	app:click('role:menuitem "Project"')
-	settle(app)
+	-- The device out of reach is a group title, its project warned and not
+	-- to be picked.
+	expect(app:has('.dropdown-group >> ~"Old laptop"')).to_be(true)
 	expect(app:tree('role:option ~"Attic"')).to_contain("Offline · last seen")
 	app:click('role:option ~"Attic"')
 	settle(app)
+	expect(chosen(app, "Device")).to_contain("MacBook Pro")
 	expect(chosen(app, "Project")).to_contain("Atlas")
 end)
 
@@ -257,42 +250,38 @@ test("no project: made on the device chosen, no ref", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
 	panel(app)
-	app:click('role:menuitem "Project"')
-	settle(app)
 	app:click('~"Don\'t work in a project"')
 	settle(app)
-	expect(chip(app)).to_contain("No project")
+	expect(chosen(app, "Project")).to_contain("No project")
 	send(app, "Just a question")
 	local calls = app:state("calls")
 	expect(calls).to_contain("made:-|mac|-|-")
 	expect(calls).to_contain("run:-|local|-")
 end)
 
-test("picking a device leaves the panel open, on to its project", function()
+test("picking a project closes the panel, with no cascading first level", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
-	pick_in(app, "Device", "Build box")
-	expect(chosen(app, "Device")).to_contain("Build box")
-	-- Still there: its list gone, the rows to go on from.
-	expect(showing(app, 'role:menuitem "Device"')).to_be(true)
-	expect(showing(app, 'role:menuitem "Project"')).to_be(true)
-	expect(showing(app, 'role:option ~"Build box"')).to_be(false)
-	app:click('role:menuitem "Project"')
+	panel(app)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(true)
+	expect(app:has('role:menuitem "Device"')).to_be(false)
+	expect(app:has('role:menuitem "Project"')).to_be(false)
+	app:click('role:option ~"Borealis"')
 	settle(app)
-	expect(showing(app, 'role:menuitem "Project"')).to_be(true)
+	expect(showing(app, 'role:textbox "Search projects…"')).to_be(false)
+	expect(chosen(app, "Device")).to_contain("Build box")
+	expect(chosen(app, "Project")).to_contain("Borealis")
+	-- Reopened: the grouped list, the chosen project among it.
+	panel(app)
+	expect(app:has('.dropdown-group >> ~"Build box"')).to_be(true)
+	expect(showing(app, 'role:option ~"Borealis"')).to_be(true)
 end)
 
-test("the device comes first: on top of the panel, and first on the chip", function()
+test("the device comes first: first on the chip", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
 	expect(app:text("#composer-place-device[1]")).to_contain("MacBook Pro")
-	panel(app)
-	local function top(sel: string): number
-		local first = string.match(app:tree(sel), "[^\n]+") or ""
-		return tonumber(string.match(first, " %-?%d+,(%-?%d+) ")) or 0
-	end
-	expect(top('role:menuitem "Device"') < top('role:menuitem "Project"')).to_be(true)
-	pick_in(app, "Device", "Build box")
+	pick_in(app, "Borealis")
 	-- (Its name rolls in, a letter at a time: wait for it.)
 	app:wait('#composer-place-device >> ~"Build"', { timeout_ms = 2000 })
 	expect(string.find(app:tree("#composer-place-device[1]"), "Build", 1, true) ~= nil).to_be(true)

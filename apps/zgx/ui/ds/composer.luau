@@ -180,8 +180,8 @@ export type Props = {
 	-- easing in and out as the art comes and goes. Without, it stays bare.
 	over_art: (() -> boolean)?,
 	-- Where it works: the device, the checkout ("local" or "worktree") and
-	-- the branch, one chip; its panel lists the branches under rows
-	-- choosing the device and the checkout.
+	-- the branch, one chip; its panel lists the projects grouped by device,
+	-- and the branch has a chip of its own.
 	device: State<string?>?,
 	devices: ({ Device } | State<{ Device }> | () -> { Device })?,
 	checkout: State<string?>?,
@@ -2592,7 +2592,11 @@ return ui.component(function(props: Props): Node
 		-- the checkout it works in; the branch closes the right, by the ring.
 		if props.branch then
 			local checkout = props.checkout
-			local picker_corridor = if checkout or props.device or props.project then Menu.corridor() else nil
+			-- (With a project list the chip's panel is the list itself, grouped
+			-- by device; otherwise—only a device is offered—the old cascading
+			-- head stays.)
+			local project_list = props.project ~= nil and props.projects ~= nil
+			local picker_corridor = if not project_list and (checkout or props.device or props.project) then Menu.corridor() else nil
 			-- Built for each chip it heads (a node lives in one place).
 			local function head_node(): Node?
 				return if picker_corridor
@@ -2605,6 +2609,27 @@ return ui.component(function(props: Props): Node
 						props.devices :: any
 					)
 					else nil
+			end
+			-- The project list's choices: every project across devices, under
+			-- the device it is on.
+			local function project_choices(): { Choice }
+				local out: { Choice } = {}
+				for _, p in list_of(props.projects) :: { Project } do
+					local icon: Icon.Name? = if p.hue or p.src or p.emoji then nil else "folder"
+					table.insert(out, {
+						value = p.value,
+						label = p.label,
+						hue = p.hue,
+						src = p.src,
+						emoji = p.emoji,
+						icon = icon,
+						warn = p.warn,
+						disabled = p.disabled,
+						description = p.description,
+						group = p.group,
+					})
+				end
+				return out
 			end
 			local function folded(): boolean
 				return where_folded(fold:get())
@@ -2665,28 +2690,54 @@ return ui.component(function(props: Props): Node
 			-- Where it works: the device and the project, its panel choosing
 			-- them (and the checkout) too. The branch has a chip of its own,
 			-- at the footer's other end.
-			local picker = Dropdown {
-				value = props.branch,
-				label = locale.t("ds.composer.work_in") :: any,
-				search = false,
-				items = {},
-				list_when = function(): boolean
-					return false
-				end,
-				width = 280,
-				corridor = picker_corridor,
-				head = head_node(),
-				trigger = function(menu: Dropdown.Menu): Node
-					return chip(menu, locale.t("ds.composer.work_in"), {
-						device = chosen_device,
-						project = chosen_project,
-						in_project = in_project,
-						glyph = runs_in,
-						folded = folded,
-						on_measures = place_measures,
-					})
-				end,
-			}
+			local function picker_trigger(menu: Dropdown.Menu): Node
+				return chip(menu, locale.t("ds.composer.work_in"), {
+					device = chosen_device,
+					project = chosen_project,
+					in_project = in_project,
+					glyph = runs_in,
+					folded = folded,
+					on_measures = place_measures,
+				})
+			end
+			local picker: Node
+			if project_list then
+				-- The projects directly, grouped by device: searchable, with
+				-- "Don't work in a project" and "New project" at the foot.
+				local project = props.project :: State<string?>
+				picker = Dropdown {
+					value = project,
+					label = locale.t("ds.composer.work_in") :: any,
+					items = project_choices,
+					search = locale.s("ds.composer.project.search"),
+					actions = {
+						worded({
+							icon = "close",
+							on_click = function()
+								project:set(NO_PROJECT)
+							end,
+						}, { label = "ds.composer.project.none_action" }),
+						worded({ icon = "plus", on_click = props.on_new_project }, { label = "ds.composer.project.new" }),
+					},
+					row_style = "combobox",
+					width = 288,
+					trigger = picker_trigger,
+				}
+			else
+				picker = Dropdown {
+					value = props.branch,
+					label = locale.t("ds.composer.work_in") :: any,
+					search = false,
+					items = {},
+					list_when = function(): boolean
+						return false
+					end,
+					width = 280,
+					corridor = picker_corridor,
+					head = head_node(),
+					trigger = picker_trigger,
+				}
+			end
 			-- The branch, at the footer's right end: the ref it runs on, as a
 			-- chip opening the project's refs, as T3Code's does.
 			local branch_picker = Context.Branch {

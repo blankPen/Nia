@@ -226,8 +226,6 @@ test("a new chat in no project warms its agent here, in its own folder", functio
 	settle(app)
 	app:click('role:button "Work in"')
 	settle(app)
-	app:click('role:menuitem "Project"')
-	settle(app)
 	app:click('~"Don\'t work in a project"')
 	settle(app)
 	app:key("Escape")
