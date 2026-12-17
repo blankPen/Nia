@@ -117,6 +117,7 @@ fn open_ticket(core: &EngineCore, bot_id: &str, title: &str) -> String {
         .create_ticket(&NewTicket {
             bot_id: bot_id.to_string(),
             title: title.into(),
+            branch_slug: String::new(),
             brief: "The test suite fails on a lost row.".into(),
             done_means: "The suite passes.".into(),
             request: "please".into(),
