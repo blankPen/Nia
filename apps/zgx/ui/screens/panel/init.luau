@@ -183,7 +183,7 @@ end
 
 -- The panel's home, its empty page (screens/panel/home), loaded the same
 -- way: one that fails to load leaves the panel's tabs working.
-type HomeModule = { Page: (props: any) -> Node, key: (e: any) -> boolean }
+type HomeModule = { Page: (props: any) -> Node, key: (e: any) -> boolean, focus: (() -> boolean)? }
 local Home: HomeModule? = nil
 do
 	local ok, found = pcall(function(): HomeModule
@@ -218,6 +218,11 @@ local focus_in: string? = nil
 -- (Set as a focus inside the panel passes through it, read as the same
 -- focus reaches the window's root.)
 local claimed = false
+-- (Where the keyboard goes when the panel is focused while it has not
+-- mounted its content yet — `M.focus` calls it, and looks again as the
+-- panel's mount lands.)
+local focus_target: (() -> boolean)? = nil
+local focus_pending = false
 local closer: ((id: string) -> ())? = nil
 local shown_key: (() -> string?)? = nil
 local is_shown: (() -> boolean)? = nil
@@ -253,6 +258,9 @@ end
 function M.focus_moved()
 	if not claimed then
 		focus_in = nil
+		-- (A focus landing outside while `M.focus` waits for its content to
+		-- mount: the person has gone elsewhere; don't take it back.)
+		focus_pending = false
 	end
 	claimed = false
 	if tell then
@@ -268,6 +276,7 @@ local pressed_in = false
 function M.press_moved()
 	if not pressed_in then
 		focus_in = nil
+		focus_pending = false
 	end
 	pressed_in = false
 	if tell then
@@ -408,24 +417,82 @@ function M.show_terminal(): boolean
 	return true
 end
 
--- ⌘T with the panel's keyboard (screens/shell/keymap `panel.new_tab`): a tab
--- beside the front one, of its kind — a browser's another page, a terminal's
--- another shell, files' another tree; on any other, or none, the panel's
--- empty page, where what to open is picked (the strip's +). Whether it acted.
+-- Put the keyboard on the panel showing now (screens/shell `⌘L` when it
+-- opens the panel): on the front tab's chip in the strip, or on the home
+-- where what to open is picked. Looks again as its content mounts — the
+-- panel shut a moment ago has none to take it yet. Whether it took it now.
+function M.focus(): boolean
+	local function now(): boolean
+		if not panel_open() then
+			return false
+		end
+		local target = focus_target
+		return target ~= nil and target() == true
+	end
+	if now() then
+		return true
+	end
+	if focus_pending then
+		return false
+	end
+	focus_pending = true
+	local tries = 0
+	local function again()
+		if now() then
+			focus_pending = false
+			return
+		end
+		tries += 1
+		if tries >= 40 or not panel_open() then
+			focus_pending = false
+			return
+		end
+		ui.after(16, again)
+	end
+	ui.after(0, again)
+	return false
+end
+
+-- The panel left the keyboard behind as it closed (screens/shell `⌘L` when
+-- it shuts the panel): says whether the panel had it, and lets go of it —
+-- a terminal's own focus too — so the shell can give it back to the chat.
+function M.left(): boolean
+	local k = route_key() or (if shown_key then shown_key() else nil)
+	local had = focus_in ~= nil or (k ~= nil and terminal_focused(k))
+	focus_in = nil
+	claimed = false
+	focus_pending = false
+	if k ~= nil and terminal_focused(k) then
+		local s = state.of(k)
+		local tab = if s.active then state.find(k, s.active) else nil
+		if tab then
+			pcall(function()
+				local api = require("@app/screens/panel/terminal_api")
+				local term = api.term(tab.id)
+				if term and term.blur then
+					term:blur()
+				end
+			end)
+		end
+	end
+	if tell then
+		tell()
+	end
+	return had
+end
+
+-- ⌘T with the panel's keyboard (screens/shell/keymap `panel.new_tab`): the
+-- panel's empty page, where what to open is picked — its letter B, F, T,
+-- S, K, C, H makes that tab (the strip's + does the same by a click),
+-- whatever tab was in front. Whether it acted.
 function M.new_tab(): boolean
 	local k = route_key() or (if shown_key then shown_key() else nil)
 	if not k then
 		return false
 	end
-	local s = state.of(k)
-	local active = if s.active then state.find(k, s.active) else nil
-	local kind = if active then active.kind else nil
-	if kind == "browser" or kind == "terminal" or kind == "files" then
-		state.open(k, kind)
-	else
-		state.activate(k, nil)
-	end
+	state.activate(k, nil)
 	set_panel(true)
+	M.focus()
 	return true
 end
 
@@ -978,6 +1045,30 @@ M.Panel = ui.component(function(props: Props): Node
 	-- it shows, still (for the tab lifted by a drag, and the drag's preview).
 	local chip_refs: { [string]: any } = {}
 	local chip_faces: { [string]: () -> Node } = {}
+	-- (Where `M.focus` puts the keyboard: the front tab's chip while one is
+	-- in front, else the home's scroll. Told at once; `M.focus` tries again
+	-- as content mounts.)
+	local function my_focus(): boolean
+		local k = route_key() or (if shown_key then shown_key() else nil)
+		if not k then
+			return false
+		end
+		local s = state.of(k)
+		local active = if s.active then state.find(k, s.active) else nil
+		if active then
+			local r = chip_refs[active.id]
+			local el = if r then r:peek() else nil
+			if el and el.focus and el:focus() then
+				return true
+			end
+			return false
+		end
+		if Home and Home.focus then
+			return Home.focus() == true
+		end
+		return false
+	end
+	focus_target = my_focus
 	-- One more each time a tab's node mounts: what looked a tab up before its
 	-- node was there looks again (`chip_refs` is a plain table).
 	local chips_mounted = ui.use_state(0)
@@ -1813,6 +1904,9 @@ M.Panel = ui.component(function(props: Props): Node
 		pressed_in = true
 	end
 	ui.on_cleanup(function()
+		if focus_target == my_focus then
+			focus_target = nil
+		end
 		if closer == close then
 			closer, shown_key, focus_in, is_shown = nil, nil, nil, nil
 		end

@@ -1266,21 +1266,159 @@ test("a side chats' group has the sidebar's \"+\" under the pointer: a new side 
 	expect(app:state(`chat_lane_project_{id2}`)).to_be("p1")
 end)
 
-test("⌘T (panel.new_tab) adds a tab of the front tab's kind, its command the shell's", function()
+local function context(app: any): any
+	return (app:state("nia_key_context") :: any) or {}
+end
+
+local function panel_open(app: any, id: string): boolean
+	return ((app:state("shell_panel_open") :: any) or {})[id] == true
+end
+
+local function focused(app: any): string
+	for line in app:tree():gmatch("[^\n]+") do
+		if line:find(" focused", 1, true) then
+			return line
+		end
+	end
+	return ""
+end
+
+local function home_focused(app: any): boolean
+	local t = app:tree("#panel-empty")
+	return t:find(" focused", 1, true) ~= nil
+end
+
+-- ⌘L opens the panel with the keyboard in it: panelFocus, the home's scroll
+-- focused, and its letters right at hand. ⌘L again closes it and gives the
+-- keyboard back to the chat. (The keys bind the commands — tests/keymap —
+-- and what they run is the shell's command, as the menu item does.)
+test("⌘L opens the panel with the keyboard in it, and its letters go; ⌘L again closes it back to the chat", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 800)
 	app:frames(30)
 	show_chat(app, "Fix the build")
-	open_home(app)
+	expect(panel_open(app, "a1")).to_be(false)
+	expect(context(app).panelFocus).never.to_be(true)
+	app:command("shell.toggle_files")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		return panel_open(app, "a1") and context(app).panelFocus == true and home_focused(app)
+	end)).to_be(true)
+	-- (⌘L again closes it; the keyboard was in the panel, so it goes back to
+	-- the chat's composer.)
+	app:command("shell.toggle_files")
+	expect(eventually(app, function(): boolean
+		return not panel_open(app, "a1")
+	end)).to_be(true)
+	app:frames(20)
+	expect(context(app).panelFocus).never.to_be(true)
+	expect(focused(app):find('textbox "Message"', 1, true) ~= nil).to_be(true)
+	-- (Opened again: the keyboard comes with it, focused on the home, and its
+	-- letters go without a click.)
+	app:command("shell.toggle_files")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		return panel_open(app, "a1") and context(app).panelFocus == true and home_focused(app)
+	end)).to_be(true)
+	app:key("b")
+	expect(eventually(app, function(): boolean
+		return kinds(app, "a1") == "browser"
+	end)).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+-- ⌘T with the panel's keyboard goes to the picker (the home's "Open" page)
+-- whatever tab was in front (browser, terminal, files), never another tab of
+-- the front kind; a letter then opens that kind (⌘T, C, B). The browser's
+-- own ⌘T elsewhere stays its own (tests/browser_in_place.test.luau).
+test("⌘T with the panel's keyboard opens the picker from browser, terminal or files; a letter then opens that tab", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	show_chat(app, "Fix the build")
+	-- (Opened by ⌘L: keyboard in the panel.)
+	app:command("shell.toggle_files")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		return context(app).panelFocus == true
+	end)).to_be(true)
+	-- A browser tab, then ⌘T in the panel: the picker, not a second browser.
+	app:key("b")
+	expect(eventually(app, function(): boolean
+		return kinds(app, "a1") == "browser"
+	end)).to_be(true)
+	-- (Back to the panel's keyboard: close and reopen by ⌘L focuses the
+	-- front tab's chip.)
+	app:command("shell.toggle_files")
+	expect(eventually(app, function(): boolean
+		return not panel_open(app, "a1")
+	end)).to_be(true)
+	app:command("shell.toggle_files")
+	expect(eventually(app, function(): boolean
+		return panel_open(app, "a1") and context(app).panelFocus == true
+	end)).to_be(true)
+	app:command("panel.new_tab")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		return home_focused(app) and kinds(app, "a1") == "browser"
+	end)).to_be(true)
+	-- (⌘T on the picker again is harmless: still the picker, still one tab.)
+	app:command("panel.new_tab")
+	app:frames(10)
+	expect(app:has("#panel-empty")).to_be(true)
+	expect(kinds(app, "a1")).to_be("browser")
+	-- A terminal tab, then ⌘T in the panel: the picker, not a second terminal.
 	app:key("t")
 	expect(eventually(app, function(): boolean
-		return kinds(app, "a1") == "terminal"
+		return kinds(app, "a1") == "browser,terminal"
 	end)).to_be(true)
-	-- (The key is the panel's while the panel has the keyboard
-	-- (tests/keymap.test.luau); what it runs, here.)
-	app:command("panel.new_tab")
+	if context(app).panelFocus ~= true then
+		app:command("shell.toggle_files")
+		expect(eventually(app, function(): boolean
+			return not panel_open(app, "a1")
+		end)).to_be(true)
+		app:command("shell.toggle_files")
+	end
 	expect(eventually(app, function(): boolean
-		return kinds(app, "a1") == "terminal,terminal"
+		return context(app).panelFocus == true
+	end)).to_be(true)
+	app:command("panel.new_tab")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		return home_focused(app) and kinds(app, "a1") == "browser,terminal"
+	end)).to_be(true)
+	-- Files too: ⌘T opens the picker, not a second file viewer.
+	app:key("f")
+	expect(eventually(app, function(): boolean
+		return kinds(app, "a1") == "browser,terminal,files"
+	end)).to_be(true)
+	if context(app).panelFocus ~= true then
+		app:command("shell.toggle_files")
+		expect(eventually(app, function(): boolean
+			return not panel_open(app, "a1")
+		end)).to_be(true)
+		app:command("shell.toggle_files")
+	end
+	expect(eventually(app, function(): boolean
+		return context(app).panelFocus == true
+	end)).to_be(true)
+	app:command("panel.new_tab")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		return home_focused(app) and kinds(app, "a1") == "browser,terminal,files"
+	end)).to_be(true)
+	-- (The picker's letters make new tabs: B another browser, and a letter
+	-- it has no row for (C, Git's) is passed to the plugins' rows.)
+	local before = (app:state("panel_home_key") :: any).n or 0
+	app:key("c")
+	expect(eventually(app, function(): boolean
+		local passed = app:state("panel_home_key") :: any
+		return passed.key == "C" and passed.n > before
+	end)).to_be(true)
+	expect(kinds(app, "a1")).to_be("browser,terminal,files")
+	app:key("b")
+	expect(eventually(app, function(): boolean
+		return kinds(app, "a1") == "browser,terminal,files,browser"
 	end)).to_be(true)
 	expect(app:error()).to_be_nil()
 end)

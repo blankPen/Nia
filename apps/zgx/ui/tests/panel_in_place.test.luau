@@ -849,38 +849,41 @@ test("a plugin tab with a key is found by it: two of one title are two tabs, the
 	expect(app:error()).to_be_nil()
 end)
 
-test("⌘T with the panel's keyboard opens a tab of the front tab's kind", function()
+test("⌘T with the panel's keyboard opens the picker whatever the front tab; a letter opens that kind", function()
 	local app = open_panel()
 	-- (No tab in front: the empty page, where what to open is picked.)
 	app:command("test.new_tab")
 	app:frames(3)
 	expect(app:has("#panel-empty")).to_be(true)
 	expect(tab_titles(app)).to_be("")
-	-- Files: another tree beside it.
+	-- Files: ⌘T is the picker again, not a second file viewer.
 	open_files(app)
 	app:command("test.new_tab")
-	expect(eventually(app, function(): boolean
-		return tab_titles(app) == "Files,Files"
-	end)).to_be(true)
-	-- A terminal: another shell, numbered on.
-	app:command("test.show_terminal")
-	expect(eventually(app, function(): boolean
-		return tab_titles(app) == "Files,Files,Terminal 1"
-	end)).to_be(true)
-	app:command("test.new_tab")
-	expect(eventually(app, function(): boolean
-		return tab_titles(app) == "Files,Files,Terminal 1,Terminal 2"
-	end)).to_be(true)
-	-- A browser: another page.
-	app:click('role:button "New Tab"')
 	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:frames(3)
+	expect(tab_titles(app)).to_be("Files")
+	-- (Its letter opens a terminal.)
+	app:click("#panel-open-terminal")
+	expect(eventually(app, function(): boolean
+		return tab_titles(app) == "Files,Terminal 1"
+	end)).to_be(true)
+	-- A terminal: ⌘T is the picker, not another shell.
+	app:command("test.new_tab")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:frames(3)
+	expect(tab_titles(app)).to_be("Files,Terminal 1")
 	app:click("#panel-open-browser")
 	expect(eventually(app, function(): boolean
-		return tab_titles(app) == "Files,Files,Terminal 1,Terminal 2,Browser"
+		return tab_titles(app) == "Files,Terminal 1,Browser"
 	end)).to_be(true)
+	-- A browser: ⌘T is the picker, not another page; its B makes another.
 	app:command("test.new_tab")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:frames(3)
+	expect(tab_titles(app)).to_be("Files,Terminal 1,Browser")
+	app:key("b")
 	expect(eventually(app, function(): boolean
-		return tab_titles(app) == "Files,Files,Terminal 1,Terminal 2,Browser,Browser"
+		return tab_titles(app) == "Files,Terminal 1,Browser,Browser"
 	end)).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
