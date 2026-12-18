@@ -826,6 +826,33 @@ ui.command {
 		end
 	end,
 }
+-- A Claude Code local slash command's reply (a `<synthetic>` assistant text
+-- with no stream deltas): the prompt's sending line goes and the finished
+-- assistant row lands, as the host publishes it.
+ui.command {
+	id = "local_command_reply",
+	title = "A local slash command replies",
+	run = function()
+		local all = store.messages:peek()
+		local list = table.clone(all)
+		local last = list[#list]
+		if last and last.role == "user" then
+			list[#list] = { id = last.id, role = "user", text = last.text, attachments = {} }
+		end
+		table.insert(list, {
+			id = "local-command-reply",
+			role = "assistant",
+			text = "Reloaded skills: 76 skills available (none added or removed).",
+			tools = {},
+			at = "Sep 8, 5:00 PM",
+			copy = "Reloaded skills: 76 skills available (none added or removed).",
+		})
+		store.messages:set(list)
+		if opened then
+			publish(opened, { running = false })
+		end
+	end,
+}
 -- The engine starts the turn: the newest prompt's line turns to working.
 ui.command {
 	id = "turn_starts",
