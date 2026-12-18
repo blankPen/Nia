@@ -19,11 +19,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use nia_proto::{
-    WorktreeCleanupCandidate, WorktreeCleanupOutcome, WorktreeCleanupPreview,
+    Chat, WorktreeCleanupCandidate, WorktreeCleanupOutcome, WorktreeCleanupPreview,
     WorktreeCleanupRule, WorktreeCleanupRunResult, WorktreeCleanupSettings, WorktreeCleanupStatus,
 };
 
@@ -44,6 +45,10 @@ const MIN_INACTIVE_DAYS: u32 = 1;
 const MAX_INACTIVE_DAYS: u32 = 3650;
 /// How often the timer looks at the clock.
 const TIMER_TICK: Duration = Duration::from_secs(30);
+/// How many worktrees a scan reads at once. One worktree is a handful of git
+/// commands and a folder walk; going through a hundred of them one at a time
+/// took half a minute, long enough for the page to read as an empty list.
+const SCAN_CONCURRENCY: usize = 8;
 
 /// The cleanup of this device: its rules, its last run, and the scan both the
 /// page and the timer go through.
@@ -439,75 +444,59 @@ impl WorktreeCleanup {
             settings.clone()
         };
         let worktrees = self.inner.repos.managed_worktrees();
-        let mut candidates = Vec::new();
-        for worktree in worktrees {
-            let facts = self.facts_of(&worktree.path).await;
-            if facts.branch.is_empty() {
-                // A detached HEAD is not a branch to judge; leave it alone.
-                continue;
-            }
-            let rules = rules_for(&matches, &facts);
-            let blocked = blocked_reason(&settings, &facts);
-            candidates.push(WorktreeCleanupCandidate {
-                path: worktree.path.to_string_lossy().into_owned(),
-                repo_path: worktree.repo_path.to_string_lossy().into_owned(),
-                repo_name: worktree.repo_name.clone(),
-                branch: facts.branch.clone(),
-                name: worktree.name.clone(),
-                default_branch: facts.default_branch.clone(),
-                rules,
-                dirty: facts.dirty,
-                dirty_files: facts.dirty_files as u32,
-                size_bytes: facts.size_bytes,
-                last_activity_at: facts.last_activity_at.map(|at| at.timestamp()),
-                busy: facts.busy,
-                agent_created: facts.agent_created,
-                blocked,
-                chat_count: facts.chat_count,
-            });
-        }
-        Ok(candidates)
+        // The chats and the sessions running in them are the same for every
+        // worktree: read them once, not once per checkout.
+        let chats = self.inner.workspace.read_chats().unwrap_or_default();
+        let busy_chats: HashSet<String> =
+            self.inner.sessions.chats_with_work().into_iter().collect();
+        let inner = Arc::clone(&self.inner);
+        // `buffered` keeps the worktrees in the order they were listed.
+        let found: Vec<Option<WorktreeCleanupCandidate>> = futures::stream::iter(worktrees)
+            .map(|worktree| {
+                let inner = Arc::clone(&inner);
+                let matches = &matches;
+                let settings = &settings;
+                let chats = &chats;
+                let busy_chats = &busy_chats;
+                async move {
+                    let facts = facts_in(&inner, &worktree.path, chats, busy_chats).await;
+                    if facts.branch.is_empty() {
+                        // A detached HEAD is not a branch to judge; leave it alone.
+                        return None;
+                    }
+                    let rules = rules_for(matches, &facts);
+                    let blocked = blocked_reason(settings, &facts);
+                    Some(WorktreeCleanupCandidate {
+                        path: worktree.path.to_string_lossy().into_owned(),
+                        repo_path: worktree.repo_path.to_string_lossy().into_owned(),
+                        repo_name: worktree.repo_name.clone(),
+                        branch: facts.branch.clone(),
+                        name: worktree.name.clone(),
+                        default_branch: facts.default_branch.clone(),
+                        rules,
+                        dirty: facts.dirty,
+                        dirty_files: facts.dirty_files as u32,
+                        size_bytes: facts.size_bytes,
+                        last_activity_at: facts.last_activity_at.map(|at| at.timestamp()),
+                        busy: facts.busy,
+                        agent_created: facts.agent_created,
+                        blocked,
+                        chat_count: facts.chat_count,
+                    })
+                }
+            })
+            .buffered(SCAN_CONCURRENCY)
+            .collect()
+            .await;
+        Ok(found.into_iter().flatten().collect())
     }
 
     /// Learn everything we need about one worktree.
     async fn facts_of(&self, worktree: &Path) -> Facts {
-        let path = worktree.to_path_buf();
-        let git = git_facts(&self.inner.repos, &path).await;
-        let mut last_activity_at = git.last_activity_at;
-
         let chats = self.inner.workspace.read_chats().unwrap_or_default();
-        let busy_chats: HashSet<String> = self.inner.sessions.chats_with_work().into_iter().collect();
-        let mut busy = false;
-        let mut chat_count = 0usize;
-        for chat in &chats {
-            let Some(cwd) = chat.cwd.as_deref() else {
-                continue;
-            };
-            if !Path::new(cwd).starts_with(&path) {
-                continue;
-            }
-            chat_count += 1;
-            if busy_chats.contains(&chat.id) {
-                busy = true;
-            }
-            if let Some(at) = chat.last_message_at {
-                last_activity_at = later(last_activity_at, at);
-            }
-        }
-
-        Facts {
-            branch: git.branch,
-            default_branch: git.default_branch,
-            dirty: git.dirty,
-            dirty_files: git.dirty_files,
-            merged: git.merged,
-            unchanged: git.unchanged,
-            last_activity_at,
-            size_bytes: git.size_bytes,
-            busy,
-            chat_count,
-            agent_created: self.inner.repos.origin_of(&path) == WorktreeOrigin::Agent,
-        }
+        let busy_chats: HashSet<String> =
+            self.inner.sessions.chats_with_work().into_iter().collect();
+        facts_in(&self.inner, worktree, &chats, &busy_chats).await
     }
 
 
@@ -537,6 +526,51 @@ impl WorktreeCleanup {
         std::fs::write(&tmp, json)?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
+    }
+}
+
+/// Learn everything we need about one worktree, against the chats and the
+/// running sessions a scan read once.
+async fn facts_in(
+    inner: &Inner,
+    worktree: &Path,
+    chats: &[Chat],
+    busy_chats: &HashSet<String>,
+) -> Facts {
+    let path = worktree.to_path_buf();
+    let git = git_facts(&inner.repos, &path).await;
+    let mut last_activity_at = git.last_activity_at;
+
+    let mut busy = false;
+    let mut chat_count = 0usize;
+    for chat in chats {
+        let Some(cwd) = chat.cwd.as_deref() else {
+            continue;
+        };
+        if !Path::new(cwd).starts_with(&path) {
+            continue;
+        }
+        chat_count += 1;
+        if busy_chats.contains(&chat.id) {
+            busy = true;
+        }
+        if let Some(at) = chat.last_message_at {
+            last_activity_at = later(last_activity_at, at);
+        }
+    }
+
+    Facts {
+        branch: git.branch,
+        default_branch: git.default_branch,
+        dirty: git.dirty,
+        dirty_files: git.dirty_files,
+        merged: git.merged,
+        unchanged: git.unchanged,
+        last_activity_at,
+        size_bytes: git.size_bytes,
+        busy,
+        chat_count,
+        agent_created: inner.repos.origin_of(&path) == WorktreeOrigin::Agent,
     }
 }
 
