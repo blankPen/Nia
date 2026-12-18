@@ -17,7 +17,7 @@
 
 local M = {}
 
-export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent" | "bot"
+export type Kind = "files" | "file" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent" | "bot"
 export type Tab = {
 	id: string,
 	kind: Kind,

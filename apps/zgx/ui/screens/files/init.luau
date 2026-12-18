@@ -27,6 +27,7 @@ local comments = require("@app/screens/files/comments")
 local prefs = require("@app/screens/settings/prefs")
 local api = require("@app/screens/files/api")
 local paths = require("@app/screens/files/paths")
+local sessions = require("@account/sessions")
 
 type Workspace = Workspace.Workspace
 type View = Workspace.View
@@ -61,6 +62,8 @@ export type Props = {
 	on_add_to_chat: ((paths: { string }, root: string?) -> ())?,
 	-- How the keyboard leaves the code (ds/code_editor's `escape_hint`).
 	escape_hint: string?,
+	-- A file outside the folder (a link's host path): read-only, alone, no tree.
+	outside: boolean?,
 	[any]: any,
 }
 
@@ -207,6 +210,7 @@ end
 
 -- The pane for one folder, through view `v` (the file open).
 local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): Node
+	local outside = props.outside == true
 	-- A review comment being written in this view: where, and (editing
 	-- one staged) which; its words. Kept by the view, across a reload.
 	local draft = ui.state(`files_comment:{v.id}`, nil :: { path: string, line: number, editing: string? }?)
@@ -235,25 +239,28 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 	-- shown before may have changed while it wasn't followed).
 	-- (Stopped by the build's own cleanup: one made inside an effect isn't
 	-- run when a presence swaps its content.)
-	ui.on_cleanup(Workspace.watch(w))
-	-- (A beat after it's built, so a build begun again starts them again,
-	-- rather than leaving them half-done.)
-	-- (Read kept from before: nothing read again. The watch says if
-	-- something may have changed meanwhile.)
-	ui.after(0, function()
-		if not w.listed then
-			Workspace.load(w, "")
-		end
-	end)
-	ui.effect(function()
-		Workspace.drain(w, api.events:get())
-	end)
-	-- Git's statuses for this folder, as they change: the tree's marks and
-	-- the file's.
-	ui.effect(function()
-		api.git:get()
-		Workspace.apply_git(w)
-	end)
+	-- (An outside file has no folder here to watch or list: only itself.)
+	if not outside then
+		ui.on_cleanup(Workspace.watch(w))
+		-- (A beat after it's built, so a build begun again starts them again,
+		-- rather than leaving them half-done.)
+		-- (Read kept from before: nothing read again. The watch says if
+		-- something may have changed meanwhile.)
+		ui.after(0, function()
+			if not w.listed then
+				Workspace.load(w, "")
+			end
+		end)
+		ui.effect(function()
+			Workspace.drain(w, api.events:get())
+		end)
+		-- Git's statuses for this folder, as they change: the tree's marks and
+		-- the file's.
+		ui.effect(function()
+			api.git:get()
+			Workspace.apply_git(w)
+		end)
+	end
 	-- The file follows the tree's pick (one kept from before is read again
 	-- if this run hasn't read it). In a tab, a file picked while this one
 	-- has unsaved edits opens in a tab of its own, this one staying put.
@@ -287,7 +294,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 	local query = ui.debounced(w.filter, 160)
 	local found = ui.resource(function(): any
 		local q = query:get()
-		if #q < 2 or string.find(q, "/", 1, true) then
+		if outside or #q < 2 or string.find(q, "/", 1, true) then
 			return nil
 		end
 		return api.search(w.target, q):await()
@@ -318,9 +325,30 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 	local function open_external(path: string)
 		Workspace.open_external(w, path)
 	end
+	-- An outside file asks the host directly (no folder root to stay within);
+	-- only this Mac can reveal or open it.
+	local function local_device(): boolean
+		local now = sessions.now:peek()
+		return w.target.device == nil or (now ~= nil and w.target.device == now.here)
+	end
+	local function host_target(): any
+		return { chat = w.target.chat, device = w.target.device }
+	end
+	local function host_reveal(path: string)
+		api.reveal_path(host_target(), path):after(function() end, function()
+			ds.toast.show { title = ui.t("files.workspace.not_revealed", { name = paths.base_name(path), platform = ds.Locale.platform() }), tone = "danger" }
+		end)
+	end
+	local function host_open(path: string)
+		api.open_path(host_target(), path):after(function() end, function()
+			ds.toast.show { title = ui.t("files.workspace.not_opened", { name = paths.base_name(path) }), tone = "danger" }
+		end)
+	end
 	local pane = FilesPane {
 		id = "files-pane",
 		hook = "files.pane",
+		-- (An outside file keeps the tree hidden for good: no toggle, no ⇧⌘E.)
+		locked = outside,
 		shown = tree_shown,
 		-- Narrow with a file open, the tree over it: kept by the view, so a
 		-- pane made again shows it as it was.
@@ -388,10 +416,13 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			doc = v.doc,
 			drafts = w.drafts,
 			places = w.places,
-			root = w.name,
+			-- (An outside file shows its own whole path, not a folder's name.)
+			root = if outside then nil else w.name,
+			-- (Host files are read-only: no save, no edits, no dirty state.)
+			readonly = outside,
 			limit = LIMIT,
 			hooks = { actions = "files.header.actions" },
-			on_save = function(path: string, text: string)
+			on_save = if outside then nil else function(path: string, text: string)
 				Workspace.save(v, path, text)
 			end,
 			-- Settings → Files: wrapping to begin with, and saving on its own.
@@ -403,7 +434,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			end,
 			-- Review comments on the code's lines, staged on the chat's
 			-- composer (screens/files/comments): a + in the gutter starts one.
-			blocks = function(): { any }
+			blocks = if outside then nil else function(): { any }
 				local d = v.doc:get()
 				if not d then
 					return {}
@@ -473,15 +504,15 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 					},
 				}
 			end,
-			on_add_block = if comments.available()
-				then function(line: number)
+			on_add_block = if outside or not comments.available()
+				then nil
+				else function(line: number)
 					local d = v.doc:peek()
 					if d then
 						draft_text:set("")
 						draft:set({ path = d.path, line = line })
 					end
-				end
-				else nil,
+				end,
 			on_block_moved = function(key: string, line: number)
 				local writing = draft:peek()
 				if key == "draft" and writing then
@@ -494,10 +525,10 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			end,
 			-- A Markdown preview's pictures (the folder's files) and links to
 			-- its files: one opens here, a folder shows in the tree.
-			picture = function(path: string, src: string): string?
+			picture = if outside then nil else function(path: string, src: string): string?
 				return Workspace.picture(w, path, src)
 			end,
-			on_link = function(path: string, target: string)
+			on_link = if outside then nil else function(path: string, target: string)
 				local to = Workspace.relative(path, target)
 				if not to or to == path then
 					return
@@ -517,26 +548,26 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				local size = (prefs :: any).code_font_size
 				return if size then size:get() else nil
 			end,
-			on_dirty = function(path: string, on: boolean)
+			on_dirty = if outside then nil else function(path: string, on: boolean)
 				w.dirty[path] = if on then true else nil
 				local open = v.doc:peek()
 				if open and open.path == path and v.dirty:peek() ~= on then
 					v.dirty:set(on)
 				end
 			end,
-			on_crumb = function(dir: string)
+			on_crumb = if outside then nil else function(dir: string)
 				v.reveal:set(if dir == "" then nil else dir)
 			end,
 			on_retry = function(path: string)
 				Workspace.open(v, path)
 			end,
-			on_discard = function(path: string)
+			on_discard = if outside then nil else function(path: string)
 				Workspace.discard(v, path)
 			end,
-			on_reveal = reveal,
-			on_open_default = open_external,
-			on_open_editor = open_external,
-			openable = here,
+			on_reveal = if outside then host_reveal else reveal,
+			on_open_default = if outside then host_open else open_external,
+			on_open_editor = if outside then host_open else open_external,
+			openable = if outside then local_device else here,
 			more_menu = more_menu :: any,
 		},
 	}
@@ -592,7 +623,7 @@ local Folder = ui.component(function(props: Props): Node
 	end
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "project" and k ~= "session" and k ~= "radius" and k ~= "children" and k ~= "view" and k ~= "on_open_in_new_tab" and k ~= "initial" and k ~= "open_elsewhere" and k ~= "on_add_to_chat" and k ~= "escape_hint" then
+		if k ~= "project" and k ~= "session" and k ~= "radius" and k ~= "children" and k ~= "view" and k ~= "on_open_in_new_tab" and k ~= "initial" and k ~= "open_elsewhere" and k ~= "on_add_to_chat" and k ~= "escape_hint" and k ~= "outside" then
 			box[k] = v
 		end
 	end

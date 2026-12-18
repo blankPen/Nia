@@ -473,6 +473,15 @@ ui.command {
 		Panel.open_file(session:peek(), open_path:peek(), nil, open_at:peek())
 	end,
 }
+-- A link's file, opened in its session's panel (Panel.open_link): always a
+-- new tab, and a standalone one when outside the session's folder.
+ui.command {
+	id = "test.open_link",
+	title = "Open Link's File",
+	run = function()
+		Panel.open_link(session:peek(), open_path:peek(), nil, open_at:peek())
+	end,
+}
 -- A plugin's tab (the Git plugin's, from NIA_ZGX_DEV_PLUGINS), opened as
 -- its own rows open it (Panel.open_plugin_tab): for captures beside the
 -- panel's own tabs.

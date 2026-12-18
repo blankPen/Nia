@@ -1199,8 +1199,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		if split then
 			route.open_session(chat)
 		end
-		if panel and panel.open_file and home then
-			(panel.open_file :: any)(home, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+		if panel and home then
+			local open = panel.open_link or panel.open_file
+			if open then
+				open(home, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+			end
 		end
 	end
 	-- A passage quoted (its menu's Mention, or Attach): into its own draft.

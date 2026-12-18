@@ -216,10 +216,14 @@ local function Session(id: Id?): Node
 			ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
 			return
 		end
-		if panel and panel.open_file and id then
-			-- (Its line too, for the files pane to go to. One outside the
-			-- session's folder goes by its whole path: read-only there.)
-			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+		if panel and id then
+			-- (Each link its own tab. Its line too, for the files pane to go
+			-- to. One outside the session's folder goes by its whole path:
+			-- read-only, in a tab of its own without the tree.)
+			local open = panel.open_link or panel.open_file
+			if open then
+				open(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+			end
 		end
 	end
 	-- Watch the session the page is on, and let it go as the page goes.

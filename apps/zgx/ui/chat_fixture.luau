@@ -1945,6 +1945,8 @@ panel_stub.open_file = function(session: any, path: string, _project: any, at: a
 	local line = if type(at) == "table" and at.line then `:{at.line}` else ""
 	note(`open_file:{if type(session) == "table" then session.id else session}:{path}{line}`)
 end
+-- (Links take the panel's open_link; here it is the same stub, noted as `open_file:`.)
+panel_stub.open_link = panel_stub.open_file
 -- A terminal a chat mentions, opened in that chat's panel.
 panel_stub.open_terminal = function(session: any, id: string, device: string?)
 	note(`open_terminal:{if type(session) == "table" then session.id else session}:{id}:{device or "here"}`)
