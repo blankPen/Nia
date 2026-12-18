@@ -160,3 +160,41 @@ test("a scan that fails is said where it happened", function()
 	app:frames(20)
 	expect(app:tree(`role:dialog`):find("could not be read", 1, true)).never.to_be(nil)
 end)
+
+test("a scan still looking says so, and never reads as an empty list", function()
+	local app = open()
+	-- The engine answers after a wait, with the 97 worktrees a real device
+	-- has (46 clean, 22 holding local files, 29 blocked).
+	app:command("settings_stub.workspaces_delayed")
+	app:click(`{PAGE} >> role:button "Check workspaces"`)
+	app:frames(2)
+	-- While the engine is out looking, the panel says so; nothing to clean
+	-- is not claimed until the answer is in.
+	expect(app:tree(`role:dialog`):find("Scanning…", 1, true)).never.to_be(nil)
+	expect(app:has(`role:dialog >> "Nothing in this list."`)).to_be(false)
+	app:frames(40)
+	expect(app:has(`role:dialog >> "Nothing in this list."`)).to_be(false)
+	-- Every tab counts and lists what it holds, oldest first.
+	local scan = app:state("settings_workspaces_scan")
+	expect(#scan.candidates).to_be(97)
+	expect(app:tree(`role:dialog >> role:tab "No local content"`)).to_contain("46")
+	expect(app:tree(`role:dialog >> role:tab "Has local files"`)).to_contain("22")
+	expect(app:tree(`role:dialog >> role:tab "Can't delete"`)).to_contain("29")
+	expect(app:has(`role:dialog >> "swift-zeron"`)).to_be(true)
+	app:click(`role:dialog >> role:tab "Has local files"`)
+	app:frames(5)
+	expect(app:has(`role:dialog >> "calm-maple"`)).to_be(true)
+	app:click(`role:dialog >> role:tab "Can't delete"`)
+	app:frames(5)
+	expect(app:has(`role:dialog >> "device-attribution-missing"`)).to_be(true)
+	expect(app:has(`role:dialog >> "calm-maple"`)).to_be(false)
+	-- All of them there to pick from (a session running in one holds it back).
+	app:click(`role:dialog >> role:checkbox "all"`)
+	app:frames(5)
+	local picked = app:state("settings_workspaces_picked")
+	local n = 0
+	for _ in pairs(picked or {}) do
+		n += 1
+	end
+	expect(n).to_be(28)
+end)

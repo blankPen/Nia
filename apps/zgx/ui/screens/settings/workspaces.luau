@@ -410,6 +410,12 @@ local selected = ui.computed(function(): number
 	return n
 end)
 
+-- A scan in flight: no answer yet and nothing went wrong. Until it lands the
+-- list is not empty, it is not known yet, and the panel says so.
+local scanning = ui.computed(function(): boolean
+	return scan:get() == nil and scan_error:get() == nil
+end)
+
 -- A switch on one of the rules: it follows what the engine says, and a flip
 -- goes to it.
 local function rule_switch(rule: Rule): Node
@@ -1157,8 +1163,27 @@ local function panel_body(): Node
 			gap = "$space.1",
 			rows,
 		}),
+		-- While the engine is still looking, say that, rather than showing
+		-- the list as though it were empty.
+		ui.show(scanning, ui.row {
+			w_full = true,
+			items = "center",
+			justify = "center",
+			gap = "$space.2",
+			py = "$space.8",
+			ds.ProgressRing {
+				size = 14,
+				tone = "neutral",
+				label = ui.t("settings.workspaces.check.scanning"),
+			},
+			ui.text {
+				ui.t("settings.workspaces.check.scanning"),
+				text_size = "$font.size.sm",
+				color = "$text.secondary",
+			},
+		}),
 		ui.show(function(): boolean
-			return #visible:get() == 0
+			return not scanning:get() and #visible:get() == 0
 		end, ds.EmptyState {
 			icon = "inbox",
 			title = ui.t("settings.workspaces.check.empty"),

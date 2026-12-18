@@ -29,7 +29,8 @@ local relay_url = "http://127.0.0.1:28641"
 local relay_source = "default"
 local relay_reach = "relay"
 -- What the worktree cleanup answers: "full" (the two workspaces below),
--- "empty" (nothing to clean), or "fails" (the scan can't read the disk).
+-- "empty" (nothing to clean), "fails" (the scan can't read the disk), or
+-- "delayed" (a hundred-worktree scan that lands after a wait).
 local workspaces = ui.state("settings_stub_workspaces", "full")
 
 local function log(entry: string)
@@ -201,6 +202,24 @@ local answers: { [string]: (arg: any) -> any } = {
 		if m == "PreviewWorktreeCleanup" then
 			if workspaces:peek() == "fails" then
 				return settled(nil, "the worktrees directory could not be read")
+			end
+			if workspaces:peek() == "delayed" then
+				-- A real device's scan: every worktree read (97 of them,
+				-- in the shape the engine sends), answered after a wait.
+				local preview = {
+					scanned = 100,
+					candidates = require("./tests/fixtures/worktree_cleanup_candidates"),
+				}
+				local p = { done = false }
+				function p.after(self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
+					ui.after(500, function()
+						self.done = true
+						if ok then
+							ok(preview)
+						end
+					end)
+				end
+				return p
 			end
 			if workspaces:peek() == "empty" then
 				return settled({ scanned = 0, candidates = {} })
@@ -578,6 +597,13 @@ ui.command {
 	title = "The scan fails",
 	run = function()
 		workspaces:set("fails")
+	end,
+}
+ui.command {
+	id = "settings_stub.workspaces_delayed",
+	title = "The scan answers late, with every workspace",
+	run = function()
+		workspaces:set("delayed")
 	end,
 }
 ui.command {
