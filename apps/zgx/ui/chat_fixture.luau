@@ -1941,8 +1941,9 @@ ui.command {
 -- a line, one outside the chat's folder, one on the web), in a chat whose
 -- folder is /work/atlas; what opens a file there noted (`open_file:`).
 local panel_stub: any = (require :: any)("@app/screens/panel")
-panel_stub.open_file = function(session: any, path: string)
-	note(`open_file:{if type(session) == "table" then session.id else session}:{path}`)
+panel_stub.open_file = function(session: any, path: string, _project: any, at: any)
+	local line = if type(at) == "table" and at.line then `:{at.line}` else ""
+	note(`open_file:{if type(session) == "table" then session.id else session}:{path}{line}`)
 end
 -- A terminal a chat mentions, opened in that chat's panel.
 panel_stub.open_terminal = function(session: any, id: string, device: string?)
@@ -1990,6 +1991,14 @@ files_stub.reveal = function(target: any, path: string): any
 	note(`reveal:{target.chat}:{target.root}:{path}`)
 	return settled(nil)
 end
+files_stub.open_path = function(target: any, path: string): any
+	note(`open_path:{target.chat}:{path}`)
+	return settled(nil)
+end
+files_stub.reveal_path = function(target: any, path: string): any
+	note(`reveal_path:{target.chat}:{path}`)
+	return settled(nil)
+end
 -- A prompt that mentions an open terminal: its chip, and where clicking it
 -- opens that terminal (`open_terminal:`).
 ui.command {
@@ -2028,6 +2037,30 @@ ui.command {
 			text = reply,
 			model = "Opus",
 			at = "Sep 8, 1:50 PM",
+			copy = reply,
+			blocks = { { id = "t", kind = "text", text = reply } },
+		}
+	end,
+}
+-- A reply with paths and URLs in prose and inline code, and plain code
+-- that must stay code, in a chat whose folder is /work/atlas.
+ui.command {
+	id = "path_turn",
+	title = "A turn with paths and links in prose and code",
+	run = function()
+		local s = table.clone(store.session:peek() or {})
+		s.cwd = "/work/atlas"
+		store.session:set(s)
+		local reply = "The config is /Users/pz/.config/billion-context/billion-context.json and src/a.rs:10. "
+			.. "See `src/b.rs:12` and `https://github.com/blankPen/Nia/pull/99`, not `place()`, `foo.bar`, `$HOME/x` or `git branch`. "
+			.. "Also file:///tmp/notes.md#L3 and /etc/hosts.conf. "
+			.. "PR: https://github.com/zeronsh/example/pull/2."
+		store.messages:push {
+			id = "pa1",
+			role = "assistant",
+			text = reply,
+			model = "Opus",
+			at = "Sep 8, 1:51 PM",
 			copy = reply,
 			blocks = { { id = "t", kind = "text", text = reply } },
 		}

@@ -253,6 +253,16 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         { let allowed = crate::plugins::preview::refuse("files.open_external"); async move { allowed?; f.show(arg, false).await } }
     });
     let f = files.clone();
+    crate::plugins::app_async_action(&host, "files.open_path", move |arg| {
+        let f = f.clone();
+        async move { f.show_any(arg, false).await }
+    });
+    let f = files.clone();
+    crate::plugins::app_async_action(&host, "files.reveal_path", move |arg| {
+        let f = f.clone();
+        async move { f.show_any(arg, true).await }
+    });
+    let f = files.clone();
     crate::plugins::app_async_action(&host, "files.watch", move |arg| {
         let f = f.clone();
         async move {
@@ -1057,6 +1067,25 @@ impl Files {
         }
         let root = opt_text(target.field("root")).ok_or("This session's folder isn't known")?;
         let path = inside(Path::new(&root), &text(arg.field("path")))?;
+        let opened = if reveal { reveal_in_finder(&path) } else { open::that_detached(&path) };
+        opened.map_err(|error| error.to_string())?;
+        Ok(Value::Nil)
+    }
+
+    /// A file on this Mac by its whole path, outside the session's folder (a
+    /// reply's link to somewhere else): shown in Finder (`reveal`) or opened
+    /// in its app. Another device's can't be opened here.
+    async fn show_any(&self, arg: Value, reveal: bool) -> Result<Value, String> {
+        let target = arg.field("target").ok_or("no target")?;
+        if !self.is_local(target).await {
+            return Err("That file is on another device".into());
+        }
+        let raw = text(arg.field("path"));
+        let path = Path::new(&raw);
+        if !path.is_absolute() {
+            return Err("That path can't be used".into());
+        }
+        let path = path.canonicalize().map_err(|_| "That file isn't there any more".to_string())?;
         let opened = if reveal { reveal_in_finder(&path) } else { open::that_detached(&path) };
         opened.map_err(|error| error.to_string())?;
         Ok(Value::Nil)

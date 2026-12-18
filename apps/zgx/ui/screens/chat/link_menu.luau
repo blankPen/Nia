@@ -3,7 +3,7 @@
 --   a chat mentioned   Open, Copy link (its Nia link, `nia://open/…`)
 --   a file in its folder   Open, Reveal in Finder (the chat on this Mac),
 --                          Copy path (its whole path, on the chat's device)
---   a file outside it      Copy path
+--   a file outside it      Open, Reveal in Finder (this Mac), Copy path
 -- Anything else that isn't a file (a `#section`, a link still arriving) has
 -- none: the message's own menu shows.
 --
@@ -49,7 +49,22 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 		end
 		local path = r.path
 		if r.outside then
-			return Links.file { path = path }
+			-- (A file outside the session's folder: opened in its app on this
+			-- Mac, where it can be; another device's can only be copied.)
+			local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
+			return Links.file {
+				open = function()
+					open(target)
+				end,
+				reveal = if here and s
+					then function()
+						files.reveal_path({ chat = s.id, device = s.device }, path):after(function() end, function()
+							ds.toast.show { title = ui.t("files.workspace.not_revealed", { name = base_name(path), platform = ds.Locale.platform() }), tone = "danger" }
+						end)
+					end
+					else nil,
+				path = path,
+			}
 		end
 		local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
 		return Links.file {

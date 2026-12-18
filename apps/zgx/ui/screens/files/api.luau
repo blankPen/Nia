@@ -134,6 +134,16 @@ function M.open_external(target: Target, path: string): any
 	return ui.call("files.open_external", { target = target, path = path })
 end
 
+-- A file anywhere on this Mac (a reply's link outside the session's
+-- folder): opened in its app, or shown in Finder.
+function M.open_path(target: Target, path: string): any
+	return ui.call("files.open_path", { target = target, path = path })
+end
+
+function M.reveal_path(target: Target, path: string): any
+	return ui.call("files.reveal_path", { target = target, path = path })
+end
+
 -- `{ kept }`: whether that watch was running already (kept a moment after
 -- being let go of), every change since in its frames.
 function M.watch(key: string, target: Target): any

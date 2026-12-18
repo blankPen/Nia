@@ -1064,7 +1064,8 @@
       "copy_path": "Copy path",
       "reveal": "Reveal in {platform, select, linux {File Manager} windows {Explorer} other {Finder}}",
       "copied_link": "Link copied",
-      "link_not_ready": "This chat's link isn't ready yet"
+      "link_not_ready": "This chat's link isn't ready yet",
+      "file_elsewhere": "That file is on another device"
     },
     "emoji_picker": {
       "search": "Search emoji",
