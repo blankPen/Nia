@@ -105,6 +105,9 @@ export type Props = {
 	-- Where it shows (a transcript's list and its scroll): its rows built
 	-- only near the view (`Window`).
 	window: Window?,
+	-- A compact transcript (Settings): its groups and thoughts start folded
+	-- while it works too, unless the reader opened them.
+	compact: (() -> boolean)?,
 }
 
 -- A transcript's view, for a group windowed in it: `key` names the group
@@ -358,6 +361,8 @@ local GROUPS_CHOSEN = ui.state("activity_groups_chosen", {} :: { [string]: boole
 -- keeps its tail, the fade at the top; the user wanted one fold, faded at
 -- the foot, Nov 2 2026.)
 local THOUGHT_LINES = 4
+-- A compact transcript's thought: folded to its first line, even a short one.
+local THOUGHT_LINES_COMPACT = 1
 local THOUGHT_FADE = 1.5
 -- The button, and the room it takes under the words (folded, under their
 -- faded foot; open, under their last line).
@@ -430,11 +435,14 @@ local function thought_row(
 	below: () -> boolean,
 	writing: Writing?,
 	group: string?,
-	resized: ((size: { w: number, h: number }) -> ())?
+	resized: ((size: { w: number, h: number }) -> ())?,
+	compact: (() -> boolean)?
 ): Node
 	local id = now().id
 	local line = ui.theme.get("nia.prose.small.line") :: number
-	local folded_h = THOUGHT_LINES * line
+	local function folded_h(): number
+		return (if compact and compact() then THOUGHT_LINES_COMPACT else THOUGHT_LINES) * line
+	end
 	local body = ui.ref()
 	local function is_open(): boolean
 		return CALLS_OPEN:get()[id] == true
@@ -456,7 +464,7 @@ local function thought_row(
 	-- rounding); a ref reads 0 before its first layout, so a thought stands
 	-- open until measured, which for one that fits changes nothing.
 	local long = ui.computed(function(): boolean
-		return (body.height or 0) > folded_h + 0.5
+		return (body.height or 0) > folded_h() + 0.5
 	end)
 	local function folded(): boolean
 		return long:get() and not is_open()
@@ -474,9 +482,9 @@ local function thought_row(
 	-- opening overshoot and settle.
 	local function window(): number
 		if (body.height or 0) <= 0 and not is_open() then
-			return folded_h
+			return folded_h()
 		end
-		return if folded() then folded_h else 1e6
+		return if folded() then folded_h() else 1e6
 	end
 	-- Written and folded: the words shifted up so their latest line sits
 	-- at the window's foot.
@@ -487,7 +495,7 @@ local function thought_row(
 		if not folded() then
 			return { 0, 0 }
 		end
-		local px = line * THOUGHT_FADE
+		local px = math.min(line * THOUGHT_FADE, folded_h() * 0.6)
 		return { 0, px }
 	end
 	local function label(): string
@@ -645,11 +653,12 @@ local function row(
 	group: string?,
 	resized: ((size: { w: number, h: number }) -> ())?,
 	settled: boolean?,
-	pictures: ReplyPicture.Pictures?
+	pictures: ReplyPicture.Pictures?,
+	compact: (() -> boolean)?
 ): Node
 	local t = now()
 	if t.kind == "thought" then
-		return thought_row(now, below, writing, group, resized)
+		return thought_row(now, below, writing, group, resized, compact)
 	end
 	local function tint(): string
 		return if now().failed then "$danger" else "$text.secondary"
@@ -881,6 +890,11 @@ return ui.component(function(props: Props): Node
 		if c ~= nil then
 			return c
 		end
+		-- (A compact transcript folds its groups while they work too; the
+		-- reader's own choice, once made, holds.)
+		if props.compact and props.compact() then
+			return false
+		end
 		return live()
 	end
 	local opened = ui.computed(open)
@@ -958,7 +972,8 @@ return ui.component(function(props: Props): Node
 		-- opened, else its four lines folded before it knows it's long (its
 		-- button's room comes a frame on, as the words are measured).
 		local line = ui.theme.get("nia.prose.small.line") :: number
-		local first_folded = THOUGHT_LINES * line + (ROW - line)
+		local folded_lines = if props.compact and props.compact() then THOUGHT_LINES_COMPACT else THOUGHT_LINES
+		local first_folded = folded_lines * line + (ROW - line)
 		local function height_of(t: Tool): number
 			local h = MEASURED[`{own_key}:{t.id}`]
 			local open = CALLS_OPEN:peek()[t.id] == true
@@ -1018,7 +1033,7 @@ return ui.component(function(props: Props): Node
 					return place() < last_branch:get()
 				end, function(): boolean
 					return live() and place() == count:get()
-				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures)
+				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.compact)
 			end
 			-- (A call arriving joins as a row joining a `ui.each` does; the rest
 			-- are made as they come into view, as they were.)

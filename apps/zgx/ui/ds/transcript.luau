@@ -900,7 +900,7 @@ local function aside_blocks(id: string): { Block }
 end
 
 -- (`aside`: the reply's blocks are the host's, its runs said by its row.)
-local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?): Node
+local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?, compact: (() -> boolean)?): Node
 	local function block(b: Block, brow: State<Block>): Node
 		if b.kind == "tools" or b.kind == "work" then
 			return Activity {
@@ -922,6 +922,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				summary = function()
 					return brow:get().summary
 				end,
+				compact = compact,
 				body = if b.kind == "work"
 					then function(): Node
 						return ui.column {
@@ -929,7 +930,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 							pt = "$space.2",
 							blocks_of(function(): { Block }
 								return brow:get().blocks or {}
-							end, m, now, draft, view),
+							end, m, now, draft, view, nil, compact),
 						}
 					end
 					else nil,
@@ -1323,7 +1324,7 @@ local function reply(
 						return n.compact or {}
 					end
 					return n.blocks or {}
-				end, m, now, draft, view, kind == "runs")
+				end, m, now, draft, view, kind == "runs", compact)
 			end, { w_full = true, min_w = 0 })
 			elseif m.blocks ~= nil
 			then blocks_of(function(): { Block }
@@ -1332,7 +1333,7 @@ local function reply(
 					return n.compact
 				end
 				return n.blocks or {}
-			end, m, now, draft, view)
+			end, m, now, draft, view, nil, compact)
 			else ui.show(
 			function()
 				local tools = now().tools
@@ -1343,6 +1344,7 @@ local function reply(
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
 				thought = thought_of(m, now, draft),
+				compact = compact,
 				tools = function()
 					return now().tools or {}
 				end,
