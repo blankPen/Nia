@@ -590,6 +590,17 @@ local function opens(a: string): boolean
 	return string.match(a, "^https?://") ~= nil or string.match(a, "^mailto:") ~= nil
 end
 
+-- A web link's mark before its words: GitHub's own on github.com, the open
+-- web's globe elsewhere, in the accent's ink as the link's words are.
+local function link_icon(target: string): { [string]: any }
+	local host = string.match(target, "^https?://([^/?#]+)") or ""
+	host = string.lower((string.gsub(host, "^www%.", "")))
+	local src = if host == "github.com" or string.match(host, "%.github%.com$")
+		then "assets/icons/github-mark.svg"
+		else "assets/icons/ui/global.svg"
+	return { src = src, size = 13, gap = 3, tint = "$accent" }
+end
+
 -- A chip's look: its pill hugs its name with corner 5, and its icon well
 -- (13px icon + 2pt pad = 17pt square, concentric corner 3) sits with equal
 -- 2pt spacing on left, top, bottom, and between the well and the label.
@@ -749,6 +760,9 @@ end
 local URL = "https?://[%w%-%._~:/%?#%[%]@!%$&'%(%)%*%+,;=%%]+"
 local function trimmed(url: string): string
 	while true do
+		if #url == 0 then
+			return url
+		end
 		local last = string.sub(url, -1)
 		if string.find(".,;:!?'\"", last, 1, true) then
 			url = string.sub(url, 1, -2)
@@ -812,6 +826,135 @@ local function autolinked(list: { MarkdownRun }): { MarkdownRun }
 	return out or list
 end
 
+-- A web address alone as inline code (`https://…`, `mailto:…`): a link of
+-- its own, its code wash kept.
+local function codelinked(list: { MarkdownRun }): { MarkdownRun }
+	local out: { MarkdownRun }? = nil
+	for i, r in list do
+		if r.c and not r.a and type(r.x) == "string" and (string.match(r.x, "^https?://%S+$") or string.match(r.x, "^mailto:%S+$")) then
+			if not out then
+				out = table.move(list, 1, i - 1, 1, {})
+			end
+			local link = table.clone(r)
+			link.a = r.x
+			table.insert(out, link)
+		elseif out then
+			table.insert(out, r)
+		end
+	end
+	return out or list
+end
+
+-- A file path written bare in a run's words, or as inline code: a link of
+-- its own (the page opens it where it opens a file link). A path has a
+-- `/`, a file name with a dot, and no `.`/`..` step; a line or column after
+-- it (`:12`, `:12:5`, `:12-20`, `#L12`) goes with it. Shell variables,
+-- dotted names without a `/` and commands stay as they are.
+local PATH = "[%w%-%._~/@%+%%:#]+"
+local function path_of(token: string): string?
+	local path = trimmed(token)
+	if #path == 0 or string.sub(path, -1) == "/" then
+		return nil
+	end
+	local rest = path
+	local file_url = string.match(path, "^file://") ~= nil
+	if file_url then
+		rest = string.sub(path, 8)
+		if string.sub(rest, 1, 1) ~= "/" or string.sub(rest, 1, 2) == "//" or #rest < 2 then
+			return nil
+		end
+	elseif string.find(rest, "://", 1, true) then
+		return nil
+	end
+	local bare = string.gsub(rest, "#L%d[%w%-:]*$", "")
+	bare = string.gsub(bare, ":%d[%d%-:]*$", "")
+	if string.find(bare, ":", 1, true) or string.find(bare, "#", 1, true) then
+		return nil
+	end
+	local name = string.match(bare, "([^/]+)$") or ""
+	if name == "" or name == "." or name == ".." or string.sub(name, -1) == "." then
+		return nil
+	end
+	if not file_url and (not string.find(bare, "/", 1, true) or not string.find(name, ".", 2, true)) then
+		return nil
+	end
+	for part in string.gmatch(bare, "[^/]+") do
+		if part == "." or part == ".." then
+			return nil
+		end
+	end
+	return path
+end
+local function path_linked(list: { MarkdownRun }, ctx: Ctx?): { MarkdownRun }
+	if not (ctx and ctx.open) then
+		return list
+	end
+	local out: { MarkdownRun }? = nil
+	for i, r in list do
+		local pieces: { MarkdownRun }? = nil
+		if not r.a and not r.img and not (r :: any).attached and type(r.x) == "string" and string.find(r.x, "/", 1, true) then
+			if r.c then
+				-- (Inline code: the whole of it, as written.)
+				local path = path_of(r.x)
+				if path and path == r.x then
+					local link = table.clone(r)
+					link.a = path
+					;(link :: any).f = true
+					pieces = { link }
+				end
+			else
+				pieces = {}
+				local at, copied = 1, 1
+				while true do
+					local s, e = string.find(r.x, PATH, at)
+					if not s then
+						break
+					end
+					local before = if s > 1 then string.sub(r.x, s - 1, s - 1) else ""
+					local after = string.sub(r.x, (e :: number) + 1, (e :: number) + 1)
+					local path = if not string.match(before, "[%w%$%./_%-=@]") and not string.match(after, "[%w%./_%-]")
+						then path_of(string.sub(r.x, s, e :: number))
+						else nil
+					if path then
+						if s > copied then
+							local plain = table.clone(r)
+							plain.x = string.sub(r.x, copied, s - 1)
+							table.insert(pieces :: any, plain)
+						end
+						local link = table.clone(r)
+						link.x = path
+						link.a = path
+						;(link :: any).f = true
+						table.insert(pieces :: any, link)
+						copied = s + #path
+						at = copied
+					else
+						at = (e :: number) + 1
+					end
+				end
+				if #(pieces :: any) == 0 then
+					pieces = nil
+				elseif copied <= #r.x then
+					local rest = table.clone(r)
+					rest.x = string.sub(r.x, copied)
+					table.insert(pieces :: any, rest)
+				end
+			end
+		end
+		if pieces and not out then
+			out = table.move(list, 1, i - 1, 1, {})
+		end
+		if out then
+			if pieces then
+				table.move(pieces, 1, #pieces, #out + 1, out)
+			else
+				table.insert(out, r)
+			end
+		end
+	end
+	return out or list
+end
+
 -- Sentinel href emitted by zgx's streaming mender while a link URL is still
 -- arriving: styled as a link, never clickable and never resolved as a chip.
 local PENDING_LINK = "zgx:pending-link"
@@ -819,7 +962,7 @@ local PENDING_LINK = "zgx:pending-link"
 -- A paragraph's runs as one paragraph of spans; `style` sets the
 -- paragraph's own (a heading's size, a quote's ink).
 local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?): Node
-	list = attached_runs(autolinked(list), ctx)
+	list = path_linked(attached_runs(codelinked(autolinked(list)), ctx), ctx)
 	local size, line = size_of(ctx)
 	local props: { [any]: any } = {
 		wrap = true,
@@ -970,20 +1113,36 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			-- A skill's chip, by its name (opening nothing, as a picked one).
 			invocation_chip(span, "$" .. chip.skill)
 		elseif r.a then
-			-- (Its ink the accent with "Accent colour throughout", as the
-			-- shipping app's; else the text's own.)
-			span.color = accented_ink(span.color)
-			span.underline = true
-			span.underline_offset = 4
-			span.hover = { underline = true, color = "$accent" }
+			local file = (r :: any).f == true or (chip ~= nil and chip.file == true)
+			if opens(r.a) then
+				-- (A web link: the accent's ink with its site's mark before its
+				-- words; underlined as the pointer comes over it. Inline code
+				-- keeps its wash.)
+				span.color = "$accent"
+				span.underline = nil
+				span.underline_offset = nil
+				span.hover = { underline = true, color = "$accent" }
+				span.icon = link_icon(r.a)
+			else
+				-- (Its ink the accent with "Accent colour throughout", as the
+				-- shipping app's; else the text's own.)
+				span.color = accented_ink(span.color)
+				span.underline = true
+				span.underline_offset = 4
+				span.hover = { underline = true, color = "$accent" }
+			end
 			if not pending then
 				if
 					string.match(r.a, "^nia%-file:")
 					or string.match(r.a, "^nia%-chat:")
 					or string.match(r.a, "^nia%-terminal:")
-					or (chip and chip.file)
+					or file
 				then
 					mention_chip(span, r.a, r.x)
+					if file then
+						-- (A file chip answers the pointer: its name takes the accent.)
+						span.hover = { color = "$accent" }
+					end
 				end
 				local target = r.a
 				local open = if ctx then ctx.open else nil

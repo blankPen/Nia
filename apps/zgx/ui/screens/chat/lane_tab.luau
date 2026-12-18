@@ -22,6 +22,7 @@ local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
+local files = require("@app/screens/files/api")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local boundary = require("@app/screens/shell/boundary")
@@ -1170,6 +1171,20 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
 		local panel: any = boundary.load("@app/screens/panel")
 		local home = home_session()
+		if r and r.outside then
+			-- (A file outside the session's folder: opened on this Mac in its
+			-- app; another device's, or one that can't be, says so.)
+			local name = string.match(r.path, "([^/]+)/?$") or r.path
+			local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
+			if here and s then
+				files.open_path({ chat = s.id, device = s.device }, r.path):after(function() end, function()
+					ds.toast.show { title = ui.t("files.workspace.not_opened", { name = name }), tone = "danger" }
+				end)
+			else
+				ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
+			end
+			return
+		end
 		-- (A split's pane: focused, so its panel, where the file opens, shows.)
 		if split and r and not r.outside then
 			route.open_session(chat)

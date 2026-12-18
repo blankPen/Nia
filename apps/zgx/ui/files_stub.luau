@@ -250,6 +250,14 @@ stub.open_external = function(_target: api.Target, path: string): any
 	note(`open_external:{path}`)
 	return settle(nil)
 end
+stub.open_path = function(_target: api.Target, path: string): any
+	note(`open_path:{path}`)
+	return settle(nil)
+end
+stub.reveal_path = function(_target: api.Target, path: string): any
+	note(`reveal_path:{path}`)
+	return settle(nil)
+end
 stub.search = function(_target: api.Target, query: string): any
 	note(`search:{query}`)
 	local found: { { path: string, dir: boolean } } = {}

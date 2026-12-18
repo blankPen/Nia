@@ -23,6 +23,7 @@ local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
+local files = require("@app/screens/files/api")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
@@ -191,6 +192,20 @@ local function Session(id: Id?): Node
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
 		local panel: any = boundary.load("@app/screens/panel")
 		local id = which()
+		if r and r.outside then
+			-- (A file outside the session's folder: opened on this Mac in its
+			-- app; another device's, or one that can't be, says so.)
+			local name = string.match(r.path, "([^/]+)/?$") or r.path
+			local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
+			if here and s then
+				files.open_path({ chat = s.id, device = s.device }, r.path):after(function() end, function()
+					ds.toast.show { title = ui.t("files.workspace.not_opened", { name = name }), tone = "danger" }
+				end)
+			else
+				ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
+			end
+			return
+		end
 		if r and not r.outside and panel and panel.open_file and id then
 			-- (Its line too, for the files pane to go to.)
 			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
