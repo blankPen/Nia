@@ -1080,7 +1080,8 @@ impl Files {
         if !self.is_local(target).await {
             return Err("That file is on another device".into());
         }
-        let path = Path::new(&text(arg.field("path")));
+        let raw = text(arg.field("path"));
+        let path = Path::new(&raw);
         if !path.is_absolute() {
             return Err("That path can't be used".into());
         }
