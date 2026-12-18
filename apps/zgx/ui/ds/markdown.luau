@@ -107,7 +107,8 @@ export type Props = {
 	image_size: ((src: string) -> (number?, number?))?,
 	-- A link that isn't the web's (a path in the document's folder, `#a`):
 	-- what opens it, or nil to leave it styled only.
-	open: ((target: string) -> ())?,
+	-- `external`: the system's own app (a Command-click on a file, or its menu).
+	open: ((target: string, external: boolean?) -> ())?,
 	-- A link's context menu where it isn't the web's (a file, a chat): its
 	-- entries (ds/links `file`, `chat`), asked as the menu opens; nil for
 	-- the kind's own (a web link's: Open, the other place, Copy link; any
@@ -471,7 +472,8 @@ type Ctx = {
 	veil_seed: boolean?,
 	image: ((src: string) -> string?)?,
 	image_size: ((src: string) -> (number?, number?))?,
-	open: ((target: string) -> ())?,
+	-- `external`: the system's own app (a Command-click on a file, or its menu).
+	open: ((target: string, external: boolean?) -> ())?,
 	link_menu: ((target: string) -> { Links.Entry }?)?,
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
@@ -1161,8 +1163,9 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 					-- (Its click handled here, so a web address doesn't open
 					-- outside as well; zgx opens no other scheme.)
 					span.href = target
-					span.on_click = function(): boolean
-						open(target)
+					span.on_click = function(keys: any): boolean
+						-- (Command-click opens a file with the system's app.)
+						open(target, keys ~= nil and keys.cmd == true)
 						return true
 					end
 				end

@@ -7,7 +7,9 @@
 
 local function setup(): any
 	local app = mount("chat_fixture.luau")
-	app:resize(900, 700)
+	-- (Wide enough that the session overview beside the transcript covers no
+	-- link of the turn.)
+	app:resize(1400, 1100)
 	app:command("go_s2")
 	app:frames(30)
 	app:command("set_links")
@@ -184,10 +186,11 @@ test("external links bypass an internal opener, including pull requests", functi
 	expect(app:error()).to_be(nil)
 end)
 
-test("a file link: Open, Reveal in Finder on this computer, Copy path", function()
+test("a file link: Open, Open in default app, Reveal in Finder on this computer, Copy path", function()
 	local app = setup()
 	menu(app, 'role:link "the parser"')
 	expect(shows(app, "Open")).to_be(true)
+	expect(shows(app, "Open in default app")).to_be(true)
 	expect(shows(app, "Reveal in Finder")).to_be(true)
 	expect(shows(app, "Copy link")).to_be(false)
 	pick(app, "Copy path")
@@ -198,31 +201,41 @@ test("a file link: Open, Reveal in Finder on this computer, Copy path", function
 	menu(app, 'role:link "the parser"')
 	pick(app, "Open")
 	expect(app:state("calls")).to_contain("open_file:s2:src/parse.rs")
+	menu(app, 'role:link "the parser"')
+	pick(app, "Open in default app")
+	expect(app:state("calls")).to_contain("open_external:s2:src/parse.rs")
 	-- A prompt's file mention, the same.
 	menu(app, 'role:link ~"chat.rs"')
 	pick(app, "Copy path")
 	expect(app:clipboard()).to_be("/work/atlas/src/chat.rs")
-	-- Outside the chat's folder: opened on this computer, in its app.
+	-- Outside the chat's folder: in the panel by its whole path, or in its
+	-- app from the menu, revealed in Finder, copied.
 	menu(app, 'role:link "this one"')
 	expect(shows(app, "Copy path")).to_be(true)
 	expect(shows(app, "Open")).to_be(true)
+	expect(shows(app, "Open in default app")).to_be(true)
 	expect(shows(app, "Reveal in Finder")).to_be(true)
 	pick(app, "Reveal in Finder")
 	expect(app:state("calls")).to_contain("reveal_path:s2:/etc/hosts.conf")
 	menu(app, 'role:link "this one"')
 	pick(app, "Open")
+	expect(app:state("calls")).to_contain("open_file:s2:/etc/hosts.conf")
+	menu(app, 'role:link "this one"')
+	pick(app, "Open in default app")
 	expect(app:state("calls")).to_contain("open_path:s2:/etc/hosts.conf")
 	shut(app)
-	-- On another device: no Finder to show it in.
+	-- On another device: no Finder to show it in, nor this Mac's app to open it.
 	app:command("session_on_box")
 	app:frames(10)
 	menu(app, 'role:link "the parser"')
 	expect(shows(app, "Open")).to_be(true)
+	expect(shows(app, "Open in default app")).to_be(false)
 	expect(shows(app, "Reveal in Finder")).to_be(false)
 	expect(shows(app, "Copy path")).to_be(true)
 	shut(app)
 	menu(app, 'role:link "this one"')
 	expect(shows(app, "Open")).to_be(true)
+	expect(shows(app, "Open in default app")).to_be(false)
 	expect(shows(app, "Reveal in Finder")).to_be(false)
 	expect(shows(app, "Copy path")).to_be(true)
 	expect(app:error()).to_be(nil)

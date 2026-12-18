@@ -638,6 +638,10 @@ local function bump(w: Workspace)
 end
 
 local function absolute(w: Workspace, path: string): string?
+	-- (One outside the folder goes by its whole path already.)
+	if string.sub(path, 1, 1) == "/" then
+		return path
+	end
 	return if w.target.root then `{w.target.root}/{path}` else nil
 end
 

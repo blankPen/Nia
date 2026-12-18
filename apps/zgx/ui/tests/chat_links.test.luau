@@ -128,7 +128,9 @@ end)
 
 test("a reply's file links and a prompt's mention open in the session's panel", function()
 	local app = mount("chat_fixture.luau")
-	app:resize(900, 700)
+	-- (Wide enough that the session overview beside the transcript covers no
+	-- link of the turn.)
+	app:resize(1400, 1100)
 	app:command("go_s2")
 	app:frames(30)
 	app:command("link_turn")
@@ -136,14 +138,14 @@ test("a reply's file links and a prompt's mention open in the session's panel", 
 	app:click('role:link "the parser"')
 	app:click('role:link "the host"')
 	app:click('role:link ~"chat.rs"')
-	-- Outside the chat's folder: styled, opening nothing.
+	-- Outside the chat's folder: still the panel's file view, read-only.
 	app:click('role:link "this one"')
 	app:frames(5)
 	local calls = app:state("calls")
 	expect(calls).to_contain("open_file:s2:src/parse.rs")
 	expect(calls).to_contain("open_file:s2:src/main.rs")
 	expect(calls).to_contain("open_file:s2:src/chat.rs")
-	expect(calls).never.to_contain("hosts.conf")
+	expect(calls).to_contain("open_file:s2:/etc/hosts.conf")
 	-- A web address written bare (here in bold) is a link too, the full
 	-- stop after it left out.
 	expect(app:has('role:link "https://github.com/zeronsh/example/pull/1"')).to_be(true)

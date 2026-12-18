@@ -1995,6 +1995,10 @@ files_stub.open_path = function(target: any, path: string): any
 	note(`open_path:{target.chat}:{path}`)
 	return settled(nil)
 end
+files_stub.open_external = function(target: any, path: string): any
+	note(`open_external:{target.chat}:{path}`)
+	return settled(nil)
+end
 files_stub.reveal_path = function(target: any, path: string): any
 	note(`reveal_path:{target.chat}:{path}`)
 	return settled(nil)
