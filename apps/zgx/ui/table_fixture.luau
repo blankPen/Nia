@@ -79,6 +79,15 @@ local TABLES: { [string]: string } = {
 | Scroll | `application.rs::ScrollResampler::push_wheel_with_a_very_long_name_that_cannot_wrap::and_goes_on_past_any_reply_width::as_generated_code_does` |
 | Theme | `ds/tokens.luau` |
 ]],
+	-- Four columns with long unbreakable names beside prose, wider than the
+	-- reply: the grid takes its least width and scrolls sideways.
+	wide = [[
+| issueId | Where | Said | Answer |
+|---|---|---|---|
+| 5721 | trade-order-center `MerchantCustomerQueryUnitApiImpl.java:245-246` | Payment records don't skip the ABANDON state, so it may throw "more than one usedGovSubsidyType" | No payment state check needed |
+| 6433 | colorful-price-union `MetricBuyerPriceExplainExprSdkHandler.java:149-150` | The tax fallback here contradicts the parent's finalPrice == biddingPrice - discountTotal, and the taxed expression is dropped | Fallbacks on two different levels |
+| 5399 | commodity-misccenter `HomoOdpsActionFspuFoldSplitBidHandler.java:161-166` | With the switch off by default, step1's null return counts as failure and logs an error with a failed metric | Compatible here: only metric after propertyConsistentSplitService.split rules |
+]],
 }
 
 -- `ui.table` in a visual (ds/data_table), whose columns share the width.
@@ -159,6 +168,7 @@ return ui.column {
 			shown("code"),
 			shown("said"),
 			shown("loose"),
+			shown("wide"),
 			ui.show(function(): boolean
 				return only:get() == "all" or only:get() == "data"
 			end, ui.column {
