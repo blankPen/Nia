@@ -4,7 +4,9 @@
 
 test("a web link in a reply goes to the app's opener once one is set", function()
 	local app = mount("chat_fixture.luau")
-	app:resize(900, 700)
+	-- (Wide enough that the session overview beside the transcript covers no
+	-- link of the turn.)
+	app:resize(1400, 1100)
 	app:command("go_s2")
 	app:frames(30)
 	app:command("set_opener")

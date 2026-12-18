@@ -1147,7 +1147,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		local s = route.session:peek()
 		return if s then s.id else nil
 	end
-	local function open_link(target: string)
+	local function open_link(target: string, external: boolean?)
 		local other = string.match(target, "^nia%-chat:([%w%-_]+)$")
 		if other then
 			route.open_session(other)
@@ -1169,27 +1169,37 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end
 		local s = view.session:peek()
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
+		if not r then
+			return
+		end
 		local panel: any = boundary.load("@app/screens/panel")
 		local home = home_session()
-		if r and r.outside then
-			-- (A file outside the session's folder: opened on this Mac in its
-			-- app; another device's, or one that can't be, says so.)
-			local name = string.match(r.path, "([^/]+)/?$") or r.path
-			local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
-			if here and s then
-				files.open_path({ chat = s.id, device = s.device }, r.path):after(function() end, function()
-					ds.toast.show { title = ui.t("files.workspace.not_opened", { name = name }), tone = "danger" }
-				end)
-			else
+		local name = string.match(r.path, "([^/]+)/?$") or r.path
+		local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
+		if external then
+			-- (Command-click or the menu: opened with the system's own app on
+			-- this Mac; another device's, or one that can't be, says so.)
+			if not (here and s) then
 				ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
+				return
 			end
+			local opening = if r.outside
+				then files.open_path({ chat = s.id, device = s.device }, r.path)
+				else files.open_external({ chat = s.id, device = s.device, root = s.cwd }, r.path)
+			opening:after(function() end, function()
+				ds.toast.show { title = ui.t("files.workspace.not_opened", { name = name }), tone = "danger" }
+			end)
+			return
+		end
+		if r.outside and not here then
+			ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
 			return
 		end
 		-- (A split's pane: focused, so its panel, where the file opens, shows.)
-		if split and r and not r.outside then
+		if split then
 			route.open_session(chat)
 		end
-		if r and not r.outside and panel and panel.open_file and home then
+		if panel and panel.open_file and home then
 			(panel.open_file :: any)(home, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
 		end
 	end

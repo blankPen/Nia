@@ -1065,7 +1065,8 @@
       "reveal": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "copied_link": "已拷贝链接",
       "link_not_ready": "此聊天的链接尚未就绪",
-      "file_elsewhere": "该文件在另一台设备上"
+      "file_elsewhere": "该文件在另一台设备上",
+      "open_default": "用默认应用打开"
     },
     "emoji_picker": {
       "search": "搜索表情",

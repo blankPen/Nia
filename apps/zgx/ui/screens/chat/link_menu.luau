@@ -1,9 +1,11 @@
 -- A chat's links' context menus where they aren't the web's (ds/markdown's
 -- `link_menu`; ds/links makes the entries):
 --   a chat mentioned   Open, Copy link (its Nia link, `nia://open/…`)
---   a file in its folder   Open, Reveal in Finder (the chat on this Mac),
---                          Copy path (its whole path, on the chat's device)
---   a file outside it      Open, Reveal in Finder (this Mac), Copy path
+--   a file in its folder   Open, Open in default app (the chat on this Mac),
+--                          Reveal in Finder (this Mac), Copy path (its whole
+--                          path, on the chat's device)
+--   a file outside it      Open, Open in default app (this Mac), Reveal in
+--                          Finder (this Mac), Copy path
 -- Anything else that isn't a file (a `#section`, a link still arriving) has
 -- none: the message's own menu shows.
 --
@@ -49,13 +51,19 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 		end
 		local path = r.path
 		if r.outside then
-			-- (A file outside the session's folder: opened in its app on this
-			-- Mac, where it can be; another device's can only be copied.)
+			-- (A file outside the session's folder: opens in the panel on this
+			-- Mac, read-only; with the system's app from the menu. Another
+			-- device's can only be copied.)
 			local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
 			return Links.file {
 				open = function()
 					open(target)
 				end,
+				open_default = if here and s
+					then function()
+						open(target, true)
+					end
+					else nil,
 				reveal = if here and s
 					then function()
 						files.reveal_path({ chat = s.id, device = s.device }, path):after(function() end, function()
@@ -71,6 +79,11 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 			open = function()
 				open(target)
 			end,
+			open_default = if here and s
+				then function()
+					open(target, true)
+				end
+				else nil,
 			reveal = if here and s and cwd
 				then function()
 					files.reveal({ chat = s.id, device = s.device, root = cwd }, path):after(function() end, function()
