@@ -42,6 +42,11 @@ test("web links open where they point, in prose and in inline code", function()
 	expect(app:has('role:link ~"foo.bar"')).to_be(false)
 	expect(app:has('role:link ~"HOME/x"')).to_be(false)
 	expect(app:has('role:link ~"git branch"')).to_be(false)
+	-- A command with arguments in inline code stays code; in prose only the
+	-- script itself is linked.
+	expect(app:has('role:link "scripts/dev.sh zgx-check-test"')).to_be(false)
+	expect(app:has('role:link ~"zgx-check-test"')).to_be(false)
+	expect(app:has('~"scripts/dev.sh zgx-check-test"')).to_be(true)
 	expect(app:has('~"place()"')).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
@@ -64,6 +69,10 @@ test("file paths in prose and inline code open at their line", function()
 	app:click('role:link "/Users/pz/.config/billion-context/billion-context.json"')
 	app:frames(5)
 	expect(app:state("calls")).to_contain("open_file:s2:/Users/pz/.config/billion-context/billion-context.json")
+	-- A bare script path in prose links only the path, not its arguments.
+	app:click('role:link "scripts/dev.sh"')
+	app:frames(5)
+	expect(app:state("calls")).to_contain("open_file:s2:scripts/dev.sh")
 	expect(app:error()).to_be_nil()
 end)
 

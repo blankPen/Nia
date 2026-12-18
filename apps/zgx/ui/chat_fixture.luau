@@ -2060,6 +2060,7 @@ ui.command {
 		local reply = "The config is /Users/pz/.config/billion-context/billion-context.json and src/a.rs:10. "
 			.. "See `src/b.rs:12` and `https://github.com/blankPen/Nia/pull/99`, not `place()`, `foo.bar`, `$HOME/x` or `git branch`. "
 			.. "Also file:///tmp/notes.md#L3 and /etc/hosts.conf. "
+			.. "Run `scripts/dev.sh zgx-check-test` or scripts/dev.sh zgx-check-test. "
 			.. "PR: https://github.com/zeronsh/example/pull/2."
 		store.messages:push {
 			id = "pa1",
