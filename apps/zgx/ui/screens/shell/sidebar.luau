@@ -481,6 +481,13 @@ route.narrowed_project(function(): string?
 	return nil
 end)
 
+-- (The palette's project result narrows the list to it and shows the
+-- filter, as the filter's own pick does.)
+route.open_project_in_sidebar(function(id: string)
+	shared.details.project_filter:set(true)
+	shared.project:set(id)
+end)
+
 -- The projects' groups, with no sessions yet: one for each repository,
 -- whichever device its clones are on (it stands where the first of them
 -- does, and reads as the oldest of them), then the chats in none; and each

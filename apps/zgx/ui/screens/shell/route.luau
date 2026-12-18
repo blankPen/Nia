@@ -441,6 +441,23 @@ function M.open_session(id: string)
 	end)
 end
 
+-- Opens a project in the sidebar: narrows the list to it (the sidebar's
+-- own filter), and comes home. The palette's project rows do this. The
+-- sidebar registers the narrowing (it requires this module, so this one
+-- can't require it back).
+local show_in_sidebar: ((id: string) -> ())? = nil
+function M.open_project_in_sidebar(show: (id: string) -> ())
+	show_in_sidebar = show
+end
+function M.open_project(id: string)
+	if show_in_sidebar then
+		show_in_sidebar(id)
+	end
+	if at().name ~= "home" then
+		go("home")
+	end
+end
+
 -- Launched (not the scripts reloaded), it starts where it was left (see
 -- `kept`), and once the chats have come, settles: a session left open
 -- that's still there stays open; one archived or gone since, and a first

@@ -60,6 +60,11 @@
 //!                                  the conversation's document)
 //!   sessions.collapse({ id, collapsed }) (an action)
 //!                                  a section of yours folded, on every device
+//!   sessions.search_content({ query, limit? })
+//!                                  this device's saved transcripts matching a
+//!                                  query: { matches = { { chat_id, title,
+//!                                  message_id, role, snippet, ranges = { { from,
+//!                                  to } }, created_at } }, truncated }
 
 use std::{
     cell::{Cell, RefCell},
@@ -922,6 +927,58 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             }
             a.mutate(params).await.map_err(String::from)
         } }
+    });
+    // Session content search for the palette: matches in this device's
+    // saved transcripts, the snippet and its byte ranges as the scripts
+    // read them (files.rs's content_matches is the same shape).
+    crate::plugins::app_async_action(&host, "sessions.search_content", move |args| {
+        let query = args.field("query").map(text).unwrap_or_default();
+        let limit = args
+            .field("limit")
+            .and_then(|v| v.as_f64())
+            .map(|n| (n.max(1.0) as u64).min(500));
+        async move {
+            let mut params = json!({ "query": query });
+            if let Some(limit) = limit {
+                params["limit"] = json!(limit);
+            }
+            let found = engine::get()
+                .call("SearchSessionContent", params)
+                .await
+                .map_err(|error| fail(&error).to_string())?;
+            let matches = found["matches"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|m| {
+                    let ranges = m["ranges"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|r| {
+                            let (a, b) = (r.get(0)?.as_u64()?, r.get(1)?.as_u64()?);
+                            Some(Value::record([
+                                ("from", Value::Num(a as f64)),
+                                ("to", Value::Num(b as f64)),
+                            ]))
+                        })
+                        .collect::<Vec<_>>();
+                    Value::record([
+                        ("chat_id", Value::from(m["chatId"].as_str().unwrap_or(""))),
+                        ("title", Value::from(m["title"].as_str().unwrap_or(""))),
+                        ("message_id", Value::from(m["messageId"].as_str().unwrap_or(""))),
+                        ("role", Value::from(m["role"].as_str().unwrap_or(""))),
+                        ("snippet", Value::from(m["snippet"].as_str().unwrap_or(""))),
+                        ("ranges", Value::List(ranges.into())),
+                        ("created_at", Value::Num(m["createdAt"].as_f64().unwrap_or(0.0))),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            Ok(Value::record([
+                ("matches", Value::List(matches.into())),
+                ("truncated", Value::Bool(found["truncated"].as_bool().unwrap_or(false))),
+            ]))
+        }
     });
     // Another of your devices removed from the account (`RemoveDevice`): its
     // chats and projects stay. Refused, in a word the page says plainly: this

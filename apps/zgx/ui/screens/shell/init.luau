@@ -188,6 +188,13 @@ return function(): Node
 		view.palette_start:set(nil)
 		view.palette:set(true)
 	end
+	-- ⌘⇧F: the same card, its scope moved to what's in the files (and the
+	-- sessions' words about it).
+	runs["shell.search_content"] = function()
+		view.palette_scope:set("content")
+		view.palette_start:set(nil)
+		view.palette:set(true)
+	end
 	-- ⌃⌘F: macOS's own full screen, in or out (the host's `window.full_screen`;
 	-- the window's word on it is what it toggles from).
 	runs["shell.full_screen"] = function()

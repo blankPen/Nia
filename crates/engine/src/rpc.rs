@@ -2884,6 +2884,7 @@ fn forwardable(method: &str) -> bool {
             | methods::SEARCH_WORKSPACE_FILES
             | methods::WARM_WORKSPACE_SEARCH
             | methods::SEARCH_WORKSPACE_CONTENT
+            | methods::SEARCH_SESSION_CONTENT
             | methods::READ_WORKSPACE_IMAGE
             | methods::READ_WORKSPACE_FILE
             | methods::DELETE_WORKSPACE_ENTRY
@@ -6363,6 +6364,42 @@ impl RpcService for EngineRpc {
                 .map_err(RpcError::from)?;
                 RpcReply::value(&result)
             }
+            methods::SEARCH_SESSION_CONTENT => {
+                let request: nia_proto::SearchSessionContentRequest = parse_params(params)?;
+                let query = request.query;
+                if query.trim().is_empty() {
+                    return Err(RpcError::Failed("query must not be empty".into()));
+                }
+                if query.chars().count() > crate::session_search::MAX_QUERY_CHARS {
+                    return Err(RpcError::Failed(
+                        "query must not exceed 256 characters".into(),
+                    ));
+                }
+                let limit = usize::from(
+                    request
+                        .limit
+                        .unwrap_or(crate::session_search::DEFAULT_LIMIT)
+                        .clamp(1, crate::session_search::MAX_LIMIT),
+                );
+                // Only this device's chats: their transcripts are the ones
+                // saved here (a peer's are searched on the peer).
+                let device = self.workspace.device_id().to_string();
+                let chats: Vec<(String, String)> = self
+                    .workspace
+                    .read_chats()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .into_iter()
+                    .filter(|chat| chat.device_id == device)
+                    .map(|chat| (chat.id, chat.title.unwrap_or_default()))
+                    .collect();
+                let store = self.doc_host.store().clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::session_search::search_chats(&store, &chats, &query, limit)
+                })
+                .await
+                .map_err(|_| RpcError::Failed("session content search failed".into()))?;
+                RpcReply::value(&result)
+            }
             methods::WARM_WORKSPACE_SEARCH => {
                 let request: nia_proto::WarmWorkspaceSearchRequest = parse_params(params)?;
                 let result = tokio::time::timeout(
@@ -7931,6 +7968,8 @@ mod tests {
         assert!(!is_stream_method(methods::WARM_WORKSPACE_SEARCH));
         assert!(forwardable(methods::SEARCH_WORKSPACE_CONTENT));
         assert!(!is_stream_method(methods::SEARCH_WORKSPACE_CONTENT));
+        assert!(forwardable(methods::SEARCH_SESSION_CONTENT));
+        assert!(!is_stream_method(methods::SEARCH_SESSION_CONTENT));
         assert!(forwardable(methods::SEARCH_HOME_FOLDERS));
         assert!(forwardable(methods::RELEASE_HOME_FOLDER_SEARCH));
         assert!(forwardable(methods::SCAN_LOCAL_PROJECTS));

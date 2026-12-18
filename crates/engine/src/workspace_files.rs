@@ -2909,6 +2909,10 @@ mod tests {
         let (start, end) = found.ranges[0];
         assert_eq!(&found.preview[start as usize..end as usize], "needle ñ");
         assert_eq!(start as usize, "café — ".len());
+        // The column the palette opens the line at is the same byte offset
+        // (the non-ASCII words before the match are 4 + 3 bytes, not 5 + 1).
+        assert_eq!(found.line, 1);
+        assert_eq!(found.column as usize, start as usize);
     }
 
     #[test]

@@ -283,6 +283,13 @@ function M.sleep(id: string, until_at: number?): any
 	return ui.call("sessions.sleep", { id = id, ["until"] = until_at })
 end
 
+-- What this device's saved transcripts say, for the palette's session content
+-- results: { matches = { { chat_id, title, message_id, role, snippet,
+-- ranges = { { from, to } }, created_at } }, truncated }.
+function M.search_content(query: string, limit: number?): any
+	return ui.call("sessions.search_content", { query = query, limit = limit })
+end
+
 -- Its turn stopped, wherever it runs (the composer's Stop): a promise.
 function M.stop(id: string): any
 	return ui.call("chat.interrupt", id)

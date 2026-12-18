@@ -333,6 +333,8 @@ pub mod methods {
     pub const WARM_WORKSPACE_SEARCH: &str = "WarmWorkspaceSearch";
     /// Plain-text search over a workspace's file contents.
     pub const SEARCH_WORKSPACE_CONTENT: &str = "SearchWorkspaceContent";
+    /// Plain-text search over this device's saved chat transcripts.
+    pub const SEARCH_SESSION_CONTENT: &str = "SearchSessionContent";
     pub const READ_WORKSPACE_IMAGE: &str = "ReadWorkspaceImage";
     pub const READ_WORKSPACE_FILE: &str = "ReadWorkspaceFile";
     pub const MOVE_WORKSPACE_ENTRY: &str = "MoveWorkspaceEntry";
