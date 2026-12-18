@@ -1264,6 +1264,155 @@ local function is_number(text: string): boolean
 	return #unit <= 4
 end
 
+-- Wide punctuation that clings to what follows (an opening bracket, quote):
+-- no line breaks after it.
+local function wide_open(c: number): boolean
+	return c == 0x3008
+		or c == 0x300A
+		or c == 0x300C
+		or c == 0x300E
+		or c == 0x3010
+		or c == 0x3014
+		or c == 0x3016
+		or c == 0x3018
+		or c == 0x301A
+		or c == 0x301D
+		or c == 0xFF08
+		or c == 0xFF3B
+		or c == 0xFF5B
+		or c == 0xFF5F
+end
+
+-- Wide punctuation that clings to what precedes it (a full stop, comma,
+-- closing bracket): no line breaks before it.
+local function wide_close(c: number): boolean
+	return (c >= 0x3001 and c <= 0x3003)
+		or c == 0x3009
+		or c == 0x300B
+		or c == 0x300D
+		or c == 0x300F
+		or c == 0x3011
+		or c == 0x3015
+		or c == 0x3017
+		or c == 0x3019
+		or c == 0x301B
+		or c == 0x301E
+		or c == 0x301F
+		or c == 0xFF01
+		or c == 0xFF09
+		or c == 0xFF0C
+		or c == 0xFF0E
+		or c == 0xFF1A
+		or c == 0xFF1B
+		or c == 0xFF1F
+		or c == 0xFF3D
+		or c == 0xFF5D
+		or c == 0xFF60
+		or c == 0xFF61
+end
+
+type CellEnv = {
+	size: number,
+	medium: number,
+	inline: number,
+	code_font: string?,
+	pad_in: number,
+	pad_out: number,
+}
+
+-- The widest unbreakable piece of a cell's words, in points: the least a
+-- long column's track may be. Measured both as the fonts shape it (the
+-- desktop app) and as zgx's fallback advance draws it in a headless window
+-- (0.6 em a character), the larger of the two: a floor under either.
+--
+-- (A long column's track is `minmax(<floor>px, …fr)`, not `min-content`:
+-- zgx measures min-content by laying each break piece on its own line
+-- (scene.rs `leaf_size`), whose taller height lands in taffy's measurement
+-- cache under that width, and taffy 0.9's grid then reads it back as the
+-- cell's min-content height when the track's base is just that width — a
+-- row as tall as the column is narrow. A definite floor equal to the
+-- widest piece leaves the layout the same without the probe.)
+local function cell_floor(cell: { MarkdownRun }, head: boolean, env: CellEnv, measure: any): number
+	local cur: { { text: string, st: any } } = {}
+	local most = 0
+	local function flush()
+		if #cur == 0 then
+			return
+		end
+		local shaped, blended = 0, 0
+		for _, piece in cur do
+			local st = piece.st
+			blended += 0.6 * st.size * (utf8.len(piece.text) or #piece.text)
+			if st.code then
+				blended += 8
+			end
+			if measure then
+				local ok, got = pcall(measure, piece.text, {
+					size = st.size,
+					weight = st.weight,
+					italic = st.italic,
+					font = st.font,
+				})
+				if ok and got and got.w then
+					shaped += got.w + (if st.code then 8 else 0)
+				end
+			end
+		end
+		most = math.max(most, shaped, blended)
+		table.clear(cur)
+	end
+	local function add(ch: string, st: any)
+		local last = cur[#cur]
+		if last and last.st == st then
+			last.text ..= ch
+		else
+			table.insert(cur, { text = ch, st = st })
+		end
+	end
+	for _, run in cell do
+		local weight = if head then env.medium else 400
+		if run.b then
+			weight = 600
+		end
+		local st = if run.c
+			then { size = env.inline, weight = weight, italic = run.i == true, font = env.code_font, code = true }
+			else { size = env.size, weight = weight, italic = run.i == true, code = false }
+		local cuts: { { number } } = {}
+		for at, cp in utf8.codes(run.x) do
+			table.insert(cuts, { at, cp })
+		end
+		local glued = false
+		for k, pair in cuts do
+			local at, cp = pair[1], pair[2]
+			local ch = string.sub(run.x, at, if cuts[k + 1] then cuts[k + 1][1] - 1 else #run.x)
+			if cp == 32 or cp == 9 or cp == 10 or cp == 13 then
+				flush()
+				glued = false
+			elseif wide(cp) then
+				if wide_close(cp) then
+					add(ch, st)
+					flush()
+					glued = false
+				elseif wide_open(cp) then
+					add(ch, st)
+					glued = true
+				else
+					if #cur > 0 and not glued then
+						flush()
+					end
+					add(ch, st)
+					glued = false
+				end
+			else
+				add(ch, st)
+				glued = false
+			end
+		end
+	end
+	flush()
+	return most
+end
+
 -- The width each table was last laid out at, by what it says: one built
 -- again (its run of a long reply coming back into view) lays its first
 -- frame out at that width, wrapped as it was, rather than at its widest
@@ -1286,6 +1435,15 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 	-- stream in) so building the key does no per-cell work and does not
 	-- churn `table_widths` while a table streams.
 	local heads: { string } = {}
+	local measure = ui.measure_text
+	local env: CellEnv = {
+		size = ui.theme.get("nia.prose.small.size") or 14,
+		medium = ui.theme.get("font.weight.medium") or 500,
+		inline = ui.theme.get("nia.prose.code.inline") or 13.5,
+		code_font = look.code_family(),
+		pad_in = ui.theme.get("space.3") or 12,
+		pad_out = ui.theme.get("space.4") or 16,
+	}
 	for c, head in b.head do
 		local htext = cell_text(head)
 		heads[c] = htext
@@ -1306,9 +1464,20 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 		else
 			-- A share of the view by what the column says (up to
 			-- `TABLE_SHARE` characters' worth), never less than its
-			-- words need: `auto` tracks let a wide column's wrapped
-			-- text size the grid past the view.
-			tracks[c] = `minmax(min-content, {math.clamp(longest, TABLE_SHORT, TABLE_SHARE)}fr)`
+			-- words need (see `cell_floor`): `auto` tracks let a wide
+			-- column's wrapped text size the grid past the view.
+			local share = math.clamp(longest, TABLE_SHORT, TABLE_SHARE)
+			if measure then
+				local side = (if c == 1 then env.pad_out else env.pad_in)
+					+ (if c == count then env.pad_out else env.pad_in)
+				local floor = math.max(TABLE_FLOOR, cell_floor(head, true, env, measure) + side)
+				for _, row in b.rows do
+					floor = math.max(floor, cell_floor(row[c] or {}, false, env, measure) + side)
+				end
+				tracks[c] = `minmax({math.ceil(floor)}px, {share}fr)`
+			else
+				tracks[c] = `minmax(min-content, {share}fr)`
+			end
 			long[c] = true
 			any_long = true
 		end

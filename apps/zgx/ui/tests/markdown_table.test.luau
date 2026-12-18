@@ -358,3 +358,31 @@ test("table: in a chat, a reply's status table keeps its prose inside its frame"
 		expect(e <= view.x + view.w - 1).to_be(true)
 	end
 end)
+
+test("table: a wide table's rows hug their words, not a column probe's height", function()
+	local app = only("wide", 760)
+	-- Wider than the reply: the grid takes its least width and scrolls.
+	expect(room(app, 4) > 1).to_be(true)
+	local view = box(app, ".md-table")
+	local function tallest(r: number): number
+		local h = 0
+		for c = 1, 4 do
+			h = math.max(h, words(app, 4, r, c).h)
+		end
+		return h
+	end
+	-- A row is its tallest wrapped cell plus the cell's vertical padding
+	-- (16) and its hairline rule (1). (Before, a row whose longest
+	-- unbreakable word set a column's least width took the height of the
+	-- min-content probe instead: hundreds of points of empty row.)
+	for r = 1, 2 do
+		local height = words(app, 4, r + 1, 1).y - words(app, 4, r, 1).y
+		expect(math.abs(height - (tallest(r) + 17)) <= 2).to_be(true)
+	end
+	-- The last row's bottom is the frame's.
+	local last = view.y + view.h - (words(app, 4, 3, 1).y - 8)
+	expect(math.abs(last - (tallest(3) + 17)) <= 2).to_be(true)
+	-- Long unbreakable names sit beside wrapped prose in the rows.
+	expect(words(app, 4, 1, 2).h > words(app, 4, 0, 2).h).to_be(true)
+	expect(words(app, 4, 1, 3).h > words(app, 4, 0, 3).h).to_be(true)
+end)
