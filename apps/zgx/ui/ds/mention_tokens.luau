@@ -28,8 +28,128 @@ export type Sources = { [string]: { Item }? }
 -- where it runs, in bytes from 0 (an input's selection's).
 export type Token = { trigger: Trigger, query: string, from: number, to: number }
 
--- What a token is made of after its trigger.
+-- What a token is made of after its trigger: ASCII letters and digits, the
+-- path punctuation, and any non-ASCII character that is not whitespace or
+-- punctuation (a Chinese title, say). Lua's `%w` is ASCII only.
 local WORD = "[%w%./_:%-]"
+-- A command's run: ASCII alone (`/` names are English).
+local COMMAND = "[%w%._:%-]"
+
+-- Decodes the UTF-8 character at byte `i`: its code point and byte length,
+-- or nil where the bytes do not spell one.
+local function decode(s: string, i: number): (number?, number?)
+	local b = string.byte(s, i)
+	if not b then
+		return nil, nil
+	end
+	if b < 0x80 then
+		return b, 1
+	end
+	local n, cp
+	if b >= 0xC2 and b <= 0xDF then
+		n, cp = 2, b - 0xC0
+	elseif b >= 0xE0 and b <= 0xEF then
+		n, cp = 3, b - 0xE0
+	elseif b >= 0xF0 and b <= 0xF4 then
+		n, cp = 4, b - 0xF0
+	else
+		return nil, nil
+	end
+	if i + n - 1 > #s then
+		return nil, nil
+	end
+	for k = 1, n - 1 do
+		local c = string.byte(s, i + k)
+		if not c or c < 0x80 or c > 0xBF then
+			return nil, nil
+		end
+		cp = cp * 64 + (c - 0x80)
+	end
+	return cp, n
+end
+
+-- Whether a code point is a word's character: ASCII as `WORD` has it, and
+-- beyond that anything but whitespace and punctuation (spaces, CJK
+-- punctuation, fullwidth punctuation and the like are breaks).
+local function is_word(cp: number): boolean
+	if cp < 0x80 then
+		return string.match(string.char(cp), WORD) ~= nil
+	end
+	if cp < 0xA0 or cp == 0x1680 or cp == 0xFEFF or (cp >= 0xFE00 and cp <= 0xFE0F) then
+		return false
+	end
+	-- General punctuation (including the Unicode spaces), CJK punctuation,
+	-- fullwidth punctuation.
+	if (cp >= 0x2000 and cp <= 0x206F)
+		or (cp >= 0x2E00 and cp <= 0x2E7F)
+		or (cp >= 0x3000 and cp <= 0x303F)
+		or (cp >= 0xFE30 and cp <= 0xFE4F)
+		or (cp >= 0xFF01 and cp <= 0xFF0F)
+		or (cp >= 0xFF1A and cp <= 0xFF20)
+		or (cp >= 0xFF3B and cp <= 0xFF40)
+		or (cp >= 0xFF5B and cp <= 0xFF65) then
+		return false
+	end
+	return true
+end
+
+-- How many bytes the word character at byte `i` takes, or nil.
+local function word_at(s: string, i: number): number?
+	local cp, n = decode(s, i)
+	if not cp or not is_word(cp) then
+		return nil
+	end
+	return n
+end
+
+-- The UTF-8 character whose last byte is at `i`: its code point and byte
+-- length, or nil.
+local function ending(s: string, i: number): (number?, number?)
+	local b = string.byte(s, i)
+	if not b then
+		return nil, nil
+	end
+	if b < 0x80 then
+		return b, 1
+	end
+	local start = i
+	while start > 1 do
+		local c = string.byte(s, start)
+		if c < 0x80 or c >= 0xC0 then
+			break
+		end
+		start -= 1
+	end
+	local cp, n = decode(s, start)
+	if not cp or start + n - 1 ~= i then
+		return nil, nil
+	end
+	return cp, n
+end
+
+-- How many bytes the word character ending at byte `i` takes, or nil.
+local function word_ending(s: string, i: number): number?
+	local cp, n = ending(s, i)
+	if not cp or not is_word(cp) then
+		return nil
+	end
+	return n
+end
+
+-- Whether a trigger at byte `at` starts a token: at the start of the text,
+-- after a space or an opening bracket, or (for Chinese text, written
+-- without spaces) after non-ASCII punctuation.
+local function starts_at(s: string, at: number): boolean
+	if at <= 1 then
+		return true
+	end
+	local prev = string.sub(s, at - 1, at - 1)
+	if string.byte(prev) < 0x80 then
+		return string.match(prev, "[%s%(%[{>]") ~= nil
+	end
+	local cp = ending(s, at - 1)
+	return cp ~= nil and not is_word(cp)
+end
 
 -- How far from the caret a token is looked for, each way. A token never
 -- crosses a line and none runs this long, so only the caret's line, this
@@ -84,30 +204,40 @@ function M.token(text: string, caret: number): Token?
 	local line = string.match(near, "^.*\n()")
 	local base = lo - 1 + (if line then line - 1 else 0)
 	local before = if line then string.sub(near, line) else near
-	local function starts(at: number): boolean
-		local prev = if at > 1 then string.sub(before, at - 1, at - 1) else ""
-		return prev == "" or string.match(prev, "[%s%(%[{>]") ~= nil
-	end
-	-- Where the token ends: over its characters after the caret (a
-	-- command's never cross a slash).
+	-- Where a token of `chars` (a Lua pattern) ends after the caret (a
+	-- command's never crosses a slash).
 	local function ends(chars: string): number
 		local rest = string.match(string.sub(text, caret + 1, caret + REACH), "^" .. chars .. "*") or ""
 		return caret + #rest
+	end
+	-- Where a `@` or `$` token ends after the caret: over word characters,
+	-- Chinese among them.
+	local function ends_word(): number
+		local limit = math.min(#text, caret + REACH)
+		local i = caret + 1
+		while i <= limit do
+			local n = word_at(text, i)
+			if not n then
+				break
+			end
+			i += n
+		end
+		return i - 1
 	end
 	-- `@` and `$`: back over the token's characters (a path's slashes among
 	-- them) to the trigger.
 	local at = #before
 	while at > 0 do
-		local ch = string.sub(before, at, at)
-		if not string.match(ch, WORD) then
+		local n = word_ending(before, at)
+		if not n then
 			break
 		end
-		at -= 1
+		at -= n
 	end
 	local trigger = string.sub(before, at, at)
-	if (trigger == "@" or trigger == "$") and starts(at) then
+	if (trigger == "@" or trigger == "$") and starts_at(before, at) then
 		local query = string.sub(before, at + 1)
-		local to = ends(WORD)
+		local to = ends_word()
 		-- "$12" is money, wherever the caret sits in it.
 		if trigger == "$" and string.match(string.sub(text, base + at + 1, to), "^%d") then
 			return nil
@@ -120,9 +250,9 @@ function M.token(text: string, caret: number): Token?
 	end
 	-- `/`: the run after the last slash, where that slash starts a word (a
 	-- path's slashes never do), with no slash in the run.
-	local s = string.find(before, "/[%w%._:%-]*$")
-	if s and starts(s) and not fenced(text, base + s) then
-		return { trigger = "/", query = string.sub(before, s + 1), from = base + s - 1, to = ends("[%w%._:%-]") }
+	local s = string.find(before, "/" .. COMMAND .. "*$")
+	if s and starts_at(before, s) and not fenced(text, base + s) then
+		return { trigger = "/", query = string.sub(before, s + 1), from = base + s - 1, to = ends(COMMAND) }
 	end
 	return nil
 end
@@ -209,34 +339,53 @@ function M.highlight(line: string, state: number): ({ { any } }, number)
 	end
 	local at = 1
 	while true do
-		local s, e = string.find(line, "[@/$]" .. WORD .. "+", at)
-		if not s or not e then
+		local s = string.find(line, "[@/$]", at)
+		if not s then
 			break
 		end
-		local from = s
-		local token = string.sub(line, s, e)
-		local prev = if from > 1 then string.sub(line, from - 1, from - 1) else ""
-		local ok = prev == "" or string.match(prev, "[%s%(%[{>]") ~= nil
-		local trigger = string.sub(token, 1, 1)
-		if ok and trigger == "$" and string.match(token, "^%$%d") then
-			ok = false
-		end
-		if ok and trigger == "/" and string.find(token, "/", 2, true) then
-			ok = false
-		end
-		if ok then
-			-- A token ending in punctuation gives it back to the sentence.
-			local last = e
-			while last > from and string.match(string.sub(line, last, last), "[%.:,]") do
-				last -= 1
+		local trigger = string.sub(line, s, s)
+		local e = s
+		if trigger == "/" then
+			-- Commands are ASCII: a run stops at anything else.
+			local rest = string.match(string.sub(line, s + 1), "^" .. WORD .. "*") or ""
+			e = s + #rest
+		else
+			local i = s + 1
+			while i <= #line do
+				local n = word_at(line, i)
+				if not n then
+					break
+				end
+				i += n
 			end
-			if last > from then
-				local ink = if trigger == "@" then "$nia.composer.token.file" else "$nia.composer.token.action"
-				table.insert(spans, { from, from, "$nia.composer.token.trigger" } :: any)
-				table.insert(spans, { from + 1, last, ink, weight = 500 } :: any)
-			end
+			e = i - 1
 		end
-		at = e + 1
+		if e <= s then
+			at = s + 1
+		else
+			local from = s
+			local token = string.sub(line, s, e)
+			local ok = starts_at(line, from)
+			if ok and trigger == "$" and string.match(token, "^%$%d") then
+				ok = false
+			end
+			if ok and trigger == "/" and string.find(token, "/", 2, true) then
+				ok = false
+			end
+			if ok then
+				-- A token ending in punctuation gives it back to the sentence.
+				local last = e
+				while last > from and string.match(string.sub(line, last, last), "[%.:,]") do
+					last -= 1
+				end
+				if last > from then
+					local ink = if trigger == "@" then "$nia.composer.token.file" else "$nia.composer.token.action"
+					table.insert(spans, { from, from, "$nia.composer.token.trigger" } :: any)
+					table.insert(spans, { from + 1, last, ink, weight = 500 } :: any)
+				end
+			end
+			at = e + 1
+		end
 	end
 	return spans, next
 end

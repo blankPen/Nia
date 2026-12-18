@@ -95,6 +95,104 @@ test("a file is named by the shortest end of its path that is its own", function
 	expect(mentions.short(FILES, FILES[4])).to_be("onboarding/init.luau")
 end)
 
+local SESSIONS: { mentions.Item } = {
+	{ value = "s1", label = "修复中文输入的问题" },
+	{ value = "s2", label = "设计评审" },
+	{ value = "s3", label = "Release中文说明" },
+	{ value = "s4", label = "排期" },
+}
+local CN_SKILLS: { mentions.Item } = {
+	{ value = "中文技能", label = "中文技能" },
+	{ value = "release", label = "Release" },
+}
+
+test("a Chinese query after @ is a token and filters the sessions", function()
+	local text = "看看 @中文"
+	local t = mentions.token(text, #text)
+	assert(t, "no token at the caret")
+	expect(t.trigger).to_be("@")
+	expect(t.query).to_be("中文")
+	expect(t.from).to_be(#"看看 ")
+	expect(t.to).to_be(#text)
+	local got = mentions.filter(SESSIONS, t.query)
+	expect(#got).to_be(2)
+	expect(got[1].value).to_be("s1")
+	expect(got[2].value).to_be("s3")
+	expect(picked(text, #text, SESSIONS[1])).to_be("看看 @s1 ")
+	-- A prefix of the label too.
+	expect(#mentions.filter(SESSIONS, "修复")).to_be(1)
+end)
+
+test("mixed Chinese and English query, and a token after punctuation", function()
+	local mixed = "看看 @Release中文"
+	local m = mentions.token(mixed, #mixed)
+	assert(m, "no token at the caret")
+	expect(m.query).to_be("Release中文")
+	local found = mentions.filter(SESSIONS, m.query)
+	expect(#found).to_be(1)
+	expect(found[1].value).to_be("s3")
+	expect(#mentions.filter(SESSIONS, "中文")).to_be(2)
+	-- After Chinese punctuation, without a space: a token starts.
+	local punct = "好的，@设计"
+	local p = mentions.token(punct, #punct)
+	assert(p, "no token after punctuation")
+	expect(p.trigger).to_be("@")
+	expect(p.query).to_be("设计")
+	expect(#mentions.filter(SESSIONS, p.query)).to_be(1)
+	-- Fullwidth punctuation ends the token rather than joining it.
+	local end_text = "看看 @中文，后面"
+	local at_comma = #"看看 @中文"
+	local e = mentions.token(end_text, at_comma)
+	assert(e, "no token before punctuation")
+	expect(e.query).to_be("中文")
+	expect(e.to).to_be(at_comma)
+	-- Caret past the punctuation is no longer in the token.
+	expect(mentions.token(end_text, #end_text)).to_be_nil()
+end)
+
+test("a $ skill takes a Chinese query; digits stay money", function()
+	local text = "用 $中文"
+	local t = mentions.token(text, #text)
+	assert(t, "no token at the caret")
+	expect(t.trigger).to_be("$")
+	expect(t.query).to_be("中文")
+	expect(#mentions.filter(CN_SKILLS, t.query)).to_be(1)
+	expect(mentions.token("花费 $12", #"花费 $12")).to_be_nil()
+end)
+
+test("highlight covers Chinese tokens and stops at fullwidth punctuation", function()
+	local line = "看看 @中文，后面 /commit"
+	local spans = mentions.highlight(line, 0)
+	local triggers, inks = {}, {}
+	for _, span in spans do
+		local s = span :: { [number]: any, weight: number? }
+		if s[3] == "$nia.composer.token.trigger" then
+			table.insert(triggers, s[1])
+		elseif s.weight == 500 then
+			table.insert(inks, { s[1], s[2] })
+		end
+	end
+	local at = #"看看 " + 1
+	expect(#triggers).to_be(2)
+	expect(triggers[1]).to_be(at)
+	expect(triggers[2]).to_be(#"看看 @中文，后面 " + 1)
+	expect(#inks).to_be(2)
+	expect(inks[1][1]).to_be(at + 1)
+	expect(inks[1][2]).to_be(at + #"中文")
+	-- $ with a Chinese name highlights too.
+	local skill = mentions.highlight("用 $中文技能", 0)
+	local found = false
+	for _, span in skill do
+		local s = span :: { [number]: any, weight: number? }
+		if s.weight == 500 then
+			found = true
+			expect(s[1]).to_be(#"用 $" + 1)
+			expect(s[2]).to_be(#"用 $中文技能")
+		end
+	end
+	expect(found).to_be(true)
+end)
+
 test("the draft's highlight styles a token in type alone", function()
 	local spans = mentions.highlight("Read @queue.rs and /commit", 0)
 	local glyphs, names = 0, 0
