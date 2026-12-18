@@ -1476,7 +1476,19 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					return Tile { inside = Icon { name = p.icon, size = 10 }, size = 16 }
 				end
 				local hue, src, emoji = look(p)
-				return Tile { label = p.name, hue = hue, src = src, emoji = emoji, size = 16, project = p.id }
+				-- (Its letters followed too: a project renamed wears its new
+				-- name's first and last letters at once.)
+				return Tile {
+					label = function(): string
+						local cur = project_of(s.id)
+						return if cur then cur.name else ""
+					end,
+					hue = hue,
+					src = src,
+					emoji = emoji,
+					size = 16,
+					project = p.id,
+				}
 			end, { shrink = 0, y = OPTICAL })
 		end)
 		-- `.session-title`: the row's title, what plugins place beside (a

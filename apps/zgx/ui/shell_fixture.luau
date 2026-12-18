@@ -519,6 +519,11 @@ stub.rename_project = function(id: string, name: string)
 	end
 	publish()
 end
+-- (A project renamed to a lowercase, hyphenated name: the sidebar's cards
+-- show its first letter upper-cased, the stored name as it is.)
+ui.command { id = "fixture.lowercase_project", title = "Fixture: a lowercase project name", menu = "Fixture", run = function()
+	stub.rename_project("atlas", "ai-code-review-workspace")
+end }
 -- (`fixture.icons_outdated`: refused as an engine from before project
 -- icons refuses it.)
 local icons_refused: string? = nil

@@ -192,11 +192,12 @@ local function tile(props: Props): Node
 				if type(props.label) == "function" or control.is_message(props.label) then initial else initial(),
 				-- (A big tile's initial grows with it: half its side. A
 				-- project's two letters are wider, so a small tile's font
-				-- gives up a point to keep them inside it.)
+				-- gives them a margin of about an eighth of its side each
+				-- way, keeping them off its edges.)
 				text_size = if size >= 32
 					then ui.raw(math.floor(size * 0.46 + 0.5), "a big tile's initial, in proportion to it")
 					elseif project
-					then ui.raw(math.min(11, math.floor((size - 2) / PAIR + 0.5)), "a project's two letters, fitted to its tile")
+					then ui.raw(math.floor(size * 0.75 / PAIR + 0.5), "a project's two letters, fitted to its tile with a margin each side")
 					else "$font.size.xs",
 				weight = "$font.weight.semibold",
 			},
