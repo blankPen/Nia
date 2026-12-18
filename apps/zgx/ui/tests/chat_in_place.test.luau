@@ -657,6 +657,29 @@ test("a send says it's sending at once, then working, then the reply takes over"
 	expect((now :: number) <= (at :: number)).to_be(true)
 end)
 
+test("a local slash command's reply ends sending and shows its text", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	open(app, "s1")
+	app:type('role:textbox "Message"', "/reload-skills")
+	app:key("Enter")
+	expect(eventually(app, function(): boolean
+		return app:has('~"Sending…"')
+	end)).to_be(true)
+	-- The engine's copy of the prompt lands: still sending until a reply
+	-- comes (a local command streams no deltas).
+	app:command("engine_copy")
+	settle(app)
+	expect(app:has('~"Sending…"')).to_be(true)
+	-- The CLI's local reply lands: its text shows and nothing says sending.
+	app:command("local_command_reply")
+	expect(eventually(app, function(): boolean
+		return app:has('~"Reloaded skills: 76 skills available"')
+	end)).to_be(true)
+	expect(app:has('~"Sending…"')).to_be(false)
+	expect(app:has('role:generic "Working"')).to_be(false)
+end)
+
 test("a send that wasn't delivered says so, and sends again", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)

@@ -758,6 +758,35 @@ case "$first" in
   read -r _ || exit 0
   ;;
 
+*scenario:local-reload*)
+  # A Claude Code 2.1.347 local slash command (/reload-skills), as captured:
+  # lifecycle frames around a `<synthetic>` assistant reply with no stream
+  # deltas, the replayed user line, and a result naming the local command.
+  fid=$(uuid_of "$first")
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"queued\"}"
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"started\"}"
+  emit '{"type":"system","subtype":"init","model":"claude-fable-5","tools":["Bash"],"cwd":"/tmp","session_id":"sess-reload"}'
+  emit '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"<synthetic>","content":[{"type":"text","text":"Reloaded skills: 76 skills available (none added or removed)."}],"usage":{"input_tokens":0,"output_tokens":0}},"local_command_source":"<local-command-stdout>Reloaded skills: 76 skills available (none added or removed).</local-command-stdout>","local_command_run":{"command":"reload-skills","form":"note"}}'
+  emit "{\"type\":\"user\",\"uuid\":\"$fid\",\"isReplay\":true,\"message\":{\"role\":\"user\",\"content\":\"<command-name>/reload-skills</command-name>\"}}"
+  emit '{"type":"result","subtype":"success","result":"Reloaded skills: 76 skills available (none added or removed).","local_command":"reload_skills","num_turns":0,"is_error":false,"usage":{"input_tokens":0,"output_tokens":0},"session_id":"sess-reload"}'
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"completed\"}"
+  ;;
+
+*scenario:local-clear*)
+  # A Claude Code 2.1.347 `/clear`: conversation_reset, a new session's init,
+  # and an empty result naming the local command.
+  fid=$(uuid_of "$first")
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"queued\"}"
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"started\"}"
+  emit '{"type":"system","subtype":"init","model":"claude-fable-5","tools":["Bash"],"cwd":"/tmp","session_id":"sess-before-clear"}'
+  emit "{\"type\":\"conversation_reset\",\"trigger\":\"clear\",\"new_conversation_id\":\"conv-new\",\"session_id\":\"sess-before-clear\",\"user_message_uuid\":\"$fid\",\"message\":null}"
+  emit '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+  emit '{"type":"system","subtype":"init","model":"claude-fable-5","tools":["Bash"],"cwd":"/tmp","session_id":"sess-after-clear"}'
+  emit "{\"type\":\"user\",\"uuid\":\"$fid\",\"isReplay\":true,\"message\":{\"role\":\"user\",\"content\":\"<command-name>/clear</command-name>\"}}"
+  emit '{"type":"result","subtype":"success","result":"","local_command":"clear","num_turns":0,"is_error":false,"usage":{"input_tokens":0,"output_tokens":0},"session_id":"sess-after-clear"}'
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"completed\"}"
+  ;;
+
 *scenario:error*)
   emit '{"type":"system","subtype":"init","model":"claude-fable-5","tools":[],"cwd":"/tmp","session_id":"sess-err"}'
   # Terse assistant-level error code with no content.

@@ -686,6 +686,14 @@ pub(crate) struct Normalizer {
     limit_shown: bool,
     /// This turn already said it is retrying the API.
     retry_noticed: bool,
+    /// This turn already put assistant text on the transcript (a streamed
+    /// delta or a local command's synthetic output). A turn that ends without
+    /// any still has the CLI's `result.result` or a notice to show, so the
+    /// transcript never ends on the user's own prompt.
+    turn_text: bool,
+    /// Trigger of a `conversation_reset` seen during this turn (`clear`),
+    /// which makes an empty successful result a visible "context cleared".
+    reset_trigger: Option<String>,
 }
 
 impl Normalizer {
@@ -707,6 +715,8 @@ impl Normalizer {
             pending_limit: None,
             limit_shown: false,
             retry_noticed: false,
+            turn_text: false,
+            reset_trigger: None,
         }
     }
 
@@ -1268,9 +1278,13 @@ impl Normalizer {
                     };
                 }
                 match f.event.delta.kind.as_str() {
-                    "text_delta" => vec![AgentEvent::TextDelta {
-                        text: f.event.delta.text,
-                    }],
+                    "text_delta" => {
+                        let text = f.event.delta.text;
+                        if !text.is_empty() {
+                            self.turn_text = true;
+                        }
+                        vec![AgentEvent::TextDelta { text }]
+                    }
                     "thinking_delta" => vec![AgentEvent::ReasoningDelta {
                         text: f.event.delta.thinking,
                     }],
@@ -1368,8 +1382,29 @@ impl Normalizer {
                         std::iter::once(call).chain(opening).chain(steer)
                     })
                     .collect();
-                self.last_model = f.message.model.clone().or(self.last_model.take());
-                if let Some(usage) = &f.message.usage {
+                // A local slash command's output arrives as a `<synthetic>`
+                // assistant frame with no stream deltas: surface its text so
+                // the transcript gets the reply instead of ending on the
+                // prompt. Its zeroed usage is not real model occupancy.
+                let synthetic = f.message.model.as_deref() == Some("<synthetic>");
+                if synthetic && f.error.is_none() {
+                    let text = f
+                        .message
+                        .blocks()
+                        .filter(|b| b.kind == "text")
+                        .map(|b| b.text.trim().to_owned())
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !text.is_empty() {
+                        self.turn_text = true;
+                        out.push(AgentEvent::TextDelta { text });
+                    }
+                }
+                if !synthetic {
+                    self.last_model = f.message.model.clone().or(self.last_model.take());
+                }
+                if !synthetic && let Some(usage) = &f.message.usage {
                     let fields = [
                         "input_tokens",
                         "cache_read_input_tokens",
@@ -1503,6 +1538,8 @@ impl Normalizer {
                 let error_shown = std::mem::take(&mut self.turn_error_shown) || limit.is_some();
                 let limit = limit.map(|message| AgentEvent::Error { message });
                 self.retry_noticed = false;
+                let shown = std::mem::take(&mut self.turn_text);
+                let reset = self.reset_trigger.take();
                 // A result line that would not parse (see `parse_frame`):
                 // its turn still ends, with what little the line told us.
                 if f.unreadable {
@@ -1556,6 +1593,29 @@ impl Normalizer {
                 let failure = (f.subtype == "success" && !interrupted && !aborted(&f))
                     .then(|| api_failure(&f))
                     .flatten();
+                // A finished turn that put no text on the transcript (a local
+                // slash command's output, a cleared conversation) still owes
+                // the person an answer: the result's own text, else a notice
+                // naming what happened, so it never looks stuck mid-send.
+                let notice = if f.subtype == "success"
+                    && failure.is_none()
+                    && !shown
+                    && !interrupted
+                    && !aborted(&f)
+                {
+                    let result_text = f.result.as_deref().map(str::trim).unwrap_or("");
+                    if !result_text.is_empty() {
+                        Some(result_text.to_owned())
+                    } else if reset.is_some() {
+                        Some(reset_notice(f.local_command.as_deref()))
+                    } else if let Some(command) = f.local_command.as_deref() {
+                        Some(format!("/{} finished.", command.replace('_', "-")))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let done = if let Some(error) = failure {
                     AgentEvent::Done {
                         status: DoneStatus::Errored,
@@ -1636,11 +1696,35 @@ impl Normalizer {
                     });
                 }
                 out.push(usage);
+                if let Some(text) = notice {
+                    out.push(AgentEvent::TextDelta { text });
+                }
                 if let AgentEvent::Done { status, .. } = &done {
                     out.extend(self.settle_typed_fork(*status));
                 }
                 out.push(done);
                 out
+            }
+
+            // A local slash command threw the conversation away (`/clear`,
+            // `/new`, `/reset`): the CLI's next `system:init` brings a fresh
+            // session id and must surface as a fresh `SessionStarted`. The
+            // conversation's agent/spawn bookkeeping goes with the old one,
+            // and its context is empty now.
+            Frame::ConversationReset(f) => {
+                self.saw_init = false;
+                self.session_id = None;
+                self.agent_tasks.clear();
+                self.agent_tool_spawns.clear();
+                self.skill_calls.clear();
+                self.agent_spawn_tools.clear();
+                self.tool_paths.clear();
+                self.command_calls.clear();
+                self.reset_trigger = Some(f.trigger.unwrap_or_else(|| "clear".to_owned()));
+                vec![AgentEvent::ContextUsage {
+                    tokens: Some(0),
+                    window: None,
+                }]
             }
 
             // Control frames are handled by the run loop, not normalized.
@@ -1649,6 +1733,14 @@ impl Normalizer {
             | Frame::CommandLifecycle(_)
             | Frame::Other => Vec::new(),
         }
+    }
+}
+
+/// What a reset without any output says it did (`/clear`, `/new`, `/reset`).
+fn reset_notice(command: Option<&str>) -> String {
+    match command {
+        Some("new") => "Started a new conversation.".to_owned(),
+        _ => "Context cleared.".to_owned(),
     }
 }
 
@@ -3466,5 +3558,134 @@ mod context_tests {
                 ..
             }
         )));
+    }
+
+
+    fn feed(norm: &mut Normalizer, raw: &str) -> Vec<AgentEvent> {
+        norm.normalize(super::super::wire::parse_frame(raw).unwrap(), false)
+    }
+
+    #[test]
+    fn synthetic_local_command_text_becomes_a_reply_once() {
+        // Live 2.1.347 shape: a local slash command answers in a `<synthetic>`
+        // assistant frame with no stream deltas, then a result repeating it.
+        let mut norm = Normalizer::new();
+        let text = "Reloaded skills: 76 skills available (none added or removed).";
+        let assistant = r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Reloaded skills: 76 skills available (none added or removed)."}],"usage":{"input_tokens":0,"output_tokens":0}},"local_command_source":"<local-command-stdout>…</local-command-stdout>","local_command_run":{"command":"reload-skills","form":"note"}}"#;
+        let events = feed(&mut norm, assistant);
+        assert_eq!(
+            events.len(),
+            2,
+            "synthetic text + message close, zeroed usage skipped: {events:?}"
+        );
+        assert_eq!(events[0], AgentEvent::TextDelta { text: text.into() });
+        assert!(matches!(
+            events[1],
+            AgentEvent::AssistantMessageCompleted { .. }
+        ));
+        let result = r#"{"type":"result","subtype":"success","result":"Reloaded skills: 76 skills available (none added or removed).","local_command":"reload_skills","num_turns":0,"is_error":false,"session_id":"s1"}"#;
+        let events = feed(&mut norm, result);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TextDelta { .. })),
+            "result text already shown is not repeated"
+        );
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: Some(result),
+                ..
+            }) if result == text
+        ));
+    }
+
+    #[test]
+    fn synthetic_error_frame_still_only_reports_the_error() {
+        let mut norm = Normalizer::new();
+        let events = feed(
+            &mut norm,
+            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your limit"}]},"error":"rate_limit"}"#,
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TextDelta { .. })),
+            "an error frame's text stays the error's wording"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::Error { message } if message == "You've hit your limit"))
+        );
+    }
+
+    #[test]
+    fn result_text_replies_when_nothing_streamed() {
+        let mut norm = Normalizer::new();
+        let events = feed(
+            &mut norm,
+            r#"{"type":"result","subtype":"success","result":"Set model to `sonnet` for this session only","local_command":"model","session_id":"s1"}"#,
+        );
+        assert!(events.contains(&AgentEvent::TextDelta {
+            text: "Set model to `sonnet` for this session only".into()
+        }));
+    }
+
+    #[test]
+    fn conversation_reset_starts_a_fresh_session_and_announces_clear() {
+        let mut norm = Normalizer::new();
+        let init = |sid: &str| {
+            format!(
+                r#"{{"type":"system","subtype":"init","model":"m","cwd":"/x","session_id":"{sid}"}}"#
+            )
+        };
+        assert!(matches!(
+            feed(&mut norm, &init("s1")).as_slice(),
+            [AgentEvent::SessionStarted { session_id, .. }] if session_id == "s1"
+        ));
+        let events = feed(
+            &mut norm,
+            r#"{"type":"conversation_reset","trigger":"clear","new_conversation_id":"c2","session_id":"s1","user_message_uuid":"u1","message":null}"#,
+        );
+        assert_eq!(
+            events,
+            [AgentEvent::ContextUsage {
+                tokens: Some(0),
+                window: None
+            }]
+        );
+        assert_eq!(norm.session_id, None);
+        let events = feed(&mut norm, &init("s2"));
+        assert!(
+            matches!(
+                events.as_slice(),
+                [AgentEvent::SessionStarted { session_id, .. }] if session_id == "s2"
+            ),
+            "the init after a reset is a new session, not a deduped re-init"
+        );
+        let events = feed(
+            &mut norm,
+            r#"{"type":"result","subtype":"success","result":"","local_command":"clear","session_id":"s2","is_error":false}"#,
+        );
+        assert!(
+            events.contains(&AgentEvent::TextDelta {
+                text: "Context cleared.".into()
+            }),
+            "an empty clear result still answers visibly"
+        );
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                session_id: Some(session_id),
+                ..
+            }) if session_id == "s2"
+        ));
+        assert!(
+            feed(&mut norm, &init("s2")).is_empty(),
+            "later re-inits within the new session are deduped again"
+        );
     }
 }

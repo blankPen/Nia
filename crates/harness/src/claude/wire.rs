@@ -21,8 +21,24 @@ pub(crate) enum Frame {
     ControlResponse(ControlResponseFrame),
     /// Where the CLI has taken one of our stdin user messages.
     CommandLifecycle(CommandLifecycleFrame),
+    /// The CLI threw the conversation away (`/clear`, `/new`, `/reset`): the
+    /// next `system:init` carries a fresh session id.
+    ConversationReset(ConversationResetFrame),
     /// control_cancel_request / anything unknown.
     Other,
+}
+
+/// `{"type":"conversation_reset","trigger":"clear","new_conversation_id":…}` —
+/// emitted by a local slash command that replaces the conversation.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ConversationResetFrame {
+    #[serde(default)]
+    pub trigger: Option<String>,
+    /// Kept for the wire shape; the next `init` carries the session id Nia
+    /// resumes, not this conversation id.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub new_conversation_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -183,6 +199,24 @@ pub(crate) struct MessageFrame {
     /// `tool_use_result` on the live stream.)
     #[serde(default, rename = "toolUseResult", alias = "tool_use_result")]
     pub tool_use_result: Option<Value>,
+    /// A local slash command's synthetic assistant frame (`model:"<synthetic>"`)
+    /// carries where its output came from (`<local-command-stdout>…`).
+    #[serde(default)]
+    pub local_command_source: Option<String>,
+    /// Which local command and form produced a synthetic assistant frame.
+    #[serde(default)]
+    pub local_command_run: Option<LocalCommandRun>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[allow(dead_code)]
+pub(crate) struct LocalCommandRun {
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Option<String>,
+    #[serde(default)]
+    pub form: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -292,6 +326,10 @@ pub(crate) struct ResultFrame {
     pub terminal_reason: Option<String>,
     #[serde(default)]
     pub api_error_status: Option<u64>,
+    /// Set when the turn was a CLI-local slash command (`clear`, `compact`,
+    /// `reload_skills`, …) rather than a model turn.
+    #[serde(default)]
+    pub local_command: Option<String>,
     /// Not a CLI field: the line said it was a result but could not be read
     /// (see [`parse_frame`]).
     #[serde(skip)]
@@ -431,6 +469,7 @@ fn typed_frame(value: Value) -> Result<Frame, serde_json::Error> {
         "control_request" => Frame::ControlRequest(serde_json::from_value(value)?),
         "control_response" => Frame::ControlResponse(serde_json::from_value(value)?),
         "command_lifecycle" => Frame::CommandLifecycle(serde_json::from_value(value)?),
+        "conversation_reset" => Frame::ConversationReset(serde_json::from_value(value)?),
         _ => Frame::Other,
     };
     Ok(frame)
@@ -869,5 +908,41 @@ mod tests {
             user_message_line_with_images("hi", &[]),
             user_message_line("hi")
         );
+    }
+
+    #[test]
+    fn conversation_reset_frame_is_read() {
+        let line = r#"{"type":"conversation_reset","trigger":"clear","new_conversation_id":"c2","session_id":"s1","user_message_uuid":"u1","message":null}"#;
+        match parse_frame(line).expect("parses") {
+            Frame::ConversationReset(f) => {
+                assert_eq!(f.trigger.as_deref(), Some("clear"));
+                assert_eq!(f.new_conversation_id.as_deref(), Some("c2"));
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn local_command_fields_are_read() {
+        let assistant = r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Reloaded skills: 76 skills available."}]},"local_command_source":"<local-command-stdout>Reloaded skills: 76 skills available.</local-command-stdout>","local_command_run":{"command":"reload-skills","form":"note"}}"#;
+        match parse_frame(assistant).expect("parses") {
+            Frame::Assistant(f) => {
+                assert_eq!(f.message.model.as_deref(), Some("<synthetic>"));
+                assert_eq!(
+                    f.local_command_run.and_then(|r| r.command).as_deref(),
+                    Some("reload-skills")
+                );
+                assert!(f.local_command_source.is_some());
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+        let result = r#"{"type":"result","subtype":"success","result":"","local_command":"clear","session_id":"s2","is_error":false}"#;
+        match parse_frame(result).expect("parses") {
+            Frame::Result(f) => {
+                assert_eq!(f.local_command.as_deref(), Some("clear"));
+                assert_eq!(f.result.as_deref(), Some(""));
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
     }
 }
