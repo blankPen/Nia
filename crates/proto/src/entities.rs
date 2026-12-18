@@ -1295,6 +1295,41 @@ pub struct WorkspaceContentSearchResult {
     pub indexing: bool,
 }
 
+/// Plain-text search over this device's saved chat transcripts (the
+/// palette's session content search).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchSessionContentRequest {
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionContentMatch {
+    pub chat_id: String,
+    /// The chat's title (empty when it has none yet).
+    pub title: String,
+    pub message_id: String,
+    /// `user`, `assistant` or `system`.
+    pub role: String,
+    /// The matched line, trimmed, at most 240 bytes.
+    pub snippet: String,
+    /// `[start, end)` byte ranges of the matches within `snippet`.
+    pub ranges: Vec<(u32, u32)>,
+    /// Epoch millis of the message.
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionContentSearchResult {
+    pub matches: Vec<SessionContentMatch>,
+    /// More matches exist than were returned.
+    pub truncated: bool,
+}
+
 /// Start (or keep alive) the host's search index for a workspace, so the
 /// chat's first search finds it built.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

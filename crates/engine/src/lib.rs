@@ -80,6 +80,7 @@ pub mod run_journal;
 pub mod self_schedule;
 pub mod sign_in_catalog;
 pub mod sessions;
+pub mod session_search;
 pub mod source_control;
 pub mod spaces;
 pub mod terminals;
