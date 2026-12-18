@@ -192,7 +192,7 @@ return function(props: Props): Node
 				id = "titlebar-overview-toggle",
 				label = function(): string
 					local o = overview()
-					local open = o and o.open and o.open:get()
+					local open = o ~= nil and o.shown ~= nil and (o.shown :: any)() == true
 					return if open then "Hide session overview" else "Show session overview"
 				end,
 				tooltip_side = "bottom",
@@ -201,7 +201,7 @@ return function(props: Props): Node
 				tone = "bar",
 				lit = function(): boolean
 					local o = overview()
-					return o ~= nil and o.open ~= nil and o.open:get() == true
+					return o ~= nil and o.shown ~= nil and (o.shown :: any)() == true
 				end,
 				on_click = function()
 					local o = overview()

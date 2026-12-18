@@ -44,16 +44,61 @@ local COLUMN_SIDE = 24
 local GEAR = 22
 local GAP = 8
 local INSET = 12
+-- T3 Code's breathing room between the card and the conversation's
+-- column: inline only when both fit.
+local CLEARANCE = 32
+-- The card is pinned to the chat's right edge, under the conversation
+-- settings button.
+local CARD_TOP = INSET + GEAR + GAP
 
 -- The remembered switch and folds. A reload keeps them (module state kept
 -- across a reload of the scripts, as ui.persist keeps them across launches).
 M.open = ui.persist("session_overview_open", true)
+-- Narrow chats (too narrow to hold the card beside the conversation): the
+-- card becomes a popover, hidden until the switch opens it, and gone when
+-- the pointer or the window leaves it (T3 Code's inline vs popover).
+local popover_open = ui.state("session_overview_popover_open", false)
+local inline = ui.state("session_overview_inline", false)
+local dismissed_at = 0
+local diff_state = ui.state("session_overview_diff", nil :: any)
+local commits_state = ui.state("session_overview_commits", nil :: any)
 local agents_open = ui.persist("session_overview_agents_open", false)
 local commit_open = ui.persist("session_overview_commit_open", false)
 local changes_open = ui.persist("session_overview_changes_open", false)
 
+-- Whether the chat `w` across leaves room for the card beside its
+-- conversation column (centred at the conversation's measure).
+function M.fits(w: number): boolean
+	if w <= 0 then
+		return false
+	end
+	local column = prefs.conversation_measure() + COLUMN_SIDE
+	local column_right = w / 2 + column / 2
+	return w - INSET - WIDTH - CLEARANCE >= column_right
+end
+
+-- Whether the card shows now (docked when the chat leaves room, else as
+-- an open popover).
+function M.shown(): boolean
+	if inline:get() then
+		return M.open:get()
+	end
+	return popover_open:get()
+end
+
 function M.toggle()
-	M.open:set(not M.open:get())
+	if inline:peek() then
+		M.open:set(not M.open:get())
+	else
+		-- A press on this switch while the popover is open closes it
+		-- (the popover's own outside press) just before the click; don't
+		-- let that same press open it again.
+		if ui.now() - dismissed_at < 250 then
+			dismissed_at = 0
+			return
+		end
+		popover_open:set(not popover_open:get())
+	end
 end
 
 local function say(title: string, tone: string?)
@@ -105,7 +150,9 @@ local function project_of(s: sessions.Chat?): sessions.Project?
 end
 
 local function root_of(s: sessions.Chat?, p: sessions.Project?): string?
-	local root = if p and p.path and p.path ~= "" then p.path else s and s.cwd
+	-- The session's own folder (its worktree) first, as the files pane
+	-- looks at it; the project's folder only when it has none.
+	local root = if s and s.cwd and s.cwd ~= "" then s.cwd else if p and p.path and p.path ~= "" then p.path else nil
 	if not root or root == "" then
 		return nil
 	end
@@ -342,26 +389,10 @@ export type PanelProps = {
 	width: (() -> number)?,
 }
 
-function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
-	-- Where the card sits in a chat `width()` across: beside the
-	-- conversation's column (its room right of it, centred at the settings'
-	-- measure: the chat's "width" pick) when that room fits the card;
-	-- otherwise INSET in from the chat's own right edge — the column wide,
-	-- or the chat too narrow for both. Never the window's edge: the chat's
-	-- own width follows the panel, the sidebar and a split. And under the
-	-- conversation settings button where their places meet.
-	local function place(): { right: number, top: number }
-		local w = if width then width() else 0
-		local column = prefs.conversation_measure() + COLUMN_SIDE
-		local margin = (w - column) / 2
-		local beside = margin - GAP - WIDTH
-		-- (Beside the column only when the card's right edge still clears the
-		-- settings button at the chat's top right.)
-		if beside >= INSET + GEAR + GAP then
-			return { right = beside, top = INSET }
-		end
-		return { right = INSET, top = INSET + GEAR + GAP }
-	end
+function M.Panel(id: (() -> string?)?, width: (() -> number)?, floating: boolean?): Node
+	-- Inline, the card pins to the chat's right edge under the settings
+	-- button (T3 Code's card, right-aligned); floating (popover), the
+	-- popover places it.
 	local function sid(): string?
 		if id then
 			local got = id()
@@ -456,6 +487,104 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 		return agents_of(session())
 	end)
 
+	local function target_key(): string
+		local s = session()
+		local t = target_of(s, project())
+		if not t then
+			return ""
+		end
+		local b = if s and s.branch then s.branch else ""
+		return `{key_of(t)}|{b}`
+	end
+
+	-- The checkout's diff summary and recent commits, asked of the
+	-- session's device; asked again as the watched files change.
+	ui.effect(function()
+		local t = target_of(session(), project())
+		local tk = target_key()
+		if not t or tk == "" then
+			return
+		end
+		-- (Follows the git status watch beside the files watch.)
+		local _ = files.git:get()
+		local live = true
+		if files.git_diff then
+			local req = files.git_diff(t)
+			if req and req.after then
+				req:after(function(res: any)
+					if live then
+						diff_state:set({ key = tk, data = res })
+					end
+				end, function(err: any)
+					if live then
+						diff_state:set({ key = tk, error = if type(err) == "table" and err.message then tostring(err.message) else tostring(err) })
+					end
+				end)
+			end
+		end
+		if files.git_commits then
+			local req = files.git_commits(t, 6)
+			if req and req.after then
+				req:after(function(res: any)
+					if live then
+						commits_state:set({ key = tk, data = res })
+					end
+				end, function(err: any)
+					if live then
+						commits_state:set({ key = tk, error = if type(err) == "table" and err.message then tostring(err.message) else tostring(err) })
+					end
+				end)
+			end
+		end
+		return function()
+			live = false
+		end
+	end)
+
+	local diff = ui.computed(function(): any?
+		local st = diff_state:get()
+		if st and st.key == target_key() then
+			return st.data
+		end
+		return nil
+	end)
+
+	local diff_settled = ui.computed(function(): boolean
+		local st = diff_state:get()
+		return st ~= nil and st.key == target_key()
+	end)
+
+	local commits = ui.computed(function(): { { sha: string, subject: string, author: string?, at: string? } }
+		local st = commits_state:get()
+		if st and st.key == target_key() and st.data and st.data.commits then
+			return st.data.commits
+		end
+		return {}
+	end)
+
+	local latest_commit = ui.computed(function(): any?
+		local list = commits:get()
+		return list[1]
+	end)
+
+	local commits_settled = ui.computed(function(): boolean
+		local st = commits_state:get()
+		return st ~= nil and st.key == target_key()
+	end)
+
+	local function is_here(): boolean
+		local s = session()
+		if not s then
+			return true
+		end
+		local d = device_of(s)
+		if d then
+			return d.here == true
+		end
+		local now = sessions.now:get()
+		return s.device == now.here
+	end
+
 	local function reveal()
 		local s = session()
 		local t = target_of(s, project())
@@ -505,10 +634,6 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 		copy(root, "Project path")
 	end
 
-	local function merge_click()
-		say("No pull request is linked to this session yet")
-	end
-
 	local function commit_copy()
 		local s = session()
 		local lines = {
@@ -531,14 +656,11 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 
 	local card = ds.Glass {
 		id = PANEL_ID,
-		absolute = true,
-		top = function(): any
-			return ui.raw(place().top, "the card's inset from the chat's top")
-		end,
-		right = function(): any
-			return ui.raw(place().right, "the card's inset from the conversation's right edge")
-		end,
-		w = WIDTH,
+		absolute = not floating,
+		top = if floating then nil else ui.raw(CARD_TOP, "the card's inset from the chat's top"),
+		right = if floating then nil else ui.raw(INSET, "the card's inset from the chat's right edge"),
+		w = if floating then nil else WIDTH,
+		w_full = floating == true,
 		kind = "menu",
 		rounded = "$radius.xl",
 		p = PAD,
@@ -567,8 +689,11 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 				ds.Icon { name = "copy", size = 15 },
 			}
 		),
-		-- Finder: reveal the project's folder on the session's device.
-		Row(
+		-- Finder: reveal the project's folder on this Mac (a session on
+		-- another device has no Finder here to open it in).
+		ui.show(function(): boolean
+			return is_here()
+		end, Row(
 			{
 				id = "overview-finder",
 				label = "Open in Finder",
@@ -577,7 +702,7 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 			finder_glyph(),
 			label("Open in Finder"),
 			chevron()
-		),
+		)),
 		-- Project scripts.
 		Row(
 			{
@@ -608,7 +733,7 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 			end }),
 			chevron()
 		),
-		-- The latest commit's title: Nia doesn't report one per session.
+		-- The checkout's latest commit.
 		Row(
 			{
 				id = "overview-commit-title",
@@ -617,26 +742,16 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 				on_click = commit_copy,
 			},
 			glyph("git-commit", "$success"),
-			label("No commit message reported yet", { wrap = true, color = "$text.secondary" })
-		),
-		-- Pull request: Nia doesn't link one per session; quiet placeholder.
-		Row(
-			{ id = "overview-pr", label = "Pull request" },
-			ui.row {
-				grow = 1,
-				min_w = 0,
-				items = "center",
-				gap = "$space.2",
-				ui.text { "#—", text_size = "$font.size.md", color = "$text.tertiary", tabular = true },
-				ds.Icon { name = "check-circle", size = 16, color = "$text.tertiary" },
-			},
-			ds.Button {
-				id = "overview-merge",
-				tone = "primary",
-				size = "sm",
-				on_click = merge_click,
-				"Merge",
-			}
+			label(function(): string
+				local c = latest_commit:get()
+				if c and c.subject and c.subject ~= "" then
+					return c.subject
+				end
+				if not commits_settled:get() then
+					return "…"
+				end
+				return "No commits yet"
+			end, { wrap = true, color = "$text.secondary" })
 		),
 		-- Commit: folds to explain what Nia knows.
 		Row(
@@ -654,18 +769,47 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 			label("Commit", { color = "$text.tertiary" }),
 			chevron(commit_open)
 		),
-		ui.show(commit_open, ui.row {
+		ui.show(commit_open, ui.column {
 			w_full = true,
 			px = "$space.2",
 			pb = "$space.2",
-			ui.text {
-				"Commits aren't reported for sessions yet. Copy the session's branch from the row above to find it in Git.",
-				grow = 1,
-				min_w = 0,
+			gap = "$space.1",
+			ui.each(commits, function(c: any): Node
+				return ui.row {
+					w_full = true,
+					h = 24,
+					items = "center",
+					gap = "$space.2",
+					ui.text {
+						if c.sha and #c.sha > 7 then string.sub(c.sha, 1, 7) else (c.sha or ""),
+						shrink = 0,
+						text_size = "$font.size.sm",
+						color = "$text.tertiary",
+						font = "$font.mono",
+					},
+					ui.text {
+						c.subject or "",
+						grow = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+					},
+				}
+			end, {
+				key = function(c: any): string
+					return c.sha or ""
+				end,
+			}),
+			ui.show(function(): boolean
+				return #commits:get() == 0
+			end, ui.text {
+				"Couldn't read this folder's commits",
+				w_full = true,
 				wrap = true,
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
-			},
+			}),
 		}),
 		-- Changes: the watched worktree's real git status counts.
 		Row(
@@ -688,13 +832,13 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 				gap = "$space.2",
 				ui.show(
 					function(): boolean
-						local c = changes:get()
-						return c ~= nil and c.added > 0
+						local d = diff:get()
+						return d ~= nil and (d.additions or 0) > 0
 					end,
 					ui.text {
 						function(): string
-							local c = changes:get()
-							return if c then `+{c.added}` else ""
+							local d = diff:get()
+							return if d then `+{d.additions}` else ""
 						end,
 						text_size = "$font.size.md",
 						color = "$success",
@@ -703,13 +847,13 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 				),
 				ui.show(
 					function(): boolean
-						local c = changes:get()
-						return c ~= nil and c.deleted > 0
+						local d = diff:get()
+						return d ~= nil and (d.deletions or 0) > 0
 					end,
 					ui.text {
 						function(): string
-							local c = changes:get()
-							return if c then `−{c.deleted}` else ""
+							local d = diff:get()
+							return if d then `−{d.deletions}` else ""
 						end,
 						text_size = "$font.size.md",
 						color = "$danger",
@@ -718,12 +862,27 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 				),
 				ui.show(
 					function(): boolean
-						local c = changes:get()
-						return c == nil or (c.added == 0 and c.deleted == 0)
+						local d = diff:get()
+						return d ~= nil and (d.additions or 0) == 0 and (d.deletions or 0) == 0
+					end,
+					ui.text {
+						"Clean",
+						text_size = "$font.size.sm",
+						color = "$text.tertiary",
+						tabular = true,
+					}
+				),
+				ui.show(
+					function(): boolean
+						return diff:get() == nil
 					end,
 					ui.text {
 						function(): string
-							return if changes:get() then changes_text() else "…"
+							local c = changes:get()
+							if c then
+								return changes_text()
+							end
+							return if diff_settled:get() then "—" else "…"
 						end,
 						text_size = "$font.size.sm",
 						color = "$text.tertiary",
@@ -737,14 +896,22 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 			px = "$space.2",
 			pb = "$space.2",
 			gap = "$space.1",
-			ui.each(ui.computed(function(): { { path: string, kind: string } }
+			ui.each(ui.computed(function(): { { path: string, kind: string, added: number?, deleted: number? } }
+				local d = diff:get()
+				if d and d.files then
+					local out: { { path: string, kind: string, added: number?, deleted: number? } } = {}
+					for _, f in d.files do
+						out[#out + 1] = { path = f.path, kind = f.status or "modified", added = f.additions, deleted = f.deletions }
+					end
+					return out
+				end
 				local c = changes:get()
 				return if c then c.list else {}
-			end), function(f: { path: string, kind: string }): Node
-				local hue = if f.kind == "added" or f.kind == "untracked"
+			end), function(f: { path: string, kind: string, added: number?, deleted: number? }): Node
+				local hue = if f.kind == "added" or f.kind == "untracked" or f.kind == "Added"
 					then "$success"
-					elseif f.kind == "deleted" then "$danger"
-					elseif f.kind == "modified" or f.kind == "renamed" then "$warning"
+					elseif f.kind == "deleted" or f.kind == "Deleted" then "$danger"
+					elseif f.kind == "modified" or f.kind == "renamed" or f.kind == "Modified" or f.kind == "Renamed" then "$warning"
 					else "$text.secondary"
 				return ui.row {
 					w_full = true,
@@ -760,6 +927,36 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 						text_size = "$font.size.sm",
 						color = "$text.secondary",
 					},
+					ui.show(
+						function(): boolean
+							return f.added ~= nil or f.deleted ~= nil
+						end,
+						ui.row {
+							shrink = 0,
+							items = "center",
+							gap = "$space.1",
+							ui.show(function(): boolean
+								return (f.added or 0) > 0
+							end, ui.text {
+								function(): string
+									return `+{f.added}`
+								end,
+								text_size = "$font.size.xs",
+								color = "$success",
+								tabular = true,
+							}),
+							ui.show(function(): boolean
+								return (f.deleted or 0) > 0
+							end, ui.text {
+								function(): string
+									return `−{f.deleted}`
+								end,
+								text_size = "$font.size.xs",
+								color = "$danger",
+								tabular = true,
+							}),
+						}
+					),
 				}
 			end, {
 				key = function(f: { path: string, kind: string }): string
@@ -768,6 +965,10 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 			}),
 			ui.show(
 				function(): boolean
+					local d = diff:get()
+					if d ~= nil then
+						return #(d.files or {}) == 0
+					end
 					local c = changes:get()
 					return c ~= nil and c.total == 0
 				end,
@@ -775,7 +976,7 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 			),
 			ui.show(
 				function(): boolean
-					return changes:get() == nil
+					return changes:get() == nil and diff:get() == nil
 				end,
 				ui.text { "No git status yet for this folder", text_size = "$font.size.sm", color = "$text.tertiary" }
 			),
@@ -871,7 +1072,73 @@ function M.Panel(id: (() -> string?)?, width: (() -> number)?): Node
 end
 
 function M.Overlay(id: (() -> string?)?, width: (() -> number)?): Node
-	return ui.show(M.open, M.Panel(id, width))
+	-- Which presentation the chat's width allows (T3 Code's inline vs
+	-- popover): followed as the chat resizes, the sidebar folds or the
+	-- window splits. Returning to inline closes a popover left open, so it
+	-- can't reopen unasked when the chat narrows again.
+	ui.effect(function()
+		local w = if width then width() else 0
+		local now = M.fits(w)
+		if inline:peek() ~= now then
+			inline:set(now)
+			if now and popover_open:peek() then
+				popover_open:set(false)
+			end
+		end
+	end)
+	-- A popover closed by a press away (zgx closes it by putting its open
+	-- state false, without `on_close`): remember when, so the same press
+	-- on the title bar's switch doesn't open it right back.
+	local was_open = popover_open:peek()
+	ui.effect(function()
+		local open_now = popover_open:get()
+		if was_open and not open_now then
+			dismissed_at = ui.now()
+		end
+		was_open = open_now
+	end)
+	return ui.div {
+		absolute = true,
+		left = 0,
+		top = 0,
+		right = 0,
+		bottom = 0,
+		pointer_events = "none",
+		ui.presence(function(): string
+			return if inline:get() then "inline" else "popover"
+		end, function(kind: string): Node
+			if kind == "inline" then
+				return ui.show(M.open, M.Panel(id, width, false))
+			end
+			return ui.popover {
+				open = popover_open,
+				on_close = function()
+					if popover_open:peek() then
+						popover_open:set(false)
+						dismissed_at = ui.now()
+					end
+				end,
+				autofocus = false,
+				-- Right-aligned under the conversation settings button, at
+				-- the chat's right edge (the anchor is a point).
+				anchor = ui.div {
+					absolute = true,
+					right = INSET,
+					top = CARD_TOP,
+					w = 1,
+					h = 0,
+					pointer_events = "none",
+				},
+				placement = { side = "bottom", align = "end", offset = 0 },
+				w = WIDTH,
+				p = 0,
+				gap = 0,
+				build = function(): Node
+					return M.Panel(id, width, true)
+				end,
+			}
+		end, { w_full = true, h_full = true, pointer_events = "none" }),
+	}
 end
 
 return M

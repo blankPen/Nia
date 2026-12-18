@@ -238,6 +238,16 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         async move { f.search_content(arg).await }
     });
     let f = files.clone();
+    crate::plugins::app_async_action(&host, "files.git_commits", move |arg| {
+        let f = f.clone();
+        async move { f.git_commits(arg).await }
+    });
+    let f = files.clone();
+    crate::plugins::app_async_action(&host, "files.git_diff", move |arg| {
+        let f = f.clone();
+        async move { f.git_diff(arg).await }
+    });
+    let f = files.clone();
     crate::plugins::app_async_action(&host, "files.create", move |arg| {
         let f = f.clone();
         { let allowed = crate::plugins::preview::refuse("files.create"); async move { allowed?; f.create(arg).await } }
@@ -909,6 +919,72 @@ impl Files {
     /// shipping app's palette "In Files": its caps), answered only if no
     /// newer search started meanwhile. The engine works off this thread;
     /// this only waits for it.
+    /// The checkout's recent commits (`ListGitHistory`, on the session's
+    /// device), for the overview card's commit row.
+    async fn git_commits(&self, arg: Value) -> Result<Value, String> {
+        let target = arg.field("target").ok_or("no target")?;
+        let cwd = text(target.field("root"));
+        if cwd.is_empty() {
+            return Err("no folder".into());
+        }
+        let mut params = self.params(Some(target)).await?;
+        params.insert("cwd".into(), Json::String(cwd));
+        let limit = match arg.field("limit") {
+            Some(Value::Num(n)) if *n >= 1. => *n as u64,
+            _ => 5,
+        };
+        params.insert("limit".into(), Json::from(limit));
+        let history = self.call("ListGitHistory", params).await?;
+        let commits: Vec<Value> = history["commits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                Value::record([
+                    ("sha", json_text(c, "sha")),
+                    ("subject", json_text(c, "subject")),
+                    ("author", json_text(c, "authorName")),
+                    ("at", json_text(c, "authoredAt")),
+                ])
+            })
+            .collect();
+        Ok(Value::record([("commits", list(commits))]))
+    }
+
+    /// The working tree's diff summary (`GetCheckoutDiff`): line counts and
+    /// files, without the patch, for the overview card's changes row.
+    async fn git_diff(&self, arg: Value) -> Result<Value, String> {
+        let target = arg.field("target").ok_or("no target")?;
+        let cwd = text(target.field("root"));
+        if cwd.is_empty() {
+            return Err("no folder".into());
+        }
+        let mut params = self.params(Some(target)).await?;
+        params.insert("cwd".into(), Json::String(cwd));
+        let diff = self.call("GetCheckoutDiff", params).await?;
+        let files: Vec<Value> = diff["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                Value::record([
+                    ("path", json_text(f, "path")),
+                    ("old_path", json_text(f, "oldPath")),
+                    ("status", json_text(f, "status")),
+                    ("additions", num(f["additions"].as_u64())),
+                    ("deletions", num(f["deletions"].as_u64())),
+                    ("binary", Value::Bool(f["binary"].as_bool().unwrap_or(false))),
+                ])
+            })
+            .collect();
+        Ok(Value::record([
+            ("additions", num(diff["additions"].as_u64())),
+            ("deletions", num(diff["deletions"].as_u64())),
+            ("truncated", Value::Bool(diff["truncated"].as_bool().unwrap_or(false))),
+            ("files", list(files)),
+        ]))
+    }
+
     async fn search_content(&self, arg: Value) -> Result<Value, String> {
         let mine = self.content_searches.get() + 1;
         self.content_searches.set(mine);

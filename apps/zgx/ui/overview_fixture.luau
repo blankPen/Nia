@@ -60,6 +60,40 @@ files.git:set({
 		["src/moved.luau"] = "renamed",
 	},
 })
+-- The diff summary and recent commits the host answers for the checkout.
+files.git_diff = function(_target: any): any
+	return {
+		after = function(_self: any, on_value: any, _on_error: any): any
+			if on_value then
+				on_value({
+					additions = 193,
+					deletions = 39,
+					truncated = false,
+					files = {
+						{ path = "src/core.luau", status = "modified", additions = 180, deletions = 35 },
+						{ path = "src/new.luau", status = "added", additions = 10, deletions = 0 },
+						{ path = "src/old.luau", status = "deleted", additions = 0, deletions = 4 },
+						{ path = "src/moved.luau", status = "renamed", additions = 3, deletions = 0 },
+					},
+				})
+			end
+		end,
+	}
+end
+files.git_commits = function(_target: any, _limit: number?): any
+	return {
+		after = function(_self: any, on_value: any, _on_error: any): any
+			if on_value then
+				on_value({
+					commits = {
+						{ sha = "abcdef1234567890", subject = "界面：会话详情面板响应式", author = "pz", at = "2026-12-18T10:00:00Z" },
+						{ sha = "1234567abcdef", subject = "引擎：修复同步", author = "pz", at = "2026-12-17T10:00:00Z" },
+					},
+				})
+			end
+		end,
+	}
+end
 
 ui.command { id = "no_branch", title = "The session has no branch", run = function()
 	local now = sessions.now:peek() :: any
@@ -81,6 +115,20 @@ end }
 ui.command { id = "read_open", title = "Read the remembered switch", run = function()
 	ui.state("test_overview_open", false):set(Overview.open:get())
 end }
+ui.command { id = "away", title = "Put the session on another device", run = function()
+	local now = table.clone(sessions.now:peek() :: any)
+	local devices = table.clone(now.devices)
+	devices[1] = table.clone(devices[1])
+	devices[1].here = false
+	now.devices = devices
+	sessions.now:set(now)
+end }
+ui.command { id = "toggle_card", title = "Toggle the overview card", run = function()
+	Overview.toggle()
+end }
+ui.command { id = "read_shown", title = "Read whether the card shows", run = function()
+	ui.state("test_overview_shown", false):set(Overview.shown())
+end }
 -- A chat `width()` across (the test sets it): the card keeps beside the
 -- conversation's column with it, as the session page does with its own.
 local page_w = ui.state("overview_fixture_w", 1200)
@@ -94,6 +142,17 @@ return ui.column {
 	on_resize = function(size: { w: number, h: number })
 		page_w:set(size.w)
 	end,
+	-- Somewhere outside the card for a press to land on (dismissing the
+	-- popover).
+	ui.div {
+		id = "overview-outside",
+		absolute = true,
+		left = 40,
+		top = 40,
+		w = 160,
+		h = 160,
+		on_click = function() end,
+	},
 	Overview.Overlay(function(): string?
 		return "chat-1"
 	end, function(): number
