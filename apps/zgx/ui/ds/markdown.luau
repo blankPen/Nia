@@ -1335,7 +1335,7 @@ local function code_text(text: string, lang: string, wrap: boolean?, find: CodeF
 			return
 		end
 		local from = pos + 1
-		veil_pieces(fading, from, pos + #t, function(s: number, e: number, c: VeilChunk?)
+		veil_pieces(fading, t, from, pos + #t, function(s: number, e: number, c: VeilChunk?)
 			cut(string.sub(t, s - from + 1, e - from + 1), if c then veil_color(veil.veil, color or props.color, c) else color)
 		end)
 	end
