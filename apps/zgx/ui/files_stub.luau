@@ -72,6 +72,9 @@ do
 end
 -- Another folder, for another session.
 disk["other/readme.txt"] = "other\n"
+-- A host file outside every folder (a link's absolute path): read-only.
+disk["/tmp/host-notes.md"] = lines("host", 60)
+disk["/tmp/host-long.txt"] = lines("host", 60)
 
 local function hash(text: string): string
 	local h = 5381
@@ -161,6 +164,10 @@ stub.list = function(target: api.Target, dir: string): any
 		})
 	end
 	local function walk(path: string, text: string?)
+		-- (Host files by whole path aren't in any folder's tree.)
+		if string.sub(path, 1, 1) == "/" then
+			return
+		end
 		if string.sub(path, 1, #prefix) ~= prefix then
 			return
 		end
@@ -197,6 +204,10 @@ stub.read = function(target: api.Target, path: string): any
 	-- (Chinese text in GB18030: read and shown, never written back.)
 	if path == "gbk.txt" then
 		return settle({ checkout = "c1", path = path, text = text, hash = hash(text), size = #text, encoding = "gb18030", readonly = "unsupportedEncoding", line_ending = "lf", truncated = false, here = true })
+	end
+	-- (A host file by its whole path: read-only, no checkout.)
+	if string.sub(path, 1, 1) == "/" then
+		return settle({ path = path, text = text, hash = hash(text), size = #text, encoding = "utf8", readonly = "outsideWorkspace", line_ending = "lf", truncated = false, here = true })
 	end
 	return settle({ checkout = "c1", path = path, text = text, hash = hash(text), size = #text, encoding = "utf8", line_ending = "lf", truncated = false, here = true })
 end
@@ -262,7 +273,7 @@ stub.search = function(_target: api.Target, query: string): any
 	note(`search:{query}`)
 	local found: { { path: string, dir: boolean } } = {}
 	for path in disk do
-		local name = string.match(path, "[^/]+$") or path
+		local name = if string.sub(path, 1, 1) == "/" then "" else (string.match(path, "[^/]+$") or path)
 		if string.find(name, query, 1, true) then
 			table.insert(found, { path = path, dir = false })
 		end

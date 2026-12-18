@@ -51,10 +51,13 @@ export type Props = {
 	-- Narrow with a file open: whether the tree is out over it (the
 	-- caller's, so a pane made again shows it as it was).
 	over: State<boolean>?,
+	-- Not this pane's tree (a file outside the folder): never shown, with
+	-- no toggle and no ⇧⌘E, just the file alone.
+	locked: boolean?,
 	[any]: any,
 }
 
-local OWN = { shown = true, tree = true, viewer = true, head = true, width = true, commands = true, room = true, over = true, children = true }
+local OWN = { shown = true, tree = true, viewer = true, head = true, width = true, commands = true, room = true, over = true, locked = true, children = true }
 
 -- How the tree moves: the sidebar's slide, and its ink a beat quicker.
 local SLIDE = { duration = 260, ease = "out(3)" }
@@ -73,12 +76,14 @@ M.keys = KEYS
 
 local made = ui.component(function(props: Props): Node
 	local shown = props.shown
+	local locked = props.locked == true
 	local tree_w = props.width or num("nia.files.tree", 288)
 	local head_h = num(if props.head == "stack" then "nia.files.stack" else "nia.files.head", 40)
 	local square = num("nia.icon_button.lg", 28)
 	local pad = num("space.2", 8)
-	-- Room the heads keep at their start: the inset, the toggle, a step.
-	local lead_w = pad + square + pad
+	-- Room the heads keep at their start: the inset, the toggle, a step
+	-- (none for a toggle when the tree is locked away).
+	local lead_w = if locked then pad else pad + square + pad
 
 	-- How wide the pane is. (Kept by the caller, a pane made again knows it on its
 	-- first frame, so nothing opens, closes or fades that was at rest.)
@@ -104,6 +109,9 @@ local made = ui.component(function(props: Props): Node
 	-- file's side with nothing in it. (`shown` stays as it was: a file
 	-- chosen shows as it asked.)
 	local function out(): boolean
+		if locked then
+			return false
+		end
 		if open_doc() == nil then
 			return true
 		end
@@ -188,6 +196,9 @@ local made = ui.component(function(props: Props): Node
 		end
 	end)
 	local function toggle()
+		if locked then
+			return
+		end
 		if overlaying() then
 			over:set(not over:peek())
 		else
@@ -275,7 +286,7 @@ local made = ui.component(function(props: Props): Node
 	local viewer_props: FileViewer.Props = table.clone(props.viewer)
 	viewer_props.head = props.head
 	viewer_props.lead = function(): number
-		return math.max(0, lead_w - dock_w:get())
+		return if locked then pad else math.max(0, lead_w - dock_w:get())
 	end
 	viewer_props.grow = 1
 	viewer_props.min_w = 0
@@ -322,22 +333,24 @@ local made = ui.component(function(props: Props): Node
 		end
 	end
 	box.on_key = function(e): boolean?
-		if e.cmd and e.shift and not e.alt and not e.ctrl and string.lower(e.key) == "e" then
+		if not locked and e.cmd and e.shift and not e.alt and not e.ctrl and string.lower(e.key) == "e" then
 			toggle()
 			return true
 		end
 		return nil
 	end
-	-- The tree's room beside the file.
-	box[#box + 1] = ui.div {
-		shrink = 0,
-		h_full = true,
-		w = dock_w,
-	}
-	-- (The toggle and the tree first, as they stand left of the file: Tab
-	-- reaches them before it. Drawn over it by `z`.)
-	box[#box + 1] = toggle_button
-	box[#box + 1] = tree
+	if not locked then
+		-- The tree's room beside the file.
+		box[#box + 1] = ui.div {
+			shrink = 0,
+			h_full = true,
+			w = dock_w,
+		}
+		-- (The toggle and the tree first, as they stand left of the file: Tab
+		-- reaches them before it. Drawn over it by `z`.)
+		box[#box + 1] = toggle_button
+		box[#box + 1] = tree
+	end
 	box[#box + 1] = FileViewer(viewer_props)
 	return ui.row(box)
 end)

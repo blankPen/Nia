@@ -1137,12 +1137,18 @@ impl Files {
 
     /// A file on this Mac shown in Finder (`reveal`) or opened in its app.
     async fn show(&self, arg: Value, reveal: bool) -> Result<Value, String> {
+        let raw = text(arg.field("path"));
+        if Path::new(&raw).is_absolute() {
+            // A whole path is a host file (a link outside the folder): no
+            // root to stay within, the same as `show_any`.
+            return self.show_any(arg, reveal).await;
+        }
         let target = arg.field("target").ok_or("no target")?;
         if !self.is_local(target).await {
             return Err("That file is on another device".into());
         }
         let root = opt_text(target.field("root")).ok_or("This session's folder isn't known")?;
-        let path = inside(Path::new(&root), &text(arg.field("path")))?;
+        let path = inside(Path::new(&root), &raw)?;
         let opened = if reveal { reveal_in_finder(&path) } else { open::that_detached(&path) };
         opened.map_err(|error| error.to_string())?;
         Ok(Value::Nil)

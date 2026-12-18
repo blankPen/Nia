@@ -711,6 +711,42 @@ function M.open_file(session: any, path: string, project: any?, at: any?)
 	end
 end
 
+-- A link's file, in `session`'s panel: every click its own tab. A path
+-- outside the session's folder (an absolute host path) gets a standalone
+-- file tab, read-only with no tree; one inside gets a files tab of its own.
+function M.open_link(session: any, path: string, project: any?, at: any?)
+	local k = state.key(session, project)
+	if not k then
+		return
+	end
+	local target = FilePaths.target_of(project, session)
+	local root = if target and target.root then (string.gsub(target.root, "/+$", "")) else ""
+	local absolute = string.sub(path, 1, 1) == "/"
+	local outside = false
+	local rel = path
+	if absolute then
+		if root ~= "" and (path == root or string.sub(path, 1, #root + 1) == root .. "/") then
+			rel = if path == root then "" else string.sub(path, #root + 2)
+		else
+			outside = true
+		end
+	end
+	local shown: string
+	local want = if outside then path else rel
+	if outside then
+		shown = state.open(k, "file", { path = path })
+	else
+		shown = state.open(k, "files", { path = rel })
+	end
+	if at ~= nil and Files.show_line then
+		Files.show_line(shown, want, at)
+	end
+	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+	if set_files then
+		set_files(true)
+	end
+end
+
 -- The terminal a chat mentions (`nia-terminal:<id>`), in `session`'s panel:
 -- its tab if one shows it already, else a new tab that attaches to it (its
 -- engine terminal was opened for that chat, so it lives on its device).
@@ -872,7 +908,12 @@ local function title_of(tab: Tab): (string, boolean)
 	end
 	if tab.kind == "files" then
 		local path, dirty = Files.tab_file(tab.id)
+		-- (A tab just opened shows its file's name before its view mounts.)
+		path = path or tab.path
 		return if path then base_name(path) else ui.t("panel.tab.files"):get(), dirty
+	end
+	if tab.kind == "file" then
+		return if tab.path then base_name(tab.path) else ui.t("panel.tab.files"):get(), false
 	end
 	-- (A run action's: its name, as the shipping app titles it.)
 	if tab.title and tab.title ~= "" then
@@ -966,7 +1007,7 @@ M.Panel = ui.component(function(props: Props): Node
 		elseif (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
 			-- Its chat let go (a reload never does this).
 			lanes_card.watch(tab.id, nil)
-		elseif tab.kind == "files" then
+		elseif tab.kind == "files" or tab.kind == "file" then
 			Files.close_tab(tab.id)
 		end
 	end
@@ -1126,6 +1167,8 @@ M.Panel = ui.component(function(props: Props): Node
 				if tab.kind == "files" then
 					local path = Files.tab_file(tab.id)
 					return if path then base_name(path) else ""
+				elseif tab.kind == "file" then
+					return if tab.path then base_name(tab.path) else ""
 				end
 				return title()
 			end, function(name: string): Node
@@ -1217,8 +1260,8 @@ M.Panel = ui.component(function(props: Props): Node
 				end,
 				-- (What plugins place by, and what's under them: the tab, and a
 				-- file tab's file, as a token.)
-				class = if tab.kind == "files" then "panel-tab file-tab" else "panel-tab",
-				provide = if tab.kind == "files"
+				class = if tab.kind == "files" or tab.kind == "file" then "panel-tab file-tab" else "panel-tab",
+				provide = if tab.kind == "files" or tab.kind == "file"
 					then {
 						panel = id,
 						file = ui.computed(function(): string?
@@ -1693,6 +1736,17 @@ M.Panel = ui.component(function(props: Props): Node
 				fill = true,
 				title = ui.t("panel.broken.browser.title") :: any,
 				body = ui.t("panel.broken.browser.body") :: any,
+			}
+		end
+		if tab.kind == "file" then
+			return Files.Tab {
+				project = project,
+				session = session,
+				view = tab.id,
+				initial = tab.path,
+				-- (Outside the folder: read-only, no tree.)
+				outside = true,
+				escape_hint = ui.t("panel.escape_hint"):get(),
 			}
 		end
 		if tab.kind == "files" then
