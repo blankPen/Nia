@@ -52,6 +52,7 @@ local icon_button = require("@self/icon_button")
 local motion = require("@self/motion")
 local ContextMenu = require("@self/context_menu")
 local locale = require("@self/locale")
+local TextCut = require("@self/text_cut")
 
 local M = {}
 
@@ -545,7 +546,9 @@ end
 -- list, both). (Nia v2's sidebar asks for this: it lays its sessions out
 -- in one page, a line and a second line under it.)
 function M.where(project: string?, device: string?, by: any): string?
-	local p = if M.groups_by(by, "project") then nil else project
+	-- (A project's name reads as a title above the card's: its first letter
+	-- upper-cased, wherever it is shown. What's stored stays as it is.)
+	local p = if M.groups_by(by, "project") then nil elseif project then TextCut.capitalize(project) else nil
 	local d = if M.groups_by(by, "device") then nil else device
 	if p and d then
 		return `{p} · {d}`
@@ -617,7 +620,9 @@ function M.card_lines(
 	local by_device = M.groups_by(by, "device")
 	if location then
 		if not by_project then
-			where = project or ""
+			-- (Its name reads as a title: the first letter upper-cased, the
+			-- project's stored name untouched.)
+			where = if project then TextCut.capitalize(project) else ""
 		end
 		if not by_device then
 			if where == "" then
@@ -1044,12 +1049,15 @@ function M.Card(props: CardProps): Node
 				items = "center",
 				tile(),
 				-- Its name in the line's keeping, so its corner stands at
-				-- the card's inset (as its mark does under it).
+				-- the card's inset (as its mark does under it). A step down
+				-- from the branch's line and met by the corner's time: the
+				-- quiet line above the title.
 				FadeText {
 					where,
 					grow = 1,
 					min_w = 0,
-					text_size = "$font.size.sm",
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
 					color = "$text.secondary",
 				},
 				props.corner(),
