@@ -31,6 +31,50 @@ local recent = ui.persist("shell_palette_recent", {} :: { string })
 
 type Item = any
 
+-- The byte positions `marked` draws as one run, from a range the engine
+-- found: offsets [from, to) into `text` become 1-based positions across the
+-- whole span (every byte, so TextCut snaps each end to a whole character).
+local function marked_bytes(ranges: any, text: string): { number }
+	local at: { number } = {}
+	if type(ranges) ~= "table" then
+		return at
+	end
+	for _, r in ranges do
+		local from, to = r.from, r.to
+		if type(from) ~= "number" or type(to) ~= "number" then
+			from, to = r[1], r[2]
+		end
+		if type(from) == "number" and type(to) == "number" then
+			for i = math.max(from + 1, 1), math.min(to, #text) do
+				table.insert(at, i)
+			end
+		end
+	end
+	return at
+end
+
+-- Where a literal query falls in a text, byte positions for `marked` (case
+-- ignored for Latin): nil where it isn't in it.
+local function literal_marks(text: string, query: string): { number }?
+	if query == "" then
+		return nil
+	end
+	local hay, needle = string.lower(text), string.lower(query)
+	local at: { number } = {}
+	local i = 1
+	while true do
+		local s, e = string.find(hay, needle, i, true)
+		if not s then
+			break
+		end
+		for k = s, e do
+			table.insert(at, k)
+		end
+		i = e + 1
+	end
+	return if #at > 0 then at else nil
+end
+
 -- A command's own key, as the card shows it at a row's end (none, where it
 -- has none: New project's is given by whoever wants one).
 local function combo(id: string): string?
@@ -323,9 +367,6 @@ end
 local function search_files(query: string): any
 	local project, session = route.project:peek(), route.session:peek()
 	local target = if session then paths.target_of(project, session) else nil
-	if not target then
-		return nil
-	end
 	local opener: any = boundary.load("@app/screens/panel")
 	local recent = query == ""
 	local function open_at(path: string, at: { line: number, column: number }?)
@@ -339,54 +380,154 @@ local function search_files(query: string): any
 		after = function(_, ok: (any) -> (), fail: ((any) -> ())?)
 			local names: { Item } = {}
 			local inside: { Item } = {}
+			local convos: { Item } = {}
+			local projects: { Item } = {}
 			local function tell()
-				local out = table.clone(names)
-				for _, it in inside do
-					table.insert(out, it)
+				local out = table.clone(projects)
+				for _, list in { names, inside, convos } do
+					for _, it in list do
+						table.insert(out, it)
+					end
 				end
 				ok(out)
 			end
-			files_api.search(target, query):after(function(found: any)
-				local listed: { [string]: boolean } = {}
-				local function add(path: string)
-					if listed[path] or #names >= 50 then
-						return
-					end
-					listed[path] = true
-					table.insert(names, {
-						id = `file:{path}`,
-						label = paths.base_name(path),
-						section = locale.s(if recent then "shell.palette.recent_files" else "shell.palette.files"),
-						scope = "files",
-						icon = "document",
-						hint = string.match(path, "^(.*)/[^/]*$"),
-						keywords = path,
-						verb = locale.s("shell.palette.open"),
-						run = function()
-							open_at(path)
-						end,
-					})
+			-- The projects named (or their path, or their machine): a
+			-- project's own result, opened in the sidebar; ⌘Enter starts a
+			-- chat there. A name (or path, or machine) at a word's start
+			-- heads the list; a match inside a word trails the files.
+			if not recent then
+				local machines: { [string]: string } = {}
+				for _, d in sessions.devices:get() do
+					machines[d.id] = d.name
 				end
-				if recent then
-					for _, path in opened_files(session, project) do
-						add(path)
+				local function word_start(text: string, q: string): boolean
+					local i = 1
+					while true do
+						local at = string.find(text, q, i, true)
+						if not at then
+							return false
+						end
+						if at == 1 or not string.find(string.sub(text, at - 1, at - 1), "[%w_]") then
+							return true
+						end
+						i = at + 1
 					end
 				end
-				for _, f in (if type(found) == "table" then found else {}) do
-					-- (Files: a folder isn't something it opens.)
-					if not f.dir and type(f.path) == "string" then
-						add(f.path :: string)
+				local q = string.lower(query)
+				for _, p in sessions.projects:get() do
+					local machine = machines[p.device] or ""
+					local name, path = string.lower(p.name), string.lower(p.path or "")
+					local hay = string.lower(machine)
+					local in_name = literal_marks(p.name, query)
+					local any = in_name or literal_marks(p.path or "", query) or literal_marks(machine, query)
+					if any then
+						local leads = word_start(name, q) or word_start(path, q) or word_start(hay, q)
+						local look = route.look(p.id) or { hue = route.hue(p.id) }
+						table.insert(projects, {
+							id = `project:{p.id}`,
+							label = p.name,
+							section = locale.s("shell.palette.projects"),
+							scope = "projects",
+							project = p.id,
+							hue = look.hue,
+							src = look.src,
+							emoji = look.emoji,
+							keywords = `{p.path or ""} {machine}`,
+							hint = machines[p.device],
+							marks = if in_name then { label = in_name } else nil,
+							boost = if leads then 800 else 120,
+							verb = locale.s("shell.palette.open"),
+							run = function()
+								route.open_project(p.id)
+							end,
+							alt = {
+								label = locale.s("shell.palette.new_chat"),
+								run = function()
+									route.new_chat(p.id)
+								end,
+							},
+						})
 					end
 				end
 				tell()
-			end, function(err: any)
-				if fail then
-					fail(err)
+			end
+			if target then
+				files_api.search(target, query):after(function(found: any)
+					local listed: { [string]: boolean } = {}
+					local function add(path: string)
+						if listed[path] or #names >= 50 then
+							return
+						end
+						listed[path] = true
+						table.insert(names, {
+							id = `file:{path}`,
+							label = paths.base_name(path),
+							section = locale.s(if recent then "shell.palette.recent_files" else "shell.palette.files"),
+							scope = "files",
+							file_icon = paths.base_name(path),
+							hint = string.match(path, "^(.*)/[^/]*$"),
+							keywords = path,
+							verb = locale.s("shell.palette.open"),
+							run = function()
+								open_at(path)
+							end,
+						})
+					end
+					if recent then
+						for _, path in opened_files(session, project) do
+							add(path)
+						end
+					end
+					for _, f in (if type(found) == "table" then found else {}) do
+						-- (Files: a folder isn't something it opens.)
+						if not f.dir and type(f.path) == "string" then
+							add(f.path :: string)
+						end
+					end
+					tell()
+				end, function(err: any)
+					if fail then
+						fail(err)
+					end
+				end)
+			end
+			-- What the sessions say about it (this device's transcripts),
+			-- as its own "Session content" section; the snippet's matches
+			-- marked where the engine found them.
+			if not recent and sessions.search_content then
+				-- (An older host may know no such call: no section then, and
+				-- no error in the palette.)
+				local asked, pending = pcall(sessions.search_content, query, 50)
+				if asked and type(pending) == "table" and pending.after then
+					pending:after(function(found: any)
+					convos = {}
+					for _, m in (if type(found) == "table" and type(found.matches) == "table" then found.matches else {}) do
+						if type(m.chat_id) == "string" then
+							local snippet = tostring(m.snippet or "")
+							local chat = m.chat_id :: string
+							table.insert(convos, {
+								id = `convo:{chat}:{tostring(m.message_id or "")}`,
+								label = snippet,
+								section = locale.s("shell.palette.session_content"),
+								scope = "sessions",
+								icon = "chat-round-line",
+								hint = m.title,
+								keywords = tostring(m.title or ""),
+								marks = { label = marked_bytes(m.ranges, snippet) },
+								verb = locale.s("shell.palette.open"),
+								run = function()
+									route.open_session(chat)
+								end,
+							})
+						end
+					end
+					tell()
+				end, function() end)
 				end
-			end)
+			end
 			-- What's in the files (Nia's In Files: up to three lines a file),
 			-- looked again while the engine is still indexing them.
-			if recent or not files_api.search_content then
+			if not target or recent or not files_api.search_content then
 				return
 			end
 			local waits = { 500, 1000, 2000 }
@@ -396,14 +537,16 @@ local function search_files(query: string): any
 					for _, m in (if type(found) == "table" and type(found.matches) == "table" then found.matches else {}) do
 						if type(m.path) == "string" and type(m.line) == "number" then
 							local path, line, column = m.path :: string, m.line :: number, (m.column or 1) :: number
+							local label = string.match(tostring(m.text or ""), "^%s*(.-)%s*$") or ""
 							table.insert(inside, {
 								id = `line:{path}:{line}`,
-								label = string.match(tostring(m.text or ""), "^%s*(.-)%s*$") or "",
+								label = label,
 								section = locale.s("shell.palette.in_files"),
-								scope = "files",
-								icon = "document",
+								scope = "content",
+								file_icon = paths.base_name(path),
 								hint = `{paths.base_name(path)}:{line}`,
 								keywords = path,
+								marks = { label = marked_bytes(m.ranges, label) },
 								verb = locale.s("shell.palette.open"),
 								run = function()
 									open_at(path, { line = line, column = column })
@@ -445,6 +588,19 @@ local function root(): { Item }
 			end,
 		},
 		{ id = "a-new-in", label = locale.s("shell.palette.new_chat_in"), section = locale.s("shell.palette.actions"), icon = "folder", shortcut = combo("shell.new_chat_in"), keywords = "project session start", page = projects_page },
+		{
+			id = "a-search-content",
+			label = locale.s("shell.palette.search_content"),
+			section = locale.s("shell.palette.actions"),
+			icon = "document",
+			shortcut = combo("shell.search_content"),
+			keywords = "find in files grep text content",
+			run = function()
+				view.palette_scope:set("content")
+				view.palette_start:set(nil)
+				view.palette:set(true)
+			end,
+		},
 		{
 			id = "a-project",
 			label = locale.s("shell.palette.new_project"),

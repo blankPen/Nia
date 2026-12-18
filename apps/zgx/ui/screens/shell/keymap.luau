@@ -88,9 +88,11 @@ end
 for _, k in
 	{
 		{ id = "shell.palette", title = "Search", key = "cmd+k", group = "App", menu = "File", reserved = true },
-		-- (One card, three scopes: ⌘K's everything, ⌘P's files, ⌘⇧P's
-		-- settings. Pressed with it open, they move it and its search stays.)
+		-- (One card, four scopes: ⌘K's everything, ⌘P's files, ⌘⇧F's
+		-- file contents, ⌘⇧P's settings. Pressed with it open, they move
+		-- it and its search stays.)
 		{ id = "shell.search_files", title = "Search Files", key = "cmd+p", group = "App", menu = "File", reserved = true },
+		{ id = "shell.search_content", title = "Search File Contents", key = "cmd+shift+f", group = "App", menu = "File", reserved = true },
 		{ id = "shell.search_settings", title = "Search Settings", key = "cmd+shift+p", group = "App", menu = "File", reserved = true },
 		-- (The application menu's, over Services, as Nia's was: macOS's
 		-- first menu. `Application` is zgx-desktop's APPLICATION_MENU.)

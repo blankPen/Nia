@@ -52,6 +52,7 @@ test("Nia's defaults", function()
 		-- (One card, three scopes.)
 		["shell.palette"] = "cmd+k",
 		["shell.search_files"] = "cmd+p",
+		["shell.search_content"] = "cmd+shift+f",
 		["shell.search_settings"] = "cmd+shift+p",
 	}
 	for id, key in want do

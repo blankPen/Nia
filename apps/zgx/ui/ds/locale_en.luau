@@ -822,6 +822,7 @@ return {
 	["ds.command_palette.scope.sessions"] = "Sessions",
 	["ds.command_palette.scope.commands"] = "Commands",
 	["ds.command_palette.scope.files"] = "Files",
+	["ds.command_palette.scope.content"] = "Contents",
 	["ds.command_palette.scope.settings"] = "Settings",
 	["ds.command_palette.pr"] = "Pull request {n}, {state, select, open {open} merged {merged} closed {closed} other {draft}}",
 	["ds.command_palette.pinned"] = "Pinned",

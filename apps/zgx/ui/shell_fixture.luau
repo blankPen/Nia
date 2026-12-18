@@ -201,7 +201,14 @@ files_api.watch = function(): any
 end
 files_api.unwatch = function() end
 -- (What's in the files: one line found, for anything.)
-files_api.search_content = function(): any
+files_api.search_content = function(_, query: string?): any
+	if query == "内容" then
+		return settle({
+			matches = { { path = "README.md", line = 1, column = 7, text = "核对内容", ranges = { { from = 6, to = 12 } } } },
+			truncated = false,
+			indexing = false,
+		})
+	end
 	return settle({
 		matches = { { path = "README.md", line = 1, column = 3, text = "# Atlas", ranges = { { from = 2, to = 7 } } } },
 		truncated = false,
@@ -441,6 +448,17 @@ stub.rename = function(id: string, title: string)
 	note(`rename:{id}:{title}`)
 	find(id).title = title
 	publish()
+end
+-- What the sessions say: one line found, whatever the query (the palette's
+-- "Session content" results): the query marked where it falls in it.
+stub.search_content = function(query: string, limit: number?): any
+	local snippet = `The build failed: {query}, then it passed.`
+	local from = string.find(snippet, query, 1, true)
+	local ranges = if from then { { from = from - 1, to = from - 1 + #query } } else {}
+	return settle({
+		matches = { { chat_id = "a1", title = "Fix the build", message_id = "m1", role = "assistant", snippet = snippet, ranges = ranges, created_at = 1 } },
+		truncated = false,
+	})
 end
 -- Sleep, as the engine keeps it: until a time (none, awake).
 stub.sleep = function(id: string, until_at: number?): any

@@ -38,6 +38,7 @@
 local motion = require("@self/motion")
 local control = require("@self/control")
 local Icon = require("@self/icon")
+local FileIcon = require("@self/file_icons")
 local Mark = require("@self/mark")
 local Tile = require("@self/tile")
 local Text = require("@self/text")
@@ -85,6 +86,9 @@ export type Item = {
 	-- Its glyph: an icon, a harness mark, or a project's tile (its hue or
 	-- artwork). A session shows its agent. With none, the slot stays empty.
 	icon: Icon.Name?,
+	-- A file's name (or path): its glyph is the file icon of that kind
+	-- (`ds/file_icons`), the generic file when the kind isn't known.
+	file_icon: string?,
 	mark: Mark.Name?,
 	hue: string?,
 	src: string?,
@@ -94,6 +98,13 @@ export type Item = {
 	-- Other words it answers to ("dark" for Appearance), matched as its
 	-- label is but weighing less, and never marked.
 	keywords: string?,
+	-- Where its own marks fall (the matched words of a search's far finds,
+	-- whose text comes already found): per text key ("label", "hint"),
+	-- 1-based byte positions, drawn the way `marked` draws its hits.
+	marks: { [string]: { number } }?,
+	-- (A far find's place over the rest: higher leads the list; none is
+	-- the host's own order under strong matches.)
+	boost: number?,
 	-- A muted word at its end (a setting's current value), and the keys
 	-- that do it elsewhere ("cmd+n").
 	hint: (string | () -> string)?,
@@ -217,13 +228,14 @@ local SCOPES = {
 	{ id = "commands", label = "ds.command_palette.scope.commands" },
 	{ id = "settings", label = "ds.command_palette.scope.settings" },
 }
--- With a search (Nia's palette: All, Threads, Commands, Files, ⌘1–4),
--- Files in its place, settings after.
+-- With a search (Nia's palette: All, Threads, Commands, Files, Contents,
+-- Settings), Files and Contents in their place, settings after.
 local SCOPES_SEARCHED = {
 	{ id = "all", label = "ds.command_palette.scope.all" },
 	{ id = "sessions", label = "ds.command_palette.scope.sessions" },
 	{ id = "commands", label = "ds.command_palette.scope.commands" },
 	{ id = "files", label = "ds.command_palette.scope.files" },
+	{ id = "content", label = "ds.command_palette.scope.content" },
 	{ id = "settings", label = "ds.command_palette.scope.settings" },
 }
 
@@ -748,16 +760,16 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	local index_of: { [string]: number } = {}
 	local head_of: { [string]: number } = {}
 	local hits_of: { [string]: { [string]: { number } } } = {}
-	local counts = ui.use_state({ all = 0, sessions = 0, commands = 0, settings = 0, files = 0 })
+	local counts = ui.use_state({ all = 0, sessions = 0, commands = 0, settings = 0, files = 0, content = 0 })
 	-- The root's scopes: Files among them where it searches.
 	local SCOPES = if props.root.search then SCOPES_SEARCHED else SCOPES
 	-- What the root's search found, for which query, and whether it's asking.
 	-- (Its rows held aside, as they carry what they do: a state holds data
 	-- alone. `found_v` moves as they change.)
-	local found_far: { q: string, items: { Item }, page: Page? } = { q = "", items = {} }
+	local found_far: { q: string, items: { Item }, page: Page?, v: number } = { q = "", items = {}, v = 0 }
 	local found_v = ui.use_state(0)
 	local function found(q2: string, items: { Item }, on: Page?)
-		found_far = { q = q2, items = items, page = on }
+		found_far = { q = q2, items = items, page = on, v = found_far.v + 1 }
 		found_v:set(found_v:peek() + 1)
 	end
 	local searching = ui.use_state(false)
@@ -813,7 +825,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	local last: { page: Page?, q: string, found: { Item }, list: { Item }? } = { page = nil, q = "", found = {}, list = nil }
 	-- Where the highlight lands as the list changes: on the first row (a new
 	-- search, a new page), or kept where it is (anything else).
-	local last_query, last_depth, last_scope = nil :: string?, 0, ""
+	local last_query, last_depth, last_scope, last_far = nil :: string?, 0, "", 0
 	-- Set as a page opens or closes: the row to highlight on it.
 	local land: string? = nil
 
@@ -905,8 +917,11 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				local kind = scope_of(item)
 				n_all += 1
 				n_kind[kind] = (n_kind[kind] or 0) + 1
+				if item.marks then
+					new_hits[item.id] = item.marks
+				end
 				if sc == "all" or kind == sc then
-					local fs = 150 - i * 0.01
+					local fs = (item.boost or 150) - i * 0.01
 					-- (Nothing typed, its list heads the page, as Nia's recent
 					-- files do; searched, it follows the rest.)
 					local order = if #terms == 0 then -1e6 + i else 1e6 + i
@@ -1095,10 +1110,12 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		rows, heights, by_key, nav, index_of, head_of = new_rows, new_heights, new_by_key, new_nav, new_index, new_head
 
 		-- The highlight: on the first row for a new search, scope or page (or
-		-- where the page asks it to land); otherwise kept on its row, or the
-		-- first one left.
-		local fresh = q ~= last_query or d ~= last_depth or sc ~= last_scope
-		last_query, last_depth, last_scope = q, d, sc
+		-- where the page asks it to land), and when the search's answer
+		-- arrives (the host's finds can lead the row that matched before
+		-- they came); otherwise kept on its row, or the first one left.
+		local far_seq = if far.page == p and far.q == q then far.v else 0
+		local fresh = q ~= last_query or d ~= last_depth or sc ~= last_scope or far_seq ~= last_far
+		last_query, last_depth, last_scope, last_far = q, d, sc, far_seq
 		local now = hi:peek()
 		if fresh or now == nil or new_by_key[now] == nil then
 			local want = land
@@ -1120,6 +1137,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				commands = n_kind.commands or 0,
 				settings = n_kind.settings or 0,
 				files = n_kind.files or 0,
+				content = n_kind.content or 0,
 			})
 			total_h:set(y)
 			shown_rows:set(#new_nav)
@@ -1479,9 +1497,13 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				return true
 			end
 			return false
-		elseif cmd and (k == "1" or k == "2" or k == "3" or k == "4") and depth:peek() == 1 and scoped then
-			scope:set(SCOPES[tonumber(k) :: number].id)
-			return true
+		elseif cmd and depth:peek() == 1 and scoped then
+			local n = tonumber(k)
+			if n and n >= 1 and n <= #SCOPES then
+				scope:set(SCOPES[n].id)
+				return true
+			end
+			return false
 		elseif cmd and (k == "k" or k == "K") then
 			open:set(false)
 			return true
@@ -1673,6 +1695,8 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			inner = Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = SLOT, project = item.project }
 		elseif item.mark then
 			inner = Mark { name = item.mark, size = 14, bare = true }
+		elseif item.file_icon then
+			inner = FileIcon { name = item.file_icon, size = 16 }
 		elseif item.icon then
 			inner = Icon { name = item.icon, size = 16 }
 		end
