@@ -855,6 +855,11 @@ end
 local PATH = "[%w%-%._~/@%+%%:#]+"
 local function path_of(token: string): string?
 	local path = trimmed(token)
+	-- A command with arguments (`scripts/dev.sh zgx-check-test`) is not a
+	-- path: inline code is judged as a whole, so a space rules it out.
+	if string.find(path, "%s") then
+		return nil
+	end
 	if #path == 0 or string.sub(path, -1) == "/" then
 		return nil
 	end
