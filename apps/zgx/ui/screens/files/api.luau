@@ -154,4 +154,15 @@ function M.unwatch(key: string)
 	ui.invoke("files.unwatch", key)
 end
 
+-- The checkout's recent commits: `{ commits = { { sha, subject, author, at } } }`.
+function M.git_commits(target: Target, limit: number?): any
+	return ui.call("files.git_commits", { target = target, limit = limit })
+end
+
+-- The working tree's diff summary: `{ additions, deletions, truncated,
+-- files = { { path, old_path, status, additions, deletions, binary } } }`.
+function M.git_diff(target: Target): any
+	return ui.call("files.git_diff", { target = target })
+end
+
 return M
