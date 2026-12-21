@@ -139,6 +139,9 @@ test("the project list is one searchable list, grouped by device", function()
 	expect(app:has('role:option ~"Atlas"')).to_be(true)
 	expect(app:has('.dropdown-group >> ~"MacBook Pro"')).to_be(true)
 	expect(app:has('.dropdown-group >> ~"Build box"')).to_be(true)
+	-- Each device's group ends in working in no project on that device.
+	expect(app:has('role:option "Don\'t work in a project"[1]')).to_be(true)
+	expect(app:has('role:option "Don\'t work in a project"[2]')).to_be(true)
 	-- The search narrows the one list; a device's title goes with its rows.
 	app:click('role:textbox "Search projects…"')
 	app:type('role:textbox "Search projects…"', "bore")
@@ -148,10 +151,10 @@ test("the project list is one searchable list, grouped by device", function()
 	expect(app:has('role:option ~"Atlas"')).to_be(false)
 	expect(app:has('.dropdown-group >> ~"Build box"')).to_be(true)
 	expect(app:has('.dropdown-group >> ~"MacBook Pro"')).to_be(false)
-	-- "Don't work in a project" and "New project" stay at the foot while
-	-- searching too.
-	expect(app:has('~"Don\'t work in a project"')).to_be(true)
+	-- "New project" stays at the foot while searching too; the no-project
+	-- rows are searched with the groups' other rows.
 	expect(app:has('~"New project"')).to_be(true)
+	expect(app:has('~"Don\'t work in a project"')).to_be(false)
 end)
 
 test("a device out of reach shows why, and can't be picked", function()
@@ -161,6 +164,10 @@ test("a device out of reach shows why, and can't be picked", function()
 	-- The device out of reach is a group title, its project warned and not
 	-- to be picked.
 	expect(app:has('.dropdown-group >> ~"Old laptop"')).to_be(true)
+	-- Search narrows the list so the out-of-reach group is in view.
+	app:click('role:textbox "Search projects…"')
+	app:type('role:textbox "Search projects…"', "attic")
+	settle(app)
 	expect(app:tree('role:option ~"Attic"')).to_contain("Offline · last seen")
 	app:click('role:option ~"Attic"')
 	settle(app)
@@ -250,12 +257,28 @@ test("no project: made on the device chosen, no ref", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
 	panel(app)
-	app:click('~"Don\'t work in a project"')
+	-- The no-project row under the first device, this one.
+	app:click('role:option "Don\'t work in a project"[1]')
 	settle(app)
+	expect(chosen(app, "Device")).to_contain("MacBook Pro")
 	expect(chosen(app, "Project")).to_contain("No project")
 	send(app, "Just a question")
 	local calls = app:state("calls")
 	expect(calls).to_contain("made:-|mac|-|-")
+	expect(calls).to_contain("run:-|local|-")
+end)
+
+test("no project under another device: moves the device with it", function()
+	local app = mount("chat_fixture.luau")
+	home(app)
+	panel(app)
+	app:click('role:option "Don\'t work in a project"[2]')
+	settle(app)
+	expect(chosen(app, "Device")).to_contain("Build box")
+	expect(chosen(app, "Project")).to_contain("No project")
+	send(app, "Just a question")
+	local calls = app:state("calls")
+	expect(calls).to_contain("made:-|box|-|-")
 	expect(calls).to_contain("run:-|local|-")
 end)
 
