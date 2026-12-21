@@ -5347,7 +5347,7 @@ impl RpcService for EngineRpc {
                 let deps = self.bot_deps()?;
                 let bot_id = bot_str(&params, "botId")?;
                 self.bot_scope(&bot_id)?;
-                let binding: nia_bot::ChannelBinding = serde_json::from_value(params.clone())
+                let mut binding: nia_bot::ChannelBinding = serde_json::from_value(params.clone())
                     .map_err(|error| RpcError::Failed(format!("invalid channel binding: {error}")))?;
                 if binding.bot_id != bot_id {
                     return Err(RpcError::Failed("channel binding botId mismatch".into()));
@@ -5355,6 +5355,21 @@ impl RpcService for EngineRpc {
                 let bot = deps.bot.store().bot(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                if let Some(previous) = deps.bot.store().channel_binding(&binding.id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                {
+                    if binding.app_id.is_none() { binding.app_id = previous.app_id; }
+                    if binding.app_secret.is_none() { binding.app_secret = previous.app_secret; }
+                }
+                binding.app_id = binding.app_id.take().and_then(|value| {
+                    let value = value.trim().to_owned();
+                    (!value.is_empty()).then_some(value)
+                });
+                binding.app_secret = binding.app_secret.take().and_then(|value| {
+                    let value = value.trim().to_owned();
+                    (!value.is_empty()).then_some(value)
+                });
+                binding.credentials_configured = binding.app_secret.as_deref().is_some_and(|secret| !secret.is_empty());
                 if let Some(project) = binding.default_project.as_deref()
                     && !bot.projects.iter().any(|candidate| candidate.alias == project || candidate.space_id == project) {
                     return Err(RpcError::Failed("binding defaultProject is outside the Bot project allow-list".into()));
@@ -5382,8 +5397,29 @@ impl RpcService for EngineRpc {
                     Some("feishu") => nia_bot::ChannelKind::Feishu,
                     _ => return Err(RpcError::Failed("unsupported channel".into())),
                 };
-                deps.channels.probe(channel).await
-                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let stored_credentials = params.get("bindingId").and_then(serde_json::Value::as_str)
+                    .and_then(|binding_id| deps.bot.store().channel_binding(binding_id).ok().flatten())
+                    .and_then(|binding| Some((binding.app_id?, binding.app_secret?)));
+                if channel == nia_bot::ChannelKind::Feishu
+                    && (params.get("appId").is_some() || params.get("appSecret").is_some() || stored_credentials.is_some())
+                {
+                    let app_id = params.get("appId").and_then(serde_json::Value::as_str)
+                        .or_else(|| stored_credentials.as_ref().map(|credentials| credentials.0.as_str())).unwrap_or_default().trim();
+                    let app_secret = params.get("appSecret").and_then(serde_json::Value::as_str)
+                        .or_else(|| stored_credentials.as_ref().map(|credentials| credentials.1.as_str())).unwrap_or_default().trim();
+                    if app_id.is_empty() || app_secret.is_empty() {
+                        return Err(RpcError::Failed("app id and app secret are required".into()));
+                    }
+                    let adapter = crate::bot::feishu::FeishuAdapter::new(crate::bot::feishu::FeishuConfig {
+                        app_id: app_id.into(), app_secret: app_secret.into(),
+                        api_base: std::env::var("NIA_FEISHU_API_BASE").unwrap_or_else(|_| "https://open.feishu.cn".into()),
+                    });
+                    crate::bot::channel_host::ChannelAdapter::probe(&adapter).await
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                } else {
+                    deps.channels.probe(channel).await
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                }
                 RpcReply::value(&serde_json::json!({ "ok": true, "channel": channel }))
             }
             methods::DELETE_BOT_CHANNEL => {

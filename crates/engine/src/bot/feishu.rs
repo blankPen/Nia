@@ -1,6 +1,6 @@
 //! Minimal Feishu tenant adapter for Bot outbound messages.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -25,13 +25,19 @@ impl FeishuConfig {
         Some(Self { app_id, app_secret,
             api_base: std::env::var("NIA_FEISHU_API_BASE").unwrap_or_else(|_| "https://open.feishu.cn".into()) })
     }
+
+    fn is_configured(&self) -> bool {
+        !self.app_id.trim().is_empty() && !self.app_secret.trim().is_empty()
+    }
 }
 
 #[derive(Clone)]
 pub struct FeishuAdapter {
     client: reqwest::Client,
-    config: FeishuConfig,
-    token: Arc<Mutex<Option<String>>>,
+    default_config: FeishuConfig,
+    binding_configs: Arc<Mutex<HashMap<String, FeishuConfig>>>,
+    default_token: Arc<Mutex<Option<String>>>,
+    binding_tokens: Arc<Mutex<HashMap<String, String>>>,
 }
 
 #[derive(Deserialize)]
@@ -39,18 +45,44 @@ struct TokenResponse { code: i32, tenant_access_token: Option<String> }
 
 impl FeishuAdapter {
     pub fn new(config: FeishuConfig) -> Self {
-        Self { client: reqwest::Client::new(), config, token: Arc::new(Mutex::new(None)) }
+        Self {
+            client: reqwest::Client::new(),
+            default_config: config,
+            binding_configs: Arc::new(Mutex::new(HashMap::new())),
+            default_token: Arc::new(Mutex::new(None)),
+            binding_tokens: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
-    async fn access_token(&self) -> Result<String, ChannelError> {
-        if let Some(token) = self.token.lock().await.clone() { return Ok(token); }
-        let response = self.client.post(format!("{}/open-apis/auth/v3/tenant_access_token/internal", self.config.api_base.trim_end_matches('/')))
-            .json(&serde_json::json!({ "app_id": self.config.app_id, "app_secret": self.config.app_secret }))
+    async fn config_for(&self, binding_id: Option<&str>) -> FeishuConfig {
+        if let Some(binding_id) = binding_id {
+            if let Some(config) = self.binding_configs.lock().await.get(binding_id).cloned() {
+                return config;
+            }
+        }
+        self.default_config.clone()
+    }
+
+    async fn access_token_for(&self, binding_id: Option<&str>) -> Result<String, ChannelError> {
+        let cached = match binding_id {
+            Some(binding_id) => self.binding_tokens.lock().await.get(binding_id).cloned(),
+            None => self.default_token.lock().await.clone(),
+        };
+        if let Some(token) = cached { return Ok(token); }
+        let config = self.config_for(binding_id).await;
+        if !config.is_configured() {
+            return Err(ChannelError::Failed("Feishu app id and app secret are missing".into()));
+        }
+        let response = self.client.post(format!("{}/open-apis/auth/v3/tenant_access_token/internal", config.api_base.trim_end_matches('/')))
+            .json(&serde_json::json!({ "app_id": config.app_id, "app_secret": config.app_secret }))
             .send().await.map_err(|error| ChannelError::Failed(format!("feishu token request: {error}")))?;
         let body: TokenResponse = response.json().await.map_err(|error| ChannelError::Failed(format!("feishu token response: {error}")))?;
         if body.code != 0 { return Err(ChannelError::Failed(format!("feishu token error code {}", body.code))); }
         let token = body.tenant_access_token.ok_or_else(|| ChannelError::Failed("feishu token missing".into()))?;
-        *self.token.lock().await = Some(token.clone());
+        match binding_id {
+            Some(binding_id) => { self.binding_tokens.lock().await.insert(binding_id.to_owned(), token.clone()); }
+            None => *self.default_token.lock().await = Some(token.clone()),
+        }
         Ok(token)
     }
 }
@@ -232,7 +264,7 @@ mod tests {
         let now = chrono::Utc::now();
         store.upsert_channel_binding(&nia_bot::ChannelBinding {
             id: "binding".into(), bot_id: "bot".into(), channel: ChannelKind::Feishu,
-            tenant_id: "tenant".into(), conversation_id: "oc_1".into(), mode: nia_bot::ChannelMode::Direct,
+            tenant_id: "tenant".into(), conversation_id: "oc_1".into(), app_id: None, app_secret: None, credentials_configured: false, mode: nia_bot::ChannelMode::Direct,
             enabled: true, allowed_users: vec!["ou_1".into()], admin_users: Vec::new(),
             default_project: None, default_branch: None, notify_progress: true, notify_delivery: true,
             created_at: now, updated_at: now,
@@ -256,7 +288,7 @@ mod tests {
         let now = chrono::Utc::now();
         store.upsert_channel_binding(&nia_bot::ChannelBinding {
             id: "binding".into(), bot_id: "bot".into(), channel: ChannelKind::Feishu,
-            tenant_id: "tenant".into(), conversation_id: "chat".into(), mode: nia_bot::ChannelMode::All,
+            tenant_id: "tenant".into(), conversation_id: "chat".into(), app_id: None, app_secret: None, credentials_configured: false, mode: nia_bot::ChannelMode::All,
             enabled: true, allowed_users: Vec::new(), admin_users: Vec::new(), default_project: None,
             default_branch: None, notify_progress: true, notify_delivery: true, created_at: now, updated_at: now,
         }).expect("binding");
@@ -310,12 +342,22 @@ impl ChannelAdapter for FeishuAdapter {
             max_text_length: Some(30_000), ..Default::default() }
     }
 
-    async fn start(&self, _binding: ChannelBinding) -> Result<(), ChannelError> { let _ = self.access_token().await?; Ok(()) }
+    async fn start(&self, binding: ChannelBinding) -> Result<(), ChannelError> {
+        if let (Some(app_id), Some(app_secret)) = (binding.app_id, binding.app_secret) {
+            self.binding_configs.lock().await.insert(binding.id.clone(), FeishuConfig {
+                app_id, app_secret, api_base: self.default_config.api_base.clone(),
+            });
+            self.binding_tokens.lock().await.remove(&binding.id);
+        }
+        let _ = self.access_token_for(Some(&binding.id)).await?;
+        Ok(())
+    }
 
-    async fn probe(&self) -> Result<(), ChannelError> { let _ = self.access_token().await?; Ok(()) }
+    async fn probe(&self) -> Result<(), ChannelError> { let _ = self.access_token_for(None).await?; Ok(()) }
 
     async fn send(&self, message: OutboundMessage) -> Result<(), ChannelError> {
-        let token = self.access_token().await?;
+        let token = self.access_token_for(Some(&message.binding_id)).await?;
+        let config = self.config_for(Some(&message.binding_id)).await;
         let (msg_type, content) = if let Some(card) = message.content.as_ref().and_then(|content| content.card.as_ref()) {
             let actions = card.choices.iter().map(|choice| serde_json::json!({
                 "tag": "button",
@@ -343,13 +385,13 @@ impl ChannelAdapter for FeishuAdapter {
         let mut payload = serde_json::json!({ "receive_id": message.target.conversation_id,
             "msg_type": msg_type, "content": content });
         if let Some(thread_id) = message.target.thread_id { payload["root_id"] = thread_id.into(); }
-        let response = self.client.post(format!("{}/open-apis/im/v1/messages?receive_id_type=chat_id", self.config.api_base.trim_end_matches('/')))
+        let response = self.client.post(format!("{}/open-apis/im/v1/messages?receive_id_type=chat_id", config.api_base.trim_end_matches('/')))
             .bearer_auth(token).header("X-Idempotency-Key", message.idempotency_key)
             .json(&payload).send().await.map_err(|error| ChannelError::Failed(format!("feishu send: {error}")))?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             // Tenant tokens expire independently of the engine process.  Drop
             // the cache so the next Outbox retry obtains a fresh token.
-            *self.token.lock().await = None;
+            self.binding_tokens.lock().await.remove(&message.binding_id);
         }
         if !response.status().is_success() { return Err(ChannelError::Failed(format!("feishu send http {}", response.status()))); }
         Ok(())

@@ -65,6 +65,15 @@ pub struct ChannelBinding {
     pub channel: ChannelKind,
     pub tenant_id: String,
     pub conversation_id: String,
+    /// The Feishu app id is local to this binding. The app secret below stays
+    /// in the local Bot ledger and is never serialized to peers or returned to
+    /// the UI.
+    #[serde(default)]
+    pub app_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub app_secret: Option<String>,
+    #[serde(default)]
+    pub credentials_configured: bool,
     #[serde(default)]
     pub mode: ChannelMode,
     #[serde(default = "default_true")]
@@ -247,7 +256,7 @@ mod tests {
     fn admission_rejects_unlisted_users_and_unmentioned_group_messages() {
         let now = chrono::Utc::now();
         let binding = ChannelBinding { id: "b".into(), bot_id: "bot".into(), channel: ChannelKind::Feishu,
-            tenant_id: "t".into(), conversation_id: "c".into(), mode: ChannelMode::Mention,
+            tenant_id: "t".into(), conversation_id: "c".into(), app_id: None, app_secret: None, credentials_configured: false, mode: ChannelMode::Mention,
             enabled: true, allowed_users: vec!["u1".into()], admin_users: vec![], default_project: None,
             default_branch: None, notify_progress: true, notify_delivery: true, created_at: now, updated_at: now };
         let event = InboundEvent { event_id: "e".into(), binding_id: "b".into(), channel: ChannelKind::Feishu,
