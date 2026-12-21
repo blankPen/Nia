@@ -13,6 +13,7 @@ local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 local chat = require("@app/screens/chat")
 local sessions = require("@account/sessions")
+local bots = require("@account/bots")
 local files = require("@app/screens/files/api")
 
 local EFFORT = {
@@ -421,6 +422,64 @@ stub.open = function(id: string?)
 	end
 	arrive()
 end
+
+-- A Bot main chat with the worker traffic that the presentation layer should
+-- fold away. The model still receives all of these messages in the store.
+ui.command {
+	id = "bot_main",
+	title = "Open a Bot main chat with worker traffic",
+	run = function()
+		local id = "bot-home"
+		META[id] = { title = "Bot project", project = "atlas", model = "opus", effort = "high", access = "full", plan = false }
+		TRANSCRIPTS[id] = {
+			{ id = "bot-u1", role = "user", text = "请并行处理登录超时和 relay 单测。" },
+			{
+				id = "bot-a1",
+				role = "assistant",
+				text = "我已经安排好这两项工作。",
+				model = "Opus",
+				blocks = {
+					{ id = "bot-text-1", kind = "text", text = "我已经安排好这两项工作。" },
+					{ id = "bot-tools-1", kind = "tools", tools = { { id = "bot-tool-1", kind = "exec", verb = "bot_ticket_create", target = "tk-24" } } },
+				},
+			},
+			{ id = "bot-report", role = "user", text = "[工单回报]\ntk-24 已开始处理。" },
+			{ id = "bot-tools-only", role = "assistant", text = "", model = "Opus", blocks = { { id = "bot-tools-2", kind = "tools", tools = { { id = "bot-tool-2", kind = "read_chat", verb = "read_chat", target = "worker-24" }, { id = "bot-tool-3", kind = "send_message", verb = "send_message", target = "worker-24" } } } } },
+			{ id = "bot-wake", role = "wake", text = "" },
+			{ id = "bot-a2", role = "assistant", text = "我会在工单完成后汇总结果。", model = "Opus" },
+		}
+		bots.now:set({
+			state = "ready",
+			bots = {
+				{ id = "bot-main", name = "Repo keeper", folder = "repo-keeper", harness = "claude-code", soulSummary = "Keeps the relay's tests green.", homeChatId = id, projectCount = 1, runningTickets = 1, todoTickets = 0, paused = false, avatar = "preset:orbit" },
+			},
+		})
+		bots.tickets_now:set({
+			state = "ready",
+			tickets = {
+				{ id = "tk-24", botId = "bot-main", number = 24, title = "修复登录超时", status = "running", alias = "nia", workerChatId = "worker-24", updatedAt = "2026-12-21T12:00:00Z" },
+				{ id = "tk-25", botId = "bot-main", number = 25, title = "补 relay 单测", status = "waiting", alias = "relay", needKind = "input", workerChatId = "worker-25", updatedAt = "2026-12-21T12:01:00Z" },
+				{ id = "tk-26", botId = "bot-main", number = 26, title = "整理发布说明", status = "done", alias = "nia", workerChatId = "worker-26", updatedAt = "2026-12-21T12:02:00Z" },
+			},
+		})
+		local now = table.clone(sessions.now:peek() :: any)
+		local chats = table.clone(now.chats or {})
+		for _, chat_row in { { id = id, title = "Bot project", bot_id = "bot-main" }, { id = "worker-24", title = "修复登录超时" }, { id = "worker-25", title = "补 relay 单测" }, { id = "worker-26", title = "整理发布说明" } } do
+			local found = false
+			for _, existing in chats do
+				if existing.id == chat_row.id then
+					found = true
+				end
+			end
+			if not found then
+				table.insert(chats, { id = chat_row.id, title = chat_row.title, project = "atlas", device = "mac", updated = 0, created = 0, bot_id = chat_row.bot_id })
+			end
+		end
+		now.chats = chats
+		sessions.now:set(now)
+		route.open_session(id)
+	end,
+}
 -- Run in the app itself (its Rust host installed, as `zgx inspect` drives
 -- it), the host writes `chat.session` too: it never opened this chat (the
 -- stub above did), so an engine frame (WatchSessions, WatchChats, the engine

@@ -28,6 +28,8 @@ local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
+local BotMessages = require("@app/screens/chat/bot_messages")
+local BotTickets = require("@app/screens/chat/bot_tickets")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -311,6 +313,10 @@ local function Session(id: Id?): Node
 	local session = ui.computed(function(): string?
 		return which()
 	end)
+	-- Bot main chats keep the full transcript in the store. The presentation
+	-- list removes worker reports, tool rows and system seams before the
+	-- transcript virtualizer sees it.
+	local visible_messages = BotMessages.for_session(store.messages, which)
 	-- Files carried over the page (the transcript, under the composer)
 	-- attach to the composer, as a drop on it does.
 	local zone = shared.drop_zone("session")
@@ -448,6 +454,12 @@ local function Session(id: Id?): Node
 					min_h = 0,
 					-- (The find bar floats over its top end.)
 					relative = true,
+					BotTickets.view(which),
+					ui.column {
+						w_full = true,
+						grow = 1,
+						min_h = 0,
+						relative = true,
 					-- One for every session shown: its rows are each session's
 					-- (`shown`, which the switch sets with its place), a chat
 					-- switched to opening where it was left, or at its latest;
@@ -462,7 +474,7 @@ local function Session(id: Id?): Node
 						end,
 						side = 20,
 						fade_lead = 12,
-						messages = store.messages,
+						messages = visible_messages,
 						offset = offset,
 						-- Made again (a reload, a template saved), it comes
 						-- back where it was.
@@ -531,6 +543,7 @@ local function Session(id: Id?): Node
 						find = Find.marks(),
 					},
 					Find.Bar(),
+					},
 				},
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),

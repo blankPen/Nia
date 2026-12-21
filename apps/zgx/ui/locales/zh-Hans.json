@@ -2929,7 +2929,17 @@
       "rotate_failed": "新会话没开起来",
       "old_home_title": "上一段已归档的主会话",
       "old_home_body": "这个 Bot 的主会话已经换到新会话；在这里回话不会把主会话换回来。",
-      "old_home_action": "去新主会话"
+      "old_home_action": "去新主会话",
+      "bot_main_title": "Nia / 主会话",
+      "bot_tickets": {
+        "opened": "已开 {n} 张工单",
+        "running": "{n} 个进行中",
+        "running_detail": "worker 正在处理",
+        "waiting_detail": "等你回复",
+        "todo_detail": "等待调度",
+        "done_detail": "已完成",
+        "cancelled_detail": "已取消"
+      }
     },
     "home": {
       "title": "添加项目以开始使用",
