@@ -34,9 +34,12 @@
 			"tertiary": "alpha({text.primary}, 0.45)",
 			"disabled": "alpha({text.primary}, 0.28)"
 		},
-		"border": "#00000024",
-		"border.subtle": "#00000017",
-		"border.strong": "#0000002e",
+		// Light surfaces need a firmer neutral edge than the dark theme's
+		// hairline.  On white glass, very low-alpha black disappears into the
+		// window and makes adjacent regions merge together.
+		"border": "#00000030",
+		"border.subtle": "#00000022",
+		"border.strong": "#00000042",
 		// The accent: the intro's dusk violet, deepened for white text on light.
 		"accent": "#7a55c4",
 		"accent.hover": "#6d48b8",
@@ -112,10 +115,10 @@
 			"bar": { "hover": "#1a1a1a0f", "pressed": "#1a1a1a1a", "ink": "#6a6a6b" },
 			// The sidebar's card, frosted: shipping's sidebar tone (shell.rs
 			// `sidebar_tone`, theme.rs `wash(0.05)`: hsla(0, 0, 0.10, 0.05)).
-			"sidebar": { "tint": "#1a1a1a0d" },
+			"sidebar": { "tint": "#1a1a1a16" },
 			// A panel's tab: shipping's `tab_frame` wash(0.10) chosen, `tab`'s
 			// wash(0.06) under the pointer (hsla(0, 0, 0.10, a)).
-			"tab": { "selected": "#1a1a1a1a", "hover": "#1a1a1a0f" },
+			"tab": { "selected": "#1a1a1a22", "hover": "#1a1a1a14" },
 			// Code: the same hues as dark, at deep steps (700; 600 for the
 			// warm ones, which go muddy deeper), so each reads as ink on white
 			// paper and on pale glass. The structure is the text's ink, fainter.
@@ -131,7 +134,7 @@
 				"emphasis": "{palette.pink.700}", "strong": "{palette.orange.700}", "quote": "alpha({text.primary}, 0.62)",
 				"inserted": "{palette.green.700}", "deleted": "{palette.red.600}", "hunk": "{palette.violet.700}", "meta": "alpha({text.primary}, 0.62)"
 			},
-			"edge": "#0000002e",
+			"edge": "#0000003d",
 			// White tiles on a light window: the edge is a dark hairline.
 			"mark": { "border": "#0000001c" },
 			// No light from above on white: the hairline does the work.
@@ -152,7 +155,7 @@
 				"lift": "0 0 0 0 #00000000",
 				// Flat, as sidebar rows (Linear's, Vercel's, macOS's): a dark
 				// wash a step above hover (4%), reading on glass and opaque alike.
-				"flat": { "bg": "#00000012" }
+				"flat": { "bg": "#00000018" }
 			},
 			"segmented": { "thumb": "#ffffff8c" },
 			// Near-black, lifting a shade under the pointer, deepest pressed.
@@ -222,14 +225,14 @@
 			// The panel keeps ds/tokens' own (the page's card's wash), level
 			// with the page and sidebar, as dark's: Nia's `panel_bg` (its
 			// background at 0.4) lifted it above them, a milky slab.
-			"island": { "tint": "#ffffff73" },
+			"island": { "tint": "#ffffff8c" },
 			"palette": { "tint": "{nia.menu.tint}" },
 			"settings": { "tint": "#1a1a1a0b", "note": "#00000009", "comment": "#0000000d" },
 			// A field: whiter than the window (as the composer is), its edge a
 			// cool hairline that firms under the pointer. Not a grey well:
 			// grey on pale glass reads as disabled.
-			"field": { "bg": "#ffffff99", "glass": "#ffffff59", "glass_hover": "#ffffffcc", "hover": "#ffffffcc", "edge": "#0000001f", "edge_hover": "#00000038" },
-			"check": { "bg": "#ffffffcc", "edge": "#00000038" },
+			"field": { "bg": "#ffffff99", "glass": "#ffffff59", "glass_hover": "#ffffffcc", "hover": "#ffffffcc", "edge": "#0000002e", "edge_hover": "#00000048" },
+			"check": { "bg": "#ffffffcc", "edge": "#00000048" },
 			// Tones: deep steps (600, 700 for the warm ones, which wash out
 			// lighter), so each reads as ink on white; their washes the 500s,
 			// faint.
