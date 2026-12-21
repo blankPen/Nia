@@ -1932,6 +1932,7 @@
         "title": "检查工作区",
         "scanned": "{when}扫描过",
         "scanning": "正在扫描…",
+        "rescanning": "正在刷新工作区…",
         "search": "搜索工作区",
         "refresh": "重新扫描",
         "tab": {
@@ -1987,10 +1988,17 @@
         "confirm": "仍然删除",
         "cancel": "还是留着"
       },
+      "outcome": {
+        "kept": "未删除：{reason}",
+        "failed": "删除失败：{reason}"
+      },
       "toast": {
         "deleted": "删了 {n} 个工作区",
         "kept": "保留了 {n} 个",
-        "couldnt_preview": "读不到工作区"
+        "failed": "{n} 个失败",
+        "couldnt_preview": "读不到工作区",
+        "couldnt_open": "无法打开工作区",
+        "no_path": "这个工作区没有可打开的路径。"
       }
     },
     "about": {

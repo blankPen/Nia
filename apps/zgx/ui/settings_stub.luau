@@ -32,6 +32,12 @@ local relay_reach = "relay"
 -- "empty" (nothing to clean), "fails" (the scan can't read the disk), or
 -- "delayed" (a hundred-worktree scan that lands after a wait).
 local workspaces = ui.state("settings_stub_workspaces", "full")
+-- Whether opening a folder in Finder fails (a path that is gone).
+local reveal_fails = ui.state("settings_stub_reveal_fails", false)
+-- What DeleteWorktrees does: "all" removes them, "kept" keeps them all with a
+-- reason, "fails" fails them all. Removed paths leave later previews.
+local delete_mode = ui.state("settings_stub_delete_mode", "all")
+local deleted_paths = ui.state("settings_stub_deleted", {})
 
 local function log(entry: string)
 	calls:push(entry)
@@ -224,9 +230,8 @@ local answers: { [string]: (arg: any) -> any } = {
 			if workspaces:peek() == "empty" then
 				return settled({ scanned = 0, candidates = {} })
 			end
-			return settled({
-				scanned = 3,
-				candidates = {
+			local gone = deleted_paths:peek()
+			local candidates = {
 					{
 						path = "/Users/ada/.nia/worktrees/nia/feature-login",
 						repoPath = "/Users/ada/code/nia",
@@ -276,8 +281,14 @@ local answers: { [string]: (arg: any) -> any } = {
 						agentCreated = true,
 						chatCount = 1,
 					},
-				},
-			})
+				}
+			local left = {}
+			for _, c in candidates do
+				if not gone[c.path] then
+					table.insert(left, c)
+				end
+			end
+			return settled({ scanned = #left, candidates = left })
 		end
 		if m == "RunWorktreeCleanup" then
 			log(`settings.engine:{m}:{arg.params.rule or "all"}`)
@@ -289,10 +300,27 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		if m == "DeleteWorktrees" then
 			log(`settings.engine:{m}:{table.concat(arg.params.paths, ",")}:{arg.params.force and "force" or "gentle"}`)
+			local mode = delete_mode:peek()
+			if mode == "kept" then
+				local kept = {}
+				for _, path in ipairs(arg.params.paths) do
+					table.insert(kept, { path = path, branch = "", rules = {}, error = "the worktree has uncommitted changes" })
+				end
+				return settled({ deleted = {}, kept = kept, failed = {} })
+			elseif mode == "fails" then
+				local failed = {}
+				for _, path in ipairs(arg.params.paths) do
+					table.insert(failed, { path = path, branch = "", rules = {}, error = "permission denied" })
+				end
+				return settled({ deleted = {}, kept = {}, failed = failed })
+			end
 			local deleted = {}
+			local gone = table.clone(deleted_paths:peek())
 			for _, path in ipairs(arg.params.paths) do
 				table.insert(deleted, { path = path, branch = "", rules = {}, deleted = true })
+				gone[path] = true
 			end
+			deleted_paths:set(gone)
 			return settled({ deleted = deleted, kept = {}, failed = {} })
 		end
 		if string.sub(m, 1, 3) == "Set" then
@@ -340,6 +368,12 @@ local answers: { [string]: (arg: any) -> any } = {
 			return settled(engine[get])
 		end
 		return settled(engine[m])
+	end,
+	["files.reveal_path"] = function()
+		if reveal_fails:peek() then
+			return settled(nil, "That file isn't there any more")
+		end
+		return settled(nil)
 	end,
 	["notifications.get"] = function()
 		if refuse:peek() then
@@ -604,6 +638,42 @@ ui.command {
 	title = "The scan answers late, with every workspace",
 	run = function()
 		workspaces:set("delayed")
+	end,
+}
+ui.command {
+	id = "settings_stub.delete_kept",
+	title = "Deleting keeps every workspace, for a reason",
+	run = function()
+		delete_mode:set("kept")
+	end,
+}
+ui.command {
+	id = "settings_stub.delete_fails",
+	title = "Deleting fails for every workspace",
+	run = function()
+		delete_mode:set("fails")
+	end,
+}
+ui.command {
+	id = "settings_stub.delete_ok",
+	title = "Deleting removes every workspace",
+	run = function()
+		delete_mode:set("all")
+		deleted_paths:set({})
+	end,
+}
+ui.command {
+	id = "settings_stub.reveal_fails",
+	title = "Opening a workspace in Finder fails",
+	run = function()
+		reveal_fails:set(true)
+	end,
+}
+ui.command {
+	id = "settings_stub.reveal_ok",
+	title = "Opening a workspace in Finder works",
+	run = function()
+		reveal_fails:set(false)
 	end,
 }
 ui.command {

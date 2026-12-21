@@ -1932,6 +1932,7 @@
         "title": "Check workspaces",
         "scanned": "Scanned {when}",
         "scanning": "Scanning…",
+        "rescanning": "Refreshing workspaces…",
         "search": "Search workspaces",
         "refresh": "Refresh",
         "tab": {
@@ -1987,10 +1988,17 @@
         "confirm": "Delete anyway",
         "cancel": "Keep them"
       },
+      "outcome": {
+        "kept": "Not deleted: {reason}",
+        "failed": "Couldn't delete: {reason}"
+      },
       "toast": {
         "deleted": "Deleted {n} workspaces",
         "kept": "{n} kept",
-        "couldnt_preview": "Couldn't read the workspaces"
+        "failed": "{n} failed",
+        "couldnt_preview": "Couldn't read the workspaces",
+        "couldnt_open": "Couldn't open the workspace",
+        "no_path": "This workspace has no path to open."
       }
     },
     "about": {
