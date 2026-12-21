@@ -230,6 +230,13 @@ pub mod methods {
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
     pub const BOT_MEMORY_REMEMBER: &str = "BotMemoryRemember";
+    pub const UPSERT_BOT_CHANNEL: &str = "UpsertBotChannel";
+    pub const LIST_BOT_CHANNELS: &str = "ListBotChannels";
+    pub const DELETE_BOT_CHANNEL: &str = "DeleteBotChannel";
+    pub const REVIEW_BOT_MEMORY: &str = "ReviewBotMemory";
+    pub const EDIT_BOT_MEMORY_CANDIDATE: &str = "EditBotMemoryCandidate";
+    pub const ACCEPT_BOT_MEMORY_CANDIDATE: &str = "AcceptBotMemoryCandidate";
+    pub const BOT_DELIVERY_EVENT: &str = "BotDeliveryEvent";
     /// Swap a Bot's home chat for a fresh one, on the person's click.
     pub const ROTATE_BOT_HOME_CHAT: &str = "RotateBotHomeChat";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
@@ -810,6 +817,16 @@ pub fn local_only(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::RESOLVE_MCP_REQUEST
+            // Channel bindings and memory approvals mutate this device's Bot
+            // ledger. Delivery observations are accepted only by the local
+            // engine/provider bridge, never by an agent or peer.
+            | methods::UPSERT_BOT_CHANNEL
+            | methods::LIST_BOT_CHANNELS
+            | methods::DELETE_BOT_CHANNEL
+            | methods::REVIEW_BOT_MEMORY
+            | methods::EDIT_BOT_MEMORY_CANDIDATE
+            | methods::ACCEPT_BOT_MEMORY_CANDIDATE
+            | methods::BOT_DELIVERY_EVENT
     )
 }
 

@@ -1638,6 +1638,12 @@ pub enum ChangeRequestMergeability {
     Unknown,
 }
 
+impl Default for ChangeRequestMergeability {
+    fn default() -> Self {
+        Self::Unknown
+    }
+}
+
 /// Aggregate review decision reported for a change request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1672,6 +1678,9 @@ pub struct ChangeRequestSummary {
 #[serde(default, rename_all = "camelCase")]
 pub struct ChangeRequestSignals {
     pub review_decision: ChangeRequestReviewDecision,
+    /// Whether the provider reports merge conflicts for the open request.
+    #[serde(default)]
+    pub mergeability: ChangeRequestMergeability,
     /// Whether a review is requested of the signed-in account; `None` when
     /// the account can't be told.
     pub review_requested_of_viewer: Option<bool>,

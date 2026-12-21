@@ -55,10 +55,12 @@ struct Evidence {
     changed_files: Vec<String>,
     /// Command by tool-call id, so a ToolResult can be attributed to it.
     running: HashMap<String, String>,
+    last_activity_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Evidence {
     fn observe(&mut self, event: &AgentEvent) {
+        self.last_activity_at = Some(chrono::Utc::now());
         match event {
             AgentEvent::TextDelta { text } => self.text.push_str(text),
             AgentEvent::ToolCall { id, call } => match call {
@@ -113,6 +115,24 @@ impl Evidence {
             ..Default::default()
         }
     }
+
+    fn snapshot(&self, ticket: &nia_proto::bot::Ticket, chat_id: &str, status: &str) -> nia_bot::WorkerSnapshot {
+        nia_bot::WorkerSnapshot {
+            ticket_id: ticket.id.clone(),
+            worker_chat_id: chat_id.to_owned(),
+            session_status: status.to_owned(),
+            last_activity_at: self.last_activity_at,
+            summary: (!self.text.trim().is_empty()).then(|| self.text.trim().to_owned()),
+            waiting: ticket.need.clone(),
+            changed_files: self.changed_files.clone(),
+            commands: self.commands.clone(),
+            checks: self.checks.clone(),
+            result: ticket.result.clone(),
+            pull_request: ticket.result.as_ref().and_then(|result| result.pull_request.clone()),
+            worktree: ticket.worktree.as_ref().map(|worktree| worktree.path.clone()),
+            branch: ticket.worktree.as_ref().map(|worktree| worktree.branch.clone()),
+        }
+    }
 }
 
 /// Follow one worker chat until it finishes.
@@ -136,21 +156,46 @@ pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String, attempt_key: Str
         for event in &replay {
             evidence.observe(&event.event);
         }
-        let start = replay.last().map(|event| event.seq).unwrap_or(0);
+        let mut last_seq = replay.last().map(|event| event.seq).unwrap_or(0);
+        if let Ok(Some(ticket)) = deps.bot.store().ticket(&ticket_id) {
+            let _ = deps.bot.store().upsert_worker_snapshot(&evidence.snapshot(&ticket, &chat_id, "running"));
+        }
         let mut ticker = tokio::time::interval(lease::HEARTBEAT);
         // The first tick is due at once; the lease was just taken.
         ticker.tick().await;
         // When the worker's last turn was interrupted and we are still
         // waiting for it to come back, and since when.
         let mut interrupted_at: Option<tokio::time::Instant> = None;
-        loop {
+        'watch: loop {
             tokio::select! {
                 event = rx.recv() => {
                     let event = match event {
                         Ok(event) => event,
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            // Some events were missed. The lease keeps the
-                            // attempt alive; the missed ones are history.
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(target: "nia::bot", %ticket_id, %chat_id, skipped, "watch: event stream lagged, replaying from last sequence");
+                            let (gap, new_rx) = match deps.sessions.subscribe(&chat_id, last_seq) {
+                                Ok(subscription) => subscription,
+                                Err(error) => {
+                                    let reason = format!("worker 事件流丢失，无法恢复：{error}");
+                                    let _ = crate::bot::dispatch::note_failure(&deps, &ticket_id, &reason);
+                                    crate::bot::reporter::report_failure(&deps, &ticket_id, &chat_id, &reason);
+                                    let _ = deps.bot.store().end_dispatch(&attempt_key, nia_bot::DISPATCH_LOST);
+                                    break 'watch;
+                                }
+                            };
+                            rx = new_rx;
+                            let mut finished = false;
+                            for missed in gap {
+                                if missed.seq <= last_seq { continue; }
+                                last_seq = missed.seq;
+                                evidence.observe(&missed.event);
+                                match apply(&deps, &ticket_id, &chat_id, &attempt_key, &missed, &evidence) {
+                                    Watched::Finished => { finished = true; break; }
+                                    Watched::Interrupted => interrupted_at = Some(tokio::time::Instant::now()),
+                                    Watched::Continue => interrupted_at = None,
+                                }
+                            }
+                            if finished { break 'watch; }
                             continue;
                         }
                         Err(broadcast::error::RecvError::Closed) => {
@@ -167,13 +212,15 @@ pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String, attempt_key: Str
                                 &ticket_id,
                                 "worker 会话结束了，但没有结果",
                             );
+                            crate::bot::reporter::report_failure(&deps, &ticket_id, &chat_id, "worker 会话结束了，但没有结果");
                             let _ = deps.bot.store().end_dispatch(&attempt_key, nia_bot::DISPATCH_LOST);
                             break;
                         }
                     };
-                    if event.seq <= start {
+                    if event.seq <= last_seq {
                         continue;
                     }
+                    last_seq = event.seq;
                     evidence.observe(&event.event);
                     match apply(&deps, &ticket_id, &chat_id, &attempt_key, &event, &evidence) {
                         Watched::Finished => break,
@@ -201,6 +248,7 @@ pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String, attempt_key: Str
                             &ticket_id,
                             "worker 被中断后没有回来",
                         );
+                        crate::bot::reporter::report_failure(&deps, &ticket_id, &chat_id, "worker 被中断后没有回来");
                         let _ = deps
                             .bot
                             .store()
@@ -240,6 +288,14 @@ fn apply(
     evidence: &Evidence,
 ) -> Watched {
     let watched = apply_event(deps, ticket_id, chat_id, attempt_key, event, evidence);
+    if let Ok(Some(ticket)) = deps.bot.store().ticket(ticket_id) {
+        let status = match &event.event {
+            AgentEvent::InputRequested { .. } | AgentEvent::ToolReviewed { .. } => "waiting",
+            AgentEvent::Done { .. } => "finished",
+            _ => "running",
+        };
+        let _ = deps.bot.store().upsert_worker_snapshot(&evidence.snapshot(&ticket, chat_id, status));
+    }
     deps.bot.notify();
     watched
 }
@@ -277,11 +333,18 @@ fn apply_event(
                 note,
                 question: first.map(|question| question.question.clone()),
                 options: first.map(|question| question.options.clone()).unwrap_or_default(),
+                responsible: "owner".into(),
+                wake_condition: "收到回答后恢复 worker".into(),
+                expires_at: None,
             };
             if let Err(error) =
                 store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need), "worker")
             {
                 tracing::warn!(target: "nia::bot", %ticket_id, %error, "watch: input");
+            } else if let Ok(Some(ticket)) = store.ticket(ticket_id)
+                && let Some(need) = ticket.need.as_ref()
+            {
+                crate::bot::reporter::report_waiting(deps, ticket_id, chat_id, need);
             }
             Watched::Continue
         }
@@ -299,11 +362,18 @@ fn apply_event(
                 note: truncate(&format!("worker 要求批准 {id}"), 200),
                 question: None,
                 options: Vec::new(),
+                responsible: "owner".into(),
+                wake_condition: "人工批准或拒绝后恢复".into(),
+                expires_at: None,
             };
             if let Err(error) =
                 store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need), "worker")
             {
                 tracing::warn!(target: "nia::bot", %ticket_id, %error, "watch: approval");
+            } else if let Ok(Some(ticket)) = store.ticket(ticket_id)
+                && let Some(need) = ticket.need.as_ref()
+            {
+                crate::bot::reporter::report_waiting(deps, ticket_id, chat_id, need);
             }
             Watched::Continue
         }
@@ -328,6 +398,46 @@ fn apply_event(
                     {
                         let outcome = evidence.into_result(&ticket, result.as_deref());
                         if !outcome.is_empty() {
+                            crate::bot::memory::propose_from_result(deps, &ticket, &outcome);
+                            let has_pull_request = outcome.pull_request.is_some();
+                            let needs_delivery_gate = has_pull_request || matches!(ticket.completion_policy,
+                                nia_proto::bot::TicketCompletionPolicy::PullRequestCreated
+                                | nia_proto::bot::TicketCompletionPolicy::PullRequestMerged);
+                            if needs_delivery_gate {
+                                let _ = store.upsert_delivery(&nia_bot::DeliveryRecord {
+                                    ticket_id: ticket.id.clone(),
+                                    stage: if outcome.pull_request.is_some() { nia_bot::DeliveryStage::Delivery } else { nia_bot::DeliveryStage::Before },
+                                    pull_request: outcome.pull_request.clone(),
+                                    ci_passed: outcome.ci_passed,
+                                    review_pending: false,
+                                    merged: outcome.merged,
+                                    updated_at: chrono::Utc::now(),
+                                });
+                            }
+                            if needs_delivery_gate && let Err(reason) = nia_bot::delivery::before_delivery(&ticket, &outcome) {
+                                if let Err(error) = store.record_result(ticket_id, &outcome, "worker") {
+                                    tracing::warn!(target: "nia::bot", %ticket_id, %error, "watch: before-delivery result");
+                                } else {
+                                    tracing::info!(target: "nia::bot", %ticket_id, reason, "watch: before-delivery blocked completion");
+                                }
+                                let failure = format!("before-delivery 检查失败：{reason}");
+                                let _ = crate::bot::dispatch::note_failure(deps, ticket_id, &failure);
+                                crate::bot::reporter::report_failure(deps, ticket_id, chat_id, &failure);
+                                let _ = store.end_dispatch(attempt_key, nia_bot::DISPATCH_FINISHED);
+                                return Watched::Finished;
+                            }
+                            // An open PR is a delivery workflow even when an
+                            // old ticket retained the permissive worker-report
+                            // policy. Keep it open for provider observations
+                            // instead of silently closing on the worker text.
+                            if has_pull_request
+                                && ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::WorkerReport
+                            {
+                                let _ = store.record_result(ticket_id, &outcome, "worker");
+                                crate::bot::reporter::report_result(deps, ticket_id, chat_id, result.as_deref());
+                                let _ = store.end_dispatch(attempt_key, nia_bot::DISPATCH_FINISHED);
+                                return Watched::Finished;
+                            }
                             if let Err(error) =
                                 store.complete_ticket(ticket_id, &outcome, "worker")
                             {
@@ -350,6 +460,7 @@ fn apply_event(
                 DoneStatus::Errored => {
                     let reason = error.clone().unwrap_or_else(|| "worker 报错结束".into());
                     let _ = crate::bot::dispatch::note_failure(deps, ticket_id, &reason);
+                    crate::bot::reporter::report_failure(deps, ticket_id, chat_id, &reason);
                     let _ = store.end_dispatch(attempt_key, nia_bot::DISPATCH_FAILED);
                 }
                 DoneStatus::Interrupted => {

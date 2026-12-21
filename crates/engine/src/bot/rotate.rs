@@ -103,6 +103,7 @@ pub fn ticket_line(ticket: &Ticket) -> String {
             nia_proto::bot::NeedKind::Approval => "需要人批准",
             nia_proto::bot::NeedKind::Review => "需要人检查",
             nia_proto::bot::NeedKind::Unblock => "需要人处理",
+            nia_proto::bot::NeedKind::External => "等待外部系统",
         };
         let what = need
             .question
@@ -350,6 +351,9 @@ mod tests {
                     note: "等确认".into(),
                     question: Some("用哪个仓库？".into()),
                     options: vec![],
+                    responsible: "owner".into(),
+                    wake_condition: "收到仓库选择后继续".into(),
+                    expires_at: None,
                 }),
             ),
             ticket(TicketStatus::Running, None),

@@ -1180,7 +1180,7 @@ impl GitHubCli {
                 "view".into(),
                 url.into(),
                 "--json".into(),
-                "reviewDecision,reviewRequests,statusCheckRollup".into(),
+                "reviewDecision,reviewRequests,statusCheckRollup,mergeable".into(),
             ],
             stdin: None,
             cwd: Some(source.checkout_root.clone()),
@@ -2044,7 +2044,12 @@ pub(crate) fn signals_from(value: &serde_json::Value, viewer: Option<&str>) -> n
     } else {
         nia_proto::change_request_assessment::CiState::Unknown
     };
-    nia_proto::ChangeRequestSignals { review_decision, review_requested_of_viewer, ci }
+    let mergeability = match value["mergeable"].as_str().unwrap_or_default() {
+        "MERGEABLE" => nia_proto::ChangeRequestMergeability::Mergeable,
+        "CONFLICTING" => nia_proto::ChangeRequestMergeability::Conflicting,
+        _ => nia_proto::ChangeRequestMergeability::Unknown,
+    };
+    nia_proto::ChangeRequestSignals { review_decision, mergeability, review_requested_of_viewer, ci }
 }
 
 fn to_summary(
@@ -2485,6 +2490,7 @@ mod tests {
         use nia_proto::change_request_assessment::CiState;
         let value = serde_json::json!({
             "reviewDecision": "CHANGES_REQUESTED",
+            "mergeable": "CONFLICTING",
             "reviewRequests": [ { "__typename": "User", "login": "Ada" }, { "__typename": "Team", "name": "core" } ],
             "statusCheckRollup": [
                 { "__typename": "CheckRun", "name": "tests", "status": "COMPLETED", "conclusion": "FAILURE" },
@@ -2493,6 +2499,7 @@ mod tests {
         });
         let s = signals_from(&value, Some("ada"));
         assert_eq!((s.review_decision, s.review_requested_of_viewer, s.ci), (Decision::ChangesRequested, Some(true), CiState::Failed));
+        assert_eq!(s.mergeability, nia_proto::ChangeRequestMergeability::Conflicting);
         assert_eq!(signals_from(&value, Some("lin")).review_requested_of_viewer, Some(false));
         assert_eq!(signals_from(&value, None).review_requested_of_viewer, None, "the account can't be told");
         let quiet = signals_from(&serde_json::json!({ "reviewDecision": "", "reviewRequests": [], "statusCheckRollup": [] }), Some("ada"));
@@ -3428,7 +3435,7 @@ mod tests {
         assert_eq!(requests[1].cwd.as_deref(), Some(Path::new("/checkout")));
         assert_eq!(
             requests[1].args,
-            ["pr", "view", summary.url.as_str(), "--json", "reviewDecision,reviewRequests,statusCheckRollup"]
+            ["pr", "view", summary.url.as_str(), "--json", "reviewDecision,reviewRequests,statusCheckRollup,mergeable"]
         );
         assert_eq!(requests[0].program, "gh");
         assert_eq!(requests[0].cwd.as_deref(), Some(Path::new("/checkout")));

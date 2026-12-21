@@ -501,6 +501,18 @@ impl BotStore {
             if current.status == status {
                 return Ok(current);
             }
+            if status == TicketStatus::Waiting
+                && need.as_ref().is_none_or(|need| need.note.trim().is_empty())
+            {
+                return Err(StoreError::Invalid("waiting tickets require a non-empty reason".into()));
+            }
+            if current.status == TicketStatus::Waiting
+                && status == TicketStatus::Running
+                && current.need.as_ref().is_some_and(|need| need.kind == NeedKind::Approval)
+                && !crate::completion::is_human_actor(actor)
+            {
+                return Err(StoreError::Invalid("approval needs a human decision before the worker resumes".into()));
+            }
             // `done` is auditable: it may only be reached once the ticket
             // carries a result, and the result has to satisfy the ticket's
             // completion policy. A worker or a person records one first, or
@@ -513,12 +525,24 @@ impl BotStore {
                 )
                 .map_err(StoreError::Invalid)?;
             }
+            let need = need.map(|mut need| {
+                if need.responsible.trim().is_empty() {
+                    need.responsible = "owner".into();
+                }
+                if need.wake_condition.trim().is_empty() {
+                    need.wake_condition = "supervisor patrol".into();
+                }
+                need
+            });
             let action = crate::state::TicketAction::Block(
                 need.clone().unwrap_or(Need {
                     kind: NeedKind::Input,
                     note: String::new(),
                     question: None,
                     options: Vec::new(),
+                    responsible: "owner".into(),
+                    wake_condition: "supervisor patrol".into(),
+                    expires_at: None,
                 }),
             );
             let action = if status == TicketStatus::Waiting {
@@ -546,8 +570,9 @@ impl BotStore {
             };
             conn.execute(
                 "UPDATE tickets SET status = ?2, need_kind = ?3, need_note = ?4,
-                     need_question = ?5, need_options = ?6, updated_at = ?7,
-                     closed_at = COALESCE(?8, closed_at)
+                     need_question = ?5, need_options = ?6, need_responsible = ?7,
+                     need_wake_condition = ?8, need_expires_at = ?9, updated_at = ?10,
+                     closed_at = COALESCE(?11, closed_at)
                  WHERE id = ?1",
                 params![
                     ticket_id,
@@ -558,6 +583,9 @@ impl BotStore {
                     need
                         .as_ref()
                         .map(|need| serde_json::to_string(&need.options).unwrap_or_default()),
+                    need.as_ref().map(|need| need.responsible.clone()).unwrap_or_else(|| "owner".into()),
+                    need.as_ref().map(|need| need.wake_condition.clone()).unwrap_or_else(|| "supervisor patrol".into()),
+                    need.as_ref().and_then(|need| need.expires_at.map(|at| at.timestamp())),
                     now.timestamp(),
                     closed_at,
                 ],
@@ -957,6 +985,47 @@ impl BotStore {
         })
     }
 
+    /// All live dispatches.  The supervisor uses this to rebuild watcher
+    /// registration after a runtime restart without creating a new worker.
+    pub fn live_dispatches(&self) -> Result<Vec<DispatchLease>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT attempt_key, ticket_id, bot_id, event_id, attempt, owner, state,
+                        worker_chat_id, lease_expires_at, heartbeat_at
+                 FROM ticket_dispatches WHERE state IN (?1, ?2) ORDER BY updated_at",
+            )?;
+            Ok(statement
+                .query_map(params![DISPATCH_CLAIMED, DISPATCH_DISPATCHED], read_dispatch_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn upsert_worker_snapshot(&self, snapshot: &crate::model::WorkerSnapshot) -> Result<()> {
+        let payload = serde_json::to_string(snapshot)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO bot_worker_snapshots (ticket_id, worker_chat_id, payload, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(ticket_id) DO UPDATE SET worker_chat_id=excluded.worker_chat_id,
+                   payload=excluded.payload, updated_at=excluded.updated_at",
+                params![snapshot.ticket_id, snapshot.worker_chat_id, payload, Utc::now().timestamp()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn worker_snapshot(&self, ticket_id: &str) -> Result<Option<crate::model::WorkerSnapshot>> {
+        self.with(|conn| {
+            let payload: Option<String> = conn
+                .query_row("SELECT payload FROM bot_worker_snapshots WHERE ticket_id = ?1", [ticket_id], |row| row.get(0))
+                .optional()?;
+            payload
+                .map(|value| serde_json::from_str(&value).map_err(|error| StoreError::Invalid(error.to_string())))
+                .transpose()
+        })
+    }
+
     /// Attempts whose lease ran out: the worker stopped saying it was there.
     pub fn expired_leases(&self, now: DateTime<Utc>) -> Result<Vec<DispatchLease>> {
         self.with(|conn| {
@@ -1102,6 +1171,9 @@ impl BotStore {
                         ),
                         question: Some(format!("检查会话 {chat_id} 是否还在运行")),
                         options: Vec::new(),
+                        responsible: "owner".into(),
+                        wake_condition: "worker stopped, then retry or cancel".into(),
+                        expires_at: None,
                     };
                     self.set_ticket_status(
                         &lease.ticket_id,
@@ -1370,6 +1442,367 @@ impl BotStore {
             })
             .collect())
     }
+
+    /// Insert or replace a Channel binding. The platform conversation is
+    /// unique, so one conversation cannot silently route to two Bots.
+    pub fn upsert_channel_binding(&self, binding: &crate::channel::ChannelBinding) -> Result<()> {
+        let now = Utc::now().timestamp();
+        let allowed = serde_json::to_string(&binding.allowed_users)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        let admins = serde_json::to_string(&binding.admin_users)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO channel_bindings
+                 (id, bot_id, channel, tenant_id, conversation_id, mode, enabled,
+                  allowed_users, admin_users, default_project, default_branch,
+                  notify_progress, notify_delivery, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)
+                 ON CONFLICT(id) DO UPDATE SET
+                   bot_id=excluded.bot_id, channel=excluded.channel,
+                   tenant_id=excluded.tenant_id, conversation_id=excluded.conversation_id,
+                   mode=excluded.mode, enabled=excluded.enabled,
+                   allowed_users=excluded.allowed_users, admin_users=excluded.admin_users,
+                   default_project=excluded.default_project, default_branch=excluded.default_branch,
+                   notify_progress=excluded.notify_progress, notify_delivery=excluded.notify_delivery,
+                   updated_at=excluded.updated_at",
+                params![
+                    binding.id,
+                    binding.bot_id,
+                    binding.channel.as_str(),
+                    binding.tenant_id,
+                    binding.conversation_id,
+                    binding.mode.as_str(),
+                    binding.enabled,
+                    allowed,
+                    admins,
+                    binding.default_project,
+                    binding.default_branch,
+                    binding.notify_progress,
+                    binding.notify_delivery,
+                    now,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn channel_bindings(&self, bot_id: &str) -> Result<Vec<crate::channel::ChannelBinding>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings WHERE bot_id = ?1 ORDER BY id")?;
+            let rows = statement.query_map([bot_id], |row| {
+                let channel: String = row.get(2)?;
+                let mode: String = row.get(5)?;
+                let parse = |error: String| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, error.into());
+                let channel = match channel.as_str() { "feishu" => crate::channel::ChannelKind::Feishu, _ => return Err(parse("unknown channel".into())) };
+                let mode = match mode.as_str() { "mention" => crate::channel::ChannelMode::Mention, "all" => crate::channel::ChannelMode::All, "direct" => crate::channel::ChannelMode::Direct, _ => return Err(parse("unknown mode".into())) };
+                let allowed: String = row.get(7)?;
+                let admins: String = row.get(8)?;
+                Ok(crate::channel::ChannelBinding { id: row.get(0)?, bot_id: row.get(1)?, channel, tenant_id: row.get(3)?, conversation_id: row.get(4)?, mode, enabled: row.get(6)?, allowed_users: serde_json::from_str(&allowed).unwrap_or_default(), admin_users: serde_json::from_str(&admins).unwrap_or_default(), default_project: row.get(9)?, default_branch: row.get(10)?, notify_progress: row.get(11)?, notify_delivery: row.get(12)?, created_at: timestamp(row.get(13)?), updated_at: timestamp(row.get(14)?) })
+            })?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn all_channel_bindings(&self) -> Result<Vec<crate::channel::ChannelBinding>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings ORDER BY id")?;
+            let rows = statement.query_map([], |row| {
+                let channel: String = row.get(2)?;
+                let mode: String = row.get(5)?;
+                let parse = |error: String| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, error.into());
+                let channel = match channel.as_str() { "feishu" => crate::channel::ChannelKind::Feishu, _ => return Err(parse("unknown channel".into())) };
+                let mode = match mode.as_str() { "mention" => crate::channel::ChannelMode::Mention, "all" => crate::channel::ChannelMode::All, "direct" => crate::channel::ChannelMode::Direct, _ => return Err(parse("unknown mode".into())) };
+                let allowed: String = row.get(7)?;
+                let admins: String = row.get(8)?;
+                Ok(crate::channel::ChannelBinding { id: row.get(0)?, bot_id: row.get(1)?, channel, tenant_id: row.get(3)?, conversation_id: row.get(4)?, mode, enabled: row.get(6)?, allowed_users: serde_json::from_str(&allowed).unwrap_or_default(), admin_users: serde_json::from_str(&admins).unwrap_or_default(), default_project: row.get(9)?, default_branch: row.get(10)?, notify_progress: row.get(11)?, notify_delivery: row.get(12)?, created_at: timestamp(row.get(13)?), updated_at: timestamp(row.get(14)?) })
+            })?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn delete_channel_binding(&self, binding_id: &str) -> Result<bool> {
+        self.with(|conn| Ok(conn.execute("DELETE FROM channel_bindings WHERE id = ?1", [binding_id])? > 0))
+    }
+
+    pub fn set_channel_binding_enabled(&self, binding_id: &str, enabled: bool) -> Result<bool> {
+        self.with(|conn| Ok(conn.execute(
+            "UPDATE channel_bindings SET enabled = ?2, updated_at = ?3 WHERE id = ?1",
+            params![binding_id, enabled, Utc::now().timestamp()],
+        )? > 0))
+    }
+
+    pub fn bot_id_for_channel_binding(&self, binding_id: &str) -> Result<Option<String>> {
+        self.with(|conn| Ok(conn.query_row(
+            "SELECT bot_id FROM channel_bindings WHERE id = ?1 AND enabled = 1",
+            [binding_id], |row| row.get(0),
+        ).optional()?))
+    }
+
+    pub fn channel_binding(&self, binding_id: &str) -> Result<Option<crate::channel::ChannelBinding>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings WHERE id = ?1")?;
+            Ok(statement.query_row([binding_id], |row| {
+                let channel: String = row.get(2)?;
+                let mode: String = row.get(5)?;
+                let parse = |error: String| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, error.into());
+                let channel = match channel.as_str() { "feishu" => crate::channel::ChannelKind::Feishu, _ => return Err(parse("unknown channel".into())) };
+                let mode = match mode.as_str() { "mention" => crate::channel::ChannelMode::Mention, "all" => crate::channel::ChannelMode::All, "direct" => crate::channel::ChannelMode::Direct, _ => return Err(parse("unknown mode".into())) };
+                let allowed: String = row.get(7)?;
+                let admins: String = row.get(8)?;
+                Ok(crate::channel::ChannelBinding { id: row.get(0)?, bot_id: row.get(1)?, channel, tenant_id: row.get(3)?, conversation_id: row.get(4)?, mode, enabled: row.get(6)?, allowed_users: serde_json::from_str(&allowed).unwrap_or_default(), admin_users: serde_json::from_str(&admins).unwrap_or_default(), default_project: row.get(9)?, default_branch: row.get(10)?, notify_progress: row.get(11)?, notify_delivery: row.get(12)?, created_at: timestamp(row.get(13)?), updated_at: timestamp(row.get(14)?) })
+            }).optional()?)
+        })
+    }
+
+    pub fn binding_belongs_to_bot(&self, binding_id: &str, bot_id: &str) -> Result<bool> {
+        self.with(|conn| Ok(conn.query_row(
+            "SELECT 1 FROM channel_bindings WHERE id = ?1 AND bot_id = ?2",
+            params![binding_id, bot_id], |row| row.get::<_, i64>(0),
+        ).optional()?.is_some()))
+    }
+
+    pub fn memory_candidate_belongs_to_bot(&self, candidate_id: &str, bot_id: &str) -> Result<bool> {
+        self.with(|conn| Ok(conn.query_row(
+            "SELECT 1 FROM bot_memory_candidates WHERE id = ?1 AND bot_id = ?2",
+            params![candidate_id, bot_id], |row| row.get::<_, i64>(0),
+        ).optional()?.is_some()))
+    }
+
+    /// Queue an outbound message exactly once by its idempotency key.
+    pub fn enqueue_outbox(&self, message: &crate::channel::OutboundMessage) -> Result<bool> {
+        let payload = serde_json::to_string(message)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        let changed = self.with(|conn| {
+            Ok(conn.execute(
+                "INSERT OR IGNORE INTO bot_outbox
+                 (binding_id, idempotency_key, kind, payload, created_at, next_attempt_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                params![
+                    message.binding_id,
+                    message.idempotency_key,
+                    message.kind,
+                    payload,
+                    Utc::now().timestamp(),
+                ],
+            )?)
+        })?;
+        Ok(changed == 1)
+    }
+
+    /// Record an inbound event once. `true` means the caller owns processing
+    /// this event; `false` means it was already seen.
+    pub fn claim_inbound_event(
+        &self,
+        event: &crate::channel::InboundEvent,
+    ) -> Result<bool> {
+        let inserted = self.with(|conn| {
+            Ok(conn.execute(
+                "INSERT INTO inbound_events (event_id, binding_id, received_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(event_id) DO UPDATE SET
+                   binding_id=excluded.binding_id, received_at=excluded.received_at,
+                   state='received', error=NULL
+                 WHERE inbound_events.state = 'failed'",
+                params![event.event_id, event.binding_id, event.received_at.timestamp()],
+            )?)
+        })?;
+        Ok(inserted == 1)
+    }
+
+    /// Check binding admission without touching the LLM or creating a ticket.
+    pub fn admits_inbound_event(&self, event: &crate::channel::InboundEvent) -> Result<bool> {
+        Ok(self.channel_binding(&event.binding_id)?.is_some_and(|binding| {
+            binding.conversation_id == event.reply_target.conversation_id
+                && event.tenant_id.as_deref().is_none_or(|tenant| tenant == binding.tenant_id)
+                && binding.admits(event)
+        }))
+    }
+
+    pub fn memory_candidate(&self, candidate_id: &str) -> Result<Option<crate::memory::MemoryCandidate>> {
+        self.with(|conn| {
+            Ok(conn.query_row(
+                "SELECT id, bot_id, source_ticket, kind, fact, evidence, confidence, sensitive, review, created_at FROM bot_memory_candidates WHERE id = ?1",
+                [candidate_id],
+                |row| {
+                    let kind: String = row.get(3)?;
+                    let review: String = row.get(8)?;
+                    let kind = serde_json::from_str(&format!("\"{kind}\"")).map_err(|error| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(error)))?;
+                    let review = serde_json::from_str(&format!("\"{review}\"")).map_err(|error| rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(error)))?;
+                    let evidence: String = row.get(5)?;
+                    Ok(crate::memory::MemoryCandidate {
+                        id: row.get(0)?, bot_id: row.get(1)?, source_ticket: row.get(2)?, kind,
+                        fact: row.get(4)?, evidence: serde_json::from_str(&evidence).unwrap_or_default(),
+                        confidence: row.get(6)?, sensitive: row.get(7)?, review,
+                        created_at: timestamp(row.get(9)?),
+                    })
+                },
+            ).optional()?)
+        })
+    }
+
+    /// Mark a claimed inbound event as processed or failed for inspection and
+    /// later recovery.
+    pub fn finish_inbound_event(&self, event_id: &str, state: &str, error: Option<&str>) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE inbound_events SET state = ?2, error = ?3 WHERE event_id = ?1",
+                params![event_id, state, error],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn due_outbox(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<crate::channel::OutboxItem>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, payload, attempts FROM bot_outbox
+                 WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND next_attempt_at <= ?1
+                   AND (claimed_until IS NULL OR claimed_until <= ?1)
+                 ORDER BY id LIMIT ?2",
+            )?;
+            let rows = statement.query_map(params![now.timestamp(), limit], |row| {
+                let payload: String = row.get(1)?;
+                let message = serde_json::from_str(&payload)
+                    .map_err(|error| rusqlite::Error::FromSqlConversionFailure(
+                        payload.len(), rusqlite::types::Type::Text, Box::new(error)))?;
+                Ok(crate::channel::OutboxItem {
+                    id: row.get(0)?, message, attempts: row.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Claim one due message for a delivery worker.  The short lease prevents
+    /// two supervisor tasks from sending the same platform message while the
+    /// provider call is in flight.  The idempotency key remains the final
+    /// protection at the platform boundary.
+    pub fn claim_outbox(&self, id: i64, token: &str, until: DateTime<Utc>) -> Result<bool> {
+        self.with(|conn| Ok(conn.execute(
+            "UPDATE bot_outbox SET claim_token = ?2, claimed_until = ?3
+             WHERE id = ?1 AND delivered_at IS NULL
+               AND (claimed_until IS NULL OR claimed_until <= ?4)",
+            params![id, token, until.timestamp(), Utc::now().timestamp()],
+        )? > 0))
+    }
+
+    pub fn mark_outbox_delivered(&self, id: i64, at: DateTime<Utc>) -> Result<()> {
+        self.with(|conn| {
+            conn.execute("UPDATE bot_outbox SET delivered_at = ?2, claim_token = NULL, claimed_until = NULL WHERE id = ?1", params![id, at.timestamp()])?;
+            Ok(())
+        })
+    }
+
+    pub fn mark_outbox_failed(&self, id: i64, attempts: u32, next_attempt_at: DateTime<Utc>, error: &str, terminal: bool) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE bot_outbox SET attempts = ?2, next_attempt_at = ?3, last_error = ?4,
+                    claim_token = NULL, claimed_until = NULL,
+                    dead_lettered_at = CASE WHEN ?5 THEN ?6 ELSE dead_lettered_at END
+                 WHERE id = ?1",
+                params![id, attempts, next_attempt_at.timestamp(), error, terminal, Utc::now().timestamp()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn upsert_delivery(&self, record: &crate::delivery::DeliveryRecord) -> Result<()> {
+        let stage = serde_json::to_value(record.stage.clone())
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO bot_delivery
+                 (ticket_id, stage, pull_request, ci_passed, review_pending, merged, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(ticket_id) DO UPDATE SET stage=excluded.stage,
+                   pull_request=excluded.pull_request, ci_passed=excluded.ci_passed,
+                   review_pending=excluded.review_pending, merged=excluded.merged,
+                   updated_at=excluded.updated_at",
+                params![record.ticket_id, stage.as_str().unwrap_or("before"), record.pull_request,
+                    record.ci_passed, record.review_pending, record.merged, record.updated_at.timestamp()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delivery_record(&self, ticket_id: &str) -> Result<Option<crate::delivery::DeliveryRecord>> {
+        self.with(|conn| {
+            let row = conn.query_row(
+                "SELECT ticket_id, stage, pull_request, ci_passed, review_pending, merged, updated_at FROM bot_delivery WHERE ticket_id = ?1",
+                [ticket_id],
+                |row| {
+                    let stage: String = row.get(1)?;
+                    let stage = match stage.as_str() {
+                        "before" => crate::delivery::DeliveryStage::Before,
+                        "delivery" => crate::delivery::DeliveryStage::Delivery,
+                        "monitoring" => crate::delivery::DeliveryStage::Monitoring,
+                        "completed" => crate::delivery::DeliveryStage::Completed,
+                        "blocked" => crate::delivery::DeliveryStage::Blocked,
+                        _ => return Err(rusqlite::Error::InvalidQuery),
+                    };
+                    Ok(crate::delivery::DeliveryRecord {
+                        ticket_id: row.get(0)?, stage, pull_request: row.get(2)?, ci_passed: row.get(3)?,
+                        review_pending: row.get(4)?, merged: row.get(5)?, updated_at: timestamp(row.get(6)?),
+                    })
+                },
+            ).optional()?;
+            Ok(row)
+        })
+    }
+
+    pub fn claim_delivery_event(&self, event: &crate::delivery::DeliveryEvent) -> Result<bool> {
+        let inserted = self.with(|conn| Ok(conn.execute(
+            "INSERT OR IGNORE INTO bot_delivery_events (event_id, ticket_id, kind, summary, received_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![event.event_id, event.ticket_id, event.kind, event.summary, event.received_at.timestamp()],
+        )?))?;
+        Ok(inserted == 1)
+    }
+
+    pub fn add_memory_candidate(&self, candidate: &crate::memory::MemoryCandidate) -> Result<bool> {
+        let evidence = serde_json::to_string(&candidate.evidence)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        let kind = serde_json::to_value(candidate.kind)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        let review = serde_json::to_value(candidate.review)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        let changed = self.with(|conn| {
+            Ok(conn.execute(
+                "INSERT OR IGNORE INTO bot_memory_candidates
+                 (id, bot_id, source_ticket, kind, fact, evidence, confidence, sensitive, review, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![candidate.id, candidate.bot_id, candidate.source_ticket, kind.as_str().unwrap_or("workflow"),
+                    candidate.fact, evidence, candidate.confidence, candidate.sensitive,
+                    review.as_str().unwrap_or("pending"), candidate.created_at.timestamp()],
+            )?)
+        })?;
+        Ok(changed == 1)
+    }
+
+    pub fn set_memory_review(&self, candidate_id: &str, review: crate::memory::MemoryReview) -> Result<bool> {
+        let value = serde_json::to_value(review)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        self.with(|conn| {
+            Ok(conn.execute(
+                "UPDATE bot_memory_candidates SET review = ?2 WHERE id = ?1",
+                params![candidate_id, value.as_str().unwrap_or("pending")],
+            )? > 0)
+        })
+    }
+
+    pub fn edit_memory_candidate(&self, candidate_id: &str, bot_id: &str, fact: &str, evidence: &[String]) -> Result<bool> {
+        let fact = fact.trim();
+        if fact.is_empty() || fact.chars().count() > 500 {
+            return Err(StoreError::Invalid("memory fact must be 1-500 characters".into()));
+        }
+        let evidence = serde_json::to_string(evidence)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        self.with(|conn| Ok(conn.execute(
+            "UPDATE bot_memory_candidates SET fact = ?3, evidence = ?4, review = 'pending'
+             WHERE id = ?1 AND bot_id = ?2",
+            params![candidate_id, bot_id, fact, evidence],
+        )? > 0))
+    }
 }
 
 fn prepare(conn: &Connection) -> Result<()> {
@@ -1418,6 +1851,9 @@ fn prepare(conn: &Connection) -> Result<()> {
             need_note TEXT,
             need_question TEXT,
             need_options TEXT,
+            need_responsible TEXT NOT NULL DEFAULT 'owner',
+            need_wake_condition TEXT NOT NULL DEFAULT 'supervisor patrol',
+            need_expires_at INTEGER,
             space_id TEXT NOT NULL,
             alias TEXT NOT NULL,
             base_branch TEXT NOT NULL,
@@ -1490,14 +1926,131 @@ fn prepare(conn: &Connection) -> Result<()> {
             ticket_id TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             PRIMARY KEY (bot_id, event_id)
+        );
+        CREATE TABLE IF NOT EXISTS channel_bindings (
+            id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            mode TEXT NOT NULL DEFAULT 'mention',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            allowed_users TEXT NOT NULL DEFAULT '[]',
+            admin_users TEXT NOT NULL DEFAULT '[]',
+            default_project TEXT,
+            default_branch TEXT,
+            notify_progress INTEGER NOT NULL DEFAULT 1,
+            notify_delivery INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            UNIQUE (channel, tenant_id, conversation_id)
+        );
+        CREATE TABLE IF NOT EXISTS inbound_events (
+            event_id TEXT PRIMARY KEY,
+            binding_id TEXT NOT NULL,
+            received_at INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'received',
+            error TEXT
+        );
+        CREATE TABLE IF NOT EXISTS bot_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            binding_id TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            created_at INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at INTEGER NOT NULL,
+            last_error TEXT,
+            claim_token TEXT,
+            claimed_until INTEGER,
+            delivered_at INTEGER,
+            dead_lettered_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS bot_delivery (
+            ticket_id TEXT PRIMARY KEY,
+            stage TEXT NOT NULL,
+            pull_request TEXT,
+            ci_passed INTEGER NOT NULL DEFAULT 0,
+            review_pending INTEGER NOT NULL DEFAULT 0,
+            merged INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS bot_delivery_events (
+            event_id TEXT PRIMARY KEY,
+            ticket_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            received_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS bot_worker_snapshots (
+            ticket_id TEXT PRIMARY KEY,
+            worker_chat_id TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS bot_memory_candidates (
+            id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL,
+            source_ticket TEXT,
+            kind TEXT NOT NULL,
+            fact TEXT NOT NULL,
+            evidence TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            sensitive INTEGER NOT NULL DEFAULT 0,
+            review TEXT NOT NULL DEFAULT 'pending',
+            created_at INTEGER NOT NULL
         );",
     )?;
     // A ledger opened before the result columns existed still opens: add the
     // columns it is missing so reads never trip over an absent column.
     ensure_ticket_result_columns(conn)?;
+    ensure_ticket_need_columns(conn)?;
     ensure_ticket_branch_slug_column(conn)?;
     ensure_bot_avatar_column(conn)?;
     ensure_bot_context_rotate_column(conn)?;
+    ensure_outbox_claim_columns(conn)?;
+    Ok(())
+}
+
+/// Add the structured waiting contract to ledgers created before waiting
+/// responsibility and wake conditions were persisted.
+fn ensure_ticket_need_columns(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(tickets)")?;
+        statement.query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    if !columns.iter().any(|name| name == "need_responsible") {
+        conn.execute("ALTER TABLE tickets ADD COLUMN need_responsible TEXT NOT NULL DEFAULT 'owner'", [])?;
+    }
+    if !columns.iter().any(|name| name == "need_wake_condition") {
+        conn.execute("ALTER TABLE tickets ADD COLUMN need_wake_condition TEXT NOT NULL DEFAULT 'supervisor patrol'", [])?;
+    }
+    if !columns.iter().any(|name| name == "need_expires_at") {
+        conn.execute("ALTER TABLE tickets ADD COLUMN need_expires_at INTEGER", [])?;
+    }
+    Ok(())
+}
+
+fn ensure_outbox_claim_columns(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(bot_outbox)")?;
+        statement.query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    if !columns.iter().any(|name| name == "claim_token") {
+        conn.execute("ALTER TABLE bot_outbox ADD COLUMN claim_token TEXT", [])?;
+    }
+    if !columns.iter().any(|name| name == "claimed_until") {
+        conn.execute("ALTER TABLE bot_outbox ADD COLUMN claimed_until INTEGER", [])?;
+    }
+    if !columns.iter().any(|name| name == "created_at") {
+        conn.execute("ALTER TABLE bot_outbox ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !columns.iter().any(|name| name == "dead_lettered_at") {
+        conn.execute("ALTER TABLE bot_outbox ADD COLUMN dead_lettered_at INTEGER", [])?;
+    }
     Ok(())
 }
 
@@ -1645,6 +2198,23 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
             .flatten()
             .and_then(|options| serde_json::from_str(&options).ok())
             .unwrap_or_default(),
+        responsible: row
+            .get::<_, Option<String>>("need_responsible")
+            .ok()
+            .flatten()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "owner".into()),
+        wake_condition: row
+            .get::<_, Option<String>>("need_wake_condition")
+            .ok()
+            .flatten()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "supervisor patrol".into()),
+        expires_at: row
+            .get::<_, Option<i64>>("need_expires_at")
+            .ok()
+            .flatten()
+            .map(timestamp),
     });
     let worktree_path: Option<String> = row.get("worktree_path")?;
     let worktree = worktree_path.map(|path| WorktreeRef {
@@ -2009,6 +2579,9 @@ mod tests {
             note: "要不要改 iOS？".into(),
             question: Some("要不要改 iOS？".into()),
             options: vec!["改".into(), "不改".into()],
+            responsible: "owner".into(),
+            wake_condition: "收到回答后恢复".into(),
+            expires_at: None,
         };
         let waiting = store
             .set_ticket_status("tk-1", TicketStatus::Waiting, Some(need.clone()), "worker")
@@ -2022,6 +2595,59 @@ mod tests {
             .unwrap();
         assert_eq!(running.status, TicketStatus::Running);
         assert!(running.need.is_none());
+    }
+
+    #[test]
+    fn an_approval_wait_cannot_be_resumed_by_automation() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        store
+            .set_ticket_status(
+                "tk-1",
+                TicketStatus::Waiting,
+                Some(Need {
+                    kind: NeedKind::Approval,
+                    note: "请确认发布".into(),
+                    question: Some("确认发布吗？".into()),
+                    options: vec!["确认".into(), "取消".into()],
+                    responsible: "owner".into(),
+                    wake_condition: "收到人工决定后恢复".into(),
+                    expires_at: None,
+                }),
+                "worker",
+            )
+            .unwrap();
+        let error = store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .expect_err("automation must not bypass a human approval");
+        assert!(error.to_string().contains("approval"));
+        let resumed = store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "owner")
+            .unwrap();
+        assert_eq!(resumed.status, TicketStatus::Running);
+    }
+
+    #[test]
+    fn a_waiting_ticket_requires_a_reason() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let error = store
+            .set_ticket_status(
+                "tk-1",
+                TicketStatus::Waiting,
+                Some(Need { kind: NeedKind::Input, note: " ".into(), question: None, options: Vec::new(), ..Default::default() }),
+                "worker",
+            )
+            .expect_err("waiting without a reason is not actionable");
+        assert!(error.to_string().contains("reason"));
     }
 
     #[test]
@@ -2095,6 +2721,9 @@ mod tests {
                     note: "approve".into(),
                     question: None,
                     options: Vec::new(),
+                    responsible: "owner".into(),
+                    wake_condition: "人工决定后恢复".into(),
+                    expires_at: None,
                 }),
                 "worker",
             )
@@ -2417,6 +3046,8 @@ mod tests {
             artifacts: vec!["target/debug".into()],
             commit: Some("abc123def".into()),
             pull_request: Some("https://example.invalid/nia/pull/1".into()),
+            ci_passed: true,
+            merged: true,
         }
     }
 
@@ -2735,5 +3366,114 @@ mod tests {
             .unwrap();
         assert_eq!(closed.status, TicketStatus::Done);
         assert_eq!(closed.result, Some(full_result()));
+    }
+
+    #[test]
+    fn channel_binding_and_outbox_are_idempotent() {
+        let store = BotStore::open_in_memory().unwrap();
+        let now = Utc::now();
+        let binding = crate::channel::ChannelBinding {
+            id: "binding-1".into(),
+            bot_id: "bot-1".into(),
+            channel: crate::channel::ChannelKind::Feishu,
+            tenant_id: "tenant".into(),
+            conversation_id: "chat".into(),
+            mode: crate::channel::ChannelMode::Mention,
+            enabled: true,
+            allowed_users: vec!["user".into()],
+            admin_users: Vec::new(),
+            default_project: None,
+            default_branch: None,
+            notify_progress: true,
+            notify_delivery: true,
+            created_at: now,
+            updated_at: now,
+        };
+        store.upsert_channel_binding(&binding).unwrap();
+        let event = crate::channel::InboundEvent {
+            event_id: "event-1".into(),
+            binding_id: binding.id.clone(),
+            channel: crate::channel::ChannelKind::Feishu,
+            tenant_id: Some(binding.tenant_id.clone()),
+            sender: crate::channel::ChannelUser {
+                id: "user".into(),
+                display_name: None,
+            },
+            reply_target: crate::channel::ReplyTarget {
+                conversation_id: "chat".into(),
+                message_id: Some("message".into()),
+                thread_id: None,
+            },
+            text: "do it".into(),
+            attachments: Vec::new(),
+            direct: true,
+            mentioned: false,
+            received_at: now,
+        };
+        assert!(store.claim_inbound_event(&event).unwrap());
+        assert!(!store.claim_inbound_event(&event).unwrap());
+        store.finish_inbound_event(&event.event_id, "processed", None).unwrap();
+        assert!(!store.claim_inbound_event(&event).unwrap());
+        store.finish_inbound_event(&event.event_id, "failed", Some("temporary")).unwrap();
+        assert!(store.claim_inbound_event(&event).unwrap());
+        let message = crate::channel::OutboundMessage {
+            binding_id: binding.id,
+            channel: crate::channel::ChannelKind::Feishu,
+            target: crate::channel::ReplyTarget {
+                conversation_id: "chat".into(),
+                message_id: None,
+                thread_id: None,
+            },
+            text: "hello".into(),
+            attachments: Vec::new(),
+            content: None,
+            kind: "ack".into(),
+            idempotency_key: "msg-1".into(),
+        };
+        assert!(store.enqueue_outbox(&message).unwrap());
+        assert!(!store.enqueue_outbox(&message).unwrap());
+        let due = store.due_outbox(now, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert!(store.claim_outbox(due[0].id, "claim-1", now + chrono::Duration::minutes(2)).unwrap());
+        assert!(!store.claim_outbox(due[0].id, "claim-2", now + chrono::Duration::minutes(2)).unwrap());
+        store.mark_outbox_delivered(due[0].id, now).unwrap();
+        assert!(store.due_outbox(now + chrono::Duration::minutes(3), 10).unwrap().is_empty());
+        let terminal = crate::channel::OutboundMessage {
+            binding_id: "binding-1".into(), channel: crate::channel::ChannelKind::Feishu,
+            target: crate::channel::ReplyTarget { conversation_id: "chat".into(), message_id: None, thread_id: None },
+            text: "terminal".into(), attachments: Vec::new(), content: None, kind: "failure".into(), idempotency_key: "msg-terminal".into(),
+        };
+        store.enqueue_outbox(&terminal).unwrap();
+        let terminal_item = store.due_outbox(now, 10).unwrap().into_iter().find(|item| item.message.idempotency_key == "msg-terminal").unwrap();
+        store.mark_outbox_failed(terminal_item.id, 5, now, "permanent", true).unwrap();
+        assert!(store.due_outbox(now + chrono::Duration::days(1), 10).unwrap().is_empty());
+        let delivery = crate::delivery::DeliveryRecord {
+            ticket_id: "tk-1".into(), stage: crate::delivery::DeliveryStage::Before,
+            pull_request: None, ci_passed: false, review_pending: false, merged: false, updated_at: now,
+        };
+        store.upsert_delivery(&delivery).unwrap();
+        let candidate = crate::memory::MemoryCandidate {
+            id: "memory-1".into(), bot_id: "bot-1".into(), source_ticket: Some("tk-1".into()),
+            kind: crate::memory::MemoryKind::Verification, fact: "run tests".into(),
+            evidence: vec!["ticket result".into()], confidence: 0.95, sensitive: false,
+            review: crate::memory::MemoryReview::Pending, created_at: now,
+        };
+        assert!(store.add_memory_candidate(&candidate).unwrap());
+        assert!(!store.add_memory_candidate(&candidate).unwrap());
+        let snapshot = crate::model::WorkerSnapshot {
+            ticket_id: "tk-1".into(), worker_chat_id: "worker-chat".into(), session_status: "running".into(),
+            last_activity_at: Some(now), summary: Some("running".into()), waiting: None,
+            changed_files: vec!["src/lib.rs".into()], commands: vec!["cargo test".into()],
+            checks: Vec::new(), result: None, pull_request: None,
+            worktree: Some("/tmp/worktree".into()), branch: Some("nia/tk-1".into()),
+        };
+        store.upsert_worker_snapshot(&snapshot).unwrap();
+        assert_eq!(store.worker_snapshot("tk-1").unwrap(), Some(snapshot));
+        let delivery_event = crate::delivery::DeliveryEvent {
+            event_id: "delivery-event-1".into(), ticket_id: "tk-1".into(), kind: "ci_failed".into(),
+            summary: "CI failed".into(), pull_request: None, source: Some("test".into()), received_at: now,
+        };
+        assert!(store.claim_delivery_event(&delivery_event).unwrap());
+        assert!(!store.claim_delivery_event(&delivery_event).unwrap());
     }
 }

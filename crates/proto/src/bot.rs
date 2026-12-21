@@ -107,6 +107,10 @@ pub enum TicketCompletionPolicy {
     CommandPass,
     /// A person has to look at the result and accept it.
     HumanReview,
+    /// A pull request must exist before the Bot may close the ticket.
+    PullRequestCreated,
+    /// A pull request must be merged before the Bot may close the ticket.
+    PullRequestMerged,
 }
 
 impl TicketCompletionPolicy {
@@ -115,6 +119,8 @@ impl TicketCompletionPolicy {
             TicketCompletionPolicy::WorkerReport => "worker-report",
             TicketCompletionPolicy::CommandPass => "command-pass",
             TicketCompletionPolicy::HumanReview => "human-review",
+            TicketCompletionPolicy::PullRequestCreated => "pull-request-created",
+            TicketCompletionPolicy::PullRequestMerged => "pull-request-merged",
         }
     }
 
@@ -123,6 +129,8 @@ impl TicketCompletionPolicy {
             "worker-report" => Some(TicketCompletionPolicy::WorkerReport),
             "command-pass" => Some(TicketCompletionPolicy::CommandPass),
             "human-review" => Some(TicketCompletionPolicy::HumanReview),
+            "pull-request-created" => Some(TicketCompletionPolicy::PullRequestCreated),
+            "pull-request-merged" => Some(TicketCompletionPolicy::PullRequestMerged),
             _ => None,
         }
     }
@@ -147,6 +155,14 @@ pub enum NeedKind {
     Review,
     /// Something failed repeatedly and needs a person to decide.
     Unblock,
+    /// Waiting for an external system such as CI, a provider, or a timer.
+    External,
+}
+
+impl Default for NeedKind {
+    fn default() -> Self {
+        Self::Input
+    }
 }
 
 impl NeedKind {
@@ -156,6 +172,7 @@ impl NeedKind {
             NeedKind::Approval => "approval",
             NeedKind::Review => "review",
             NeedKind::Unblock => "unblock",
+            NeedKind::External => "external",
         }
     }
 
@@ -165,6 +182,7 @@ impl NeedKind {
             "approval" => Some(NeedKind::Approval),
             "review" => Some(NeedKind::Review),
             "unblock" => Some(NeedKind::Unblock),
+            "external" => Some(NeedKind::External),
             _ => None,
         }
     }
@@ -172,7 +190,7 @@ impl NeedKind {
 
 /// Why a ticket is waiting. A waiting ticket always carries a note: the
 /// "what is it waiting for" line. The question and options are optional.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Need {
     pub kind: NeedKind,
@@ -184,6 +202,16 @@ pub struct Need {
     /// Suggested answers, when the question has a fixed set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// Who must act or whose system is being waited on.
+    #[serde(default)]
+    pub responsible: String,
+    /// What event or condition wakes the ticket up again.
+    #[serde(default)]
+    pub wake_condition: String,
+    /// Optional deadline. A missing deadline means the supervisor's patrol
+    /// policy remains in force.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// The worktree a ticket's worker runs in.
@@ -367,6 +395,12 @@ pub struct TicketResult {
     /// A pull request URL or number, when one was opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<String>,
+    /// Whether the associated CI checks passed.
+    #[serde(default)]
+    pub ci_passed: bool,
+    /// Whether the associated pull request was merged.
+    #[serde(default)]
+    pub merged: bool,
 }
 
 impl TicketResult {
@@ -382,6 +416,8 @@ impl TicketResult {
             && self.artifacts.is_empty()
             && self.commit.is_none()
             && self.pull_request.is_none()
+            && !self.ci_passed
+            && !self.merged
     }
 }
 

@@ -15,12 +15,23 @@
 //! only knows the model, so both sides can agree on it.
 
 pub mod completion;
+pub mod channel;
+pub mod delivery;
 pub mod files;
 pub mod ids;
 pub mod model;
+pub mod memory;
 pub mod project;
 pub mod state;
+pub mod stage;
 pub mod store;
+
+pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelUser,
+    DeliveryReceipt, InboundEvent, OutboxItem, OutboundCard, OutboundChoice, OutboundContent,
+    OutboundMessage, ReplyTarget};
+pub use delivery::{DeliveryEvent, DeliveryRecord, DeliveryStage};
+pub use memory::{MemoryCandidate, MemoryKind, MemoryReview};
+pub use stage::{StageFacts, TicketStage};
 
 pub use completion::{check_completion, is_human_actor};
 pub use files::{
@@ -33,7 +44,7 @@ pub use ids::{
 pub use model::{
     Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,
     ProjectBinding, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus,
-    TicketSummary, WorktreeRef, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_MAX_OPEN_TICKETS,
+    TicketSummary, WorktreeRef, WorkerSnapshot, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_MAX_OPEN_TICKETS,
     MAX_CONCURRENT_TICKETS_LIMIT,
 };
 pub use project::{ProjectCandidate, ProjectResolution};

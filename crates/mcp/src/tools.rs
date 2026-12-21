@@ -75,7 +75,7 @@ fn bot_tools() -> Vec<ToolDef> {
                     "request": { "type": "string", "description": "The person's own words, quoted. The worker sees this verbatim." },
                     "project": { "type": "string", "description": "A project name or Space id from `bot_project_list`. Omit when there is only one." },
                     "eventId": { "type": "string", "description": "Optional id for the thing that triggered this ticket. The same event id arriving twice returns the ticket it opened the first time instead of opening another. Omit when there is no external event id; the engine makes one up." },
-                    "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review"], "description": "What evidence closing as `done` needs. `worker-report` (default): the worker's own result. `command-pass`: a check must have passed. `human-review`: a person must accept the result." }
+                    "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review", "pull-request-created", "pull-request-merged"], "description": "What evidence closing as `done` needs. Code changes should explicitly use `pull-request-merged` by default, or `command-pass` when no PR is required. `worker-report` remains for backwards-compatible non-code work. `command-pass` requires a passing check. `human-review` requires a person. `pull-request-created` requires a PR. `pull-request-merged` requires a merged PR with passing CI." }
                 },
                 "required": ["title", "request"]
             }),

@@ -64,17 +64,19 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
             .collect::<HashSet<_>>();
         let cap = u32::from(bot.policy.max_concurrent_tickets);
         while running < cap {
-            let Some(ticket) = store.next_todo(&bot.id).ok().flatten() else {
+            let Some(ticket) = store
+                .tickets(&bot.id, Some(TicketStatus::Todo))
+                .unwrap_or_default()
+                .into_iter()
+                .find(|ticket| {
+                    !tried.contains(&ticket.id)
+                        && (ticket.project.checkout != CheckoutMode::Shared
+                            || !busy_projects.contains(&ticket.project.space_id))
+                })
+            else {
                 break;
             };
-            if !tried.insert(ticket.id.clone()) {
-                break;
-            }
-            if ticket.project.checkout == CheckoutMode::Shared
-                && busy_projects.contains(&ticket.project.space_id)
-            {
-                continue;
-            }
+            tried.insert(ticket.id.clone());
             match crate::bot::dispatch::dispatch_ticket_for(deps, &ticket.id, event_id).await {
                 Ok(DispatchOutcome::Started(_)) => {
                     running += 1;

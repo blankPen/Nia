@@ -1242,6 +1242,8 @@ impl EngineRpc {
             repos: self.repos.clone(),
             doc_host: self.doc_host.clone(),
             sessions: self.sessions.clone(),
+            channels: std::sync::Arc::new(crate::bot::channel_host::from_env()),
+            change_requests: self.change_requests.clone(),
         })
     }
 
@@ -5271,23 +5273,33 @@ impl RpcService for EngineRpc {
                     .ticket(&ticket_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
                     .ok_or_else(|| RpcError::Failed(format!("no such ticket: {ticket_id}")))?;
+                if let Some(version) = params.get("version").and_then(serde_json::Value::as_i64)
+                    && ticket.updated_at.timestamp() != version
+                {
+                    return Err(RpcError::Failed("ticket action is stale; refresh the current ticket first".into()));
+                }
                 if let Some(status) = params.get("status").and_then(serde_json::Value::as_str) {
                     let status = nia_proto::bot::TicketStatus::from_str_lossy(status)
                         .ok_or_else(|| RpcError::Failed(format!("unknown status: {status}")))?;
                     let result: Option<nia_proto::bot::TicketResult> =
                         bot_section(&params, "result")?;
+                    // `UpdateTicket` is the Bot/agent mutation path even when
+                    // an in-process client invokes it. Human completion uses
+                    // the dedicated `CloseTicket` path so review and approval
+                    // policies cannot be bypassed by changing transport.
+                    let actor = "bot";
                     // Closing as done can carry the result in the same call;
                     // the store writes both in one transaction. Without one,
                     // `set_ticket_status` refuses done until a result exists.
                     ticket = match (status, result) {
                         (nia_proto::bot::TicketStatus::Done, Some(result)) => store
-                            .complete_ticket(&ticket_id, &result, "bot")
+                            .complete_ticket(&ticket_id, &result, actor)
                             .map_err(|error| RpcError::Failed(error.to_string()))?,
                         (status, _) => {
-                            let need: Option<nia_proto::bot::Need> =
-                                bot_section(&params, "need")?.or_else(|| ticket.need.clone());
+                            let need: Option<nia_proto::bot::Need> = bot_section(&params, "need")?
+                                .or_else(|| (status == nia_proto::bot::TicketStatus::Waiting).then(|| ticket.need.clone()).flatten());
                             store
-                                .set_ticket_status(&ticket_id, status, need, "bot")
+                                .set_ticket_status(&ticket_id, status, need, actor)
                                 .map_err(|error| RpcError::Failed(error.to_string()))?
                         }
                     };
@@ -5330,6 +5342,146 @@ impl RpcService for EngineRpc {
                         .map_err(|error| RpcError::Failed(error.to_string()))?,
                 };
                 RpcReply::value(&serde_json::json!({ "stored": stored }))
+            }
+            methods::UPSERT_BOT_CHANNEL => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let binding: nia_bot::ChannelBinding = serde_json::from_value(params.clone())
+                    .map_err(|error| RpcError::Failed(format!("invalid channel binding: {error}")))?;
+                if binding.bot_id != bot_id {
+                    return Err(RpcError::Failed("channel binding botId mismatch".into()));
+                }
+                let bot = deps.bot.store().bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                if let Some(project) = binding.default_project.as_deref()
+                    && !bot.projects.iter().any(|candidate| candidate.alias == project || candidate.space_id == project) {
+                    return Err(RpcError::Failed("binding defaultProject is outside the Bot project allow-list".into()));
+                }
+                deps.bot.store().upsert_channel_binding(&binding)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if let Err(error) = deps.channels.start_binding(binding.clone()).await {
+                    tracing::warn!(target: "nia::bot", binding = %binding.id, %error, "channel startup failed");
+                }
+                RpcReply::value(&serde_json::json!({ "ok": true, "binding": binding }))
+            }
+            methods::LIST_BOT_CHANNELS => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let bindings = deps.bot.store().channel_bindings(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&bindings)
+            }
+            methods::DELETE_BOT_CHANNEL => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let binding_id = bot_str(&params, "bindingId")?;
+                if !deps.bot.store().binding_belongs_to_bot(&binding_id, &bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))? {
+                    return Err(RpcError::Failed("channel binding does not belong to Bot".into()));
+                }
+                let previous = deps.bot.store().channel_binding(&binding_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let disabled = deps.bot.store().set_channel_binding_enabled(&binding_id, false)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if let Some(binding) = previous {
+                    if let Err(error) = deps.channels.stop_binding(&binding).await {
+                        tracing::debug!(target: "nia::bot", binding = %binding.id, %error, "channel stop failed");
+                    }
+                }
+                RpcReply::value(&serde_json::json!({ "disabled": disabled }))
+            }
+            methods::REVIEW_BOT_MEMORY => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let candidate_id = bot_str(&params, "candidateId")?;
+                if !deps.bot.store().memory_candidate_belongs_to_bot(&candidate_id, &bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))? {
+                    return Err(RpcError::Failed("memory candidate does not belong to Bot".into()));
+                }
+                let review = match bot_str(&params, "review")?.as_str() {
+                    "accepted" => nia_bot::MemoryReview::Accepted,
+                    "rejected" => nia_bot::MemoryReview::Rejected,
+                    "archived" => nia_bot::MemoryReview::Archived,
+                    _ => return Err(RpcError::Failed("unknown memory review".into())),
+                };
+                let stored_candidate = deps.bot.store().memory_candidate(&candidate_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if review == nia_bot::MemoryReview::Accepted {
+                    let Some(candidate) = stored_candidate.as_ref() else {
+                        return Err(RpcError::Failed("memory candidate not found".into()));
+                    };
+                    let stored = crate::bot::memory::accept_candidate(&deps, candidate, params.get("topic").and_then(serde_json::Value::as_str))
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    return RpcReply::value(&serde_json::json!({ "changed": stored }));
+                }
+                let changed = deps.bot.store().set_memory_review(&candidate_id, review)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if changed && review == nia_bot::MemoryReview::Archived
+                    && let Some(candidate) = stored_candidate
+                    && let Some(bot) = deps.bot.store().bot(&candidate.bot_id)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?
+                {
+                    let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
+                    let archived = files.archive_memory_fact(
+                        &candidate.fact,
+                        &chrono::Utc::now().format("%Y-%m-%d").to_string(),
+                        "memory-review",
+                    );
+                    if archived.unwrap_or(false) {
+                        files.append_history(&nia_bot::HistoryEntry {
+                            at: chrono::Utc::now(), by: "owner".into(), op: "archive-candidate".into(),
+                            line: candidate.fact, topic: None,
+                        });
+                    }
+                }
+                RpcReply::value(&serde_json::json!({ "changed": changed }))
+            }
+            methods::EDIT_BOT_MEMORY_CANDIDATE => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let candidate_id = bot_str(&params, "candidateId")?;
+                let fact = bot_str(&params, "fact")?;
+                let evidence = params.get("evidence")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|values| values.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let changed = deps.bot.store().edit_memory_candidate(&candidate_id, &bot_id, &fact, &evidence)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "changed": changed }))
+            }
+            methods::ACCEPT_BOT_MEMORY_CANDIDATE => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let candidate: nia_bot::MemoryCandidate = bot_section(&params, "candidate")?
+                    .ok_or_else(|| RpcError::Failed("candidate is required".into()))?;
+                if candidate.bot_id != bot_id { return Err(RpcError::Failed("candidate botId mismatch".into())); }
+                let topic = params.get("topic").and_then(serde_json::Value::as_str);
+                let stored = crate::bot::memory::accept_candidate(&deps, &candidate, topic)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "stored": stored }))
+            }
+            methods::BOT_DELIVERY_EVENT => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let event: nia_bot::DeliveryEvent = bot_section(&params, "event")?
+                    .ok_or_else(|| RpcError::Failed("delivery event is required".into()))?;
+                let ticket = deps.bot.store().ticket(&event.ticket_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed("delivery ticket not found".into()))?;
+                if ticket.bot_id != bot_id {
+                    return Err(RpcError::Failed("delivery ticket does not belong to Bot".into()));
+                }
+                crate::bot::reconcile::apply_delivery_event(&deps, &event)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::ROTATE_BOT_HOME_CHAT => {
                 let deps = self.bot_deps()?;
