@@ -12,12 +12,19 @@
 //! to the device that owns the Bot, and so do its tickets and workers.
 
 pub mod dispatch;
+pub mod channel_host;
+pub mod feishu;
+pub mod feishu_webhook;
 pub mod host;
 pub mod lease;
+pub mod memory;
+pub mod outbox;
 pub mod prompt;
 pub mod reporter;
+pub mod reconcile;
 pub mod rotate;
 pub mod scheduler;
+pub mod supervisor;
 pub mod watcher;
 pub mod worktrees;
 
@@ -405,4 +412,6 @@ pub struct BotDeps {
     pub repos: crate::Repos,
     pub doc_host: crate::DocHost,
     pub sessions: crate::SessionsEngine,
+    pub channels: std::sync::Arc<channel_host::ChannelHost>,
+    pub change_requests: crate::CheckoutChangeRequests,
 }

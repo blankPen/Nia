@@ -433,6 +433,17 @@ impl EngineCore {
         // Bot rows travel through the synced registry so every device's Bots
         // module shows them side by side.
         bot.attach_workspace(workspace.clone());
+        let bot_deps = bot::BotDeps {
+            bot: bot.clone(),
+            workspace: workspace.clone(),
+            repos: repos.clone(),
+            doc_host: doc_host.clone(),
+            sessions: sessions.clone(),
+            channels: std::sync::Arc::new(bot::channel_host::from_env()),
+            change_requests: change_requests.clone(),
+        };
+        bot::supervisor::spawn(bot_deps.clone());
+        bot::feishu_webhook::spawn_from_env(bot_deps);
         // Sessions read a Bot's soul through this handle when they build a
         // chat's instructions.
         sessions.set_bot_host(bot.clone());

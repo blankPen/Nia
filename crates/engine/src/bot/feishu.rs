@@ -1,0 +1,357 @@
+//! Minimal Feishu tenant adapter for Bot outbound messages.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use tokio::sync::Mutex;
+
+use nia_bot::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelUser, InboundEvent, OutboundMessage, ReplyTarget};
+
+use super::channel_host::{ChannelAdapter, ChannelError};
+
+#[derive(Clone)]
+pub struct FeishuConfig {
+    pub app_id: String,
+    pub app_secret: String,
+    pub api_base: String,
+}
+
+impl FeishuConfig {
+    pub fn from_env() -> Option<Self> {
+        let app_id = std::env::var("NIA_FEISHU_APP_ID").ok()?.trim().to_owned();
+        let app_secret = std::env::var("NIA_FEISHU_APP_SECRET").ok()?.trim().to_owned();
+        if app_id.is_empty() || app_secret.is_empty() { return None; }
+        Some(Self { app_id, app_secret,
+            api_base: std::env::var("NIA_FEISHU_API_BASE").unwrap_or_else(|_| "https://open.feishu.cn".into()) })
+    }
+}
+
+#[derive(Clone)]
+pub struct FeishuAdapter {
+    client: reqwest::Client,
+    config: FeishuConfig,
+    token: Arc<Mutex<Option<String>>>,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse { code: i32, tenant_access_token: Option<String> }
+
+impl FeishuAdapter {
+    pub fn new(config: FeishuConfig) -> Self {
+        Self { client: reqwest::Client::new(), config, token: Arc::new(Mutex::new(None)) }
+    }
+
+    async fn access_token(&self) -> Result<String, ChannelError> {
+        if let Some(token) = self.token.lock().await.clone() { return Ok(token); }
+        let response = self.client.post(format!("{}/open-apis/auth/v3/tenant_access_token/internal", self.config.api_base.trim_end_matches('/')))
+            .json(&serde_json::json!({ "app_id": self.config.app_id, "app_secret": self.config.app_secret }))
+            .send().await.map_err(|error| ChannelError::Failed(format!("feishu token request: {error}")))?;
+        let body: TokenResponse = response.json().await.map_err(|error| ChannelError::Failed(format!("feishu token response: {error}")))?;
+        if body.code != 0 { return Err(ChannelError::Failed(format!("feishu token error code {}", body.code))); }
+        let token = body.tenant_access_token.ok_or_else(|| ChannelError::Failed("feishu token missing".into()))?;
+        *self.token.lock().await = Some(token.clone());
+        Ok(token)
+    }
+}
+
+/// Convert a Feishu v2 message event into the platform-neutral ingress model.
+/// Signature verification and HTTP acknowledgement belong to the transport
+/// layer. This function is pure and therefore easy to exercise with fixtures.
+pub fn parse_message_event(binding_id: &str, payload: &serde_json::Value) -> Result<InboundEvent, ChannelError> {
+    let event_id = payload.pointer("/header/event_id").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ChannelError::Failed("feishu event_id missing".into()))?;
+    let tenant_id = payload.pointer("/header/tenant_key").and_then(serde_json::Value::as_str).map(str::to_owned);
+    if payload.pointer("/header/event_type").and_then(serde_json::Value::as_str) == Some("card.action.trigger") {
+        let conversation_id = payload.pointer("/event/open_chat_id")
+            .or_else(|| payload.pointer("/event/context/open_chat_id"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| ChannelError::Failed("Feishu card chat_id missing".into()))?;
+        let sender_id = payload.pointer("/event/operator/open_id").and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
+        let action = payload.pointer("/event/action/value").cloned().unwrap_or(serde_json::Value::Null);
+        let text = format!("[Feishu 卡片操作] {}", serde_json::to_string(&action).unwrap_or_default());
+        let message_id = payload.pointer("/event/open_message_id").and_then(serde_json::Value::as_str).map(str::to_owned);
+        return Ok(InboundEvent {
+            event_id: event_id.into(), binding_id: binding_id.into(), channel: ChannelKind::Feishu,
+            tenant_id,
+            sender: ChannelUser { id: sender_id.into(), display_name: None },
+            reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id, thread_id: None },
+            text, attachments: Vec::new(), direct: false, mentioned: true, received_at: chrono::Utc::now(),
+        });
+    }
+    let message_id = payload.pointer("/event/message/message_id").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ChannelError::Failed("feishu message_id missing".into()))?;
+    let conversation_id = payload.pointer("/event/message/chat_id")
+        .or_else(|| payload.pointer("/event/open_chat_id"))
+        .or_else(|| payload.pointer("/event/context/open_chat_id"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ChannelError::Failed("feishu chat_id missing".into()))?;
+    let sender_id = payload.pointer("/event/sender/sender_id/open_id").and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let text = payload.pointer("/event/message/content").and_then(serde_json::Value::as_str)
+        .and_then(|content| serde_json::from_str::<serde_json::Value>(content).ok())
+        .and_then(|content| content.get("text").and_then(serde_json::Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
+    let attachments = payload.pointer("/event/message/content").and_then(serde_json::Value::as_str)
+        .and_then(|content| serde_json::from_str::<serde_json::Value>(content).ok())
+        .into_iter()
+        .flat_map(|content| ["image_key", "file_key", "file_name"].into_iter().filter_map(move |key| {
+            content.get(key).and_then(serde_json::Value::as_str).map(|id| AttachmentRef {
+                id: id.to_owned(), name: content.get("file_name").and_then(serde_json::Value::as_str).map(str::to_owned),
+                mime_type: None, size: None,
+            })
+        }))
+        .collect::<Vec<_>>();
+    let direct = payload.pointer("/event/message/chat_type").and_then(serde_json::Value::as_str)
+        .map(|kind| kind == "p2p" || kind == "direct").unwrap_or(false);
+    let mentioned = payload.pointer("/event/message/mentions").and_then(serde_json::Value::as_array)
+        .is_some_and(|mentions| !mentions.is_empty())
+        || text.contains("@Bot") || text.contains("@bot");
+    let thread_id = payload.pointer("/event/message/root_id").and_then(serde_json::Value::as_str).map(str::to_owned);
+    Ok(InboundEvent { event_id: event_id.into(), binding_id: binding_id.into(), channel: ChannelKind::Feishu,
+        tenant_id,
+        sender: ChannelUser { id: sender_id.into(), display_name: None },
+        reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id: Some(message_id.into()), thread_id },
+        text, attachments, direct, mentioned, received_at: chrono::Utc::now() })
+}
+
+pub fn resolve_binding_id(store: &nia_bot::BotStore, payload: &serde_json::Value) -> Result<String, ChannelError> {
+    let conversation_id = payload.pointer("/event/message/chat_id").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ChannelError::Failed("feishu chat_id missing".into()))?;
+    let tenant_id = payload.pointer("/header/tenant_key").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let bindings = store.all_channel_bindings().map_err(|error| ChannelError::Failed(format!("list Feishu bindings: {error}")))?;
+    bindings.into_iter()
+        .find(|binding| binding.enabled && binding.channel == ChannelKind::Feishu
+            && binding.conversation_id == conversation_id && binding.tenant_id == tenant_id)
+        .map(|binding| binding.id)
+        .ok_or_else(|| ChannelError::Failed("no enabled Feishu binding for conversation".into()))
+}
+
+/// Validate the verification token sent by Feishu's webhook challenge. The
+/// transport must reject the request before parsing or claiming an event.
+pub fn verify_event_token(payload: &serde_json::Value, expected: &str) -> bool {
+    payload.pointer("/token").and_then(serde_json::Value::as_str)
+        .is_some_and(|token| !expected.is_empty() && token == expected)
+}
+
+/// Handle Feishu's URL verification challenge. Message events are returned to
+/// the caller for normal ingress processing after token validation.
+pub fn webhook_challenge(payload: &serde_json::Value, expected_token: &str) -> Result<Option<serde_json::Value>, ChannelError> {
+    if !verify_event_token(payload, expected_token) {
+        return Err(ChannelError::Failed("feishu webhook token mismatch".into()));
+    }
+    if payload.get("type").and_then(serde_json::Value::as_str) == Some("url_verification") {
+        let challenge = payload.get("challenge").cloned()
+            .ok_or_else(|| ChannelError::Failed("feishu challenge missing".into()))?;
+        return Ok(Some(serde_json::json!({ "challenge": challenge })));
+    }
+    Ok(None)
+}
+
+/// Parse and claim an event in one operation. A duplicate returns `Ok(None)`
+/// and must still be acknowledged by the transport.
+pub fn ingest_message(
+    store: &nia_bot::BotStore,
+    binding_id: &str,
+    payload: &serde_json::Value,
+) -> Result<Option<InboundEvent>, ChannelError> {
+    let event = parse_message_event(binding_id, payload)?;
+    let admitted = store.admits_inbound_event(&event)
+        .map_err(|error| ChannelError::Failed(format!("admit feishu event: {error}")))?;
+    if !admitted {
+        return Ok(None);
+    }
+    let claimed = store.claim_inbound_event(&event)
+        .map_err(|error| ChannelError::Failed(format!("claim feishu event: {error}")))?;
+    if !claimed { return Ok(None); }
+    Ok(Some(event))
+}
+
+/// Forward a claimed Feishu message into the Bot home chat. The Bot remains
+/// responsible for admission, planning and ticket creation.
+pub fn forward_to_bot(deps: &super::BotDeps, event: &InboundEvent) -> Result<(), ChannelError> {
+    let binding = deps.bot.store().channel_binding(&event.binding_id)
+        .map_err(|error| ChannelError::Failed(format!("read Feishu binding: {error}")))?
+        .ok_or_else(|| ChannelError::Failed("binding is missing".into()))?;
+    let bot_id = deps.bot.store().bot_id_for_channel_binding(&event.binding_id)
+        .map_err(|error| ChannelError::Failed(format!("find bound Bot: {error}")))?
+        .ok_or_else(|| ChannelError::Failed("binding is disabled or missing".into()))?;
+    let bot = deps.bot.store().bot(&bot_id)
+        .map_err(|error| ChannelError::Failed(format!("read Bot: {error}")))?
+        .ok_or_else(|| ChannelError::Failed("bound Bot missing".into()))?;
+    let home = bot.home_chat_id.ok_or_else(|| ChannelError::Failed("Bot home chat missing".into()))?;
+    let defaults = match (binding.default_project.as_deref(), binding.default_branch.as_deref()) {
+        (Some(project), Some(branch)) => format!("\n默认项目：{project}\n默认分支：{branch}"),
+        (Some(project), None) => format!("\n默认项目：{project}"),
+        (None, Some(branch)) => format!("\n默认分支：{branch}"),
+        (None, None) => String::new(),
+    };
+    let text = format!("[Feishu 消息，用户 {}，事件 {}]{}\n{}", event.sender.id, event.event_id, defaults, event.text);
+    deps.doc_host.queue_message_with_behavior(&home, &text, Vec::new(), false)
+        .map_err(|error| ChannelError::Failed(format!("queue Bot message: {error}")))?;
+    // Acknowledgement is sent through Outbox and keeps the original thread
+    // reference.  The eventual Bot report can then be correlated by the
+    // platform even when the user never opens the worker session.
+    let ack = OutboundMessage {
+        binding_id: event.binding_id.clone(),
+        channel: ChannelKind::Feishu,
+        target: event.reply_target.clone(),
+        text: "已收到，Bot 正在拆分并推进这个请求。".into(),
+        attachments: Vec::new(),
+        content: None,
+        kind: "inbound-ack".into(),
+        idempotency_key: format!("feishu-ack:{}", event.event_id),
+    };
+    deps.bot.store().enqueue_outbox(&ack)
+        .map(|_| ())
+        .map_err(|error| ChannelError::Failed(format!("queue Feishu acknowledgement: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_feishu_message_to_neutral_event() {
+        let payload = serde_json::json!({
+            "header": {"event_id": "evt-1"},
+            "event": {"sender": {"sender_id": {"open_id": "ou_1"}},
+                "message": {"message_id": "om_1", "chat_id": "oc_1", "chat_type": "p2p", "root_id": "om_root",
+                    "content": "{\"text\":\"@Bot fix it\"}"}}
+        });
+        let event = parse_message_event("binding-1", &payload).expect("event");
+        assert_eq!(event.event_id, "evt-1");
+        assert_eq!(event.text, "@Bot fix it");
+        assert_eq!(event.reply_target.thread_id.as_deref(), Some("om_root"));
+    }
+
+    #[test]
+    fn ingest_is_idempotent() {
+        let store = nia_bot::BotStore::open_in_memory().expect("store");
+        let now = chrono::Utc::now();
+        store.upsert_channel_binding(&nia_bot::ChannelBinding {
+            id: "binding".into(), bot_id: "bot".into(), channel: ChannelKind::Feishu,
+            tenant_id: "tenant".into(), conversation_id: "oc_1".into(), mode: nia_bot::ChannelMode::Direct,
+            enabled: true, allowed_users: vec!["ou_1".into()], admin_users: Vec::new(),
+            default_project: None, default_branch: None, notify_progress: true, notify_delivery: true,
+            created_at: now, updated_at: now,
+        }).expect("binding");
+        let payload = serde_json::json!({ "header": {"event_id": "evt-1", "tenant_key": "tenant"}, "event": {
+            "sender": {"sender_id": {"open_id": "ou_1"}}, "message": {
+                "message_id": "om_1", "chat_id": "oc_1", "chat_type": "p2p", "content": "{\"text\":\"hi\"}" }}});
+        assert!(ingest_message(&store, "binding", &payload).expect("first").is_some());
+        assert!(ingest_message(&store, "binding", &payload).expect("second").is_none());
+    }
+
+    #[test]
+    fn verifies_webhook_token_before_ingress() {
+        assert!(verify_event_token(&serde_json::json!({"token":"secret"}), "secret"));
+        assert!(!verify_event_token(&serde_json::json!({"token":"wrong"}), "secret"));
+    }
+
+    #[test]
+    fn resolves_binding_from_tenant_and_conversation() {
+        let store = nia_bot::BotStore::open_in_memory().expect("store");
+        let now = chrono::Utc::now();
+        store.upsert_channel_binding(&nia_bot::ChannelBinding {
+            id: "binding".into(), bot_id: "bot".into(), channel: ChannelKind::Feishu,
+            tenant_id: "tenant".into(), conversation_id: "chat".into(), mode: nia_bot::ChannelMode::All,
+            enabled: true, allowed_users: Vec::new(), admin_users: Vec::new(), default_project: None,
+            default_branch: None, notify_progress: true, notify_delivery: true, created_at: now, updated_at: now,
+        }).expect("binding");
+        let payload = serde_json::json!({ "header": { "tenant_key": "tenant" }, "event": { "message": { "chat_id": "chat" } } });
+        assert_eq!(resolve_binding_id(&store, &payload).expect("binding"), "binding");
+    }
+
+    #[test]
+    fn answers_url_verification_challenge() {
+        let payload = serde_json::json!({"type":"url_verification","token":"secret","challenge":"c"});
+        assert_eq!(webhook_challenge(&payload, "secret").expect("challenge").unwrap()["challenge"], "c");
+    }
+
+    #[test]
+    fn parses_card_action_with_an_admitted_thread_target() {
+        let payload = serde_json::json!({
+            "header": {"event_id": "action-1", "tenant_key": "tenant", "event_type": "card.action.trigger"},
+            "event": {"open_chat_id": "chat", "open_message_id": "message",
+                "operator": {"open_id": "ou_1"}, "action": {"value": {"ticketId": "tk-1", "version": 3}}}
+        });
+        let event = parse_message_event("binding", &payload).expect("card action");
+        assert_eq!(event.sender.id, "ou_1");
+        assert!(event.mentioned);
+        assert!(event.text.contains("ticketId"));
+        assert_eq!(event.reply_target.message_id.as_deref(), Some("message"));
+    }
+
+    #[test]
+    fn preserves_platform_attachment_as_a_reference() {
+        let payload = serde_json::json!({
+            "header": {"event_id": "evt-file", "tenant_key": "tenant"},
+            "event": {"sender": {"sender_id": {"open_id": "ou_1"}}, "message": {
+                "message_id": "om-file", "chat_id": "oc-file", "chat_type": "p2p",
+                "content": "{\"file_key\":\"file-1\",\"file_name\":\"notes.txt\"}"
+            }}
+        });
+        let event = parse_message_event("binding", &payload).expect("file event");
+        assert_eq!(event.attachments[0].id, "file-1");
+        assert_eq!(event.attachments[0].name.as_deref(), Some("notes.txt"));
+    }
+}
+
+#[async_trait]
+impl ChannelAdapter for FeishuAdapter {
+    fn kind(&self) -> ChannelKind { ChannelKind::Feishu }
+
+    fn capabilities(&self) -> ChannelCapabilities {
+        ChannelCapabilities { direct_message: true, group_message: true, mention: true,
+            thread_reply: true, rich_text: true, cards: true, choices: true,
+            attachments_in: true, attachments_out: false, idempotency: true,
+            max_text_length: Some(30_000), ..Default::default() }
+    }
+
+    async fn start(&self, _binding: ChannelBinding) -> Result<(), ChannelError> { let _ = self.access_token().await?; Ok(()) }
+
+    async fn send(&self, message: OutboundMessage) -> Result<(), ChannelError> {
+        let token = self.access_token().await?;
+        let (msg_type, content) = if let Some(card) = message.content.as_ref().and_then(|content| content.card.as_ref()) {
+            let actions = card.choices.iter().map(|choice| serde_json::json!({
+                "tag": "button",
+                "text": { "tag": "plain_text", "content": choice.label },
+                "type": "primary",
+                "value": choice.value,
+            })).collect::<Vec<_>>();
+            let mut elements = vec![serde_json::json!({
+                "tag": "div",
+                "text": { "tag": "lark_md", "content": card.body },
+            })];
+            if !actions.is_empty() {
+                elements.push(serde_json::json!({ "tag": "action", "actions": actions }));
+            }
+            ("interactive", serde_json::json!({
+                "config": { "wide_screen_mode": true },
+                "header": { "title": { "tag": "plain_text", "content": card.title } },
+                "elements": elements,
+            }).to_string())
+        } else {
+            let text = message.content.as_ref().and_then(|content| content.markdown.as_deref())
+                .unwrap_or(&message.text);
+            ("text", serde_json::json!({ "text": text }).to_string())
+        };
+        let mut payload = serde_json::json!({ "receive_id": message.target.conversation_id,
+            "msg_type": msg_type, "content": content });
+        if let Some(thread_id) = message.target.thread_id { payload["root_id"] = thread_id.into(); }
+        let response = self.client.post(format!("{}/open-apis/im/v1/messages?receive_id_type=chat_id", self.config.api_base.trim_end_matches('/')))
+            .bearer_auth(token).header("X-Idempotency-Key", message.idempotency_key)
+            .json(&payload).send().await.map_err(|error| ChannelError::Failed(format!("feishu send: {error}")))?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            // Tenant tokens expire independently of the engine process.  Drop
+            // the cache so the next Outbox retry obtains a fresh token.
+            *self.token.lock().await = None;
+        }
+        if !response.status().is_success() { return Err(ChannelError::Failed(format!("feishu send http {}", response.status()))); }
+        Ok(())
+    }
+
+    async fn stop(&self, _binding_id: &str) -> Result<(), ChannelError> { Ok(()) }
+}

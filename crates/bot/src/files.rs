@@ -373,6 +373,36 @@ impl BotFiles {
         Ok(true)
     }
 
+    /// Remove an automatically accepted fact from the active memory and keep
+    /// an auditable copy in `memory/archive.md`.  Hand-written facts remain
+    /// untouched when their text does not exactly match the candidate.
+    pub fn archive_memory_fact(&self, text: &str, at: &str, source: &str) -> Result<bool> {
+        let raw = self.read_memory_markdown()?;
+        let mut kept = Vec::new();
+        let mut removed = Vec::new();
+        for line in raw.lines() {
+            if MemoryLine::parse(line).is_some_and(|memory| memory.text == text.trim()) {
+                removed.push(line.to_owned());
+            } else {
+                kept.push(line.to_owned());
+            }
+        }
+        if removed.is_empty() {
+            return Ok(false);
+        }
+        let mut next = kept.join("\n");
+        if !next.ends_with('\n') { next.push('\n'); }
+        self.write_atomic(&self.memory_path(), next.as_bytes())?;
+        let archive = self.archive_path();
+        let mut archive_text = std::fs::read_to_string(&archive).unwrap_or_else(|_| "# Archived memory\n\n".into());
+        if !archive_text.ends_with('\n') { archive_text.push('\n'); }
+        for line in removed {
+            archive_text.push_str(&format!("- {at} · {source} · {line}\n"));
+        }
+        self.write_atomic(&archive, archive_text.as_bytes())?;
+        Ok(true)
+    }
+
     /// The memory lines as they go into the prompt: the newest `limit` owner
     /// facts, one per line.
     pub fn memory_summary(&self, limit: usize) -> String {

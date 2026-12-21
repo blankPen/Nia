@@ -8,7 +8,7 @@
 //! to report briefly, and the Bot reads the worker's chat with `read_chat`
 //! when it needs the details.
 
-use nia_proto::bot::{TicketResult, TicketStatus};
+use nia_proto::bot::{Need, TicketResult, TicketStatus};
 
 use crate::bot::BotDeps;
 
@@ -42,6 +42,96 @@ pub fn report_result(
             .queue_message_with_behavior(&home_chat_id, &message, Vec::new(), false)
     {
         tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat");
+    }
+    queue_channel_updates(deps, &ticket, &message, "ticket-update");
+}
+
+/// Tell the Bot main chat and every bound Channel that a worker needs a human.
+/// Waiting is high priority and therefore bypasses ordinary progress merging.
+pub fn report_waiting(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, need: &Need) {
+    let store = deps.bot.store();
+    let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
+    let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
+    let message = format!(
+        "[工单等待] {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\n请在 Bot 主会话中回答，或使用工单操作继续。",
+        ticket.id, ticket.title, need.note.trim()
+    );
+    if let Some(home_chat_id) = bot.home_chat_id {
+        if let Err(error) = deps.doc_host.queue_message_with_behavior(&home_chat_id, &message, Vec::new(), false) {
+            tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat for waiting state");
+        }
+    }
+    queue_channel_updates(deps, &ticket, &message, "ticket-waiting");
+}
+
+pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, reason: &str) {
+    let store = deps.bot.store();
+    let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
+    let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
+    let message = format!(
+        "[工单失败] {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
+        ticket.id, ticket.title, reason.trim()
+    );
+    if let Some(home_chat_id) = bot.home_chat_id {
+        let _ = deps.doc_host.queue_message_with_behavior(&home_chat_id, &message, Vec::new(), false);
+    }
+    queue_channel_updates(deps, &ticket, &message, "ticket-failure");
+}
+
+fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, message: &str, kind: &str) {
+    let store = deps.bot.store();
+    // Channel notifications are durable and idempotent.  The desktop Bot
+    // chat remains the source of truth, while every bound Channel receives
+    // the same concise update through the Outbox.
+    if let Ok(bindings) = store.channel_bindings(&ticket.bot_id) {
+        for binding in bindings.into_iter().filter(|binding| {
+            if !binding.enabled { return false; }
+            match kind {
+                "ticket-update" => binding.notify_progress,
+                "ticket-waiting" => true,
+                _ => binding.notify_delivery,
+            }
+        }) {
+            let content = if kind == "ticket-waiting" {
+                ticket.need.as_ref().filter(|need| !need.options.is_empty()).map(|need| nia_bot::OutboundContent {
+                    markdown: None,
+                    card: Some(nia_bot::OutboundCard {
+                        title: format!("{} · {}", ticket.id, ticket.title),
+                        body: message.to_owned(),
+                        choices: need.options.iter().enumerate().map(|(index, option)| nia_bot::OutboundChoice {
+                            id: format!("{}-{index}", ticket.id),
+                            label: option.clone(),
+                            value: serde_json::json!({
+                                "action": "answer",
+                                "ticketId": ticket.id,
+                                "version": ticket.updated_at.timestamp(),
+                                "answer": option,
+                                "idempotencyKey": format!("answer:{}:{}:{}", ticket.id, ticket.updated_at.timestamp(), index),
+                            }),
+                        }).collect(),
+                    }),
+                })
+            } else {
+                None
+            };
+            let outbound = nia_bot::OutboundMessage {
+                binding_id: binding.id.clone(),
+                channel: binding.channel,
+                target: nia_bot::ReplyTarget {
+                    conversation_id: binding.conversation_id,
+                    message_id: None,
+                    thread_id: None,
+                },
+                text: message.to_owned(),
+                attachments: Vec::new(),
+                content,
+                kind: kind.into(),
+                idempotency_key: format!("{kind}:{}:{}:{}", binding.id, ticket.id, ticket.updated_at.timestamp()),
+            };
+            if let Err(error) = store.enqueue_outbox(&outbound) {
+                tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "reporter: cannot enqueue Channel update");
+            }
+        }
     }
 }
 

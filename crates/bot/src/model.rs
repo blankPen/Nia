@@ -50,6 +50,26 @@ pub struct NewTicket {
     pub completion_policy: TicketCompletionPolicy,
 }
 
+/// A rebuildable view of a worker session. It is derived from session events,
+/// so a restart can reconstruct it instead of trusting a mutable status file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerSnapshot {
+    pub ticket_id: String,
+    pub worker_chat_id: String,
+    pub session_status: String,
+    pub last_activity_at: Option<DateTime<Utc>>,
+    pub summary: Option<String>,
+    pub waiting: Option<Need>,
+    pub changed_files: Vec<String>,
+    pub commands: Vec<String>,
+    pub checks: Vec<String>,
+    pub result: Option<TicketResult>,
+    pub pull_request: Option<String>,
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+}
+
 impl NewTicket {
     /// A short summary of the request, for the board and the inbox.
     pub fn summary_line(&self) -> String {

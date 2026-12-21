@@ -1,0 +1,254 @@
+//! The engine-owned Bot reconciliation loop.
+//!
+//! Existing RPC paths still trigger an immediate scheduler pass. This loop is
+//! the durable safety net: it recovers stale leases and starts queued work
+//! after a restart, and periodically reconciles tickets when no UI is open.
+
+use std::time::Duration;
+use std::collections::HashMap;
+use chrono::{Duration as ChronoDuration, Utc};
+use futures::StreamExt;
+use std::hash::{Hash, Hasher};
+
+use super::{BotDeps, scheduler};
+
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
+const QUIET_NUDGE_AFTER: ChronoDuration = ChronoDuration::minutes(30);
+const QUIET_NUDGE_COOLDOWN: ChronoDuration = ChronoDuration::minutes(30);
+
+/// Start the engine-owned supervisor. The task is intentionally detached: the
+/// engine runtime owns its lifetime and stopping the runtime drops its Tokio
+/// task set.
+pub fn spawn(deps: BotDeps) {
+    tokio::spawn(async move {
+        let mut nudged_at: HashMap<String, chrono::DateTime<Utc>> = HashMap::new();
+        let mut delivery_watchers: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+        if let Ok(bindings) = deps.bot.store().all_channel_bindings() {
+            for binding in bindings.into_iter().filter(|binding| binding.enabled) {
+                if let Err(error) = deps.channels.start_binding(binding).await {
+                    tracing::warn!(target: "nia::bot", %error, "channel startup failed");
+                }
+            }
+        }
+        // Recover and reconcile before accepting the next scheduler pass.
+        // This is the restart boundary that prevents duplicate workers.
+        super::reconcile::reconcile(&deps);
+        restore_watchers(&deps);
+        ensure_delivery_watchers(&deps, &mut delivery_watchers);
+        scheduler::dispatch_queued(&deps).await;
+        super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
+        let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
+        loop {
+            ticker.tick().await;
+            super::reconcile::reconcile(&deps);
+            scheduler::dispatch_queued(&deps).await;
+            monitor_workers(&deps, &mut nudged_at).await;
+            ensure_delivery_watchers(&deps, &mut delivery_watchers);
+            super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
+        }
+    });
+}
+
+fn ensure_delivery_watchers(
+    deps: &BotDeps,
+    watchers: &mut HashMap<String, tokio::task::JoinHandle<()>>,
+) {
+    let Ok(tickets) = deps.bot.store().all_tickets() else { return; };
+    let active_ids = tickets.iter().filter(|ticket| !ticket.status.is_closed()).map(|ticket| ticket.id.as_str()).collect::<std::collections::HashSet<_>>();
+    watchers.retain(|ticket_id, task| {
+        if !active_ids.contains(ticket_id.as_str()) {
+            task.abort();
+            false
+        } else {
+            !task.is_finished()
+        }
+    });
+    for ticket in tickets.into_iter().filter(|ticket| !ticket.status.is_closed()) {
+        let Some(worktree) = ticket.worktree.clone() else { continue; };
+        if watchers.contains_key(&ticket.id) { continue; }
+        let deps = deps.clone();
+        let ticket_id = ticket.id.clone();
+        watchers.insert(ticket.id, tokio::spawn(async move {
+            let mut stream = match deps.change_requests.watch_for_branch(
+                std::path::Path::new(&worktree.path), Some(&worktree.branch),
+            ).await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    tracing::debug!(target: "nia::bot", %ticket_id, %error, "delivery watcher unavailable");
+                    return;
+                }
+            };
+            while let Some(status) = stream.next().await {
+                let previous = deps.bot.store().delivery_record(&ticket_id).ok().flatten();
+                for event in delivery_events_from_status(previous.clone(), &ticket_id, &status) {
+                    if let Err(error) = super::reconcile::apply_delivery_event(&deps, &event) {
+                        tracing::warn!(target: "nia::bot", %ticket_id, %error, "delivery watcher event failed");
+                    }
+                }
+            }
+        }));
+    }
+}
+
+fn delivery_events_from_status(
+    previous: Option<nia_bot::DeliveryRecord>,
+    ticket_id: &str,
+    status: &nia_proto::CheckoutChangeRequestStatus,
+) -> Vec<nia_bot::DeliveryEvent> {
+    let make_event = |kind: &str, summary: &str, pull_request: Option<String>, source: Option<String>| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (kind, summary, &pull_request, &source).hash(&mut hasher);
+        nia_bot::DeliveryEvent {
+            event_id: format!("provider:{ticket_id}:{:016x}", hasher.finish()),
+            ticket_id: ticket_id.to_owned(), kind: kind.to_owned(), summary: summary.to_owned(),
+            pull_request, source, received_at: status.updated_at,
+        }
+    };
+    let change = status.change_request.as_ref();
+    match change {
+        None if previous.as_ref().is_some_and(|record| record.pull_request.is_some() && !record.merged) => {
+            vec![make_event("pr_closed", "PR 已关闭但未合并", previous.and_then(|record| record.pull_request), None)]
+        }
+        None => Vec::new(),
+        Some(change) => {
+            if change.state == nia_proto::ChangeRequestState::Merged {
+                vec![make_event("pr_merged", "PR 已合并", Some(change.url.clone()), Some(change.provider.clone()))]
+            } else if change.state == nia_proto::ChangeRequestState::Closed {
+                vec![make_event("pr_closed", "PR 已关闭但未合并", Some(change.url.clone()), Some(change.provider.clone()))]
+            } else {
+                let source = Some(change.provider.clone());
+                let pull_request = Some(change.url.clone());
+                let mut events = Vec::new();
+                if previous.as_ref().and_then(|record| record.pull_request.as_ref()).is_none() {
+                    events.push(make_event("pr_created", "PR 已创建", pull_request.clone(), source.clone()));
+                }
+                if let Some(signals) = change.signals.as_ref() {
+                    if signals.mergeability == nia_proto::ChangeRequestMergeability::Conflicting {
+                        events.push(make_event("conflict", "PR 存在合并冲突", pull_request.clone(), source.clone()));
+                    }
+                    match signals.review_decision {
+                        nia_proto::ChangeRequestReviewDecision::ChangesRequested => events.push(make_event("review_changes_requested", "PR 有 review 修改意见", pull_request.clone(), source.clone())),
+                        nia_proto::ChangeRequestReviewDecision::Approved => events.push(make_event("review_approved", "PR review 已通过", pull_request.clone(), source.clone())),
+                        _ => {}
+                    }
+                    match signals.ci {
+                        nia_proto::change_request_assessment::CiState::Failed => events.push(make_event("ci_failed", "PR CI 失败", pull_request.clone(), source.clone())),
+                        nia_proto::change_request_assessment::CiState::Passed => events.push(make_event("ci_passed", "PR CI 已通过", pull_request, source)),
+                        _ => {}
+                    }
+                }
+                events
+            }
+        }
+    }
+}
+
+fn delivery_event_from_status(
+    previous: Option<nia_bot::DeliveryRecord>,
+    ticket_id: &str,
+    status: &nia_proto::CheckoutChangeRequestStatus,
+) -> Option<nia_bot::DeliveryEvent> {
+    delivery_events_from_status(previous, ticket_id, status)
+        .into_iter()
+        .find(|event| event.kind != "pr_created")
+}
+
+async fn monitor_workers(
+    deps: &BotDeps,
+    nudged_at: &mut HashMap<String, chrono::DateTime<Utc>>,
+) {
+    let now = Utc::now();
+    let Ok(dispatches) = deps.bot.store().live_dispatches() else { return; };
+    for dispatch in dispatches {
+        let Some(chat_id) = dispatch.worker_chat_id else { continue; };
+        let Some(last_activity) = deps.bot.store().worker_snapshot(&dispatch.ticket_id)
+            .ok().flatten().and_then(|snapshot| snapshot.last_activity_at) else { continue; };
+        if now.signed_duration_since(last_activity) < QUIET_NUDGE_AFTER {
+            continue;
+        }
+        if nudged_at.get(&chat_id).is_some_and(|at| now.signed_duration_since(*at) < QUIET_NUDGE_COOLDOWN) {
+            continue;
+        }
+        let prompt = "请汇报当前工单进展、最近完成的步骤、下一步计划和是否遇到阻塞。不要停止正在运行的测试或编译。";
+        match deps.sessions.steer(&chat_id, prompt, None).await {
+            Ok(_) => {
+                nudged_at.insert(chat_id, now);
+                tracing::info!(target: "nia::bot", ticket = %dispatch.ticket_id, "sent quiet-worker progress nudge");
+            }
+            Err(error) => tracing::debug!(target: "nia::bot", ticket = %dispatch.ticket_id, %error, "quiet-worker nudge failed"),
+        }
+    }
+}
+
+fn restore_watchers(deps: &BotDeps) {
+    let Ok(dispatches) = deps.bot.store().live_dispatches() else { return; };
+    for dispatch in dispatches {
+        let Some(chat_id) = dispatch.worker_chat_id else { continue; };
+        super::watcher::spawn(
+            deps.clone(),
+            dispatch.ticket_id,
+            chat_id,
+            dispatch.attempt_key,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nia_proto::{ChangeRequestReviewDecision, ChangeRequestSignals, ChangeRequestState, ChangeRequestSummary};
+
+    fn status(change_request: Option<ChangeRequestSummary>) -> nia_proto::CheckoutChangeRequestStatus {
+        nia_proto::CheckoutChangeRequestStatus {
+            checkout_id: "checkout".into(), device_id: "device".into(), cwd: "/tmp/wt".into(),
+            branch: "nia/tk-1".into(), change_request, updated_at: Utc::now(),
+        }
+    }
+
+    fn pr(signals: Option<ChangeRequestSignals>, state: ChangeRequestState) -> ChangeRequestSummary {
+        ChangeRequestSummary {
+            provider: "github".into(), number: 7, title: "Bot work".into(),
+            url: "https://github.com/example/repo/pull/7".into(), state,
+            base_ref: "main".into(), head_ref: "nia/tk-1".into(), signals,
+        }
+    }
+
+    #[test]
+    fn provider_status_becomes_stable_idempotent_delivery_events() {
+        let event = delivery_event_from_status(None, "tk-1", &status(Some(pr(
+            Some(ChangeRequestSignals { review_decision: ChangeRequestReviewDecision::ChangesRequested, ..Default::default() }),
+            ChangeRequestState::Open,
+        )))).expect("review event");
+        assert_eq!(event.kind, "review_changes_requested");
+        let duplicate = delivery_event_from_status(None, "tk-1", &status(Some(pr(
+            Some(ChangeRequestSignals { review_decision: ChangeRequestReviewDecision::ChangesRequested, ..Default::default() }),
+            ChangeRequestState::Open,
+        )))).expect("duplicate review event");
+        assert_eq!(event.event_id, duplicate.event_id);
+    }
+
+    #[test]
+    fn a_closed_provider_request_is_reported_when_previous_delivery_exists() {
+        let previous = nia_bot::DeliveryRecord {
+            ticket_id: "tk-1".into(), stage: nia_bot::DeliveryStage::Delivery,
+            pull_request: Some("https://github.com/example/repo/pull/7".into()),
+            ci_passed: false, review_pending: false, merged: false, updated_at: Utc::now(),
+        };
+        let event = delivery_event_from_status(Some(previous), "tk-1", &status(None)).expect("closed event");
+        assert_eq!(event.kind, "pr_closed");
+        assert!(event.pull_request.is_some());
+    }
+
+    #[test]
+    fn one_provider_snapshot_emits_all_independent_delivery_facts() {
+        let events = delivery_events_from_status(None, "tk-1", &status(Some(pr(
+            Some(ChangeRequestSignals {
+                review_decision: ChangeRequestReviewDecision::Approved,
+                ci: nia_proto::change_request_assessment::CiState::Passed,
+                ..Default::default()
+            }),
+            ChangeRequestState::Open,
+        ))));
+        assert_eq!(events.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>(), vec!["pr_created", "review_approved", "ci_passed"]);
+    }
+}

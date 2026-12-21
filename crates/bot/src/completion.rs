@@ -47,6 +47,20 @@ pub fn check_completion(
                 Err("done needs a person to accept the result before it closes".into())
             }
         }
+        TicketCompletionPolicy::PullRequestCreated => {
+            if result.pull_request.is_some() {
+                Ok(())
+            } else {
+                Err("done needs a pull request".into())
+            }
+        }
+        TicketCompletionPolicy::PullRequestMerged => {
+            if result.pull_request.is_some() && result.merged && result.ci_passed {
+                Ok(())
+            } else {
+                Err("done needs a merged pull request with passing CI".into())
+            }
+        }
     }
 }
 
@@ -105,5 +119,17 @@ mod tests {
         assert!(!is_human_actor("bot"));
         assert!(!is_human_actor("worker"));
         assert!(!is_human_actor("auto"));
+    }
+
+    #[test]
+    fn pull_request_policies_require_the_declared_evidence() {
+        let mut value = result();
+        assert!(check_completion(TicketCompletionPolicy::PullRequestCreated, Some(&value), "bot").is_err());
+        value.pull_request = Some("https://example/pr/1".into());
+        assert!(check_completion(TicketCompletionPolicy::PullRequestCreated, Some(&value), "bot").is_ok());
+        assert!(check_completion(TicketCompletionPolicy::PullRequestMerged, Some(&value), "bot").is_err());
+        value.ci_passed = true;
+        value.merged = true;
+        assert!(check_completion(TicketCompletionPolicy::PullRequestMerged, Some(&value), "bot").is_ok());
     }
 }

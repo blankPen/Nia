@@ -161,6 +161,9 @@ pub fn unblock_need(attempt: u8, detail: &str) -> Need {
         note: format!("It failed {attempt} times and needs a decision: {short}"),
         question: Some(detail.to_string()),
         options: Vec::new(),
+        responsible: "owner".into(),
+        wake_condition: "owner decision or supervisor patrol".into(),
+        expires_at: None,
     }
 }
 
@@ -180,6 +183,9 @@ mod tests {
             note: "waiting".into(),
             question: None,
             options: Vec::new(),
+            responsible: "owner".into(),
+            wake_condition: "supervisor patrol".into(),
+            expires_at: None,
         }
     }
 
@@ -288,5 +294,6 @@ mod tests {
         assert!(waits_on_a_person(&need(NeedKind::Approval)));
         assert!(waits_on_a_person(&need(NeedKind::Review)));
         assert!(!waits_on_a_person(&need(NeedKind::Unblock)));
+        assert!(!waits_on_a_person(&need(NeedKind::External)));
     }
 }

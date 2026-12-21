@@ -30,6 +30,8 @@ fn deps(core: &EngineCore) -> BotDeps {
         repos: core.repos.clone(),
         doc_host: core.doc_host.clone(),
         sessions: core.sessions.clone(),
+        channels: std::sync::Arc::new(nia_engine::bot::channel_host::from_env()),
+        change_requests: core.change_requests.clone(),
     }
 }
 
