@@ -200,6 +200,12 @@ pub struct EngineCore {
     pub project_actions: ProjectActionsStore,
     /// Bots on this device: their ledger and their folders.
     pub bot: bot::BotHost,
+    /// The engine-owned Bot reconcile loop — owned so shutdown can cancel and
+    /// await it (it holds `doc_host` across its detached tick loop).
+    bot_supervisor: bot::supervisor::Supervisor,
+    /// The optional Feishu webhook listener (set only when the deployment
+    /// provides `NIA_FEISHU_WEBHOOK_ADDR`); shares the supervisor's cancel token.
+    bot_feishu_webhook: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub previews: nia_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
@@ -442,8 +448,10 @@ impl EngineCore {
             channels: std::sync::Arc::new(bot::channel_host::from_env()),
             change_requests: change_requests.clone(),
         };
-        bot::supervisor::spawn(bot_deps.clone());
-        bot::feishu_webhook::spawn_from_env(bot_deps);
+        let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
+        // The optional Feishu webhook listener shares the supervisor's cancel
+        // token, so shutdown ends both loops together.
+        let bot_feishu_webhook = bot::feishu_webhook::spawn_from_env(bot_deps, bot_supervisor.cancel_token());
         // Sessions read a Bot's soul through this handle when they build a
         // chat's instructions.
         sessions.set_bot_host(bot.clone());
@@ -543,6 +551,8 @@ impl EngineCore {
             remote_terminals: Default::default(),
             project_actions,
             bot,
+            bot_supervisor,
+            bot_feishu_webhook: std::sync::Mutex::new(bot_feishu_webhook),
             previews,
             change_requests,
             diff_sync,
@@ -741,6 +751,20 @@ impl EngineCore {
         self.mcp_servers.shutdown();
         self.previews.shutdown().await;
         self.harness_updates.shutdown().await;
+        // End the Bot supervisor (and abort its delivery watchers) before
+        // queues freeze: its loop dispatches work and writes the ledger, and
+        // its detached tasks hold `doc_host`, which keeps the engine from
+        // retiring. The Feishu webhook listener shares the same cancel token.
+        self.bot_supervisor.shutdown().await;
+        if let Some(listener) = self
+            .bot_feishu_webhook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            listener.abort();
+            let _ = listener.await;
+        }
         // A run interruption transitions its chat to Idle, and Idle normally
         // releases the next queued row. Freeze first so quitting never starts
         // recovered work while the engine is being torn down.
