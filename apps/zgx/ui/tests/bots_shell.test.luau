@@ -119,3 +119,16 @@ test("bots: a main chat warns when context is nearly full, and other chats never
 	app:frames(30)
 	expect(app:tree()).never.to_contain("This chat is almost out of context")
 end)
+
+test("bots: the main chat title names Nia instead of the project", function()
+	local app = open()
+	app:set_state("bots", { state = "ready", bots = { { id = "bot_1", name = "Keeper", homeChatId = "a1", avatar = "preset:orbit" } } } :: any)
+	app:set_state("fixture.chats", {
+		a1 = { session = { id = "a1", state = "ready", title = "Fix the build", device = "mac", cwd = "/work/atlas" } },
+	} :: any)
+	app:frames(30)
+	app:click('#shell-sidebar >> role:button "Keeper"')
+	app:frames(30)
+	expect(app:tree()).to_contain("Nia / Main chat")
+	expect(app:error()).to_be(nil)
+end)

@@ -38,6 +38,9 @@ export type Row = {
 	wordless: boolean?,
 	-- Its chat, once there's one to open.
 	chat: string?,
+	-- An explicit status glyph for callers whose rows don't have an agent mark.
+	-- When omitted, completed rows keep the agent mark used by delegation.
+	status_icon: string?,
 }
 export type Props = {
 	-- Keeps whether the reader folded it, as it's made again.
@@ -71,6 +74,9 @@ local WORDS: { [string]: { key: string, ink: string } } = {
 
 -- What a row's mark shows: its state's glyph, or its agent.
 local function marked(r: Row): string
+	if r.status_icon then
+		return r.status_icon
+	end
 	local s = r.state
 	if s == "working" or s == "waiting" or s == "connecting" then
 		return "working"

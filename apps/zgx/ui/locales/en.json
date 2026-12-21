@@ -2929,7 +2929,17 @@
       "rotate_failed": "The new chat couldn't be started",
       "old_home_title": "Archived earlier main chat",
       "old_home_body": "This Bot's main chat is now the new one. Replies here won't move it back.",
-      "old_home_action": "Go to the new main chat"
+      "old_home_action": "Go to the new main chat",
+      "bot_main_title": "Nia / Main chat",
+      "bot_tickets": {
+        "opened": "{n, plural, one {# ticket opened} other {# tickets opened}}",
+        "running": "{n, plural, one {# running} other {# running}}",
+        "running_detail": "Worker is processing",
+        "waiting_detail": "Waiting for you",
+        "todo_detail": "Waiting to start",
+        "done_detail": "Completed",
+        "cancelled_detail": "Cancelled"
+      }
     },
     "home": {
       "title": "Add a project to get started",

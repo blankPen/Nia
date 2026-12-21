@@ -212,11 +212,12 @@ function M.bind(c: Choices)
 				then ui.t("chat.where.device.offline_seen", { ago = ago(clock:get() - d.seen) }):get()
 				else ui.t("chat.where.device.offline"):get()
 		end
-		local function add(id: string)
+		local function add(id: string, with_none: boolean)
 			local list = by_device[id]
-			if not list then
+			if not list and not with_none then
 				return
 			end
+			list = list or {}
 			by_device[id] = nil
 			table.sort(list, function(a: sessions.Project, b: sessions.Project): boolean
 				local x, y = string.lower(a.name), string.lower(b.name)
@@ -244,9 +245,23 @@ function M.bind(c: Choices)
 					description = off,
 				})
 			end
+			-- Working in no project, on this device: the group's last row,
+			-- naming its own device so the choice has no ambiguity.
+			if with_none then
+				table.insert(out, {
+					value = `{M.NO_PROJECT}:{id}`,
+					label = ui.t("ds.composer.project.none_action"):get(),
+					none = true,
+					device = id,
+					group = group,
+					warn = off ~= nil or nil,
+					disabled = off ~= nil or nil,
+					description = off,
+				})
+			end
 		end
 		for _, d in computers() do
-			add(d.id)
+			add(d.id, true)
 		end
 		local rest: { string } = {}
 		for id in by_device do
@@ -254,7 +269,7 @@ function M.bind(c: Choices)
 		end
 		table.sort(rest)
 		for _, id in rest do
-			add(id)
+			add(id, false)
 		end
 		local chosen = c.project:get()
 		if chosen and chosen ~= M.NO_PROJECT then
