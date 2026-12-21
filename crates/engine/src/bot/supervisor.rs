@@ -10,43 +10,93 @@ use chrono::{Duration as ChronoDuration, Utc};
 use futures::StreamExt;
 use std::hash::{Hash, Hasher};
 
+use tokio_util::sync::CancellationToken;
+
 use super::{BotDeps, scheduler};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const QUIET_NUDGE_AFTER: ChronoDuration = ChronoDuration::minutes(30);
 const QUIET_NUDGE_COOLDOWN: ChronoDuration = ChronoDuration::minutes(30);
 
-/// Start the engine-owned supervisor. The task is intentionally detached: the
-/// engine runtime owns its lifetime and stopping the runtime drops its Tokio
-/// task set.
-pub fn spawn(deps: BotDeps) {
-    tokio::spawn(async move {
-        let mut nudged_at: HashMap<String, chrono::DateTime<Utc>> = HashMap::new();
-        let mut delivery_watchers: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
-        if let Ok(bindings) = deps.bot.store().all_channel_bindings() {
-            for binding in bindings.into_iter().filter(|binding| binding.enabled) {
-                if let Err(error) = deps.channels.start_binding(binding).await {
-                    tracing::warn!(target: "nia::bot", %error, "channel startup failed");
-                }
+/// A cancellable handle to the engine-owned supervisor: cancel + await ends
+/// the loop and aborts its delivery watchers, so nothing keeps holding `deps`
+/// (and with it `doc_host`) after the engine shuts down.
+pub struct Supervisor {
+    cancel: CancellationToken,
+    task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Supervisor {
+    /// Start the engine-owned supervisor. The returned handle owns the loop's
+    /// lifetime; [`Supervisor::shutdown`] cancels it and waits for it to
+    /// finish, releasing every `deps` clone the loop and its watchers held.
+    pub fn spawn(deps: BotDeps) -> Self {
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(run(deps, cancel.clone()));
+        Supervisor {
+            cancel,
+            task: std::sync::Mutex::new(Some(task)),
+        }
+    }
+
+    /// The token shared with the optional Feishu webhook listener so it ends
+    /// alongside the supervisor.
+    pub fn cancel_token(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+
+    /// Stop the loop and wait for it to exit (its delivery watchers are
+    /// aborted on the way out). Idempotent.
+    pub async fn shutdown(&self) {
+        self.cancel.cancel();
+        let task = self
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            let _ = task.await;
+        }
+    }
+}
+
+async fn run(deps: BotDeps, cancel: CancellationToken) {
+    let mut nudged_at: HashMap<String, chrono::DateTime<Utc>> = HashMap::new();
+    let mut delivery_watchers: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    if let Ok(bindings) = deps.bot.store().all_channel_bindings() {
+        for binding in bindings.into_iter().filter(|binding| binding.enabled) {
+            if let Err(error) = deps.channels.start_binding(binding).await {
+                tracing::warn!(target: "nia::bot", %error, "channel startup failed");
             }
         }
-        // Recover and reconcile before accepting the next scheduler pass.
-        // This is the restart boundary that prevents duplicate workers.
-        super::reconcile::reconcile(&deps);
-        restore_watchers(&deps);
-        ensure_delivery_watchers(&deps, &mut delivery_watchers);
-        scheduler::dispatch_queued(&deps).await;
-        super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
-        let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
-        loop {
-            ticker.tick().await;
-            super::reconcile::reconcile(&deps);
-            scheduler::dispatch_queued(&deps).await;
-            monitor_workers(&deps, &mut nudged_at).await;
-            ensure_delivery_watchers(&deps, &mut delivery_watchers);
-            super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
+    }
+    // Recover and reconcile before accepting the next scheduler pass.
+    // This is the restart boundary that prevents duplicate workers.
+    super::reconcile::reconcile(&deps);
+    restore_watchers(&deps);
+    ensure_delivery_watchers(&deps, &mut delivery_watchers);
+    scheduler::dispatch_queued(&deps).await;
+    super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
+    let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = ticker.tick() => {
+                super::reconcile::reconcile(&deps);
+                scheduler::dispatch_queued(&deps).await;
+                monitor_workers(&deps, &mut nudged_at).await;
+                ensure_delivery_watchers(&deps, &mut delivery_watchers);
+                super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
+            }
         }
-    });
+    }
+    // Dropping the handles only detaches the watchers; abort them and await
+    // their cancellation so no task keeps holding `deps` (and `doc_host`)
+    // once shutdown returns.
+    for (_, watcher) in delivery_watchers {
+        watcher.abort();
+        let _ = watcher.await;
+    }
 }
 
 fn ensure_delivery_watchers(
