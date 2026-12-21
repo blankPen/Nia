@@ -654,6 +654,10 @@ export type Project = {
 	-- The device it is on, as a group title over it (every project is
 	-- listed, grouped by device).
 	group: string?,
+	-- The device's id, for its "work in no project" row.
+	device: string?,
+	-- The row working in no project, on `device` (the group's last).
+	none: boolean?,
 }
 -- What working in no project is, among the projects.
 local NO_PROJECT = "none"
@@ -2615,7 +2619,7 @@ return ui.component(function(props: Props): Node
 			local function project_choices(): { Choice }
 				local out: { Choice } = {}
 				for _, p in list_of(props.projects) :: { Project } do
-					local icon: Icon.Name? = if p.hue or p.src or p.emoji then nil else "folder"
+					local icon: Icon.Name? = if p.hue or p.src or p.emoji then nil elseif p.none then "close" else "folder"
 					table.insert(out, {
 						value = p.value,
 						label = p.label,
@@ -2702,23 +2706,79 @@ return ui.component(function(props: Props): Node
 			end
 			local picker: Node
 			if project_list then
-				-- The projects directly, grouped by device: searchable, with
-				-- "Don't work in a project" and "New project" at the foot.
+				-- The projects directly, grouped by device, each group ending
+				-- in working in no project on that device; searchable, with
+				-- "New project" at the foot.
 				local project = props.project :: State<string?>
+				local devices = props.device
+				local function none_value_on(dev: string?): string?
+					if not dev then
+						return nil
+					end
+					for _, p in list_of(props.projects) :: { Project } do
+						if p.none and p.device == dev then
+							return p.value
+						end
+					end
+					return nil
+				end
+				-- The picker's value: working in no project reads as that row
+				-- under the device it runs on, so that row is the chosen one;
+				-- picking a device's none row sets its device with the none.
+				local picker_value = {
+					get = function(_): string?
+						local v = project:get()
+						if v == NO_PROJECT then
+							return none_value_on(if devices then devices:get() else nil) or v
+						end
+						return v
+					end,
+					peek = function(_): string?
+						local v = project:peek()
+						if v == NO_PROJECT then
+							return none_value_on(if devices then devices:peek() else nil) or v
+						end
+						return v
+					end,
+					set = function(_, v: string?)
+						if v ~= nil and v ~= NO_PROJECT then
+							for _, p in list_of(props.projects) :: { Project } do
+								if p.none and p.value == v then
+									project:set(NO_PROJECT)
+									if devices and p.device then
+										devices:set(p.device)
+									end
+									return
+								end
+							end
+						end
+						project:set(v)
+					end,
+				}
+				-- (A list that doesn't carry its own per-device none rows, as
+				-- a caller of its own might not: the old foot action stays.)
+				local picker_actions: { Dropdown.Action } = {}
+				local has_none = false
+				for _, p in list_of(props.projects) :: { Project } do
+					if p.none then
+						has_none = true
+					end
+				end
+				if not has_none then
+					table.insert(picker_actions, worded({
+						icon = "close",
+						on_click = function()
+							project:set(NO_PROJECT)
+						end,
+					}, { label = "ds.composer.project.none_action" }))
+				end
+				table.insert(picker_actions, worded({ icon = "plus", on_click = props.on_new_project }, { label = "ds.composer.project.new" }))
 				picker = Dropdown {
-					value = project,
+					value = picker_value :: any,
 					label = locale.t("ds.composer.work_in") :: any,
 					items = project_choices,
 					search = locale.s("ds.composer.project.search"),
-					actions = {
-						worded({
-							icon = "close",
-							on_click = function()
-								project:set(NO_PROJECT)
-							end,
-						}, { label = "ds.composer.project.none_action" }),
-						worded({ icon = "plus", on_click = props.on_new_project }, { label = "ds.composer.project.new" }),
-					},
+					actions = picker_actions,
 					row_style = "combobox",
 					width = 288,
 					trigger = picker_trigger,
