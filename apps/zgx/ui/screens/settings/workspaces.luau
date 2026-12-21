@@ -92,6 +92,13 @@ local opened = ui.state("settings_workspaces_opened", {} :: { [string]: boolean 
 local fold = ui.state("settings_workspaces_fold", {} :: { [string]: boolean })
 local advanced = ui.state("settings_workspaces_advanced", false)
 local failed = ui.state("settings_workspaces_failed", nil :: string?)
+-- A scan is on its way: from the click until the engine answers.
+local scan_active = ui.state("settings_workspaces_scanning", false)
+-- What a delete said about the ones it kept or couldn't remove, by path:
+-- they stay in the list, with the reason said under the name.
+local outcomes = ui.state("settings_workspaces_outcomes", {} :: { [string]: { kind: string, error: string? } })
+-- A delete on its way: the panel's buttons wait for it.
+local deleting = ui.state("settings_workspaces_deleting", false)
 
 local function engine(method: string, params: { [string]: any }?): any
 	return host.call("settings.engine", { method = method, params = params or {} })
@@ -126,11 +133,19 @@ end
 
 -- What the engine can see, asked again: every workspace it knows, whether the
 -- rules take it, whether something stands in the way. The page's counts and
--- the panel read this one answer.
+-- the panel read this one answer. While it is out looking the old answer
+-- stays on screen (dimmed, under a spinner) — a rescan never blanks the list.
+local scan_generation = 0
 local function rescan()
-	scanned_at:set(nil)
+	scan_generation += 1
+	local generation = scan_generation
+	scan_active:set(true)
 	scan_error:set(nil)
 	engine("PreviewWorktreeCleanup", { all = true }):after(function(v: any)
+		if generation ~= scan_generation then
+			return
+		end
+		scan_active:set(false)
 		scan:set(v)
 		scanned_at:set(os.time())
 		-- Picks and folds of a workspace that is gone (deleted, or removed
@@ -150,7 +165,12 @@ local function rescan()
 		end
 		picked:set(only_live(picked:peek()))
 		opened:set(only_live(opened:peek()))
+		outcomes:set(only_live(outcomes:peek()))
 	end, function(err: any)
+		if generation ~= scan_generation then
+			return
+		end
+		scan_active:set(false)
 		scan_error:set(why(err))
 		toast.show {
 			title = ui.t("settings.workspaces.toast.couldnt_preview"):get(),
@@ -244,29 +264,109 @@ local function risky(paths: { string }): { Candidate }
 	return out
 end
 
--- Take the folders away, and say what came of it.
+-- What a delete said about a workspace, in words: the engine's reasons that
+-- have a translation are said in it, the rest as the engine put them.
+local function outcome_reason(word: string?): string
+	if word == nil or word == "" then
+		return ""
+	end
+	local lower = string.lower(word)
+	if string.find(lower, "session", 1, true) then
+		return locale.s("settings.workspaces.candidate.busy")
+	elseif string.find(lower, "uncommitted", 1, true) then
+		return locale.s("settings.workspaces.candidate.dirty")
+	elseif string.find(lower, "default branch", 1, true) then
+		return locale.s("settings.workspaces.candidate.why_no_branch")
+	elseif string.find(lower, "agent", 1, true) then
+		return locale.s("settings.workspaces.candidate.why_agent")
+	end
+	return word
+end
+
+-- Take the folders away, and say what came of it. The panel stays open: what
+-- was deleted leaves the list at once (counts and picks with it), what was
+-- kept or failed stays with its reason, and a rescan in the background only
+-- corrects the list after.
 local function remove(paths: { string }, strong: boolean)
-	if #paths == 0 then
+	if #paths == 0 or deleting:peek() then
 		return
 	end
+	deleting:set(true)
 	engine("DeleteWorktrees", { paths = paths, force = strong }):after(function(result: any)
-		panel:set(false)
-		picked:set({})
-		local deleted = result and result.deleted and #result.deleted or 0
-		local kept = result and result.kept and #result.kept or 0
-		local refused = result and result.failed and #result.failed or 0
+		deleting:set(false)
+		local removed = (result and result.deleted) or {}
+		local kept_list = (result and result.kept) or {}
+		local failed_list = (result and result.failed) or {}
+		local gone: { [string]: boolean } = {}
+		local touched: { [string]: boolean } = {}
+		for _, o in removed do
+			gone[o.path] = true
+			touched[o.path] = true
+		end
+		for _, o in kept_list do
+			touched[o.path] = true
+		end
+		for _, o in failed_list do
+			touched[o.path] = true
+		end
+		local next_outcomes: { [string]: any } = {}
+		for path, o in pairs(outcomes:peek()) do
+			if not gone[path] then
+				next_outcomes[path] = o
+			end
+		end
+		for _, o in kept_list do
+			next_outcomes[o.path] = { kind = "kept", error = o.error }
+		end
+		for _, o in failed_list do
+			next_outcomes[o.path] = { kind = "failed", error = o.error }
+		end
+		outcomes:set(next_outcomes)
+		-- Point by point in the list now, so the person sees at once what went.
+		local cur = scan:peek()
+		if cur then
+			local rest = {}
+			for _, candidate in cur.candidates do
+				if not gone[candidate.path] then
+					table.insert(rest, candidate)
+				end
+			end
+			scan:set({ scanned = math.max(0, (cur.scanned or 0) - #removed), candidates = rest })
+		end
+		local function without(map: { [string]: any }, drop: { [string]: boolean }): { [string]: any }
+			local kept_map: { [string]: any } = {}
+			for path, value in map do
+				if not drop[path] then
+					kept_map[path] = value
+				end
+			end
+			return kept_map
+		end
+		picked:set(without(picked:peek(), touched))
+		opened:set(without(opened:peek(), gone))
+		local deleted_n = #removed
+		local kept_n = #kept_list
+		local failed_n = #failed_list
 		local tone = "success"
-		if refused > 0 then
+		if failed_n > 0 then
 			tone = "danger"
+		elseif kept_n > 0 then
+			tone = "warning"
+		end
+		local body = locale.s("settings.workspaces.toast.kept", { n = kept_n })
+		if failed_n > 0 then
+			body = body .. " · " .. locale.s("settings.workspaces.toast.failed", { n = failed_n })
 		end
 		toast.show {
-			title = ui.t("settings.workspaces.toast.deleted", { n = deleted }):get(),
-			body = locale.s("settings.workspaces.toast.kept", { n = kept }),
+			title = ui.t("settings.workspaces.toast.deleted", { n = deleted_n }):get(),
+			body = body,
 			tone = tone,
 		}
+		-- The engine's own word on what is left, once it is back.
 		rescan()
 		load()
 	end, function(err: any)
+		deleting:set(false)
 		toast.show {
 			title = ui.t("settings.workspaces.toast.couldnt_preview"):get(),
 			body = why(err),
@@ -410,10 +510,11 @@ local selected = ui.computed(function(): number
 	return n
 end)
 
--- A scan in flight: no answer yet and nothing went wrong. Until it lands the
--- list is not empty, it is not known yet, and the panel says so.
+-- A scan in flight: asked for and not yet answered. Until the first answer
+-- lands the list is not empty, it is not known yet, and the panel says so;
+-- a rescan over an old list marks that list as being refreshed.
 local scanning = ui.computed(function(): boolean
-	return scan:get() == nil and scan_error:get() == nil
+	return scan_active:get() or (scan:get() == nil and scan_error:get() == nil)
 end)
 
 -- A switch on one of the rules: it follows what the engine says, and a flip
@@ -847,25 +948,41 @@ local function panel_row(candidate: Candidate): Node
 	}
 	-- Every reason it is held back, not just the one the engine names first:
 	-- a rule that only said the first would hide the rest.
-	local why: { string } = {}
+	local reasons: { string } = {}
 	if candidate.busy then
-		table.insert(why, locale.s("settings.workspaces.candidate.why_busy"))
+		table.insert(reasons, locale.s("settings.workspaces.candidate.why_busy"))
 	end
 	if (candidate.dirtyFiles or 0) > 0 then
-		table.insert(why, locale.s("settings.workspaces.candidate.why_dirty", { n = candidate.dirtyFiles }))
+		table.insert(reasons, locale.s("settings.workspaces.candidate.why_dirty", { n = candidate.dirtyFiles }))
 	end
 	if type(candidate.defaultBranch) ~= "string" or candidate.defaultBranch == "" then
-		table.insert(why, locale.s("settings.workspaces.candidate.why_no_branch"))
+		table.insert(reasons, locale.s("settings.workspaces.candidate.why_no_branch"))
 	end
 	if candidate.agentCreated then
-		table.insert(why, locale.s("settings.workspaces.candidate.why_agent"))
+		table.insert(reasons, locale.s("settings.workspaces.candidate.why_agent"))
 	end
-	for _, each in ipairs(why) do
+	for _, each in ipairs(reasons) do
 		table.insert(table_rows, line(locale.s("settings.workspaces.candidate.blocked_label"), each))
 	end
 
+	-- Open the workspace's folder in Finder (its whole path, on this Mac).
 	local function open_it()
-		host.call("files.open_external", { target = candidate.path })
+		local path = candidate.path
+		if type(path) ~= "string" or path == "" then
+			toast.show {
+				title = ui.t("settings.workspaces.toast.couldnt_open"):get(),
+				body = locale.s("settings.workspaces.toast.no_path"),
+				tone = "danger",
+			}
+			return
+		end
+		host.call("files.reveal_path", { target = { root = path }, path = path }):after(function() end, function(err: any)
+			toast.show {
+				title = ui.t("settings.workspaces.toast.couldnt_open"):get(),
+				body = why(err),
+				tone = "danger",
+			}
+		end)
 	end
 
 	return ui.column {
@@ -925,6 +1042,25 @@ local function panel_row(candidate: Candidate): Node
 						return "$text.tertiary"
 					end,
 				},
+				-- What the last delete said about this one, if it stayed.
+				ui.show(function(): boolean
+					return outcomes:get()[candidate.path] ~= nil
+				end, ui.text {
+					function(): string
+						local o = outcomes:get()[candidate.path]
+						if o == nil then
+							return ""
+						end
+						local key = if o.kind == "failed" then "settings.workspaces.outcome.failed" else "settings.workspaces.outcome.kept"
+						return locale.s(key, { reason = outcome_reason(o.error) })
+					end,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = function(): string
+						local o = outcomes:get()[candidate.path]
+						return if o ~= nil and o.kind == "failed" then "$danger" else "$warning"
+					end,
+				}),
 			},
 			ui.row {
 				items = "center",
@@ -943,6 +1079,9 @@ local function panel_row(candidate: Candidate): Node
 					disabled = candidate.busy,
 					label = locale.s("settings.workspaces.candidate.delete"),
 					on_click = function()
+						if deleting:peek() then
+							return
+						end
 						ask_delete({ candidate.path })
 					end,
 				},
@@ -1119,6 +1258,7 @@ local function panel_body(): Node
 				},
 				tone = "ghost",
 				size = "sm",
+				busy = scan_active,
 				on_click = function()
 					rescan()
 				end,
@@ -1156,34 +1296,45 @@ local function panel_body(): Node
 				color = "$text.tertiary",
 			},
 		},
-		ui.show(function(): boolean
-			return #visible:get() > 0
-		end, ui.column {
-			w_full = true,
-			gap = "$space.1",
-			rows,
-		}),
-		-- While the engine is still looking, say that, rather than showing
-		-- the list as though it were empty.
+		-- While the engine is looking, say so with a spinner — above the old
+		-- list on a rescan, in its place on the first look.
 		ui.show(scanning, ui.row {
 			w_full = true,
 			items = "center",
 			justify = "center",
 			gap = "$space.2",
-			py = "$space.8",
+			py = "$space.6",
 			ds.ProgressRing {
 				size = 14,
 				tone = "neutral",
 				label = ui.t("settings.workspaces.check.scanning"),
 			},
 			ui.text {
-				ui.t("settings.workspaces.check.scanning"),
+				function(): string
+					if scan:get() ~= nil and scan_active:get() then
+						return locale.s("settings.workspaces.check.rescanning")
+					end
+					return locale.s("settings.workspaces.check.scanning")
+				end,
 				text_size = "$font.size.sm",
 				color = "$text.secondary",
 			},
 		}),
 		ui.show(function(): boolean
-			return not scanning:get() and #visible:get() == 0
+			return #visible:get() > 0
+		end, ui.column {
+			w_full = true,
+			gap = "$space.1",
+			opacity = function(): number
+				if scan_active:get() then
+					return 0.55
+				end
+				return 1
+			end,
+			rows,
+		}),
+		ui.show(function(): boolean
+			return not scanning:get() and scan_error:get() == nil and #visible:get() == 0
 		end, ds.EmptyState {
 			icon = "inbox",
 			title = ui.t("settings.workspaces.check.empty"),
@@ -1207,11 +1358,15 @@ local function force_dialog(): Node
 		confirm = {
 			label = ui.t("settings.workspaces.force.confirm"),
 			on_click = function()
+				if deleting:peek() then
+					return
+				end
 				asking:set(false)
 				local paths = pending:get()
 				pending:set({})
 				remove(paths, true)
 			end,
+			busy = deleting,
 		},
 		cancel = ui.t("settings.workspaces.force.cancel"),
 		ui.each(ui.computed(function(): { Candidate }
@@ -1272,6 +1427,9 @@ local function check_panel(): Node
 		open = panel,
 		title = ui.t("settings.workspaces.check.title"),
 		body = function(): string
+			if scan_active:get() then
+				return ui.t("settings.workspaces.check.scanning"):get()
+			end
 			local at = scanned_at:get()
 			if at == nil then
 				return ui.t("settings.workspaces.check.scanning"):get()
@@ -1292,11 +1450,15 @@ local function check_panel(): Node
 			on_click = function()
 				ask_delete(chosen())
 			end,
+			busy = deleting,
 			disabled = function(): boolean
-				return #chosen() == 0
+				return deleting:get() or #chosen() == 0
 			end,
 		},
 		cancel = ui.t("settings.workspaces.check.close"),
+		hold = function(): boolean
+			return deleting:get()
+		end,
 		panel_body(),
 	}
 end

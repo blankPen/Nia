@@ -13,10 +13,10 @@
 //! Everything here is device-local: a worktree lives on the disk of the device
 //! that made it, so only that device may delete it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::StreamExt;
@@ -48,7 +48,11 @@ const TIMER_TICK: Duration = Duration::from_secs(30);
 /// How many worktrees a scan reads at once. One worktree is a handful of git
 /// commands and a folder walk; going through a hundred of them one at a time
 /// took half a minute, long enough for the page to read as an empty list.
-const SCAN_CONCURRENCY: usize = 8;
+const SCAN_CONCURRENCY: usize = 16;
+/// How long a worktree's folder size is reused by later scans. A scan (or the
+/// rescan right after a delete) needn't walk every checkout's `node_modules`
+/// again; a checkout's size barely moves in a minute.
+const SIZE_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// The cleanup of this device: its rules, its last run, and the scan both the
 /// page and the timer go through.
@@ -62,6 +66,8 @@ struct Inner {
     workspace: WorkspaceHost,
     sessions: SessionsEngine,
     state: Mutex<Stored>,
+    /// Folder sizes read recently, by worktree path.
+    size_cache: StdMutex<HashMap<PathBuf, (Instant, u64)>>,
 }
 
 /// What we remember between runs: the rules, when the timer last fired, and
@@ -100,7 +106,6 @@ struct GitFacts {
     merged: bool,
     unchanged: bool,
     last_activity_at: Option<DateTime<Utc>>,
-    size_bytes: u64,
 }
 
 /// What we learned about one worktree.
@@ -146,6 +151,7 @@ impl WorktreeCleanup {
                 workspace,
                 sessions,
                 state: Mutex::new(stored),
+                size_cache: StdMutex::new(HashMap::new()),
             }),
         }
     }
@@ -449,6 +455,15 @@ impl WorktreeCleanup {
         let chats = self.inner.workspace.read_chats().unwrap_or_default();
         let busy_chats: HashSet<String> =
             self.inner.sessions.chats_with_work().into_iter().collect();
+        // A repository's default branch is the same for every one of its
+        // worktrees: ask once per repository, not once per checkout.
+        let mut branches: HashMap<PathBuf, Option<String>> = HashMap::new();
+        for worktree in &worktrees {
+            if !branches.contains_key(&worktree.repo_path) {
+                let found = default_branch(&self.inner.repos, &worktree.repo_path).await;
+                branches.insert(worktree.repo_path.clone(), found);
+            }
+        }
         let inner = Arc::clone(&self.inner);
         // `buffered` keeps the worktrees in the order they were listed.
         let found: Vec<Option<WorktreeCleanupCandidate>> = futures::stream::iter(worktrees)
@@ -458,8 +473,12 @@ impl WorktreeCleanup {
                 let settings = &settings;
                 let chats = &chats;
                 let busy_chats = &busy_chats;
+                let branches = &branches;
                 async move {
-                    let facts = facts_in(&inner, &worktree.path, chats, busy_chats).await;
+                    let default = branches
+                        .get(&worktree.repo_path)
+                        .and_then(|branch| branch.as_deref());
+                    let facts = facts_in(&inner, &worktree.path, chats, busy_chats, default).await;
                     if facts.branch.is_empty() {
                         // A detached HEAD is not a branch to judge; leave it alone.
                         return None;
@@ -496,7 +515,8 @@ impl WorktreeCleanup {
         let chats = self.inner.workspace.read_chats().unwrap_or_default();
         let busy_chats: HashSet<String> =
             self.inner.sessions.chats_with_work().into_iter().collect();
-        facts_in(&self.inner, worktree, &chats, &busy_chats).await
+        let default = default_branch(&self.inner.repos, worktree).await;
+        facts_in(&self.inner, worktree, &chats, &busy_chats, default.as_deref()).await
     }
 
 
@@ -536,9 +556,13 @@ async fn facts_in(
     worktree: &Path,
     chats: &[Chat],
     busy_chats: &HashSet<String>,
+    default_branch: Option<&str>,
 ) -> Facts {
     let path = worktree.to_path_buf();
-    let git = git_facts(&inner.repos, &path).await;
+    let (git, size_bytes) = tokio::join!(
+        git_facts(&inner.repos, &path, default_branch),
+        worktree_size(inner, &path),
+    );
     let mut last_activity_at = git.last_activity_at;
 
     let mut busy = false;
@@ -567,7 +591,7 @@ async fn facts_in(
         merged: git.merged,
         unchanged: git.unchanged,
         last_activity_at,
-        size_bytes: git.size_bytes,
+        size_bytes,
         busy,
         chat_count,
         agent_created: inner.repos.origin_of(&path) == WorktreeOrigin::Agent,
@@ -594,30 +618,86 @@ fn later(left: Option<DateTime<Utc>>, right: DateTime<Utc>) -> Option<DateTime<U
     })
 }
 
-/// The files `git status --porcelain` says differ, as paths relative to the
-/// worktree root.
-fn porcelain_paths(status: &str) -> Vec<String> {
+/// Read `git status --porcelain=v2 --branch`: the current branch (empty
+/// when detached) and the paths the checkout differs in. One command for
+/// both, where it used to be two.
+fn parse_status_v2(status: &str) -> (String, Vec<String>) {
+    let mut branch = String::new();
     let mut paths = Vec::new();
     for line in status.lines() {
-        let Some(entry) = line.get(3..) else {
-            continue;
-        };
-        let entry = entry.trim();
-        if entry.is_empty() {
+        if let Some(rest) = line.strip_prefix("# branch.head ") {
+            let name = rest.trim();
+            if !name.is_empty() && name != "(detached)" {
+                branch = name.to_string();
+            }
             continue;
         }
-        // A rename reads `old -> new`; the new name is the one on disk.
-        let path = entry.rsplit(" -> ").next().unwrap_or(entry);
-        let path = path.trim_matches('"');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let path = if let Some(rest) = line.strip_prefix("1 ") {
+            // 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
+            rest.splitn(8, ' ').nth(7)
+        } else if let Some(rest) = line.strip_prefix("2 ") {
+            // 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\t<origPath>
+            rest.splitn(9, ' ').nth(8).and_then(|path| path.split('\t').next())
+        } else if let Some(rest) = line.strip_prefix("? ") {
+            Some(rest)
+        } else if let Some(rest) = line.strip_prefix("! ") {
+            Some(rest)
+        } else if let Some(rest) = line.strip_prefix("u ") {
+            // u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+            rest.splitn(10, ' ').nth(9)
+        } else {
+            None
+        };
+        let Some(path) = path else {
+            continue;
+        };
+        let path = path.trim().trim_matches('"');
         if !path.is_empty() {
             paths.push(path.to_string());
         }
     }
-    paths
+    (branch, paths)
 }
 
 /// How much disk a folder takes, in bytes.
+///
+/// `du -sk` on Unix: it walks in C with the platform's bulk stat call, where
+/// a Rust read_dir + stat per file over a checkout's `node_modules` and
+/// `target` took seconds each.
+#[cfg(unix)]
 fn dir_size(path: &Path) -> u64 {
+    let output = std::process::Command::new("du")
+        .arg("-sk")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    if let Ok(output) = output {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if let Some(kb) = stdout
+                .split_whitespace()
+                .next()
+                .and_then(|first| first.parse::<u64>().ok())
+            {
+                return kb.saturating_mul(1024);
+            }
+        }
+    }
+    dir_size_walk(path)
+}
+
+#[cfg(not(unix))]
+fn dir_size(path: &Path) -> u64 {
+    dir_size_walk(path)
+}
+
+/// The portable walk: every file's length summed.
+#[cfg_attr(unix, allow(dead_code))]
+fn dir_size_walk(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -636,6 +716,32 @@ fn dir_size(path: &Path) -> u64 {
         }
     }
     total
+}
+
+/// A worktree's size, reused for a short while (see [`SIZE_CACHE_TTL`]).
+async fn worktree_size(inner: &Inner, path: &Path) -> u64 {
+    {
+        let cache = inner
+            .size_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, size)) = cache.get(path) {
+            if at.elapsed() < SIZE_CACHE_TTL {
+                return *size;
+            }
+        }
+    }
+    let path = path.to_path_buf();
+    let walked = path.clone();
+    let size = tokio::task::spawn_blocking(move || dir_size(&walked))
+        .await
+        .unwrap_or(0);
+    let mut cache = inner
+        .size_cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.insert(path, (Instant::now(), size));
+    size
 }
 
 /// Keep the numbers a person could have typed into a sane range.
@@ -698,41 +804,46 @@ async fn default_branch(repos: &Repos, path: &Path) -> Option<String> {
 /// What git says about one worktree: its branch, the branch it is judged
 /// against, whether it holds unsaved work, and what the two branch rules
 /// say about it.
-async fn git_facts(repos: &Repos, path: &Path) -> GitFacts {
-    let branch = repos
-        .git(&["branch", "--show-current"], Some(path))
-        .await
-        .map(|out| out.trim().to_string())
-        .unwrap_or_default();
-    let default_branch = default_branch(repos, path).await;
-    let status = repos.git(&["status", "--porcelain"], Some(path)).await;
+async fn git_facts(repos: &Repos, path: &Path, default_branch: Option<&str>) -> GitFacts {
+    let range = default_branch.map(|default| format!("{default}..HEAD"));
+    let (status, merged, ahead, last_commit) = tokio::join!(
+        repos.git(&["status", "--porcelain=v2", "--branch"], Some(path)),
+        async {
+            match default_branch {
+                Some(default) => repos
+                    .git(&["diff", "--quiet", default, "HEAD"], Some(path))
+                    .await
+                    .is_ok(),
+                None => false,
+            }
+        },
+        async {
+            match range.as_deref() {
+                Some(range) => repos
+                    .git(&["rev-list", "--count", range], Some(path))
+                    .await
+                    .ok()
+                    .and_then(|out| out.trim().parse::<u64>().ok()),
+                None => None,
+            }
+        },
+        repos.git(&["log", "-1", "--format=%ct"], Some(path)),
+    );
     // A git we cannot read is a worktree we do not touch.
-    let (dirty, changed_paths) = match status {
-        Ok(out) if out.trim().is_empty() => (false, Vec::new()),
-        Ok(out) => (true, porcelain_paths(&out)),
-        Err(_) => (true, Vec::new()),
+    let (branch, changed_paths, dirty) = match status {
+        Ok(out) => {
+            let (branch, paths) = parse_status_v2(&out);
+            let dirty = !paths.is_empty();
+            (branch, paths, dirty)
+        }
+        Err(_) => (String::new(), Vec::new(), true),
     };
     let dirty_files = changed_paths.len();
-    let mut merged = false;
-    let mut unchanged = false;
-    let mut last_commit_at = None;    if let Some(default) = default_branch.as_deref() {
-        merged = repos
-            .git(&["diff", "--quiet", default, "HEAD"], Some(path))
-            .await
-            .is_ok();
-        unchanged = repos
-            .git(&["rev-list", "--count", &format!("{default}..HEAD")], Some(path))
-            .await
-            .ok()
-            .and_then(|out| out.trim().parse::<u64>().ok())
-            .is_some_and(|count| count == 0);
-        last_commit_at = repos
-            .git(&["log", "-1", "--format=%ct"], Some(path))
-            .await
-            .ok()
-            .and_then(|out| out.trim().parse::<i64>().ok())
-            .and_then(|secs| DateTime::from_timestamp(secs, 0));
-    }
+    let unchanged = ahead.is_some_and(|count| count == 0);
+    let last_commit_at = last_commit
+        .ok()
+        .and_then(|out| out.trim().parse::<i64>().ok())
+        .and_then(|secs| DateTime::from_timestamp(secs, 0));
 
     let mut last_activity_at = last_commit_at;
     // An edit is activity too: the folder's own mtime, and the files git
@@ -750,25 +861,16 @@ async fn git_facts(repos: &Repos, path: &Path) -> GitFacts {
         }
     }
 
-    let size_bytes = tokio::task::spawn_blocking({
-        let path = path.to_path_buf();
-        move || dir_size(&path)
-    })
-    .await
-    .unwrap_or(0);
-
     GitFacts {
         branch,
-        default_branch,
+        default_branch: default_branch.map(str::to_string),
         dirty,
         dirty_files,
         merged,
         unchanged,
         last_activity_at,
-        size_bytes,
     }
 }
-
 
 /// Which rules a worktree matches.
 fn rules_for(settings: &WorktreeCleanupSettings, facts: &Facts) -> Vec<WorktreeCleanupRule> {
@@ -896,7 +998,8 @@ mod tests {
     async fn a_worktree_with_its_own_commit_matches_neither_rule() {
         let sample = sample().await;
         sample.commit_in_worktree("work in progress").await;
-        let facts = git_facts(&sample.repos, &sample.worktree).await;
+        let default = default_branch(&sample.repos, &sample.worktree).await;
+        let facts = git_facts(&sample.repos, &sample.worktree, default.as_deref()).await;
         assert!(!facts.merged, "its commit is not in main yet");
         assert!(!facts.unchanged, "it has a commit of its own");
         assert!(!facts.dirty, "the commit is saved");
@@ -911,7 +1014,8 @@ mod tests {
             .git(&["merge", "feature"], Some(&sample.repo))
             .await
             .expect("git merge");
-        let facts = git_facts(&sample.repos, &sample.worktree).await;
+        let default = default_branch(&sample.repos, &sample.worktree).await;
+        let facts = git_facts(&sample.repos, &sample.worktree, default.as_deref()).await;
         assert!(facts.merged, "main holds what the worktree holds");
         assert!(facts.unchanged, "main holds the commit too");
     }
@@ -920,7 +1024,8 @@ mod tests {
     async fn unsaved_work_matches_no_rule() {
         let sample = sample().await;
         std::fs::write(sample.worktree.join("README.md"), "changed\n").expect("an edit");
-        let git = git_facts(&sample.repos, &sample.worktree).await;
+        let default = default_branch(&sample.repos, &sample.worktree).await;
+        let git = git_facts(&sample.repos, &sample.worktree, default.as_deref()).await;
         assert!(git.dirty);
         let facts = Facts {
             branch: git.branch,
@@ -929,7 +1034,6 @@ mod tests {
             merged: git.merged,
             unchanged: git.unchanged,
             last_activity_at: git.last_activity_at,
-            size_bytes: git.size_bytes,
             ..Facts::default()
         };
         let settings = WorktreeCleanupSettings::default();
@@ -967,5 +1071,24 @@ mod tests {
             ..WorktreeCleanupSettings::default()
         };
         assert!(blocked_reason(&settings, &facts).is_none());
+    }
+
+    #[test]
+    fn a_status_v2_answer_names_the_branch_and_the_changed_paths() {
+        let out = "# branch.oid 1234\n# branch.head feat/x\n# branch.ab +0 -0\n1 .M N... 100644 100644 100644 abc abc src/a.rs\n? notes with space.md\n2 R. N... 100644 100644 100644 abc abc R100 new.txt\told.txt\n";
+        let (branch, paths) = parse_status_v2(out);
+        assert_eq!(branch, "feat/x");
+        assert_eq!(paths, vec!["src/a.rs", "notes with space.md", "new.txt"]);
+        let (detached, none) = parse_status_v2("# branch.head (detached)\n");
+        assert!(detached.is_empty());
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_folder_size_counts_its_files() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        std::fs::write(dir.path().join("big.bin"), vec![0u8; 8192]).expect("a file");
+        let size = dir_size(dir.path());
+        assert!(size >= 8192, "the folder's files are counted, got {size}");
     }
 }
