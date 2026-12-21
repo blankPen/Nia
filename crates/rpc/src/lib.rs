@@ -233,6 +233,7 @@ pub mod methods {
     pub const UPSERT_BOT_CHANNEL: &str = "UpsertBotChannel";
     pub const LIST_BOT_CHANNELS: &str = "ListBotChannels";
     pub const DELETE_BOT_CHANNEL: &str = "DeleteBotChannel";
+    pub const TEST_BOT_CHANNEL: &str = "TestBotChannel";
     pub const REVIEW_BOT_MEMORY: &str = "ReviewBotMemory";
     pub const EDIT_BOT_MEMORY_CANDIDATE: &str = "EditBotMemoryCandidate";
     pub const ACCEPT_BOT_MEMORY_CANDIDATE: &str = "AcceptBotMemoryCandidate";
@@ -823,6 +824,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::UPSERT_BOT_CHANNEL
             | methods::LIST_BOT_CHANNELS
             | methods::DELETE_BOT_CHANNEL
+            | methods::TEST_BOT_CHANNEL
             | methods::REVIEW_BOT_MEMORY
             | methods::EDIT_BOT_MEMORY_CANDIDATE
             | methods::ACCEPT_BOT_MEMORY_CANDIDATE

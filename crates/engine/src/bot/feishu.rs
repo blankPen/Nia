@@ -312,6 +312,8 @@ impl ChannelAdapter for FeishuAdapter {
 
     async fn start(&self, _binding: ChannelBinding) -> Result<(), ChannelError> { let _ = self.access_token().await?; Ok(()) }
 
+    async fn probe(&self) -> Result<(), ChannelError> { let _ = self.access_token().await?; Ok(()) }
+
     async fn send(&self, message: OutboundMessage) -> Result<(), ChannelError> {
         let token = self.access_token().await?;
         let (msg_type, content) = if let Some(card) = message.content.as_ref().and_then(|content| content.card.as_ref()) {

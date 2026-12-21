@@ -1,6 +1,6 @@
 -- A Bot's face: its picture (a built-in animated avatar from assets/bots,
--- or a custom one the engine wrote to a local file), or the default cute
--- character (white on a dark theme, black on a light one) when it has none.
+-- or a custom one the engine wrote to a local file), or a neutral Bot icon
+-- when it has none.
 --
 --   face.PRESETS           the built-in animated ids (avatar = "preset:<id>")
 --   face.src(avatar, file) the image source for a pair, or nil for default
@@ -46,14 +46,11 @@ function M.src(avatar: any, avatar_file: any): string
 	return ""
 end
 
--- The default face, cut from assets/brand/logo_cute_{white,black}.png into
--- square pictures with a margin round the character: the white one on a dark
--- theme, the black one where the sunken well is light.
+-- Legacy default image paths are retained for stored fixture compatibility.
 local DEFAULT_WHITE = "assets/bots/default_cute_white.png"
 local DEFAULT_BLACK = "assets/bots/default_cute_black.png"
 
--- Which default picture: the black character on a light theme, the white
--- one on a dark theme (or when `light` is given outright).
+-- Which legacy default picture would have been used by older renderers.
 function M.default_src(light: boolean?): string
 	if light == nil then
 		local kind = ui.theme.kind()
@@ -69,15 +66,9 @@ local function default_face(size: number): Node
 		h = size,
 		shrink = 0,
 		overflow = "hidden",
-		ui.image {
-			src = function(): string
-				return M.default_src()
-			end,
-			w_full = true,
-			h_full = true,
-			fit = "cover",
-			aria_hidden = true,
-		},
+		items = "center",
+		justify = "center",
+		ds.Icon { name = "bot", size = math.max(18, math.floor(size * 0.48)), color = "$text.secondary" },
 	}
 end
 

@@ -14,6 +14,7 @@ local saved_projects = ui.state("fixture_saved_projects", {
 		instructions = "",
 	},
 })
+local saved_channels = ui.state("fixture_saved_channels", {})
 local fixture_projects = {
 	{
 		spaceId = "space_01",
@@ -92,6 +93,21 @@ bots.call = function(method: string, params: any?): any
 				ok(rows)
 			end,
 		}
+	end
+	if method == "ListBotChannels" and params and params.botId == "bot_01" then
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok(saved_channels:get())
+			end,
+		}
+	end
+	if method == "UpsertBotChannel" and params and params.botId == "bot_01" then
+		saved_channels:set({ params })
+		return { after = function(_self: any, ok: (any) -> ()) ok({}) end }
+	end
+	if method == "DeleteBotChannel" and params and params.botId == "bot_01" then
+		saved_channels:set({})
+		return { after = function(_self: any, ok: (any) -> ()) ok({}) end }
 	end
 	if method == "UpdateBot" and params and params.botId == "bot_01" then
 		if params.avatar ~= nil then

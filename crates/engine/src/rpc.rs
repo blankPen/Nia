@@ -5374,6 +5374,18 @@ impl RpcService for EngineRpc {
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&bindings)
             }
+            methods::TEST_BOT_CHANNEL => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let channel = match params.get("channel").and_then(serde_json::Value::as_str) {
+                    Some("feishu") => nia_bot::ChannelKind::Feishu,
+                    _ => return Err(RpcError::Failed("unsupported channel".into())),
+                };
+                deps.channels.probe(channel).await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "ok": true, "channel": channel }))
+            }
             methods::DELETE_BOT_CHANNEL => {
                 let deps = self.bot_deps()?;
                 let bot_id = bot_str(&params, "botId")?;

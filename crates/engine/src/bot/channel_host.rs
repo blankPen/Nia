@@ -18,6 +18,7 @@ pub trait ChannelAdapter: Send + Sync {
     fn kind(&self) -> nia_bot::ChannelKind;
     fn capabilities(&self) -> ChannelCapabilities;
     async fn start(&self, binding: ChannelBinding) -> Result<(), ChannelError>;
+    async fn probe(&self) -> Result<(), ChannelError>;
     async fn send(&self, message: OutboundMessage) -> Result<(), ChannelError>;
     async fn stop(&self, binding_id: &str) -> Result<(), ChannelError>;
 }
@@ -47,6 +48,11 @@ impl ChannelHost {
         let adapter = self.adapter(binding.channel)
             .ok_or_else(|| ChannelError::NotRegistered(binding.id.clone()))?;
         adapter.start(binding).await
+    }
+
+    pub async fn probe(&self, kind: nia_bot::ChannelKind) -> Result<(), ChannelError> {
+        let adapter = self.adapter(kind).ok_or_else(|| ChannelError::NotRegistered(kind.as_str().into()))?;
+        adapter.probe().await
     }
 
     pub async fn stop_binding(&self, binding: &ChannelBinding) -> Result<(), ChannelError> {
