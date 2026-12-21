@@ -26,6 +26,8 @@ local boundary = require("@app/screens/shell/boundary")
 local splits = require("@app/screens/shell/split")
 local prefs = require("@app/screens/settings/prefs")
 local session_tabs = require("@app/screens/shell/session_tabs")
+local Bots = require("@account/bots")
+local BotFace = require("@app/screens/bots/face")
 local lanes = require("@app/screens/chat/lanes")
 local LaneTab = require("@app/screens/chat/lane_tab")
 local chat_shared = require("@app/screens/chat/shared")
@@ -368,9 +370,9 @@ return function(props: Props): Node
 	local has_chat = ui.computed(function(): boolean
 		return open_chat:get() ~= nil
 	end)
-	local chat_title = ui.computed(function(): string
-		local c = open_chat:get()
-		return if c then c.title else ""
+	local chat_bot = ui.computed(function(): any?
+		local s = route.session:get()
+		return if s then Bots.for_chat(s.id) else nil
 	end)
 	local inset = (ui.theme.get("space.4") :: number?) or 16
 	-- (Collapsed, past the bar's controls by as much as Nia's title
@@ -575,14 +577,25 @@ return function(props: Props): Node
 				pointer_events = "none",
 				ui.row {
 					id = "page-title",
-					-- (The session's tab on the top bar says its name.)
-					hidden = true,
-					ds.FadeText {
-						function(): string
-							return chat_title:get()
+					-- Ordinary sessions keep their title in the tab strip. A Bot's
+					-- main chat gets a stable identity in the title line instead.
+					hidden = function(): boolean
+						return chat_bot:get() == nil
+					end,
+					gap = "$space.2",
+					items = "center",
+					BotFace.view {
+						avatar = function(): string
+							local bot = chat_bot:get()
+							return if bot then bot.avatar or "" else ""
 						end,
-						text_size = "$font.size.sm",
+						avatar_file = function(): string
+							local bot = chat_bot:get()
+							return if bot then bot.avatarFile or "" else ""
+						end,
+						size = 20,
 					},
+					ds.FadeText { ui.t("chat.session.bot_main_title"), text_size = "$font.size.sm" },
 				},
 			}
 		)
