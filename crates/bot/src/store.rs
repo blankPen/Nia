@@ -1619,7 +1619,7 @@ impl BotStore {
     /// Check binding admission without touching the LLM or creating a ticket.
     pub fn admits_inbound_event(&self, event: &crate::channel::InboundEvent) -> Result<bool> {
         Ok(self.channel_binding(&event.binding_id)?.is_some_and(|binding| {
-            binding.conversation_id == event.reply_target.conversation_id
+            (binding.conversation_id.is_empty() || binding.conversation_id == event.reply_target.conversation_id)
                 && event.tenant_id.as_deref().is_none_or(|tenant| tenant == binding.tenant_id)
                 && binding.admits(event)
         }))

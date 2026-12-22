@@ -5370,6 +5370,10 @@ impl RpcService for EngineRpc {
                     (!value.is_empty()).then_some(value)
                 });
                 binding.credentials_configured = binding.app_secret.as_deref().is_some_and(|secret| !secret.is_empty());
+                if let (Some(app_id), Some(app_secret)) = (binding.app_id.as_deref(), binding.app_secret.as_deref()) {
+                    crate::bot::feishu::configure_lark_cli(app_id, app_secret).await
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                }
                 if let Some(project) = binding.default_project.as_deref()
                     && !bot.projects.iter().any(|candidate| candidate.alias == project || candidate.space_id == project) {
                     return Err(RpcError::Failed("binding defaultProject is outside the Bot project allow-list".into()));
@@ -5410,14 +5414,12 @@ impl RpcService for EngineRpc {
                     if app_id.is_empty() || app_secret.is_empty() {
                         return Err(RpcError::Failed("app id and app secret are required".into()));
                     }
-                    let adapter = crate::bot::feishu::FeishuAdapter::new(crate::bot::feishu::FeishuConfig {
-                        app_id: app_id.into(), app_secret: app_secret.into(),
-                        api_base: std::env::var("NIA_FEISHU_API_BASE").unwrap_or_else(|_| "https://open.feishu.cn".into()),
-                    });
-                    crate::bot::channel_host::ChannelAdapter::probe(&adapter).await
+                    crate::bot::feishu::configure_lark_cli(app_id, app_secret).await
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    crate::bot::feishu::probe_lark_cli().await
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                 } else {
-                    deps.channels.probe(channel).await
+                    crate::bot::feishu::probe_lark_cli().await
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                 }
                 RpcReply::value(&serde_json::json!({ "ok": true, "channel": channel }))

@@ -63,7 +63,11 @@ pub struct ChannelBinding {
     pub id: String,
     pub bot_id: String,
     pub channel: ChannelKind,
+    /// Optional legacy Webhook tenant scope. lark-cli events omit it, so an
+    /// empty value accepts the app's authorized tenant.
     pub tenant_id: String,
+    /// Empty means the Bot accepts direct messages. A non-empty value scopes
+    /// the binding to one configured group chat.
     pub conversation_id: String,
     /// The Feishu app id is local to this binding. The app secret below stays
     /// in the local Bot ledger and is never serialized to peers or returned to
@@ -225,7 +229,9 @@ impl ChannelBinding {
         if !self.enabled || event.binding_id != self.id || event.channel != self.channel {
             return false;
         }
-        if !self.tenant_id.is_empty() && event.tenant_id.as_deref() != Some(self.tenant_id.as_str()) {
+        if !self.tenant_id.is_empty()
+            && event.tenant_id.as_deref().is_some_and(|tenant| tenant != self.tenant_id)
+        {
             return false;
         }
         if !self.allowed_users.is_empty() && !self.allowed_users.iter().any(|id| id == &event.sender.id) {

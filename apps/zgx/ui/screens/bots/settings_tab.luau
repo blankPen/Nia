@@ -66,7 +66,6 @@ local channel_app_id = ui.state("bots_tab_channel_app_id", "")
 local channel_app_secret = ui.state("bots_tab_channel_app_secret", "")
 local channel_credentials_configured = ui.state("bots_tab_channel_credentials_configured", false)
 local channel_status = ui.state("bots_tab_channel_status", "unchecked")
-local channel_tenant = ui.state("bots_tab_channel_tenant", "")
 local channel_conversation = ui.state("bots_tab_channel_conversation", "")
 local channel_mode = ui.state("bots_tab_channel_mode", "mention")
 local channel_project = ui.state("bots_tab_channel_project", "")
@@ -732,7 +731,6 @@ local function channel_cell(binding: any): Node
 					channel_app_secret:set("")
 					channel_credentials_configured:set(binding.credentialsConfigured == true)
 					channel_status:set(if binding.credentialsConfigured == true then "configured" else "missing")
-					channel_tenant:set(binding.tenantId or "")
 					channel_conversation:set(binding.conversationId or "")
 					channel_mode:set(binding.mode or "mention")
 					channel_project:set(binding.defaultProject or "")
@@ -766,21 +764,20 @@ end
 
 local function save_channel()
 	local conversation = string.match(channel_conversation:peek(), "^%s*(.-)%s*$") or ""
-	local tenant = string.match(channel_tenant:peek(), "^%s*(.-)%s*$") or ""
-	if tenant == "" or conversation == "" then
-		toast.show { title = ui.t("bots.settings.channel_required"):get(), tone = "danger" }
-		return
-	end
 	local binding_id = channel_id:peek()
 	if binding_id == "" then
-		binding_id = string.gsub(`feishu-{conversation}`, "[^%w%-]", "-")
+		if conversation == "" then
+			binding_id = "feishu-direct"
+		else
+			binding_id = string.gsub(`feishu-{conversation}`, "[^%w%-]", "-")
+		end
 	end
 	channel_busy:set(true)
 	bots.call("UpsertBotChannel", {
 		botId = id:get(),
 		id = binding_id,
 		channel = channel_kind:get(),
-		tenantId = tenant,
+		tenantId = "",
 		conversationId = conversation,
 		appId = channel_app_id:peek(),
 		appSecret = if channel_app_secret:peek() == "" then nil else channel_app_secret:peek(),
@@ -819,8 +816,7 @@ local function channel_dialog(): Node
 				name = ui.t("bots.settings.channel_type"):get(),
 				w_full = true,
 			},
-			ds.TextField { value = channel_tenant, label = ui.t("bots.settings.channel_tenant"):get(), placeholder = "tenant_key", w_full = true },
-			ds.TextField { value = channel_conversation, label = ui.t("bots.settings.channel_conversation"):get(), placeholder = "oc_xxx", w_full = true },
+			ds.TextField { value = channel_conversation, label = ui.t("bots.settings.channel_conversation"):get(), placeholder = ui.t("bots.settings.channel_conversation_placeholder"):get(), w_full = true },
 			ds.TextField { value = channel_app_id, label = ui.t("bots.settings.channel_app_id"):get(), placeholder = "cli_xxx", w_full = true },
 			ds.TextField { value = channel_app_secret, label = ui.t("bots.settings.channel_app_secret"):get(), placeholder = function(): string
 				return if channel_credentials_configured:get() then ui.t("bots.settings.channel_app_secret_configured"):get() else "app secret"
@@ -917,7 +913,6 @@ local function channel_rows(): Node
 					channel_app_secret:set("")
 					channel_credentials_configured:set(false)
 					channel_status:set("unchecked")
-					channel_tenant:set("")
 					channel_conversation:set("")
 					channel_mode:set("mention")
 					channel_project:set("")
