@@ -2,6 +2,14 @@
 
 A theme is the colours Nia's window wears. It's only colours, so it works with any template, and it can't run anything. The person picks one for light and one for dark (Settings → Themes, or Settings → Appearance). Agents read, make, change and switch themes with Nia's MCP tools; this guide is the whole reference.
 
+## Editing in Settings
+
+Choose **Customise colours** in **Settings → Appearance** or **Settings → Themes**. A separate window starts with the current light and dark palettes. To start with a specific theme, use its **⋯ → Customise colours** menu. The main window remains interactive and shows every valid colour as you edit. Turn off **Live preview in main window** to compare with the original. Cancel, Escape and the native close button discard the preview.
+
+**Save and apply** adds a personal theme and selects its available schemes in one step. Saving in a different mode from the starting one sets that appearance. Editing an accent while a fixed preset is selected previews the theme accent and switches to the theme default on save. The editor indicates either preference change before applying it.
+
+See the [Chinese colour guide and audit](theme-colors.zh-CN.md) for field mappings, inherited tokens and review results.
+
 ## The tools
 
 - **`list_themes`**: every theme, with its `id`, `name`, where it comes from (`built in`, `a template's`, `yours`), whether you can change it (`editable`), its variant for each scheme (`variants: { light?, dark? }`) and which schemes it's worn for now (`in_use`). `wearing` says what each scheme wears now.
@@ -22,13 +30,15 @@ One scheme's colours. Each is `#rrggbb` (or `#rrggbbaa`).
 | Field | What it colours |
 |---|---|
 | `background` | the window |
-| `raised` | raised things: a chip, a selected row |
+| `raised` | mixed into menus and the dark composer |
 | `text`, `muted`, `faint` | body text, quieter text, the faintest text |
 | `accent` | the accent: buttons, links, the focus ring |
 | `danger`, `warning`, `success` | the tones |
 | `syntax` | 12 code colours, in order: comment, keyword, string, number, type, function, property, variable, punctuation, tag, attribute, invalid |
-| `shell`, `card` | optional: the sidebar and title bar, and a card (the window's colour where absent) |
+| `shell`, `card` | optional: frosted chrome and the card base for menus and input surfaces (default to the window) |
 | `terminal`, `ansi` | optional: the terminal's background and its 16 colours (black, red, green, yellow, blue, magenta, cyan, white, then the bright ones) |
+
+When customising Nia itself, the editor records `inheritNia: true` on each derived palette. The window then applies only changes relative to Nia’s seeds over the hand-authored theme, preserving the original treatments for unchanged colours. Other palettes continue to use the full mapping.
 
 A minimal dark palette:
 
