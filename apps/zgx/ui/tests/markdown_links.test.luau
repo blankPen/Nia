@@ -161,3 +161,63 @@ test("a path link's menu opens it with the system's app on this Mac", function()
 	expect(app:state("calls")).to_contain("open_path:s2:/etc/hosts.conf")
 	expect(app:error()).to_be_nil()
 end)
+
+test("Command-click opens a web link outside; a plain click stays in the app", function()
+	local app = setup()
+	local url = "https://github.com/blankPen/Nia/pull/99"
+	-- A plain click: the app's opener takes it, nothing goes outside.
+	app:click(`role:link "{url}"`)
+	app:frames(5)
+	expect(app:state("calls")).to_contain(`opener:{url}`)
+	expect(app:state("links_last")).to_be(`app:{url}`)
+	expect(#app:opened()).to_be(0)
+	-- With ⌘ held (the test host's clicks hold no keys: the fixture calls
+	-- ds/links' click as a span's on_click is told them): the system's
+	-- browser opens it (outside), the app's opener is not asked, and the
+	-- href stays shut.
+	local before = app:state("calls")
+	app:set_state("test_click_url", url)
+	app:set_state("test_click_cmd", true)
+	app:command("link_click")
+	app:frames(5)
+	expect(app:state("calls")).to_be(before)
+	expect(app:state("links_last")).to_be(`system:{url}`)
+	-- A mail link goes to the system's mail app the same way, whatever
+	-- "Open links in" says.
+	app:set_state("test_open_links", "external")
+	app:frames(5)
+	app:set_state("test_click_url", "mailto:someone@example.com")
+	app:command("link_click")
+	app:frames(5)
+	expect(app:state("calls")).to_be(before)
+	expect(app:state("links_last")).to_be("system:mailto:someone@example.com")
+	-- Under "Open links in" default browser, a plain click still opens
+	-- outside through the href as before.
+	app:click('role:link "https://github.com/zeronsh/example/pull/2"')
+	app:frames(5)
+	expect(app:opened()[1]).to_be("https://github.com/zeronsh/example/pull/2")
+	expect(app:state("links_last")).to_be("system:https://github.com/zeronsh/example/pull/2")
+	expect(app:error()).to_be_nil()
+end)
+
+test("Command-click opens a file link with the system's app; a plain click in the panel", function()
+	local app = setup()
+	-- A plain click: the panel (s2, at the line).
+	app:click('role:link "src/a.rs:10"')
+	app:frames(5)
+	expect(app:state("calls")).to_contain("open_file:s2:src/a.rs:10")
+	-- With ⌘ held: the link's click asks for the system's app (external),
+	-- whose open_link runs open_external in the chat's folder and
+	-- open_path outside it (the menu's Open in default app test above).
+	app:set_state("test_click_cmd", false)
+	app:set_state("test_click_file", "src/a.rs:10")
+	app:command("file_click")
+	app:frames(5)
+	expect(app:state("calls")).to_contain("file_click:src/a.rs:10:panel")
+	app:set_state("test_click_cmd", true)
+	app:set_state("test_click_file", "/etc/hosts.conf")
+	app:command("file_click")
+	app:frames(5)
+	expect(app:state("calls")).to_contain("file_click:/etc/hosts.conf:external")
+	expect(app:error()).to_be_nil()
+end)

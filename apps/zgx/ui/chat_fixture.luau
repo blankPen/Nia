@@ -2044,6 +2044,31 @@ ui.command {
 		end
 	end,
 }
+-- A click with the keys held, as a span's on_click is told them (the test
+-- host's own clicks hold none): ds/links' click on `test_click_url` (⌘ when
+-- `test_click_cmd`), and a file link's click on `test_click_file` with its
+-- open noted (`file_click:{target}:panel|external`).
+local click_url = ui.state("test_click_url", "")
+local click_file = ui.state("test_click_file", "")
+local click_cmd = ui.state("test_click_cmd", false)
+ui.command {
+	id = "link_click",
+	title = "Click a web link with keys held",
+	run = function()
+		local Links = require("@ds/links")
+		Links.click(click_url:peek(), { cmd = click_cmd:peek() == true })
+	end,
+}
+ui.command {
+	id = "file_click",
+	title = "Click a file link with keys held",
+	run = function()
+		local Links = require("@ds/links")
+		Links.file_click(function(target: string, external: boolean?)
+			note(`file_click:{target}:{if external then "external" else "panel"}`)
+		end, click_file:peek(), { cmd = click_cmd:peek() == true })
+	end,
+}
 sessions_stub.link = function(id: string): any
 	return settled(`nia://open/chat/{id}?workspace=w1`)
 end
