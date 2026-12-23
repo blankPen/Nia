@@ -218,6 +218,14 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 	-- A line asked for (a link to `path:line`), handed to the editor once
 	-- that file shows here.
 	local reveal_line = ui.state(`files_reveal:{v.id}`, nil :: any)
+	-- Whether the open file's own find bar is shown, whether it can be
+	-- (the viewer keeps it true only while the editor's Find is on offer:
+	-- a code file, or Markdown in source), and a counter asking the tree's
+	-- filter for the keyboard: all three for the panel's ⌘F while the
+	-- keyboard is elsewhere in the tab.
+	local find_open = ui.state(`files_find:{v.id}`, false)
+	local findable = ui.state(`files_findable:{v.id}`, false)
+	local focus_filter = ui.state(`files_filter_focus:{v.id}`, 0)
 	ui.effect(function()
 		local want = Workspace.lines:get()[v.id]
 		local d = v.doc:get()
@@ -368,6 +376,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			offset = w.offset,
 			folds = w.folds,
 			filter = w.filter,
+			focus_filter = focus_filter,
 			revision = w.revision,
 			trash = false,
 			hooks = { tools = "files.tree.tools" },
@@ -406,6 +415,8 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 		},
 		viewer = {
 			id = "file-viewer",
+			find_open = find_open,
+			findable = findable,
 			-- (What's under it, for plugins: the open file, as a token.)
 			provide = {
 				file = ui.computed(function(): string?
@@ -683,9 +694,33 @@ M.show_in_tab = Workspace.show_in_view
 -- Once `path` shows in tab view `id`, its editor goes to `at`.
 M.show_line = Workspace.show_line
 
+-- Whether tab view `id` has an editor Find on offer now (a code file, or
+-- Markdown in source mode).
+function M.can_find(id: string): boolean
+	return ui.state(`files_findable:{id}`, false):peek() == true
+end
+
+-- Open tab view `id`'s own find bar. Whether the view can take it.
+function M.open_find(id: string): boolean
+	if not M.can_find(id) then
+		return false
+	end
+	ui.state(`files_find:{id}`, false):set(true)
+	return true
+end
+
+-- Put the keyboard in tab view `id`'s tree filter. (A view without a tree,
+-- or whose tree is put away, treats it as nothing.)
+function M.focus_filter(id: string)
+	local asked = ui.state(`files_filter_focus:{id}`, 0)
+	asked:set(asked:peek() + 1)
+end
+
 -- A file tab closed: its view's slot goes back.
 function M.close_tab(id: string)
 	Workspace.release(id)
+	ui.state(`files_find:{id}`, false):set(false)
+	ui.state(`files_findable:{id}`, false):set(false)
 end
 
 return M

@@ -592,6 +592,35 @@ function M.find_in_lane(): boolean
 	return Lanes.open_find(tab)
 end
 
+-- The app's ⌘F, in a file tab with the keyboard: the editor's own find bar
+-- when the file on show has one (a code file, Markdown in source), else the
+-- tree's filter (a folder tab). With neither to give, it is still the
+-- panel's to take: the panel is in front, and the chat behind it is not.
+-- A text field keeping the keyboard (the tree's filter, a plugin's input)
+-- is left as it is: it has its own. Never the chat's find.
+function M.find_in_files(): boolean
+	local k = if shown_key then shown_key() else nil
+	if not k or not Files or focus_in ~= k then
+		return false
+	end
+	local s = state.of(k)
+	local tab = if s.active then state.find(k, s.active) else nil
+	if not tab or (tab.kind ~= "files" and tab.kind ~= "file") then
+		return false
+	end
+	if keymap and keymap.context and keymap.context:peek().editableFocus == true then
+		return true
+	end
+	if Files.can_find(tab.id) then
+		Files.open_find(tab.id)
+		return true
+	end
+	if tab.kind == "files" then
+		Files.focus_filter(tab.id)
+	end
+	return true
+end
+
 -- The app's ⌘/, in a side chat with the keyboard: its own model picker: true;
 -- else false, and the shell opens the chat page's.
 function M.model_in_lane(): boolean

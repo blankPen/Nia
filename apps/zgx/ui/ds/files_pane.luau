@@ -230,6 +230,10 @@ local made = ui.component(function(props: Props): Node
 		end
 		tp.head = head_h
 		tp.lead = lead_w
+		-- (Put away for the open file: its filter takes no keyboard.)
+		tp.hidden = function(): boolean
+			return not out()
+		end
 		-- The toggle's room, in the tree's own points as it slides (its
 		-- right edge less where the tree's start is): the head is cut
 		-- there, so it never shows under the toggle. At rest that's left

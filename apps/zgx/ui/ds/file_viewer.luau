@@ -148,6 +148,12 @@ export type Props = {
 	-- Where each file's editor stood (scroll and selection), if the caller
 	-- keeps it: a viewer made again shows each file where it was.
 	places: State<{ [string]: CodeEditor.Spot }>?,
+	-- The find bar's open state, if the caller keeps it (the files panel's:
+	-- its own ⌘F with the keyboard elsewhere in the tab opens it), and
+	-- whether this file has an editor Find on offer now (a code file, or
+	-- Markdown in source), kept current for that same ask.
+	find_open: State<boolean>?,
+	findable: State<boolean>?,
 	-- Its header's shape (above; `line` by default), and room kept at the
 	-- header's start for a control laid over it (a pane's tree toggle), in
 	-- points or a function of them.
@@ -651,7 +657,7 @@ local function component(props: Props): Node
 		end
 		return (doc_of :: State<Doc?>):peek()
 	end
-	local find_open = ui.use_state(false)
+	local find_open = props.find_open or ui.use_state(false)
 	local wrap = ui.use_state(if props.wrap_default then props.wrap_default() else false)
 	-- (The setting changing: wrapping follows it; the toggle's choice stays
 	-- until then.)
@@ -1117,6 +1123,16 @@ local function component(props: Props): Node
 	local function editing(): boolean
 		local k = kind()
 		return k == "code" or (k == "markdown" and not rendered:get())
+	end
+	-- (Say whether the editor's Find is on offer now, for the caller's ⌘F.)
+	if props.findable then
+		local findable = props.findable
+		ui.effect(function()
+			findable:set(editing())
+		end)
+		ui.on_cleanup(function()
+			findable:set(false)
+		end)
 	end
 	local function zoom(name: string): () -> ()
 		return function()
@@ -1811,7 +1827,7 @@ local function component(props: Props): Node
 
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "doc" and k ~= "root" and k ~= "limit" and k ~= "readonly" and k ~= "blocks" and k ~= "block_view" and k ~= "head" and k ~= "lead" and k ~= "hooks" and k ~= "drafts" and k ~= "places" and k ~= "openable" and k ~= "more_menu" and k ~= "wrap_default" and k ~= "autosave" and k ~= "code_size" and k ~= "picture" and k ~= "reveal_line" and k ~= "escape_hint" and string.sub(tostring(k), 1, 3) ~= "on_" and k ~= "children" then
+		if k ~= "doc" and k ~= "root" and k ~= "limit" and k ~= "readonly" and k ~= "blocks" and k ~= "block_view" and k ~= "head" and k ~= "lead" and k ~= "hooks" and k ~= "drafts" and k ~= "places" and k ~= "find_open" and k ~= "findable" and k ~= "openable" and k ~= "more_menu" and k ~= "wrap_default" and k ~= "autosave" and k ~= "code_size" and k ~= "picture" and k ~= "reveal_line" and k ~= "escape_hint" and string.sub(tostring(k), 1, 3) ~= "on_" and k ~= "children" then
 			box[k] = v
 		end
 	end

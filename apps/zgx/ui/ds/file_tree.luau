@@ -566,6 +566,12 @@ export type Props = {
 	active: State<string?>?,
 	-- The filter, and whether its field shows at the top (true).
 	filter: State<string>?,
+	-- A counter bumped to put the keyboard in the filter field: the panel's
+	-- ⌘F with the keyboard elsewhere in its tab. Not while the tree is put
+	-- away (files_pane slides it aside): `hidden` says.
+	focus_filter: State<number>?,
+	-- Whether the tree is out of sight now (slid aside for the open file).
+	hidden: (() -> boolean)?,
 	search: boolean?,
 	-- Whether what git ignores shows (dimmed); true by default.
 	show_ignored: State<boolean>?,
@@ -629,6 +635,8 @@ local BOX_KEYS = {
 	model = true,
 	active = true,
 	filter = true,
+	focus_filter = true,
+	hidden = true,
 	search = true,
 	show_ignored = true,
 	reveal = true,
@@ -2734,6 +2742,28 @@ local function component(props: Props): Node
 
 	-- The filter at the top.
 	local filter_ref = ui.ref()
+	-- (Asked for the filter's keyboard from elsewhere in the tab — the
+	-- panel's ⌘F: the filter takes it, unless the tree is put away just
+	-- now, where it would be nothing.)
+	if props.focus_filter then
+		local asked = props.focus_filter
+		local seen = asked:peek()
+		ui.effect(function()
+			local now = asked:get()
+			if now ~= seen then
+				seen = now
+				if props.hidden and props.hidden() then
+					return
+				end
+				ui.after(0, function()
+					local f = filter_ref:peek()
+					if f then
+						f:focus()
+					end
+				end)
+			end
+		end)
+	end
 	-- Beside it, the tree's own actions: quiet until touched, a step
 	-- firmer while what they toggle is on.
 	-- (`key`: its name's message; the tooltip a string, read as it's built.)

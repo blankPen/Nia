@@ -136,6 +136,18 @@ return function(): Node
 		if panel and panel.find_in_lane and (panel.find_in_lane :: any)() == true then
 			return true
 		end
+		-- (And a file tab with it: the editor's find when the file on show
+		-- has one, else the tree's filter — never the chat's find.)
+		if panel and panel.find_in_files and (panel.find_in_files :: any)() == true then
+			return true
+		end
+		-- (With the panel in front at all — a plugin, a Bot's settings, a
+		-- lane with nothing to find — ⌘F stays the panel's: what it shows
+		-- is the page in front, and the chat behind it is not.)
+		local key_context = if keymap and keymap.context then keymap.context:peek() else ({} :: any)
+		if key_context.panelFocus == true then
+			return true
+		end
 		local search: any = boundary.load("@app/screens/settings/search")
 		if search ~= nil and search.focus ~= nil and (search.focus :: any)() == true then
 			return true
