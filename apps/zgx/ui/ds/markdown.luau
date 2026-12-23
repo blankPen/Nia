@@ -1155,12 +1155,14 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 				local open = if ctx then ctx.open else nil
 				local asked = if ctx then ctx.link_menu else nil
 				if opens(target) then
-					-- A link of its own (its cursor, role and menu); the app's
-					-- opener takes its click where it takes links (ds/links: its
-					-- browser tab), which keeps the href from opening outside.
+					-- A link of its own (its cursor, role and menu); a plain click
+					-- goes where the app takes links (ds/links: its browser tab
+					-- when "Open links in" is Nia), a Command-click outside to the
+					-- system's browser (or mail app), which keeps the href from
+					-- opening twice.
 					span.href = target
-					span.on_click = function(): boolean
-						return Links.take(target)
+					span.on_click = function(keys: any): boolean
+						return Links.click(target, keys)
 					end
 				elseif open then
 					-- A link too (its role, as a reader hears it), going where
@@ -1170,8 +1172,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 					span.href = target
 					span.on_click = function(keys: any): boolean
 						-- (Command-click opens a file with the system's app.)
-						open(target, keys ~= nil and keys.cmd == true)
-						return true
+						return Links.file_click(open, target, keys)
 					end
 				end
 				-- Its menu, by its kind (ds/links), built as it opens.

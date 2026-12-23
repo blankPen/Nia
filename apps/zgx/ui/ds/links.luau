@@ -17,7 +17,7 @@
 -- entries `file` and `chat` make.
 --
 --   span.href = url
---   span.on_click = function() return Links.take(url) end
+--   span.on_click = function(keys) return Links.click(url, keys) end
 --   span.context_menu = Links.menu_for(url)
 
 -- (By the alias the shell mounts its host by: one instance per path.)
@@ -86,6 +86,35 @@ end
 function M.outside(url: string)
 	M.last:set(`system:{url}`)
 	pcall(ui.invoke, "open_url", url)
+end
+
+-- Whether a click's held keys ask for the system outside the app (⌘ on a
+-- Mac; zgx's `keys.cmd`).
+function M.command(keys: any?): boolean
+	return keys ~= nil and keys.cmd == true
+end
+
+-- A web link's click (a span with `href`), with the keys held: ⌘-click
+-- opens it outside (the default browser or mail app), whatever "Open links
+-- in" says; a plain click goes where links go (`take`). True shuts the
+-- href, so the link opens once.
+function M.click(url: string, keys: any?): boolean
+	if M.command(keys) then
+		if M.system then
+			M.outside(url)
+			return true
+		end
+		return false
+	end
+	return M.take(url)
+end
+
+-- A file link's click, as its span's on_click is told the keys held: a
+-- Command-click asks the page to open it with the system's app, a plain
+-- click in the app (`open(target, external)`).
+function M.file_click(open: (target: string, external: boolean?) -> (), target: string, keys: any?): boolean
+	open(target, M.command(keys))
+	return true
 end
 
 -- Opens `url` where links go: the app's opener, else the system's
