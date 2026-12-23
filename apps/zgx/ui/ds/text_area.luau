@@ -99,10 +99,8 @@ return ui.component(function(props: Props): Node
 		}
 		count = subject_count
 	end
-	-- Past a line's limit: the characters beyond it in amber (past a
-	-- subject's hard one, red). Mid steps of the palette, the same in both
-	-- themes: a textarea keeps a line's colours until the line changes, so
-	-- a theme's own ink would stay the theme it was typed in.
+	-- zgx re-runs line highlighting when the theme changes, including
+	-- the lines already typed. Use the same inks as the field's count.
 	local highlight = props.highlight
 	if subject and not highlight then
 		highlight = function(text: string, state: number)
@@ -115,9 +113,9 @@ return ui.component(function(props: Props): Node
 				local soft_at = utf8.offset(text, soft + 1) or (#text + 1)
 				local hard = if is_subject then subject.max else nil
 				local hard_at = if hard and n > hard then utf8.offset(text, hard + 1) else nil
-				table.insert(spans, { soft_at, (hard_at or (#text + 1)) - 1, "$palette.amber.500" })
+				table.insert(spans, { soft_at, (hard_at or (#text + 1)) - 1, "$nia.tone.warning.ink" })
 				if hard_at then
-					table.insert(spans, { hard_at, #text, "$palette.red.500" })
+					table.insert(spans, { hard_at, #text, "$nia.tone.danger.ink" })
 				end
 			end
 			return spans, 1

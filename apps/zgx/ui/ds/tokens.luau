@@ -32,6 +32,7 @@ function M.setup()
 			-- 32, 48, 64), for controls: a thumb's inset in its track, a chip's
 			-- padding and gap, a small button's padding.
 			space = { hair = 2, tight = 6, snug = 10 },
+			terminal = { pane = "alpha({background}, 0)" },
 			-- The page's cards: the chat page and the right panel as two
 			-- cards set into the window, the title bar's line inside them.
 			-- `gap` is the window showing round and between them (the title
@@ -222,6 +223,7 @@ function M.setup()
 					-- scrim, and the ink of the ring or the glyph on it.
 					scrim = "#00000073",
 					scrim_ink = "#ffffff",
+					scrim_track = "alpha({nia.composer.chip.scrim_ink}, 0.3)",
 				},
 				-- The trays behind the pill (ds/composer_dock): the menus' glass,
 				-- their top corners, the step each sits in from the one below,

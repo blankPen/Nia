@@ -156,6 +156,11 @@ test("annotation mode: the picker runs, a pick is a chip and a mark, the end han
 	expect(string.find(web_calls(app), "run:start", 1, true) ~= nil).to_be(true)
 	local nonce = app:state("test_web_nonce")
 	expect(nonce).to_be_truthy()
+	local before = web_calls(app)
+	app:command("test.swap_colours")
+	app:frames(5)
+	expect(string.sub(web_calls(app), #before + 1)).to_contain("run:colours")
+	expect(app:state("test_web_nonce")).to_be(nonce)
 	pick(app, nonce, "button#save", 7)
 	expect(string.find(web_calls(app), "run:label(7, 1)", 1, true) ~= nil).to_be(true)
 	local cargo = app:state("chat.composer.cargo") or {}

@@ -71,14 +71,13 @@ return [==[
   const api = {
     find(query, theme) {
       if (!style) {
-        const t = theme || {};
         style = document.createElement('style');
-        // Every match a light wash of the accent; the current one the accent
-        // itself with its ink, underlined too, so it stands out on any page.
-        style.textContent = `::highlight(nia-find){background:${t.wash || 'rgba(146,119,176,.28)'};color:inherit}` +
-          `::highlight(nia-find-current){background:${t.accent || '#9277b0'};color:${t.ink || '#fff'};text-decoration:underline}`;
         document.documentElement.appendChild(style);
       }
+      // The page can outlive the theme it was first searched in.
+      const t = theme || {};
+      style.textContent = `::highlight(nia-find){background:${t.wash || 'Mark'};color:inherit}` +
+        `::highlight(nia-find-current){background:${t.accent || 'Highlight'};color:${t.ink || 'HighlightText'};text-decoration:underline}`;
       clear();
       if (query) {
         ranges = collect(String(query));

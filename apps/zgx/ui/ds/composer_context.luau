@@ -275,8 +275,7 @@ function M.Permissions(props: {
 				w_full = true,
 				gap = 0,
 				rounded = ui.raw(8, "the track's corner"),
-				-- (The track's own fill: a white wash, as T3Code's track has.)
-				bg = "#ffffff0b",
+				bg = "$nia.secondary.bg",
 				p = ui.raw(2, "the track's inset"),
 				table.unpack(segments(list)),
 			},
