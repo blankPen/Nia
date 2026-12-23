@@ -43,3 +43,30 @@ test("Bot ticket group folds without changing the conversation", function()
 	expect(app:tree()).to_contain("我已经安排好这两项工作。")
 	expect(app:error()).to_be(nil)
 end)
+
+test("Bot main chat pins tickets between the transcript and composer", function()
+	local app = open()
+	local function check_position()
+		local tree = app:tree()
+		local function edges(label: string): (number, number)
+			for line in tree:gmatch("[^\n]+") do
+				if line:find(label, 1, true) then
+					local y, h = line:match(" %-?%d+,(%-?%d+) %d+x(%d+)")
+					local top = assert(tonumber(y))
+					return top, top + assert(tonumber(h))
+				end
+			end
+			error(`missing {label}`)
+		end
+		local _, bottom = edges("#transcript")
+		local top = edges("3 tickets opened · 1 running")
+		local _, last = edges("Open tk-26")
+		local dock = edges("#chat-composer")
+		assert(bottom <= top and last <= dock and dock - last < 16, `list {bottom}, tickets {top}–{last}, composer {dock}`)
+	end
+	check_position()
+	app:resize(800, 600)
+	app:frames(40)
+	check_position()
+	expect(app:error()).to_be(nil)
+end)
