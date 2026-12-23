@@ -45,13 +45,14 @@ pub const NIA_VERSION: &str = env!("NIA_VERSION");
 pub const NEVER_TEMPLATED: &[&str] = &["screens/plugins/", "screens/templates/", "account/", ".luaurc"];
 
 /// What of `ui/` isn't the main window's interface: the gallery and its
-/// demos, tests and their fixtures, the intro, the consent windows (each
+/// demos, tests and their fixtures, the intro, editor and consent windows (each
 /// its own host, always Nia's own), and the official templates' files
 /// (`official`: each installed as a template of its own).
 fn not_the_app(rel: &str) -> bool {
     let first = rel.split('/').next().unwrap_or(rel);
     matches!(first, "demos" | "tests" | ".zgx") || super::official::source_file(rel)
-        || matches!(rel, "gallery.luau" | "intro.luau" | "consent.luau" | "template_consent.luau")
+        || matches!(rel, "gallery.luau" | "intro.luau" | "consent.luau" | "template_consent.luau"
+            | "theme_editor.luau" | "screens/themes/editor.luau")
         || (!rel.contains('/') && rel.ends_with("_fixture.luau"))
 }
 

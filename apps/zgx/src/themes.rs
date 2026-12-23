@@ -8,7 +8,8 @@
 //! ```text
 //! shared  themes.library   { state, list = { Palette… }, entries = { Entry… }, chosen = { light?, dark? }, warning? }
 //!         Entry            { id, name, source = "builtin" | "template" | "imported", variants = { id… },
-//!                            template? (its id), status? = { ok, message? } }
+//!                            template? (its id), made? (from palettes), status? = { ok, message? } }
+//! invoke  themes.edit      open the colour editor; its draft lives in themes.preview
 //! call    themes.import    path → { entry, variants = { id… }, skipped = { "name: why"… } }, or its error
 //! invoke  themes.remove    entry id (a slot it fills is let go)
 //! call    themes.rename    { id, name }
@@ -20,6 +21,8 @@
 //! changes restyles the window in place. The templates' own themes come
 //! from the templates' bridge as they change (`set_templates`), read with
 //! its cache.
+
+mod editor;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -88,7 +91,24 @@ fn said(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+fn create_copy(dir: &std::path::Path, draft: &serde_json::Value) -> Result<catalog::Saved, String> {
+    let name = draft["name"].as_str().unwrap_or_default();
+    catalog::create(dir, name, draft.get("light"), draft.get("dark")).map_err(said)
+}
+
+fn save_and_apply(dir: &std::path::Path, draft: &serde_json::Value) -> Result<catalog::Saved, String> {
+    let saved = create_copy(dir, draft)?;
+    if let Err(error) = catalog::choose(dir, &json!(saved.variants)) {
+        // The choice is written atomically. Remove only this new entry on
+        // failure, so retrying never produces a second copy.
+        catalog::remove(dir, &saved.id).map_err(said)?;
+        return Err(said(error));
+    }
+    Ok(saved)
+}
+
+pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+    editor::install(cx, host);
     let shared = Rc::new(host.shared("themes.library", Value::record([("state", Value::from("loading"))])));
     LIBRARY.with(|l| *l.borrow_mut() = Some(shared));
     publish();
@@ -317,6 +337,166 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_draft_keeps_the_authored_colours_and_leaves_the_window_alone() {
+        let dir = data("editor");
+        let base = find_builtin("nia").unwrap();
+        let before = choice_of(&base);
+        save_choice(&dir, &before).unwrap();
+        let mut draft = slots_of(&base);
+        draft["name"] = json!("潮汐");
+        draft["dark"]["text"] = json!("#10101080");
+        draft["light"]["ansi"][4] = json!("#036579");
+        let payload = crate::plugins::value_json(&json_value(&draft));
+        let saved = create_copy(&dir, &payload).unwrap();
+        assert_eq!(chosen(&dir), before);
+        let listed = describe(&library(&dir), &[], &before, None);
+        let entries = listed["entries"].as_array().unwrap();
+        let entry = entries.iter().find(|e| e["id"] == saved.id).unwrap();
+        assert_eq!(entry["made"], true);
+        assert_eq!(entry["name"], "潮汐");
+        let variants = listed["list"].as_array().unwrap();
+        for kind in ["light", "dark"] {
+            let copy = variants.iter().find(|p| p["id"] == saved.variants[kind]).unwrap();
+            for role in ["text", "ansi", "syntax", "terminal"] {
+                assert_eq!(copy[role], draft[kind][role]);
+            }
+        }
+        draft["dark"]["text"] = json!("invalid");
+        assert!(create_copy(&dir, &draft).is_err());
+        assert_eq!(library(&dir).entries.len(), 1);
+    }
+
+    #[test]
+    fn applying_just_one_scheme_leaves_the_other_alone_and_rolls_back_on_failure() {
+        let dir = data("editor-apply");
+        let before = choice_of(&find_builtin("github").unwrap());
+        save_choice(&dir, &before).unwrap();
+        let mut draft = slots_of(&find_builtin("dracula").unwrap());
+        draft["name"] = json!("Twilight");
+        let applied = save_and_apply(&dir, &draft).unwrap();
+        let after = chosen(&dir);
+        assert_eq!(after.light, before.light);
+        assert_eq!(after.dark.as_ref(), applied.variants.get("dark"));
+        draft["dark"]["accent"] = json!("invalid");
+        assert!(save_and_apply(&dir, &draft).is_err());
+        assert_eq!(chosen(&dir), after);
+        assert_eq!(library(&dir).entries.len(), 1);
+
+        // Simulate a choice file that can't be replaced.
+        let blocked = data("editor-blocked");
+        std::fs::create_dir_all(blocked.join(catalog::CHOICE_FILE)).unwrap();
+        draft["dark"]["accent"] = json!("#beeda0");
+        assert!(save_and_apply(&blocked, &draft).is_err());
+        assert!(library(&blocked).entries.is_empty());
+    }
+
+    #[test]
+    fn a_saved_nia_draft_keeps_the_native_tokens_except_the_edits() {
+        let dir = data("editor-defaults");
+        let rig = Rig::new();
+        let shared = rig.app.host.shared("themes.library", Value::Nil);
+        shared.set(json_value(&catalog::describe_dir(&dir)));
+        let mut draft = slots_of(&find_builtin("nia").unwrap());
+        draft["name"] = json!("Still Nia");
+        for kind in ["light", "dark"] {
+            draft[kind]["id"] = json!("draft");
+            draft[kind]["inheritNia"] = json!(true);
+        }
+        let saved = save_and_apply(&dir, &draft).unwrap();
+        let listed = catalog::describe_dir(&dir);
+        shared.set(json_value(&listed));
+        for kind in ["light", "dark"] {
+            let native = rig.wear(&json!({}), kind);
+            let asked = &native["asked"];
+            let listed = listed["list"].as_array().unwrap();
+            let p = listed.iter().find(|p| p["id"] == saved.variants[kind]).unwrap();
+            assert_eq!(p["inheritNia"], true);
+            for (token, field) in [("nia.window", "background"), ("accent", "accent"), ("text.primary", "text")] {
+                assert!(same(asked[token].as_str().unwrap(), p[field].as_str().unwrap()), "{kind}: {token}");
+            }
+            assert_eq!(rig.wear(&draft, kind)["asked"], *asked);
+            assert_eq!(rig.wear(&json!({kind: p}), kind)["asked"], *asked);
+            let mut edited = draft.clone();
+            edited[kind]["accent"] = json!(if kind == "dark" { "#abdeff" } else { "#305060" });
+            let recoloured = rig.wear(&edited, kind);
+            assert_ne!(recoloured["asked"]["accent"], asked["accent"]);
+            for role in ["nia.window", "glass.tint", "nia.composer.solid", "text.secondary", "nia.syntax.keyword"] {
+                assert_eq!(recoloured["asked"][role], asked[role], "{kind}: {role}");
+            }
+        }
+    }
+
+    #[test]
+    fn native_editor_script_updates_a_separate_owner_and_cancels_without_writing() {
+        let owner = TestApp::new(|runtime| ScriptHost::new(runtime, ui().join("themes_fixture.luau")));
+        owner.frames(5);
+        let dir = data("two-hosts");
+        owner.host.shared("themes.library", Value::Nil).set(json_value(&catalog::describe_dir(&dir)));
+        assert!(owner.host.run_command("scheme_dark"));
+        let read = || {
+            owner.frames(6);
+            assert!(owner.host.run_command("read"));
+            owner.frames(2);
+            owner.host.states().into_iter().find(|(key, _)| key == "worn").map(|(_, v)| text(&v)).unwrap()
+        };
+        let before = read();
+        let slots = slots_of(&find_builtin("nia").unwrap());
+        let seed = json!({
+            "slots": slots, "defaults": slots, "kind": "dark", "locale": "en", "name": "My colours", "preset": false,
+        });
+        let preview = owner.host.shared("themes.preview", Value::Nil);
+        let mut editor = TestApp::new(move |runtime| {
+            let host = ScriptHost::new(runtime, ui().join("theme_editor.luau"));
+            host.shared("themes.editor", json_value(&seed));
+            let send = preview.clone();
+            crate::plugins::app_action(&host, "themes.preview", move |v| { send.set(v); });
+            crate::plugins::app_action(&host, "close", move |_| { preview.set(Value::Nil); });
+            host
+        });
+        editor.ui.scene.borrow_mut().resize(532., 458.);
+        editor.frames(10);
+        assert_eq!(read(), before);
+        assert!(editor.find("#theme-editor").is_some());
+        editor.click("#editor-background");
+        let field = "role:textbox \"Hex colour\"";
+        editor.fill(field, "#183050");
+        assert!(read().contains("theme-dark #183050"));
+        editor.fill(field, "#12");
+        assert!(read().contains("theme-dark #183050"));
+        editor.click("role:radio \"Light\"");
+        editor.fill(field, "#efeadd");
+        assert!(read().contains("theme-light #efeadd"));
+        editor.click("role:switch \"Live preview in main window\"");
+        assert_eq!(read(), before);
+        editor.click("role:switch \"Live preview in main window\"");
+        assert!(read().contains("theme-light #efeadd"));
+        editor.keys("escape");
+        assert_eq!(read(), before);
+        assert!(library(&dir).entries.is_empty());
+    }
+
+    #[test]
+    fn a_custom_terminal_can_have_a_light_background_in_a_dark_window() {
+        let mut slots = slots_of(&find_builtin("gruvbox").unwrap());
+        slots["dark"]["terminal"] = json!("#ffffff");
+        let report = Rig::new().wear(&slots, "dark");
+        let resolved = &report["resolved"];
+        let bg = color(&resolved["terminal.background"]);
+        assert!(same(resolved["terminal.background"].as_str().unwrap(), "#ffffff"));
+        assert_eq!(resolved["nia.terminal.pane"], resolved["terminal.background"]);
+        assert!(color(&resolved["terminal.foreground"]).contrast(bg) >= 4.49);
+        assert!(color(&resolved["terminal.cursor"]).contrast(bg) >= 2.99);
+        let source = Palette::from_json(&slots["dark"], "dark").unwrap();
+        for fix in legibility(&source, "dark").iter().filter(|f| f.role.starts_with("terminal.")) {
+            assert!(same(resolved[&fix.role].as_str().unwrap(), &fix.to), "{}", fix.role);
+        }
+        for n in 0..16 {
+            let min = if n == 0 || n == 8 { 2.99 } else { 4.49 };
+            assert!(color(&resolved[format!("terminal.ansi.{n}")]).contrast(bg) >= min);
+        }
+    }
+
+    #[test]
     fn every_theme_sets_every_role_and_reads() {
         let rig = Rig::new();
         let mut worn = 0;
@@ -358,6 +538,12 @@ mod tests {
                 // Legible: on the window and on a menu.
                 let window = color(&resolved["nia.window"]);
                 let menu = color(&resolved["nia.menu.solid"]);
+                assert_eq!(resolved["nia.diff.sticky.solid"], resolved["nia.window"]);
+                assert_eq!(resolved["nia.status.woke"], resolved["nia.tone.warning.ink"]);
+                if kind == "light" {
+                    assert_eq!(resolved["nia.solid.secondary"], resolved["text.secondary"]);
+                    assert_eq!(resolved["nia.solid.tertiary"], resolved["text.tertiary"]);
+                }
                 let mut check = |role: &str, on: Color, min: f32| {
                     let c = color(&resolved[role]).contrast(on);
                     if c < min - 0.01 {
