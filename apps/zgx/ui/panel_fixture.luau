@@ -440,6 +440,7 @@ ui.command {
 -- terminal's, then a browser's, as the shell asks them).
 local found = ui.state("test_find_in_browser", "")
 local found_terminal = ui.state("test_find_in_terminal", "")
+local found_files = ui.state("test_find_in_files", "")
 ui.command {
 	id = "test.find",
 	title = "Find",
@@ -450,6 +451,15 @@ ui.command {
 			return
 		end
 		found:set(tostring(Panel.find_in_browser()))
+	end,
+}
+-- The panel's ⌘F in a file tab: the editor's find, the tree's filter, or
+-- nothing, as it answers (never the chat's find).
+ui.command {
+	id = "test.find_files",
+	title = "Find in Files",
+	run = function()
+		found_files:set(tostring(Panel.find_in_files()))
 	end,
 }
 -- A web link from a chat, opened in its session's panel (Panel.open_url).
