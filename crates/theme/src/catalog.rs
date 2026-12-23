@@ -71,6 +71,8 @@ const LABELS: [&str; 4] = ["id", "name", "kind", "entry"];
 /// A scheme's colours, as the window wears them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
+    /// Preserve the default theme's treatments for unchanged colours.
+    pub inherit_nia: bool,
     /// The window.
     pub background: Color,
     /// Raised things: a chip, a selected row, a menu's lift.
@@ -98,6 +100,7 @@ impl Palette {
     pub fn of(variant: &ThemeVariant) -> Self {
         let c = &variant.colors;
         Self {
+            inherit_nia: variant.inherit_nia,
             background: c.background,
             raised: c.raised,
             text: c.text,
@@ -127,6 +130,7 @@ impl Palette {
             let known = REQUIRED.contains(&key.as_str())
                 || OPTIONAL.contains(&key.as_str())
                 || LABELS.contains(&key.as_str())
+                || key == "inheritNia"
                 || key == "syntax"
                 || key == "ansi";
             if !known {
@@ -137,6 +141,14 @@ impl Palette {
                 ));
             }
         }
+        let inherit_nia = match map.get("inheritNia") {
+            None => false,
+            Some(Json::Bool(value)) => *value,
+            Some(_) => {
+                errors.push(format!("`{at}.inheritNia` must be true or false."));
+                false
+            }
+        };
         let mut colour = |key: &str, value: Option<&Json>, required: bool| -> Option<Color> {
             match value {
                 None | Some(Json::Null) if !required => None,
@@ -191,6 +203,7 @@ impl Palette {
         }
         let c = |i: usize| required[i].expect("checked");
         Ok(Self {
+            inherit_nia,
             background: c(0),
             raised: c(1),
             text: c(2),
@@ -214,6 +227,9 @@ impl Palette {
     pub fn to_json(&self, labels: Option<(&str, &str, &str, &str)>) -> Json {
         let hex = |c: Color| json!(c.to_string());
         let mut out = Map::new();
+        if self.inherit_nia {
+            out.insert("inheritNia".into(), Json::Bool(true));
+        }
         if let Some((id, name, kind, entry)) = labels {
             out.insert("id".into(), json!(id));
             out.insert("name".into(), json!(name));
@@ -283,6 +299,7 @@ impl Palette {
         ]);
         let encoded = self.to_json(None).to_string();
         ThemeVariant {
+            inherit_nia: self.inherit_nia,
             id: id.into(),
             family_id: family_id.into(),
             name: name.into(),
@@ -419,14 +436,21 @@ pub fn legibility(palette: &Palette, scheme: &str) -> Vec<Fix> {
     let surfaces = [bg.clone(), shell, card.clone(), menu];
     let code = [bg.clone(), card];
     let window = [bg.clone()];
-    fix("text.primary", &hex(palette.text), &surfaces, 4.5);
+    let text = fix("text.primary", &hex(palette.text), &surfaces, 4.5);
     fix("text.secondary", &hex(palette.muted), &surfaces, 4.5);
     fix("text.tertiary", &hex(palette.faint), &surfaces, 3.0);
+    let terminal = palette.terminal.map(|c| [hex(c)]);
+    if let Some(under) = &terminal {
+        fix("terminal.foreground", &text, under, 4.5);
+    }
     let ansi = palette.ansi;
     let info = ansi.map(|a| a[if dark { 12 } else { 4 }]).unwrap_or(palette.accent);
     for (tone, c) in [("accent", palette.accent), ("danger", palette.danger), ("warning", palette.warning), ("success", palette.success), ("info", info)] {
         let filled = fix(tone, &hex(c), &window, 3.0);
         fix(&format!("{tone} ink"), &filled, &surfaces, 4.5);
+        if let ("accent", Some(under)) = (tone, &terminal) {
+            fix("terminal.cursor", &filled, under, 3.0);
+        }
     }
     const FIRST: [&str; 11] = ["comment", "keyword", "string", "number", "type", "function", "property", "variable", "punctuation", "tag", "attribute"];
     for (i, name) in FIRST.iter().enumerate() {
@@ -443,7 +467,15 @@ pub fn legibility(palette: &Palette, scheme: &str) -> Vec<Fix> {
         // black on dark, white and bright white on light), else 4.5:1.
         for (n, c) in ansi.iter().enumerate() {
             let dim = if dark { n == 0 || n == 8 } else { n == 7 || n == 15 };
-            fix(&format!("terminal.ansi.{n}"), &hex(*c), &surfaces, if dim { 3.0 } else { 4.5 });
+            let min = if dim { 3.0 } else { 4.5 };
+            let color = hex(*c);
+            // An independently coloured terminal can have the opposite
+            // polarity. In that case prefer the surface under its glyphs.
+            let under = match &terminal {
+                Some(bg) if contrast(&ensure(&color, &surfaces, min), &bg[0]) < min => bg.as_slice(),
+                _ => surfaces.as_slice(),
+            };
+            fix(&format!("terminal.ansi.{n}"), &color, under, min);
         }
     }
     fixes
@@ -703,6 +735,7 @@ pub fn describe(library: &CustomThemeLibrary, templates: &[TemplateTheme], choic
             "id": entry.id,
             "name": entry.name,
             "source": "imported",
+            "made": entry.family.variants.iter().all(|v| v.source.format == "nia-palette"),
             "status": status,
             "variants": entry.family.variants.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
         }));

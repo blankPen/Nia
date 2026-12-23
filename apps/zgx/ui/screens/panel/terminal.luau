@@ -313,6 +313,7 @@ M.Terminal = ui.component(function(props: Props): Node
 				px = "$space.2",
 				pt = "$space.2",
 				relative = true,
+				bg = "$nia.terminal.pane",
 				api.view {
 					term = term,
 					label = ui.t("panel.terminal.label"),

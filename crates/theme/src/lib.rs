@@ -479,6 +479,10 @@ pub struct TerminalPalette {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeVariant {
+    /// A personal palette edited from Nia keeps its hand-tuned treatments
+    /// wherever the corresponding colours are unchanged. Absent in older libraries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherit_nia: bool,
     pub id: String,
     pub family_id: String,
     pub name: String,

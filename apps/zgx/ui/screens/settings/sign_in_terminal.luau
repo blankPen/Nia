@@ -83,6 +83,7 @@ local Terminal = ui.component(function(props: { who: Who, key: string, on_termin
 				grow = 1,
 				min_h = 0,
 				p = "$space.2",
+				bg = "$nia.terminal.pane",
 				api.view {
 					term = term,
 					label = ui.t("settings.providers.add.terminal.label", { name = w.name }),
