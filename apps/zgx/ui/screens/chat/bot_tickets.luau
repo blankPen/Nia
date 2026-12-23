@@ -21,7 +21,7 @@ local function ticket_state(status: string): (any, string, string)
 	return "waiting", "waiting", "chat.session.bot_tickets.todo_detail"
 end
 
-function M.view(chat_id: () -> string?): Node
+function M.view(chat_id: () -> string?, foot: () -> number): (Node, () -> boolean)
 	local rows = ui.computed(function(): { Delegation.Row }
 		local bot = Bots.for_chat(chat_id())
 		if not bot then
@@ -76,9 +76,14 @@ function M.view(chat_id: () -> string?): Node
 			route.open_session(chat)
 		end,
 	}
-	return ui.show(function(): boolean
+	local function visible(): boolean
 		return count:get() > 0
-	end, ui.row {
+	end
+	return ui.show(visible, ui.row {
+		shrink = 0,
+		pb = function(): any
+			return ui.raw(foot(), "the docked composer below the ticket group")
+		end,
 		w_full = true,
 		justify = "center",
 		ui.column {
@@ -88,7 +93,7 @@ function M.view(chat_id: () -> string?): Node
 			end,
 			delegation,
 		},
-	})
+	}), visible
 end
 
 return M

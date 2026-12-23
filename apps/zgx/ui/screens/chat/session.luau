@@ -377,6 +377,7 @@ local function Session(id: Id?): Node
 					fill = true,
 				}
 			end
+			local tickets, has_tickets = BotTickets.view(which, room.foot)
 			return ui.column {
 				hook = "chat.transcript",
 				w_full = true,
@@ -454,12 +455,6 @@ local function Session(id: Id?): Node
 					min_h = 0,
 					-- (The find bar floats over its top end.)
 					relative = true,
-					BotTickets.view(which),
-					ui.column {
-						w_full = true,
-						grow = 1,
-						min_h = 0,
-						relative = true,
 					-- One for every session shown: its rows are each session's
 					-- (`shown`, which the switch sets with its place), a chat
 					-- switched to opening where it was left, or at its latest;
@@ -485,10 +480,14 @@ local function Session(id: Id?): Node
 						was_at_end = function(id: string): boolean?
 							return if entering and entering.id == id then entering.at_end else nil
 						end,
-						-- Under the docked composer: the conversation runs
-						-- behind it, its end held clear of it.
-						foot = room.foot,
-						foot_target = room.foot_target,
+						-- When tickets sit below the list, they already reserve
+						-- the composer's height.
+						foot = function(): number
+							return if has_tickets() then 0 else room.foot()
+						end,
+						foot_target = function(): number
+							return if has_tickets() then 0 else (room.foot_target or room.foot)()
+						end,
 						-- (Its pair with the window's composer: shared's
 						-- `pill_width_of`.)
 						beside = function(): number?
@@ -543,8 +542,8 @@ local function Session(id: Id?): Node
 						find = Find.marks(),
 					},
 					Find.Bar(),
-					},
 				},
+				tickets,
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
 		lanes.Overlay(),
