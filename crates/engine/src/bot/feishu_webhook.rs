@@ -5,11 +5,36 @@
 //! handles HTTP framing and acknowledgement.
 
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::{BotDeps, feishu};
+
+async fn process_event(
+    deps: &BotDeps,
+    payload: &serde_json::Value,
+    forced_binding_id: &str,
+) -> Result<(), super::channel_host::ChannelError> {
+    let binding_id = if forced_binding_id.is_empty() {
+        feishu::resolve_binding_id(&deps.bot.store(), payload)?
+    } else {
+        forced_binding_id.to_owned()
+    };
+    match feishu::ingest_message(&deps.bot.store(), &binding_id, payload)? {
+        Some(event) => match feishu::forward_to_bot(deps, &event) {
+            Ok(()) => {
+                let _ = deps.bot.store().finish_inbound_event(&event.event_id, "processed", None);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = deps.bot.store().finish_inbound_event(&event.event_id, "failed", Some(&error.to_string()));
+                Err(error)
+            }
+        },
+        None => Ok(()),
+    }
+}
 
 pub async fn serve(
     listener: TcpListener,
@@ -59,24 +84,9 @@ pub async fn serve(
                     let response = match feishu::webhook_challenge(&payload, &token) {
                         Ok(Some(challenge)) => http_response(200, &challenge.to_string()),
                         Ok(None) => {
-                            let selected_binding = if binding_id.is_empty() {
-                                feishu::resolve_binding_id(&deps.bot.store(), &payload)
-                            } else {
-                                Ok(binding_id.clone())
-                            };
-                            match selected_binding.and_then(|binding| feishu::ingest_message(&deps.bot.store(), &binding, &payload)) {
-                            Ok(Some(event)) => match feishu::forward_to_bot(&deps, &event) {
-                                Ok(()) => {
-                                    let _ = deps.bot.store().finish_inbound_event(&event.event_id, "processed", None);
-                                    http_response(200, "{\"ok\":true}")
-                                }
-                                Err(error) => {
-                                    let _ = deps.bot.store().finish_inbound_event(&event.event_id, "failed", Some(&error.to_string()));
-                                    http_response(500, "{\"ok\":false}")
-                                }
-                            },
-                            Ok(None) => http_response(200, "{\"ok\":true}"),
-                            Err(_) => http_response(400, "{\"ok\":false}"),
+                            match process_event(&deps, &payload, &binding_id).await {
+                                Ok(()) => http_response(200, "{\"ok\":true}"),
+                                Err(_) => http_response(400, "{\"ok\":false}"),
                             }
                         }
                         Err(_) => http_response(401, "{\"ok\":false}"),
@@ -86,6 +96,60 @@ pub async fn serve(
             }
         }
     }
+}
+
+/// Consume the same normalized events as router-agent through lark-cli. The
+/// CLI owns app credentials, authorization and the event bus, so Nia does not
+/// need a tenant key or a public Feishu webhook listener.
+pub fn spawn_from_lark_cli(deps: BotDeps, cancel: CancellationToken) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut backoff = std::time::Duration::from_secs(5);
+        loop {
+            if cancel.is_cancelled() { break; }
+            let child = tokio::process::Command::new("lark-cli")
+                .args(["event", "consume", "im.message.receive_v1", "--as", "bot", "--quiet"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .stdin(std::process::Stdio::piped())
+                .spawn();
+            let Ok(mut child) = child else {
+                tracing::warn!(target: "nia::bot", "lark-cli not found, Feishu event consumer will retry");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
+                continue;
+            };
+            backoff = std::time::Duration::from_secs(5);
+            let Some(stdout) = child.stdout.take() else { break; };
+            let mut lines = tokio::io::BufReader::new(stdout).lines();
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        let _ = child.kill().await;
+                        return;
+                    }
+                    line = lines.next_line() => match line {
+                        Ok(Some(line)) if !line.trim().is_empty() => {
+                            match serde_json::from_str::<serde_json::Value>(&line) {
+                                Ok(payload) => {
+                                    if let Err(error) = process_event(&deps, &payload, "").await {
+                                        tracing::debug!(target: "nia::bot", %error, "Feishu event was not admitted");
+                                    }
+                                }
+                                Err(error) => tracing::warn!(target: "nia::bot", %error, "invalid lark-cli event JSON"),
+                            }
+                        }
+                        Ok(Some(_)) => {}
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+            }
+            let _ = child.wait().await;
+            if !cancel.is_cancelled() {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
+            }
+        }
+    })
 }
 
 /// Start the optional loopback listener when deployment explicitly provides

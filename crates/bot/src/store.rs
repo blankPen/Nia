@@ -1454,13 +1454,16 @@ impl BotStore {
         self.with(|conn| {
             conn.execute(
                 "INSERT INTO channel_bindings
-                 (id, bot_id, channel, tenant_id, conversation_id, mode, enabled,
+                 (id, bot_id, channel, tenant_id, conversation_id, app_id, app_secret, credentials_configured, mode, enabled,
                   allowed_users, admin_users, default_project, default_branch,
                   notify_progress, notify_delivery, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17)
                  ON CONFLICT(id) DO UPDATE SET
                    bot_id=excluded.bot_id, channel=excluded.channel,
                    tenant_id=excluded.tenant_id, conversation_id=excluded.conversation_id,
+                   app_id=COALESCE(excluded.app_id, channel_bindings.app_id),
+                   app_secret=COALESCE(excluded.app_secret, channel_bindings.app_secret),
+                   credentials_configured=CASE WHEN excluded.app_secret IS NOT NULL THEN 1 ELSE channel_bindings.credentials_configured END,
                    mode=excluded.mode, enabled=excluded.enabled,
                    allowed_users=excluded.allowed_users, admin_users=excluded.admin_users,
                    default_project=excluded.default_project, default_branch=excluded.default_branch,
@@ -1472,6 +1475,9 @@ impl BotStore {
                     binding.channel.as_str(),
                     binding.tenant_id,
                     binding.conversation_id,
+                    binding.app_id,
+                    binding.app_secret,
+                    binding.credentials_configured,
                     binding.mode.as_str(),
                     binding.enabled,
                     allowed,
@@ -1489,16 +1495,16 @@ impl BotStore {
 
     pub fn channel_bindings(&self, bot_id: &str) -> Result<Vec<crate::channel::ChannelBinding>> {
         self.with(|conn| {
-            let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings WHERE bot_id = ?1 ORDER BY id")?;
+            let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, app_id, app_secret, credentials_configured, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings WHERE bot_id = ?1 ORDER BY id")?;
             let rows = statement.query_map([bot_id], |row| {
                 let channel: String = row.get(2)?;
-                let mode: String = row.get(5)?;
+                let mode: String = row.get(8)?;
                 let parse = |error: String| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, error.into());
                 let channel = match channel.as_str() { "feishu" => crate::channel::ChannelKind::Feishu, _ => return Err(parse("unknown channel".into())) };
                 let mode = match mode.as_str() { "mention" => crate::channel::ChannelMode::Mention, "all" => crate::channel::ChannelMode::All, "direct" => crate::channel::ChannelMode::Direct, _ => return Err(parse("unknown mode".into())) };
-                let allowed: String = row.get(7)?;
-                let admins: String = row.get(8)?;
-                Ok(crate::channel::ChannelBinding { id: row.get(0)?, bot_id: row.get(1)?, channel, tenant_id: row.get(3)?, conversation_id: row.get(4)?, mode, enabled: row.get(6)?, allowed_users: serde_json::from_str(&allowed).unwrap_or_default(), admin_users: serde_json::from_str(&admins).unwrap_or_default(), default_project: row.get(9)?, default_branch: row.get(10)?, notify_progress: row.get(11)?, notify_delivery: row.get(12)?, created_at: timestamp(row.get(13)?), updated_at: timestamp(row.get(14)?) })
+                let allowed: String = row.get(10)?;
+                let admins: String = row.get(11)?;
+                Ok(crate::channel::ChannelBinding { id: row.get(0)?, bot_id: row.get(1)?, channel, tenant_id: row.get(3)?, conversation_id: row.get(4)?, app_id: row.get(5)?, app_secret: row.get(6)?, credentials_configured: row.get(7)?, mode, enabled: row.get(9)?, allowed_users: serde_json::from_str(&allowed).unwrap_or_default(), admin_users: serde_json::from_str(&admins).unwrap_or_default(), default_project: row.get(12)?, default_branch: row.get(13)?, notify_progress: row.get(14)?, notify_delivery: row.get(15)?, created_at: timestamp(row.get(16)?), updated_at: timestamp(row.get(17)?) })
             })?;
             Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
         })
@@ -1506,16 +1512,16 @@ impl BotStore {
 
     pub fn all_channel_bindings(&self) -> Result<Vec<crate::channel::ChannelBinding>> {
         self.with(|conn| {
-            let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings ORDER BY id")?;
+            let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, app_id, app_secret, credentials_configured, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings ORDER BY id")?;
             let rows = statement.query_map([], |row| {
                 let channel: String = row.get(2)?;
-                let mode: String = row.get(5)?;
+                let mode: String = row.get(8)?;
                 let parse = |error: String| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, error.into());
                 let channel = match channel.as_str() { "feishu" => crate::channel::ChannelKind::Feishu, _ => return Err(parse("unknown channel".into())) };
                 let mode = match mode.as_str() { "mention" => crate::channel::ChannelMode::Mention, "all" => crate::channel::ChannelMode::All, "direct" => crate::channel::ChannelMode::Direct, _ => return Err(parse("unknown mode".into())) };
-                let allowed: String = row.get(7)?;
-                let admins: String = row.get(8)?;
-                Ok(crate::channel::ChannelBinding { id: row.get(0)?, bot_id: row.get(1)?, channel, tenant_id: row.get(3)?, conversation_id: row.get(4)?, mode, enabled: row.get(6)?, allowed_users: serde_json::from_str(&allowed).unwrap_or_default(), admin_users: serde_json::from_str(&admins).unwrap_or_default(), default_project: row.get(9)?, default_branch: row.get(10)?, notify_progress: row.get(11)?, notify_delivery: row.get(12)?, created_at: timestamp(row.get(13)?), updated_at: timestamp(row.get(14)?) })
+                let allowed: String = row.get(10)?;
+                let admins: String = row.get(11)?;
+                Ok(crate::channel::ChannelBinding { id: row.get(0)?, bot_id: row.get(1)?, channel, tenant_id: row.get(3)?, conversation_id: row.get(4)?, app_id: row.get(5)?, app_secret: row.get(6)?, credentials_configured: row.get(7)?, mode, enabled: row.get(9)?, allowed_users: serde_json::from_str(&allowed).unwrap_or_default(), admin_users: serde_json::from_str(&admins).unwrap_or_default(), default_project: row.get(12)?, default_branch: row.get(13)?, notify_progress: row.get(14)?, notify_delivery: row.get(15)?, created_at: timestamp(row.get(16)?), updated_at: timestamp(row.get(17)?) })
             })?;
             Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
         })
@@ -1541,16 +1547,16 @@ impl BotStore {
 
     pub fn channel_binding(&self, binding_id: &str) -> Result<Option<crate::channel::ChannelBinding>> {
         self.with(|conn| {
-            let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings WHERE id = ?1")?;
+            let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, app_id, app_secret, credentials_configured, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings WHERE id = ?1")?;
             Ok(statement.query_row([binding_id], |row| {
                 let channel: String = row.get(2)?;
-                let mode: String = row.get(5)?;
+                let mode: String = row.get(8)?;
                 let parse = |error: String| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, error.into());
                 let channel = match channel.as_str() { "feishu" => crate::channel::ChannelKind::Feishu, _ => return Err(parse("unknown channel".into())) };
                 let mode = match mode.as_str() { "mention" => crate::channel::ChannelMode::Mention, "all" => crate::channel::ChannelMode::All, "direct" => crate::channel::ChannelMode::Direct, _ => return Err(parse("unknown mode".into())) };
-                let allowed: String = row.get(7)?;
-                let admins: String = row.get(8)?;
-                Ok(crate::channel::ChannelBinding { id: row.get(0)?, bot_id: row.get(1)?, channel, tenant_id: row.get(3)?, conversation_id: row.get(4)?, mode, enabled: row.get(6)?, allowed_users: serde_json::from_str(&allowed).unwrap_or_default(), admin_users: serde_json::from_str(&admins).unwrap_or_default(), default_project: row.get(9)?, default_branch: row.get(10)?, notify_progress: row.get(11)?, notify_delivery: row.get(12)?, created_at: timestamp(row.get(13)?), updated_at: timestamp(row.get(14)?) })
+                let allowed: String = row.get(10)?;
+                let admins: String = row.get(11)?;
+                Ok(crate::channel::ChannelBinding { id: row.get(0)?, bot_id: row.get(1)?, channel, tenant_id: row.get(3)?, conversation_id: row.get(4)?, app_id: row.get(5)?, app_secret: row.get(6)?, credentials_configured: row.get(7)?, mode, enabled: row.get(9)?, allowed_users: serde_json::from_str(&allowed).unwrap_or_default(), admin_users: serde_json::from_str(&admins).unwrap_or_default(), default_project: row.get(12)?, default_branch: row.get(13)?, notify_progress: row.get(14)?, notify_delivery: row.get(15)?, created_at: timestamp(row.get(16)?), updated_at: timestamp(row.get(17)?) })
             }).optional()?)
         })
     }
@@ -1613,7 +1619,7 @@ impl BotStore {
     /// Check binding admission without touching the LLM or creating a ticket.
     pub fn admits_inbound_event(&self, event: &crate::channel::InboundEvent) -> Result<bool> {
         Ok(self.channel_binding(&event.binding_id)?.is_some_and(|binding| {
-            binding.conversation_id == event.reply_target.conversation_id
+            (binding.conversation_id.is_empty() || binding.conversation_id == event.reply_target.conversation_id)
                 && event.tenant_id.as_deref().is_none_or(|tenant| tenant == binding.tenant_id)
                 && binding.admits(event)
         }))
@@ -1933,6 +1939,9 @@ fn prepare(conn: &Connection) -> Result<()> {
             channel TEXT NOT NULL,
             tenant_id TEXT NOT NULL,
             conversation_id TEXT NOT NULL,
+            app_id TEXT,
+            app_secret TEXT,
+            credentials_configured INTEGER NOT NULL DEFAULT 0,
             mode TEXT NOT NULL DEFAULT 'mention',
             enabled INTEGER NOT NULL DEFAULT 1,
             allowed_users TEXT NOT NULL DEFAULT '[]',
@@ -2010,6 +2019,26 @@ fn prepare(conn: &Connection) -> Result<()> {
     ensure_bot_avatar_column(conn)?;
     ensure_bot_context_rotate_column(conn)?;
     ensure_outbox_claim_columns(conn)?;
+    ensure_channel_credential_columns(conn)?;
+    Ok(())
+}
+
+fn ensure_channel_credential_columns(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(channel_bindings)")?;
+        statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    if !columns.iter().any(|name| name == "app_id") {
+        conn.execute("ALTER TABLE channel_bindings ADD COLUMN app_id TEXT", [])?;
+    }
+    if !columns.iter().any(|name| name == "app_secret") {
+        conn.execute("ALTER TABLE channel_bindings ADD COLUMN app_secret TEXT", [])?;
+    }
+    if !columns.iter().any(|name| name == "credentials_configured") {
+        conn.execute("ALTER TABLE channel_bindings ADD COLUMN credentials_configured INTEGER NOT NULL DEFAULT 0", [])?;
+    }
     Ok(())
 }
 
@@ -3307,6 +3336,60 @@ mod tests {
     }
 
     #[test]
+    fn a_pre_channel_credentials_ledger_opens_without_migration() {
+        let path = std::env::temp_dir().join(format!(
+            "nia-bot-old-channel-ledger-{}.sqlite3",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            // The channel table before per-binding Feishu credentials existed.
+            conn.execute_batch(
+                "CREATE TABLE channel_bindings (
+                    id TEXT PRIMARY KEY,
+                    bot_id TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'mention',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    allowed_users TEXT NOT NULL DEFAULT '[]',
+                    admin_users TEXT NOT NULL DEFAULT '[]',
+                    default_project TEXT,
+                    default_branch TEXT,
+                    notify_progress INTEGER NOT NULL DEFAULT 1,
+                    notify_delivery INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE (channel, tenant_id, conversation_id)
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO channel_bindings (id, bot_id, channel, tenant_id, conversation_id, created_at, updated_at)
+                 VALUES ('binding', 'bot', 'feishu', 'tenant', 'chat', 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = BotStore::open(&path).unwrap();
+        let old = store.channel_binding("binding").unwrap().unwrap();
+        assert_eq!(old.app_id, None);
+        assert!(!old.credentials_configured);
+        let mut updated = old;
+        updated.app_id = Some("cli_demo".into());
+        updated.app_secret = Some("secret_demo".into());
+        updated.credentials_configured = true;
+        store.upsert_channel_binding(&updated).unwrap();
+        let current = store.channel_binding("binding").unwrap().unwrap();
+        assert_eq!(current.app_id.as_deref(), Some("cli_demo"));
+        assert_eq!(current.app_secret.as_deref(), Some("secret_demo"));
+        assert!(current.credentials_configured);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn a_command_pass_ticket_wants_a_check_that_ran() {
         let store = store();
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
@@ -3378,6 +3461,9 @@ mod tests {
             channel: crate::channel::ChannelKind::Feishu,
             tenant_id: "tenant".into(),
             conversation_id: "chat".into(),
+            app_id: None,
+            app_secret: None,
+            credentials_configured: false,
             mode: crate::channel::ChannelMode::Mention,
             enabled: true,
             allowed_users: vec!["user".into()],

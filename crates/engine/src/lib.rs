@@ -203,8 +203,7 @@ pub struct EngineCore {
     /// The engine-owned Bot reconcile loop — owned so shutdown can cancel and
     /// await it (it holds `doc_host` across its detached tick loop).
     bot_supervisor: bot::supervisor::Supervisor,
-    /// The optional Feishu webhook listener (set only when the deployment
-    /// provides `NIA_FEISHU_WEBHOOK_ADDR`); shares the supervisor's cancel token.
+    /// The Feishu lark-cli event consumer, sharing the supervisor's cancel token.
     bot_feishu_webhook: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub previews: nia_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
@@ -451,7 +450,7 @@ impl EngineCore {
         let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
         // The optional Feishu webhook listener shares the supervisor's cancel
         // token, so shutdown ends both loops together.
-        let bot_feishu_webhook = bot::feishu_webhook::spawn_from_env(bot_deps, bot_supervisor.cancel_token());
+        let bot_feishu_webhook = Some(bot::feishu_webhook::spawn_from_lark_cli(bot_deps, bot_supervisor.cancel_token()));
         // Sessions read a Bot's soul through this handle when they build a
         // chat's instructions.
         sessions.set_bot_host(bot.clone());

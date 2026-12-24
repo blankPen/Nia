@@ -63,13 +63,7 @@ impl Supervisor {
 async fn run(deps: BotDeps, cancel: CancellationToken) {
     let mut nudged_at: HashMap<String, chrono::DateTime<Utc>> = HashMap::new();
     let mut delivery_watchers: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
-    if let Ok(bindings) = deps.bot.store().all_channel_bindings() {
-        for binding in bindings.into_iter().filter(|binding| binding.enabled) {
-            if let Err(error) = deps.channels.start_binding(binding).await {
-                tracing::warn!(target: "nia::bot", %error, "channel startup failed");
-            }
-        }
-    }
+    start_enabled_channels(&deps).await;
     // Recover and reconcile before accepting the next scheduler pass.
     // This is the restart boundary that prevents duplicate workers.
     super::reconcile::reconcile(&deps);
@@ -82,6 +76,10 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = ticker.tick() => {
+                // Re-read bindings so a channel added through the settings
+                // page becomes live without restarting the engine. Adapter
+                // credentials are kept per binding by the channel plugin.
+                start_enabled_channels(&deps).await;
                 super::reconcile::reconcile(&deps);
                 scheduler::dispatch_queued(&deps).await;
                 monitor_workers(&deps, &mut nudged_at).await;
@@ -96,6 +94,16 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
     for (_, watcher) in delivery_watchers {
         watcher.abort();
         let _ = watcher.await;
+    }
+}
+
+async fn start_enabled_channels(deps: &BotDeps) {
+    if let Ok(bindings) = deps.bot.store().all_channel_bindings() {
+        for binding in bindings.into_iter().filter(|binding| binding.enabled) {
+            if let Err(error) = deps.channels.start_binding(binding).await {
+                tracing::warn!(target: "nia::bot", %error, "channel startup failed");
+            }
+        }
     }
 }
 

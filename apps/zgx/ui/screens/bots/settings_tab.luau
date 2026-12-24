@@ -37,6 +37,7 @@ local concurrency = ui.state("bots_tab_concurrency", 5)
 local open_tickets = ui.state("bots_tab_open", 20)
 local rotate_percent = ui.state("bots_tab_rotate_percent", 80)
 local paused = ui.state("bots_tab_paused", false)
+local automatic = ui.state("bots_tab_automatic", true)
 local memory_files = ui.state("bots_tab_memory_files", 0)
 local memory_lines = ui.state("bots_tab_memory_lines", 0)
 local editing_soul = ui.state("bots_tab_editing_soul", false)
@@ -57,6 +58,23 @@ local project_rows = ui.state("bots_tab_project_rows", {})
 local editing_project = ui.state("bots_tab_editing_project", "")
 local project_draft = ui.state("bots_tab_project_draft", "")
 local project_saving = ui.state("bots_tab_project_saving", false)
+local channels = ui.state("bots_tab_channels", {})
+local channel_editor = ui.state("bots_tab_channel_editor", false)
+local channel_id = ui.state("bots_tab_channel_id", "")
+local channel_kind = ui.state("bots_tab_channel_kind", "feishu")
+local channel_app_id = ui.state("bots_tab_channel_app_id", "")
+local channel_app_secret = ui.state("bots_tab_channel_app_secret", "")
+local channel_credentials_configured = ui.state("bots_tab_channel_credentials_configured", false)
+local channel_status = ui.state("bots_tab_channel_status", "unchecked")
+local channel_conversation = ui.state("bots_tab_channel_conversation", "")
+local channel_mode = ui.state("bots_tab_channel_mode", "mention")
+local channel_project = ui.state("bots_tab_channel_project", "")
+local channel_branch = ui.state("bots_tab_channel_branch", "")
+local channel_users = ui.state("bots_tab_channel_users", "")
+local channel_admins = ui.state("bots_tab_channel_admins", "")
+local channel_progress = ui.state("bots_tab_channel_progress", true)
+local channel_delivery = ui.state("bots_tab_channel_delivery", true)
+local channel_busy = ui.state("bots_tab_channel_busy", false)
 
 local HARNESSES = {
 	{ value = "claude-code", label = "Claude Code" },
@@ -124,9 +142,17 @@ function M.load(bot_id: string)
 			project_rows:set({})
 			editing_project:set("")
 			project_draft:set("")
+			channels:set({})
+			channel_editor:set(false)
 		end)
 	end
-	bots.call("GetBot", { botId = bot_id }):after(function(bot: any)
+	local ok, get_bot = pcall(function()
+		return bots.call("GetBot", { botId = bot_id })
+	end)
+	if not ok then
+		return
+	end
+	get_bot:after(function(bot: any)
 		if id:get() ~= bot_id then
 			return
 		end
@@ -145,6 +171,7 @@ function M.load(bot_id: string)
 			open_tickets:set(p.maxOpenTickets or 20)
 			rotate_percent:set(p.contextRotatePercent or 80)
 			paused:set(bot.paused == true)
+			automatic:set(bot.paused ~= true)
 			memory_files:set(bot.memoryFiles or 0)
 			memory_lines:set(bot.memoryLines or 0)
 			avatar:set(bot.avatar or "")
@@ -174,7 +201,14 @@ function M.load(bot_id: string)
 		if elsewhere then
 			project_rows:set(fallback_rows())
 		else
-			bots.call("ListBotProjects", { botId = bot_id }):after(function(rows: any)
+			local projects_ok, list_projects = pcall(function()
+				return bots.call("ListBotProjects", { botId = bot_id })
+			end)
+			if not projects_ok then
+				project_rows:set(fallback_rows())
+				return
+			end
+			list_projects:after(function(rows: any)
 				if id:get() ~= bot_id then
 					return
 				end
@@ -189,6 +223,17 @@ function M.load(bot_id: string)
 	end, function()
 		toast.show { title = ui.t("bots.settings.toast_read"):get(), tone = "danger" }
 	end)
+	local channels_ok, list_channels = pcall(function()
+		return bots.call("ListBotChannels", { botId = bot_id })
+	end)
+	if not channels_ok then
+		return
+	end
+	list_channels:after(function(rows: any)
+		if id:get() == bot_id then
+			channels:set(rows or {})
+		end
+	end)
 end
 
 local function save()
@@ -198,7 +243,7 @@ local function save()
 		soul = soul:get(),
 		harness = harness:get(),
 		model = model:get(),
-		paused = paused:get(),
+		paused = not automatic:get(),
 		policy = policy(),
 	}):after(function()
 		saving:set(false)
@@ -316,7 +361,6 @@ local function save_project_branch(row: any)
 end
 
 local function project_cell(row: any): Node
-	local branches: { string } = row.branches or {}
 	local function branch_text(): string
 		local base = row.baseBranch or ""
 		if base == "" then
@@ -326,30 +370,6 @@ local function project_cell(row: any): Node
 			return ui.t("bots.settings.project_branch_missing", { branch = base }):get()
 		end
 		return base
-	end
-	local function branch_options(): { { value: string, label: string } }
-		local out = {}
-		local seen = {}
-		local draft = project_draft:get()
-		if draft ~= "" then
-			table.insert(out, { value = draft, label = draft })
-			table.insert(seen, draft)
-		end
-		for _, name in branches do
-			if not table.find(seen, name) then
-				table.insert(seen, name)
-				table.insert(out, { value = name, label = name })
-			end
-		end
-		return out
-	end
-	local function branch_list(): string
-		if #branches == 0 then
-			return ui.t("bots.settings.project_branch_no_branches"):get()
-		end
-		return ui.t("bots.settings.project_branch_available", {
-			branches = table.concat(branches, "、"),
-		}):get()
 	end
 	return ui.column {
 		w_full = true,
@@ -402,32 +422,13 @@ local function project_cell(row: any): Node
 				p = "$space.3",
 				ui.row {
 					w_full = true,
-					gap = "$space.2",
 					items = "center",
-					ds.Select {
-						value = project_draft,
-						options = branch_options,
-						placeholder = ui.t("bots.settings.project_branch_pick"):get(),
-						name = ui.t("bots.settings.project_branch"):get(),
-						w = 150,
-						disabled = #branches == 0,
-						on_change = function(value: string)
-							project_draft:set(value)
-						end,
-					},
 					ds.TextField {
 						value = project_draft,
 						placeholder = ui.t("bots.settings.project_branch_placeholder"):get(),
 						name = ui.t("bots.settings.project_branch"):get(),
-						grow = 1,
-						min_w = 0,
+						w_full = true,
 					},
-				},
-				ui.text {
-					branch_list,
-					text_size = "$font.size.xs",
-					color = "$text.tertiary",
-					wrap = true,
 				},
 				ui.row {
 					w_full = true,
@@ -600,9 +601,11 @@ local function avatar_dialog(): Node
 			w_full = true,
 			gap = "$space.2",
 			items = "center",
-			ds.Button {
-				ui.t("bots.settings.avatar_choose"):get(),
-				tone = "primary",
+			ds.IconButton {
+				icon = "plus",
+				label = ui.t("bots.settings.avatar_choose"):get(),
+				tooltip = ui.t("bots.settings.avatar_choose"):get(),
+				tone = "quiet",
 				size = "sm",
 				disabled = avatar_saving,
 				on_click = function()
@@ -632,9 +635,11 @@ local function avatar_rows(): Node
 			label = ui.t("bots.settings.avatar"):get(),
 			description = ui.t("bots.settings.avatar_hint"):get(),
 			truncate = true,
-			control = ds.Button {
-				ui.t("bots.settings.avatar_change"):get(),
-				tone = "ghost",
+			control = ds.IconButton {
+				icon = "plus",
+				label = ui.t("bots.settings.avatar_change"):get(),
+				tooltip = ui.t("bots.settings.avatar_change"):get(),
+				tone = "quiet",
 				size = "sm",
 				disabled = remote,
 				on_click = function()
@@ -647,6 +652,277 @@ local function avatar_rows(): Node
 			label = ui.t("bots.settings.avatar_remote"):get(),
 			description = ui.t("bots.settings.avatar_remote_hint"):get(),
 		}),
+	})
+end
+
+local function csv_values(value: string): { string }
+	local out = {}
+	for item in string.gmatch(value, "[^,]+") do
+		local trimmed = string.match(item, "^%s*(.-)%s*$")
+		if trimmed ~= "" then
+			table.insert(out, trimmed)
+		end
+	end
+	return out
+end
+
+local function channel_label(binding: any): string
+	if binding.channel == "feishu" then
+		return ui.t("bots.settings.channel_feishu"):get()
+	end
+	return tostring(binding.channel or "Channel")
+end
+
+local function test_channel(binding: any?, include_form: boolean?): ()
+	channel_status:set("testing")
+	local params: { [string]: any } = {
+		botId = id:get(),
+		channel = if binding then binding.channel else channel_kind:get(),
+	}
+	if binding and binding.id then
+		params.bindingId = binding.id
+	end
+	if not binding or include_form then
+		local app_id = channel_app_id:peek()
+		local app_secret = channel_app_secret:peek()
+		if app_id ~= "" then params.appId = app_id end
+		if app_secret ~= "" then params.appSecret = app_secret end
+	end
+	bots.call("TestBotChannel", params):after(function()
+		channel_status:set("connected")
+		toast.show { title = ui.t("bots.settings.channel_connected"):get(), tone = "positive" }
+	end, function()
+		channel_status:set("failed")
+		toast.show { title = ui.t("bots.settings.channel_failed"):get(), tone = "danger" }
+	end)
+end
+
+local function channel_cell(binding: any): Node
+	return ds.Settings.Row {
+		icon = "chat-round-line",
+		label = channel_label(binding),
+		description = function(): string
+			local target = binding.conversationId or ""
+			local mode = binding.mode or "mention"
+			return `{target} · {mode}`
+		end,
+		truncate = true,
+		control = ui.row {
+			items = "center",
+			gap = "$space.1",
+			ds.Button {
+				ui.t("bots.settings.channel_test"):get(),
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					test_channel(binding)
+				end,
+			},
+			ds.IconButton {
+				icon = "pen",
+				label = ui.t("bots.settings.channel_edit"):get(),
+				tooltip = ui.t("bots.settings.channel_edit"):get(),
+				tone = "quiet",
+				size = "sm",
+				on_click = function()
+					channel_id:set(binding.id or "")
+					channel_kind:set(binding.channel or "feishu")
+					channel_app_id:set(binding.appId or "")
+					channel_app_secret:set("")
+					channel_credentials_configured:set(binding.credentialsConfigured == true)
+					channel_status:set(if binding.credentialsConfigured == true then "configured" else "missing")
+					channel_conversation:set(binding.conversationId or "")
+					channel_mode:set(binding.mode or "mention")
+					channel_project:set(binding.defaultProject or "")
+					channel_branch:set(binding.defaultBranch or "")
+					channel_users:set(table.concat(binding.allowedUsers or {}, ", "))
+					channel_admins:set(table.concat(binding.adminUsers or {}, ", "))
+					channel_progress:set(binding.notifyProgress ~= false)
+					channel_delivery:set(binding.notifyDelivery ~= false)
+					channel_editor:set(true)
+				end,
+			},
+			ds.IconButton {
+				icon = "close-circle",
+				label = ui.t("bots.settings.channel_delete"):get(),
+				tooltip = ui.t("bots.settings.channel_delete"):get(),
+				tone = "quiet",
+				size = "sm",
+				on_click = function()
+					bots.call("DeleteBotChannel", { botId = id:get(), bindingId = binding.id }):after(function()
+						bots.call("ListBotChannels", { botId = id:get() }):after(function(rows: any)
+							channels:set(rows or {})
+						end)
+					end, function()
+						toast.show { title = ui.t("bots.settings.channel_delete_failed"):get(), tone = "danger" }
+					end)
+				end,
+			},
+		}
+	}
+end
+
+local function save_channel()
+	local conversation = string.match(channel_conversation:peek(), "^%s*(.-)%s*$") or ""
+	local binding_id = channel_id:peek()
+	if binding_id == "" then
+		if conversation == "" then
+			binding_id = "feishu-direct"
+		else
+			binding_id = string.gsub(`feishu-{conversation}`, "[^%w%-]", "-")
+		end
+	end
+	channel_busy:set(true)
+	bots.call("UpsertBotChannel", {
+		botId = id:get(),
+		id = binding_id,
+		channel = channel_kind:get(),
+		tenantId = "",
+		conversationId = conversation,
+		appId = channel_app_id:peek(),
+		appSecret = if channel_app_secret:peek() == "" then nil else channel_app_secret:peek(),
+		mode = channel_mode:get(),
+		enabled = true,
+		allowedUsers = csv_values(channel_users:peek()),
+		adminUsers = csv_values(channel_admins:peek()),
+		defaultProject = if channel_project:peek() == "" then nil else channel_project:peek(),
+		defaultBranch = if channel_branch:peek() == "" then nil else channel_branch:peek(),
+		notifyProgress = channel_progress:get(),
+		notifyDelivery = channel_delivery:get(),
+	}):after(function()
+		channel_busy:set(false)
+		channel_editor:set(false)
+		bots.call("ListBotChannels", { botId = id:get() }):after(function(rows: any)
+			channels:set(rows or {})
+		end)
+	end, function()
+		channel_busy:set(false)
+		toast.show { title = ui.t("bots.settings.channel_save_failed"):get(), tone = "danger" }
+	end)
+end
+
+local function channel_dialog(): Node
+	return ds.Dialog {
+		open = channel_editor,
+		title = ui.t("bots.settings.channel_dialog_title"):get(),
+		size = "md",
+		ui.column {
+			w_full = true,
+			gap = "$space.2",
+			ds.Text { ui.t("bots.settings.channel_dialog_hint"):get(), style = "caption", tone = "secondary" },
+			ds.Select {
+				value = channel_kind,
+				options = { { value = "feishu", label = ui.t("bots.settings.channel_feishu"):get() } },
+				name = ui.t("bots.settings.channel_type"):get(),
+				w_full = true,
+			},
+			ds.TextField { value = channel_conversation, label = ui.t("bots.settings.channel_conversation"):get(), placeholder = ui.t("bots.settings.channel_conversation_placeholder"):get(), w_full = true },
+			ds.TextField { value = channel_app_id, label = ui.t("bots.settings.channel_app_id"):get(), placeholder = "cli_xxx", w_full = true },
+			ds.TextField { value = channel_app_secret, label = ui.t("bots.settings.channel_app_secret"):get(), placeholder = function(): string
+				return if channel_credentials_configured:get() then ui.t("bots.settings.channel_app_secret_configured"):get() else "app secret"
+			end, password = true, w_full = true },
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			ds.Icon { name = if channel_status:get() == "connected" then "check-circle" elseif channel_status:get() == "failed" then "close-circle" else "shield-check", size = 16, color = if channel_status:get() == "connected" then "$success" elseif channel_status:get() == "failed" then "$danger" else "$text.tertiary" },
+			ds.Text { function(): string
+				local status = channel_status:get()
+				if status == "connected" then return ui.t("bots.settings.channel_status_connected"):get() end
+				if status == "testing" then return ui.t("bots.settings.channel_status_testing"):get() end
+				if status == "missing" then return ui.t("bots.settings.channel_status_missing"):get() end
+				if status == "configured" then return ui.t("bots.settings.channel_status_configured"):get() end
+				if status == "failed" then return ui.t("bots.settings.channel_status_failed"):get() end
+				return ui.t("bots.settings.channel_status_unchecked"):get()
+			end, style = "caption", tone = "secondary" },
+			ds.Button {
+			ui.t("bots.settings.channel_test"):get(),
+			tone = "ghost",
+			size = "sm",
+			on_click = function()
+				local existing_id = channel_id:peek()
+				local existing_binding = nil
+				if existing_id ~= "" then
+					existing_binding = { id = existing_id, channel = channel_kind:get() }
+				end
+				test_channel(existing_binding, true)
+			end,
+		},
+		},
+			ds.Select {
+				value = channel_mode,
+				options = {
+					{ value = "mention", label = ui.t("bots.settings.channel_mode_mention"):get() },
+					{ value = "all", label = ui.t("bots.settings.channel_mode_all"):get() },
+					{ value = "direct", label = ui.t("bots.settings.channel_mode_direct"):get() },
+				},
+				name = ui.t("bots.settings.channel_mode"):get(),
+				w_full = true,
+			},
+			ds.TextField { value = channel_project, label = ui.t("bots.settings.channel_project"):get(), placeholder = "项目别名（可选）", w_full = true },
+			ds.TextField { value = channel_branch, label = ui.t("bots.settings.channel_branch"):get(), placeholder = "main（可选）", w_full = true },
+			ds.TextField { value = channel_users, label = ui.t("bots.settings.channel_users"):get(), placeholder = "open_id，用逗号分隔（可选）", w_full = true },
+			ui.column {
+				w_full = true,
+				gap = "$space.1",
+				ds.Settings.Row {
+					icon = "clock-circle",
+					label = ui.t("bots.settings.channel_progress"):get(),
+					description = ui.t("bots.settings.channel_progress_hint"):get(),
+					control = ds.Switch { value = channel_progress, label = ui.t("bots.settings.channel_progress"):get() },
+				},
+				ds.Settings.Row {
+					icon = "check-circle",
+					label = ui.t("bots.settings.channel_delivery"):get(),
+					description = ui.t("bots.settings.channel_delivery_hint"):get(),
+					control = ds.Switch { value = channel_delivery, label = ui.t("bots.settings.channel_delivery"):get() },
+				},
+			},
+		},
+		confirm = {
+			label = ui.t("bots.settings.channel_save"):get(),
+			busy = channel_busy,
+			on_click = save_channel,
+		},
+		cancel = ui.t("bots.settings.cancel"):get(),
+	}
+end
+
+local function channel_rows(): Node
+	return group(ui.t("bots.settings.group_channels"):get(), ui.column {
+		ui.show(function(): boolean
+			return #channels:get() == 0
+		end, ds.Settings.Row {
+			icon = "plug-circle",
+			label = ui.t("bots.settings.channel_empty"):get(),
+			description = ui.t("bots.settings.channel_empty_hint"):get(),
+		}),
+		ui.each(channels, channel_cell, { key = function(binding: any): string return binding.id end }),
+		ds.Settings.Row {
+			icon = "plus",
+			label = ui.t("bots.settings.channel_add"):get(),
+			description = ui.t("bots.settings.channel_add_hint"):get(),
+			control = ds.Button {
+				ui.t("bots.settings.channel_add"):get(),
+				tone = "primary",
+				size = "sm",
+				on_click = function()
+					channel_id:set("")
+					channel_kind:set("feishu")
+					channel_app_id:set("")
+					channel_app_secret:set("")
+					channel_credentials_configured:set(false)
+					channel_status:set("unchecked")
+					channel_conversation:set("")
+					channel_mode:set("mention")
+					channel_project:set("")
+					channel_branch:set("")
+					channel_users:set("")
+					channel_admins:set("")
+					channel_editor:set(true)
+				end,
+			},
+		},
 	})
 end
 
@@ -703,9 +979,16 @@ local function agent_rows(): Node
 		},
 		ds.Settings.Row {
 			icon = "status-working",
-			label = ui.t("bots.settings.enabled"):get(),
-			description = ui.t("bots.settings.enabled_hint"):get(),
-			control = toggle(paused, not remote),
+			label = ui.t("bots.settings.automatic"):get(),
+			description = ui.t("bots.settings.automatic_hint"):get(),
+			control = ds.Switch {
+				value = automatic,
+				disabled = remote,
+				on_change = function()
+					paused:set(not automatic:get())
+					save()
+				end,
+			},
 		},
 	})
 end
@@ -924,11 +1207,10 @@ function M.view(bot_id: string): Node
 				project_rows_group(),
 				avatar_rows(),
 				agent_rows(),
-				plan_rows(),
 				item_rows(),
 				soul_rows(),
 				access_rows(),
-				notice_rows(),
+				channel_rows(),
 				remove_row(),
 			},
 		},
@@ -950,6 +1232,7 @@ function M.view(bot_id: string): Node
 			cancel = ui.t("bots.settings.cancel"):get(),
 		},
 		avatar_dialog(),
+		channel_dialog(),
 	}
 end
 
