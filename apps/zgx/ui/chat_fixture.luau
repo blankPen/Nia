@@ -269,6 +269,13 @@ do
 		end,
 	}
 	ui.command {
+		id = "queue_only",
+		title = "This agent takes messages between turns",
+		run = function()
+			publish("s2", { running = true, steers = false })
+		end,
+	}
+	ui.command {
 		id = "delegating_done",
 		title = "s2 handed it over",
 		run = function()

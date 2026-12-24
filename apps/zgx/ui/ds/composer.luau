@@ -196,13 +196,11 @@ export type Props = {
 	-- chip says so, and its panel shows where it works with nothing to
 	-- change, as a chat can't move. Nil (a new chat): the picker.
 	branch_fixed: (() -> Fixed?)?,
-	-- What a message does while the agent works: "steer" (into the live
-	-- turn) or "queue" (parked for its end). The send button's layer picks
-	-- it and says which one is in use; the button sends in it.
+	-- Settings supply the primary action. The adjacent menu's choice
+	-- applies to the current message only.
 	busy_send: State<string>?,
-	-- The mode was picked in that layer: it becomes the one messages go
-	-- in, and what is typed goes now, in it.
-	on_busy_send: ((mode: string) -> ())?,
+	can_send_now: (() -> boolean)?,
+	editing_queue: (() -> boolean)?,
 	on_send: ((text: string) -> ())?,
 	-- The layer's pick: the text, and the mode it goes in.
 	on_send_in: ((text: string, mode: string) -> ())?,
@@ -1663,162 +1661,123 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_dictate,
 		Icon { name = "microphone", size = 18 },
 	})
-	-- What a message does while the agent works: into the live turn (steer)
-	-- or parked for its end (queue). The button's layer says which one is in
-	-- use and picks the other.
-	local BUSY_OPEN_MS = 180
-	local BUSY_CLOSE_MS = 260
+	-- Only show alternatives while there really are two ways to send.
 	local busy_open = ui.use_state(false)
-	local busy_timer: (() -> ())? = nil
-	local function stop_busy_timer()
-		if busy_timer then
-			busy_timer()
-			busy_timer = nil
-		end
+	local function editing_queue(): boolean
+		return props.editing_queue ~= nil and props.editing_queue()
 	end
-	local function close_busy()
-		stop_busy_timer()
-		busy_open:set(false)
+	local function can_steer_draft(): boolean
+		return props.can_send_now == nil or props.can_send_now()
 	end
-	-- (The pointer's way in: it rests on the button a moment, and the layer
-	-- comes; it leaves, and the layer goes, with a grace for the way from
-	-- the button over to the panel.)
-	local function hover_busy(inside: boolean)
-		stop_busy_timer()
-		if inside then
-			if not busy_open:peek() then
-				busy_timer = ui.after(BUSY_OPEN_MS, function()
-					busy_timer = nil
-					busy_open:set(true)
-				end)
-			end
-		else
-			busy_timer = ui.after(BUSY_CLOSE_MS, function()
-				busy_timer = nil
-				busy_open:set(false)
-			end)
-		end
+	local function offer_modes(): boolean
+		return props.busy_send ~= nil and props.on_send_in ~= nil and running ~= nil and running:get()
+			and not asking() and not disabled() and not access_blocked() and not editing_queue()
+			and not dictating() and (has_text() or has_cargo()) and can_steer_draft()
 	end
-	-- (The turn's end: nothing left to steer into, so the layer goes.)
 	ui.effect(function()
-		if running == nil or not running:get() then
-			close_busy()
+		if not offer_modes() then
+			busy_open:set(false)
 		end
 	end)
-	local function busy_modes(): { { value: string, icon: Icon.Name, label: string | Message, hint: string | Message } }
-		return {
-			{
-				value = "steer",
-				icon = "map-arrow-right",
-				label = locale.t("ds.composer.busy_send.steer"),
-				hint = locale.t("ds.composer.busy_send.steer_hint"),
-			},
-			{
-				value = "queue",
-				icon = "list",
-				label = locale.t("ds.composer.busy_send.queue"),
-				hint = locale.t("ds.composer.busy_send.queue_hint"),
-			},
-		}
-	end
-	local function busy_mode(): string
-		-- (The mode in use, where the composer has one: the layer's pick sets
-		-- it, and the layer says which one it is.)
-		if props.busy_send == nil then
-			return ""
+	local function send_label(): string
+		if editing_queue() then
+			return locale.s("ds.composer.busy_send.save")
+		elseif running and running:get() then
+			if not props.busy_send then
+				return locale.s("ds.composer.queue_message")
+			end
+			if can_steer_draft() and props.busy_send:get() == "steer" then
+				return locale.s("ds.composer.busy_send.steer")
+			end
+			return locale.s("ds.composer.busy_send.queue")
 		end
-		return props.busy_send:get()
+		return locale.s("ds.composer.send_message")
 	end
-	-- The layer's body: the two ways a message can go, the one in use marked.
-	local function busy_body(): Node
-		local rows: { Node } = {}
-		for _, mode in busy_modes() do
-			table.insert(rows, Menu.Row {
-				id = "composer-busy-" .. mode.value,
-				icon = mode.icon,
-				label = mode.label,
-				description = mode.hint,
-				checked = function(): boolean
-					return busy_mode() == mode.value
-				end,
-				on_click = function()
-					close_busy()
-					if props.on_busy_send then
-						props.on_busy_send(mode.value)
-					end
-					-- (With something to say, it goes now, in the mode picked.)
-					if has_text() or has_cargo() or dictating() then
-						send(mode.value)
-					end
-				end,
-			})
+	local function send_tip(): string
+		if running and running:get() and not editing_queue() and props.busy_send then
+			return locale.s(if can_steer_draft() and props.busy_send:get() == "steer"
+				then "ds.composer.busy_send.steer_hint" else "ds.composer.busy_send.queue_hint")
 		end
-		return ui.column {
-			w_full = true,
-			px = ui.raw(8, "the panel's inset at its sides"),
-			py = ui.raw(6, "the panel's inset above and below"),
-			gap = ui.raw(2, "the gap between the panel's parts"),
-			ui.text {
-				locale.t("ds.composer.busy_send.heading"),
-				text_size = ui.raw(12, "the panel's title"),
-				weight = "$font.weight.medium",
-				color = "$text.secondary",
-			},
-			ui.column(rows),
-		}
+		return send_label()
 	end
 	local function send_control(): Node
 		return ui.presence(side, function(at: string): Node
-			local chip = Button {
+			local primary = Button {
 				shape = "pill",
 				size = "sm",
 				icon = true,
-				label = function()
-					-- (While the agent works, the button says what it will do
-					-- with the message: into the turn, or after it. A composer
-					-- with no mode of its own (a lane, which only queues) says
-					-- what it does.)
-					if running and running:get() then
-						if props.busy_send == nil then
-							return locale.s("ds.composer.queue_message")
-						end
-						return locale.s(if busy_mode() == "steer" then "ds.composer.busy_send.steer" else "ds.composer.busy_send.queue")
-					end
-					return locale.s("ds.composer.send_message")
-				end,
+				label = send_label,
+				tooltip = Tooltip { send_tip },
 				disabled = function()
 					return disabled() or access_blocked() or not (has_text() or has_cargo() or dictating())
 				end,
 				on_press = if spoken then spoken.on_send_press else nil,
 				on_click = send,
-				-- (Rested on, the layer comes: what a message does while the
-				-- agent works is the send button's own business.)
-				on_hover = function(inside: boolean)
-					if props.busy_send == nil or not (running and running:get()) then
-						return
-					end
-					hover_busy(inside)
-				end,
 				Icon { name = "arrow-up", size = 14 },
 			}
-			return ui.popover(Menu.panel {
-				id = "composer-busy",
-				open = busy_open,
-				anchor = chip,
-				label = locale.s("ds.composer.busy_send.heading"),
-				placement = { side = at, align = "end", offset = 6 },
-				w = 280,
-				build = busy_body,
-				-- (Over the panel is over the button's own: the layer stays
-				-- while the pointer is on it.)
-				on_hover = function(inside: boolean)
-					if inside then
-						stop_busy_timer()
-					else
-						hover_busy(false)
+			if not props.busy_send or not props.on_send_in then
+				return primary
+			end
+			local trigger = Button {
+				id = "composer-busy-trigger",
+				label = locale.t("ds.composer.busy_send.options"),
+				tooltip = Tooltip { locale.t("ds.composer.busy_send.options") },
+				tone = "ghost",
+				shape = "pill",
+				icon = true,
+				size = "xs",
+				expanded = function()
+					return busy_open:get()
+				end,
+				on_click = function()
+					if offer_modes() then
+						busy_open:toggle()
 					end
 				end,
+				Icon { name = if at == "top" then "alt-arrow-up" else "alt-arrow-down", size = 14 },
+			}
+			local lit = ui.use_state(0)
+			local els: { any } = {}
+			local function item(i: number, mode: string, glyph: Icon.Name, label: string | Message, hint: string | Message): Node
+				return ui.menu_item(Menu.lights(Menu.look({
+					id = "composer-busy-" .. mode,
+					label = label,
+					on_click = function()
+						busy_open:set(false)
+						if offer_modes() then
+							send(mode)
+						end
+					end,
+					Menu.glyph(glyph),
+					ui.column {
+						grow = 1,
+						min_w = 0,
+						gap = "$nia.space.hair",
+						ui.text { label, text_size = "$font.size.md", color = "$text.primary" },
+						ui.text { hint, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary", wrap = true },
+					},
+				}, true), i, lit, els))
+			end
+			local choices = ui.menu(Menu.panel {
+				id = "composer-busy",
+				open = busy_open,
+				anchor = trigger,
+				label = locale.t("ds.composer.busy_send.options"),
+				placement = { side = at, align = "end", offset = 6 },
+				w = 280,
+				Menu.Group {
+					heading = locale.t("ds.composer.busy_send.heading"),
+					item(1, "steer", "map-arrow-right", locale.t("ds.composer.busy_send.steer_once"), locale.t("ds.composer.busy_send.steer_hint")),
+					item(2, "queue", "list", locale.t("ds.composer.busy_send.queue_once"), locale.t("ds.composer.busy_send.queue_hint")),
+				},
 			})
+			return ui.row {
+				shrink = 0,
+				items = "center",
+				gap = "$nia.list.gap",
+				ui.show(offer_modes, choices),
+				primary,
+			}
 		end)
 	end
 	-- Held by an unavailable Auto, it says why when rested on. (A tooltip is

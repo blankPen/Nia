@@ -880,6 +880,25 @@ local function Composer(): Node
 			own_notice:set { tone = "danger", key = send_failure(e), dismissable = true }
 		end)
 	end
+	-- Match chat.rs's running-turn gate. Only files travel as attachments;
+	-- pasted text and review comments can still join the current turn.
+	local function can_send_now(): boolean
+		local s = open()
+		if not s or not s.steers or editing:get() then
+			return false
+		end
+		local pick = shared.picks:get()[s.id]
+		if pick and next(pick) ~= nil then
+			return false
+		end
+		for _, item in shared.cargo:get() do
+			if item.path and item.kind ~= "comment" then
+				return false
+			end
+		end
+		return true
+	end
+
 	-- The text, and the mode it goes in while the agent works ("steer" into
 	-- the live turn, "queue" for its end).
 	local function send_in(text: string, mode: string)
@@ -1127,10 +1146,9 @@ local function Composer(): Node
 			end)
 	end
 
-	-- The send button's own send: the mode in use (the one the button's
-	-- layer says it is).
+	-- The primary button and keyboard shortcut always use the preference.
 	local function send(text: string)
-		send_in(text, prefs.busy_send:get())
+		send_in(text, if running:get() and not can_send_now() then "queue" else prefs.busy_send:get())
 	end
 
 	-- Where the open chat works, live: git's current branch in its own
@@ -1378,11 +1396,10 @@ local function Composer(): Node
 			end,
 			drop_overlay = false,
 			on_send = send,
-			-- What a message does while the agent works: the button's layer
-			-- says which way it goes and picks the other.
 			busy_send = prefs.busy_send,
-			on_busy_send = function(mode: string)
-				prefs.busy_send:set(mode)
+			can_send_now = can_send_now,
+			editing_queue = function()
+				return editing:get() ~= nil
 			end,
 			on_send_in = send_in,
 			on_stop = function()

@@ -119,10 +119,13 @@ test("picking another provider while running sends it on the queued message and 
 	app:set_state("chat_model", "gpt")
 	settle(app)
 	app:type('role:textbox "Message"', "Switch on next turn")
+	app:frames(4)
+	expect(app:has('role:button "Queue"')).to_be(true)
 	app:key("Enter")
 	settle(app)
 	local calls = app:state("calls")
 	expect(calls).to_contain("send:s2:Switch on next turn")
+	expect(calls).to_contain("busy:queue")
 	expect(calls).to_contain("took:s2:codex|gpt|")
 	-- The running session stays on its live provider until the queued message dispatches,
 	-- while the picker keeps showing GPT so the user sees what they picked.
