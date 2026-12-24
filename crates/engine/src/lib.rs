@@ -200,6 +200,11 @@ pub struct EngineCore {
     pub project_actions: ProjectActionsStore,
     /// Bots on this device: their ledger and their folders.
     pub bot: bot::BotHost,
+    /// The deps handed to the Bot turn-end auto-rotate hook. Kept here as the
+    /// sole strong owner: the hook (stored inside `sessions`) only holds a
+    /// `Weak` to it, so the `sessions -> hook -> BotDeps.sessions` cycle never
+    /// forms and a shut-down engine's `DocHost` can retire.
+    bot_rotate_deps: std::sync::Arc<bot::BotDeps>,
     /// The engine-owned Bot reconcile loop — owned so shutdown can cancel and
     /// await it (it holds `doc_host` across its detached tick loop).
     bot_supervisor: bot::supervisor::Supervisor,
@@ -447,7 +452,8 @@ impl EngineCore {
             channels: std::sync::Arc::new(bot::channel_host::from_env()),
             change_requests: change_requests.clone(),
         };
-        let rotate_deps = bot_deps.clone();
+        let rotate_deps = std::sync::Arc::new(bot_deps.clone());
+        let rotate_deps_weak = std::sync::Arc::downgrade(&rotate_deps);
         let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
         // The optional Feishu webhook listener shares the supervisor's cancel
         // token, so shutdown ends both loops together.
@@ -460,7 +466,9 @@ impl EngineCore {
         // periodically as a safety net). Workers are separate chats, so they
         // keep running untouched.
         sessions.set_bot_turn_end_hook(std::sync::Arc::new(move |chat_id: &str| {
-            let deps = rotate_deps.clone();
+            let Some(deps) = rotate_deps_weak.upgrade() else {
+                return;
+            };
             let chat_id = chat_id.to_owned();
             tokio::spawn(async move {
                 let Ok(Some(bot)) = deps.bot.store().bot_for_home_chat(&chat_id) else {
@@ -580,6 +588,7 @@ impl EngineCore {
             remote_terminals: Default::default(),
             project_actions,
             bot,
+            bot_rotate_deps: rotate_deps,
             bot_supervisor,
             bot_feishu_webhook: std::sync::Mutex::new(bot_feishu_webhook),
             previews,
