@@ -447,6 +447,7 @@ impl EngineCore {
             channels: std::sync::Arc::new(bot::channel_host::from_env()),
             change_requests: change_requests.clone(),
         };
+        let rotate_deps = bot_deps.clone();
         let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
         // The optional Feishu webhook listener shares the supervisor's cancel
         // token, so shutdown ends both loops together.
@@ -454,6 +455,34 @@ impl EngineCore {
         // Sessions read a Bot's soul through this handle when they build a
         // chat's instructions.
         sessions.set_bot_host(bot.clone());
+        // When a Bot home chat's turn settles, swap it for a fresh one if its
+        // history crossed the auto-rotate budget (the supervisor also sweeps
+        // periodically as a safety net).
+        sessions.set_bot_turn_end_hook(std::sync::Arc::new(move |chat_id: &str| {
+            let deps = rotate_deps.clone();
+            let chat_id = chat_id.to_owned();
+            tokio::spawn(async move {
+                let Ok(Some(bot)) = deps.bot.store().bot_for_home_chat(&chat_id) else {
+                    return;
+                };
+                match crate::bot::rotate::maybe_auto_rotate(&deps, &bot.id) {
+                    Ok(Some(rotated)) => tracing::info!(
+                        target: "nia::bot",
+                        bot = %bot.id,
+                        from = %rotated.previous_chat_id,
+                        to = %rotated.chat_id,
+                        "auto-rotated Bot main chat"
+                    ),
+                    Ok(None) => {}
+                    Err(error) => tracing::debug!(
+                        target: "nia::bot",
+                        bot = %bot.id,
+                        %error,
+                        "auto-rotate check skipped"
+                    ),
+                }
+            });
+        }));
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = nia_preview::PreviewService::new(
             profile.store_root().join("previews.json"),

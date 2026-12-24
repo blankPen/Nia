@@ -11,13 +11,43 @@ use nia_proto::bot::{Need, TicketResult, TicketStatus};
 
 use crate::bot::BotDeps;
 
-fn home_summary(message: &str) -> String {
-    let mut chars = message.chars();
-    let mut summary: String = chars.by_ref().take(600).collect();
-    if chars.next().is_some() {
-        summary.push_str("…（完整证据见 bot_ticket_get 或 worker 会话）");
+/// How much of the worker's conclusion reaches the Bot main chat. The main
+/// chat is told only the status and a sentence or two; the ticket keeps the
+/// complete result for `bot_ticket_get`.
+pub const MAX_REPORT_SUMMARY_CHARS: usize = 180;
+
+/// Compress a worker result into at most two sentences and a short line.
+fn brief_summary(text: &str) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return String::new();
     }
-    summary
+    let mut out = String::new();
+    let mut sentences = 0;
+    let mut truncated = false;
+    for ch in flat.chars() {
+        if out.chars().count() >= MAX_REPORT_SUMMARY_CHARS {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+        if matches!(ch, '。' | '.' | '!' | '！' | '?' | '？') {
+            sentences += 1;
+            if sentences >= 2 {
+                break;
+            }
+        }
+    }
+    let mut out = out.trim_end().to_string();
+    if truncated {
+        if let Some((index, _)) = out.char_indices().next_back()
+            && out.chars().count() >= MAX_REPORT_SUMMARY_CHARS
+        {
+            out.truncate(index);
+        }
+        out.push('…');
+    }
+    out
 }
 
 /// Post a worker's result into the Bot's main chat.
@@ -45,10 +75,7 @@ pub fn report_result(
         ticket.result.as_ref(),
         result,
     );
-    if let Err(error) =
-        deps.doc_host
-            .queue_bot_notice(&home_chat_id, &home_summary(&message))
-    {
+    if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
         tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat");
     }
     queue_channel_updates(deps, &ticket, &message, "ticket-update");
@@ -65,10 +92,7 @@ pub fn report_waiting(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, nee
         ticket.id, ticket.title, need.note.trim()
     );
     if let Some(home_chat_id) = bot.home_chat_id {
-        if let Err(error) = deps
-            .doc_host
-            .queue_bot_notice(&home_chat_id, &home_summary(&message))
-        {
+        if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
             tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat for waiting state");
         }
     }
@@ -84,9 +108,7 @@ pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, rea
         ticket.id, ticket.title, reason.trim()
     );
     if let Some(home_chat_id) = bot.home_chat_id {
-        let _ = deps
-            .doc_host
-            .queue_bot_notice(&home_chat_id, &home_summary(&message));
+        let _ = deps.doc_host.queue_bot_notice(&home_chat_id, &message);
     }
     queue_channel_updates(deps, &ticket, &message, "ticket-failure");
 }
@@ -148,8 +170,9 @@ fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, messag
     }
 }
 
-/// Build the whole main-chat message. The result is sent as the worker left
-/// it; no truncation happens on this side.
+/// Build the short main-chat / Channel notice: status + one or two
+/// sentences. The full conclusion lives on the ticket, reachable with
+/// `bot_ticket_get`, never in this wake message.
 fn compose_message(
     ticket_id: &str,
     title: &str,
@@ -159,43 +182,17 @@ fn compose_message(
     raw: Option<&str>,
 ) -> String {
     let status = if done { "已完成" } else { "已结束" };
-    let body = match result.filter(|result| !result.is_empty()) {
-        Some(result) => render_result(result),
-        None => raw
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .unwrap_or("（worker 没有留下结论，去它的会话里看）")
-            .to_string(),
+    let conclusion = result
+        .map(|result| result.summary.trim())
+        .filter(|text| !text.is_empty())
+        .or_else(|| raw.map(str::trim).filter(|text| !text.is_empty()));
+    let brief = match conclusion.map(brief_summary) {
+        Some(brief) if !brief.is_empty() => brief,
+        _ => "worker 没有留下结论，去它的会话或工单里看".into(),
     };
     format!(
-        "[工单回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}了。\n\n{body}"
+        "[工单回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\n完整结论见工单：bot_ticket_get {ticket_id}"
     )
-}
-
-/// The result as the Bot reads it: the summary first, then what backs it up.
-fn render_result(result: &TicketResult) -> String {
-    let mut body = result.summary.trim().to_string();
-    if !result.changed_files.is_empty() {
-        body.push_str("\n改了：");
-        body.push_str(&result.changed_files.join("、"));
-    }
-    if let Some(pr) = &result.pull_request {
-        body.push_str("\nPR：");
-        body.push_str(pr);
-    }
-    if let Some(branch) = &result.branch {
-        body.push_str("\n分支：");
-        body.push_str(branch);
-    }
-    if !result.checks.is_empty() {
-        body.push_str("\n通过：");
-        body.push_str(&result.checks.join("、"));
-    }
-    if !result.commands.is_empty() {
-        body.push_str("\n跑了：");
-        body.push_str(&result.commands.join("、"));
-    }
-    body
 }
 
 #[cfg(test)]
@@ -203,10 +200,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_structured_result_is_sent_without_truncation() {
-        let long_summary = "## 结论\n\n做完了。\n".repeat(800);
+    fn a_structured_result_is_condensed_to_status_and_a_brief() {
+        let long_summary = format!(
+            "改完了，测试全部通过。已推到分支。{}",
+            "补充细节：".repeat(200)
+        );
         let result = TicketResult {
-            summary: long_summary.clone(),
+            summary: long_summary,
             changed_files: vec!["crates/engine/src/bot/reporter.rs".into()],
             branch: Some("nia/tk-12".into()),
             checks: vec!["cargo test: passed".into()],
@@ -222,22 +222,25 @@ mod tests {
             None,
         );
         assert!(message.contains("[工单回报] tk-12 · 规范回报格式"), "{message}");
-        assert!(message.contains("worker 会话 `chat_worker_1` 已完成了。"), "{message}");
-        assert!(message.contains(&long_summary), "summary was cut");
-        assert!(message.contains("改了：crates/engine/src/bot/reporter.rs"), "{message}");
-        assert!(message.contains("分支：nia/tk-12"), "{message}");
-        assert!(message.contains("通过：cargo test: passed"), "{message}");
-        assert!(message.contains("跑了：cargo test -p nia-engine"), "{message}");
-        assert!(!message.contains("read_chat"), "{message}");
-        assert!(!message.contains("bot_ticket_update"), "{message}");
-        let wake = home_summary(&message);
-        assert!(wake.chars().count() < 660 && wake.contains("tk-12"));
-        assert!(wake.contains("bot_ticket_get"));
+        assert!(message.contains("worker 会话 `chat_worker_1` 已完成。"), "{message}");
+        assert!(message.contains("简述：改完了，测试全部通过。"), "{message}");
+        assert!(message.contains("bot_ticket_get tk-12"), "{message}");
+        // The real conclusion, evidence lists and commands stay on the ticket.
+        assert!(!message.contains("补充细节"), "{message}");
+        assert!(!message.contains("改了："), "{message}");
+        assert!(!message.contains("分支："), "{message}");
+        assert!(!message.contains("通过："), "{message}");
+        assert!(!message.contains("跑了："), "{message}");
+        assert!(
+            message.chars().count() < 400,
+            "notice must stay short: {} chars",
+            message.chars().count()
+        );
     }
 
     #[test]
     fn a_raw_result_falls_back_when_there_is_no_structured_one() {
-        let raw = "worker 原始结论。".repeat(500);
+        let raw = format!("worker 原始结论。测试全绿。{}", "补充细节".repeat(500));
         let message = compose_message(
             "tk-12",
             "规范回报格式",
@@ -246,9 +249,11 @@ mod tests {
             None,
             Some(&raw),
         );
-        assert!(message.contains("已结束了。"), "{message}");
-        assert!(message.contains(&raw), "raw text was cut");
-        assert!(!message.contains("read_chat"), "{message}");
+        assert!(message.contains("已结束。"), "{message}");
+        assert!(message.contains("简述：worker 原始结论。"), "{message}");
+        assert!(message.contains("bot_ticket_get tk-12"), "{message}");
+        assert!(!message.contains("补充细节"), "raw text was not condensed: {message}");
+        assert!(message.chars().count() < 400, "{message}");
         // An empty structured result still falls back to the raw text.
         let empty = TicketResult::default();
         let fallback = compose_message(
@@ -263,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn no_result_at_all_points_at_the_worker_chat() {
+    fn no_result_at_all_points_at_the_worker_chat_and_ticket() {
         let message = compose_message(
             "tk-12",
             "规范回报格式",
@@ -274,5 +279,17 @@ mod tests {
         );
         assert!(message.contains("worker 没有留下结论"), "{message}");
         assert!(message.contains("`chat_worker_1`"), "{message}");
+        assert!(message.contains("bot_ticket_get tk-12"), "{message}");
+    }
+
+    #[test]
+    fn brief_summary_keeps_at_most_two_short_sentences() {
+        let text = "第一句完成。第二句补充。第三句很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长";
+        let brief = brief_summary(text);
+        assert_eq!(brief, "第一句完成。第二句补充。");
+        let long = "很长".repeat(200);
+        let cut = brief_summary(&long);
+        assert!(cut.chars().count() <= MAX_REPORT_SUMMARY_CHARS, "{cut}");
+        assert!(cut.ends_with('…'), "{cut}");
     }
 }

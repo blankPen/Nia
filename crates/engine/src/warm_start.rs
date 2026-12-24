@@ -220,7 +220,7 @@ impl SessionsEngine {
         }
         request.harness = Some(harness_id);
         request.code_mode = self.inner.registry.code_mode(harness_id);
-        request.nia_mcp_only = self.inner.nia_mcp_only(harness_id);
+        request.nia_mcp_only = self.inner.nia_mcp_only_for(chat_id, harness_id);
         request.prompt.clear();
         request.attachments.clear();
         request.mcp = None;
@@ -377,6 +377,7 @@ impl SessionsEngine {
                 .unwrap_or_else(|| nia_mcp::Origin {
                     chat_id: Some(chat_id.to_owned()),
                     device_id: Some(self.inner.device_id.clone()),
+                    bot_id: self.inner.bot_for_chat(chat_id).map(|bot| bot.id),
                     access: request.effective_access(),
                     cwd: Some(request.cwd.clone()),
                     ..Default::default()

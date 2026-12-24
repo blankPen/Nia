@@ -362,6 +362,11 @@ impl Tools {
     /// catalog alone.
     pub async fn list_all(&self) -> Vec<ListedTool> {
         let mut tools: Vec<ListedTool> = self.list().into_iter().map(ListedTool::from).collect();
+        if self.is_bot() {
+            // A Bot's home chat keeps only its own lean toolkit: native plugin
+            // tools are neither listed nor callable there.
+            return tools;
+        }
         let reply = tokio::time::timeout(
             LIST_TIMEOUT,
             self.nia.call_rpc(methods::LIST_PLUGIN_TOOLS, json!({})),

@@ -70,6 +70,7 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
     restore_watchers(&deps);
     ensure_delivery_watchers(&deps, &mut delivery_watchers);
     scheduler::dispatch_queued(&deps).await;
+    super::rotate::auto_rotate_due(&deps).await;
     super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
     let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
     loop {
@@ -84,6 +85,7 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
                 scheduler::dispatch_queued(&deps).await;
                 monitor_workers(&deps, &mut nudged_at).await;
                 ensure_delivery_watchers(&deps, &mut delivery_watchers);
+                super::rotate::auto_rotate_due(&deps).await;
                 super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
             }
         }
