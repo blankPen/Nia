@@ -58,6 +58,30 @@ pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
 pub const BOT_TICKET_STEER: &str = "bot_ticket_steer";
 pub const BOT_TICKET_ANSWER: &str = "bot_ticket_answer";
 
+/// The minimal toolkit a Bot's home chat keeps. It only converses, splits
+/// work, dispatches, checks progress and reports; reading code, editing,
+/// running tests and investigating are worker work. Keeping this list tiny
+/// keeps the home session's first response fast and its context smaller.
+pub fn bot_home_tools() -> &'static [&'static str] {
+    &[
+        BOT_TICKET_CREATE,
+        BOT_TICKET_UPDATE,
+        BOT_TICKET_LIST,
+        BOT_TICKET_GET,
+        BOT_TICKET_STEER,
+        BOT_TICKET_ANSWER,
+        BOT_PROJECT_LIST,
+        BOT_MEMORY_REMEMBER,
+        "get_chat",
+        "read_chat",
+        SHOW_IMAGE,
+    ]
+}
+
+fn is_bot_home_tool(name: &str) -> bool {
+    bot_home_tools().contains(&name)
+}
+
 /// Home chats dispatch through the ticket supervisor. Worker interaction
 /// uses the ticket-scoped path (including its human approval guard).
 fn bypasses_bot_supervisor(name: &str) -> bool {
@@ -1362,15 +1386,19 @@ impl Tools {
         delegation::adapt(&mut tools, self.delegation());
         tools
             .into_iter()
-            .filter(|tool| match tool.name {
-                name if is_bot && bypasses_bot_supervisor(name) => false,
-                SHOW_VISUAL | SHOW_IMAGE => in_chat,
-                WAIT_ON_BACKGROUND => waits,
-                BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
-                | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_TICKET_STEER
-                | BOT_TICKET_ANSWER => is_bot,
-                mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL => has_pool,
-                _ => true,
+            .filter(|tool| {
+                if is_bot {
+                    return is_bot_home_tool(tool.name);
+                }
+                match tool.name {
+                    SHOW_VISUAL | SHOW_IMAGE => in_chat,
+                    WAIT_ON_BACKGROUND => waits,
+                    BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
+                    | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_TICKET_STEER
+                    | BOT_TICKET_ANSWER => false,
+                    mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL => has_pool,
+                    _ => true,
+                }
             })
             .collect()
     }
@@ -1832,6 +1860,12 @@ impl Tools {
         from_cli: bool,
         peer_pid: Option<u32>,
     ) -> Result<ToolOutcome, String> {
+        if self.is_bot()
+            && !matches!(name, NIA_DISCOVER | NIA_CALL)
+            && !is_bot_home_tool(name)
+        {
+            return Err("主会话只保留工单、会话查询、记忆与看图工具；复杂任务请交给 worker。".into());
+        }
         match name {
             mcp_servers::MCP_CALL => {
                 let parsed: mcp_servers::McpCallArgs =
@@ -1869,6 +1903,15 @@ impl Tools {
         if self.is_bot() && bypasses_bot_supervisor(name) {
             return Err(
                 "主会话请用 bot_ticket_create / steer / answer，收到回执后直接回复用户。".into(),
+            );
+        }
+        if self.is_bot()
+            && !matches!(name, NIA_DISCOVER | NIA_CALL)
+            && !is_bot_home_tool(name)
+        {
+            return Err(
+                "主会话只保留工单、会话查询、记忆与看图工具；读代码、改代码、跑测试和排查分析请交给 worker。"
+                    .into(),
             );
         }
         // (Boxed: one frame held every tool's future, and the largest of them
@@ -2060,6 +2103,11 @@ impl Tools {
             args.arguments
         };
         if kind == "mcp" {
+            if self.is_bot() {
+                return Err(
+                    "主会话不连接外部 MCP；复杂任务请交给 worker。".into(),
+                );
+            }
             let server = server
                 .ok_or_else(|| "calling an external MCP tool requires `server`".to_owned())?;
             if !self.notify_authenticated_dispatch(&server, &tool, None, from_cli, peer_pid) {
@@ -2077,7 +2125,7 @@ impl Tools {
         if matches!(tool.as_str(), NIA_DISCOVER | NIA_CALL) {
             return Err(format!("call `{tool}` directly rather than recursively"));
         }
-        if !self.has(&tool) && !is_plugin_tool_name(&tool) {
+        if !self.has(&tool) && (self.is_bot() || !is_plugin_tool_name(&tool)) {
             return Err(format!("unknown Nia tool: {tool}"));
         }
         Box::pin(self.call_mcp_with_source(&tool, arguments, from_cli, peer_pid)).await
@@ -5821,5 +5869,82 @@ mod tests {
             let (_, params) = writes.last().unwrap();
             assert!(params.get("branchSlug").is_none(), "{params}");
         }
+    }
+
+    #[tokio::test]
+    async fn bot_home_offers_only_the_essential_toolkit() {
+        let world = Arc::new(World::default());
+        let home = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-bot-home".into()),
+                device_id: Some("dev-local".into()),
+                bot_id: Some("bot_1".into()),
+                ..Default::default()
+            },
+        );
+        let mut offered: Vec<&str> = home.list().into_iter().map(|tool| tool.name).collect();
+        offered.sort_unstable();
+        let mut expected = bot_home_tools().to_vec();
+        expected.sort_unstable();
+        assert_eq!(offered, expected);
+        // Code-oriented and chat-management tools are gone from the home chat.
+        for name in ["create_chat", "list_chats", "run_file", "edit_file", "show_visual"] {
+            assert!(!home.has(name), "{name} must not be offered to a Bot home chat");
+            let error = home.call(name, json!({})).await.unwrap_err();
+            assert!(error.contains("主会话"), "{name}: {error}");
+        }
+        let error = match home
+            .call_mcp_with_source("list_chats", json!({}), false, None)
+            .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("list_chats must be refused for a Bot home chat"),
+        };
+        assert!(error.contains("交给 worker"), "{error}");
+        // The compact bridge still reaches the whitelist, never anything else.
+        let error = match home
+            .call_mcp_with_source(
+                NIA_CALL,
+                json!({ "tool": "list_chats", "arguments": {} }),
+                false,
+                None,
+            )
+            .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("nia_call must not reach list_chats from a Bot home chat"),
+        };
+        assert!(error.contains("unknown Nia tool"), "{error}");
+        let error = match home
+            .call_mcp_with_source(
+                NIA_CALL,
+                json!({ "kind": "mcp", "server": "linear", "tool": "x" }),
+                false,
+                None,
+            )
+            .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("nia_call must not reach external MCP from a Bot home chat"),
+        };
+        assert!(error.contains("不连接外部 MCP"), "{error}");
+        // The ticket tools stay callable (they fail on arguments, not on the gate).
+        assert!(home.has(BOT_TICKET_LIST));
+        assert!(home.has("read_chat"));
+
+        // An ordinary chat keeps the full catalog, minus the Bot-only tools.
+        let worker = tools(
+            world,
+            Origin {
+                chat_id: Some("chat-worker".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        assert!(worker.has("create_chat"));
+        assert!(worker.has("list_chats"));
+        assert!(worker.has("show_visual"));
+        assert!(!worker.has(BOT_TICKET_CREATE));
     }
 }
