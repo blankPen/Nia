@@ -445,7 +445,7 @@ function M.Panel(props: Props): Node
 						min_w = 0,
 						overflow = "hidden",
 						mr = function(): number
-							return if lit() and full() then key_room() else 0
+							return if lit() and full() then ui.raw(key_room(), "the return key and its theme gap") else 0
 						end,
 						fade_x = function(): { number }
 							return { 0, if lit() and full() then ((ui.theme.get("space.4") :: number?) or 16) else 0 }

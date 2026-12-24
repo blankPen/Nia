@@ -705,7 +705,7 @@ end
 -- (its search, highlight and scope, given back on the way back).
 type Level = { page: Page, query: string, hi: string?, scope: string }
 
-local Body = ui.component(function(props: Props & { recent_state: State<{ string }> }): Node
+local Body = ui.component(function(props: Props & { recent_state: State<{ string }>, opacity: State<number>, scale: State<number>, dismiss: () -> () }): Node
 	local open = props.open
 	local recent = props.recent_state
 	local query = ui.use_state("")
@@ -1313,6 +1313,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 
 	-- Doing a row: Enter, a click; `alt`, ⌘Enter or a ⌘-click.
 	local function activate(key: string?, alt: boolean)
+		if not open:peek() then return end
 		local r = if key then by_key[key] else nil
 		if not r then
 			return
@@ -1419,6 +1420,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end
 	end)
 	local function keys(e): boolean
+		if not open:peek() then return true end
 		local k = e.key
 		local cmd = e.meta == true or e.cmd == true
 		if k == "ArrowDown" or (e.ctrl and (k == "n" or k == "j")) then
@@ -1505,7 +1507,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			end
 			return false
 		elseif cmd and (k == "k" or k == "K") then
-			open:set(false)
+			props.dismiss()
 			return true
 		elseif cmd and (k == "l" or k == "L") then
 			return type_path()
@@ -1764,7 +1766,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	-- the row the keys (or the pointer) reach.
 	-- A row's corner: concentric with the card, through its edge and the
 	-- list's inset.
-	local row_corner = control.nest("$radius.xl", 1, "$space.1")
+	local row_corner = ui.raw(control.nest("$radius.xl", 1, "$space.1"), "the palette radius less its border and inset")
 	local function row(r: Row): Node
 		if r.kind == "pad" then
 			return ui.div { w_full = true, h = r.h }
@@ -1963,7 +1965,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				return if lit() then "on" else nil
 			end, function()
 				return ui.div {
-					layout_id = "palette-highlight",
+					layout_id = if motion.reduced_now() then nil else "palette-highlight",
 					layout_duration = SLIDE_MS,
 					layout_ease = SLIDE_EASE,
 					w_full = true,
@@ -1985,7 +1987,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		id = "palette-list",
 		ref = list_ref,
 		w_full = true,
-		h = motion.tween(ui.computed(list_h), GROW),
+		h = motion.resize(ui.computed(list_h), GROW),
 		offset = offset,
 		heights = function(): { number }
 			rev:get()
@@ -2166,11 +2168,10 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		border_color = "$border",
 		inset_shadow = "$nia.highlight",
 		shadow = "$nia.menu.shadow",
-		-- Opening: a short scale up and fade in (each time: the card is
-		-- built as the palette opens).
-		on_mount = function(el)
-			local opening: ElementParams = { opacity = { 0, 1 }, scale = { 0.97, 1 }, duration = OPEN.duration, ease = OPEN.ease }
-			anime.animate(el, motion.params(opening))
+		opacity = props.opacity,
+		scale = props.scale,
+		pointer_events = function()
+			return open:get()
 		end,
 		search,
 		rule(),
@@ -2188,8 +2189,57 @@ typing_paths = {}
 
 local Palette = ui.component(function(props: Props): Node
 	local recent = props.recent or ui.use_state({} :: { string })
+	-- Cancelling may fade. A command closes directly so the next field
+	-- or dialog can take focus in this same event.
+	local open = props.open
+	local leaving = ui.use_state(false)
+	local opacity, scale = ui.use_state(0), ui.use_state(0.97)
+	local function dismiss()
+		if open:peek() then
+			ui.batch(function()
+				leaving:set(not motion.reduced_now())
+				open:set(false)
+			end)
+		end
+	end
+	ui.effect(function()
+		local visible, reduced = open:get(), motion.reduced()
+		if reduced then
+			leaving:set(false)
+			opacity:set(if visible then 1 else 0)
+			scale:set(1)
+		elseif visible then
+			leaving:set(false)
+			if opacity:peek() == 1 and scale:peek() == 1 then
+				return
+			end
+			local fade = anime.animate(opacity, { value = 1, duration = OPEN.duration, ease = OPEN.ease })
+			local grow = anime.animate(scale, { value = 1, duration = OPEN.duration, ease = OPEN.ease })
+			ui.on_cleanup(function()
+				fade:cancel()
+				grow:cancel()
+			end)
+		elseif leaving:peek() then
+			local fade = anime.animate(opacity, {
+				value = 0, duration = 100, ease = "out(3)",
+				onComplete = function()
+					if not open:peek() then
+						leaving:set(false)
+						scale:set(0.97)
+					end
+				end,
+			})
+			ui.on_cleanup(function() fade:cancel() end)
+		else
+			opacity:set(0)
+			scale:set(0.97)
+		end
+	end)
 	return ui.modal {
-		open = props.open,
+		open = function()
+			return open:get() or leaving:get()
+		end,
+		on_close = dismiss,
 		label = locale.t("ds.command_palette.label"),
 		-- Its top held still, so only its foot moves.
 		placement = { x = "center", y = "start", inset = { TOP, 0, 0, 0 } },
@@ -2203,6 +2253,9 @@ local Palette = ui.component(function(props: Props): Node
 		build = function()
 			return Body {
 				open = props.open,
+				opacity = opacity,
+				scale = scale,
+				dismiss = dismiss,
 				root = props.root,
 				recent_state = recent,
 				scope = props.scope,

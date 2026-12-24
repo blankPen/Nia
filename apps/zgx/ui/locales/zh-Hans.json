@@ -606,11 +606,15 @@
       "queue_message": "将消息加入队列",
       "send_message": "发送消息",
       "busy_send": {
-        "heading": "代理工作时",
+        "heading": "仅对本条消息生效",
+        "options": "选择本条消息的发送方式",
+        "save": "保存队列消息",
         "steer": "立即发送",
-        "steer_hint": "引导：把它送进正在跑的这一轮。",
+        "steer_once": "本条立即发送",
+        "steer_hint": "在当前轮次中发送。",
         "queue": "队列发送",
-        "queue_hint": "排队：这一轮结束后再发。"
+        "queue_once": "本条排队发送",
+        "queue_hint": "等当前轮次结束后再发送。"
       },
       "send_auto_unavailable": "此智能体不支持自动模式。请选择其他访问模式后再发送。",
       "stop": "停止",

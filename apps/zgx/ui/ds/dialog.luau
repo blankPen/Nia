@@ -14,7 +14,8 @@
 -- badge, no ×. A destructive one (`tone = "danger"`) says so with its red
 -- confirm, the focus starting on Cancel so Enter can't take it by accident;
 -- `confirm_text` makes the person type a word (the branch's name) first.
--- Any other takes Enter as its confirm.
+-- Enter belongs to the focused control. Plain, single-line fields may
+-- submit an ordinary dialog when they have no action of their own.
 --
 --   Dialog { open = state, title = "Discard 3 changes?", body = "…",
 --     tone = "danger", confirm = { label = "Discard", on_click = … } }
@@ -62,6 +63,9 @@ export type DialogProps = {
 	confirm_text: string?,
 	-- Whether a click outside closes it (not for one that must be answered).
 	dismissable: boolean?,
+	-- Escape and backdrop only. A form can keep a draft on this path,
+	-- while an explicit Cancel still discards it.
+	on_dismiss: (() -> ())?,
 	-- While true, nothing closes it — Cancel, Escape, a click outside — as
 	-- what the confirm started can't be taken back (a key being checked
 	-- and kept).
@@ -97,8 +101,11 @@ local OUT = { duration = 130, ease = "in(2)" }
 -- The stage: the modal, kept up while the panel leaves. `phase` runs from 0
 -- (gone) to 1 (here) and the caller's panel follows it; `panel` builds it,
 -- and `w`, `h` and `placement` place it; `ref` is the bare panel's.
-local function stage(props: { open: State<boolean>, label: Label, dismissable: boolean, hold: (() -> boolean)?, w: any, h: any, placement: any, ref: any?, panel: (phase: State<number>) -> Node }): Node
+local function stage(props: { open: State<boolean>, label: Label, dismissable: boolean, on_dismiss: (() -> ())?, hold: (() -> boolean)?, w: any, h: any, placement: any, ref: any?, panel: (phase: State<number>) -> Node }): Node
 	local open = props.open
+	local function blocked(): boolean
+		return not open:get() or (props.hold ~= nil and props.hold())
+	end
 	-- (From where it stands: open across a hot reload, it doesn't arrive
 	-- again.)
 	local phase = ui.use_state(if open:peek() then 1 else 0)
@@ -106,25 +113,30 @@ local function stage(props: { open: State<boolean>, label: Label, dismissable: b
 	local moving: any = nil
 	ui.effect(function()
 		local want = open:get()
+		local reduced = motion.reduced()
 		if moving then
 			moving:cancel()
 			moving = nil
 		end
-		if want then
+		if reduced then
+			phase:set(if want then 1 else 0)
+			shown:set(want)
+		elseif want then
 			shown:set(true)
-			-- (At once with motion reduced: ds/motion.)
 			local opening: TableParams = { value = 1, duration = IN.duration, ease = IN.ease }
-			moving = anime.animate(phase, motion.params(opening))
+			moving = anime.animate(phase, opening)
 		elseif shown:peek() then
 			local closing: TableParams = {
 				value = 0,
 				duration = OUT.duration,
 				ease = OUT.ease,
 				onComplete = function()
-					shown:set(false)
+					if not open:peek() then
+						shown:set(false)
+					end
 				end,
 			}
-			moving = anime.animate(phase, motion.params(closing))
+			moving = anime.animate(phase, closing)
 		end
 	end)
 	return ui.modal {
@@ -134,8 +146,11 @@ local function stage(props: { open: State<boolean>, label: Label, dismissable: b
 		on_close = function()
 			-- (Held while its work is under way: Escape and a click outside
 			-- wait for it.)
-			if props.hold and props.hold() then
+			if blocked() then
 				return
+			end
+			if props.on_dismiss then
+				props.on_dismiss()
 			end
 			open:set(false)
 		end,
@@ -153,6 +168,12 @@ local function stage(props: { open: State<boolean>, label: Label, dismissable: b
 		build = function()
 			return ui.column {
 				ref = props.ref,
+				-- Keep the modal shield up through exit. Its children must
+				-- stop hearing presses as soon as the caller closes it.
+				-- A held write leaves the focused input mounted and enabled
+				-- so its selection is still there if the write fails.
+				pointer_events = function() return not blocked() end,
+				on_key = blocked,
 				w_full = true,
 				h_full = props.h ~= nil,
 				props.panel(phase),
@@ -194,22 +215,37 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 		end
 		return props.confirm_text == nil or typed:get() == props.confirm_text
 	end
-	local function go()
-		if not ready() then
+	-- The modal outlives open by the exit duration. Check the live state
+	-- in the event, even for clicks already queued for this frame.
+	local function blocked(): boolean
+		return not props.open:peek() or (props.hold ~= nil and props.hold())
+	end
+	local dispatching = false
+	local function run(action: Action?)
+		if dispatching or not action or blocked() or working(action.disabled) or working(action.busy) then
 			return
 		end
-		local confirm = props.confirm
-		-- (Working: Enter, as a click, waits for it.)
-		if confirm and working(confirm.busy) then
-			return
-		end
-		if confirm and not confirm.keep_open then
+		-- A synchronous handler may reopen the same dialog or fail validation.
+		-- Claim this input frame before handing control to the caller.
+		dispatching = true
+		ui.after(0, function() dispatching = false end)
+		if not action.keep_open then
 			close()
 		end
-		if confirm and confirm.on_click then
-			confirm.on_click()
+		if action.on_click then
+			action.on_click()
 		end
 	end
+	local function go()
+		if ready() then
+			run(props.confirm)
+		end
+	end
+	ui.effect(function()
+		if not props.open:get() then
+			typed:set("")
+		end
+	end)
 	local children: { any } = {}
 	for _, c in ipairs(props :: any) do
 		table.insert(children, c)
@@ -256,13 +292,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 		y = function()
 			return 4 * (1 - phase:get())
 		end,
-		on_key = function(e)
-			if e.key == "Enter" and not danger and props.confirm then
-				go()
-				return true
-			end
-			return false
-		end,
+		provide = { dialog_submit = if not danger and props.confirm then go else false },
 		ui.column {
 			on_resize = measured(head_h),
 			gap = "$nia.space.tight",
@@ -317,7 +347,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 					-- commit also fires on leaving it changed: typed, then
 					-- Cancel, must not delete anything).
 					on_key = function(e: any): boolean?
-						if e.key == "Enter" and not (e.shift or e.cmd or e.alt or e.ctrl) then
+						if e.key == "Enter" and not (e.shift or e.cmd or e.alt or e.ctrl or e.meta or e["repeat"]) then
 							go()
 							return true
 						end
@@ -339,12 +369,12 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 					Button {
 						props.aside.label,
 						tone = "ghost",
+						busy = props.aside.busy,
+						disabled = function()
+							return (props.hold ~= nil and props.hold()) or working((props.aside :: Action).disabled)
+						end,
 						on_click = function()
-							close()
-							local run = (props.aside :: Action).on_click
-							if run then
-								run()
-							end
+							run(props.aside)
 						end,
 					},
 				}
@@ -356,7 +386,11 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 					disabled = function(): boolean
 						return props.hold ~= nil and props.hold()
 					end,
-					on_click = close,
+					on_click = function()
+						if not blocked() then
+							close()
+						end
+					end,
 				}
 				else nil,
 			if props.confirm
@@ -373,7 +407,9 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 						then nil
 						else function(el: Element)
 							ui.after(0, function()
-								el:focus()
+								if props.open:peek() then
+									el:focus()
+								end
 							end)
 						end,
 					on_click = go,
@@ -393,6 +429,7 @@ M.Dialog = ui.component(function(props: DialogProps): Node
 		label = props.title,
 		dismissable = props.dismissable ~= false,
 		hold = props.hold,
+		on_dismiss = props.on_dismiss,
 		w = props.w or `$nia.dialog.{props.size or "sm"}`,
 		panel = function(phase: State<number>): Node
 			return DialogBody { props = props, close = close, phase = phase }

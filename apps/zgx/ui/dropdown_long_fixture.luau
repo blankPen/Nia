@@ -8,6 +8,7 @@ require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")
+local Composer = require("@ds/composer")
 local Dropdown = require("@ds/dropdown")
 ds.setup()
 
@@ -99,6 +100,9 @@ return ui.column {
 		effort = ui.state("test_long_effort", "medium" :: string?),
 		harnesses = { { id = "claude", label = "Claude", mark = "claude" } },
 		models = { { value = "sonnet", label = "Sonnet", harness = "claude" } },
+		-- A new chat only offers refs after a project has been chosen.
+		project = ui.state("test_long_project", "repo" :: string?),
+		projects = { { value = "repo", label = "Repo" } } :: { Composer.Project },
 		branch = ui.state("test_long_branch", "gael/scroll-1" :: string?),
 		branches = branches,
 	},

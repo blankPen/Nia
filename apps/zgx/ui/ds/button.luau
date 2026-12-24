@@ -98,27 +98,35 @@ local INK: { [string]: string } = {
 	accent = "$accent.text",
 	danger = "$nia.destructive.text",
 }
-local SPIN: { [string]: number } = { sm = 12, md = 14, lg = 16 }
+local SPIN: { [string]: number } = { xs = 12, sm = 12, md = 14, lg = 16 }
 
 local status = require("@self/status")
+local control = require("@self/control")
+local locale = require("@self/locale")
 
-return function(props: Props): Node
-	local p = table.clone(props) :: any
-	p.variants = recipe { tone = props.tone, size = props.size, shape = props.shape, icon = props.icon }
-	p.tone, p.size, p.shape, p.icon, p.busy = nil, nil, nil, nil, nil
+local WorkingButton = ui.component(function(args: { button: any, props: Props }): Node
+	local p, props = table.clone(args.button), args.props
 	local given = props.busy
-	if given == nil then
-		return ui.button(p)
-	end
 	local function busy(): boolean
 		return if type(given) == "function" then given() == true else (given :: any):get() == true
 	end
-	-- The label, unseen while busy: it keeps the button's width.
+	-- Block immediately, but skip the visual change for quick writes.
+	local spinning = ui.use_state(false)
+	ui.effect(function()
+		spinning:set(false)
+		if busy() then
+			-- A change or unmount cancels the effect's timer.
+			ui.after(300, function()
+				spinning:set(busy())
+			end)
+		end
+	end)
+	-- The label stays in layout while the spinner covers it.
 	local label: { [any]: any } = {
 		items = "center",
 		gap = "$space.2",
 		opacity = function(): number
-			return if busy() then 0 else 1
+			return if spinning:get() then 0 else 1
 		end,
 	}
 	for i, child in ipairs(props :: any) do
@@ -127,10 +135,11 @@ return function(props: Props): Node
 	end
 	p.relative = true
 	p[1] = ui.row(label)
-	-- (Its box always there, out of the flow, the spinner shown in it: a
-	-- shown-or-not beside the label counted a gap in the button's width as
-	-- what it's in measured it, 8 points past its box.)
+	-- An absolute ring adds no gap beside the label.
 	p[2] = ui.row {
+		role = "status",
+		label = locale.t("common.loading"),
+		hidden = function() return not spinning:get() end,
 		absolute = true,
 		left = 0,
 		right = 0,
@@ -139,15 +148,26 @@ return function(props: Props): Node
 		items = "center",
 		justify = "center",
 		pointer_events = "none",
-		ui.show(busy, status.Spinner { size = SPIN[props.size or "md"], ink = INK[props.tone or "primary"] }),
+		status.Spinner { size = SPIN[props.size or "md"], ink = INK[props.tone or "primary"] },
 	}
-	local click = props.on_click
-	if click then
-		p.on_click = function(...)
-			if not busy() then
-				click(...)
-			end
-		end
+	-- Native disabled handling also blocks keyboard activation and Action
+	-- handles. The pending state keeps its own ink, including the spinner.
+	local disabled = props.disabled
+	p.disabled = function(): boolean
+		return busy() or control.value(disabled) == true
+	end
+	p.dim = function(): boolean
+		return not busy() and control.value(disabled) == true
+	end
+	return ui.button(p)
+end)
+
+return function(props: Props): Node
+	local p = table.clone(props) :: any
+	p.variants = recipe { tone = props.tone, size = props.size, shape = props.shape, icon = props.icon }
+	p.tone, p.size, p.shape, p.icon, p.busy = nil, nil, nil, nil, nil
+	if props.busy then
+		return WorkingButton { button = p, props = props }
 	end
 	return ui.button(p)
 end

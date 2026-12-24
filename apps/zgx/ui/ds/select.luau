@@ -102,7 +102,7 @@ return ui.component(function(props: Props): Node
 		return if e and e ~= "" then true else false
 	end
 
-	local trigger = ui.button {
+	local trigger = ui.button(control.press({
 		ref = box,
 		label = props.label or props.name,
 		disabled = props.disabled,
@@ -205,7 +205,7 @@ return ui.component(function(props: Props): Node
 			rotate = motion.spring(open, { from = 0, to = 180, stiffness = 380, damping = 30 }),
 			Icon { name = "alt-arrow-down", size = 14 },
 		},
-	}
+	}, control.RADIUS[size], "$nia.press"))
 
 	-- A glyph's box at the button's icon size, so the name after it starts
 	-- where the button's does.

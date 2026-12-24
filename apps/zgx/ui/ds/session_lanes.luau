@@ -19,6 +19,8 @@
 --     on_new = fn, on_fork = fn, on_open_side = fn(child), on_open_subagent = fn(sub),
 --   }
 
+local motion = require("@self/motion")
+
 local Icon = require("@self/icon")
 local material = require("@self/material")
 local IconButton = require("@self/icon_button").IconButton
@@ -353,7 +355,7 @@ return ui.component(function(props: Props): Node
 				end,
 				ui.div {
 					color = "$text.tertiary",
-					rotate = ui.spring(finished_open, { from = 0, to = 90, stiffness = 380, damping = 30 }),
+					rotate = motion.spring(finished_open, { from = 0, to = 90, stiffness = 380, damping = 30 }),
 					Icon { name = "alt-arrow-right", size = 14 },
 				},
 				ui.text {

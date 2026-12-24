@@ -20,6 +20,7 @@
 -- Each state says its own fill and ink, so zgx's button (its raised fill,
 -- its pressed wash over it) never shows through.
 
+local control = require("@self/control")
 local Icon = require("@self/icon")
 
 local recipe = ui.variants {
@@ -107,6 +108,10 @@ function M.glyph_size(size: Size?): number
 	return glyph_size(size or "md")
 end
 
+local DangerButton = ui.component(function(args: { button: any }): Node
+	return ui.button(control.press(table.clone(args.button), "$nia.icon_button.radius", "$nia.menu.danger_press"))
+end)
+
 function M.IconButton(props: Props): Node
 	local p = table.clone(props) :: any
 	local size: Size = props.size or "md"
@@ -128,7 +133,7 @@ function M.IconButton(props: Props): Node
 		local name: Icon.Name | () -> Icon.Name = icon
 		p[1] = Icon { name = name, size = glyph_size(size) }
 	end
-	return ui.button(p)
+	return if props.tone == "danger" then DangerButton { button = p } else ui.button(p)
 end
 
 return M

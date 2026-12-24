@@ -61,6 +61,65 @@ function M.contain(props: { [any]: any }, box: { radius: any, inset: any, border
 	return props
 end
 
+-- A quiet pressure tint above the existing surface, under the glyph.
+-- Its opacity is independent of selection, focus and the control's size.
+-- Called in a component build so each control owns its release animation.
+function M.press(p: { [any]: any }, radius: any, tint: string, selected: State<boolean>?): ContainerProps
+	local press, release, hover = p.on_press, p.on_release, p.on_hover
+	-- An Action handle must go directly to zgx.
+	if (press and type(press) ~= "function") or (release and type(release) ~= "function")
+		or (hover and type(hover) ~= "function") then
+		return p :: ContainerProps
+	end
+	local opacity = ui.use_state(0)
+	local fading: any = nil
+	local function paint(value: number, fade: boolean)
+		if fading then
+			fading:cancel()
+			fading = nil
+		end
+		if fade and opacity:peek() > value then
+			fading = anime.animate(opacity, { value = value, duration = 110, ease = "out(3)" })
+		else
+			opacity:set(value)
+		end
+	end
+	local inside = false
+	local function rest(): number
+		return if inside and selected and selected:peek() then 0.35 else 0
+	end
+	p.on_press = function(e: PointerEvent)
+		paint(1, false)
+		if press then return (press :: (PointerEvent) -> ...unknown)(e) end
+	end
+	p.on_release = function(e: PointerEvent)
+		paint(rest(), true)
+		if release then return (release :: (PointerEvent) -> ...unknown)(e) end
+	end
+	p.on_hover = function(over: boolean)
+		inside = over
+		paint(rest(), false)
+		if hover then return (hover :: (boolean) -> ...unknown)(over) end
+	end
+	if selected then
+		ui.effect(function()
+			selected:get()
+			paint(rest(), true)
+		end)
+	end
+	p.relative = true
+	table.insert(p, 1, ui.div {
+		absolute = true,
+		left = 0, right = 0, top = 0, bottom = 0,
+		pointer_events = "none",
+		aria_hidden = true,
+		rounded = radius,
+		bg = tint,
+		opacity = opacity,
+	})
+	return p :: ContainerProps
+end
+
 -- The focus ring, as a `focus` style: the accent, outside the edge, so it
 -- never moves what is inside. Keyboard focus only (zgx's `focus` is
 -- `:focus-visible`).

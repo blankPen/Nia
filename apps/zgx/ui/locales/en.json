@@ -606,11 +606,15 @@
       "queue_message": "Queue message",
       "send_message": "Send message",
       "busy_send": {
-        "heading": "While the agent works",
+        "heading": "For this message only",
+        "options": "Send options for this message",
+        "save": "Save queued message",
         "steer": "Send now",
-        "steer_hint": "Steer: join the running turn with it.",
+        "steer_once": "Send this message now",
+        "steer_hint": "Send during the current turn.",
         "queue": "Queue",
-        "queue_hint": "Queue: it goes when the turn ends."
+        "queue_once": "Queue this message",
+        "queue_hint": "Send when this turn ends."
       },
       "send_auto_unavailable": "Auto isn't available for this agent. Choose another access mode to send.",
       "stop": "Stop",

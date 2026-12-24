@@ -227,10 +227,10 @@ local function row(props: Merge<ContainerProps, { tall: boolean? }>, hover: bool
 	Menu.look(p, tall)
 	if style == "radio" then
 		-- (A radio row's gap: 6, as T3Code's radio rows have.)
-		p.gap = ui.raw(6, "the gap between a radio row's glyph and its name")
+		p.gap = "$nia.space.tight"
 	elseif style == "combobox" then
 		-- (A combobox row's gap: 4, as T3Code's combobox rows have.)
-		p.gap = ui.raw(4, "the gap between a combobox row's tile and its name")
+		p.gap = "$space.1"
 	end
 	return ui.row(p)
 end
@@ -241,7 +241,7 @@ end
 local VIEW, INSET, GUTTER = 220, 4, ROW
 -- Between rows: the theme's list gap (`nia.list.gap`, read as the list
 -- lays out: the themes load after this module). The step down the list and
--- the list's height follow from it, per list (a styled one has no gap).
+-- the list's height follow from it, including styled rows.
 local function gap(): number
 	return (ui.theme.get("nia.list.gap") :: number?) or 2
 end
@@ -468,9 +468,9 @@ return ui.component(function(props: Props): Node
 	local style = props.row_style
 	local row_size: any = if style then ui.raw(14, "a row's name, as T3Code writes it") else nil
 	local row_hint_size: any = if style then ui.raw(12, "a row's hint, as T3Code writes it") else nil
-	-- (T3Code's rows sit edge to edge, with no gap between them; Nia's own
-	-- lists keep the theme's.)
-	local row_gap: number = if style then 0 else gap()
+	-- Typography varies by style. Row spacing, hit testing and scroll
+	-- offsets all use the same step.
+	local row_gap = gap()
 	-- A row's step down the list; and the list's height for `n` rows: its
 	-- insets, the rows, the gaps between.
 	local function step(): number
@@ -1707,9 +1707,7 @@ return ui.component(function(props: Props): Node
 							end, {
 								key = key_of,
 								w_full = true,
-								-- (T3Code's rows sit edge to edge; Nia's own lists
-								-- keep the theme's gap between them.)
-								gap = if style then ui.raw(0, "T3Code's rows sit edge to edge") else "$nia.list.gap",
+								gap = "$nia.list.gap",
 							})
 						)
 					)
@@ -1719,7 +1717,7 @@ return ui.component(function(props: Props): Node
 					table.insert(rows, gated(ui.column {
 						w_full = true,
 						p = "$space.1",
-						gap = if style then ui.raw(0, "T3Code's rows sit edge to edge") else "$nia.list.gap",
+						gap = "$nia.list.gap",
 						table.unpack(items),
 					}))
 				else

@@ -11,6 +11,7 @@
 -- flips `on`; `on_change(v)` hears it. `size`, `tone`, `tooltip` and
 -- `tooltip_side` are `IconButton`'s.
 
+local control = require("@self/control")
 local Icon = require("@self/icon")
 local icon_button = require("@self/icon_button")
 
@@ -39,7 +40,7 @@ local recipe = ui.variants {
 		},
 		on = { [true] = {}, [false] = {} },
 	},
-	-- On wins over either tone, and over hover and press.
+	-- Hold selection under the pressure tint, including while hovered.
 	compound = {
 		{
 			on = true,
@@ -65,8 +66,9 @@ export type Props = Merge<ContainerProps, {
 	on_change: ((on: boolean) -> ())?,
 }>
 
-return function(props: Props): Node
+return ui.component(function(props: Props): Node
 	local p = table.clone(props) :: any
+	p.children = nil
 	local on = props.on
 	local size: icon_button.Size = props.size or "md"
 	p.variants = recipe { size = size, tone = props.tone, on = on :: any }
@@ -105,5 +107,5 @@ return function(props: Props): Node
 			weight = "$font.weight.medium",
 		}
 	end
-	return ui.button(p)
-end
+	return ui.button(control.press(p, "$nia.icon_button.radius", "$nia.press", on))
+end)

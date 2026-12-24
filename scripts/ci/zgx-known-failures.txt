@@ -128,12 +128,6 @@ luau: composer place: on the tray the chips keep the pill's inset, lined up with
 luau: composer place: short of room the branch gives way first, then the checkout switch
 luau: composer place: the checkout switch leads the left, the branch the right
 #
-# A long list: the rows in view, the keys walking it. The runner's font and
-# its rows differ, so the branch row the list offers is not the one asked for.
-luau: long dropdown: ↓ walks the whole list, each row brought into view
-luau: long dropdown: a long list builds only the rows in view
-luau: long dropdown: the keys round to the last of thousands, in view, and pick it
-#
 # A side chat's composer: where it works, its branch, its model.
 luau: a new side chat's composer is the chat page's: where it works on the footer, the branch at its other end, the model on the pill, all as its parent
 #

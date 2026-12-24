@@ -391,12 +391,34 @@ local function actions(props: Props, sid: string): Node
 	local setup = ui.use_state(false)
 	local problem = ui.use_state(nil :: string?)
 	local saving = ui.use_state(false)
+	local resume_slot: string? = nil
+	type ActionSource = { id: string?, name: string, command: string, icon: string, setup: boolean }
+	local source: ActionSource? = nil
 	local function edit(a: any?)
-		edit_id:set(if a then a.id else nil)
-		name:set(if a then a.name or "" else "")
-		command:set(if a then a.command or "" else "")
-		icon:set(if a and a.icon then a.icon else "play")
-		setup:set(a ~= nil and a.setup == true)
+		local c = context()
+		local initial: ActionSource = {
+			id = if a then a.id else nil,
+			name = if a then a.name or "" else "",
+			command = if a then a.command or "" else "",
+			icon = if a then a.icon or "play" else "play",
+			setup = a ~= nil and a.setup == true,
+		}
+		-- Imports and blank actions both have no id. A draft belongs to
+		-- one source and workspace, even when there is no saved action yet.
+		local resume = c and c.slot == resume_slot and source and source.id == initial.id
+			and source.name == initial.name and source.command == initial.command
+			and source.icon == initial.icon and source.setup == initial.setup
+		resume_slot = nil
+		if resume then
+			editing:set(true)
+			return
+		end
+		source = initial
+		edit_id:set(initial.id)
+		name:set(initial.name)
+		command:set(initial.command)
+		icon:set(initial.icon)
+		setup:set(initial.setup)
 		problem:set(nil)
 		saving:set(false)
 		editing:set(true)
@@ -435,7 +457,7 @@ local function actions(props: Props, sid: string): Node
 	local function delete()
 		local c = context()
 		local id = edit_id:peek()
-		if not c or not id then
+		if not c or not id or saving:peek() then
 			return
 		end
 		saving:set(true)
@@ -670,14 +692,20 @@ local function actions(props: Props, sid: string): Node
 
 	local editor = ds.Dialog {
 		open = editing,
+		hold = function()
+			return saving:get()
+		end,
+		on_dismiss = function()
+			local c = context()
+			resume_slot = if c then c.slot else nil
+		end,
 		size = "md",
 		title = function(): string
 			return locale.s(if edit_id:get() then "panel.home.editor.edit_title" else "panel.home.editor.add_title")
 		end,
 		confirm = {
-			label = function(): string
-				return locale.s(if saving:get() then "panel.home.editor.saving" else "panel.home.editor.save")
-			end,
+			label = locale.t("panel.home.editor.save") :: any,
+			busy = saving,
 			keep_open = true,
 			on_click = save,
 		},
@@ -708,6 +736,7 @@ local function actions(props: Props, sid: string): Node
 			w_full = true,
 			ds.Button {
 				locale.t("panel.home.editor.delete"),
+				disabled = saving,
 				tone = "ghost",
 				size = "sm",
 				color = "$danger",

@@ -5,9 +5,25 @@
 require("@app/test_english")
 
 local bots = require("@account/bots")
+local attempts = ui.state("attempts", 0)
+local reply = ui.state("reply", "pending")
+bots.refresh = function() end
 bots.call = function(_method: string, _params: any?): any
-	-- (The engine's answer stays on its way: nothing is made here.)
-	return { after = function() end }
+	attempts:set(attempts:peek() + 1)
+	local result = reply:peek()
+	return { after = function(_: any, ok: () -> (), fail: ({ message: string }) -> ())
+		if result == "now" then
+			ok()
+		elseif result ~= "pending" then
+			ui.after(500, function()
+				if result == "error" then
+					fail({ message = "Check the Bot name" })
+				else
+					ok()
+				end
+			end)
+		end
+	end }
 end
 
 local ds = require("@ds")
