@@ -7294,6 +7294,57 @@ impl DocHost {
     /// ~25 ms (M5 Max; more on slower Macs) in front of every agent start,
     /// and the agent reads nothing of its checkout for far longer than that
     /// (its own startup is ~250 ms before its first request).
+    /// Record the harness and run picks a turn is about to start with on the
+    /// chat's row. The row is what the session card (its harness icon), the
+    /// composer and the next turn read: persisting only in the run request
+    /// left a provider switch applied to that one turn while the card and
+    /// the turn after it fell back to the old agent. Access, plan and sandbox
+    /// are configured on their own (`SetChatConfig`), so an existing row
+    /// keeps those and takes only the run's harness, model, reasoning and
+    /// model options; a row with no config yet takes the whole request.
+    fn record_run_config(
+        &self,
+        chat_id: &str,
+        harness: HarnessId,
+        request: &nia_proto::RunRequest,
+    ) {
+        let Some(ws) = self.workspace() else {
+            return;
+        };
+        let Some(existing) = ws.chat_config(chat_id) else {
+            let config = nia_proto::ChatConfig {
+                harness,
+                model: request.model.clone(),
+                reasoning: request.reasoning,
+                model_options: request.model_options.clone(),
+                sandbox: request.sandbox,
+                access: request.access,
+                plan: request.plan,
+            };
+            if let Err(err) = ws.set_chat_config(chat_id, &config) {
+                tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
+            }
+            return;
+        };
+        if existing.harness == harness
+            && existing.model == request.model
+            && existing.reasoning == request.reasoning
+            && existing.model_options == request.model_options
+        {
+            return;
+        }
+        let config = nia_proto::ChatConfig {
+            harness,
+            model: request.model.clone(),
+            reasoning: request.reasoning,
+            model_options: request.model_options.clone(),
+            ..existing
+        };
+        if let Err(err) = ws.set_chat_config(chat_id, &config) {
+            tracing::warn!(chat = %chat_id, error = %err, "run-config update failed");
+        }
+    }
+
     pub(crate) async fn dispatch_with_source_context(
         &self,
         sessions: &SessionsEngine,
@@ -7305,6 +7356,9 @@ impl DocHost {
         // Aligned before the stamp: the conversation records the checkout the
         // run will observe, and the row decides where that is.
         self.adopt_chat_cwd(chat_id, &mut request);
+        // The chat row follows the agent this turn actually runs on, before
+        // the turn starts: its card icon and the next send read the row.
+        self.record_run_config(chat_id, harness, &request);
         // Stamped on a task of its own: the drain resolves the command as
         // soon as the run is dispatched, never behind the `git` processes.
         if self.workspace().is_some() {
