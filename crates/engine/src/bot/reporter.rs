@@ -5,7 +5,8 @@
 //! ticket — not the message — stays the record; the message is only a prompt.
 //!
 //! The home wake stays short. Full evidence remains on the ticket, in
-//! the worker conversation and in the channel delivery.
+//! the worker conversation and in the channel delivery; the wake carries
+//! only the status, a short summary, and the `bot_ticket_get` pointer.
 
 use nia_proto::bot::{Need, TicketResult, TicketStatus};
 

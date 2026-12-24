@@ -457,7 +457,8 @@ impl EngineCore {
         sessions.set_bot_host(bot.clone());
         // When a Bot home chat's turn settles, swap it for a fresh one if its
         // history crossed the auto-rotate budget (the supervisor also sweeps
-        // periodically as a safety net).
+        // periodically as a safety net). Workers are separate chats, so they
+        // keep running untouched.
         sessions.set_bot_turn_end_hook(std::sync::Arc::new(move |chat_id: &str| {
             let deps = rotate_deps.clone();
             let chat_id = chat_id.to_owned();

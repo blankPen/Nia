@@ -220,6 +220,7 @@ impl SessionsEngine {
         }
         request.harness = Some(harness_id);
         request.code_mode = self.inner.registry.code_mode(harness_id);
+        // A Bot home chat is always Nia-tools-only, whatever the harness setting.
         request.nia_mcp_only = self.inner.nia_mcp_only_for(chat_id, harness_id);
         request.prompt.clear();
         request.attachments.clear();

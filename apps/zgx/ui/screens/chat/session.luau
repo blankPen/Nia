@@ -74,7 +74,8 @@ end
 -- The Bot's current main chat, when this chat is still the Bot's home chat
 -- and its context has reached the configured threshold and the warning isn't
 -- put away. Only the current main chat gets a prompt: ordinary chats and
--- already-archived old main chats don't.
+-- already-archived old main chats don't. (The engine also rotates the main
+-- chat automatically once it is idle past the budget.)
 local function context_full(s: any): any?
 	if not s or s.state == "missing" then
 		return nil

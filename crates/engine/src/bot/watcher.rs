@@ -96,6 +96,26 @@ impl Evidence {
         }
     }
 
+    /// Worker tool calls name files by absolute path; the ledger records them
+    /// relative to the ticket's worktree so the Bot can compare them against
+    /// the diff.
+    fn changed_files_in(&self, ticket: &nia_proto::bot::Ticket) -> Vec<String> {
+        let root = ticket
+            .worktree
+            .as_ref()
+            .map(|worktree| worktree.path.trim_end_matches('/'))
+            .filter(|root| !root.is_empty());
+        self.changed_files
+            .iter()
+            .map(|path| {
+                root.and_then(|root| path.strip_prefix(root))
+                    .filter(|rest| !rest.is_empty())
+                    .map(|rest| rest.trim_start_matches('/').to_owned())
+                    .unwrap_or_else(|| path.clone())
+            })
+            .collect()
+    }
+
     /// The auditable result: what the worker said, plus what it did.
     fn into_result(&self, ticket: &nia_proto::bot::Ticket, report: Option<&str>) -> TicketResult {
         let summary = report
@@ -107,7 +127,7 @@ impl Evidence {
             // The ledger is the full record; only the message into the main
             // chat is shortened (see reporter.rs).
             summary,
-            changed_files: self.changed_files.clone(),
+            changed_files: self.changed_files_in(ticket),
             worktree: ticket.worktree.as_ref().map(|worktree| worktree.path.clone()),
             branch: ticket.worktree.as_ref().map(|worktree| worktree.branch.clone()),
             commands: self.commands.clone(),
@@ -124,7 +144,7 @@ impl Evidence {
             last_activity_at: self.last_activity_at,
             summary: (!self.text.trim().is_empty()).then(|| self.text.trim().to_owned()),
             waiting: ticket.need.clone(),
-            changed_files: self.changed_files.clone(),
+            changed_files: self.changed_files_in(ticket),
             commands: self.commands.clone(),
             checks: self.checks.clone(),
             result: ticket.result.clone(),
@@ -573,5 +593,40 @@ mod tests {
         evidence.text.push_str("worker 自己写的结论");
         let result = evidence.into_result(&ticket(), None);
         assert_eq!(result.summary, "worker 自己写的结论");
+    }
+
+    #[test]
+    fn the_ledger_records_changed_files_relative_to_the_worktree() {
+        let mut ticket = ticket();
+        ticket.worktree = Some(nia_proto::bot::WorktreeRef {
+            path: "/Volumes/work/repo".into(),
+            branch: "nia/tk-1".into(),
+        });
+        let mut evidence = Evidence::default();
+        evidence.observe(&AgentEvent::ToolCall {
+            id: "c1".into(),
+            call: ToolCall::EditFile {
+                path: "/Volumes/work/repo/crates/engine/src/lib.rs".into(),
+                old_string: None,
+                new_string: None,
+            },
+        });
+        evidence.observe(&AgentEvent::ToolCall {
+            id: "c2".into(),
+            call: ToolCall::WriteFile {
+                path: "/tmp/outside/report.md".into(),
+                content: None,
+            },
+        });
+        let result = evidence.into_result(&ticket, None);
+        assert_eq!(
+            result.changed_files,
+            vec![
+                "crates/engine/src/lib.rs".to_owned(),
+                "/tmp/outside/report.md".to_owned(),
+            ]
+        );
+        let snapshot = evidence.snapshot(&ticket, "chat_1", "Running");
+        assert_eq!(snapshot.changed_files, result.changed_files);
     }
 }

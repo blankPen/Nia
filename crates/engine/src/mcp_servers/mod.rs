@@ -360,7 +360,8 @@ impl McpServers {
     ) -> (Vec<McpServer>, Vec<nia_mcp::http::Grant>) {
         if origin.is_some_and(|o| o.bot_id.is_some()) {
             // A Bot's home chat runs with Nia's lean toolkit only; external
-            // and plugin MCP servers are never attached to it.
+            // and plugin MCP servers are never attached to it. Workers and
+            // ordinary chats carry no bot_id and keep their servers.
             return (Vec::new(), Vec::new());
         }
         let mut out = Vec::new();

@@ -1,5 +1,7 @@
 //! 主会话超限自动「换脑」: a full Bot home chat rotates itself after its turn
 //! settles, hands over a compressed digest, and leaves running workers alone.
+//! Also checks the old home stays archived/readable and later reports go to
+//! the new home chat.
 #![cfg(unix)]
 
 use std::sync::Arc;
