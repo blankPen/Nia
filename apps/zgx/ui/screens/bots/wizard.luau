@@ -8,7 +8,6 @@
 -- once it's made.
 
 local ds = require("@ds")
-local toast = require("@ds/toast")
 local bots = require("@account/bots")
 
 local M = {}
@@ -42,11 +41,19 @@ local function templates(): { { title: string, soul: string } }
 	}
 end
 
+local resume = false
+
 function M.open()
+	if creating:peek() then
+		return
+	end
 	ui.batch(function()
-		name:set("")
-		soul:set("")
-		harness:set("claude-code")
+		if not resume then
+			name:set("")
+			soul:set("")
+			harness:set("claude-code")
+		end
+		resume = false
 		failed:set("")
 		choosing:set(false)
 		open:set(true)
@@ -54,6 +61,10 @@ function M.open()
 end
 
 local function create()
+	if creating:peek() or not open:peek() or name:peek() == "" then
+		return
+	end
+	failed:set("")
 	creating:set(true)
 	bots.call("CreateBot", {
 		name = name:get(),
@@ -76,11 +87,6 @@ local function create()
 			creating:set(false)
 			failed:set(if type(err) == "table" and err.message then err.message else ui.t("bots.wizard.failed"):get())
 		end)
-		toast.show {
-			title = ui.t("bots.wizard.toast_title"):get(),
-			body = ui.t("bots.wizard.toast_body"):get(),
-			tone = "danger",
-		}
 	end)
 end
 
@@ -191,13 +197,18 @@ function M.view(): Node
 	return ds.Dialog {
 		open = open,
 		title = ui.t("bots.wizard.title"):get(),
+		on_dismiss = function()
+			resume = true
+		end,
+		hold = function()
+			return creating:get()
+		end,
 		size = "md",
 		confirm = {
 			label = ui.t("bots.wizard.create"):get(),
 			on_click = create,
-			busy = function(): boolean
-				return creating:get()
-			end,
+			keep_open = true,
+			busy = creating,
 			disabled = function(): boolean
 				return name:get() == ""
 			end,

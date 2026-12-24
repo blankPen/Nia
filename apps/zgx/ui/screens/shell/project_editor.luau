@@ -52,6 +52,7 @@ local dropping = ui.state("project_edit_dropping", false)
 -- A picture uploaded while the dialog was open and not worn yet (its save
 -- refused): let go of if the dialog closes without it.
 local uploaded = ui.state("project_edit_uploaded", nil :: string?)
+local uploaded_from: Picture? = nil
 ui.effect(function()
 	if open:get() then
 		return
@@ -59,6 +60,7 @@ ui.effect(function()
 	local url = uploaded:peek()
 	if url then
 		uploaded:set(nil)
+		uploaded_from = nil
 		projects.forget_icon(url)
 	end
 end)
@@ -97,6 +99,8 @@ end
 
 -- `start` opens it somewhere else than as the project is (a fixture's
 -- captures): `{ kind?, emoji?, hue?, picture?, zoom?, centre? }`.
+local resume = false
+
 function M.open(id: string, start: { [string]: any }?, others: { string }?)
 	local p: sessions.Project? = nil
 	for _, q in sessions.now:peek().projects do
@@ -105,6 +109,12 @@ function M.open(id: string, start: { [string]: any }?, others: { string }?)
 		end
 	end
 	if not p then
+		return
+	end
+	local same_draft = resume and editing:peek() == id and not start and not (others and #others > 0) and #also:peek() == 0
+	resume = false
+	if same_draft then
+		open:set(true)
 		return
 	end
 	local icon = p.icon or {}
@@ -624,6 +634,7 @@ local function save()
 	local function done()
 		busy:set(false)
 		uploaded:set(nil)
+		uploaded_from = nil
 		open:set(false)
 		-- (An image of ours the project wore before, let go of.)
 		if before and before.image and before.image ~= image:peek() then
@@ -681,6 +692,7 @@ local function save()
 		local px = picture:peek() :: Picture
 		projects.upload_icon(px.path, crop()):after(function(url: any)
 			image:set(url)
+			uploaded_from = px
 			uploaded:set(url)
 			picture:set(nil)
 			apply()
@@ -699,12 +711,23 @@ function M.Dialog(): Node
 		open = open,
 		title = ui.t("shell.sidebar.project.edit.title") :: any,
 		size = "md",
+		hold = function()
+			return busy:get()
+		end,
+		on_dismiss = function()
+			local p = project()
+			if not p then return end
+			resume = name:peek() ~= p.name or picture:peek() ~= nil or not same(wanted(), p.icon)
+			-- A refused save may have uploaded a picture already. Closing
+			-- releases that URL. Resume from the local crop instead.
+			if uploaded:peek() and uploaded_from and not picture:peek() then
+				picture:set(uploaded_from)
+				image:set(if p.icon then p.icon.image else nil)
+			end
+		end,
 		confirm = {
-			label = function(): string
-				return if busy:get()
-					then ui.t("shell.sidebar.project.edit.saving"):get()
-					else ui.t("shell.sidebar.project.edit.save"):get()
-			end,
+			label = ui.t("shell.sidebar.project.edit.save") :: any,
+			busy = busy,
 			keep_open = true,
 			on_click = save,
 		},
