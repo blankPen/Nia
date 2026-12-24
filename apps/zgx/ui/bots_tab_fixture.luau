@@ -95,6 +95,13 @@ bots.call = function(method: string, params: any?): any
 			end,
 		}
 	end
+	if method == "GetLarkCliStatus" then
+		return {
+			after = function(_self: any, ok: (any) -> ())
+				ok({ state = "ready", version = "1.0.101" })
+			end,
+		}
+	end
 	if method == "ListBotChannels" and params and params.botId == "bot_01" then
 		return {
 			after = function(_self: any, ok: (any) -> (), _err: any)

@@ -5428,6 +5428,7 @@ impl RpcService for EngineRpc {
             }
             methods::UPSERT_BOT_CHANNEL => {
                 let deps = self.bot_deps()?;
+                crate::bot::feishu::spawn_lark_cli_install();
                 let bot_id = bot_str(&params, "botId")?;
                 self.bot_scope(&bot_id)?;
                 let mut binding: nia_bot::ChannelBinding = serde_json::from_value(params.clone())
@@ -5470,6 +5471,7 @@ impl RpcService for EngineRpc {
             }
             methods::LIST_BOT_CHANNELS => {
                 let deps = self.bot_deps()?;
+                crate::bot::feishu::spawn_lark_cli_install();
                 let bot_id = bot_str(&params, "botId")?;
                 self.bot_scope(&bot_id)?;
                 let bindings = deps.bot.store().channel_bindings(&bot_id)
@@ -5478,6 +5480,7 @@ impl RpcService for EngineRpc {
             }
             methods::TEST_BOT_CHANNEL => {
                 let deps = self.bot_deps()?;
+                crate::bot::feishu::spawn_lark_cli_install();
                 let bot_id = bot_str(&params, "botId")?;
                 self.bot_scope(&bot_id)?;
                 let channel = match params.get("channel").and_then(serde_json::Value::as_str) {
@@ -5506,6 +5509,9 @@ impl RpcService for EngineRpc {
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                 }
                 RpcReply::value(&serde_json::json!({ "ok": true, "channel": channel }))
+            }
+            methods::GET_LARK_CLI_STATUS => {
+                RpcReply::value(&crate::bot::feishu::lark_cli_status())
             }
             methods::DELETE_BOT_CHANNEL => {
                 let deps = self.bot_deps()?;

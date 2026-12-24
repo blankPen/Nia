@@ -49,6 +49,11 @@ const BOT_METHODS: &[&str] = &[
     "CloseTicket",
     "ListBotInbox",
     "RotateBotHomeChat",
+    "ListBotChannels",
+    "UpsertBotChannel",
+    "DeleteBotChannel",
+    "TestBotChannel",
+    "GetLarkCliStatus",
 ];
 
 struct Bots {

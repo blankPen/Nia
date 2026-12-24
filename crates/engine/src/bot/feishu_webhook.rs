@@ -106,14 +106,26 @@ pub fn spawn_from_lark_cli(deps: BotDeps, cancel: CancellationToken) -> tokio::t
         let mut backoff = std::time::Duration::from_secs(5);
         loop {
             if cancel.is_cancelled() { break; }
-            let child = tokio::process::Command::new("lark-cli")
+            let Some(binary) = super::feishu::lark_cli_installed() else {
+                // Installed on demand when Feishu credentials are saved or
+                // tested; until then do not download anything at boot.
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                continue;
+            };
+            let Ok(mut command) = super::feishu::lark_cli_command(&binary) else {
+                tracing::warn!(target: "nia::bot", "lark-cli state directory unavailable, Feishu event consumer will retry");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
+                continue;
+            };
+            let child = command
                 .args(["event", "consume", "im.message.receive_v1", "--as", "bot", "--quiet"])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .stdin(std::process::Stdio::piped())
                 .spawn();
             let Ok(mut child) = child else {
-                tracing::warn!(target: "nia::bot", "lark-cli not found, Feishu event consumer will retry");
+                tracing::warn!(target: "nia::bot", "built-in lark-cli could not start, Feishu event consumer will retry");
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
                 continue;
