@@ -2946,7 +2946,8 @@
         "waiting_detail": "Waiting for you",
         "todo_detail": "Waiting to start",
         "done_detail": "Completed",
-        "cancelled_detail": "Cancelled"
+        "cancelled_detail": "Cancelled",
+        "limited": "Showing {shown} of {total} tickets"
       }
     },
     "home": {

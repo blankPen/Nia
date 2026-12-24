@@ -2946,7 +2946,8 @@
         "waiting_detail": "等你回复",
         "todo_detail": "等待调度",
         "done_detail": "已完成",
-        "cancelled_detail": "已取消"
+        "cancelled_detail": "已取消",
+        "limited": "共 {total} 张工单，显示 {shown} 张"
       }
     },
     "home": {
