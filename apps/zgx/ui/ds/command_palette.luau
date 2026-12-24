@@ -211,7 +211,11 @@ end
 local ALL_SESSIONS, RECENT = 6, 5
 -- How things move: the card opening, the list's height, the highlight
 -- sliding between rows.
-local OPEN = { duration = 180, ease = "out(4)" }
+-- (A centred panel, kubai-elastic-entrances: from 8 points back and a
+-- little small, with a touch of give, its fade done in half the time.)
+local OPEN = { duration = 200, ease = motion.ENTER_FIRM }
+local FADE = { duration = 100, ease = "out(3)" }
+local FROM_SCALE, FROM_Y = 0.94, 8
 local GROW: TweenOptions = { duration = 140, ease = "out(3)" }
 local SLIDE_MS, SLIDE_EASE = 140, "outQuint"
 
@@ -705,7 +709,7 @@ end
 -- (its search, highlight and scope, given back on the way back).
 type Level = { page: Page, query: string, hi: string?, scope: string }
 
-local Body = ui.component(function(props: Props & { recent_state: State<{ string }>, opacity: State<number>, scale: State<number>, dismiss: () -> () }): Node
+local Body = ui.component(function(props: Props & { recent_state: State<{ string }>, opacity: State<number>, scale: State<number>, y: State<number>, dismiss: () -> () }): Node
 	local open = props.open
 	local recent = props.recent_state
 	local query = ui.use_state("")
@@ -2170,6 +2174,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		shadow = "$nia.menu.shadow",
 		opacity = props.opacity,
 		scale = props.scale,
+		y = props.y,
 		pointer_events = function()
 			return open:get()
 		end,
@@ -2193,7 +2198,7 @@ local Palette = ui.component(function(props: Props): Node
 	-- or dialog can take focus in this same event.
 	local open = props.open
 	local leaving = ui.use_state(false)
-	local opacity, scale = ui.use_state(0), ui.use_state(0.97)
+	local opacity, scale, y = ui.use_state(0), ui.use_state(FROM_SCALE), ui.use_state(FROM_Y)
 	local function dismiss()
 		if open:peek() then
 			ui.batch(function()
@@ -2208,16 +2213,19 @@ local Palette = ui.component(function(props: Props): Node
 			leaving:set(false)
 			opacity:set(if visible then 1 else 0)
 			scale:set(1)
+			y:set(0)
 		elseif visible then
 			leaving:set(false)
-			if opacity:peek() == 1 and scale:peek() == 1 then
+			if opacity:peek() == 1 and scale:peek() == 1 and y:peek() == 0 then
 				return
 			end
-			local fade = anime.animate(opacity, { value = 1, duration = OPEN.duration, ease = OPEN.ease })
+			local fade = anime.animate(opacity, { value = 1, duration = FADE.duration, ease = FADE.ease })
 			local grow = anime.animate(scale, { value = 1, duration = OPEN.duration, ease = OPEN.ease })
+			local rise = anime.animate(y, { value = 0, duration = OPEN.duration, ease = OPEN.ease })
 			ui.on_cleanup(function()
 				fade:cancel()
 				grow:cancel()
+				rise:cancel()
 			end)
 		elseif leaving:peek() then
 			local fade = anime.animate(opacity, {
@@ -2225,14 +2233,16 @@ local Palette = ui.component(function(props: Props): Node
 				onComplete = function()
 					if not open:peek() then
 						leaving:set(false)
-						scale:set(0.97)
+						scale:set(FROM_SCALE)
+						y:set(FROM_Y)
 					end
 				end,
 			})
 			ui.on_cleanup(function() fade:cancel() end)
 		else
 			opacity:set(0)
-			scale:set(0.97)
+			scale:set(FROM_SCALE)
+			y:set(FROM_Y)
 		end
 	end)
 	return ui.modal {
@@ -2255,6 +2265,7 @@ local Palette = ui.component(function(props: Props): Node
 				open = props.open,
 				opacity = opacity,
 				scale = scale,
+				y = y,
 				dismiss = dismiss,
 				root = props.root,
 				recent_state = recent,

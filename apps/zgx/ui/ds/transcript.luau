@@ -3146,8 +3146,8 @@ local function Transcript(props: Props): Node
 			top = 0,
 			bottom = 0,
 			pointer_events = "none",
-			enter = { opacity = { 0, 1 }, y = { 4, 0 }, duration = 140, ease = "outQuad" },
-			exit = { opacity = 0, duration = 90 },
+			enter = motion.transition { opacity = { 0, 1 }, y = { 4, 0 }, duration = 160, ease = motion.ENTER_EASE },
+			exit = motion.transition { opacity = 0, duration = 90 },
 		}),
 		-- Away from the end: the way back, over the list's foot.
 		ui.row {
@@ -3211,8 +3211,8 @@ local function Transcript(props: Props): Node
 				pill[3] = Icon { name = "arrow-down", size = 14 }
 				return ui.button(pill)
 			end, {
-				enter = { opacity = { 0, 1 }, y = { 8, 0 }, duration = 180, ease = "outQuad" },
-				exit = { opacity = 0, y = 8, duration = 120 },
+				enter = motion.transition { opacity = { 0, 1 }, y = { 8, 0 }, duration = 200, ease = motion.ENTER_EASE },
+				exit = motion.transition { opacity = 0, y = 8, duration = motion.EXIT_MS },
 			}),
 		},
 	}

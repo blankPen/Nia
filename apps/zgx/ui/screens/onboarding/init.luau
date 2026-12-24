@@ -5,6 +5,7 @@
 -- devices is in Settings → Devices.
 
 local ds = require("@ds")
+local motion = require("@ds/motion")
 local Onboarding = ds.Onboarding
 local state = require("@self/state")
 local actions = require("@self/actions")
@@ -78,8 +79,8 @@ return function(): Node
 			w_full = true,
 			h_full = true,
 			mode = "wait",
-			enter = { opacity = { 0, 1 }, y = { 12, 0 }, blur = { 8, 0 }, duration = 420, ease = "outExpo" },
-			exit = { opacity = 0, y = -8, duration = 160, ease = "inQuad" },
+			enter = motion.transition { opacity = { 0, 1 }, y = { 8, 0 }, duration = 260, ease = motion.ENTER_EASE },
+			exit = motion.transition { opacity = 0, y = -8, duration = motion.EXIT_MS, ease = "in(2)" },
 		}),
 	}
 end

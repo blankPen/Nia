@@ -295,6 +295,102 @@ function M.hover(): TweenOptions
 end
 
 
+-- Entrances (kubai-elastic-entrances): what opens over the page tells where
+-- it came from. A menu or popover grows out of the side of its trigger it
+-- hangs from — its origin at that corner, six or eight points back toward
+-- the trigger, squashed a little across the way it opens — and lands with a
+-- touch of give: fast at first, easing out, a few percent past and home.
+-- The curve is the whole entrance's (`ENTER_EASE`, or `ENTER_BOUNCE` where it
+-- gives); the fade finishes in less than half the time, so the panel is
+-- solid while it is still settling. Larger things give less (a centred
+-- panel `ENTER_FIRM`, 4% back and up and a slight overshoot; a sheet or
+-- drawer none at all, it only slides). With motion reduced, nothing travels
+-- or squashes: a plain short fade.
+M.ENTER_EASE = "cubicBezier(.22,1,.36,1)"
+M.ENTER_BOUNCE = "cubicBezier(.2,1.45,.35,1)"
+M.ENTER_FIRM = "cubicBezier(.18,1.32,.32,1)"
+M.ENTER_MS, M.ENTER_FADE_MS = 360, 170
+M.ENTER_TIP_MS, M.ENTER_TIP_FADE_MS = 140, 100
+-- What leaves: quicker than it came, easing in, no give.
+M.EXIT_MS = 150
+
+export type Entrance = {
+	origin: { number },
+	dx: number,
+	dy: number,
+	sx: number,
+	sy: number,
+}
+
+-- Where a popover comes from, from the side of its trigger it opens on
+-- (`placement`): `origin` as fractions of its box, how far (`dx`, `dy`,
+-- points) it starts back toward the trigger, and how it is squashed across
+-- and along the way it opens.
+function M.entrance(placement: { side: string?, align: string? }?): Entrance
+	local side = if placement and placement.side then placement.side else "bottom"
+	local align = if placement and placement.align then placement.align else "start"
+	local ox = if align == "center" then 0.5 elseif align == "end" then 1 else 0
+	local oy = if align == "center" then 0.5 elseif align == "end" then 1 else 0
+	if side == "top" then
+		return { origin = { ox, 1 }, dx = 0, dy = 6, sx = 0.96, sy = 0.86 }
+	elseif side == "right" then
+		return { origin = { 0, oy }, dx = -8, dy = 0, sx = 0.88, sy = 0.98 }
+	elseif side == "left" then
+		return { origin = { 1, oy }, dx = 8, dy = 0, sx = 0.88, sy = 0.98 }
+	end
+	return { origin = { ox, 0 }, dx = 0, dy = -6, sx = 0.96, sy = 0.86 }
+end
+
+export type EnterOpts = { tip: boolean?, fade: boolean? }
+
+-- Plays an entrance on an element (a popup's panel, from `on_mount`): the
+-- panel's `origin` prop is set to where it comes from, and this brings it
+-- in from `dx`/`dy` and `sx`/`sy`. At once, opacity alone, with motion
+-- reduced. `fade = false`: the panel stays solid and only settles (a
+-- picker's panel must never be see-through while it opens or follows its
+-- trigger).
+function M.enter(el: Element, e: Entrance, opts: EnterOpts?): any
+	local tip = opts ~= nil and opts.tip == true
+	local fading = opts == nil or opts.fade ~= false
+	if M.reduced_now() then
+		if not fading then
+			return nil
+		end
+		return anime.animate(el, { opacity = { 0, 1 }, duration = M.FADE, ease = "out(3)" })
+	end
+	local ms, ease = M.ENTER_MS, M.ENTER_BOUNCE
+	local fade = M.ENTER_FADE_MS
+	if tip then
+		ms, ease, fade = M.ENTER_TIP_MS, M.ENTER_EASE, M.ENTER_TIP_FADE_MS
+	end
+	local params: { [string]: any } = {
+		x = { from = e.dx, to = 0, duration = ms, ease = ease },
+		y = { from = e.dy, to = 0, duration = ms, ease = ease },
+		scaleX = { from = e.sx, to = 1, duration = ms, ease = ease },
+		scaleY = { from = e.sy, to = 1, duration = ms, ease = ease },
+	}
+	if fading then
+		params.opacity = { from = 0, to = 1, duration = fade, ease = "out(3)" }
+	end
+	return anime.animate(el, params)
+end
+
+-- A popup panel's props (`ui.popover`, `ui.menu`, `ui.submenu`): its glass
+-- already added, it gets the `origin` its trigger side calls for and an
+-- `on_mount` that plays its entrance (any the caller gave still runs).
+function M.pop_in(props: { [any]: any }, opts: EnterOpts?): { [any]: any }
+	local e = M.entrance(props.placement)
+	props.origin = props.origin or e.origin
+	local then_run = props.on_mount
+	props.on_mount = function(el: Element)
+		M.enter(el, e, opts)
+		if then_run then
+			then_run(el)
+		end
+	end
+	return props
+end
+
 -- Tabs (ds/tabs, ds/tab_strip): ds/tabs' chosen wash gliding to the tab
 -- that takes it, and a tab let go settling into its place, on one spring.
 -- A little under critical damping: it lands in about a quarter of a second

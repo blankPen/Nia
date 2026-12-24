@@ -774,7 +774,7 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 		ui.presence(function(): string?
 			return if any() and not is_open() then "pill" else nil
 		end, pill, {
-			enter = motion.transition { opacity = { 0, 1 }, y = { 8, 0 }, duration = 180, ease = "outQuad" },
+			enter = motion.transition { opacity = { 0, 1 }, y = { 8, 0 }, duration = 220, ease = motion.ENTER_EASE },
 			exit = motion.transition { opacity = 0, y = 8, duration = 120 },
 		}),
 	}
@@ -1126,9 +1126,10 @@ local function todo_row(t: Todo, row: State<Todo>, live: () -> boolean): Node
 			min_w = 0,
 			text_size = "$font.size.md",
 			line_height = "$font.line.md",
-			weight = function()
-				return if state() == "doing" then "$font.weight.medium" else "$font.weight.regular"
-			end,
+			-- (One weight in every state: going bolder while a step runs
+			-- would rewrap its words and change the row's height. The ink
+			-- says which step is the one under way.)
+			weight = "$font.weight.regular",
 			color = function()
 				local s = state()
 				return if s == "done" then "$text.tertiary" elseif s == "doing" then "$text.primary" else "$text.secondary"
@@ -1434,7 +1435,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 			return ask_card(t, asked, props)
 		end, {
 			w_full = true,
-			enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+			enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 220, ease = motion.ENTER_EASE },
 		}),
 	}
 end
@@ -1788,8 +1789,8 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 				key = function(x: Alert): string
 					return x.id
 				end,
-				animate = motion.layout { duration = 220, ease = "outCubic" },
-				enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+				animate = motion.layout { duration = 240, ease = motion.ENTER_EASE },
+				enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 220, ease = motion.ENTER_EASE },
 				exit = motion.transition { opacity = 0, duration = 120 },
 			}),
 		}
@@ -1931,8 +1932,8 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 				key = function(s: Shown): string
 					return if s.kind == "fold" then (if s.later then "\0later" else "\0earlier") else s.todo.id
 				end,
-				animate = motion.layout { duration = 220, ease = "outCubic" },
-				enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+				animate = motion.layout { duration = 240, ease = motion.ENTER_EASE },
+				enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 220, ease = motion.ENTER_EASE },
 				exit = motion.transition { opacity = 0, duration = 120 },
 			}),
 		}
@@ -2113,8 +2114,8 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 					key = function(item: Listed): string
 						return if item.kind == "finished" then "\0finished" else item.task.id
 					end,
-					animate = motion.layout { duration = 220, ease = "outCubic" },
-					enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+					animate = motion.layout { duration = 240, ease = motion.ENTER_EASE },
+					enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 220, ease = motion.ENTER_EASE },
 					exit = motion.transition { opacity = 0, duration = 120 },
 				}),
 			}
@@ -2204,8 +2205,8 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 					return q.id
 				end,
 				gap = "$nia.space.hair",
-				animate = motion.layout { duration = 220, ease = "outCubic" },
-				enter = motion.transition { opacity = { 0, 1 }, y = { 6, 0 }, duration = 220, ease = "outCubic" },
+				animate = motion.layout { duration = 240, ease = motion.ENTER_EASE },
+				enter = motion.transition { opacity = { 0, 1 }, y = { 6, 0 }, duration = 240, ease = motion.ENTER_EASE },
 				exit = motion.transition { opacity = 0, duration = 140 },
 				reorder = props.on_queue_reorder,
 				item_label = function(q: Queued): string

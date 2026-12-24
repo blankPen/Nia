@@ -130,7 +130,13 @@ local function notes(props: WrapProps): Node?
 						line_height = "$font.line.sm",
 						wrap = true,
 					},
-				}, if hint then M.hint(hint) else nil)
+				}, if hint
+					then M.hint(hint)
+					else
+						-- (Holds the error's line while there is none: a field
+						-- that can be wrong keeps its height as the message
+						-- comes and goes, so nothing under it jumps.)
+						ui.div { h = "$font.line.sm", aria_hidden = true })
 				elseif hint then M.hint(hint)
 				else nil,
 		},
