@@ -73,6 +73,20 @@ fn bypasses_bot_supervisor(name: &str) -> bool {
     )
 }
 
+fn is_bot_tool(name: &str) -> bool {
+    matches!(
+        name,
+        BOT_TICKET_CREATE
+            | BOT_TICKET_UPDATE
+            | BOT_TICKET_LIST
+            | BOT_TICKET_GET
+            | BOT_PROJECT_LIST
+            | BOT_MEMORY_REMEMBER
+            | BOT_TICKET_STEER
+            | BOT_TICKET_ANSWER
+    )
+}
+
 /// The Bot tool definitions, appended to the catalog and filtered out for
 /// every other chat.
 fn bot_tools() -> Vec<ToolDef> {
@@ -1356,6 +1370,13 @@ impl Tools {
     pub fn list(&self) -> Vec<ToolDef> {
         let in_chat = self.nia.origin().chat_id.is_some();
         let is_bot = self.nia.origin().bot_id.is_some();
+        if self.nia.origin().frontdesk_only {
+            return if is_bot && in_chat {
+                bot_tools()
+            } else {
+                Vec::new()
+            };
+        }
         let waits = self.waits_on_background();
         let has_pool = self.pool.is_some() && self.allows_external_pool_calls();
         let mut tools = catalog();
@@ -1366,9 +1387,7 @@ impl Tools {
                 name if is_bot && bypasses_bot_supervisor(name) => false,
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
-                BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
-                | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_TICKET_STEER
-                | BOT_TICKET_ANSWER => is_bot,
+                name if is_bot_tool(name) => is_bot,
                 mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL => has_pool,
                 _ => true,
             })
@@ -1401,7 +1420,7 @@ impl Tools {
         {
             return Err("grant revoked".into());
         }
-        if self.is_compact_bridge() && !full_override {
+        if !self.nia.origin().frontdesk_only && self.is_compact_bridge() && !full_override {
             return Ok(compact_bridge_catalog()
                 .into_iter()
                 .map(ListedTool::from)
@@ -1815,7 +1834,17 @@ impl Tools {
     }
 
     pub fn has(&self, name: &str) -> bool {
+        if self.nia.origin().frontdesk_only {
+            return self.is_bot() && self.nia.origin().chat_id.is_some() && is_bot_tool(name);
+        }
         matches!(name, NIA_DISCOVER | NIA_CALL) || self.list().iter().any(|t| t.name == name)
+    }
+
+    fn check_frontdesk_scope(&self, name: &str) -> Result<(), String> {
+        if self.nia.origin().frontdesk_only && !self.has(name) {
+            return Err("This Bot grant only permits Bot tools".into());
+        }
+        Ok(())
     }
 
     /// Execute a tool for MCP `tools/call`, preserving native external
@@ -1832,6 +1861,7 @@ impl Tools {
         from_cli: bool,
         peer_pid: Option<u32>,
     ) -> Result<ToolOutcome, String> {
+        self.check_frontdesk_scope(name)?;
         match name {
             mcp_servers::MCP_CALL => {
                 let parsed: mcp_servers::McpCallArgs =
@@ -1866,6 +1896,7 @@ impl Tools {
     /// `Ok` is the tool's structured result; `Err` is a message the model
     /// should read (surfaced as `isError`, never as a protocol error).
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        self.check_frontdesk_scope(name)?;
         if self.is_bot() && bypasses_bot_supervisor(name) {
             return Err(
                 "主会话请用 bot_ticket_create / steer / answer，收到回执后直接回复用户。".into(),
@@ -4374,6 +4405,41 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    #[tokio::test]
+    async fn frontdesk_is_restricted_even_on_bridge_and_cli_paths() {
+        let desk = tools(
+            Arc::new(World::default()),
+            Origin {
+                chat_id: Some("chat-home".into()),
+                bot_id: Some("bot_1".into()),
+                frontdesk_only: true,
+                ..Default::default()
+            },
+        );
+        assert!(!desk.allows_external_pool_calls());
+        assert!(desk.has(BOT_TICKET_CREATE));
+        assert!(desk.has(BOT_MEMORY_REMEMBER));
+        assert_eq!(desk.list_for_mcp(false).await.len(), 8);
+        assert_eq!(desk.list_for_mcp(true).await.len(), 8);
+        for name in [
+            "create_chat",
+            "list_chats",
+            NIA_CALL,
+            NIA_DISCOVER,
+            "mcp_call",
+            "a_plugin",
+        ] {
+            assert!(!desk.has(name));
+            assert!(desk.call_mcp(name, json!({})).await.is_err());
+            assert!(
+                desk.call(name, json!({}))
+                    .await
+                    .unwrap_err()
+                    .contains("Bot grant")
+            );
+        }
     }
 
     /// A worker chat: a top-level one, the way the engine opens it.

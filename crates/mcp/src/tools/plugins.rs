@@ -362,6 +362,9 @@ impl Tools {
     /// catalog alone.
     pub async fn list_all(&self) -> Vec<ListedTool> {
         let mut tools: Vec<ListedTool> = self.list().into_iter().map(ListedTool::from).collect();
+        if self.nia.origin().frontdesk_only {
+            return tools;
+        }
         let reply = tokio::time::timeout(
             LIST_TIMEOUT,
             self.nia.call_rpc(methods::LIST_PLUGIN_TOOLS, json!({})),

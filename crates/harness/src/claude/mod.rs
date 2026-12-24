@@ -632,7 +632,9 @@ impl ClaudeHarness {
 
     #[cfg(test)]
     fn build_command(exe: &std::path::Path, request: &RunRequest, title_only: bool) -> Command {
-        Self::build_command_with_config(exe, request, title_only).0
+        Self::build_command_with_config(exe, request, title_only)
+            .unwrap()
+            .0
     }
 
     /// The CLI command, and the private file its MCP config was written to
@@ -641,7 +643,13 @@ impl ClaudeHarness {
         exe: &std::path::Path,
         request: &RunRequest,
         title_only: bool,
-    ) -> (Command, Option<crate::scratch::ScratchDir>) {
+    ) -> Result<(Command, Option<crate::scratch::ScratchDir>), HarnessError> {
+        let frontdesk = !title_only && request.mcp.as_ref().is_some_and(McpServer::frontdesk);
+        if frontdesk && managed_mcp_config() {
+            return Err(HarnessError::Protocol(
+                "Managed Claude MCP settings are incompatible with slim Bot mode. Disable slim mode in Bot settings.".into(),
+            ));
+        }
         let mut mcp_config_dir = None;
         let mut cmd = Command::new(exe);
         // Its own process group, so teardown reaches the MCP servers and
@@ -673,7 +681,7 @@ impl ClaudeHarness {
         if caps_context_at_200k(request) {
             cmd.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
         }
-        // A titling run reads no settings file (`--setting-sources ""` below),
+        // Titling and slim Bot runs read no settings file (`--setting-sources ""` below),
         // so a user whose Claude Code authenticates through the `env` block of
         // their own settings — a gateway's `ANTHROPIC_BASE_URL` with its
         // `ANTHROPIC_AUTH_TOKEN` — has no credentials in that run: the CLI
@@ -681,9 +689,8 @@ impl ClaudeHarness {
         // first words instead (a Chinese prompt becomes a pinyin branch name).
         // The block is applied here instead, so the throwaway run reaches the
         // same gateway the chat's own run does. Only the environment is read;
-        // the settings' hooks and plugins stay out of a run that only names a
-        // chat.
-        if title_only {
+        // hooks and plugins stay out of both restricted runs.
+        if title_only || frontdesk {
             for (key, value) in user_settings::env_for(&request.env) {
                 // Nia's own PATH (the agent's directory first) wins: the CLI
                 // is already found by the time the settings would be read.
@@ -727,8 +734,37 @@ impl ClaudeHarness {
             // CLI merges an inline JSON config with settings-sourced ones.
             // A config with a run's MCP token goes in an owner-only file:
             // inline JSON would sit on the command line.
-            let config =
-                mcp_config_args(request.mcp.as_ref(), &request.extra_mcp, private_mcp_config);
+            let extras = if frontdesk {
+                &[][..]
+            } else {
+                &request.extra_mcp[..]
+            };
+            let config = mcp_config_args(request.mcp.as_ref(), extras, private_mcp_config);
+            if frontdesk {
+                if config.nia_left_out
+                    || config.args.is_empty()
+                    || request
+                        .system_instructions
+                        .as_deref()
+                        .is_none_or(|p| p.trim().is_empty())
+                {
+                    return Err(HarnessError::Protocol(
+                        "Missing slim Bot prompt or MCP configuration".into(),
+                    ));
+                }
+                // All eight tools are needed immediately, including on the first message.
+                cmd.env("ENABLE_TOOL_SEARCH", "false");
+                if support::accepts_prompt_snapshot(exe) {
+                    cmd.args(["--system-prompt-snapshot", "off"]);
+                }
+                cmd.args([
+                    "--tools",
+                    "",
+                    "--disable-slash-commands",
+                    "--setting-sources",
+                    "",
+                ]);
+            }
             cmd.args(&config.args);
             mcp_config_dir = config.dir;
             // Only Nia's MCP servers: the CLI loads those from
@@ -737,7 +773,7 @@ impl ClaudeHarness {
             // slash commands stay: live-checked on 2.1.325). An admin's
             // managed MCP config refuses the flag, so then only the
             // connectors go, which the environment switch also covers.
-            if request.nia_mcp_only {
+            if frontdesk || request.nia_mcp_only {
                 if !managed_mcp_config() {
                     // `--strict-mcp-config` expects an explicit `--mcp-config`;
                     // in CLI-first mode (`mcp: None`, `extra_mcp: []`) pass an
@@ -759,7 +795,12 @@ impl ClaudeHarness {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                cmd.args(["--append-system-prompt", instr]);
+                let flag = if frontdesk {
+                    "--system-prompt"
+                } else {
+                    "--append-system-prompt"
+                };
+                cmd.args([flag, instr]);
             } else if !config.nia_left_out
                 && request
                     .mcp
@@ -792,7 +833,7 @@ impl ClaudeHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        (cmd, mcp_config_dir)
+        Ok((cmd, mcp_config_dir))
     }
 
     /// Start one CLI process for a run, with its stdio wired up.
@@ -801,7 +842,7 @@ impl ClaudeHarness {
         request: &RunRequest,
         title_only: bool,
     ) -> Result<Runtime, HarnessError> {
-        let (mut command, mcp_config) = Self::build_command_with_config(exe, request, title_only);
+        let (mut command, mcp_config) = Self::build_command_with_config(exe, request, title_only)?;
         tracing::debug!(target: "first_word", title_only, "claude spawning");
         let mut child = crate::process::spawn_agent(&mut command).map_err(|e| {
             let cwd = (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd));
@@ -1049,7 +1090,7 @@ impl Harness for ClaudeHarness {
     /// servers of the user's own MCP scopes ([`mcp_config`]).
     fn configured_mcp_servers(&self, request: &RunRequest) -> Vec<crate::process::KnownServer> {
         // With only Nia's servers, the user's configured ones never start.
-        if request.nia_mcp_only {
+        if request.nia_mcp_only || request.mcp.as_ref().is_some_and(McpServer::frontdesk) {
             return Vec::new();
         }
         let cwd = if request.cwd.is_empty() {
@@ -3365,6 +3406,51 @@ mod mcp_injection_tests {
         }
     }
 
+    #[test]
+    fn frontdesk_replaces_the_prompt_and_excludes_other_tools() {
+        let mut request = access_tests_request();
+        let mut server = engine_served();
+        server
+            .env
+            .insert(McpServer::BOT_ID_ENV.into(), "bot_1".into());
+        server
+            .env
+            .insert(McpServer::FRONTDESK_ENV.into(), "1".into());
+        request.mcp = Some(server);
+        request.extra_mcp.push(McpServer {
+            name: "extra".into(),
+            command: "extra".into(),
+            ..Default::default()
+        });
+        request.system_instructions = Some("bot only".into());
+        let build = |req: &RunRequest| ClaudeHarness::build_command_with_config(
+            std::path::Path::new("claude"), req, false);
+        if managed_mcp_config() {
+            assert!(build(&request).is_err());
+            return;
+        }
+        let (cmd, _dir) = build(&request).unwrap();
+        let args: Vec<_> = cmd
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--system-prompt", "bot only"])
+        );
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]));
+        assert!(!args.contains(&"--append-system-prompt"));
+        assert!(args.contains(&"--strict-mcp-config"));
+        assert!(args.contains(&"--disable-slash-commands"));
+        let config = args[args.iter().position(|a| *a == "--mcp-config").unwrap() + 1];
+        let json: Value = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+        assert_eq!(json["mcpServers"].as_object().unwrap().len(), 1);
+        assert!(json["mcpServers"]["nia"].is_object());
+        request.system_instructions = None;
+        assert!(build(&request).is_err());
+    }
+
     /// The engine serves Nia's tools itself: Claude gets the HTTP endpoint
     /// (no server process), and the token never reaches the command line —
     /// the config is an owner-only file, gone when the run ends.
@@ -3387,7 +3473,8 @@ mod mcp_injection_tests {
             std::path::Path::new("claude"),
             &request,
             false,
-        );
+        )
+        .unwrap();
         let args: Vec<String> = cmd
             .as_std()
             .get_args()

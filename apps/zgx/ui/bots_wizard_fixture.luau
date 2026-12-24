@@ -5,11 +5,15 @@
 require("@app/test_english")
 
 local bots = require("@account/bots")
+local created = ui.state("fixture_created_bot", {} :: any)
 local attempts = ui.state("attempts", 0)
 local reply = ui.state("reply", "pending")
 bots.refresh = function() end
-bots.call = function(_method: string, _params: any?): any
+bots.call = function(method: string, params: any?): any
 	attempts:set(attempts:peek() + 1)
+	if method == "CreateBot" then
+		created:set(params)
+	end
 	local result = reply:peek()
 	return { after = function(_: any, ok: () -> (), fail: ({ message: string }) -> ())
 		if result == "now" then

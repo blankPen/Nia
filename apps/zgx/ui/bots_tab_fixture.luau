@@ -4,6 +4,7 @@
 require("@app/test_english")
 
 local bots = require("@account/bots")
+local saved_runtime = ui.state("fixture_saved_runtime", {} :: any)
 local saved_avatar = ui.state("fixture_saved_avatar", "")
 local saved_projects = ui.state("fixture_saved_projects", {
 	{
@@ -110,6 +111,9 @@ bots.call = function(method: string, params: any?): any
 		return { after = function(_self: any, ok: (any) -> ()) ok({}) end }
 	end
 	if method == "UpdateBot" and params and params.botId == "bot_01" then
+		if params.policy then
+			saved_runtime:set(params)
+		end
 		if params.avatar ~= nil then
 			saved_avatar:set(params.avatar)
 		end

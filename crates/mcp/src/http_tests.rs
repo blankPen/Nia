@@ -140,6 +140,33 @@ fn modern_headers(method: &str, name: Option<&str>) -> Vec<(&'static str, String
 }
 
 #[tokio::test]
+async fn frontdesk_grant_does_not_expose_generic_or_external_tools() {
+    let server = server(Arc::default()).await;
+    let grant = server
+        .grant(Origin {
+            bot_id: Some("bot_test".into()),
+            frontdesk_only: true,
+            ..origin("chat-home")
+        })
+        .unwrap();
+    let headers = [bearer(grant.token()), accept()];
+    let (status, _, body) = exchange(
+        server.port(),
+        "POST",
+        &headers,
+        &json!({"jsonrpc":"2.0", "id":1, "method":"tools/list", "params":{}}).to_string(),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("bot_ticket_create"));
+    assert!(!body.contains("read_chat") && !body.contains("nia_call"));
+    for (verb, path) in [("GET", "/mcp/pool/servers"), ("POST", "/mcp/pool/call")] {
+        let (status, ..) = exchange_path(server.port(), verb, path, &headers, "").await;
+        assert_eq!(status, 403);
+    }
+}
+
+#[tokio::test]
 async fn a_request_without_the_run_s_token_is_refused() {
     let server = server(Arc::default()).await;
     let grant = server.grant(origin("chat-a")).unwrap();

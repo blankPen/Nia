@@ -75,6 +75,8 @@ pub struct Origin {
     /// `access != FullAccess`), so external tools must instead run through
     /// directly attached approval-aware MCP servers.
     pub allow_external_pool_calls: bool,
+    /// This grant can invoke only the home Bot's ticket and memory tools.
+    pub frontdesk_only: bool,
 }
 
 impl Default for Origin {
@@ -90,6 +92,7 @@ impl Default for Origin {
             access: nia_proto::AccessMode::FullAccess,
             cwd: None,
             allow_external_pool_calls: true,
+            frontdesk_only: false,
         }
     }
 }
@@ -99,7 +102,8 @@ impl Origin {
     /// through Nia's pooled dispatch endpoints (`nia_call(mcp)`,
     /// `mcp_call`, `/mcp/pool/call`).
     pub fn allows_external_pool_calls(&self) -> bool {
-        self.allow_external_pool_calls
+        !self.frontdesk_only
+            && self.allow_external_pool_calls
             && (!self.compact_bridge || self.access == nia_proto::AccessMode::FullAccess)
     }
 }
@@ -147,6 +151,7 @@ impl Origin {
             chat_id: read("NIA_CHAT_ID"),
             device_id: read("NIA_DEVICE_ID"),
             bot_id: read(nia_proto::McpServer::BOT_ID_ENV),
+            frontdesk_only: read(nia_proto::McpServer::FRONTDESK_ENV).as_deref() == Some("1"),
             side_chats_only: read(nia_proto::McpServer::SIDE_CHATS_ONLY_ENV).as_deref()
                 == Some("1"),
             waits_on_background: read(nia_proto::McpServer::WAITS_ON_BACKGROUND_ENV)
