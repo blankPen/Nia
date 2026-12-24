@@ -8,6 +8,25 @@ local function open(): any
 	return app
 end
 
+local function completed(n: number)
+	return {
+		id = `tk-{n}`, botId = "bot-main", number = n, title = "Task",
+		status = "done", workerChatId = `worker-{n}`,
+	}
+end
+
+local function archive(app: any, ...: string)
+	local ids = { ... }
+	local now = table.clone(app:state("sessions"))
+	local chats, archived = {}, table.clone(now.archived)
+	for _, chat in now.chats do
+		table.insert(if table.find(ids, chat.id) then archived else chats, chat)
+	end
+	now.chats, now.archived = chats, archived
+	app:set_state("sessions", now)
+	app:frames(40)
+end
+
 test("Bot main chat hides worker reports and tool rows", function()
 	local app = open()
 	local tree = app:tree()
@@ -32,6 +51,74 @@ test("Bot main chat groups tickets and opens a worker chat", function()
 	app:click('role:button "Open tk-24 · 修复登录超时"')
 	app:frames(20)
 	expect(app:state("shell_route_path")).to_be("/session/worker-24")
+	expect(app:error()).to_be(nil)
+end)
+
+test("Bot main chat keeps the conversation visible with 28 tickets", function()
+	local app = open()
+	app:resize(800, 600)
+	local tickets = {}
+	for n = 28, 1, -1 do
+		table.insert(tickets, completed(n))
+	end
+	app:set_state("bot_tickets", { state = "ready", tickets = tickets })
+	app:frames(40)
+	local tree = app:tree()
+	local _, shown = tree:gsub('button "Open tk%-', "")
+	expect(shown).to_be(3)
+	expect(tree).to_contain("Showing 3 of 28 tickets")
+	expect(tree).to_contain("tk-28 · Task")
+	expect(tree).to_contain("tk-26 · Task")
+	expect(tree).to_contain("我会在工单完成后汇总结果。")
+	expect(app:error()).to_be(nil)
+end)
+
+test("Bot main chat drops archived workers from the rows and counts until restored", function()
+	local app = open()
+	local initial = app:state("sessions")
+
+	archive(app, "worker-24")
+	local tree = app:tree()
+	expect(tree).to_contain('button "2 tickets opened"')
+	expect(tree).never.to_contain("tk-24 ·")
+	expect(tree).to_contain("tk-25 · 补 relay 单测")
+	expect(tree).to_contain("tk-26 · 整理发布说明")
+
+	archive(app, "worker-25", "worker-26")
+	expect(app:tree()).never.to_contain("tickets opened")
+	expect(app:tree()).never.to_contain("Open tk-")
+	expect(app:tree()).to_contain("我会在工单完成后汇总结果。")
+
+	app:set_state("sessions", initial)
+	app:frames(40)
+	expect(app:tree()).to_contain("3 tickets opened · 1 running")
+	expect(app:tree()).to_contain("tk-24 · 修复登录超时")
+	expect(app:error()).to_be(nil)
+end)
+
+test("Bot main chat keeps working and waiting tickets ahead of recent completions", function()
+	local app = open()
+	local tickets = table.clone(app:state("bot_tickets").tickets)
+	for n = 27, 29 do
+		table.insert(tickets, 1, completed(n))
+	end
+	app:set_state("bot_tickets", { state = "ready", tickets = tickets })
+	app:frames(40)
+	local tree = app:tree()
+	expect(tree).to_contain("Showing 3 of 6 tickets · 1 running")
+	expect(tree).to_contain("tk-24 · 修复登录超时")
+	expect(tree).to_contain("tk-25 · 补 relay 单测")
+	expect(tree).to_contain("tk-29 · Task")
+	expect(tree).never.to_contain("tk-28 · Task")
+
+	archive(app, "worker-24")
+	tree = app:tree()
+	expect(tree).to_contain('button "Showing 3 of 5 tickets"')
+	expect(tree).never.to_contain("tk-24 ·")
+	expect(tree).to_contain("tk-28 · Task")
+	app:click('role:button "Open tk-25 · 补 relay 单测"')
+	app:frames(20)
+	expect(app:state("shell_route_path")).to_be("/session/worker-25")
 	expect(app:error()).to_be(nil)
 end)
 
