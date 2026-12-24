@@ -389,7 +389,7 @@ local function Session(id: Id?): Node
 				pb = Dock.page_pad(),
 				ui.column {
 					w_full = true,
-					ui.show(ui.computed(function(): boolean
+					ds.Reveal { open = ui.computed(function(): boolean
 						return old_home(store.session:get()) ~= nil
 					end), ds.Banner {
 						edge = true,
@@ -405,8 +405,8 @@ local function Session(id: Id?): Node
 								end
 							end,
 						},
-					}),
-					ui.show(ui.computed(function(): boolean
+					} },
+					ds.Reveal { open = ui.computed(function(): boolean
 						return context_full(store.session:get()) ~= nil
 					end), ds.Banner {
 						edge = true,
@@ -449,7 +449,7 @@ local function Session(id: Id?): Node
 								rotate_dismissed:set(next)
 							end
 						end,
-					}),
+					} },
 				},
 				ui.column {
 					w_full = true,

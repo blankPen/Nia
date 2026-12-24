@@ -76,9 +76,14 @@ export type DialogProps = {
 	[number]: Child,
 }
 
--- How the panel arrives and leaves (Nia's dialog-in, its 180; leaving, a
--- little quicker than it came).
-local IN = { duration = 200, ease = "out(3)" }
+-- How the panel arrives and leaves (kubai-elastic-entrances): a dialog
+-- comes from four points back and a little small about its centre, with a
+-- touch of give, landing in about 200 ms; a sheet only slides in from the
+-- window's edge, no give at all; either leaves quicker than it came,
+-- easing in.
+type Curve = { duration: number, ease: string }
+local IN: Curve = { duration = 200, ease = motion.ENTER_FIRM }
+local SHEET_IN: Curve = { duration = 240, ease = motion.ENTER_EASE }
 -- How far a field's focus ring reaches past it: room kept round a dialog's
 -- scrolling content so the ring shows whole.
 local RING = 3
@@ -96,13 +101,14 @@ local function window_height(): number
 	end)
 	return if ok and type(v) == "table" and type(v.height) == "number" and v.height > 0 then v.height else 10000
 end
-local OUT = { duration = 130, ease = "in(2)" }
+local OUT: Curve = { duration = motion.EXIT_MS, ease = "in(2)" }
 
 -- The stage: the modal, kept up while the panel leaves. `phase` runs from 0
 -- (gone) to 1 (here) and the caller's panel follows it; `panel` builds it,
 -- and `w`, `h` and `placement` place it; `ref` is the bare panel's.
-local function stage(props: { open: State<boolean>, label: Label, dismissable: boolean, on_dismiss: (() -> ())?, hold: (() -> boolean)?, w: any, h: any, placement: any, ref: any?, panel: (phase: State<number>) -> Node }): Node
+local function stage(props: { open: State<boolean>, label: Label, dismissable: boolean, on_dismiss: (() -> ())?, hold: (() -> boolean)?, w: any, h: any, placement: any, ref: any?, enter: Curve?, panel: (phase: State<number>) -> Node }): Node
 	local open = props.open
+	local enter = props.enter or IN
 	local function blocked(): boolean
 		return not open:get() or (props.hold ~= nil and props.hold())
 	end
@@ -123,7 +129,7 @@ local function stage(props: { open: State<boolean>, label: Label, dismissable: b
 			shown:set(want)
 		elseif want then
 			shown:set(true)
-			local opening: TableParams = { value = 1, duration = IN.duration, ease = IN.ease }
+			local opening: TableParams = { value = 1, duration = enter.duration, ease = enter.ease }
 			moving = anime.animate(phase, opening)
 		elseif shown:peek() then
 			local closing: TableParams = {
@@ -283,14 +289,17 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 		min_h = 0,
 		p = "$space.5",
 		gap = "$space.5",
+		-- (The fade finishes in the first half of the move, so it is solid
+		-- while its scale and rise settle — and the phase's slight
+		-- overshoot reads only in those.)
 		opacity = function()
-			return phase:get()
+			return math.min(1, phase:get() * 2.2)
 		end,
 		scale = function()
-			return 0.98 + 0.02 * phase:get()
+			return 0.94 + 0.06 * phase:get()
 		end,
 		y = function()
-			return 4 * (1 - phase:get())
+			return 8 * (1 - phase:get())
 		end,
 		provide = { dialog_submit = if not danger and props.confirm then go else false },
 		ui.column {
@@ -498,6 +507,7 @@ M.Sheet = ui.component(function(props: SheetProps): Node
 		h = height,
 		ref = box,
 		placement = { x = if bottom then "center" else "end", y = "end", inset = EDGE },
+		enter = SHEET_IN,
 		panel = function(phase: State<number>): Node
 			-- (Moved by a box round it: the panel clips its corners, and what
 			-- moves inside a clip reads as overflowing it.)
