@@ -118,6 +118,12 @@ fn variant(seed: Seeds<'_>) -> ThemeVariant {
         shell,
         raised,
         card,
+        pane: None,
+        group: None,
+        popup: None,
+        field: None,
+        series: None,
+        info: None,
         dialog: card.mix(raised, if dark { 0.18 } else { 0.04 }),
         overlay: card.mix(raised, if dark { 0.34 } else { 0.02 }),
         hover: border_tone.with_alpha(if dark { 0.11 } else { 0.06 }),
@@ -144,6 +150,7 @@ fn variant(seed: Seeds<'_>) -> ThemeVariant {
     let terminal_background = c(seed.terminal_background);
     let mut variant = ThemeVariant {
         inherit_nia: false,
+        auto_ink: false,
         id: seed.id.into(),
         family_id: seed.family_id.into(),
         name: seed.name.into(),
