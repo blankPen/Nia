@@ -178,6 +178,20 @@ function M.wrap(props: WrapProps): Node
 	}
 end
 
+-- Fields and selects share the same material and state priorities.
+function M.fill(hovered: boolean): string
+	if material.see_through() then
+		return if hovered then "$nia.field.glass_hover" else "$nia.field.glass"
+	end
+	return if hovered then "$nia.field.hover" else "$nia.field.bg"
+end
+
+function M.edge(invalid: boolean, focused: boolean, hovered: boolean): string
+	if invalid then return "$nia.field.edge_error" end
+	if focused then return "$nia.field.edge_focus" end
+	return if hovered then "$nia.field.edge_hover" else "$nia.field.edge"
+end
+
 -- The box: `focused` and `hovered` are states the caller's input sets (its
 -- focus and the pointer over the frame), `error` a value, state or function
 -- that is set while it is wrong. Its own props (`h`, `px`, `rounded`…)
@@ -208,17 +222,10 @@ function M.frame(props: FrameProps): Node
 			if joined() then
 				return "$nia.menu.solid"
 			end
-			return if material.see_through() then (if hovered:get() and not focused:get() then "$nia.field.glass_hover" else "$nia.field.glass") elseif hovered:get() and not focused:get() then "$nia.field.hover" else "$nia.field.bg"
+			return M.fill(hovered:get() and not focused:get())
 		end,
 		border_color = function()
-			if invalid() then
-				return "$nia.field.edge_error"
-			elseif focused:get() or joined() then
-				return "$nia.field.edge_focus"
-			elseif hovered:get() then
-				return "$nia.field.edge_hover"
-			end
-			return "$nia.field.edge"
+			return M.edge(invalid(), focused:get() or joined(), hovered:get())
 		end,
 		cursor = "text",
 		-- A press anywhere on it focuses its input: a group round the input

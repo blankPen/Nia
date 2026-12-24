@@ -22,7 +22,7 @@ local FadeText = require("@self/fade_text")
 local M = {}
 
 export type Tone = "neutral" | "accent" | "info" | "success" | "warning" | "danger"
--- `soft`: ink on its wash (the default); `solid`: the colour filled, white
+-- `soft`: ink on its wash (the default); `solid`: the colour filled, contrasting
 -- ink (a count that must be seen); `outline`: ink in a ring of it, no wash
 -- (beside other badges, a quieter kind).
 export type Look = "soft" | "solid" | "outline"
@@ -65,16 +65,6 @@ local SIZE = {
 	-- (Small: the sidebar's pull request badge, its 3-point gap kept.)
 	sm = { h = 16, px = "$space.1", gap = ui.raw(3, "the sidebar badge's glyph gap"), text = "$font.size.xs", icon = 11, radius = "$radius.sm" },
 	md = { h = 20, px = "$nia.space.tight", gap = "$space.1", text = "$font.size.sm", icon = 12, radius = "$radius.md" },
-}
-
--- A solid badge's fill, by tone.
-local SOLID = {
-	neutral = "$text.tertiary",
-	accent = "$accent",
-	info = "$palette.blue.600",
-	success = "$palette.emerald.600",
-	warning = "$palette.amber.600",
-	danger = "$palette.red.600",
 }
 
 -- The ink of a badge: a tone's, or the colour given.
@@ -125,7 +115,18 @@ function M.Badge(props: Props): Node
 			})
 		end
 	end
-	local fg = if look == "solid" then "$nia.check.mark" else ink
+	-- Tone inks already contrast with the window: reverse that pair
+	-- on solid badges. Accent has its own foreground.
+	local solid, fg = ink, ink
+	if look == "solid" then
+		if props.color then
+			fg = "$nia.check.mark"
+		elseif props.tone == "accent" then
+			solid, fg = "$accent", "$accent.text"
+		else
+			fg = "$nia.window"
+		end
+	end
 	if props.dot then
 		table.insert(children, ui.div { w = 6, h = 6, shrink = 0, rounded = "$radius.full", bg = fg })
 	end
@@ -172,9 +173,7 @@ function M.Badge(props: Props): Node
 			end
 			elseif look == "soft" and props.color then "$nia.badge.ink"
 			else nil,
-		-- Solid fills with the tone's own colour, not its ink (the pale
-		-- inks of dark would wash out the white on them).
-		bg = if look == "solid" then (props.color or SOLID[props.tone or "neutral"]) else nil,
+		bg = if look == "solid" then solid else nil,
 		border = if look == "outline" then 1 else nil,
 		border_color = if look == "outline" then ink else nil,
 		class = props.class,

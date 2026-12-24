@@ -633,7 +633,7 @@ end
 -- A rule between rows, as Settings.Group draws one: an account row brings
 -- its own, so the rows a list adds and takes away keep theirs.
 local function rule(): Node
-	return ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.settings.rule", aria_hidden = true }
+	return ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.group.rule", aria_hidden = true }
 end
 
 -- A key an agent reads from its environment, pasted: kept in its

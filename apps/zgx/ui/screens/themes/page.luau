@@ -68,7 +68,7 @@ local function byline(e: state.Entry): string
 	if e.source == "template" then
 		return ui.t("themes.page.byline.template", { name = template_name(e.template) }):get()
 	elseif e.source == "imported" then
-		return ui.t("themes.page.byline.imported"):get()
+		return ui.t(if e.made then "themes.editor.made" else "themes.page.byline.imported"):get()
 	end
 	return ui.t("themes.page.byline.builtin"):get()
 end
@@ -206,6 +206,18 @@ local function controls(e: state.Entry, now: State<any>): Node
 				role = "menuitem",
 				on_click = pick_(function()
 					state.use_for("dark", dark)
+				end),
+			},
+		})
+	end
+	if light or dark then
+		table.insert(groups, Menu.Group {
+			Menu.Row {
+				icon = "palette",
+				label = ui.t("themes.editor.title"),
+				role = "menuitem",
+				on_click = pick_(function()
+					state.customise(now:peek())
 				end),
 			},
 		})
@@ -428,6 +440,12 @@ function M.View(): Node
 					{ value = "templates", label = ui.t("themes.page.from_templates"), count = count("templates") },
 					{ value = "yours", label = ui.t("themes.page.yours"), count = count("yours") },
 				},
+			},
+			new = {
+				label = ui.t("themes.editor.title"),
+				on_click = function()
+					state.customise(nil)
+				end,
 			},
 			import = {
 				label = ui.t("themes.page.import"),

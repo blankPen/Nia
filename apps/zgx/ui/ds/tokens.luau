@@ -32,6 +32,7 @@ function M.setup()
 			-- 32, 48, 64), for controls: a thumb's inset in its track, a chip's
 			-- padding and gap, a small button's padding.
 			space = { hair = 2, tight = 6, snug = 10 },
+			terminal = { pane = "alpha({background}, 0)" },
 			-- The page's cards: the chat page and the right panel as two
 			-- cards set into the window, the title bar's line inside them.
 			-- `gap` is the window showing round and between them (the title
@@ -57,7 +58,7 @@ function M.setup()
 				-- (A panel's pane not focused: lighter, its terminal or page
 				-- still worth reading.)
 				pane_dim = "alpha({background}, 0.3)",
-				focus_edge = "{border.subtle}",
+				focus_edge = "{nia.inset.edge}",
 				drop = "alpha({accent}, 0.14)",
 				drop_edge = "alpha({accent}, 0.7)",
 			},
@@ -66,6 +67,12 @@ function M.setup()
 			-- its own, the page's card's (a chat's not focused: macOS's panel
 			-- is level with those, a focused chat alone a step lighter).
 			panel = { tint = "{nia.inset.bg}" },
+			-- Unauthored panels keep the inset's live, scheme-specific recipe.
+			pane = {
+				solid = "{nia.inset.bg}", tint = "{nia.inset.bg}",
+				active = "{nia.inset.active}", active_tint = "{nia.inset.active}",
+				inactive = "{nia.inset.inactive}", inactive_tint = "{nia.inset.inactive}",
+			},
 			-- The sidebar's card: frosted, its own wash over the window's glass
 			-- (`tint`, the themes': shipping's sidebar tone, theme.rs
 			-- `wash(0.05)`); opaque, the page's card's fill (`solid`).
@@ -128,7 +135,8 @@ function M.setup()
 			-- A menu or dropdown panel's tint over the platform's frosted
 			-- material.
 			menu = {
-				tint = "{surface.overlay}",
+				base_tint = "{surface.overlay}",
+				tint = "{nia.menu.base_tint}",
 				solid = "{surface.overlay}",
 				shadow = "{shadow.lg}",
 				-- A menu's chosen row: quieter than a sidebar's (many rows
@@ -222,6 +230,7 @@ function M.setup()
 					-- scrim, and the ink of the ring or the glyph on it.
 					scrim = "#00000073",
 					scrim_ink = "#ffffff",
+					scrim_track = "alpha({nia.composer.chip.scrim_ink}, 0.3)",
 				},
 				-- The trays behind the pill (ds/composer_dock): the menus' glass,
 				-- their top corners, the step each sits in from the one below,
@@ -475,6 +484,11 @@ function M.setup()
 			-- pointer and takes the accent focused (the ring outside it); its
 			-- placeholder; a field gone wrong, its edge the danger's.
 			field = {
+				-- Compact form pickers used the secondary button treatment.
+				control = "{nia.secondary.bg}", control_hover = "{nia.secondary.hover}",
+				control_active = "{nia.secondary.active}", control_edge = "{nia.settings.edge}",
+				control_glass = "{nia.field.control}", control_glass_hover = "{nia.field.control_hover}",
+				control_glass_active = "{nia.field.control_active}",
 				bg = "{surface.sunken}",
 				hover = "{surface.sunken}",
 				edge = "{border}",
@@ -493,7 +507,7 @@ function M.setup()
 			},
 			-- A check or a radio: its box (sunken until it is on), its edge,
 			-- the accent it fills with on, and the mark's ink.
-			check = { bg = "{nia.field.bg}", edge = "{border.strong}", on = "{accent}", mark = "{accent.text}" },
+			check = { bg = "{nia.field.bg}", glass = "{nia.check.bg}", edge = "{border.strong}", on = "{accent}", mark = "{accent.text}" },
 			-- A tone's ink and the wash and edge that carry it (a badge, a
 			-- banner, a toast's glyph), each theme its own steps: pale inks on
 			-- dark, deep inks on light.
@@ -551,6 +565,12 @@ function M.setup()
 			-- Settings: the column a page reads in, a row's least height, the
 			-- room a row's control keeps at its end, and a group's card (a
 			-- quiet fill with a hairline, the rows' dividers fainter).
+			group = {
+				solid = "{nia.settings.card}", tint = "{nia.settings.tint}",
+				edge = "{nia.settings.edge}", rule = "{nia.settings.rule}",
+				note = "{nia.settings.note}", comment = "{nia.settings.comment}", lane = "{nia.menu.base_tint}",
+			},
+			workspace = { tag = "{nia.settings.tint}", current = "{nia.settings.tint}" },
 			settings = {
 				measure = 800,
 				row = 52,

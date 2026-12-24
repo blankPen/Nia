@@ -443,6 +443,21 @@ pub struct ThemeColors {
     pub shell: Color,
     pub raised: Color,
     pub card: Color,
+    /// Explicit desktop surface overrides. Older palettes use material-specific
+    /// recipes, so absence must survive a read/edit/write cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<Color>,
+    /// Absent in older themes, where chart hues and information shared ANSI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<[Color; 6]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<Color>,
     pub dialog: Color,
     pub overlay: Color,
     pub hover: Color,
@@ -479,6 +494,14 @@ pub struct TerminalPalette {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeVariant {
+    /// A personal palette edited from Nia keeps its hand-tuned treatments
+    /// wherever the corresponding colours are unchanged. Absent in older libraries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherit_nia: bool,
+    /// New edits pair button labels with the edited fill. Omit on existing
+    /// variants so an upgrade alone never changes an authored theme.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_ink: bool,
     pub id: String,
     pub family_id: String,
     pub name: String,

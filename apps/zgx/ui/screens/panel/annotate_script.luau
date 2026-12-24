@@ -176,18 +176,12 @@ return [==[
   // The design system's look, handed over by the tab: its accent, the
   // popover's surface and edge, its inks and its face.
   const vars = () => {
-    const t = theme, on = t.on_accent || contrast(t.accent || '#9277b0');
-    return `:host{all:initial;--accent:${t.accent};--on-accent:${on};--surface:${t.surface};--border:${t.border};` +
+    const t = theme;
+    return `:host{all:initial;--accent:${t.accent || 'AccentColor'};--on-accent:${t.on_accent || 'AccentColorText'};--surface:${t.surface};--border:${t.border};` +
       `--text:${t.text};--muted:${t.muted};--faint:${t.faint};` +
-      `--shadow:${t.dark ? '0 6px 20px rgba(0,0,0,.4),0 1px 2px rgba(0,0,0,.3)' : '0 6px 20px rgba(15,20,30,.12),0 1px 2px rgba(15,20,30,.1)'};` +
+      `--shadow:${t.shadow || 'none'};` +
       `--font:${JSON.stringify(t.font || 'system-ui')},system-ui,-apple-system,"Segoe UI",sans-serif}` +
       `*{box-sizing:border-box}`;
-  };
-  const contrast = (hex) => {
-    const n = parseInt(hex.slice(1, 7), 16);
-    if (Number.isNaN(n)) return '#ffffff';
-    const [r, g, b] = [n >> 16, (n >> 8) & 255, n & 255].map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.4 ? '#0b0d12' : '#ffffff';
   };
   // Outlines sit just outside the element (a gap, then the line), so they
   // never draw over its own border, and round concentric with it: the
@@ -204,7 +198,7 @@ return [==[
     const node = document.createElement(tag);
     node.style.cssText = `position:fixed;inset:0;z-index:${z};pointer-events:none;`;
     const root = node.attachShadow({ mode: 'closed' });
-    root.innerHTML = `<style>${vars()}${css}</style>`;
+    root.innerHTML = `<style data-colours>${vars()}</style><style>${css}</style>`;
     document.documentElement.appendChild(node);
     return [node, root];
   };
@@ -476,6 +470,15 @@ return [==[
       mount();
       count();
       for (const [type, fn] of LISTEN) window.addEventListener(type, fn, true);
+    },
+    // Repaint the existing picker and numbered marks without restarting
+    // selection or disturbing the page's focus.
+    colours(palette) {
+      Object.assign(theme, palette);
+      for (const root of [ui?.box.getRootNode(), layer?.root]) {
+        const style = root?.querySelector('style[data-colours]');
+        if (style) style.textContent = vars();
+      }
     },
     stop() { stop('cancelled'); },
     label(id, n) {

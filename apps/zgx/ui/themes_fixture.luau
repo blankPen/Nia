@@ -58,6 +58,10 @@ end
 
 local said = ui.state("calls", "")
 local worn = ui.state("worn", "")
+local accent = ui.state("seen_accent", "")
+local colours = ui.state("seen_colours", {} :: any)
+local saved_scheme = ui.state("saved_scheme", "")
+ui.command { id = "preset", title = "Use blue", run = function() ds.look.accent:set("blue") end }
 local slots_said = ui.state("slots", "")
 local function note(what: string)
 	said:set(if said:peek() == "" then what else `{said:peek()},{what}`)
@@ -73,6 +77,45 @@ state.host.choose = function(slots: { [string]: string }): any
 	end
 	publish()
 	return settled(true, nil)
+end
+-- The Luau runner mounts a single host. Switch the controls it shows,
+-- connecting them to the owner's real themes.preview state. Rust tests
+-- also mount the two entry scripts on independent hosts.
+local editor = require("@app/screens/themes/editor")
+local editing = ui.state("themes_editor_open", false)
+local info = ui.state("editor_info", nil :: any)
+state.host.edit = function(seed: any)
+	if editing:peek() then return end
+	info:set(seed)
+	editing:set(true)
+end
+editor.host.preview = function(value: any)
+	palettes.preview():set(value)
+end
+editor.host.cancel = function()
+	palettes.preview():set(nil)
+	editing:set(false)
+end
+editor.host.apply = function(draft: any): any
+	note(`apply:{draft.name}`)
+	if draft.name == "Error" then
+		return settled(false, { message = "Could not save draft" })
+	end
+	local variants = {}
+	for _, kind in { "light", "dark" } do
+		if draft[kind] then
+			local p = table.clone(draft[kind])
+			p.entry, p.id, p.name = "custom-copy", `custom-copy-{kind}`, draft.name
+			table.insert(variants, p.id)
+			model.chosen[kind] = p.id
+			table.insert(model.list, p)
+		end
+	end
+	table.insert(model.entries, { id = "custom-copy", name = draft.name, source = "imported", made = true, variants = variants })
+	publish()
+	palettes.preview():set({ saved = true, scheme = draft.scheme, useAccent = draft.useAccent })
+	editing:set(false)
+	return settled(true, { id = "custom-copy" })
 end
 state.host.import = function(path: string): any
 	local name = string.match(path, "([^/]+)$") or path
@@ -154,23 +197,48 @@ end }
 ui.command { id = "read", title = "Read what's worn", run = function()
 	local slots = palettes.slots(data.LEDGER_FILE :: any)
 	worn:set(`{ui.theme.current:peek()} {ui.theme.get("nia.window")}`)
+	local overrides = ds.look.window_theme()
+	accent:set(if overrides and overrides.accent then overrides.accent else ui.theme.get("accent"))
+	colours:set({
+		chart = ui.theme.get("nia.visual.series.sky"), info = ui.theme.get("info"),
+		accent_text = ui.theme.get("accent.text"), danger_text = ui.theme.get("nia.destructive.text"),
+		pane = ui.theme.get("nia.pane.solid"), field = ui.theme.get("nia.field.bg"),
+		frame = ui.theme.get("nia.inset.edge"),
+		popup = ui.theme.get("nia.dialog.solid"), group = ui.theme.get("nia.group.solid"),
+		glass = {
+			window = ui.theme.get("background"), pane = ui.theme.get("nia.pane.tint"),
+			active = ui.theme.get("nia.pane.active_tint"), sidebar = ui.theme.get("nia.sidebar.tint"),
+			group = ui.theme.get("nia.group.tint"), field = ui.theme.get("nia.field.glass"),
+			hover = ui.theme.get("nia.field.glass_hover"), composer = ui.theme.get("nia.composer.tint"),
+			popup = ui.theme.get("nia.dialog.tint"),
+			compact = if overrides then overrides["nia.field.control"] else nil,
+			pressed = if overrides then overrides["nia.field.control_active"] else nil,
+		},
+	})
+	saved_scheme:set(appearance.scheme:peek())
 	slots_said:set(`{if slots.light then slots.light.id else "nia"} {if slots.dark then slots.dark.id or "ledger" else "nia"}`)
 end }
 
 publish()
 
-return ui.scroll {
-	w_full = true,
-	h_full = true,
-	bg = "$nia.window",
-	ui.column {
+local function settings(): Node
+	return ui.scroll {
 		w_full = true,
-		p = "$space.6",
-		items = "center",
-		ui.presence(function(): string
-			return if route.current:get().page == "themes" then "themes" else "appearance"
-		end, function(which: string): Node
-			return if which == "themes" then page.View() else settings_appearance.view()
-		end, { w_full = true, items = "center" }),
-	},
-}
+		h_full = true,
+		bg = "$nia.window",
+		ui.column {
+			w_full = true,
+			p = "$space.6",
+			items = "center",
+			ui.presence(function(): string
+				return if route.current:get().page == "themes" then "themes" else "appearance"
+			end, function(which: string): Node
+				return if which == "themes" then page.View() else settings_appearance.view()
+			end, { w_full = true, items = "center" }),
+		},
+	}
+end
+return ui.presence(function() return if editing:get() then "editor" else "settings" end, function(which: string): Node
+	if which == "editor" then return editor.View { info = info:peek() } end
+	return settings()
+end, { w_full = true, h_full = true })

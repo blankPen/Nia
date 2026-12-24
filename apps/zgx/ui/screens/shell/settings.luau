@@ -280,7 +280,11 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 			shrink = 0,
 			relative = true,
 			rounded = if inset then "$nia.inset.radius" else nil,
-			bg = if inset then "$nia.inset.bg" else nil,
+			bg = if inset then ds.material.pick("$nia.pane.tint", "$nia.pane.solid") else nil,
+			-- Nav lays out at the full sidebar width, including its resize strip.
+			outline = if inset then 1 else nil,
+			outline_offset = if inset then -1 else nil,
+			outline_color = if inset then "$nia.inset.edge" else nil,
 			overflow = if inset then "hidden" else nil,
 			w = if inset
 				then function(): number
@@ -405,7 +409,7 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 				end
 				else nil,
 			rounded = if inset then "$nia.inset.radius" else nil,
-			bg = if inset then "$nia.inset.bg" else nil,
+			bg = if inset then ds.material.pick("$nia.pane.tint", "$nia.pane.solid") else nil,
 			border = if inset then 1 else nil,
 			border_color = if inset then "$nia.inset.edge" else nil,
 			overflow = if inset then "hidden" else nil,

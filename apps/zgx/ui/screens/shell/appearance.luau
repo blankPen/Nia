@@ -34,12 +34,31 @@ local state = require("@app/screens/onboarding/state")
 local actions = require("@app/screens/onboarding/actions")
 local plugins = require("@app/screens/plugins/state")
 
+local palettes = require("@ds/palettes")
+local look = require("@ds/look")
+
 local M = {}
 
 M.scheme = state.appearance
--- Applied as it changes (and once now: the look chosen in an earlier run).
+-- A preview can temporarily show the other scheme even when the window
+-- follows the system. No persisted preferences change until Apply succeeds.
+local preview = palettes.preview()
 ui.effect(function()
-	actions.apply_scheme(state.appearance:get())
+	local edit = preview:get()
+	if edit and edit.saved then
+		ui.batch(function()
+			if edit.scheme then M.scheme:set(edit.scheme) end
+			if edit.useAccent then look.accent:set("default") end
+			preview:set(nil)
+		end)
+	end
+end)
+local showing = ui.computed(function()
+	local edit = preview:get()
+	return if edit and edit.palette then edit.palette.kind else M.scheme:get()
+end)
+ui.effect(function()
+	actions.apply_scheme(showing:get())
 end)
 
 -- The place plugins draw a new chat's background (an element's id), and

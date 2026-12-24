@@ -53,6 +53,8 @@ pub const ANSI: [&str; 16] = [
     "bright red", "bright green", "bright yellow", "bright blue", "bright magenta", "bright cyan",
     "bright white",
 ];
+/// The six chart hues, in the order used by the desktop renderer.
+pub const SERIES: [&str; 6] = ["teal", "amber", "rose", "violet", "lime", "sky"];
 /// The longest name a theme takes.
 pub const MAX_NAME: usize = 80;
 /// The largest VS Code theme taken inline.
@@ -61,7 +63,7 @@ pub const MAX_VSCODE_BYTES: usize = 1024 * 1024;
 const REQUIRED: [&str; 9] = [
     "background", "raised", "text", "muted", "faint", "accent", "danger", "warning", "success",
 ];
-const OPTIONAL: [&str; 3] = ["shell", "card", "terminal"];
+const OPTIONAL: [&str; 8] = ["shell", "card", "terminal", "pane", "group", "popup", "field", "info"];
 /// Fields a palette read back carries that say what it is, not its colours:
 /// taken as they come back and ignored.
 const LABELS: [&str; 4] = ["id", "name", "kind", "entry"];
@@ -71,6 +73,9 @@ const LABELS: [&str; 4] = ["id", "name", "kind", "entry"];
 /// A scheme's colours, as the window wears them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
+    /// Preserve the default theme's treatments for unchanged colours.
+    pub inherit_nia: bool,
+    pub auto_ink: bool,
     /// The window.
     pub background: Color,
     /// Raised things: a chip, a selected row, a menu's lift.
@@ -88,6 +93,14 @@ pub struct Palette {
     /// The chrome (sidebar, title bar) and a card; the window's where absent.
     pub shell: Option<Color>,
     pub card: Option<Color>,
+    /// Pane, groups, floating surfaces and input fill, when explicitly authored.
+    pub pane: Option<Color>,
+    pub group: Option<Color>,
+    pub popup: Option<Color>,
+    pub field: Option<Color>,
+    /// Information and chart colours. Old palettes use their ANSI hues.
+    pub info: Option<Color>,
+    pub series: Option<[Color; 6]>,
     /// The terminal's background and its [`ANSI`] colours.
     pub terminal: Option<Color>,
     pub ansi: Option<[Color; 16]>,
@@ -98,6 +111,8 @@ impl Palette {
     pub fn of(variant: &ThemeVariant) -> Self {
         let c = &variant.colors;
         Self {
+            inherit_nia: variant.inherit_nia,
+            auto_ink: variant.auto_ink,
             background: c.background,
             raised: c.raised,
             text: c.text,
@@ -110,6 +125,12 @@ impl Palette {
             syntax: SYNTAX.map(|name| variant.syntax.get(name).copied().unwrap_or(c.text)),
             shell: Some(c.shell),
             card: Some(c.card),
+            pane: c.pane,
+            group: c.group,
+            popup: c.popup,
+            field: c.field,
+            info: c.info,
+            series: c.series,
             terminal: Some(variant.terminal.background),
             ansi: Some(variant.terminal.ansi),
         }
@@ -127,16 +148,29 @@ impl Palette {
             let known = REQUIRED.contains(&key.as_str())
                 || OPTIONAL.contains(&key.as_str())
                 || LABELS.contains(&key.as_str())
+                || key == "inheritNia"
+                || key == "autoInk"
                 || key == "syntax"
+                || key == "series"
                 || key == "ansi";
             if !known {
                 errors.push(format!(
-                    "`{at}.{key}` isn't part of a palette. A palette has {}, syntax (12 colours) and, if you like, {}, ansi (16 colours).",
+                    "`{at}.{key}` isn't part of a palette. A palette has {}, syntax (12 colours) and, if you like, {}, series (6 colours), ansi (16 colours).",
                     REQUIRED.join(", "),
                     OPTIONAL.join(", ")
                 ));
             }
         }
+        let mut flag = |key: &str| match map.get(key) {
+            None => false,
+            Some(Json::Bool(value)) => *value,
+            Some(_) => {
+                errors.push(format!("`{at}.{key}` must be true or false."));
+                false
+            }
+        };
+        let inherit_nia = flag("inheritNia");
+        let auto_ink = flag("autoInk");
         let mut colour = |key: &str, value: Option<&Json>, required: bool| -> Option<Color> {
             match value {
                 None | Some(Json::Null) if !required => None,
@@ -158,9 +192,7 @@ impl Palette {
             }
         };
         let required: Vec<Option<Color>> = REQUIRED.iter().map(|k| colour(k, map.get(*k), true)).collect();
-        let shell = colour("shell", map.get("shell"), false);
-        let card = colour("card", map.get("card"), false);
-        let terminal = colour("terminal", map.get("terminal"), false);
+        let [shell, card, terminal, pane, group, popup, field, info] = OPTIONAL.map(|key| colour(key, map.get(key), false));
         let list = |key: &str, names: &[&str], required: bool, errors: &mut Vec<String>| -> Option<Vec<Color>> {
             match map.get(key) {
                 None | Some(Json::Null) if !required => None,
@@ -185,12 +217,15 @@ impl Palette {
             }
         };
         let syntax = list("syntax", &SYNTAX, true, &mut errors);
+        let series = list("series", &SERIES, false, &mut errors);
         let ansi = list("ansi", &ANSI, false, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
         }
         let c = |i: usize| required[i].expect("checked");
         Ok(Self {
+            inherit_nia,
+            auto_ink,
             background: c(0),
             raised: c(1),
             text: c(2),
@@ -203,6 +238,12 @@ impl Palette {
             syntax: syntax.expect("checked").try_into().expect("12 colours"),
             shell,
             card,
+            pane,
+            group,
+            popup,
+            field,
+            info,
+            series: series.map(|a| a.try_into().expect("6 colours")),
             terminal,
             ansi: ansi.map(|a| a.try_into().expect("16 colours")),
         })
@@ -214,6 +255,12 @@ impl Palette {
     pub fn to_json(&self, labels: Option<(&str, &str, &str, &str)>) -> Json {
         let hex = |c: Color| json!(c.to_string());
         let mut out = Map::new();
+        if self.inherit_nia {
+            out.insert("inheritNia".into(), Json::Bool(true));
+        }
+        if self.auto_ink {
+            out.insert("autoInk".into(), Json::Bool(true));
+        }
         if let Some((id, name, kind, entry)) = labels {
             out.insert("id".into(), json!(id));
             out.insert("name".into(), json!(name));
@@ -226,10 +273,13 @@ impl Palette {
             out.insert((*key).into(), hex(c));
         }
         out.insert("syntax".into(), json!(self.syntax.map(|c| c.to_string())));
-        for (key, c) in OPTIONAL.iter().zip([self.shell, self.card, self.terminal]) {
+        for (key, c) in OPTIONAL.iter().zip([self.shell, self.card, self.terminal, self.pane, self.group, self.popup, self.field, self.info]) {
             if let Some(c) = c {
                 out.insert((*key).into(), hex(c));
             }
+        }
+        if let Some(series) = self.series {
+            out.insert("series".into(), json!(series.map(|c| c.to_string())));
         }
         if let Some(ansi) = self.ansi {
             out.insert("ansi".into(), json!(ansi.map(|c| c.to_string())));
@@ -250,8 +300,14 @@ impl Palette {
             shell,
             raised: self.raised,
             card,
-            dialog: card,
-            overlay: self.raised,
+            pane: self.pane,
+            group: self.group,
+            popup: self.popup,
+            field: self.field,
+            series: self.series,
+            info: self.info,
+            dialog: self.popup.unwrap_or(card),
+            overlay: self.popup.unwrap_or(self.raised),
             hover: over(self.text, 0.06),
             active: over(self.text, 0.1),
             border: over(self.text, 0.12),
@@ -267,7 +323,7 @@ impl Palette {
             warning_muted: over(self.warning, 0.16),
             success: self.success,
             success_muted: over(self.success, 0.16),
-            input: card,
+            input: self.field.unwrap_or(card),
             cursor: self.accent,
             diff_add: self.success,
             diff_delete: self.danger,
@@ -283,6 +339,8 @@ impl Palette {
         ]);
         let encoded = self.to_json(None).to_string();
         ThemeVariant {
+            inherit_nia: self.inherit_nia,
+            auto_ink: self.auto_ink,
             id: id.into(),
             family_id: family_id.into(),
             name: name.into(),
@@ -415,35 +473,56 @@ pub fn legibility(palette: &Palette, scheme: &str) -> Vec<Fix> {
     let bg = hex(palette.background);
     let shell = palette.shell.map(hex).unwrap_or_else(|| bg.clone());
     let card = palette.card.map(hex).unwrap_or_else(|| bg.clone());
-    let menu = Ink::parse(&card).mix(Ink::of(palette.raised), if dark { 0.34 } else { 0.02 });
-    let surfaces = [bg.clone(), shell, card.clone(), menu];
-    let code = [bg.clone(), card];
+    let menu = palette.popup.map(hex).unwrap_or_else(|| Ink::parse(&card).mix(Ink::of(palette.raised), if dark { 0.34 } else { 0.02 }));
+    let mut surfaces = vec![bg.clone(), shell, card.clone(), menu];
+    surfaces.extend([palette.pane, palette.group, palette.field].into_iter().flatten().map(hex));
+    let mut code = vec![bg.clone(), card];
+    code.extend([palette.pane, palette.group].into_iter().flatten().map(hex));
     let window = [bg.clone()];
-    fix("text.primary", &hex(palette.text), &surfaces, 4.5);
+    let text = fix("text.primary", &hex(palette.text), &surfaces, 4.5);
     fix("text.secondary", &hex(palette.muted), &surfaces, 4.5);
     fix("text.tertiary", &hex(palette.faint), &surfaces, 3.0);
+    let terminal = palette.terminal.map(|c| [hex(c)]);
+    if let Some(under) = &terminal {
+        fix("terminal.foreground", &text, under, 4.5);
+    }
     let ansi = palette.ansi;
-    let info = ansi.map(|a| a[if dark { 12 } else { 4 }]).unwrap_or(palette.accent);
+    let series = palette.series.or_else(|| ansi.map(|a| {
+        [6, 3, 1, 5, 2, 4].map(|i| a[i + if dark { 8 } else { 0 }])
+    }));
+    let info = palette.info.or_else(|| series.map(|s| s[5])).unwrap_or(palette.accent);
     for (tone, c) in [("accent", palette.accent), ("danger", palette.danger), ("warning", palette.warning), ("success", palette.success), ("info", info)] {
         let filled = fix(tone, &hex(c), &window, 3.0);
         fix(&format!("{tone} ink"), &filled, &surfaces, 4.5);
+        if let ("accent", Some(under)) = (tone, &terminal) {
+            fix("terminal.cursor", &filled, under, 3.0);
+        }
     }
     const FIRST: [&str; 11] = ["comment", "keyword", "string", "number", "type", "function", "property", "variable", "punctuation", "tag", "attribute"];
     for (i, name) in FIRST.iter().enumerate() {
         let min = if i == 0 || i == 8 { 3.0 } else { 4.5 };
         fix(&format!("nia.syntax.{name}"), &hex(palette.syntax[i]), &code, min);
     }
-    if let Some(ansi) = ansi {
-        for (name, i) in [("teal", 7), ("amber", 4), ("rose", 2), ("violet", 6), ("lime", 3), ("sky", 5)] {
-            let c = ansi[if dark { i + 8 } else { i } - 1];
+    if let Some(series) = series {
+        for (name, c) in SERIES.into_iter().zip(series) {
             fix(&format!("nia.visual.series.{name}"), &hex(c), &window, 3.0);
         }
+    }
+    if let Some(ansi) = ansi {
         // The terminal's sixteen, on the window's surfaces as its inks: 3:1
         // the two that are the background's own shade (black and bright
         // black on dark, white and bright white on light), else 4.5:1.
         for (n, c) in ansi.iter().enumerate() {
             let dim = if dark { n == 0 || n == 8 } else { n == 7 || n == 15 };
-            fix(&format!("terminal.ansi.{n}"), &hex(*c), &surfaces, if dim { 3.0 } else { 4.5 });
+            let min = if dim { 3.0 } else { 4.5 };
+            let color = hex(*c);
+            // An independently coloured terminal can have the opposite
+            // polarity. In that case prefer the surface under its glyphs.
+            let under = match &terminal {
+                Some(bg) if contrast(&ensure(&color, &surfaces, min), &bg[0]) < min => bg.as_slice(),
+                _ => surfaces.as_slice(),
+            };
+            fix(&format!("terminal.ansi.{n}"), &color, under, min);
         }
     }
     fixes
@@ -703,6 +782,7 @@ pub fn describe(library: &CustomThemeLibrary, templates: &[TemplateTheme], choic
             "id": entry.id,
             "name": entry.name,
             "source": "imported",
+            "made": entry.family.variants.iter().all(|v| v.source.format == "nia-palette"),
             "status": status,
             "variants": entry.family.variants.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
         }));
@@ -1240,6 +1320,29 @@ mod tests {
         assert_eq!(back.background, p.background);
         assert_eq!(back.shell, Some(p.background));
         assert_eq!(Palette::of(&back.variant("custom-x", "custom-x-dark", "X", Appearance::Dark)), back);
+    }
+
+    #[test]
+    fn desktop_surfaces_are_optional_and_survive_storage() {
+        let mut given = palette("nia-light");
+        for (key, color) in [("pane", "#e4e8ef"), ("group", "#cfd2d5"), ("popup", "#fdfdfd"), ("field", "#cbcedded")] {
+            assert!(given.get(key).is_none());
+            given[key] = json!(color);
+        }
+        given["autoInk"] = json!(true);
+        given["info"] = json!("#324868");
+        given["series"] = json!(["#008482", "#a53c16", "#a43650", "#842eab", "#427b24", "#234cac"]);
+        let p = Palette::from_json(&given, "light").unwrap();
+        let variant = p.variant("custom-x", "custom-x-light", "X", Appearance::Light);
+        let saved = serde_json::to_value(&variant).unwrap();
+        let loaded: ThemeVariant = serde_json::from_value(saved).unwrap();
+        assert_eq!(Palette::of(&loaded).to_json(None), given);
+        assert_eq!(Some(loaded.colors.input), p.field);
+        assert_eq!(Some(loaded.colors.dialog), p.popup);
+        given["series"] = json!(["#456789"]);
+        assert!(Palette::from_json(&given, "light").unwrap_err()[0].contains("light.series"));
+        given["field"] = json!("oops");
+        assert!(Palette::from_json(&given, "light").unwrap_err()[0].contains("light.field"));
     }
 
     #[test]

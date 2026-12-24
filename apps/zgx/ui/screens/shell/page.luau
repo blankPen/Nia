@@ -198,9 +198,10 @@ return function(props: Props): Node
 	-- (Alone, all of the page. In a split, over the focused chat's pane, as
 	-- the panes are placed: a composer docked at its foot is at that pane's
 	-- foot from the first frame, a launch included.)
-	splits.place(pane, function(): any
+	local function page_box(): any
 		return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
-	end)
+	end
+	splits.place(pane, page_box)
 	-- (A card of its own, its corners clipping the wallpaper. In a split,
 	-- every chat's transcript is its pane's own (each kept as the focus
 	-- moves, so none is made again and none moves): this is only the frame
@@ -209,7 +210,8 @@ return function(props: Props): Node
 	-- (Whole corners: the cards' token, which follows the window's own corner
 	-- where the host says it: ds/tokens.)
 	pane.rounded = "$nia.inset.radius"
-	-- (Its edge's room; the edge itself is drawn with the fill, below.)
+	-- Reserve the edge inside the clip. Paint the card as a sibling behind
+	-- it, since a child's border in this strip would be clipped away.
 	pane.border = 1
 	pane.border_color = "#00000000"
 	-- The card's fill and edge, under all it holds (the fill lighter than the
@@ -219,21 +221,16 @@ return function(props: Props): Node
 	local card_shown = motion.tween(ui.computed(function(): number
 		return if grouped() then 0 else 1
 	end), motion.sidebar)
-	table.insert(pane, ui.div {
+	local page_card: ContainerProps = {
 		id = "shell-page-card",
-		absolute = true,
-		-- (Over the card's edge's room too: the whole card.)
-		left = ui.raw(-1, "over the card's 1-point edge"),
-		right = ui.raw(-1, "over the card's 1-point edge"),
-		top = ui.raw(-1, "over the card's 1-point edge"),
-		bottom = ui.raw(-1, "over the card's 1-point edge"),
 		pointer_events = "none",
-		bg = "$nia.inset.bg",
+		bg = ds.material.pick("$nia.pane.tint", "$nia.pane.solid"),
 		border = 1,
 		border_color = "$nia.inset.edge",
 		rounded = "$nia.inset.radius",
 		opacity = card_shown,
-	})
+	}
+	splits.place(page_card, page_box)
 	pane.pointer_events = function(): any
 		return if grouped() then "none" else "auto"
 	end
@@ -1564,7 +1561,10 @@ return function(props: Props): Node
 			overflow = "hidden",
 			-- (The focused pane lifted, the others sunk.)
 			bg = function(): string
-				return if focused() then "$nia.inset.active" else "$nia.inset.inactive"
+				if ds.material.see_through() then
+					return if focused() then "$nia.pane.active_tint" else "$nia.pane.inactive_tint"
+				end
+				return if focused() then "$nia.pane.active" else "$nia.pane.inactive"
 			end,
 			rounded = "$nia.inset.radius",
 			border = 1,
@@ -1969,6 +1969,7 @@ return function(props: Props): Node
 			},
 			-- (The page's card, placed by its box in a split: there the frame of
 			-- the window's composer alone, over the panes.)
+			ui.div(page_card),
 			ui.column(pane),
 			ui.div {
 				absolute = true,

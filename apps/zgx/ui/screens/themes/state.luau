@@ -35,6 +35,7 @@ export type Entry = {
 	name: string,
 	-- "builtin" | "template" | "imported"
 	source: string,
+	made: boolean?,
 	variants: { string },
 	-- A template's: its id.
 	template: string?,
@@ -45,6 +46,9 @@ export type Entry = {
 -- What the host does, where a test may stand in for it: each a promise
 -- (`:after(ok, err)`) but remove.
 M.host = {
+	edit = function(seed: any)
+		ui.invoke("themes.edit", seed)
+	end,
 	import = function(path: string): any
 		return ui.call("themes.import", path)
 	end,
@@ -102,6 +106,39 @@ function M.worn(kind: string): string
 	local own = template_theme()
 	local suggested = if own then M.has(own, kind) else nil
 	return suggested or `nia-{kind}`
+end
+
+-- Capture the real, selected palettes once. The native window owns any
+-- subsequent edits, so leaving Settings doesn't discard a preview.
+function M.customise(entry: Entry?)
+	local slots, defaults = {}, {}
+	for _, kind in { "light", "dark" } do
+		local id = if entry then M.has(entry, kind) else M.worn(kind)
+		local p = M.palette(id)
+		if p then
+			if type(p.syntax) ~= "table" or #p.syntax ~= 12 or (p.ansi and #p.ansi ~= 16) or (p.series and #p.series ~= 6) then
+				ds.toast.show { title = ui.t("themes.page.needs_fixing"):get(), tone = "warning" }
+				return
+			end
+			slots[kind] = p
+			if p.inheritNia or p.id == `nia-{kind}` then
+				defaults[kind] = M.palette(`nia-{kind}`)
+			end
+		end
+	end
+	if not next(slots) then
+		ds.toast.show { title = ui.t("themes.editor.unavailable"):get(), tone = "warning" }
+		return
+	end
+	local kind = ui.theme.kind()
+	M.host.edit {
+		title = ui.t("themes.editor.title"):get(),
+		locale = ui.locale.current,
+		kind = if kind == "light" or kind == "high-contrast-light" then "light" else "dark",
+		preset = ds.look.find(ds.look.accent:peek()).preset == true,
+		slots = slots, defaults = defaults,
+		name = if entry then ui.t("themes.editor.copy_name", { name = entry.name }):get() else ui.t("themes.editor.default_name"):get(),
+	}
 end
 
 function M.showing(): { string }
@@ -213,7 +250,7 @@ local function swatch_theme(p: palettes.Palette): string
 		return p.id
 	end
 	local name = `swatch-{p.id}`
-	local stamp = `{p.background}|{p.text}|{p.accent}|{table.concat(p.syntax or {}, ",")}`
+	local stamp = palettes.signature(p)
 	if registered[name] ~= stamp then
 		registered[name] = stamp
 		ui.theme.register { name = name, type = p.kind :: any, extends = `nia-{p.kind}`, tokens = palettes.tokens(table.clone(p)) }

@@ -27,6 +27,7 @@ search.index(M.ID, ui.t("settings.appearance.title"), ui.t("settings.appearance.
 	{ key = "scheme", title = ui.t("settings.appearance.scheme.label"), terms = ui.t("settings.appearance.scheme.terms") },
 	{ key = "theme_light", title = ui.t("settings.appearance.theme.light"), terms = ui.t("settings.appearance.theme.terms") },
 	{ key = "theme_dark", title = ui.t("settings.appearance.theme.dark"), terms = ui.t("settings.appearance.theme.terms") },
+	{ key = "customise", title = ui.t("themes.editor.title"), terms = ui.t("settings.appearance.theme.terms") },
 	{ key = "themes", title = ui.t("settings.appearance.theme.more"), terms = ui.t("settings.appearance.theme.terms") },
 	{ key = "accent", title = ui.t("settings.appearance.accent.label"), terms = ui.t("settings.appearance.accent.terms") },
 	{ key = "reduce_motion", title = ui.t("settings.appearance.reduce_motion.label"), section = ui.t("settings.appearance.motion"), terms = ui.t("settings.appearance.reduce_motion.terms") },
@@ -77,6 +78,7 @@ local function font_picker(kind: "interface" | "code", value: State<string>, lab
 	local token = if kind == "code" then "font.mono" else "font.sans"
 	local fallback = if kind == "code" then "Geist Mono" else "Geist"
 	return ds.Dropdown {
+		tone = "field",
 		value = value :: any,
 		label = label,
 		width = 280,
@@ -309,6 +311,14 @@ local function theme_rows(): Node
 		ui.show(function(): boolean
 			return scheme:get() ~= "light"
 		end, theme_row("dark")),
+		ds.Settings.Rule(),
+		row("customise", {
+			label = ui.t("themes.editor.title"),
+			description = ui.t("themes.editor.description"),
+			on_click = function()
+				themes.customise(nil)
+			end,
+		}),
 		ds.Settings.Rule(),
 		row("themes", {
 			label = ui.t("settings.appearance.theme.more"),

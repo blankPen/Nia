@@ -339,6 +339,9 @@ local function page_theme(): { [string]: any }
 		surface = colour("popover.bg"),
 		border = colour("border"),
 		text = colour("text.primary"),
+		muted = colour("text.secondary"),
+		faint = colour("text.tertiary"),
+		wash = colour("nia.match.wash"),
 		font = if type(font) == "string" then font else nil,
 		dark = kind == "dark" or kind == "high-contrast",
 	}
@@ -348,6 +351,14 @@ end
 -- in the locale shown.
 local function annotate_theme(): { [string]: any }
 	local t = page_theme()
+	local shadows = ui.theme.get("shadow.md")
+	local css = {}
+	if type(shadows) == "table" then
+		for _, s in shadows :: any do
+			table.insert(css, `{s.x}px {s.y}px {s.blur}px {s.spread}px {s.color}`)
+		end
+	end
+	t.shadow = if #css > 0 then table.concat(css, ",") else "none"
 	t.hint = ui.t("panel.browser.annotate_page.hint"):get()
 	t.hint_keys = ui.t("panel.browser.annotate_page.keys"):get()
 	t.selected = ui.t("panel.browser.annotate_page.selected", { n = "{n}" }):get()
@@ -598,6 +609,12 @@ Page = ui.component(function(props: Props): Node
 		end
 		web:focus()
 	end
+	-- Picking and its numbered marks can outlive a change of theme.
+	ui.effect(function()
+		if (mode:get() or marked:get()[id]) and has_page(web) then
+			web:run(`window.__niaAnnotator?.colours?.({js(annotate_theme())});`)
+		end
+	end)
 	local function toggle_annotating()
 		if mode:peek() then
 			stop_annotating()
@@ -1147,7 +1164,7 @@ Page = ui.component(function(props: Props): Node
 	end
 	local function find_theme(): string
 		local t = page_theme()
-		return js({ wash = "rgba(146,119,176,.35)", accent = t.accent or "#9277b0", ink = t.on_accent or "#ffffff" })
+		return js({ wash = t.wash, accent = t.accent, ink = t.on_accent })
 	end
 	local function took(value: any)
 		if type(value) == "table" and type(value.count) == "number" then
@@ -1156,11 +1173,11 @@ Page = ui.component(function(props: Props): Node
 			found:set({ count = 0, current = 0 })
 		end
 	end
-	local function search(text: string)
+	local function search(text: string, colors: string)
 		if not has_page(web) then
 			return
 		end
-		web:eval(`{FIND_SCRIPT}\n;window.__niaFind.find({js_string(text)}, {find_theme()})`, function(value: any)
+		web:eval(`{FIND_SCRIPT}\n;window.__niaFind.find({js_string(text)}, {colors})`, function(value: any)
 			took(value)
 		end)
 	end
@@ -1183,17 +1200,18 @@ Page = ui.component(function(props: Props): Node
 		found:set({ count = 0, current = 0 })
 	end
 	-- The words searched as they're typed (a beat after, as the editor's).
-	local searched: string? = nil
+	local searched, last_colors = nil :: string?, nil :: string?
 	ui.effect(function()
 		local text = query:get()
 		if not find_open() then
 			return
 		end
-		if text == searched then
+		local colors = find_theme()
+		if text == searched and colors == last_colors then
 			return
 		end
-		searched = text
-		search(text)
+		searched, last_colors = text, colors
+		search(text, colors)
 	end)
 	-- ⌘F again, with the bar open: its field, selected.
 	local focus_seen = find_focus:peek()

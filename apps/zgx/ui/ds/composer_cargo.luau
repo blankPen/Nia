@@ -315,7 +315,7 @@ local function image_chip(item: Item, row: State<Item>, props: Props): Node
 			},
 			ui.show(uploading, scrim(ring(function(): number
 				return row:get().progress or 0
-			end, "$nia.composer.chip.scrim_ink", "#ffffff4d"))),
+			end, "$nia.composer.chip.scrim_ink", "$nia.composer.chip.scrim_track"))),
 			ui.show(failed, scrim(ui.div { color = "$nia.tone.danger.ink", Icon { name = "danger-triangle", size = 16 } })),
 		},
 		if on_remove

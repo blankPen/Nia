@@ -5471,6 +5471,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 				-- (Frosted, its own wash over the window's glass, Nia's
 				-- sidebar tone; opaque, the page's card's fill.)
 				bg = material.pick("$nia.sidebar.tint", "$nia.sidebar.solid"),
+				-- Keep the full width used to measure and fold the rows.
+				outline = 1, outline_offset = -1, outline_color = "$nia.inset.edge",
 				ui.column(body),
 			}
 			else ui.column(body),

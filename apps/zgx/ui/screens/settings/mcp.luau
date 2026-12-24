@@ -1767,9 +1767,9 @@ local ServiceCard = ui.component(function(props: { now: State<Service> }): Node
 	return ui.column {
 		w_full = true,
 		rounded = "$radius.xl",
-		bg = material.pick("$nia.settings.tint", "$nia.settings.card"),
+		bg = material.pick("$nia.group.tint", "$nia.group.solid"),
 		border = 1,
-		border_color = "$nia.settings.edge",
+		border_color = "$nia.group.edge",
 		overflow = "hidden",
 		class = "mcp-service",
 		ds.Settings.Row {

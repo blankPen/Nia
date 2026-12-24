@@ -19,7 +19,6 @@ local Mark = require("@self/mark")
 local FadeText = require("@self/fade_text")
 local Menu = require("@self/menu")
 local control = require("@self/control")
-local material = require("@self/material")
 local field = require("@self/field")
 local locale = require("@self/locale")
 
@@ -130,20 +129,11 @@ return ui.component(function(props: Props): Node
 			if props.plain then
 				return if hovered:get() or open:get() then "$nia.secondary.bg" else "#00000000"
 			end
-			return if material.see_through() then (if hovered:get() or open:get() then "$nia.field.glass_hover" else "$nia.field.glass") elseif hovered:get() or open:get() then "$nia.field.hover" else "$nia.field.bg"
+			return field.fill(hovered:get() or open:get())
 		end,
 		border_color = function()
-			if props.plain then
-				return "#00000000"
-			end
-			if invalid() then
-				return "$nia.field.edge_error"
-			elseif open:get() then
-				return "$nia.field.edge_focus"
-			elseif hovered:get() then
-				return "$nia.field.edge_hover"
-			end
-			return "$nia.field.edge"
+			if props.plain then return "#00000000" end
+			return field.edge(invalid(), open:get(), hovered:get())
 		end,
 		hover = {},
 		active = {},

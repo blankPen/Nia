@@ -280,7 +280,7 @@ local function divider(): Node
 		w_full = true,
 		py = "$space.2",
 		px = PAD,
-		ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
+		ui.div { w_full = true, h = 1, bg = "$nia.group.rule" },
 	}
 end
 

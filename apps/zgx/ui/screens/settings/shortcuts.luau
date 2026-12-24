@@ -519,7 +519,7 @@ local function toolbar(): Node
 		w_full = true,
 		rounded = "$radius.xl",
 		border = 1,
-		border_color = "$nia.settings.edge",
+		border_color = "$nia.group.edge",
 		p = "$space.2",
 		gap = "$space.2",
 		items = "center",

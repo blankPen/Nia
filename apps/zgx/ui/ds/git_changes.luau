@@ -922,7 +922,7 @@ function M.panel(props: Panel): Node
 		},
 	}
 	local function rule(): Node
-		return ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.settings.rule", aria_hidden = true }
+		return ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.group.rule", aria_hidden = true }
 	end
 	-- The filter: a quiet field, a row of the card, its words on the head's
 	-- column; inset evenly, with the corner that inset gives it inside the
@@ -939,9 +939,9 @@ function M.panel(props: Panel): Node
 		grow = 1,
 		min_h = 0,
 		rounded = git.RADIUS,
-		bg = "$nia.settings.card",
+		bg = "$nia.group.solid",
 		border = git.EDGE,
-		border_color = "$nia.settings.edge",
+		border_color = "$nia.group.edge",
 		overflow = "hidden",
 		head,
 		rule(),

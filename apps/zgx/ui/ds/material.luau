@@ -25,18 +25,36 @@ M.frosted = ui.persist("frosted", true)
 -- nil elsewhere (macOS's glass is a 60-point blur).
 M.blur = ui.shared("window.blur", nil :: number?)
 
--- The window's glass where the desktop blurs less than macOS's: the tint
--- (`background`) more opaque, so what is behind the window shows as colour
--- and not as a sharp picture (ds/glass_tint); nil where the theme's own
--- suits.
+-- Resolve against the palette before applying overrides to the window.
+-- Uncustomised pickers and checks keep their original treatment.
+local controls = {
+	["nia.field.control"] = "nia.field.control_glass",
+	["nia.field.control_hover"] = "nia.field.control_glass_hover",
+	["nia.field.control_active"] = "nia.field.control_glass_active",
+	["nia.check.bg"] = "nia.check.glass",
+}
+
 function M.glass_theme(): { [string]: any }?
-	local keep = glass_tint.clarity(M.blur:get())
-	if keep >= 1 then
-		return nil
+	if not M.see_through() then return nil end
+	local out: { [string]: any }? = nil
+	for role, glass in controls do
+		local value = ui.theme.get(glass)
+		if value and value ~= ui.theme.get(role) then
+			out = out or {}
+			out[role] = value
+		end
 	end
-	local tint = ui.theme.get("glass.tint")
-	local thicker = if tint == nil then nil else glass_tint.thicker(tostring(tint), keep)
-	return if thicker then { background = thicker } else nil
+	-- A desktop with less blur needs more tint to hide sharp detail.
+	local keep = glass_tint.clarity(M.blur:get())
+	if keep < 1 then
+		local tint = ui.theme.get("glass.tint")
+		local thicker = if tint == nil then nil else glass_tint.thicker(tostring(tint), keep)
+		if thicker then
+			out = out or {}
+			out.background = thicker
+		end
+	end
+	return out
 end
 
 -- What a theme wears where nothing shows through: the islands' solid fill,
@@ -116,7 +134,7 @@ function M.menus_see_through(): boolean
 end
 
 -- A fill that follows `see_through()`: `tint` frosted, `solid` opaque (`bg =
--- material.pick("$nia.settings.tint", "$nia.settings.card")`).
+-- material.pick("$nia.group.tint", "$nia.group.solid")`).
 function M.pick(tint: string, solid: string): () -> string
 	return function(): string
 		return if M.see_through() then tint else solid

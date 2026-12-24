@@ -62,7 +62,7 @@ function M.Swatch(props: Props): Node
 		rounded = "$radius.md",
 		overflow = "hidden",
 		border = 1,
-		border_color = "$nia.settings.edge",
+		border_color = "$nia.group.edge",
 		aria_hidden = true,
 		class = props.class,
 		half(props, 1),

@@ -6,6 +6,7 @@
 
 local material = require("@self/material")
 local locale = require("@self/locale")
+local palettes = require("@self/palettes")
 
 local M = {}
 
@@ -63,7 +64,12 @@ function M.theme(value: string?): { [string]: any }?
 	if not a.preset then
 		return nil
 	end
-	return { accent = `$nia.accents.{a.value}` }
+	local preset = ui.theme.get(`nia.accents.{a.value}`)
+	local kind = ui.theme.kind()
+	local overrides = if type(preset) == "string"
+		then palettes.accent_states(preset, kind == "dark" or kind == "high-contrast") else {}
+	overrides.accent = M.ink(a)
+	return overrides
 end
 
 -- The interface's text size: its body size in points (the theme's
@@ -191,7 +197,9 @@ end
 -- theme's own, and the accent throughout.
 function M.window_theme(): { [string]: any }?
 	local out: { [string]: any }? = nil
-	for _, part in { M.text_theme(), M.font_theme(), M.theme(), M.accented_theme() } do
+	local edit = palettes.preview():get()
+	local accent = M.theme(if edit and edit.useAccent then "default" else nil)
+	for _, part in { M.text_theme(), M.font_theme(), accent, M.accented_theme() } do
 		if part then
 			out = out or {}
 			for k, v in part do

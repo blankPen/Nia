@@ -214,7 +214,7 @@ function M.Rule(): Node
 		h = 1,
 		w_full = true,
 		shrink = 0,
-		bg = "$nia.settings.rule",
+		bg = "$nia.group.rule",
 		aria_hidden = true,
 	}
 end
@@ -245,9 +245,9 @@ function M.Group(props: GroupProps): Node
 	return ui.column {
 		w_full = true,
 		rounded = "$radius.xl",
-		bg = material.pick("$nia.settings.tint", "$nia.settings.card"),
+		bg = material.pick("$nia.group.tint", "$nia.group.solid"),
 		border = 1,
-		border_color = "$nia.settings.edge",
+		border_color = "$nia.group.edge",
 		overflow = "hidden",
 		table.unpack(items),
 	}
@@ -298,9 +298,9 @@ function M.Each(list: State<{ any }>, row: (item: any, i: number, now: State<any
 		ui.column {
 			w_full = true,
 			rounded = "$radius.xl",
-			bg = material.pick("$nia.settings.tint", "$nia.settings.card"),
+			bg = material.pick("$nia.group.tint", "$nia.group.solid"),
 			border = 1,
-			border_color = "$nia.settings.edge",
+			border_color = "$nia.group.edge",
 			overflow = "hidden",
 			ui.each(list, function(item: any, i: number, now: State<any>): Node
 				return ui.column {
@@ -342,9 +342,9 @@ function M.EachList(list: State<{ any }>, row: (item: any, i: State<number>, now
 		ui.column {
 			w_full = true,
 			rounded = "$radius.xl",
-			bg = "$nia.settings.card",
+			bg = "$nia.group.solid",
 			border = 1,
-			border_color = "$nia.settings.edge",
+			border_color = "$nia.group.edge",
 			overflow = "hidden",
 			ui.list {
 				data = list,
@@ -1044,9 +1044,9 @@ function M.Catalog(props: CatalogProps): Node
 			id = "catalog-card",
 			w_full = true,
 			rounded = "$radius.xl",
-			bg = material.pick("$nia.settings.tint", "$nia.settings.card"),
+			bg = material.pick("$nia.group.tint", "$nia.group.solid"),
 			border = 1,
-			border_color = "$nia.settings.edge",
+			border_color = "$nia.group.edge",
 			overflow = "hidden",
 			search,
 			M.Rule(),

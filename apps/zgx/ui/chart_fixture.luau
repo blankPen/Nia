@@ -184,7 +184,7 @@ return ui.column {
 	id = "page",
 	w_full = true,
 	h_full = true,
-	bg = "$bg",
+	bg = "$nia.window",
 	p = "$space.6",
 	ui.column {
 		w = function(): number

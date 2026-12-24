@@ -1,5 +1,7 @@
 # Theme system
 
+For the current zgx desktop settings and token mapping, see the [desktop theme guide](../apps/zgx/docs/themes.md) and [配色参数与检查记录](../apps/zgx/docs/theme-colors.zh-CN.md). The shared Rust model below also describes capabilities that the desktop settings do not expose.
+
 Nia themes are complete, source-neutral `ThemeVariant` values owned by the
 `nia-theme` crate. Runtime components consume only Nia semantic roles. VS
 Code workbench ids and TextMate selectors stop at the source compiler.

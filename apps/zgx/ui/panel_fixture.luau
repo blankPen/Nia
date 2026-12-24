@@ -8,6 +8,9 @@ require("@app/test_english")
 
 ui.theme.strict("warn")
 local ds = require("@ds")
+ui.command { id = "test.swap_colours", title = "Swap browser colours", run = function()
+	ui.theme.set(if ui.theme.kind() == "light" then "nia-dark" else "nia-light")
+end }
 ds.setup()
 local stub = require("@app/files_stub")
 local settle = stub.settle
@@ -185,6 +188,8 @@ local function fake_web(id: string): any
 				web_note("run:start")
 				-- (The pick's nonce, for the test to post with.)
 				web_nonce:set(tonumber(string.match(js, "__niaAnnotator%.start%((%d+)") or "0") or 0)
+			elseif string.find(js, ".colours?.(", 1, true) then
+				web_note("run:colours")
 			elseif string.find(js, ".stop()", 1, true) then
 				web_note("run:stop")
 			elseif string.find(js, ".sync(", 1, true) then
