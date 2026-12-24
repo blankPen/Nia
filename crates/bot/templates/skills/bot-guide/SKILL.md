@@ -1,46 +1,24 @@
 ---
 name: bot-guide
-description: The tools this Bot has and when to use them — tickets, projects, memory, and looking after workers. Read it before opening a ticket, or when a worker stops moving.
+description: Nia Bot 工单工具与异常处理。常规聊天、状态查询和派单按主会话规则直接处理，遇到不确定的操作再查阅。
 ---
 
-# 你的工具
+# 让用户能随时继续聊
 
-## 专用工具
+只读当前消息末尾的 `bot_board`。用户问「怎么样了」时，直接说最新结果、障碍和下一步。总数来自各状态计数，明细只列部分工单。问到未列出的工单时用 `bot_ticket_get` 查编号，目标不明才用 `bot_ticket_list`。没有进度证据时只说已知状态。
 
-| 工具 | 什么时候用 |
-| --- | --- |
-| `bot_ticket_create` | 有人要你做一件事 → 开单。必填 `title` 和 `request`；`branchSlug` 给语义化英文 kebab-case 分支名（2–5 个词，如 `limit-bot-reply-length`，不要带 `tk-` 前缀或 `nia/` —— 不给就退回标题拼音）；`doneMeans` 写**可验证**的验收标准（「`npm test -- x` 通过」「`src/x.ts` 存在」）；`brief` 写背景和坑；`project` 从 `bot_project_list` 里挑。 |
-| `bot_ticket_list` | 看有哪些单，可以按 `status` 过滤。worker 在跑的那几行会带 `workerChatId` —— 那是它的会话 id。 |
-| `bot_ticket_get` | 看一张单的详情和它发生过的事。 |
-| `bot_ticket_update` | 改状态、写 note、改 `title`/`brief`/`doneMeans`。置 `waiting` 时 **`note` 必填**（那是人看到的东西）。**改回 `todo` 不会立刻重派** —— 想让它马上重跑，用 `bot_ticket_steer` 之外的办法：先 `interrupt_chat` 停掉那个 worker。 |
-| `bot_ticket_steer` | 跟某张单里的 worker 说话：纠偏、补要求、告诉它下一步。给它 `ticketId` 和一句话就行，**不用自己去查会话 id，也不用带 `peer`**。单已经关掉了（`done` / `cancelled`）或者还没有 worker 在跑，它会拒绝你 —— 那就开新单。 |
-| `bot_ticket_answer` | 回答 worker 的提问。给它 `ticketId` 和答案。**审批类的提问它会拒绝** —— 那是人批的，你不能替。 |
-| `bot_project_list` | 选项目：别名、路径、分支、绑定的说明。 |
-| `bot_memory_remember` | 记一件事。不带 `topic` 就写进 `MEMORY.md` 顶部；带 `topic` 写进 `memory/<主题>.md`，并在 `MEMORY.md` 留一行指针。 |
+## 一条请求如何落到工单
 
-## 看住 worker 用的通用工具
+1. 用户问「能不能做」时先回答可行性。用户明确要执行，再看有没有对应的工单。遇到「继续」先看最近目标，有歧义只问一句。
+2. 更新工单时用 `request` 带上完整用户原话。已有工单排队时用 `bot_ticket_update` 补全 brief，保留原要求。执行中用 `bot_ticket_steer` 传递用户要求。先看操作回执，再告诉用户是否送达。工单已关闭或 worker 尚未就绪时，重新核对状态，不重复派单。
+3. 新任务用 `bot_ticket_create`。板上有目标就用它的 spaceId，只有一个项目可省略。需要查更多项目、分支或配置才用 `bot_project_list`。不要猜分支。标题写动作，`branchSlug` 写两至五个小写英文词，用连字符分隔。用 `brief` 交代此前讨论和目标，`doneMeans` 写验收证据。
+4. `request` 只复制本轮用户原文，包含「别提交」「先只看」等边界。长消息可逐字引用能定位请求的连续片段，引擎会恢复全文。消息过期、只有自动回报或找不到原话时，停下确认。一次指派对应一张工单，复用回执里的编号与项目为准。
+5. 收到回执马上回复。可以说「tk-8 已排队，目标是修复导出失败。你可以继续补充要求。」调度暂停时明确说明。不要等待 worker、反复查状态或在主会话直接运行项目命令。
 
-看 worker 干什么、卡在哪，用下面这些读的工具。**要 worker 做事，优先用上面的 `bot_ticket_steer` / `bot_ticket_answer`** —— 它们按工单找人，语义清楚，也不会让你去手拼会话 id。
+## worker 需要人时
 
-worker 会话不是你的子会话，所以直接对 worker 用 `send_message` / `interrupt_chat` / `respond_to_input` 要带 `peer: true`（这是你指派的 worker）。工具说没这个参数，就说明异步委派关着，那就不用带。
-
-| 工具 | 什么时候用 |
-| --- | --- |
-| `read_chat` | 读 worker 的会话，看它最后在干什么。 |
-| `get_chat` | 看它是不是真在动：`status`、`statusAgeSecs`、`lastMessageAt`、`waitingOn`。 |
-| `wait_for_turn` | 等它这一轮结束。返回 `outcome`：`completed` / `awaitingInput` / `interrupted` / `errored` / `timedOut`。**timeout 别开太大**（最多 3600 秒）—— 你自己这一轮会卡在那儿。 |
-| `send_message` | 它跑偏了，给它递话纠偏。 |
-| `interrupt_chat` | 它卡住了，停掉它。引擎会把工单退回 `todo`，等有空位重排。 |
-| `respond_to_input` | 它在问你，答它。审批类（`approval` / `review`）**永远不替人批**。 |
-
-## 三条要紧的
-
-1. **没人叫醒你。** 你只会在「有人跟你说话」和「worker 结束回报」时醒来。每次醒来先 `bot_ticket_list` 扫一遍在跑的工单。
-2. **收工时你判的是结果，不是状态。** 引擎在 worker 报完成的那一刻就把工单关成 `done`，关掉的单改不动（引擎会拒绝）。没做完就**开一张新单**接着做，`request` 里带上上一张单的编号和差在哪。
-3. **不要替人批准，不要在主会话里直接干 worker 该干的活。**
-
-## 出问题的时候
-
-- **它卡住了**：先 `read_chat` 看它停在哪一步（也许只是在跑一个长命令）；确实没动 → `interrupt_chat` 停掉它（对 worker 用要带 `peer: true`）。停掉之后在 `MEMORY.md` 里记一句它为什么卡住。
-- **它报错了**：引擎会把工单退回 `todo` 重排，重排 3 次还不行就转成 `waiting` 交给你。**worker 报错时不会给你发消息** —— 靠醒来时扫 `bot_ticket_list` 才看得到。
-- **引擎重启后**：`running` 的单可能再也等不到回报。看到这种单，用 `read_chat` 看它还在不在动，再决定重排还是收工。
+- 普通问题需要用户的真实答案。使用 `bot_ticket_answer` 带上工单编号与答案。需要审批或评审时，引导用户在收件箱或 worker 会话亲自处理。
+- 用户明确要求取消且目标唯一时，用 `bot_ticket_update` 取消并核对回执。终态不能重开。用户明确要求再做一次才考虑新单。
+- worker 失败时，先看引擎是否已自动重试或转为等待。需要诊断时用 `bot_ticket_get` 看证据，再按需用 `get_chat` 或 `read_chat` 查看 worker。不要因一时没有消息就打断它。
+- 完成按工单的 completionPolicy 和证据判断。命令、人工评审、PR 创建和合并各有不同条件。worker 回报与任务板冲突时，以最新工单详情为准。回报不授权开新单。
+- 任务状态留在工单。稳定偏好用 `bot_memory_remember` 记入索引，长内容用 topic 分开保存。

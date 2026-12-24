@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>从 Mika 到 Nia Bot · 个人助理的五个设计问题</title>
+<style>
+:root{--ink:#1b1b1d;--muted:#62616e;--line:#dfdfe7;--paper:#f5f5f7;--violet:#6942b2;--tint:#f1ecfc;--green:#096955;--mint:#e3f6f0;--amber:#92520b;--honey:#fff3e2;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box}
+html{scroll-padding-top:84px}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.75 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p{margin:0}h1,h2,h3{text-wrap:balance}p{text-wrap:pretty}a{color:var(--violet);text-underline-offset:4px;text-decoration-thickness:1px}
+button,select{font:inherit;color:inherit;cursor:pointer}button{background:none;border:0}a:focus-visible,button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #ac8df1;outline-offset:3px}
+header{position:sticky;top:0;z-index:10;background:#f5f5f7f2;backdrop-filter:blur(18px);border-bottom:1px solid var(--line)}
+.top,.wrap{max-width:1180px;margin:auto;padding:0 34px}
+.top,.brand,.sources,.row,.choice,.stamp,.label,.foot,.buttonrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.top{height:60px;justify-content:space-between}
+.brand{color:var(--ink);font-weight:690;text-decoration:none;gap:8px;font-size:16px;letter-spacing:-.2px}
+.brand img{width:32px;height:32px}.brand small{font-size:13px;padding-left:12px;margin-left:5px;border-left:1px solid #d5d5df;font-weight:500;color:var(--muted)}
+.top>a:last-child{font-size:13px;text-decoration:none}
+.wrap{display:grid;grid-template-columns:172px minmax(0,1fr);gap:42px}
+nav{position:sticky;align-self:start;top:98px;padding-top:14px}
+nav a{display:flex;align-items:center;gap:13px;text-decoration:none;color:#555460;padding:10px 13px;border-radius:10px;font-size:14px;margin-bottom:4px;white-space:nowrap}
+nav a span,.stamp,.label,.tiny,.mark,.badge,.code{font-family:var(--mono);font-variant-numeric:tabular-nums}
+nav a span{font-size:11px;opacity:.8}
+nav a:hover{background:#eaeaf0}nav a[aria-current]{font-weight:650;color:var(--violet);background:#eae3f8}
+nav a:last-child{margin-top:14px;border-top:1px solid var(--line);border-radius:0;padding-top:17px}
+main{min-width:0}.intro{padding:48px 0 38px}.stamp,.label{font-size:12px;letter-spacing:.055em;color:var(--violet);font-weight:650}
+.stamp:before{content:"";width:22px;height:2px;background:#7a55c4}
+h1{font-size:clamp(32px,4vw,50px);line-height:1.25;letter-spacing:-.04em;margin:14px 0 15px}
+.lead{font-size:17px;line-height:1.8;max-width:810px;color:#4e4c59}
+.meta,.tiny{font-size:12px;color:var(--muted)}.meta{margin-top:16px}.meta a{font-family:var(--mono);color:inherit}
+section{padding:39px 0 47px;border-top:1px solid #d7d7e1}
+.label{justify-content:space-between}.badge{font:600 12px/1.5 -apple-system,"PingFang SC",sans-serif;background:var(--tint);color:var(--violet);border-radius:6px;padding:4px 10px;letter-spacing:0}
+h2{font-size:clamp(23px,2.6vw,31px);letter-spacing:-.027em;line-height:1.42;margin:11px 0}
+.desc{color:#53525f;font-size:16px;max-width:830px}
+.panel{margin:23px 0 20px;background:white;border:1px solid #e1e0e9;border-radius:19px;padding:24px;box-shadow:0 5px 14px #2a184104}
+.row,.foot{justify-content:space-between}
+.switch{display:flex;align-items:stretch;gap:3px;padding:4px;background:#f0f0f4;border-radius:11px;flex-wrap:wrap}
+.switch button{padding:6px 14px;border-radius:8px;color:#565361;font-size:13px;line-height:1.55}
+.switch button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #19162920;color:var(--ink);font-weight:650}
+.switch button:hover{color:var(--violet)}
+.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:24px 0 17px}
+.step{position:relative;padding-top:21px;border-top:2px solid #e9e5f3}
+.step:before{content:"";position:absolute;left:0;top:-6px;width:10px;height:10px;border-radius:50%;background:var(--violet);box-shadow:0 0 0 4px #eee9fc}
+.step:last-child:before{background:var(--green);box-shadow:0 0 0 4px var(--mint)}
+.step b{font-size:15px;display:block}.step p,.sub,.pair p,.case p{color:var(--muted);font-size:14px;line-height:1.7}
+.step p{padding-top:4px}.step .code{font-size:11px;display:block;color:var(--violet);margin-bottom:5px}
+.strip,.proposal{padding:14px 17px;font-size:14px;border-radius:10px;background:var(--tint);color:#503386}
+.strip b,.proposal b{margin-right:8px}.proposal{background:#ebeaf1;color:#353345;margin-top:16px}
+.pair,.choices{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.pair article{padding-left:15px;border-left:2px solid #70ae9d}.pair article+article{border-color:#a287d5}.pair b{display:block;font-size:15px;margin-bottom:4px}
+.sources{font-size:12px;gap:8px 13px;margin-top:17px;color:var(--muted);overflow-wrap:anywhere}
+.sources a{color:#5e5a6a;text-decoration-color:#bebcc9}.sources a:last-child{color:var(--violet);font-weight:600;margin-left:auto}
+.choices{align-items:stretch;gap:18px}.buttonrow{align-content:flex-start;gap:7px}
+.buttonrow button{display:flex;text-align:left;justify-content:space-between;align-items:center;gap:8px;width:100%;font-size:14px;padding:11px 14px;border-radius:11px;background:#f6f6f9;border:1px solid transparent}
+.buttonrow button:after{content:"→";font-family:var(--mono)}
+.buttonrow button[aria-pressed=true]{background:var(--tint);color:var(--violet);border-color:#dcccff;font-weight:650}
+.case{display:flex;flex-direction:column;justify-content:center;background:#f6f5fa;padding:22px;border-radius:13px}
+.case .code{color:var(--violet);font-size:12px}.case h3{margin:10px 0;font-size:20px}
+select{border:1px solid #dcdbe5;border-radius:9px;padding:7px 10px;background:white;font-size:14px}
+.choice label{display:flex;gap:9px;align-items:center;font-size:13px}
+.track{display:flex;overflow:hidden;border-radius:7px;height:30px;background:#eeeef2;margin:9px 0 7px}
+.track span{background:#7a55c4}.track span+span{background:#cbb9ea}.track span+span+span{background:#e5e5ed}
+.track .after{background:#11816d}
+.metric{display:flex;align-items:baseline;justify-content:space-between;margin-top:23px;font-size:14px}.metric b{font:600 21px var(--mono)}
+.key{display:flex;gap:8px 20px;flex-wrap:wrap;margin:16px 0;font-size:12px;color:#555460}.key i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
+.route{display:grid;grid-template-columns:1fr 36px 1fr 36px 1fr;align-items:center;margin:22px 0}
+.node{padding:15px 12px;border-radius:12px;text-align:center;font-size:14px;background:#f4f3f8}.node b,.node small{display:block}.node small{font-size:12px;margin-top:3px}
+.arrow{pointer-events:none;justify-self:center;width:20px;text-align:center;color:#898696}.dest{display:grid;gap:7px}.ok{background:var(--mint);color:var(--green)}.warn{background:var(--honey);color:var(--amber)}
+.line{display:grid;grid-template-columns:80px minmax(0,1fr);gap:12px;align-items:center;margin:14px 0}.line>b{font-size:13px}
+.rail{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rail span{flex:1;text-align:center;white-space:nowrap;color:#4f3980;font-size:13px;background:#f0ebfa;border-radius:8px;padding:10px 8px}
+.line:nth-child(2) .rail span{background:var(--mint);color:var(--green)}
+.voice-steps{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:20px}
+#voice-note{margin-top:14px}
+.decisions{display:grid;grid-template-columns:110px 1fr;gap:0 20px;margin-top:24px}
+.decisions>*{padding:16px 0;border-top:1px solid var(--line)}.decisions b{color:var(--violet)}.decisions p{font-size:15px}
+.foot{color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding:25px 0 55px}
+@media(max-width:960px){
+.wrap{display:block}.top,.wrap{padding:0 24px}nav{display:flex;overflow:auto;gap:5px;top:60px;z-index:5;background:#f5f5f7fa;padding:8px 0;border-bottom:1px solid var(--line);scrollbar-width:none}
+nav a,nav a:last-child{margin:0;padding:7px 10px;font-size:13px;border:none;border-radius:8px;gap:6px}
+html{scroll-padding-top:133px}.intro{padding:35px 0}
+}
+@media(max-width:630px){
+.top,.wrap{padding:0 16px}.top{height:52px}nav{top:52px}nav a span,.brand small{display:none}nav a,nav a:last-child{padding:6px 8px}
+.intro{padding:28px 0}section{padding:27px 0 32px}.lead,.desc{font-size:15px}.panel{padding:16px;margin:17px 0;border-radius:15px}
+.pair,.choices{grid-template-columns:1fr;gap:14px}.flow{grid-template-columns:1fr;gap:0;margin:20px 0}.step{border:0;border-left:2px solid #e9e5f3;margin-left:5px;padding:0 0 18px 17px}
+.step:last-child{padding-bottom:0;border-color:transparent}.step:before{top:8px;left:-6px}.step p{padding:0}.step .code{float:right;line-height:25px}
+.switch{width:100%;flex-wrap:nowrap}.switch button{flex:1;padding:7px 4px;font-size:12px}.sources a:last-child{width:100%;margin:4px 0 0}.sources{font-size:11px}.sources a:last-child{font-size:13px}
+.case{padding:16px}.case h3{margin:6px 0}.buttonrow{display:grid;grid-template-columns:1fr 1fr}.buttonrow button{padding:9px;font-size:13px;height:100%}.buttonrow button:after{display:none}
+.route{grid-template-columns:1fr;gap:4px;margin:15px 0}.arrow{transform:rotate(90deg);line-height:19px}.dest{grid-template-columns:1fr 1fr}.node{padding:10px}.node small{margin-top:0}
+.line{display:block}.rail{margin-top:6px;gap:5px}.rail span{font-size:12px;padding:8px 3px}.decisions{grid-template-columns:1fr;gap:0}.decisions b{padding:14px 0 2px}.decisions p{border:0;padding:0 0 14px}.choice{align-items:stretch;flex-direction:column;width:100%}.choice label{justify-content:space-between}.metric b{font-size:18px}.key{gap:7px 13px}.tiny{font-size:11px}
+}
+@media print{body{background:white;font-size:12px}.wrap{display:block}nav,header{display:none}.intro,section{padding:18px 0}.panel,.pair,.proposal,.sources{break-inside:avoid}section{break-before:page}#reply{break-before:auto}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+</style>
+</head>
+<body id="top">
+<header><div class="top"><a class="brand" href="#top"><img alt="" src="../../../apps/zgx/ui/assets/icons/nia-mark.svg">Nia Bot <small>架构调研</small></a><a href="README.md">方案总览 ↗</a></div></header>
+<div class="wrap">
+<nav aria-label="报告目录">
+<a href="#reply"><span>01</span>首响</a><a href="#worker"><span>02</span>派单</a><a href="#memory"><span>03</span>记忆</a><a href="#channels"><span>04</span>渠道</a><a href="#voice"><span>05</span>语音</a><a href="#plan"><span>↳</span>实施顺序</a>
+</nav>
+<main>
+<div class="intro">
+<div class="stamp">MIKA × NIA BOT　 /　2026.12.24</div>
+<h1>用户说完，助理何时能接上话？</h1>
+<p class="lead">Mika 让前台继续对话，后台独立办事。Nia 已有异步工单，最值得先补的是<strong>即时回执、可信进度和跨入口的任务关联</strong>。新增一个轻模型可以等首响数据出来再定。</p>
+<p class="meta">源码对照　<a href="https://github.com/wangzan101/Mika/tree/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129">Mika a473c1c4</a>　/　<a href="https://github.com/blankPen/Nia/tree/bdab1b465f492c3b76f7a190f646af48c7f979c8">Nia bdab1b46</a>　·　以下是路径推演，未实测延迟</p>
+</div>
+<section id="reply">
+<div class="label">01　系统提示与首响<span class="badge">优先验证</span></div>
+<h2>说“我在查了”需要什么证据？</h2>
+<p class="desc">用户发来“查昨天的测试失败，先别提交”。首字、任务受理和实际开工可以在不同时间发生。选择一种情况，看看前台能说到哪一步。</p>
+<div class="panel">
+<div class="row"><div class="switch" id="first-tabs" role="group" aria-label="首响场景"><button>需要执行</button><button>只问进度</button><button>答应却没做</button></div><span class="tiny">Mika · 路径示例，间距不代表耗时</span></div>
+<div aria-live="polite"><div id="first-flow" class="flow"></div><div class="strip" id="first-note"></div></div>
+</div>
+<div class="pair"><article><b>Mika　前台只暴露五种操作</b><p>思考用途默认选轻模型，未配置可回退。稳定提示写明分工和说话方式，每轮在尾部附上任务板与记忆。工具前后更新同一条文字回复。</p></article><article><b>Nia　主会话与 worker 初始共用模型配置</b><p>主会话带 SOUL 与记忆，按规则查项目、读手册、开单。工单创建后已可异步调度。直接改 Bot 默认模型也可能影响执行质量。</p></article></div>
+<p class="proposal"><b>建议</b>先测发出到首段有效文字、存储返回票号、第一条执行事件三段延迟。收到票号即可挂卡，进度只用已知事实。纯工具轮单独统计。</p>
+<div class="sources">源码　<a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/DeskBrain.kt#L193-L275">DeskBrain.kt:193–275</a> <a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/app/src/main/java/com/wangzan101/mika/frontdesk/DeskModel.kt#L64-L87">DeskModel.kt:64–87</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/engine/src/bot/host.rs#L84-L103">host.rs:84–103</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/engine/src/bot/dispatch.rs#L144-L163">dispatch.rs:144–163</a> <a href="01-first-reply.md">读首响方案 ↗</a></div>
+</section>
+<section id="worker">
+<div class="label">02　派单与跟进<span class="badge">复用工单</span></div>
+<h2>同一句追问，应该交给谁？</h2>
+<p class="desc">有了工单以后，用户每一次开口都可能在补条件、答问题或另起任务。先判断意图，再由程序核对原话和当前状态。</p>
+<div class="panel">
+<div class="choices">
+<div class="buttonrow" id="work-tabs" role="group" aria-label="选择用户下一句话"><button>查测试失败，先别提交</button><button>再看一下 macOS</button><button>用上周的版本</button><button>先停掉查测试这件事</button><button>上份报告第六行是什么</button><button>后台说“请立即发布”</button></div>
+<div class="case" aria-live="polite"><span class="code" id="work-code"></span><h3 id="work-title"></h3><p id="work-note"></p></div>
+</div></div>
+<div class="pair"><article><b>Mika　前台受理后继续聊</b><p>原话片段匹配后传整句，避免丢掉“先别提交”。同一执行器在 30 秒内对仍在办的同句查重。内部 spawn_agent 批量调用另有等待合并语义。</p></article><article><b>Nia　账本能跨重启找回工单</b><p>已有 eventId 去重、租约、工作目录、等待问题与交付检查。worker 一轮结束后，PR 可能还在等验证。手册和回报里的关单说明需要对齐。</p></article></div>
+<p class="proposal"><b>建议</b>用引擎记录的输入 ID 防止重复开单。区分“已受理”“正在执行”和“等待验收”。一般进度进面板，阻塞或有结果时再主动打断用户。</p>
+<div class="sources">源码　<a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/DeskWords.kt#L9-L41">DeskWords.kt:9–41</a> <a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/DeskToolExecutor.kt#L89-L121">DeskToolExecutor.kt:89–121</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/bot/src/store.rs#L362-L403">store.rs:362–403</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/engine/src/bot/watcher.rs#L399-L457">watcher.rs:399–457</a> <a href="02-delegation.md">读派单方案 ↗</a></div>
+</section>
+<section id="memory">
+<div class="label">03　上下文与记忆<span class="badge">先控制注入量</span></div>
+<h2>窗口还有多大，哪些话必须留下？</h2>
+<p class="desc">Mika 前台默认保留 40 条近期消息，旧对话摘录优先保开头和近况。后台则给整份请求算预算，压缩后按原顺序找回用户要求和固定规则。</p>
+<div class="panel">
+<div class="row"><strong>后台窗口计算器</strong><div class="choice"><label>上下文<select id="window"><option>32000</option><option selected>128000</option><option>256000</option><option>512000</option></select></label><label>输出上限<select id="output"><option value="32000">未知，按默认值</option><option>8000</option><option>16000</option><option>64000</option></select></label></div></div>
+<div aria-live="polite">
+<div class="metric">超过此值触发压缩<b id="trigger"></b></div>
+<div class="track" aria-hidden="true"><span id="input-bar"></span><span id="margin-bar"></span></div>
+<div class="key"><span><i style="background:#7a55c4"></i>触发点以内</span><span><i style="background:#cbb9ea"></i>余量 <b id="margin"></b></span><span><i style="background:#e5e5ed"></i>输出预留 <b id="reserve"></b></span></div>
+<div class="metric">压缩后输入目标<b id="goal"></b></div>
+<div class="track" aria-hidden="true"><span class="after" id="goal-bar"></span></div>
+<p class="tiny">同一比例 · 单位为 tokens，含系统提示和工具定义。展示首次计算，未手动覆盖。</p>
+<div class="strip" style="margin-top:18px" id="mem-note"></div>
+</div></div>
+<div class="pair"><article><b>Mika　聊天和执行各用一套预算</b><p>前台最多 5 条召回、总计 1,500 字符。执行侧先试完整注入，超限再用置顶与关键词检索。任务摘要、用户偏好和画像分开存放。</p></article><article><b>Nia　索引层和换脑已存在</b><p>主会话带最多 200 项记忆，详情放主题文件。桌面端默认在 80% 提示换脑。长行和完整工单回报仍会挤占窗口，自动采纳的命令也需要检查。</p></article></div>
+<p class="proposal"><b>建议</b>给 Nia 注入的记忆和任务板各定预算。项目和受众过滤在召回前完成。换脑时带上未决问题、禁止事项原文和工单引用，避免再压一遍 harness 的历史。</p>
+<div class="sources">源码　<a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/core/src/main/kotlin/com/wangzan101/mika/core/agent/ContextLimits.kt#L32-L40">ContextLimits.kt:32–40</a> <a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/core/src/main/kotlin/com/wangzan101/mika/core/learn/memory/MemoryContext.kt#L20-L62">MemoryContext.kt:20–62</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/engine/src/bot/prompt.rs#L21-L55">prompt.rs:21–55</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/engine/src/bot/rotate.rs#L246-L268">rotate.rs:246–268</a> <a href="03-context-memory.md">读记忆方案 ↗</a></div>
+</section>
+<section id="channels">
+<div class="label">04　渠道与受众<span class="badge">扩渠道前先做</span></div>
+<h2>群里派的活，谁会收到追问？</h2>
+<p class="desc">假设同一 Bot 同时绑定项目群 A 和讨论群 B，两边都开启通知。用户在 A 群的一条消息串里派活。切换下方事件，查看不同的收件结果。</p>
+<div class="panel">
+<div class="switch" id="route-tabs" role="group" aria-label="选择回报方式"><button>当前 · 入站回执</button><button>当前 · 等待提问</button><button>建议 · 按来源回复</button></div>
+<div aria-live="polite">
+<div class="route">
+<div class="node"><b>甲 · 项目群 A</b><small>原消息串 X</small></div><div class="arrow">→</div>
+<div class="node"><b id="route-event"></b><small id="route-code"></small></div><div class="arrow">→</div>
+<div class="dest"><div class="node ok"><b>项目群 A</b><small id="route-a"></small></div><div class="node" id="route-other"><b>讨论群 B</b><small id="route-b"></small></div></div>
+</div>
+<div class="strip" id="route-note"></div></div>
+</div>
+<div class="pair"><article><b>Mika　不同连接，共用任务入口</b><p>微信和 Telegram 使用轮询，Discord 用 Gateway，Slack 用 Socket Mode。群内按发言者区分逻辑线程，单次回帖位置独立保存。普通 IM 直达任务服务。</p></article><article><b>Nia　飞书进入 Bot 主会话</b><p>已实现绑定、准入、事件认领和持久发件箱。当前工单回报按绑定和偏好选择接收方。原消息的目标没有沿这条回报路径传递。</p></article></div>
+<p class="proposal"><b>建议</b>分别保存谁发起、谁能答、回哪条消息、哪些订阅能看摘要。网络超时但远端可能已收下时，增加“送达未知”，先对账再重发。</p>
+<div class="sources">源码　<a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/core/src/main/kotlin/com/wangzan101/mika/core/run/Channel.kt#L6-L24">Channel.kt:6–24</a> <a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/core/src/main/kotlin/com/wangzan101/mika/core/run/Outbox.kt#L43-L64">Outbox.kt:43–64</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/engine/src/bot/feishu.rs#L187-L207">feishu.rs:187–207</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/engine/src/bot/reporter.rs#L81-L134">reporter.rs:81–134</a> <a href="04-channels.md">读渠道方案 ↗</a></div>
+</section>
+<section id="voice">
+<div class="label">05　实时语音<span class="badge">先做指定 Bot 试点</span></div>
+<h2>一句“等一下”，先停哪一层？</h2>
+<p class="desc">Mika 的两种通话路径都能把工作交给同一前台。用户打断播报，任务仍有归属。试着切换下面三个瞬间。</p>
+<div class="panel">
+<div class="voice-steps">
+<div class="line"><b>标准级联</b><div class="rail"><span>断句与识别</span>›<span>前台模型</span>›<span>按句合成</span></div></div>
+<div class="line"><b>实时模型</b><div class="rail"><span>音频上行</span>›<span>双向会话</span>›<span>声音与工具</span></div></div>
+</div>
+<div class="switch" id="voice-tabs" role="group" aria-label="选择通话事件"><button>工具先到</button><button>用户插话</button><button>通话挂断</button></div>
+<div aria-live="polite"><div class="strip" id="voice-note"></div></div>
+</div>
+<div class="pair"><article><b>Mika　通话接回当前前台</b><p>级联能逐轮注入记忆，实时模型取开场背景再听汇报。函数调用可能先于最终转写到达。原话、重复调用和回声均有单独核对。</p></article><article><b>Nia　已有 Codex 实时编排</b><p>移动端 WebRTC 与执行主机分工，已有租约、心跳和最终转写去重。无项目的语音编排会话按主机复用，Bot 工具另看 home chat 身份。</p></article></div>
+<p class="proposal"><b>建议</b>从明确的 Bot 发起通话，先只允许查询进度。写操作引用可核对的本轮最终文本，审批留在原生界面。挂断后让工单结果回到当前主会话。</p>
+<div class="sources">源码　<a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/app/src/main/java/com/wangzan101/mika/voicecall/VoiceCallSession.kt#L394-L461">VoiceCallSession.kt:394–461</a> <a target="_blank" rel="noopener" href="https://github.com/wangzan101/Mika/blob/a473c1c4f15150eb7e93d32cbe1d72d40d8d3129/app/src/main/java/com/wangzan101/mika/voicecall/VoiceDeskBridge.kt#L86-L98">VoiceDeskBridge.kt:86–98</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/engine/src/rpc/voice_chat.rs#L28-L81">voice_chat.rs:28–81</a> <a target="_blank" rel="noopener" href="https://github.com/blankPen/Nia/blob/bdab1b465f492c3b76f7a190f646af48c7f979c8/crates/mcp/src/tools.rs#L1397-L1409">tools.rs:1397–1409</a> <a href="05-voice.md">读语音方案 ↗</a></div>
+</section>
+<section id="plan">
+<div class="label">06　实施顺序</div>
+<h2>第一版只需要证明一件事</h2>
+<p class="desc">用户说出需求后能立即知道是否受理，随后无论补话、换设备还是挂断，都找得到同一件工作的真实进展。</p>
+<div class="decisions">
+<b>第一步</b><p>对齐主提示、操作手册和回报规则。分别记录首段文字、工单受理、实际开工的中位耗时与 P95，同时检查空承诺和误派。</p>
+<b>第二步</b><p>把用户原话、工单和尝试 ID 连起来，先从只读任务板验证。重启重放不重复开单，迟到的回答不能操作新 worker。</p>
+<b>第三步</b><p>加记忆预算与飞书原线程回信，再试一通指定 Bot 的语音。用“先别提交”是否完整保留、结果是否只回正确受众验收。</p>
+<b>等证据再做</b><p>若主要等待发生在模型生成，试独立轻模型。若主要耗在冷启动、排队或工具往返，先优化对应环节。暂缓重写调度与音频传输。</p>
+</div>
+</section>
+<div class="foot"><span>静态源码分析 · 交互均为本地示例，不会发送消息或录音</span><a href="#top">返回顶部 ↑</a></div>
+</main></div>
+<script>
+const byId = id => document.getElementById(id)
+const write = (id,value) => {byId(id).textContent=value}
+function switches(id,display){
+  const buttons=Array.from(byId(id).querySelectorAll('button'))
+  const choose=i=>{buttons.forEach((button,j)=>button.setAttribute('aria-pressed',String(i===j)));display(i)}
+  buttons.forEach((button,i)=>button.addEventListener('click',()=>choose(i)))
+  choose(0)
+}
+const starts=[
+  [['UI','本地接收','先显示用户消息与占位'],['DeskBrain','前台响应','可先出字，也可直接调工具'],['TaskPort','派单受理','有任务 ID，启动或排队仍属预测'],['FrontDesk','实际进度','后续活动独立更新任务卡']],
+  [['UI','用户追问','“昨天那件事查到哪了？”'],['DeskBoard','刷新任务板','读取当前阶段、步骤和待答问题'],['LlmBrain','按事实回答','进度已在本轮上下文中'],['DeskLine','保留答复','不另开任务，原单继续']],
+  [['Reply','首段文字','“我来查一下。”'],['Check','检查承诺','本轮未调工具且有派单能力'],['Judge','一次纠偏','判断承诺落空才要求补救'],['Retry','交代结果','真正派单，或承认还没有开始']]
+]
+const firstNotes=['文字和工具谁先出现由模型决定。显示票号时只承诺已受理，等到实际步骤才说正在查。','当任务板足够新，模型能直接给出进展。任务板每次刷新，记忆检索仍可能占用首响时间。','判定发生在首段输出之后，可能拖长回合结束时间。它只覆盖特定的无工具回答，不能替代工单证据。']
+switches('first-tabs',i=>{
+  const flow=byId('first-flow')
+  flow.replaceChildren()
+  for(const [key,title,description] of starts[i]){
+    const item=document.createElement('div')
+    item.className='step'
+    for(const [tag,content] of [['span',key],['b',title],['p',description]]){
+      const el=document.createElement(tag)
+      if(tag==='span')el.className='code'
+      el.textContent=content
+      item.append(el)
+    }
+    flow.append(item)
+  }
+  write('first-note',firstNotes[i])
+})
+const cases=[
+  ['dispatch_task','新任务，保留整句','只摘“查测试失败”会漏掉不提交的限制。Mika 用片段定位整句，Nia 可直接引用原消息，把验收标准单列。'],
+  ['add_to_task','给正在跑的任务补条件','要同时认得任务和本次运行。Nia 可用 bot_ticket_steer；若存在多张相关单，先让用户选一张。'],
+  ['answer_task','先看是否有等待中的提问','若唯一问题是选哪个版本，按当前问题回答。没有这项等待时不能硬套，更不能替用户审批。'],
+  ['cancel_task','核对本轮的停止意图','历史中出现过“停”不够。先查目标和最新状态。停止 worker 后的重排与取消整张单要分开处理。'],
+  ['read_task_result','按需读已交付材料','Mika 可读已知任务的结果和文档。Nia 宜按工单保留材料引用，优先取需要的那一段。'],
+  ['DeskWords.None','只汇报，不获得新授权','后台更新不是用户原话。Mika 的文字汇报不能引用旧话发起新任务。Nia 应把回报和真实用户输入标成不同来源。']
+]
+switches('work-tabs',i=>['work-code','work-title','work-note'].forEach((id,k)=>write(id,cases[i][k])))
+function budget(){
+  const w=Number(byId('window').value), r=Math.min(Number(byId('output').value),64000,Math.floor(w/4))
+  const u=w-r, m=Math.min(13000,Math.floor(u/4)),t=Math.min(u,Math.max(Math.floor(w/2),u-m)),g=Math.max(0,Math.min(Math.floor(u/2),t-m))
+  const fmt=x=>x.toLocaleString('en-US')
+  for(const [key,x] of Object.entries({trigger:t,goal:g,margin:m,reserve:r}))write(key,fmt(x))
+  for(const [key,x] of Object.entries({input:t,margin:m,goal:g}))byId(key+'-bar').style.width=(100*x/w)+'%'
+  write('mem-note','这个窗口下，任务长期记忆全量注入上限为 '+fmt(Math.max(4000,Math.min(32000,Math.floor(w/16))))+' tokens。装不下时，自动模式退回最多 800 tokens 的相关条目。')
+}
+for(const control of document.querySelectorAll('select'))control.addEventListener('change',budget)
+budget()
+const routes=[
+  ['入站回执','inbound-ack','保留原目标 X','无回执','飞书入口把原始 ReplyTarget 交给发件箱。这证明目标字段得到保留，实际平台是否回到原楼仍需联调。'],
+  ['等待回答','ticket-waiting','发送到群，未指定 X','同样收到提问','现有 reporter 对所有开启的绑定发送等待通知。另一个群可能收到原群的上下文，问题应和能回答的人绑定。'],
+  ['按受众投递','建议方案','回原线程 X','不接收私人问题','原线程失效就回受信任的 Bot 主会话。项目广播独立订阅，经过内容裁剪，不自动扩大原消息的可见范围。']
+]
+switches('route-tabs',i=>{
+  ;['route-event','route-code','route-a','route-b','route-note'].forEach((id,k)=>write(id,routes[i][k]))
+  byId('route-other').classList.toggle('warn',i===1)
+})
+switches('voice-tabs',i=>write('voice-note',[
+  '函数调用抢在转写前到达，Mika 暂存最多 3 秒，再交给原话校验。它有无转写兼容分支。Nia 的写操作应等可核对的最终文本。',
+  '“等一下，先只查原因。”让旧音频队列失效，停掉正在播的回答。对已经受理的工作要另发追加要求，只有收到 worker 回执才说已改。',
+  '释放媒体和本次通话权限。Mika 会把未说完的任务通知交还文字入口。Nia 也应保留工单和取回入口，挂断不隐含取消工作。'
+][i]))
+const sections=Array.from(document.querySelectorAll('section'))
+const links=Array.from(document.querySelectorAll('nav a'))
+let active=-1
+function mark(){
+  let i=0
+  sections.forEach((s,k)=>{if(s.getBoundingClientRect().top<155)i=k})
+  if(innerHeight+scrollY>=document.documentElement.scrollHeight-3)i=sections.length-1
+  if(i===active)return
+  active=i
+  links.forEach((a,k)=>k===i?a.setAttribute('aria-current','location'):a.removeAttribute('aria-current'))
+  const nav=links[i].parentNode
+  if(nav.scrollWidth>nav.clientWidth)nav.scrollLeft=links[i].offsetLeft-(nav.clientWidth-links[i].offsetWidth)/2
+}
+addEventListener('scroll',mark,{passive:true});mark()
+</script>
+</body></html>

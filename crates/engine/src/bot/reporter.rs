@@ -4,13 +4,21 @@
 //! Bot's next turn knows the result and can close or reopen the ticket. The
 //! ticket — not the message — stays the record; the message is only a prompt.
 //!
-//! The message is not shortened here: the worker is asked (see `prompt.rs`)
-//! to report briefly, and the Bot reads the worker's chat with `read_chat`
-//! when it needs the details.
+//! The home wake stays short. Full evidence remains on the ticket, in
+//! the worker conversation and in the channel delivery.
 
 use nia_proto::bot::{Need, TicketResult, TicketStatus};
 
 use crate::bot::BotDeps;
+
+fn home_summary(message: &str) -> String {
+    let mut chars = message.chars();
+    let mut summary: String = chars.by_ref().take(600).collect();
+    if chars.next().is_some() {
+        summary.push_str("…（完整证据见 bot_ticket_get 或 worker 会话）");
+    }
+    summary
+}
 
 /// Post a worker's result into the Bot's main chat.
 pub fn report_result(
@@ -39,7 +47,7 @@ pub fn report_result(
     );
     if let Err(error) =
         deps.doc_host
-            .queue_message_with_behavior(&home_chat_id, &message, Vec::new(), false)
+            .queue_bot_notice(&home_chat_id, &home_summary(&message))
     {
         tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat");
     }
@@ -57,7 +65,10 @@ pub fn report_waiting(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, nee
         ticket.id, ticket.title, need.note.trim()
     );
     if let Some(home_chat_id) = bot.home_chat_id {
-        if let Err(error) = deps.doc_host.queue_message_with_behavior(&home_chat_id, &message, Vec::new(), false) {
+        if let Err(error) = deps
+            .doc_host
+            .queue_bot_notice(&home_chat_id, &home_summary(&message))
+        {
             tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat for waiting state");
         }
     }
@@ -73,7 +84,9 @@ pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, rea
         ticket.id, ticket.title, reason.trim()
     );
     if let Some(home_chat_id) = bot.home_chat_id {
-        let _ = deps.doc_host.queue_message_with_behavior(&home_chat_id, &message, Vec::new(), false);
+        let _ = deps
+            .doc_host
+            .queue_bot_notice(&home_chat_id, &home_summary(&message));
     }
     queue_channel_updates(deps, &ticket, &message, "ticket-failure");
 }
@@ -155,9 +168,7 @@ fn compose_message(
             .to_string(),
     };
     format!(
-        "[工单回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}了。\n\n{body}\n\n—\n\
-         收下就在 bot_ticket_update 里带上结果把单关掉（或忽略）；还有没做的，就 bot_ticket_update 把状态改回 todo 再跑。\
-         要看细节就用 read_chat 读 worker 会话 `{worker_chat_id}`。"
+        "[工单回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}了。\n\n{body}"
     )
 }
 
@@ -167,6 +178,10 @@ fn render_result(result: &TicketResult) -> String {
     if !result.changed_files.is_empty() {
         body.push_str("\n改了：");
         body.push_str(&result.changed_files.join("、"));
+    }
+    if let Some(pr) = &result.pull_request {
+        body.push_str("\nPR：");
+        body.push_str(pr);
     }
     if let Some(branch) = &result.branch {
         body.push_str("\n分支：");
@@ -213,8 +228,11 @@ mod tests {
         assert!(message.contains("分支：nia/tk-12"), "{message}");
         assert!(message.contains("通过：cargo test: passed"), "{message}");
         assert!(message.contains("跑了：cargo test -p nia-engine"), "{message}");
-        assert!(message.contains("read_chat"), "{message}");
-        assert!(message.contains("bot_ticket_update"), "{message}");
+        assert!(!message.contains("read_chat"), "{message}");
+        assert!(!message.contains("bot_ticket_update"), "{message}");
+        let wake = home_summary(&message);
+        assert!(wake.chars().count() < 660 && wake.contains("tk-12"));
+        assert!(wake.contains("bot_ticket_get"));
     }
 
     #[test]
@@ -230,7 +248,7 @@ mod tests {
         );
         assert!(message.contains("已结束了。"), "{message}");
         assert!(message.contains(&raw), "raw text was cut");
-        assert!(message.contains("read_chat"), "{message}");
+        assert!(!message.contains("read_chat"), "{message}");
         // An empty structured result still falls back to the raw text.
         let empty = TicketResult::default();
         let fallback = compose_message(
@@ -255,6 +273,6 @@ mod tests {
             Some("   "),
         );
         assert!(message.contains("worker 没有留下结论"), "{message}");
-        assert!(message.contains("read_chat") && message.contains("`chat_worker_1`"), "{message}");
+        assert!(message.contains("`chat_worker_1`"), "{message}");
     }
 }

@@ -15,6 +15,7 @@ pub mod dispatch;
 pub mod channel_host;
 pub mod feishu;
 pub mod feishu_webhook;
+pub(crate) mod frontdesk;
 pub mod host;
 pub mod lease;
 pub mod memory;

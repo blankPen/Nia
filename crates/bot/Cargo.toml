@@ -13,6 +13,7 @@ chrono.workspace = true
 rusqlite.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
 # Branch/folder slugs transliterate Han characters to plain pinyin, the way
 # session titles already become branch names (see `nia-engine`'s slug rules).
 pinyin = { workspace = true }

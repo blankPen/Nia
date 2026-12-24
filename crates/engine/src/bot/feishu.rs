@@ -250,8 +250,12 @@ pub fn forward_to_bot(deps: &super::BotDeps, event: &InboundEvent) -> Result<(),
         (None, Some(branch)) => format!("\n默认分支：{branch}"),
         (None, None) => String::new(),
     };
-    let text = format!("[Feishu 消息，用户 {}，事件 {}]{}\n{}", event.sender.id, event.event_id, defaults, event.text);
-    deps.doc_host.queue_message_with_behavior(&home, &text, Vec::new(), false)
+    let header = format!(
+        "[Feishu 消息，用户 {}，事件 {}]{}\n",
+        event.sender.id, event.event_id, defaults
+    );
+    deps.doc_host
+        .queue_bot_inbound(&home, &header, event)
         .map_err(|error| ChannelError::Failed(format!("queue Bot message: {error}")))?;
     // Acknowledgement is sent through Outbox and keeps the original thread
     // reference.  The eventual Bot report can then be correlated by the
@@ -260,7 +264,7 @@ pub fn forward_to_bot(deps: &super::BotDeps, event: &InboundEvent) -> Result<(),
         binding_id: event.binding_id.clone(),
         channel: ChannelKind::Feishu,
         target: event.reply_target.clone(),
-        text: "已收到，Bot 正在拆分并推进这个请求。".into(),
+        text: "消息已送达 Bot 主会话。".into(),
         attachments: Vec::new(),
         content: None,
         kind: "inbound-ack".into(),

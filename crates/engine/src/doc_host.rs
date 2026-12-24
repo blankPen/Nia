@@ -603,12 +603,7 @@ fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
     if attachments.is_empty() {
         return text.to_string();
     }
-    let refs = attachments
-        .iter()
-        .map(|path| format!("- {path}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let trailer = format!("\n\n{ATTACHMENT_PROMPT_HEADER}\n{refs}");
+    let trailer = attachment_trailer(attachments);
     let body = text.strip_suffix(&trailer).unwrap_or(text);
     let body = if body.trim().is_empty() {
         ATTACHMENT_ONLY_PROMPT
@@ -616,6 +611,31 @@ fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
         body
     };
     format!("{body}{trailer}")
+}
+
+fn attachment_trailer(attachments: &[String]) -> String {
+    let refs = attachments
+        .iter()
+        .map(|path| format!("- {path}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("\n\n{ATTACHMENT_PROMPT_HEADER}\n{refs}")
+}
+
+/// Recover the person's words without the local upload paths or a generated
+/// image-only placeholder. Strip only the trailer for these actual files.
+pub(crate) fn user_message_words<'a>(text: &'a str, attachments: &[String]) -> &'a str {
+    if attachments.is_empty() {
+        return text;
+    }
+    let body = text
+        .strip_suffix(&attachment_trailer(attachments))
+        .unwrap_or(text);
+    if body == ATTACHMENT_ONLY_PROMPT {
+        ""
+    } else {
+        body
+    }
 }
 
 /// What a queue row says: its words, or for files with no words, what a run
@@ -4564,6 +4584,19 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        let mut payload = payload;
+        if self.agent_to_bot(chat_id) {
+            // A peer agent can send context, never a new user authorization.
+            match &mut payload {
+                SessionCommandPayload::Run { message_id, .. } => {
+                    *message_id = crate::bot::frontdesk::notice_id();
+                }
+                SessionCommandPayload::Steer { message_id, .. } => {
+                    *message_id = Some(crate::bot::frontdesk::notice_id());
+                }
+                _ => {}
+            }
+        }
         tracing::debug!(target: "first_word", chat = %chat_id, "queue command");
         let handle = self.open(chat_id)?;
         let is_message = matches!(
@@ -4695,8 +4728,79 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<nia_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
+        let id = if self.agent_to_bot(chat_id) {
+            crate::bot::frontdesk::notice_id()
+        } else {
+            new_id()
+        };
+        self.queue_row(
+            chat_id,
+            text,
+            attachments,
+            hold_for_turn_end,
+            transfers,
+            config,
+            id,
+        )
+    }
+
+    fn agent_to_bot(&self, chat_id: &str) -> bool {
+        matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. })
+            && self
+                .workspace()
+                .and_then(|ws| ws.chat(chat_id).ok().flatten())
+                .is_some_and(|chat| chat.bot_id.is_some())
+    }
+
+    /// Queue an engine wake without steering over an ongoing user request.
+    /// The id survives promotion to a command, replay and provider recovery.
+    pub(crate) fn queue_bot_notice(
+        &self,
+        chat_id: &str,
+        text: &str,
+    ) -> Result<String, EngineError> {
+        self.queue_row(
+            chat_id,
+            text,
+            Vec::new(),
+            true,
+            Vec::new(),
+            None,
+            crate::bot::frontdesk::notice_id(),
+        )
+    }
+
+    pub(crate) fn queue_bot_inbound(
+        &self,
+        chat_id: &str,
+        header: &str,
+        event: &nia_bot::InboundEvent,
+    ) -> Result<String, EngineError> {
+        let id =
+            crate::bot::frontdesk::feishu_id(&event.binding_id, &event.sender.id, header.len());
+        self.queue_row(
+            chat_id,
+            &format!("{header}{}", event.text),
+            Vec::new(),
+            false,
+            Vec::new(),
+            None,
+            id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn queue_row(
+        &self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        hold_for_turn_end: bool,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        config: Option<nia_proto::ChatConfig>,
+        id: String,
+    ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
-        let id = new_id();
         let item = QueuedMessage {
             id: id.clone(),
             text: queued_row_text(text, !attachments.is_empty()).to_string(),
@@ -8085,6 +8189,16 @@ mod part_segment_tests {
 #[cfg(test)]
 mod queued_message_prompt_tests {
     use super::{ATTACHMENT_ONLY_PROMPT, ATTACHMENT_PROMPT_HEADER, queued_message_prompt};
+
+    #[test]
+    fn bot_quotes_exclude_attachment_transport_and_placeholder() {
+        let files = vec!["/tmp/image.png".to_string()];
+        for words in ["", "只读，别上传"] {
+            let prompt = queued_message_prompt(words, &files);
+            assert_eq!(super::user_message_words(&prompt, &files), words);
+            assert_eq!(super::user_message_words(&prompt, &[]), prompt);
+        }
+    }
 
     #[test]
     fn dispatch_adds_the_attachment_transport_to_visible_queue_text() {

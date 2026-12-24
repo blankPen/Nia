@@ -149,6 +149,8 @@ impl Drop for VoiceCall {
 }
 
 struct RunHandle {
+    /// Cleared at Done, replaced only when a steer actually reaches the harness.
+    bot_turn: Option<Arc<crate::bot::frontdesk::BotTurn>>,
     voice: Option<nia_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -356,6 +358,7 @@ fn binary_identity(harness: &dyn Harness) -> Option<String> {
 /// One accepted-but-unconfirmed steer: enough to re-dispatch it verbatim.
 #[derive(Debug, Clone)]
 struct RoutedSteer {
+    bot_turn: Option<Arc<crate::bot::frontdesk::BotTurn>>,
     prompt: String,
     message_id: String,
     /// The delivered text carried the fork's copied history: its delivery
@@ -693,6 +696,13 @@ pub struct SessionsEngine {
 }
 
 impl SessionsEngine {
+    pub(crate) fn bot_turn(&self, chat_id: &str) -> Option<Arc<crate::bot::frontdesk::BotTurn>> {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .filter(|run| !run.retiring.load(std::sync::atomic::Ordering::Acquire))
+            .and_then(|run| run.bot_turn.clone())
+    }
+
     /// Attach the Bot ledger (engine assembly, after it is opened). A chat
     /// that is a Bot's main chat then carries its persona.
     pub(crate) fn set_bot_host(&self, host: crate::bot::BotHost) {
@@ -1792,7 +1802,7 @@ impl SessionsEngine {
                 let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
                 // Warm dispatch uses the same mailbox as explicit steering.
                 // Register acceptance before a fast boundary can retire it.
-                let message = SteerMessage {
+                let mut message = SteerMessage {
                     // OpenCode must see the canonical selection before it
                     // decodes the provider command: a project-scoped command
                     // can disappear between composer discovery and delivery.
@@ -1809,6 +1819,13 @@ impl SessionsEngine {
                     // in place: replacing it killed its background work.
                     config: reconfigure.then(|| Box::new(request.clone())),
                 };
+                let bot_turn = self.inner.prepare_bot_turn(
+                    chat_id,
+                    &user_id,
+                    &request.prompt,
+                    &message.attachments,
+                    &mut message.prompt,
+                );
                 if let Ok(permit) = steer_tx.reserve().await {
                     // Commit the reserved slot atomically with the update
                     // marker. An accepted update releases the slot instead, and
@@ -1818,6 +1835,7 @@ impl SessionsEngine {
                         .while_update_clear(harness_id, || {
                             let mut pending = lock(&ledger);
                             pending.push_back(RoutedSteer {
+                                bot_turn,
                                 prompt: request.prompt.clone(),
                                 message_id: user_id.clone(),
                                 fork_history: bootstrap.is_some(),
@@ -2073,6 +2091,7 @@ impl SessionsEngine {
         runs.insert(
             chat_id.to_string(),
             RunHandle {
+                bot_turn: None,
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -2469,7 +2488,7 @@ impl SessionsEngine {
             request.attachments = attachments.clone();
             Box::new(request)
         });
-        let message = SteerMessage {
+        let mut message = SteerMessage {
             prompt: if harness_id == HarnessId::Opencode {
                 delivered.to_owned()
             } else {
@@ -2479,6 +2498,13 @@ impl SessionsEngine {
             attachments,
             config: None,
         };
+        let bot_turn = self.inner.prepare_bot_turn(
+            chat_id,
+            &user_id,
+            prompt,
+            &message.attachments,
+            &mut message.prompt,
+        );
         // Saturation is backpressure, not a dead runtime. Waiting for room
         // preserves the live process and every accepted message in a burst.
         let Ok(permit) = steer_tx.reserve().await else {
@@ -2491,6 +2517,7 @@ impl SessionsEngine {
             // accepted update releases the reserved slot instead.
             let mut pending = lock(&ledger);
             pending.push_back(RoutedSteer {
+                bot_turn,
                 prompt: prompt.to_string(),
                 message_id: user_id.clone(),
                 fork_history: bootstrap.is_some(),
@@ -4201,30 +4228,43 @@ impl Inner {
         let sandboxed_bridge = match mode {
             NiaToolsMode::CliOnly => false,
             NiaToolsMode::CompactBridge => true,
-            NiaToolsMode::LegacyMcp | NiaToolsMode::None => return None,
+            NiaToolsMode::LegacyMcp | NiaToolsMode::None => return self.bot_persona(chat_id),
         };
-        let allow_external_pool_calls = Self::allows_external_pool_calls_for(mode, access);
-        let delegation = self.delegation(chat_id);
-        let external_servers = self.external_server_names();
-        let mut instructions = nia_mcp::cli_instructions(
+        // Generic orchestration instructions ask the agent to create side
+        // chats and wait. A home chat has its own supervisor and receipts.
+        if let Some(persona) = self.bot_persona(chat_id) {
+            let transport = if sandboxed_bridge {
+                "通过 nia_discover 查询工具格式，用 nia_call 调用 Nia 工具。"
+            } else {
+                "通过 shell 用 nia tool call <name> --stdin 传 JSON 调用 Nia 工具，按需用 nia tool schema <name> 查格式。"
+            };
+            return Some(format!("{transport}\n\n{persona}"));
+        }
+        Some(nia_mcp::cli_instructions(
             waits,
             side_chats_only,
-            delegation,
-            &external_servers,
+            self.delegation(chat_id),
+            &self.external_server_names(),
             sandboxed_bridge,
-            allow_external_pool_calls,
-        );
-        // A Bot's main chat is told who it is on every build: the soul is
-        // read now, so editing `SOUL.md` changes the digest and the harness
-        // re-sends it on the next turn.
-        if let Some(persona) = self.bot_persona(chat_id) {
-            instructions.push_str("\n\n");
-            instructions.push_str(&persona);
-        }
-        Some(instructions)
+            Self::allows_external_pool_calls_for(mode, access),
+        ))
     }
 
-    /// The persona block when `chat_id` is a Bot's main chat.
+    /// Attach only to the wire copy. The transcript, title, retry prompt and
+    /// warm-runtime configuration must never carry an earlier task board.
+    fn prepare_bot_turn(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        original: &str,
+        attachments: &[String],
+        wire: &mut String,
+    ) -> Option<Arc<crate::bot::frontdesk::BotTurn>> {
+        let host = lock(&self.bot_host).clone()?;
+        let words = crate::doc_host::user_message_words(original, attachments);
+        host.prepare_turn(chat_id, message_id, words, wire)
+    }
+
     /// The Bot whose main chat this is, when it is one.
     fn bot_for_chat(&self, chat_id: &str) -> Option<nia_proto::Bot> {
         let host = self
@@ -4320,7 +4360,7 @@ impl Inner {
                     run_file: None,
                     include_managed_external_mcp: self
                         .include_managed_external_mcp_for(NiaToolsMode::None, access),
-                    system_instructions: None,
+                    system_instructions: self.bot_persona(chat_id),
                     disable_native_subagents: false,
                 },
             }
@@ -4334,7 +4374,7 @@ impl Inner {
                 run_file: None,
                 include_managed_external_mcp: self
                     .include_managed_external_mcp_for(NiaToolsMode::None, access),
-                system_instructions: None,
+                system_instructions: self.bot_persona(chat_id),
                 disable_native_subagents: false,
             },
             NiaToolsMode::CliOnly => {
@@ -7554,6 +7594,21 @@ async fn drive_run(
                     wire_request.prompt =
                         nia_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
                 }
+                if !resume_state.idle {
+                    let bot_turn = inner.prepare_bot_turn(
+                        &chat_id,
+                        &resume_state.user_message_id,
+                        &user_prompt,
+                        &wire_request.attachments,
+                        &mut wire_request.prompt,
+                    );
+                    if let Some(run) = lock(&inner.runs)
+                        .get_mut(&chat_id)
+                        .filter(|h| h.run_id == run_id)
+                    {
+                        run.bot_turn = bot_turn;
+                    }
+                }
                 // Everything the agent starts inherits its chat, which is how
                 // preview discovery tells its dev servers from the user's own,
                 // plus the run-scoped MCP CLI env (`NIA_MCP_URL` and the
@@ -9134,9 +9189,13 @@ async fn drive_run(
             // The boundary confirms delivery of the oldest accepted steer —
             // retire its at-least-once ledger entry.
             let confirmed = lock(&inner.runs)
-                .get(&chat_id)
+                .get_mut(&chat_id)
                 .filter(|h| h.run_id == run_id)
-                .and_then(|h| lock(&h.routed_steers).pop_front());
+                .and_then(|h| {
+                    let confirmed = lock(&h.routed_steers).pop_front();
+                    h.bot_turn = confirmed.as_ref().and_then(|steer| steer.bot_turn.clone());
+                    confirmed
+                });
             // Consumed: a steer carrying the fork history delivered it to
             // this runtime's provider session.
             if confirmed.is_some_and(|steer| steer.fork_history)
@@ -9308,9 +9367,12 @@ async fn drive_run(
             // Working, timer forever, reaper disarmed. Empty answers unblock
             // the harness-side bridge like an interrupt does.
             let pending = lock(&inner.runs)
-                .get(&chat_id)
+                .get_mut(&chat_id)
                 .filter(|h| h.run_id == run_id)
-                .map(|h| h.pending_inputs.clone());
+                .map(|h| {
+                    h.bot_turn = None;
+                    h.pending_inputs.clone()
+                });
             if let Some(pending) = pending {
                 for (_, tx) in lock(&pending).drain() {
                     let _ = tx.send(Vec::new());

@@ -1,6 +1,9 @@
 //! 主会话「换脑」: manual rotation of a Bot's home chat through the engine.
 #![cfg(unix)]
 
+#[path = "support/bot_turn.rs"]
+mod bot_turn;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -366,6 +369,7 @@ async fn ticket_opened_after_rotation_runs_and_reports_to_new_home() {
         json!({
             "botId": bot_id,
             "title": id,
+            "request": id,
             "brief": "Fix the test.",
             "doneMeans": "Tests pass.",
         })
@@ -420,7 +424,10 @@ async fn ticket_opened_after_rotation_runs_and_reports_to_new_home() {
 
     // A ticket opened after the swap also runs and reports to the new home.
     let agent = memory_client(agent_service(core.rpc_service(), new_home.clone()));
+    let turn = bot_turn::user_turn(&core, &new_home, "after").await;
+    assert!(turn.wire.contains(&before_id));
     let after: Value = agent.call("CreateTicket", new("after")).await.unwrap();
+    drop(turn);
     let after_id = after["id"].as_str().unwrap().to_owned();
     let worker = {
         let mut ticket = after;

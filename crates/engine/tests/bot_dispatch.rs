@@ -2,6 +2,9 @@
 //! worktree: the engine's half of the §0.3 script, without a screen.
 #![cfg(unix)]
 
+#[path = "support/bot_turn.rs"]
+mod bot_turn;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -114,12 +117,16 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
 
     // (The Bot's own agent opens the ticket.)
     let agent = memory_client(agent_service(core.rpc_service(), home.clone()));
+    let words = "Keep the tests green. Do not publish.";
+    let turn = bot_turn::user_turn(&core, &home, words).await;
+    assert!(turn.wire.contains("repo / space-1"));
     let ticket: Value = agent
         .call(
             "CreateTicket",
             json!({
                 "botId": bot_id,
                 "title": "Keep the tests green",
+                "request": "Keep the tests green",
                 "branchSlug": "force-green-suite",
                 "brief": "The test suite fails on a lost row.",
                 "doneMeans": "The suite passes.",
@@ -127,6 +134,7 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
         )
         .await
         .unwrap();
+    drop(turn);
     let ticket_id = ticket["id"].as_str().expect("a ticket").to_owned();
 
     // It goes to work: a worker session, in a worktree of its own. The ticket
@@ -183,6 +191,11 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
     assert!(packet.contains("Keep the tests green"), "{packet}");
     assert!(packet.contains("The suite passes."), "{packet}");
     assert!(packet.contains(&path), "{packet}");
+    assert!(packet.contains("[原话优先]"), "{packet}");
+    assert!(
+        packet.contains(words) && !packet.contains("<bot_board"),
+        "{packet}"
+    );
 
     // It ends: the worker finishes, the ticket is done.
     let ticket = status_of(&person, core.bot.store(), &ticket_id, &["done"]).await;

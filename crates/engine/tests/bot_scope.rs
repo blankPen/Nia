@@ -3,6 +3,9 @@
 //! person's (the desktop's) are not for an agent at all.
 #![cfg(unix)]
 
+#[path = "support/bot_turn.rs"]
+mod bot_turn;
+
 use std::sync::Arc;
 
 use nia_engine::{default_registry, EngineCore, EngineProfile, HarnessId};
@@ -82,12 +85,31 @@ async fn a_bots_tools_are_for_its_own_agent() {
     // Its tools answer: its own Bot, its own tickets.
     let fetched: Value = agent.call("GetBot", json!({ "botId": id })).await.unwrap();
     assert_eq!(fetched["id"].as_str(), Some(id.as_str()), "{fetched}");
+    // An opening notice or an idle chat cannot authorize new work.
+    let create = |request: &str| {
+        json!({
+            "botId": id, "request": request, "title": "another title", "eventId": "invented",
+        })
+    };
+    assert!(
+        agent
+            .call("CreateTicket", create("Keep the relay's tests green"))
+            .await
+            .is_err()
+    );
+    let words = "Keep the relay's tests green. Do not push.";
+    let mut turn = bot_turn::user_turn(&core, &home, words).await;
+    assert!(turn.wire.contains("nia / space-1") && turn.wire.contains("todo=0"));
+    for quote in ["", "Do push", "nia / space-1", "the"] {
+        assert!(agent.call("CreateTicket", create(quote)).await.is_err());
+    }
     let ticket: Value = agent
         .call(
             "CreateTicket",
             json!({
                 "botId": id,
                 "title": "Keep the relay's tests green",
+                "request": "relay's tests",
                 "brief": "The relay's test suite fails on a lost row.",
                 "doneMeans": "node --test passes.",
             }),
@@ -95,6 +117,91 @@ async fn a_bots_tools_are_for_its_own_agent() {
         .await
         .unwrap();
     let ticket_id = ticket["id"].as_str().expect("a ticket").to_owned();
+    assert_eq!(ticket["request"], words);
+    assert_eq!(ticket["reused"], false);
+    let mut retry = create(words);
+    retry["project"] = "wrong-repository".into();
+    let replay: Value = agent.call("CreateTicket", retry).await.unwrap();
+    assert_eq!(replay["id"], ticket_id);
+    assert_eq!(replay["reused"], true);
+    let verified: Value = agent
+        .call(
+            "GetTicket",
+            json!({
+                "ticketId": ticket_id, "userQuote": "relay's tests",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(verified["verifiedRequest"], words);
+    assert!(
+        agent
+            .call(
+                "UpdateTicket",
+                json!({
+                    "ticketId": ticket_id, "status": "cancelled", "request": "Do not push.",
+                })
+            )
+            .await
+            .is_err()
+    );
+    let (_, mut events) = core.sessions.subscribe(&home, 0).unwrap();
+    for (index, followup) in ["进展如何？", "只看状态"].iter().enumerate() {
+        if index == 0 {
+            core.sessions.steer(&home, followup, None).await.unwrap();
+        } else {
+            let mut request = core.sessions.last_request(&home).unwrap();
+            request.prompt = followup.to_string();
+            core.sessions
+                .dispatch(&home, HarnessId::Mock, request, None)
+                .await
+                .unwrap();
+        }
+        let wire = turn.next_wire().await;
+        assert!(
+            wire.starts_with(followup) && wire.contains(&ticket_id),
+            "{wire}"
+        );
+        assert_eq!(wire.matches("<bot_board ").count(), 1);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !matches!(
+                events.recv().await.unwrap().event,
+                nia_proto::AgentEvent::Steered { .. }
+            ) {}
+        })
+        .await
+        .unwrap();
+        assert!(agent.call("CreateTicket", create(words)).await.is_err());
+        assert!(
+            agent
+                .call(
+                    "GetTicket",
+                    json!({
+                        "ticketId": ticket_id, "userQuote": words,
+                    })
+                )
+                .await
+                .is_err()
+        );
+        let current: Value = agent
+            .call(
+                "GetTicket",
+                json!({
+                    "ticketId": ticket_id, "userQuote": followup,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(current["verifiedRequest"], *followup);
+    }
+    let entries = core
+        .doc_host
+        .open(&home)
+        .unwrap()
+        .doc()
+        .read_entries_shared()
+        .unwrap();
+    assert!(!format!("{entries:?}").contains("<bot_board"));
     let listed: Value = agent.call("ListTickets", json!({})).await.unwrap();
     let tickets = listed.as_array().cloned().unwrap_or_default();
     assert!(
