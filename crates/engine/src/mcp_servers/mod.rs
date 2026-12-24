@@ -358,6 +358,12 @@ impl McpServers {
         origin: Option<&nia_mcp::Origin>,
         mint_grants: bool,
     ) -> (Vec<McpServer>, Vec<nia_mcp::http::Grant>) {
+        if origin.is_some_and(|o| o.bot_id.is_some()) {
+            // A Bot's home chat runs with Nia's lean toolkit only; external
+            // and plugin MCP servers are never attached to it. Workers and
+            // ordinary chats carry no bot_id and keep their servers.
+            return (Vec::new(), Vec::new());
+        }
         let mut out = Vec::new();
         let mut grants = Vec::new();
         let mut seen = HashSet::new();
@@ -1244,6 +1250,50 @@ mod tests {
         let profile = EngineProfile::local(dir.path()).unwrap();
         let mgr = McpServers::new(&profile, dir.path());
         (dir, mgr)
+    }
+
+    #[tokio::test]
+    async fn bot_home_origin_gets_no_external_mcp_servers() {
+        let (_dir, mgr) = local_manager();
+        mgr.upsert_server(UpsertMcpServerRequest {
+            id: Some("context7".into()),
+            name: "Context7".into(),
+            transport: McpTransport::Http,
+            url: Some("https://mcp.context7.com/mcp".into()),
+            auth_kind: McpAuthKind::None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let factory: ToolsFactory = Arc::new(|origin| {
+            let client = nia_rpc::memory_client(Arc::new(NoopRpc));
+            Arc::new(nia_mcp::Tools::new(Arc::new(
+                nia_mcp::Nia::with_client(client, origin.clone()),
+            )))
+        });
+        let ep = McpHttpServer::bind_with_external(factory, Some(mgr.gateway()))
+            .await
+            .unwrap();
+        let plain_origin = nia_mcp::Origin::default();
+        let (plain, _) = mgr.build_extra_mcp_servers(Some(&ep), Some(&plain_origin), true);
+        assert_eq!(plain.len(), 1, "an ordinary run gets managed MCP servers");
+        let bot_origin = nia_mcp::Origin {
+            chat_id: Some("home".into()),
+            bot_id: Some("bot_1".into()),
+            ..Default::default()
+        };
+        let (bot_extra, bot_grants) =
+            mgr.build_extra_mcp_servers(Some(&ep), Some(&bot_origin), true);
+        assert!(bot_extra.is_empty(), "a Bot home chat gets no external MCP server");
+        assert!(bot_grants.is_empty());
+        // Workers (ordinary chats) keep them.
+        let worker_origin = nia_mcp::Origin {
+            chat_id: Some("worker".into()),
+            ..Default::default()
+        };
+        let (worker_extra, _) =
+            mgr.build_extra_mcp_servers(Some(&ep), Some(&worker_origin), true);
+        assert_eq!(worker_extra.len(), 1);
     }
 
     #[test]

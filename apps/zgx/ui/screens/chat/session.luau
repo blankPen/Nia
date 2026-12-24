@@ -71,15 +71,17 @@ local function row_bot_id(chat_id: string): string?
 	return nil
 end
 
--- The Bot's current main chat, when this chat is the Bot's home chat whose
--- context has reached the configured threshold and the warning isn't put
--- away. Only Bot main chats ever get a prompt; ordinary chats don't.
+-- The Bot's current main chat, when this chat is still the Bot's home chat
+-- and its context has reached the configured threshold and the warning isn't
+-- put away. Only the current main chat gets a prompt: ordinary chats and
+-- already-archived old main chats don't. (The engine also rotates the main
+-- chat automatically once it is idle past the budget.)
 local function context_full(s: any): any?
 	if not s or s.state == "missing" then
 		return nil
 	end
 	local bot = Bots.for_chat(s.id)
-	if not bot or Bots.is_remote(bot) then
+	if not bot or Bots.is_remote(bot) or bot.homeChatId ~= s.id then
 		return nil
 	end
 	local fraction = s.context
