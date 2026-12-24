@@ -604,6 +604,11 @@ ui.command {
 			-- theme says its own.)
 			page_bg = t["nia.inset.bg"],
 			page_edge = t["nia.inset.edge"],
+			-- Resolved colours, including the active palette's foreground.
+			inset_edge = ui.theme.get("nia.inset.edge"),
+			focused_edge = ui.theme.get("nia.inset.focus_edge"),
+			subtle_border = ui.theme.get("border.subtle"),
+			primary_ink = ui.theme.get("text.primary"),
 			-- "Accent colour throughout": a status dot, a find's highlight,
 			-- an @file token, a list marker, and a link's ink (nil: the
 			-- text's own).

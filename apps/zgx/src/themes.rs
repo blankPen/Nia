@@ -346,6 +346,12 @@ mod tests {
         draft["name"] = json!("潮汐");
         draft["dark"]["text"] = json!("#10101080");
         draft["light"]["ansi"][4] = json!("#036579");
+        draft["light"]["pane"] = json!("#f1f4f6");
+        draft["light"]["group"] = json!("#ffffff");
+        draft["dark"]["popup"] = json!("#273545");
+        draft["dark"]["field"] = json!("#152332");
+        draft["light"]["info"] = json!("#1c5a76");
+        draft["light"]["series"] = json!(["#008482", "#a53c16", "#a43650", "#842eab", "#427b24", "#234cac"]);
         let payload = crate::plugins::value_json(&json_value(&draft));
         let saved = create_copy(&dir, &payload).unwrap();
         assert_eq!(chosen(&dir), before);
@@ -357,7 +363,7 @@ mod tests {
         let variants = listed["list"].as_array().unwrap();
         for kind in ["light", "dark"] {
             let copy = variants.iter().find(|p| p["id"] == saved.variants[kind]).unwrap();
-            for role in ["text", "ansi", "syntax", "terminal"] {
+            for role in ["text", "ansi", "syntax", "terminal", "pane", "group", "popup", "field", "info", "series"] {
                 assert_eq!(copy[role], draft[kind][role]);
             }
         }
@@ -473,6 +479,52 @@ mod tests {
         editor.keys("escape");
         assert_eq!(read(), before);
         assert!(library(&dir).entries.is_empty());
+    }
+
+    #[test]
+    fn explicit_surfaces_and_chart_colours_reach_their_own_roles() {
+        let rig = Rig::new();
+        let mut slots = slots_of(&find_builtin("gruvbox").unwrap());
+        for kind in ["dark", "light"] {
+            let before = rig.wear(&slots, kind);
+            let (pane, group, popup, field) = if kind == "light" {
+                ("#e7eef7", "#fffaff", "#fdfcff", "#e6ecee")
+            } else {
+                ("#1f2b3b", "#29364a", "#314154", "#121c28")
+            };
+            let variant = &mut slots[kind];
+            variant["pane"] = json!(pane);
+            variant["group"] = json!(group);
+            variant["popup"] = json!(popup);
+            variant["field"] = json!(field);
+            variant["series"] = json!(["#008482", "#a53c16", "#a43650", "#842eab", "#427b24", "#234cac"]);
+            variant["info"] = json!("#21769a");
+            let report = rig.wear(&slots, kind);
+            let resolved = &report["resolved"];
+            for (token, fill) in [
+                ("nia.pane.solid", pane), ("nia.sidebar.solid", pane), ("nia.group.solid", group),
+                ("nia.dialog.solid", popup), ("nia.menu.solid", popup), ("nia.palette.solid", popup),
+                ("nia.field.bg", field), ("nia.field.control", field), ("nia.check.bg", field),
+            ] {
+                assert!(same(resolved[token].as_str().unwrap(), fill), "{kind}: {token}");
+                assert!(color(&resolved["text.primary"]).contrast(color(&resolved[token])) >= 4.49);
+            }
+            assert!(color(&resolved["nia.dialog.tint"]).a > color(&resolved["nia.menu.tint"]).a);
+            assert_ne!(resolved["nia.field.bg"], resolved["nia.field.hover"]);
+            assert_ne!(resolved["nia.field.glass"], resolved["nia.field.glass_hover"]);
+            assert_eq!(before["resolved"]["nia.window"], resolved["nia.window"]);
+            assert_eq!(before["resolved"]["nia.composer.solid"], resolved["nia.composer.solid"]);
+            let source = Palette::from_json(&slots[kind], kind).unwrap();
+            for fix in legibility(&source, kind) {
+                let role = fix.role.strip_suffix(" ink").map_or_else(|| fix.role.clone(), |tone| format!("nia.tone.{tone}.ink"));
+                assert!(same(resolved[&role].as_str().unwrap(), &fix.to), "{kind}: {role}");
+            }
+            slots[kind]["ansi"] = json!(vec!["#ff6600"; 16]);
+            let changed = rig.wear(&slots, kind);
+            for role in ["info", "nia.tone.info.ink", "nia.visual.series.sky", "nia.visual.series.teal"] {
+                assert_eq!(changed["resolved"][role], resolved[role], "{kind}: {role}");
+            }
+        }
     }
 
     #[test]

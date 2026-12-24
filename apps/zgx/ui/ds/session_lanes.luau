@@ -294,8 +294,8 @@ return ui.component(function(props: Props): Node
 		gap = "$nia.list.gap",
 		rounded = CARD_RADIUS,
 		border = 1,
-		border_color = "$nia.settings.edge",
-		bg = material.pick("$nia.menu.tint", "$nia.settings.card"),
+		border_color = "$nia.group.edge",
+		bg = material.pick("$nia.group.lane", "$nia.group.solid"),
 		heading(
 			locale.t("ds.session_lanes.side_chats"),
 			ui.show(function(): boolean
@@ -324,7 +324,7 @@ return ui.component(function(props: Props): Node
 		end, ui.column {
 			w_full = true,
 			gap = "$nia.list.gap",
-			ui.div { w_full = true, h = 1, my = "$space.1", bg = "$nia.settings.rule" },
+			ui.div { w_full = true, h = 1, my = "$space.1", bg = "$nia.group.rule" },
 			heading(locale.t("ds.session_lanes.subagents")),
 			ui.column { w_full = true, gap = "$nia.list.gap", ui.each(active, sub_row, { key = by_ref, w_full = true }) },
 			show_more(subs_shown, function(): number

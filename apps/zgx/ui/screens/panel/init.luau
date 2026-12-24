@@ -2069,7 +2069,7 @@ M.Panel = ui.component(function(props: Props): Node
 		relative = true,
 		overflow = "hidden",
 		rounded = "$nia.inset.radius",
-		bg = "$nia.inset.bg",
+		bg = ds.material.pick("$nia.pane.tint", "$nia.pane.solid"),
 		border = CARD_EDGE,
 		border_color = "$nia.inset.edge",
 		ui.column(inner),

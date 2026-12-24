@@ -610,7 +610,7 @@ local function auto_badge(): Node
 			px = "$space.2",
 			py = "$space.1",
 			rounded = "$radius.sm",
-			bg = "$nia.settings.tint",
+			bg = "$nia.workspace.tag",
 			ui.show(function(): boolean
 				return live
 			end, ui.div { w = 6, h = 6, rounded = "$radius.full", bg = "$success" }),
@@ -991,7 +991,7 @@ local function panel_row(candidate: Candidate): Node
 		rounded = "$radius.sm",
 		bg = function(): string?
 			if here() then
-				return "$nia.settings.tint"
+				return "$nia.workspace.current"
 			end
 			return nil
 		end,
@@ -1026,7 +1026,7 @@ local function panel_row(candidate: Candidate): Node
 						gap = "$space.1",
 						px = "$space.2",
 						rounded = "$radius.sm",
-						bg = "$nia.settings.tint",
+						bg = "$nia.workspace.tag",
 						ds.Icon { name = "folder", size = 11, color = "$text.tertiary" },
 						ui.text { candidate.repoName, text_size = "$font.size.xs", color = "$text.tertiary" },
 					},
@@ -1117,14 +1117,14 @@ local function panel_row(candidate: Candidate): Node
 				grow = 1,
 				min_w = 0,
 				gap = "$space.2",
-				ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
+				ui.div { w_full = true, h = 1, bg = "$nia.group.rule" },
 				ui.column {
 					w_full = true,
 					gap = "$space.1",
 					py = "$space.2",
 					table.unpack(table_rows),
 				},
-				ui.div { w_full = true, h = 1, bg = "$nia.settings.rule" },
+				ui.div { w_full = true, h = 1, bg = "$nia.group.rule" },
 				ui.row {
 					pt = "$space.2",
 					ds.Button {

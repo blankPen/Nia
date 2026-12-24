@@ -78,6 +78,7 @@ local function font_picker(kind: "interface" | "code", value: State<string>, lab
 	local token = if kind == "code" then "font.mono" else "font.sans"
 	local fallback = if kind == "code" then "Geist Mono" else "Geist"
 	return ds.Dropdown {
+		tone = "field",
 		value = value :: any,
 		label = label,
 		width = 280,

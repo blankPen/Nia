@@ -243,11 +243,18 @@ test("a new chat's page stays a card with the sidebar closed", function()
 	app:resize(1200, 1000)
 	app:frames(30)
 	local before = box(app, "#shell-page")
+	-- The content clips to the inside of its transparent border. A child
+	-- painting in that strip would lose the card's entire outline.
+	expect(app:has("#shell-page >> #shell-page-card")).to_be(false)
 	app:click('#titlebar >> "Toggle sidebar"')
 	-- (No flat page on the way: the same set in throughout its slide.)
 	for _ = 1, 8 do
 		app:frames(5)
-		expect(box(app, "#shell-page").y).to_be(before.y)
+		local page, frame = box(app, "#shell-page"), box(app, "#shell-page-card")
+		expect(page.y).to_be(before.y)
+		expect(frame.y).to_be(page.y)
+		expect(frame.x).to_be(page.x)
+		expect(frame.w).to_be(page.w)
 	end
 	app:frames(30)
 	expect(box(app, "#shell-page").x > 0).to_be(true)

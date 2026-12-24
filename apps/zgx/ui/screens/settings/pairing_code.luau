@@ -55,7 +55,7 @@ local function boxes(digits: () -> string, at: (() -> number?)?): Node
 				items = "center",
 				justify = "center",
 				rounded = "$radius.lg",
-				bg = "$nia.secondary.bg",
+				bg = if at then "$nia.field.control" else "$nia.secondary.bg",
 				border = 1,
 				-- (The box the next digit goes in says so, as it does in the
 				-- input's own shape.)
@@ -63,7 +63,7 @@ local function boxes(digits: () -> string, at: (() -> number?)?): Node
 					if at and at() == i then
 						return "$accent"
 					end
-					return "$nia.settings.edge"
+					return if at then "$nia.field.control_edge" else "$nia.group.edge"
 				end,
 				ui.text {
 					function(): string

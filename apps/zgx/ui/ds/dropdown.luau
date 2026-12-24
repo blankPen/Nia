@@ -101,7 +101,7 @@ export type Empty = { title: string | Message, hint: (string | Message)? }
 -- The trigger's weight: `filled` (a control on its own, with a chevron),
 -- `ghost` (a chip among a bar's controls: no fill until touched), `chip` (a
 -- footer's small quiet label). Only `filled` shows a chevron.
-export type Tone = "filled" | "ghost" | "chip"
+export type Tone = "filled" | "field" | "ghost" | "chip"
 -- How a panel's rows are drawn, as T3Code draws them: a radio row (a bare
 -- glyph, a name at 14, the chosen one filled), a combobox row (a tile, a
 -- name at 14) or a plain one (a name at 14 alone, as a list of refs is).
@@ -404,6 +404,12 @@ local TRIGGER = {
 		glyph = 12,
 	},
 }
+
+-- A searchable form value has the same layout as a filled action.
+TRIGGER.field = table.clone(TRIGGER.filled)
+TRIGGER.field.bg = "$nia.field.control"
+TRIGGER.field.hover = { bg = "$nia.field.control_hover", color = "$text.primary" }
+TRIGGER.field.active = { bg = "$nia.field.control_active", color = "$text.primary" }
 
 -- A chip's label: how wide it may grow, and how long its end fades when
 -- it is longer.
@@ -1290,7 +1296,7 @@ return ui.component(function(props: Props): Node
 			else label_node,
 		detail,
 		props.trail,
-		if tone == "filled" then Icon { name = "alt-arrow-down", size = 12 } else nil,
+		if tone == "filled" or tone == "field" then Icon { name = "alt-arrow-down", size = 12 } else nil,
 	}
 
 	-- The menus' glass (frosted: a light tint over the platform's own

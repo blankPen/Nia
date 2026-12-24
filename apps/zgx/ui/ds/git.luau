@@ -230,7 +230,7 @@ function M.card(head: Node?, rows: { Node }, faded: ((i: number) -> boolean)?): 
 				h = 1,
 				w_full = true,
 				shrink = 0,
-				bg = "$nia.settings.rule",
+				bg = "$nia.group.rule",
 				aria_hidden = true,
 				opacity = if faded
 					then function(): number
@@ -244,9 +244,9 @@ function M.card(head: Node?, rows: { Node }, faded: ((i: number) -> boolean)?): 
 	return ui.column {
 		w_full = true,
 		rounded = M.RADIUS,
-		bg = material.pick("$nia.settings.tint", "$nia.settings.card"),
+		bg = material.pick("$nia.group.tint", "$nia.group.solid"),
 		border = M.EDGE,
-		border_color = "$nia.settings.edge",
+		border_color = "$nia.group.edge",
 		overflow = "hidden",
 		table.unpack(items),
 	}
@@ -254,7 +254,7 @@ end
 
 -- The hairline across a card, edge to edge, between its parts.
 function M.rule(): Node
-	return ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.settings.rule", aria_hidden = true }
+	return ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.group.rule", aria_hidden = true }
 end
 
 -- A card of the pages' corner, fill and edge round what it is given: `fill`
@@ -275,9 +275,9 @@ function M.frame(props: FrameProps): Node
 		px = if props.padded then "$space.4" else nil,
 		py = if props.padded then "$space.3" else nil,
 		rounded = M.RADIUS,
-		bg = material.pick("$nia.settings.tint", "$nia.settings.card"),
+		bg = material.pick("$nia.group.tint", "$nia.group.solid"),
 		border = M.EDGE,
-		border_color = "$nia.settings.edge",
+		border_color = "$nia.group.edge",
 		overflow = "hidden",
 		table.unpack(kids),
 	}
@@ -823,7 +823,7 @@ local SplitLine = ui.component(function(props: { pair: Pair, left_runs: { Run }?
 			end
 			else nil,
 		half(p.left, "left", props.left_runs, props.wrap, ui.div { w = Inline.SLOT, shrink = 0 }),
-		ui.div { w = 1, shrink = 0, bg = "$nia.settings.rule", aria_hidden = true },
+		ui.div { w = 1, shrink = 0, bg = "$nia.group.rule", aria_hidden = true },
 		half(r, "right", props.right_runs, props.wrap, slot),
 		mark_of(props.mark),
 	}
@@ -1060,11 +1060,11 @@ function M.checks_block(o: ChecksBlock): Node
 	end
 	local rows: { Node } = {}
 	for _, c in o.list do
-		table.insert(rows, ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.settings.rule", aria_hidden = true })
+		table.insert(rows, ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.group.rule", aria_hidden = true })
 		table.insert(rows, check_row(c))
 	end
 	if #o.list == 0 and o.empty then
-		table.insert(rows, ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.settings.rule", aria_hidden = true })
+		table.insert(rows, ui.div { h = 1, w_full = true, shrink = 0, bg = "$nia.group.rule", aria_hidden = true })
 		table.insert(rows, ui.div { w_full = true, px = "$space.4", py = "$space.3", ui.text { o.empty, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" } })
 	end
 	if o.log then
@@ -1129,9 +1129,9 @@ function M.checks_block(o: ChecksBlock): Node
 	return ui.column {
 		w_full = true,
 		rounded = M.RADIUS,
-		bg = material.pick("$nia.settings.tint", "$nia.settings.card"),
+		bg = material.pick("$nia.group.tint", "$nia.group.solid"),
 		border = M.EDGE,
-		border_color = "$nia.settings.edge",
+		border_color = "$nia.group.edge",
 		overflow = "hidden",
 		header,
 		body,
@@ -1204,9 +1204,9 @@ local function note(...: Node): Node
 		py = "$space.2",
 		gap = "$space.1",
 		rounded = "$radius.lg",
-		bg = material.pick("$nia.settings.note", "$nia.settings.card"),
+		bg = material.pick("$nia.group.note", "$nia.group.solid"),
 		border = 1,
-		border_color = "$nia.settings.edge",
+		border_color = "$nia.group.edge",
 		...,
 	}
 end
@@ -1335,7 +1335,7 @@ function M.activity(events: { Event }, opts: ActivityOpts?): Node
 			top = LEAD / 2,
 			bottom = LEAD / 2,
 			w = 1,
-			bg = "$nia.settings.rule",
+			bg = "$nia.group.rule",
 			pointer_events = "none",
 			aria_hidden = true,
 		},

@@ -99,6 +99,7 @@
 
 		"nia": {
 			"window": "#f6f6f7",
+			"inset": { "edge": "alpha({text.primary}, 0.07)" },
 			// Where nothing shows through: the window, sidebar and page one
 			// colour (#f6f6f7), and muted text that holds on it and on the
 			// washes over it, where glass's tones fall under 3:1: secondary
@@ -168,7 +169,7 @@
 			// Menus and dropdowns: a faint cool grey over macOS's popover
 			// material (near-opaque white in light), so it reads as frost, not
 			// a white sheet.
-			"menu": { "tint": "#ffffff73", "solid": "#fbfbfc", "shadow": "0 18 48 0 #0000001c", "selected": "#0000000f" },
+			"menu": { "base_tint": "#ffffff73", "tint": "{nia.menu.base_tint}", "solid": "#fbfbfc", "shadow": "0 18 48 0 #0000001c", "selected": "#0000000f" },
 			// The composer: whiter glass than the window, a cool slate
 			// hairline; opaque, white on a soft shadow.
 			// Line glyphs a touch heavier than dark's 1.17: dark lines on

@@ -53,11 +53,20 @@ export type Palette = {
 	-- The theme it's listed under (src/themes.rs).
 	entry: string?,
 	inheritNia: boolean?,
+	autoInk: boolean?,
 	-- The shipping app's chrome and card surfaces (the window's where
 	-- absent), its terminal's background and its sixteen ANSI colours
 	-- (black, red, green, yellow, blue, magenta, cyan, white, then bright).
 	shell: string?,
 	card: string?,
+	-- Opt in per surface. Omitted roles retain the theme's original
+	-- material recipes, including Nia's translucent native defaults.
+	pane: string?,
+	group: string?,
+	popup: string?,
+	field: string?,
+	info: string?,
+	series: { string }?,
 	terminal: string?,
 	ansi: { string }?,
 }
@@ -243,9 +252,18 @@ local STATUS = {
 	woke = "warning",
 }
 
--- A visual's chart colours (ds/visual_ink) from the terminal's ANSI ones:
--- the bright half on dark, the normal on light.
-local SERIES = { teal = 7, amber = 4, rose = 2, violet = 6, lime = 3, sky = 5 }
+-- Chart hues in catalog::SERIES order. Preserve the old ANSI mapping
+-- until someone edits either set, then keep the two sets independent.
+M.SERIES = { "teal", "amber", "rose", "violet", "lime", "sky" }
+function M.series(p: Palette): { string }
+	if p.series then return p.series end
+	local ansi = p.ansi
+	if not ansi then return {} end
+	local offset = if p.kind == "light" or p.kind == "high-contrast-light" then 0 else 8
+	local out = {}
+	for n, i in { 7, 4, 2, 6, 3, 5 } do out[n] = ansi[i + offset] end
+	return out
+end
 
 -- Ghostty draws on a clear pane. Give that pane and Ghostty the same
 -- background. When it differs from the window (even in polarity), check
@@ -306,8 +324,17 @@ local function mapped(p: Palette): ({ [string]: any }, { Fix })
 	local card = p.card or bg
 	local raised = p.raised
 	local menu = M.mix(card, raised, pick(0.34, 0.02))
-	local surfaces = { bg, shell, card, menu }
+	local surfaces = { bg, shell, card, p.popup or menu }
 	local code = { bg, card }
+	if p.pane then
+		table.insert(surfaces, p.pane)
+		table.insert(code, p.pane)
+	end
+	if p.group then
+		table.insert(surfaces, p.group)
+		table.insert(code, p.group)
+	end
+	if p.field then table.insert(surfaces, p.field) end
 
 	-- Inks: text and its muted step at 4.5, the faint one at 3; fills (the
 	-- accent, the tones) at 3 on the window, and each tone's ink, where it
@@ -315,13 +342,13 @@ local function mapped(p: Palette): ({ [string]: any }, { Fix })
 	local text = ensure("text.primary", p.text, surfaces, 4.5)
 	local muted = ensure("text.secondary", p.muted, surfaces, 4.5)
 	local faint = ensure("text.tertiary", p.faint, surfaces, 3)
-	local ansi = p.ansi or {}
+	local series = M.series(p)
 	local fill = {
 		accent = ensure("accent", p.accent, { bg }, 3),
 		danger = ensure("danger", p.danger, { bg }, 3),
 		warning = ensure("warning", p.warning, { bg }, 3),
 		success = ensure("success", p.success, { bg }, 3),
-		info = ensure("info", ansi[if dark then 13 else 5] or p.accent, { bg }, 3),
+		info = ensure("info", p.info or series[6] or p.accent, { bg }, 3),
 	}
 	local ink: { [string]: string } = { faint = faint }
 	for tone, c in fill do
@@ -371,6 +398,7 @@ local function mapped(p: Palette): ({ [string]: any }, { Fix })
 		["nia.selected.ring"] = a(text, pick(0.08, 0.2)),
 		["nia.selected.flat.bg"] = a(text, pick(0.14, 0.07)),
 		["nia.segmented.thumb"] = pick(a(text, 0.14), a(card, 0.55)),
+		["nia.menu.base_tint"] = a(shell, pick(0.65, 0.45)),
 		["nia.menu.tint"] = a(shell, pick(0.65, 0.45)),
 		["nia.menu.solid"] = menu,
 		["nia.menu.selected"] = a(text, pick(0.09, 0.06)),
@@ -479,14 +507,98 @@ local function mapped(p: Palette): ({ [string]: any }, { Fix })
 			end
 		end
 	end
-	for name, i in SERIES do
-		local color = ansi[if dark then i + 8 else i]
+	for i, name in M.SERIES do
+		local color = series[i]
 		if color then
 			out[`nia.visual.series.{name}`] = ensure(`nia.visual.series.{name}`, color, { bg }, 3)
 		end
 	end
 	terminal(out, p, dark, surfaces, card, text, fill.accent, ensure)
 	return out, fixes
+end
+
+-- The solid colour describes the result over the parent surface.
+-- Solve fill = base + opacity * (wash - base) for the wash. If the
+-- requested shift would exceed sRGB, shorten it uniformly to keep the
+-- hue and the desktop's share of the result. Never raise the opacity.
+local function wash(base: string, fill: string, opacity: number, target: string?): string
+	local r, g, b = parse(base)
+	local x, y, z, a = parse(fill)
+	if target then x, y, z = parse(target) end
+	local function required(from: number, to: number): number
+		if to > from then return (to - from) / (255 - from) end
+		if to < from then return (from - to) / from end
+		return 0
+	end
+	local amount = math.max(opacity, required(r, x), required(g, y), required(b, z))
+	return hex(r + (x - r) / amount, g + (y - g) / amount, b + (z - b) / amount, a * opacity)
+end
+
+-- Explicit fills take precedence even when they happen to match one
+-- of the reference palette's *computed* colours. The solid variant uses
+-- the colour verbatim. Glass keeps the authored alpha as an upper bound.
+local function surfaces(p: Palette, out: { [string]: any })
+	local function tint(color: string, strength: number, paint: string?): string
+		local _, _, _, opacity = parse(color)
+		return M.alpha(paint or color, opacity / 255 * strength)
+	end
+	local dark = p.kind ~= "light" and p.kind ~= "high-contrast-light"
+	if p.pane then
+		local pane = p.pane
+		local active = M.mix(pane, WHITE, if dark then 0.05 else 0.35)
+		out["nia.pane.solid"] = pane
+		out["nia.pane.tint"] = wash(p.background, pane, if dark then 0.075 else 0.4)
+		out["nia.pane.active"] = active
+		out["nia.pane.active_tint"] = wash(p.background, pane, if dark then 0.125 else 0.61, active)
+		out["nia.pane.inactive"] = pane
+		out["nia.pane.inactive_tint"] = out["nia.pane.tint"]
+		out["nia.sidebar.solid"] = pane
+		out["nia.sidebar.tint"] = wash(p.background, pane, if dark then 0.05 else 0.25)
+		-- The composer sits on the pane and already blurs what is below.
+		if out["nia.composer.tint"] then
+			out["nia.composer.tint"] = if dark then tint(p.shell or p.background, 0.15) else tint(p.card or p.background, 0.35)
+		end
+	end
+	if p.group then
+		local base = p.pane or p.background
+		out["nia.group.solid"] = p.group
+		out["nia.group.tint"] = wash(base, p.group, 0.05)
+		out["nia.group.note"] = wash(base, p.group, 0.035)
+		out["nia.group.comment"] = wash(base, p.group, 0.06)
+		out["nia.group.lane"] = out["nia.group.tint"]
+	end
+	if p.popup then
+		local popup = p.popup
+		out["nia.menu.solid"] = popup
+		out["nia.menu.tint"] = tint(popup, 0.68)
+		out["nia.dialog.solid"] = popup
+		out["nia.dialog.tint"] = tint(popup, 0.9)
+		out["nia.palette.solid"] = popup
+		out["nia.palette.tint"] = tint(popup, 0.82)
+		out["popover.bg"] = popup
+		out["surface.overlay"] = tint(popup, 0.9)
+	end
+	if p.field then
+		local field = p.field
+		local ink = out["text.primary"] or p.text
+		local hover = M.mix(field, ink, 0.055)
+		out["nia.field.bg"] = field
+		out["nia.field.hover"] = hover
+		-- Dark fields lift with a little foreground ink. A dark translucent
+		-- copy of the solid fill would disappear into the surrounding group.
+		local paint = if dark then M.mix(field, ink, 0.75) else field
+		out["nia.field.glass"] = tint(field, if dark then 0.08 else 0.35, paint)
+		out["nia.field.glass_hover"] = tint(field, if dark then 0.125 else 0.8, if dark then paint else hover)
+		out["nia.field.control"] = field
+		out["nia.field.control_hover"] = hover
+		out["nia.field.control_active"] = M.mix(field, p.text, 0.1)
+		out["nia.field.control_glass"] = out["nia.field.glass"]
+		out["nia.field.control_glass_hover"] = out["nia.field.glass_hover"]
+		out["nia.field.control_glass_active"] = tint(field, if dark then 0.16 else 0.85, if dark then paint else out["nia.field.control_active"])
+		out["nia.field.control_edge"] = "{nia.field.edge}"
+		out["nia.check.bg"] = field
+		out["nia.check.glass"] = out["nia.field.glass"]
+	end
 end
 
 -- Reuse the two reference mappings throughout a slider drag.
@@ -510,11 +622,9 @@ end
 -- The two original palettes are supplied to the editor at open time.
 function M.tokens(p: Palette, original: Palette?): ({ [string]: any }, { Fix })
 	local tokens, fixes = mapped(p)
-	if not p.inheritNia or OWN[p.id] then
-		return tokens, fixes
-	end
-	local base = original or M.find(`nia-{p.kind}`)
+	local base = if p.inheritNia and not OWN[p.id] then original or M.find(`nia-{p.kind}`) else nil
 	if not base then
+		surfaces(p, tokens)
 		return tokens, fixes
 	end
 	local ref = reference(base)
@@ -523,6 +633,12 @@ function M.tokens(p: Palette, original: Palette?): ({ [string]: any }, { Fix })
 			tokens[key] = ref.native[key]
 		end
 	end
+	-- A changed fill and its foreground are one decision. The derived
+	-- foreground may match the reference calculation, but differ from
+	-- Nia's hand-tuned foreground (white on its original purple).
+	if p.autoInk and tokens.accent then tokens["accent.text"] = M.on(tokens.accent) end
+	if p.autoInk and tokens.danger then tokens["nia.destructive.text"] = M.on(tokens.danger) end
+	surfaces(p, tokens)
 	-- Count corrections only for tokens the window actually uses.
 	local kept = {}
 	for _, fix in ref.fixes do

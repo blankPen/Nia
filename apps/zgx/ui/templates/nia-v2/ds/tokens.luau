@@ -76,7 +76,8 @@ function M.setup()
 			-- A menu or dropdown panel's tint over the platform's frosted
 			-- material.
 			menu = {
-				tint = "{surface.overlay}",
+				base_tint = "{surface.overlay}",
+				tint = "{nia.menu.base_tint}",
 				solid = "{surface.overlay}",
 				shadow = "{shadow.lg}",
 				-- A menu's chosen row: quieter than a sidebar's (many rows
@@ -422,8 +423,14 @@ function M.setup()
 			-- pointer and takes the accent focused (the ring outside it); its
 			-- placeholder; a field gone wrong, its edge the danger's.
 			field = {
+				-- Compact form pickers used the secondary button treatment.
+				control = "{nia.secondary.bg}", control_hover = "{nia.secondary.hover}",
+				control_active = "{nia.secondary.active}", control_edge = "{nia.settings.edge}",
+				control_glass = "{nia.field.control}", control_glass_hover = "{nia.field.control_hover}",
+				control_glass_active = "{nia.field.control_active}",
 				bg = "{surface.sunken}",
 				hover = "{surface.sunken}",
+				glass = "{nia.field.bg}", glass_hover = "{nia.field.hover}",
 				edge = "{border}",
 				edge_hover = "{border.strong}",
 				edge_focus = "alpha({accent}, 0.7)",
@@ -434,7 +441,7 @@ function M.setup()
 			},
 			-- A check or a radio: its box (sunken until it is on), its edge,
 			-- the accent it fills with on, and the mark's ink.
-			check = { bg = "{nia.field.bg}", edge = "{border.strong}", on = "{accent}", mark = "{accent.text}" },
+			check = { bg = "{nia.field.bg}", glass = "{nia.check.bg}", edge = "{border.strong}", on = "{accent}", mark = "{accent.text}" },
 			-- A tone's ink and the wash and edge that carry it (a badge, a
 			-- banner, a toast's glyph), each theme its own steps: pale inks on
 			-- dark, deep inks on light.
@@ -492,11 +499,23 @@ function M.setup()
 			-- Settings: the column a page reads in, a row's least height, the
 			-- room a row's control keeps at its end, and a group's card (a
 			-- quiet fill with a hairline, the rows' dividers fainter).
+			pane = {
+				solid = "{surface.raised}", tint = "{surface.raised}",
+				active = "{surface.raised}", active_tint = "{surface.raised}",
+				inactive = "{surface.raised}", inactive_tint = "{surface.raised}",
+			},
+			group = {
+				solid = "{nia.settings.card}", tint = "{nia.settings.tint}",
+				edge = "{nia.settings.edge}", rule = "{nia.settings.rule}",
+				note = "{nia.settings.note}", comment = "{nia.settings.comment}", lane = "{nia.menu.base_tint}",
+			},
+			workspace = { tag = "{nia.settings.tint}", current = "{nia.settings.tint}" },
 			settings = {
 				measure = 800,
 				row = 52,
 				control = 240,
 				card = "{surface.base}",
+				tint = "{nia.settings.card}", note = "{nia.settings.card}", comment = "{nia.settings.card}",
 				edge = "{border.subtle}",
 				rule = "{border.subtle}",
 			},
