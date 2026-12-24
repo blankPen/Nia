@@ -73,6 +73,20 @@ pub const WORKTREE_PENDING_CLEANUP: &str = "pending_cleanup";
 /// A worktree that was cleaned.
 pub const WORKTREE_CLEANED: &str = "cleaned";
 
+/// A retry receives the original receipt, even if its ticket has since closed.
+#[derive(Debug)]
+pub struct TicketReceipt {
+    pub ticket: Ticket,
+    pub reused: bool,
+}
+
+/// Exact counts with only the most relevant rows for a home-chat turn.
+#[derive(Debug, Default)]
+pub struct TaskBoard {
+    pub counts: Vec<(TicketStatus, usize)>,
+    pub tickets: Vec<Ticket>,
+}
+
 /// One dispatch attempt: the lease a running worker holds.
 ///
 /// The lease answers one question — *is the worker still there?* — and it is
@@ -347,7 +361,7 @@ impl BotStore {
 
     // ---- Tickets --------------------------------------------------------
 
-    /// Open a ticket. Its number is the Bot's next one; it starts queued.
+    /// Open a queued ticket. The public tk-N id is unique across this ledger.
     pub fn create_ticket(&self, new: &NewTicket) -> Result<Ticket> {
         self.with(|conn| {
             let transaction = conn.transaction()?;
@@ -364,36 +378,136 @@ impl BotStore {
     /// first one opened. The trigger table is its own (`bot_triggers`), so
     /// nothing on `tickets` changes.
     pub fn create_ticket_with_trigger(&self, event_id: &str, new: &NewTicket) -> Result<Ticket> {
+        Ok(self.open_once(event_id, new, None)?.ticket)
+    }
+
+    /// Fast path for a retried tool call. Recheck under the writer lock
+    /// in open_once, since another request can race this read.
+    pub fn ticket_for_turn(
+        &self,
+        bot_id: &str,
+        source: &str,
+        message_id: &str,
+    ) -> Result<Option<Ticket>> {
+        self.ticket_for_trigger(bot_id, &format!("home:{source}:{message_id}"))
+    }
+
+    /// One authoritative home message opens at most one ticket. A second
+    /// message from the same source can also be an accidental double-send.
+    /// Record both triggers, so replay stays idempotent past the short window.
+    pub fn create_ticket_for_turn(
+        &self,
+        source: &str,
+        message_id: &str,
+        new: &NewTicket,
+    ) -> Result<TicketReceipt> {
+        let prefix = format!("home:{source}:");
+        self.open_once(&format!("{prefix}{message_id}"), new, Some(&prefix))
+    }
+
+    fn open_once(
+        &self,
+        event_id: &str,
+        new: &NewTicket,
+        home_prefix: Option<&str>,
+    ) -> Result<TicketReceipt> {
         self.with(|conn| {
-            let transaction = conn.transaction()?;
-            let opened: Option<String> = transaction
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let existing = tx
                 .query_row(
-                    "SELECT ticket_id FROM bot_triggers WHERE bot_id = ?1 AND event_id = ?2",
+                    "SELECT t.* FROM bot_triggers g JOIN tickets t ON t.id = g.ticket_id
+                 WHERE g.bot_id = ?1 AND g.event_id = ?2 AND t.bot_id = g.bot_id",
                     params![new.bot_id, event_id],
-                    |row| row.get(0),
+                    read_ticket_row,
                 )
                 .optional()?;
-            if let Some(ticket_id) = opened {
-                let found = transaction
-                    .query_row(
-                        "SELECT * FROM tickets WHERE id = ?1",
-                        [&ticket_id],
-                        read_ticket_row,
-                    )
-                    .optional()?;
-                if let Some(ticket) = found {
-                    return Ok(ticket);
-                }
+            if let Some(ticket) = existing {
+                return Ok(TicketReceipt {
+                    ticket,
+                    reused: true,
+                });
             }
-            let ticket = insert_ticket(&transaction, new)?;
-            transaction.execute(
+
+            let now = Utc::now().timestamp();
+            let duplicate = if let Some(prefix) = home_prefix {
+                tx.query_row(
+                    "SELECT t.* FROM tickets t
+                     WHERE t.bot_id = ?1 AND t.space_id = ?2 AND t.request = ?3
+                       AND t.status IN ('todo','running','waiting') AND t.created_at >= ?4
+                       AND EXISTS (SELECT 1 FROM bot_triggers g WHERE g.ticket_id = t.id
+                                   AND g.bot_id = t.bot_id AND instr(g.event_id, ?5) = 1)
+                     ORDER BY t.number DESC LIMIT 1",
+                    params![
+                        new.bot_id,
+                        new.project.space_id,
+                        new.request,
+                        now - 30,
+                        prefix
+                    ],
+                    read_ticket_row,
+                )
+                .optional()?
+            } else {
+                None
+            };
+            let reused = duplicate.is_some();
+            let ticket = match duplicate {
+                Some(ticket) => ticket,
+                None => insert_ticket(&tx, new)?,
+            };
+            tx.execute(
                 "INSERT INTO bot_triggers (bot_id, event_id, ticket_id, created_at)
                  VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(bot_id, event_id) DO NOTHING",
-                params![new.bot_id, event_id, ticket.id, Utc::now().timestamp()],
+                 ON CONFLICT(bot_id, event_id) DO UPDATE SET
+                    ticket_id = excluded.ticket_id, created_at = excluded.created_at",
+                params![new.bot_id, event_id, ticket.id, now],
             )?;
-            transaction.commit()?;
-            Ok(ticket)
+            tx.commit()?;
+            Ok(TicketReceipt { ticket, reused })
+        })
+    }
+
+    /// Use the status index. Avoid loading an entire Bot's history (including
+    /// every full result) for a two-line conversational reply.
+    pub fn task_board(&self, bot_id: &str) -> Result<TaskBoard> {
+        self.with(|conn| {
+            let mut board = TaskBoard::default();
+            let mut recent = Vec::new();
+            let mut rows = conn.prepare(
+                "SELECT * FROM tickets WHERE bot_id = ?1 AND status = ?2
+                 ORDER BY updated_at DESC, number DESC LIMIT ?3",
+            )?;
+            for status in [
+                TicketStatus::Waiting,
+                TicketStatus::Running,
+                TicketStatus::Todo,
+                TicketStatus::Done,
+                TicketStatus::Cancelled,
+            ] {
+                let count: usize = conn.query_row(
+                    "SELECT count(*) FROM tickets WHERE bot_id = ?1 AND status = ?2",
+                    params![bot_id, status.as_str()],
+                    |row| row.get(0),
+                )?;
+                board.counts.push((status, count));
+                let (dest, limit) = match status {
+                    TicketStatus::Done | TicketStatus::Cancelled => (&mut recent, 2),
+                    _ => {
+                        let left = 8 - board.tickets.len();
+                        (&mut board.tickets, left)
+                    }
+                };
+                if limit > 0 && count > 0 {
+                    for row in
+                        rows.query_map(params![bot_id, status.as_str(), limit], read_ticket_row)?
+                    {
+                        dest.push(row?);
+                    }
+                }
+            }
+            recent.sort_by_key(|t| std::cmp::Reverse((t.updated_at, t.number)));
+            board.tickets.extend(recent.into_iter().take(2));
+            Ok(board)
         })
     }
 
@@ -1880,6 +1994,7 @@ fn prepare(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_tickets_bot ON tickets(bot_id, status, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_tickets_worker ON tickets(worker_chat_id);
+        CREATE INDEX IF NOT EXISTS idx_tickets_number ON tickets(number);
         CREATE TABLE IF NOT EXISTS ticket_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             ticket_id TEXT NOT NULL,
@@ -1933,6 +2048,7 @@ fn prepare(conn: &Connection) -> Result<()> {
             created_at INTEGER NOT NULL,
             PRIMARY KEY (bot_id, event_id)
         );
+        CREATE INDEX IF NOT EXISTS idx_bot_triggers_ticket ON bot_triggers(ticket_id);
         CREATE TABLE IF NOT EXISTS channel_bindings (
             id TEXT PRIMARY KEY,
             bot_id TEXT NOT NULL,
@@ -2337,9 +2453,10 @@ fn lease_delta(lease: std::time::Duration) -> chrono::TimeDelta {
 /// Insert one ticket row (`todo`) and its `created` event, inside the
 /// caller's transaction, and read it back on the same connection.
 fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
+    // Tickets share one primary key, even across Bots.
     let number: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(number), 0) + 1 FROM tickets WHERE bot_id = ?1",
-        [&new.bot_id],
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM tickets",
+        [],
         |row| row.get(0),
     )?;
     let now = Utc::now();
@@ -2489,6 +2606,128 @@ mod tests {
             requester: Some("owner".into()),
             completion_policy: TicketCompletionPolicy::WorkerReport,
         }
+    }
+
+    #[test]
+    fn home_dispatch_reuses_whole_words_and_records_both_triggers() {
+        let store = store();
+        let first = store
+            .create_ticket_for_turn("home", "1", &ticket("a"))
+            .unwrap();
+        let second = store
+            .create_ticket_for_turn("home", "2", &ticket("another title"))
+            .unwrap();
+        assert!(!first.reused && second.reused);
+        assert_eq!(first.ticket.id, second.ticket.id);
+        store
+            .set_ticket_status(&first.ticket.id, TicketStatus::Cancelled, None, "owner")
+            .unwrap();
+        for id in ["1", "2"] {
+            let replay = store
+                .create_ticket_for_turn("home", id, &ticket("replay"))
+                .unwrap();
+            assert!(replay.reused);
+            assert_eq!(replay.ticket.status, TicketStatus::Cancelled);
+        }
+        assert!(
+            !store
+                .create_ticket_for_turn("home", "3", &ticket("new"))
+                .unwrap()
+                .reused
+        );
+        assert!(
+            !store
+                .create_ticket_for_turn("other-sender", "3", &ticket("new"))
+                .unwrap()
+                .reused
+        );
+        let mut other = ticket("new");
+        other.project.space_id = "another-project".into();
+        assert!(
+            !store
+                .create_ticket_for_turn("home", "4", &other)
+                .unwrap()
+                .reused
+        );
+        other.bot_id = "bot_2".into();
+        assert!(
+            !store
+                .create_ticket_for_turn("home", "4", &other)
+                .unwrap()
+                .reused
+        );
+        assert_eq!(store.task_board("bot_2").unwrap().tickets.len(), 1);
+        assert_eq!(store.task_board("bot_1").unwrap().tickets.len(), 4);
+    }
+
+    #[test]
+    fn concurrent_retries_open_once_and_expired_words_can_be_dispatched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger");
+        let first = BotStore::open(&path).unwrap();
+        let second = BotStore::open(&path).unwrap();
+        let gate = std::sync::Barrier::new(2);
+        let send = |store: &BotStore, id| {
+            gate.wait();
+            store
+                .create_ticket_for_turn("home", id, &ticket(id))
+                .unwrap()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| send(&first, "a"));
+            let b = send(&second, "b");
+            (a.join().unwrap(), b)
+        });
+        assert_eq!(a.ticket.id, b.ticket.id);
+        assert_ne!(a.reused, b.reused);
+        first
+            .with(|db| {
+                db.execute("UPDATE tickets SET created_at = created_at - 31", [])?;
+                Ok(())
+            })
+            .unwrap();
+        drop(first);
+        drop(second);
+        let store = BotStore::open(&path).unwrap();
+        assert!(
+            store
+                .create_ticket_for_turn("home", "a", &ticket("retry"))
+                .unwrap()
+                .reused
+        );
+        assert!(
+            !store
+                .create_ticket_for_turn("home", "c", &ticket("later"))
+                .unwrap()
+                .reused
+        );
+    }
+
+    #[test]
+    fn board_prioritizes_attention_and_keeps_counts_for_omitted_rows() {
+        let store = store();
+        for n in 0..15 {
+            let t = store.create_ticket(&ticket(&n.to_string())).unwrap();
+            if n == 0 {
+                store
+                    .set_ticket_status(&t.id, TicketStatus::Running, None, "bot")
+                    .unwrap();
+            } else if n < 4 {
+                store
+                    .set_ticket_status(&t.id, TicketStatus::Cancelled, None, "owner")
+                    .unwrap();
+            }
+        }
+        let board = store.task_board("bot_1").unwrap();
+        assert_eq!(board.tickets[0].status, TicketStatus::Running);
+        assert_eq!(board.tickets.len(), 10);
+        assert!(board.counts.contains(&(TicketStatus::Todo, 11)));
+        assert!(board.counts.contains(&(TicketStatus::Cancelled, 3)));
+        assert!(
+            board.tickets[8..]
+                .iter()
+                .all(|t| t.status == TicketStatus::Cancelled)
+        );
     }
 
     #[test]
