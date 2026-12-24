@@ -192,7 +192,7 @@ function M.Row(props: RowProps): Node
 	local hover: Styles? = p.hover
 	if props.danger and enabled and hover and hover.bg == "$hover" then
 		p.hover = { bg = "$nia.menu.danger" }
-		p.active = { bg = "$nia.menu.danger" }
+		p.active = { bg = "$nia.menu.danger_active" }
 	end
 	local lit = props.lit
 	if lit then

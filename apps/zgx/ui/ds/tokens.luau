@@ -124,6 +124,7 @@ function M.setup()
 			-- Selected: its fill, its ring, and its own highlight and lift. The
 			-- themes give each its own relationships (lighter and lit in dark,
 			-- a white chip with a ring in light).
+			press = "alpha({text.primary}, 0.10)",
 			selected = {
 				bg = "{selection.item}",
 				ring = "{border}",
@@ -145,6 +146,8 @@ function M.setup()
 				-- A destructive row's wash, lit or asking once more: the
 				-- danger's hue, as faint as the hover wash reads.
 				danger = "alpha({danger}, 0.14)",
+				danger_press = "alpha({danger}, 0.12)",
+				danger_active = "alpha({danger}, 0.24)",
 				-- Its geometry (ds/menu): a row's height, a heading's, the box a
 				-- row's glyph (or a tile) sits in and the glyph's size, a
 				-- panel's width, and how far it blurs what is under it.

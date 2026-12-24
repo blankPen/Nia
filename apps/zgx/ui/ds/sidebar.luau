@@ -1076,7 +1076,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				shrink = 0,
 				items = "start",
 				overflow = "hidden",
-				rounded = "$radius.sm",
+				rounded = Menu.row_radius(),
 				cursor = "pointer",
 				bg = function()
 					if is_selected and is_selected() then
