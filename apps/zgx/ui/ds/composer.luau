@@ -62,6 +62,7 @@ local TextMetrics = require("@self/composer_metrics")
 local Focus = require("@self/focus")
 local Draft = require("@self/draft_text")
 local Layout = require("@self/composer_layout")
+local motion = require("@self/motion")
 local ComposerMotion = require("@self/composer_motion")
 local EditorMenu = require("@self/editor_menu")
 local ComposerAtoms = require("@self/composer_atoms")
@@ -2015,8 +2016,8 @@ return ui.component(function(props: Props): Node
 					},
 				}
 			end, {
-				enter = { opacity = { 0, 1 }, x = { 40, 0 }, duration = 320, ease = "out(3)" },
-				exit = { opacity = 0, x = 40, duration = 200, ease = "out(3)" },
+				enter = motion.transition { opacity = { 0, 1 }, x = { 40, 0 }, duration = 320, ease = "out(3)" },
+				exit = motion.transition { opacity = 0, x = 40, duration = 200, ease = "out(3)" },
 			}),
 		}
 	end
@@ -2130,8 +2131,8 @@ return ui.component(function(props: Props): Node
 			return ask.Approval { approval = approval() :: ask.Approval }
 		end, {
 			w_full = true,
-			enter = { opacity = { 0, 1 }, duration = 200, ease = "outCubic" },
-			exit = { opacity = 0, duration = 120 },
+			enter = motion.transition { opacity = { 0, 1 }, duration = 200, ease = "outCubic" },
+			exit = motion.transition { opacity = 0, duration = 120 },
 		}),
 		cargo_strip,
 	}
@@ -3125,8 +3126,8 @@ return ui.component(function(props: Props): Node
 			bottom = 0,
 			h = tray_h,
 			pointer_events = "none",
-			enter = { opacity = { 0, 1 }, duration = 220, ease = "out(3)" },
-			exit = { opacity = 0, duration = 160 },
+			enter = motion.transition { opacity = { 0, 1 }, duration = 220, ease = "out(3)" },
+			exit = motion.transition { opacity = 0, duration = 160 },
 		}),
 		-- The frame: the pill's glass, edge and shadow, round the deck (what
 		-- waits on the agent, the composer's own top) and the pill, so the two

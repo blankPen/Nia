@@ -10,6 +10,8 @@
 -- takes the warning's ink (past a subject's hard limit, the danger's), on
 -- whichever line it is, and the count says which line is over.
 
+local motion = require("@self/motion")
+
 local locale = require("@self/locale")
 local control = require("@self/control")
 local field = require("@self/field")
@@ -154,7 +156,7 @@ return ui.component(function(props: Props): Node
 		focused = focused,
 		hovered = hovered,
 		error = props.error,
-		h = ui.tween(height, { duration = 160, ease = "out(3)" }),
+		h = motion.resize(height, { duration = 160, ease = "out(3)" }),
 		py = "$nia.space.tight",
 		items = "stretch",
 		relative = true,

@@ -8,6 +8,8 @@
 --   { label = "Commit and push", icon = "arrow-up", shortcut = "cmd+shift+enter", on_click = … },
 --   { label = "Amend last commit", on_click = … } } }`
 
+local motion = require("@self/motion")
+
 local Button = require("@self/button")
 local Icon = require("@self/icon")
 local Menu = require("@self/menu")
@@ -84,7 +86,7 @@ return ui.component(function(props: Props): Node
 			open:toggle()
 		end,
 		ui.div {
-			rotate = ui.spring(open, { from = 0, to = 180, stiffness = 380, damping = 30 }),
+			rotate = motion.spring(open, { from = 0, to = 180, stiffness = 380, damping = 30 }),
 			Icon { name = "alt-arrow-down", size = 14 },
 		},
 	}

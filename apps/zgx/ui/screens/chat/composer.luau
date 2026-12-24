@@ -1711,11 +1711,11 @@ local function Composer(): Node
 				provide = { session = session_id },
 				w_full = true,
 				pointer_events = "auto",
-				max_w = ui.spring(
+				max_w = motion.spring(
 					ui.computed(function(): number
 						return prefs.conversation_measure()
 					end),
-					DOCK
+					DOCK, "chat_composer_width"
 				),
 
 				-- Files carried over the composer itself: the chat's drop,

@@ -12,6 +12,8 @@
 -- never a fill or a shadow), and its corner mark (a radio's dot, or a
 -- check for several) fills.
 
+local motion = require("@self/motion")
+
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local Steps = require("@self/steps")
@@ -166,7 +168,7 @@ local Card = ui.component(function(props: { option: Option, on: () -> boolean, r
 				h = 6,
 				rounded = "$radius.full",
 				bg = "$nia.check.mark",
-				scale = ui.spring(ui.computed(function(): number
+				scale = motion.spring(ui.computed(function(): number
 					return if on() then 1 else 0
 				end), { stiffness = 520, damping = 26 }),
 			}

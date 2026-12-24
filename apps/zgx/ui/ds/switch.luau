@@ -13,7 +13,7 @@ local motion = require("@self/motion")
 
 local W, H, KNOB, INSET = 40, 24, 18, 3
 
-return function(props: Props): Node
+return ui.component(function(props: Props): Node
 	local value = props.value
 	local function flip()
 		value:toggle()
@@ -45,7 +45,7 @@ return function(props: Props): Node
 		-- The knob's box: it is placed in the track, whatever is around it.
 		relative = true,
 		rounded = "$radius.full",
-		bg = ui.tween(value, { from = "$nia.switch.track", to = "$nia.switch.on", duration = 180 }),
+		bg = ui.tween(value, { from = "$nia.switch.track", to = "$nia.switch.on", duration = 120 }),
 		ui.div {
 			-- (Its place, for a test: it travels by `x`.)
 			id = "switch-knob",
@@ -60,4 +60,4 @@ return function(props: Props): Node
 			x = motion.spring(value, { from = 0, to = W - KNOB - INSET * 2, stiffness = 420, damping = 30 }),
 		},
 	}
-end
+end)
