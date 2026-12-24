@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Nia · 桌面配色索引</title>
+<style>
+:root{--ink:#1b252a;--dim:#596572;--bg:#fff;--panel:#f3f5f6;--line:#dce2e5;--brand:#00675d;--mark:#d8efea;--accent:#008675}
+@media(prefers-color-scheme:dark){:root{--ink:#eff2f2;--dim:#b3c1c6;--bg:#192023;--panel:#13191b;--line:#354147;--brand:#8ce0d0;--mark:#153e39;--accent:#63b9ab}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,"PingFang SC",sans-serif}
+button,input,select{color:inherit;font:inherit;background:transparent;border:0;border-radius:6px;min-height:36px;padding:6px 11px}
+input,select{background:var(--bg);border:1px solid var(--line);width:100%}
+button,select,summary{cursor:pointer}button{transition:background-color .15s,color .15s}
+button:hover,summary:hover{color:var(--brand);background:var(--panel)}button:active{background:var(--mark)}
+button[aria-pressed=true],aside .chosen{color:var(--brand);background:var(--mark);font-weight:650}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1,h2,p{margin:0}h1{font-size:18px;letter-spacing:-.3px}h2{font-size:21px;line-height:1.35;overflow-wrap:anywhere}
+code,.count,.value{font:12.5px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}
+small,p,summary,.count{font-size:13px;color:var(--dim)}
+header,nav,.title,.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{padding:13px 24px;border-bottom:1px solid var(--line);gap:16px 36px}
+header .tools{margin-left:auto}nav{gap:3px}
+#app{display:grid;grid-template-rows:auto 1fr;height:100dvh}
+main{display:grid;grid-template-columns:286px minmax(0,1fr);min-height:0}
+aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;gap:10px;padding:18px 12px 0}
+#list{overflow:auto;min-height:0;padding:3px 2px 20px}
+aside button{display:flex;align-items:center;width:100%;justify-content:space-between;gap:8px;text-align:left;min-height:40px;overflow-wrap:anywhere}
+aside button:hover{background:var(--bg)}
+#count{padding:0 9px;font-size:12px}
+article{overflow:auto;padding:28px clamp(19px,3vw,52px) 48px;min-width:0}
+article>div{max-width:1280px;margin:auto}
+.title{justify-content:space-between;margin-bottom:10px}
+h3{font-size:14px;font-weight:600;margin:23px 0 6px}
+p{max-width:78ch;margin:6px 0}
+.small-link,.role{padding:3px 0;min-height:28px;color:var(--brand);text-align:left;overflow-wrap:anywhere}
+.small-link:hover,.role:hover{text-decoration:underline;background:none}
+.links{display:flex;flex-wrap:wrap;gap:3px 15px}
+.scroller{overflow:auto;margin-top:20px}
+table{border-collapse:collapse;width:100%;text-align:left}
+th,td{padding:12px 12px 12px 0;vertical-align:top;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{font-size:12px;font-weight:550;color:var(--dim)}
+th:last-child,td:last-child{padding-right:0}
+td:first-child{max-width:310px}
+td small{display:block;margin-top:3px}
+td .role{font-size:13px;display:block}
+td .lines{font-size:12px;overflow-wrap:anywhere;color:var(--dim)}
+.value{min-width:118px;white-space:nowrap;display:flex;align-items:center;gap:8px}
+.chip{display:inline-block;flex:none;height:24px;width:24px;border-radius:6px;box-shadow:inset 0 0 0 1px #80808055}
+.chip i{display:block;width:100%;height:100%;border-radius:inherit;box-shadow:inherit}
+.mark{color:var(--brand)}
+.use{font-size:13px;color:var(--dim);max-width:30em}
+.use b{color:var(--ink);font-weight:500}
+.hint{margin-top:28px;border-top:1px solid var(--line);padding-top:12px}
+summary{width:fit-content;padding:3px 0}
+aside details{padding:0 9px}
+#empty{padding:16px}
+[hidden]{display:none!important}
+@media(max-width:1020px){main{grid-template-columns:238px minmax(0,1fr)}header{padding:10px 16px;gap:12px}article{padding:24px 17px}td{padding-right:7px}.value{font-size:11px;gap:4px;min-width:95px}.chip{width:18px;height:18px}}
+@media(max-width:820px){#app{height:auto}main{display:block}#list{max-height:170px;padding-bottom:3px}aside{padding:12px;border-right:0;border-bottom:1px solid var(--line);gap:6px}header .tools{margin-left:0}header{gap:6px 15px}button{min-height:40px}nav{order:3;width:100%}article{padding:20px 14px}h2{font-size:18px}table,tbody{display:block}thead{display:none}tr{display:grid;grid-template-columns:1fr 1fr;padding:11px 0;gap:5px;border-bottom:1px solid var(--line)}td{border:0;padding:0}td:first-child,td:last-child{grid-column:1/-1;max-width:none}.value{font-size:12px}.value:before{content:attr(data-mode);color:var(--dim);font-size:11px}.chip{height:20px;width:20px}.role,.small-link{min-height:36px}th{display:none}}
+</style>
+<div id="app">
+<header>
+<h1>Nia · 配色索引</h1>
+<nav id="tabs" aria-label="索引类型"></nav>
+<div class="tools" id="materials" role="group" aria-label="材质"></div>
+</header>
+<main>
+<aside>
+<input type="search" id="query" placeholder="查找模块或颜色" aria-label="查找">
+<select id="filter" aria-label="筛选"></select>
+<small id="count" aria-live="polite"></small>
+<div id="list"></div>
+</aside>
+<article id="readout"><div id="detail">运行 theme_usage.py --html 生成本地配色索引。</div></article>
+</main>
+</div>
+<script id="payload" type="application/json">/*DATA*/</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+if ($("payload").textContent.startsWith("{")) {
+const data = JSON.parse($("payload").textContent);
+const {files, colors, platforms, palette} = data;
+const entries = Object.entries, keys = Object.keys;
+const esc = s => String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const code = v => "<code>"+esc(v)+"</code>";
+const row = cells => "<tr>"+cells.map(c=>"<td>"+c+"</td>").join("")+"</tr>";
+function table(head,rows){
+  if(!rows.length) return "";
+  return '<div class="scroller"><table><thead><tr>'+head.map(h=>"<th>"+h+"</th>").join("")+
+    "</tr></thead><tbody>"+rows.join("")+"</tbody></table></div>";
+}
+const scenes = {
+  "窗口与面板":[
+    ["窗口、标题栏与间隙","nia.window","background"],
+    ["设置左栏和右侧内容区","nia.pane.solid","nia.pane.tint"],
+    ["聊天侧栏","nia.sidebar.solid","nia.sidebar.tint"],
+    ["会话页、右侧工具面板","nia.pane.solid","nia.pane.tint"],
+    ["分屏 · 焦点","nia.pane.active","nia.pane.active_tint"],["分屏 · 其余","nia.pane.inactive","nia.pane.inactive_tint"],
+    ["面板边缘","nia.inset.edge"],["设置分组","nia.group.solid","nia.group.tint"],
+    ["设置分隔线","nia.group.rule"],["侧栏选中行","nia.selected.flat.bg"],
+    ["分段选中块","nia.segmented.thumb"],["消息输入区","nia.composer.solid","nia.composer.tint"]],
+  "弹窗与菜单":[
+    ["模态遮罩 · zgx","backdrop"],["对话框与抽屉","nia.dialog.solid","nia.dialog.tint"],
+    ["对话框阴影","nia.dialog.shadow"],["菜单、悬浮预览与通知","nia.menu.solid","nia.menu.tint"],
+    ["菜单阴影","nia.menu.shadow"],["面板边线","border"],["菜单选项选中","nia.menu.selected"],
+    ["命令面板","nia.palette.solid","nia.palette.tint"],["浮动工具栏","nia.menu.solid","nia.island.tint"],
+    ["框架提示与网页标注","popover.bg"],["地址栏联动建议","nia.menu.solid"]],
+  "表单与校验":[
+    ["普通输入、选择框","nia.field.bg","nia.field.glass"],
+    ["悬停","nia.field.hover","nia.field.glass_hover"],["边线","nia.field.edge"],["悬停边线","nia.field.edge_hover"],
+    ["聚焦边线","nia.field.edge_focus"],["错误边线","nia.field.edge_error"],["聚焦外环","nia.focus.ring"],
+    ["输入错误外环","nia.focus.error"],["输入文字","text.primary"],["占位文字","nia.field.placeholder"],
+    ["设置说明","text.tertiary"],["错误提示","nia.tone.danger.ink"],["字体选择和配对码输入","nia.field.control"],["操作下拉按钮","nia.secondary.bg"],
+    ["复选框底","nia.check.bg"],["复选标记","nia.check.mark"],["开关轨道","nia.switch.track"],["开关开启","nia.switch.on"]],
+  "按钮与选择":[
+    ["主按钮","nia.primary.bg"],["主按钮文字","nia.primary.text"],["主按钮悬停","nia.primary.hover"],
+    ["次按钮","nia.secondary.bg"],["次按钮悬停","nia.secondary.hover"],["次按钮按下","nia.secondary.active"],
+    ["危险按钮","nia.destructive.bg"],["危险按钮文字","nia.destructive.text"],["强调色","accent"],["强调色上的文字","accent.text"],
+    ["选中底色","nia.selected.bg"],["文本选择","selection"],["通用悬停","hover"],["通用按下","pressed"]],
+  "文字与状态":[
+    ["正文","text.primary"],["次要文字","text.secondary"],["弱化文字","text.tertiary"],["禁用文字","text.disabled"],
+    ...["neutral","info","success","warning","danger","accent"].flatMap(t=>["ink","wash","edge"].map(a=>[t+" / "+a,"nia.tone."+t+"."+a]))],
+  "图表":keys(colors).filter(k=>k.startsWith("nia.visual.series.")).map(k=>["",k]),
+  "代码与终端":keys(colors).filter(k=>/^(nia\.syntax\.|terminal\.|nia\.terminal\.)/.test(k)).map(k=>["",k])
+};
+const notes={
+ "窗口与面板":"面板默认沿用 nia.inset.bg 的混色。指定 pane 可独立设置内容面板和侧栏。指定 group 可单独调整设置分组和卡片。",
+ "弹窗与菜单":"未指定 popup 时沿用原主题。设定后，对话框、命令面板和菜单分别使用 90%、82%、68% 的玻璃染色。模态遮罩由 zgx 的 backdrop 绘制。",
+ "表单与校验":"输入框、选择器和可搜索的表单下拉共用 field。操作下拉保留按钮色。错误边线优先于焦点和悬停。",
+ "按钮与选择":"主按钮以正文色为起点，强调色另有前景。按钮的文字与背景应当成对使用，避免拿窗口玻璃颜色充当按钮文字。",
+ "文字与状态":"同一状态的文字、底色和边线各有用途。设置说明使用弱化文字，玻璃会降低局部对比度。表单帮助和错误信息需要单独验读。",
+ "图表":"首色来自强调色，另外五色从六种色系中选取。编辑终端和图表时各自独立。",
+ "代码与终端":"终端前景与光标会按终端背景校正。调色输入从 1 编号，终端输出从 0 编号。syntax.12 暂时保留，界面没有对应高亮。"
+};
+const modes=["使用场景","按文件查","按颜色查","其他渲染层"];
+const groupNames={"ds/forms":"表单与按钮","ds/popups":"弹窗与菜单","ds/other":"其他基础组件","screens/settings":"设置","screens/shell":"窗口与导航","screens/panel":"右侧面板","screens/chat":"对话","screens/bots":"Bot","screens/plugins":"插件页","screens/onboarding":"引导","screens/themes":"主题","screens/files":"文件","screens/templates":"模板页",account:"账户",window:"窗口入口"};
+const named = k => groupNames[k] ? groupNames[k]+" · "+k : k;
+const labels = {background:"窗口",shell:"框架",card:"卡片基色",raised:"层次混合色",pane:"内容面板",group:"分组卡片",popup:"弹出层",field:"表单填充",info:"信息提示",text:"正文",muted:"次要文字",faint:"弱化文字",accent:"强调色",danger:"危险",warning:"警告",success:"成功",terminal:"终端背景"};
+const syntax=["注释","关键字","字符串","数字","类型","函数","属性","变量","标点","标签","属性名","预留"];
+const ansi=["黑","红","绿","黄","蓝","洋红","青","白"];
+function inputs(k){
+  const [group,id]=k.split(".");
+  const label=labels[k] || (group==="series" ? ["青绿","琥珀","玫红","紫罗兰","黄绿","天蓝"][id-1] : group==="syntax" ? syntax[id-1] : (id>8?"亮":"")+ansi[(id-1)%8]);
+  return label+" · "+k;
+}
+const clean = k => k.replace(/^ui\//,"").replace(/\.luau$/,"");
+const index = {};
+for(const [file,record] of entries(files)){
+  for(const [name,lines] of entries(record.refs)) (index[name]??={})[file]=lines;
+}
+const allRoles = [...new Set([...keys(colors),...keys(index)])].sort();
+let tab=0, glass=false, selected="", filter="", query="";
+const mode = k => k+(glass?".glass":".solid");
+const values = (key,scheme)=>colors[key]?.[mode(scheme)] || [palette[key] || (key.startsWith("#")?key:""),[]];
+function button(title,attr,value,cls="",more=""){
+  return '<button type="button" '+attr+'="'+esc(value)+'" class="'+cls+'">'+esc(title)+more+"</button>";
+}
+function chip(name, scheme){
+  const v=values(name,scheme)[0];
+  if(!v) return "—";
+  const hex=v.slice(0,7)+(v.slice(7)==="ff"?"":v.slice(7));
+  const base=scheme==="light"?"#f6f6f7":"#0e0e10";
+  return '<span class="value" data-mode="'+(scheme==="light"?"浅":"深")+'"><span class="chip" style="background:'+base+'"><i style="background:'+esc(v)+'"></i></span>'+esc(hex.toUpperCase())+"</span>";
+}
+function effects(name){
+  const a=values(name,"light")[1].join(" · "), b=values(name,"dark")[1].join(" · ");
+  if(!colors[name]) return name.includes("*")?"动态引用":"固定值";
+  if(!a&&!b) return "未观察到变化";
+  return '<div class="use">'+(a===b?esc(a):"<b>浅</b> "+esc(a||"—")+"<br><b>深</b> "+esc(b||"—"))+"</div>";
+}
+function roles(items){
+  return table(["用途 / 颜色名","浅色","深色","哪些参数会改变它"],items.map(([title,name,lines])=>row([
+    esc(title)+button(name,"data-role",name,"role")+(lines?'<span class="lines">L'+lines.join(", ")+"</span>":""),
+    chip(name,"light"),chip(name,"dark"),effects(name)])));
+}
+function fileLink(file){return button(clean(file),"data-file",file,"small-link")}
+function usageList(refs){
+  return table(["文件 · 相对 apps/zgx","出现行"],entries(refs).map(([k,v])=>row([fileLink(k),code(v.join(", "))])));
+}
+function detail(){
+  const k=selected;
+  if(!k && tab===2 && filter==="syntax.12")return "<p>语法色第 12 项为预留项，目前没有对应的高亮颜色。</p>";
+  if(!k) return '<p id="empty">没有匹配的条目。可清空搜索或切换筛选。</p>';
+  if(tab===0){
+    return "<h2>"+esc(k)+"</h2><p>"+esc(notes[k])+"</p><p>点击颜色名反查文件。色块展示默认配色，参数列表包含对比度校正引起的间接变化。</p>"+
+      roles(scenes[k].map(([label,a,b])=>[label,glass&&b?b:a]));
+  }
+  if(tab===1){
+    const {refs,via}=files[k];
+    const links=entries(via).filter(([c])=>files["ui/ds/"+c+".luau"]).map(([c,v])=>
+      button(c+" · L"+v[0],"data-file","ui/ds/"+c+".luau","small-link"));
+    return "<h2>"+esc(clean(k))+"</h2><p>"+esc("apps/zgx/"+k)+"</p>"+
+      (links.length?'<h3>引用的设计系统模块</h3><div class="links">'+links.join("")+"</div>":"")+
+      (keys(refs).length?roles(entries(refs).map(([name,lines])=>["",name,lines])):"<p>没有直接匹配的颜色。请查看所调用的组件、父级继承和运行时数据。</p>");
+  }
+  if(tab===2){
+    const refs=index[k]||{};
+    const dynamic=k.includes("*");
+    const matching=dynamic?[...keys(colors),...keys(palette)].filter(name=>{
+      const parts=k.split("."),target=name.split(".");
+      return parts.length===target.length&&parts.every((v,i)=>v==="*"||v===target[i]);
+    }):[];
+    return "<h2>"+esc(k)+"</h2>"+(dynamic?"<p>按路径匹配的候选值，取决于运行时参数。</p>":"")+
+      roles((dynamic?matching:[k]).map(n=>["",n]))+
+      "<h3>直接引用 · "+keys(refs).length+" 个文件</h3>"+
+      (keys(refs).length?usageList(refs):"<p>无静态直接引用。仍可能被别名、动态路径或框架读取。</p>");
+  }
+  return "<h2>"+esc(k)+"</h2><p>这些渲染层有独立的颜色来源。这里只列静态检索候选，行号相对仓库中的文件。</p>"+
+    table(["引用","出现行"],entries(platforms[k]).map(([n,ls])=>row([n==="literal"?"固定色值或颜色构造":code(n),code(ls.join(", "))])));
+}
+function filters(){
+  const sections=[...new Set(Object.values(files).map(f=>f.section))].sort();
+  const opts=[[],sections.map(s=>[s,named(s)]),[["still","未观察到变化"],...data.keys.map(s=>[s,inputs(s)])],
+    ["apps/zgx","apps/android","apps/ios","crates/mobile"].map(s=>[s,s])][tab];
+  $("filter").hidden=!opts.length;
+  $("filter").innerHTML=[["",["","全部目录","全部调色参数","全部平台"][tab]],...opts].map(([value,title])=>
+    '<option value="'+esc(value)+'">'+esc(title)+"</option>").join("");
+  $("filter").value=filter;
+  $("query").placeholder=["查找场景或颜色名","文件、组件或颜色名","颜色名或十六进制值","文件或颜色引用"][tab];
+}
+function match(k){
+  if(tab===1&&filter&&files[k].section!==filter)return false;
+  if(tab===2&&filter){
+    if(!colors[k])return false;
+    const changed=[...values(k,"light")[1],...values(k,"dark")[1]];
+    if(filter==="still"?changed.length:!changed.includes(filter))return false;
+  }
+  if(tab===3&&!k.startsWith(filter))return false;
+  if(!query)return true;
+  const text=tab===0?scenes[k].flat():tab===1?[...keys(files[k].refs),...keys(files[k].via)]:
+    tab===2?[values(k,"light")[0],values(k,"dark")[0]]:keys(platforms[k]);
+  return [k,...text].join(" ").toLowerCase().includes(query);
+}
+function render(){
+  $("tabs").innerHTML=modes.map((title,i)=>button(title,"data-tab",i)).join("");
+  $("materials").hidden=tab===3;
+  $("materials").innerHTML=["实体","毛玻璃"].map((title,i)=>button(title,"data-glass",i)).join("");
+  for(const b of document.querySelectorAll("[data-tab],[data-glass]")) b.setAttribute("aria-pressed",String("tab" in b.dataset?+b.dataset.tab===tab:+b.dataset.glass===Number(glass)));
+  const found=[keys(scenes),keys(files),allRoles,keys(platforms)][tab].filter(match);
+  if(!found.includes(selected)) selected=found[0]||"";
+  $("count").textContent=found.length+[" 个场景"," 个文件 · 右侧为引用种类数"," 个颜色或表达式 · 右侧为文件数"," 个文件"][tab];
+  $("list").innerHTML=found.map(k=>{
+    const n=tab===1?keys(files[k].refs).length:tab===2?keys(index[k]||{}).length:"";
+    return button(tab===1?clean(k):k,"data-key",k,k===selected?"chosen":"",'<span class="count">'+n+"</span>");
+  }).join("");
+  $("detail").innerHTML=detail()+'<div class="hint"><details><summary>数据范围与读法</summary>'+
+    "<p>静态扫描 "+keys(files).length+" 份 Luau 源码。显示直接引用、动态模式和相关组件，不把引用行数等同于运行次数。模板和插件沿用默认 Nia 主题作为比较基准。</p>"+
+    "<p>使用 zgx 离屏加载默认浅色和深色主题、窗口覆盖与全局强调色。依次将 "+data.keys.length+" 项参数替换为 "+data.samples.join(" 和 ")+"。变化可能由对比度校正间接引起，未观察到变化也不代表永远固定。</p>"+
+    "<p>八位色值的末两位为透明度。色块叠在对应窗口底色上，未合成桌面、模糊与壁纸。场景页按材质切换引用，源码页并列所有分支。当前采样不包含系统强制不透明及单个节点的局部覆盖。</p></details></div>";
+  $("readout").scrollTop=0;
+}
+function go(to,key=""){
+  tab=to;selected=key;query=filter=$("query").value="";filters();render();
+  $("list").scrollTop=0;
+  const b=$("list").querySelector(".chosen");
+  if(b)$("list").scrollTop+=b.getBoundingClientRect().top-$("list").getBoundingClientRect().top;
+}
+document.addEventListener("click",event=>{
+  const d=event.target.closest("button")?.dataset;
+  if(!d)return;
+  if("tab" in d)go(+d.tab);
+  if("glass" in d){glass=Boolean(+d.glass);render()}
+  if(d.key){
+    selected=d.key;render();
+    $("list").querySelector(".chosen")?.focus({preventScroll:true});
+  }
+  if(d.file)go(1,d.file);
+  if(d.role)go(2,d.role);
+});
+$("query").oninput=e=>{query=e.target.value.toLowerCase().trim().replace(/^\$/,"");render();$("list").scrollTop=0};
+$("filter").onchange=e=>{filter=e.target.value;render();$("list").scrollTop=0};
+go(0);
+}
+</script>
+</html>

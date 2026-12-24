@@ -10,13 +10,13 @@
 
 3 个文件，31 行。
 
-- [apps/zgx/ui/ds/palettes.luau](../../../apps/zgx/ui/ds/palettes.luau#L116)　116
+- [apps/zgx/ui/ds/palettes.luau](../../../apps/zgx/ui/ds/palettes.luau#L125)　125
 - [apps/zgx/src/mermaid.rs](../../../apps/zgx/src/mermaid.rs#L108)　108, 109, 180, 460
 - [apps/zgx/src/plugins/host_bar.rs](../../../apps/zgx/src/plugins/host_bar.rs#L259)　259, 260, 262, 263, 264, 265, 267, 268, 269, 270, 271, 272, 276, 277, 279, 280, 281, 282, 284, 285, 286, 287, 288, 289, 356, 526
 
 ## 桌面组件、插件、脚本与着色器（需逐项判断）
 
-14 个文件，32 行。
+15 个文件，33 行。
 
 - [apps/zgx/ui/ds/avatar.luau](../../../apps/zgx/ui/ds/avatar.luau#L18)　18
 - [apps/zgx/ui/ds/badge.luau](../../../apps/zgx/ui/ds/badge.luau#L266)　266
@@ -31,7 +31,8 @@
 - [apps/zgx/ui/screens/panel/annotate_script.luau](../../../apps/zgx/ui/screens/panel/annotate_script.luau#L36)　36
 - [apps/zgx/ui/screens/shell/project_editor.luau](../../../apps/zgx/ui/screens/shell/project_editor.luau#L375)　375
 - [apps/zgx/ui/screens/shell/updates.luau](../../../apps/zgx/ui/screens/shell/updates.luau#L838)　838, 868
-- [apps/zgx/ui/screens/themes/editor.luau](../../../apps/zgx/ui/screens/themes/editor.luau#L75)　75
+- [apps/zgx/ui/screens/themes/editor.luau](../../../apps/zgx/ui/screens/themes/editor.luau#L127)　127
+- [apps/zgx/ui/screens/themes/smart.luau](../../../apps/zgx/ui/screens/themes/smart.luau#L4)　4
 
 ## 移动端基础色板及终端色表
 
@@ -98,9 +99,9 @@
 - [apps/zgx/ui/ds/date_picker.luau](../../../apps/zgx/ui/ds/date_picker.luau#L277)　277
 - [apps/zgx/ui/ds/delegation.luau](../../../apps/zgx/ui/ds/delegation.luau#L134)　134, 265, 267, 268
 - [apps/zgx/ui/ds/dialog.luau](../../../apps/zgx/ui/ds/dialog.luau#L149)　149
-- [apps/zgx/ui/ds/dropdown.luau](../../../apps/zgx/ui/ds/dropdown.luau#L378)　378, 398, 1404, 1481, 1489, 1854
+- [apps/zgx/ui/ds/dropdown.luau](../../../apps/zgx/ui/ds/dropdown.luau#L378)　378, 398, 1410, 1487, 1495, 1860
 - [apps/zgx/ui/ds/emoji_picker.luau](../../../apps/zgx/ui/ds/emoji_picker.luau#L284)　284, 399, 439, 488
-- [apps/zgx/ui/ds/field.luau](../../../apps/zgx/ui/ds/field.luau#L279)　279
+- [apps/zgx/ui/ds/field.luau](../../../apps/zgx/ui/ds/field.luau#L286)　286
 - [apps/zgx/ui/ds/file_tree.luau](../../../apps/zgx/ui/ds/file_tree.luau#L2264)　2264, 2840
 - [apps/zgx/ui/ds/file_viewer.luau](../../../apps/zgx/ui/ds/file_viewer.luau#L893)　893, 1274, 1398
 - [apps/zgx/ui/ds/git.luau](../../../apps/zgx/ui/ds/git.luau#L614)　614, 1085, 1087
@@ -113,7 +114,7 @@
 - [apps/zgx/ui/ds/menu.luau](../../../apps/zgx/ui/ds/menu.luau#L147)　147, 208
 - [apps/zgx/ui/ds/mermaid.luau](../../../apps/zgx/ui/ds/mermaid.luau#L288)　288
 - [apps/zgx/ui/ds/model_picker.luau](../../../apps/zgx/ui/ds/model_picker.luau#L364)　364, 511, 664
-- [apps/zgx/ui/ds/select.luau](../../../apps/zgx/ui/ds/select.luau#L131)　131, 137
+- [apps/zgx/ui/ds/select.luau](../../../apps/zgx/ui/ds/select.luau#L130)　130, 135
 - [apps/zgx/ui/ds/session_lanes.luau](../../../apps/zgx/ui/ds/session_lanes.luau#L85)　85, 133, 274, 349
 - [apps/zgx/ui/ds/settings.luau](../../../apps/zgx/ui/ds/settings.luau#L269)　269, 720, 835
 - [apps/zgx/ui/ds/sidebar.luau](../../../apps/zgx/ui/ds/sidebar.luau#L1085)　1085, 1417, 3649
@@ -130,7 +131,7 @@
 - [apps/zgx/ui/screens/panel/home.luau](../../../apps/zgx/ui/screens/panel/home.luau#L653)　653
 - [apps/zgx/ui/screens/settings/pairing_code.luau](../../../apps/zgx/ui/screens/settings/pairing_code.luau#L228)　228, 230, 231, 232
 - [apps/zgx/ui/screens/settings/search.luau](../../../apps/zgx/ui/screens/settings/search.luau#L376)　376
-- [apps/zgx/ui/screens/shell/page.luau](../../../apps/zgx/ui/screens/shell/page.luau#L214)　214, 1685
+- [apps/zgx/ui/screens/shell/page.luau](../../../apps/zgx/ui/screens/shell/page.luau#L216)　216, 1685
 - [apps/zgx/ui/screens/shell/project_editor.luau](../../../apps/zgx/ui/screens/shell/project_editor.luau#L363)　363, 366
 - [apps/zgx/ui/screens/shell/session_tabs.luau](../../../apps/zgx/ui/screens/shell/session_tabs.luau#L376)　376, 545, 674
 - [apps/zgx/ui/screens/shell/updates.luau](../../../apps/zgx/ui/screens/shell/updates.luau#L435)　435, 437, 438, 918
@@ -145,5 +146,5 @@
 
 2 个文件，71 行。
 
-- [apps/zgx/ui/ds/tokens.luau](../../../apps/zgx/ui/ds/tokens.luau#L11)　11, 114, 117, 124, 125, 185, 224, 225, 322, 323, 324, 325, 326, 327, 374, 375, 376, 377, 378, 379, 380, 406, 456, 465, 538, 591, 599, 601, 602, 603, 604, 605, 682, 686, 737, 738, 739
-- [apps/zgx/ui/templates/nia-v2/ds/tokens.luau](../../../apps/zgx/ui/templates/nia-v2/ds/tokens.luau#L11)　11, 61, 64, 71, 72, 130, 169, 170, 267, 268, 269, 270, 271, 272, 319, 320, 321, 322, 323, 324, 325, 351, 401, 410, 477, 522, 530, 532, 533, 534, 535, 536, 613, 617
+- [apps/zgx/ui/ds/tokens.luau](../../../apps/zgx/ui/ds/tokens.luau#L11)　11, 120, 123, 130, 131, 192, 231, 232, 329, 330, 331, 332, 333, 334, 381, 382, 383, 384, 385, 386, 387, 413, 463, 472, 550, 609, 617, 619, 620, 621, 622, 623, 700, 704, 755, 756, 757
+- [apps/zgx/ui/templates/nia-v2/ds/tokens.luau](../../../apps/zgx/ui/templates/nia-v2/ds/tokens.luau#L11)　11, 61, 64, 71, 72, 131, 170, 171, 268, 269, 270, 271, 272, 273, 320, 321, 322, 323, 324, 325, 326, 352, 402, 411, 484, 541, 549, 551, 552, 553, 554, 555, 632, 636
