@@ -258,7 +258,7 @@ pub fn rotate_home_chat(
             .collect();
         let packet = handover_packet(&bot, &files, &home, &soul, &memory, &open);
         deps.doc_host
-            .queue_message_with_behavior(&new_id, &packet, Vec::new(), false)?;
+            .queue_bot_notice(&new_id, &packet)?;
     }
 
     // Switch ownership first, then archive the old chat: a crash between the

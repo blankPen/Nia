@@ -286,7 +286,17 @@ impl BotFiles {
                 std::fs::create_dir_all(dir).map_err(io_error("create", dir))?;
             }
             if path.exists() {
-                continue;
+                // Refresh only the exact, unedited pre-frontdesk skill.
+                // People may customize either copy independently.
+                use sha2::{Digest, Sha256};
+                const OLD_GUIDE: &str =
+                    "38115f6747bb8bc7e82ce4925c055ff87613c5b407261711f071d9f27eb3bd38";
+                if path == self.agent_guide_path()
+                    || !std::fs::read(&path)
+                        .is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == OLD_GUIDE)
+                {
+                    continue;
+                }
             }
             let body = if path == self.agent_guide_path() {
                 agent_guide_template()
@@ -673,6 +683,22 @@ mod tests {
         let agents = std::fs::read_to_string(files.agent_guide_path()).unwrap();
         assert!(agents.contains("SOUL.md"), "{agents}");
         assert!(agents.contains("MEMORY.md"), "{agents}");
+    }
+
+    #[test]
+    fn a_personalized_guide_is_preserved_on_refresh() {
+        let (_dir, files) = scratch();
+        std::fs::write(files.skill_path(), "my custom rules").unwrap();
+        files.write_bot_guide().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(files.skill_path()).unwrap(),
+            "my custom rules"
+        );
+        assert!(
+            std::fs::read_to_string(files.claude_skill_path())
+                .unwrap()
+                .contains("bot_board")
+        );
     }
 
     #[test]

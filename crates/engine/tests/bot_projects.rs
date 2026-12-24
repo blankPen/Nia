@@ -3,6 +3,9 @@
 //! person can change when it is missing.
 #![cfg(unix)]
 
+#[path = "support/bot_turn.rs"]
+mod bot_turn;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -280,7 +283,7 @@ async fn an_old_main_binding_says_what_is_missing_and_can_be_changed() {
         .unwrap();
     let bot_id = bot["id"].as_str().unwrap().to_owned();
     let home = bot["homeChatId"].as_str().unwrap().to_owned();
-    let agent = memory_client(agent_service(core.rpc_service(), home));
+    let agent = memory_client(agent_service(core.rpc_service(), home.clone()));
 
     // The list flags it as missing and names the branch the repo has.
     let rows = project_rows(&person, &bot_id).await;
@@ -298,12 +301,14 @@ async fn an_old_main_binding_says_what_is_missing_and_can_be_changed() {
 
     // Opening a ticket says which branch is missing, which ones exist, and
     // where to change it — not git's raw error.
+    let _turn = bot_turn::user_turn(&core, &home, "Keep the tests green").await;
     let error = agent
         .call(
             "CreateTicket",
             json!({
                 "botId": bot_id,
                 "title": "Keep the tests green",
+                "request": "Keep the tests green",
                 "brief": "The suite fails.",
                 "doneMeans": "The suite passes.",
             }),
@@ -342,6 +347,7 @@ async fn an_old_main_binding_says_what_is_missing_and_can_be_changed() {
             json!({
                 "botId": bot_id,
                 "title": "Keep the tests green",
+                "request": "Keep the tests green",
                 "brief": "The suite fails.",
                 "doneMeans": "The suite passes.",
             }),
@@ -389,7 +395,7 @@ async fn a_changed_base_branch_is_where_the_new_worktree_starts() {
         .unwrap();
     let bot_id = bot["id"].as_str().unwrap().to_owned();
     let home = bot["homeChatId"].as_str().unwrap().to_owned();
-    let agent = memory_client(agent_service(core.rpc_service(), home));
+    let agent = memory_client(agent_service(core.rpc_service(), home.clone()));
 
     // The person edits the project's base branch to release.
     person
@@ -408,12 +414,14 @@ async fn a_changed_base_branch_is_where_the_new_worktree_starts() {
         .await
         .unwrap();
 
+    let _turn = bot_turn::user_turn(&core, &home, "Ship the release work").await;
     let ticket: Value = agent
         .call(
             "CreateTicket",
             json!({
                 "botId": bot_id,
                 "title": "Ship the release work",
+                "request": "Ship the release work",
                 "brief": "Work on release.",
                 "doneMeans": "The work lands.",
             }),

@@ -114,7 +114,7 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
     let opening = crate::bot::prompt::opening_message(&bot, &files);
     if let Err(error) = deps
         .doc_host
-        .queue_message_with_behavior(&chat_id, &opening, Vec::new(), false)
+        .queue_bot_notice(&chat_id, &opening)
     {
         tracing::warn!(target: "nia::bot", bot = %bot.id, %error, "first message not queued");
     }

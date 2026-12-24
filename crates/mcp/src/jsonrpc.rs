@@ -150,6 +150,25 @@ pub fn cli_instructions(
     out
 }
 
+pub(crate) fn instructions_for_tools(tools: &Tools) -> std::borrow::Cow<'static, str> {
+    if tools.is_bot() {
+        let bridge = if tools.is_compact_bridge() {
+            "通过 nia_discover 查询工具格式，用 nia_call 调用 Nia 工具。"
+        } else {
+            ""
+        };
+        return format!("{bridge}你负责前台对话。根据最新 bot_board 直接答复，用 bot_ticket_create 派单、bot_ticket_steer 补充、bot_ticket_answer 回答。收到回执即回复，后台 worker 会主动回报。").into();
+    }
+    instructions_for_mode(
+        tools.waits_on_background(),
+        tools.side_chats_only(),
+        tools.delegation(),
+        &tools.external_server_names(),
+        tools.is_compact_bridge(),
+        tools.allows_external_pool_calls(),
+    )
+}
+
 /// Instructions for MCP `initialize` / `server/discover`: compact bridge
 /// instructions when `compact_bridge` is set, else full MCP instructions.
 pub(crate) fn instructions_for_mode(
@@ -461,14 +480,7 @@ pub(crate) async fn handle_request_with_context(
                         "name": "nia",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": instructions_for_mode(
-                        tools.waits_on_background(),
-                        tools.side_chats_only(),
-                        tools.delegation(),
-                        &tools.external_server_names(),
-                        tools.is_compact_bridge(),
-                        tools.allows_external_pool_calls(),
-                    ),
+                    "instructions": crate::jsonrpc::instructions_for_tools(&tools),
                 }),
             )
         }

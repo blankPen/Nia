@@ -44,7 +44,7 @@ pub async fn flush(store: &nia_bot::BotStore, channels: &ChannelHost, doc_host: 
                         && let Some(home) = bot.home_chat_id
                     {
                         let warning = format!("[Channel 投递失败] {} 已重试 {} 次仍未送达。错误：{}。请检查 Channel 凭据或网络。", message_kind, attempts, error);
-                        let _ = doc_host.queue_message_with_behavior(&home, &warning, Vec::new(), false);
+                        let _ = doc_host.queue_bot_notice(&home, &warning);
                     }
                 } else {
                     let delay = 30_u64.saturating_mul(2_u64.saturating_pow(attempts.min(5)));
