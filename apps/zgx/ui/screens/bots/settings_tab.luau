@@ -31,6 +31,18 @@ local name = ui.state("bots_tab_name", "")
 local soul = ui.state("bots_tab_soul", "")
 local harness = ui.state("bots_tab_harness", "")
 local model = ui.state("bots_tab_model", "")
+local runtime = ui.state("bots_tab_runtime", { slimClaude = false } :: any)
+-- Select writes the value before calling on_change. Remember the previous
+-- selection so re-selecting it preserves a custom model and reasoning level.
+local selected_harness = ""
+local selected_worker = "inherit"
+local runtime_editor = ui.state("bots_tab_runtime_editor", false)
+local slim = ui.state("bots_tab_slim", false)
+local home_model = ui.state("bots_tab_home_model", "")
+local home_effort = ui.state("bots_tab_home_effort", "default")
+local worker_agent = ui.state("bots_tab_worker_agent", "inherit")
+local worker_model = ui.state("bots_tab_worker_model", "")
+local worker_effort = ui.state("bots_tab_worker_effort", "default")
 local access = ui.state("bots_tab_access", "full-access")
 local sandbox = ui.state("bots_tab_sandbox", "workspace-write")
 local concurrency = ui.state("bots_tab_concurrency", 5)
@@ -80,6 +92,7 @@ local HARNESSES = {
 	{ value = "claude-code", label = "Claude Code" },
 	{ value = "codex", label = "Codex" },
 	{ value = "cursor", label = "Cursor" },
+	{ value = "pi", label = "Pi" },
 }
 
 local ACCESS = {
@@ -108,6 +121,7 @@ end
 -- its value.
 local function policy(): any
 	return {
+		runtime = runtime:get(),
 		maxConcurrentTickets = concurrency:get(),
 		maxOpenTickets = open_tickets:get(),
 		access = access:get(),
@@ -130,6 +144,8 @@ function M.load(bot_id: string)
 			soul:set("")
 			harness:set("")
 			model:set("")
+			runtime:set({ slimClaude = false })
+			runtime_editor:set(false)
 			memory_files:set(0)
 			memory_lines:set(0)
 			editing_soul:set(false)
@@ -163,8 +179,10 @@ function M.load(bot_id: string)
 			name:set(bot.name or "")
 			home:set(bot.homeChatId or "")
 			soul:set(bot.soulText or "")
-			harness:set(tostring(bot.harness or ""))
+			selected_harness = tostring(bot.harness or "")
+			harness:set(selected_harness)
 			model:set(bot.model or "")
+			runtime:set(p.runtime or { slimClaude = false })
 			access:set(p.access or "full-access")
 			sandbox:set(p.sandbox or "workspace-write")
 			concurrency:set(p.maxConcurrentTickets or 5)
@@ -926,6 +944,133 @@ local function channel_rows(): Node
 	})
 end
 
+local function edit_runtime()
+	local current = runtime:get()
+	local worker = current.worker or {}
+	ui.batch(function()
+		slim:set(current.slimClaude == true)
+		home_model:set(model:get())
+		home_effort:set(current.reasoning or "default")
+		selected_worker = worker.harness or "inherit"
+		worker_agent:set(selected_worker)
+		worker_model:set(worker.model or "")
+		worker_effort:set(worker.reasoning or "default")
+		runtime_editor:set(true)
+	end)
+end
+
+local function save_runtime()
+	if remote:get() or saving:get() then
+		return
+	end
+	local bot_id = id:get()
+	local front = home_model:get():match("^%s*(.-)%s*$") or ""
+	local back = worker_model:get():match("^%s*(.-)%s*$") or ""
+	local next_runtime: any = {
+		slimClaude = harness:get() == "claude-code" and slim:get(),
+		reasoning = if home_effort:get() == "default" then nil else home_effort:get(),
+	}
+	if worker_agent:get() ~= "inherit" then
+		next_runtime.worker = {
+			harness = worker_agent:get(),
+			model = if back == "" then nil else back,
+			reasoning = if worker_effort:get() == "default" then nil else worker_effort:get(),
+		}
+	end
+	local next_policy = policy()
+	next_policy.runtime = next_runtime
+	saving:set(true)
+	bots.call("UpdateBot", { botId = bot_id, model = front, policy = next_policy }):after(function()
+		saving:set(false)
+		if id:get() == bot_id then
+			model:set(front)
+			runtime:set(next_runtime)
+			runtime_editor:set(false)
+		end
+		bots.refresh()
+	end, function()
+		saving:set(false)
+		toast.show { title = ui.t("bots.settings.toast_save"):get(), tone = "danger" }
+	end)
+end
+
+local function model_fields(value: State<string>, effort: State<string>, label: string): Node
+	local options = {}
+	for _, level in { "default", "low", "medium", "high", "xhigh", "max" } do
+		table.insert(options, { value = level, label = ui.t("bots.settings.effort_" .. level):get() })
+	end
+	return ui.row {
+		gap = "$space.2",
+		w_full = true,
+		items = "end",
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			ds.TextField {
+				value = value,
+				label = label,
+				placeholder = ui.t("bots.settings.model_default"):get(),
+				w_full = true,
+			},
+		},
+		ds.Select {
+			value = effort,
+			label = ui.t("bots.settings.effort"):get(),
+			options = options,
+			w = 130,
+		},
+	}
+end
+
+local function runtime_dialog(): Node
+	local agents = { { value = "inherit", label = ui.t("bots.settings.worker_inherit"):get() } }
+	for _, option in HARNESSES do
+		table.insert(agents, option)
+	end
+	return ds.Dialog {
+		open = runtime_editor,
+		title = ui.t("bots.settings.runtime"):get(),
+		size = "md",
+		ui.column {
+			w_full = true,
+			gap = "$space.3",
+			model_fields(home_model, home_effort, ui.t("bots.settings.home_model"):get()),
+			ui.show(function(): boolean
+				return harness:get() == "claude-code"
+			end, ds.Settings.Row {
+				icon = "bot",
+				label = ui.t("bots.settings.slim"):get(),
+				description = ui.t("bots.settings.slim_hint"):get(),
+				control = ds.Switch { value = slim },
+			}),
+			ds.Select {
+				value = worker_agent,
+				options = agents,
+				label = ui.t("bots.settings.worker_agent"):get(),
+				w_full = true,
+				on_change = function(value: string)
+					if value == selected_worker then
+						return
+					end
+					selected_worker = value
+					worker_model:set("")
+					worker_effort:set("default")
+				end,
+			},
+			ui.show(function(): boolean
+				return worker_agent:get() ~= "inherit"
+			end, model_fields(worker_model, worker_effort, ui.t("bots.settings.worker_model"):get())),
+			ds.Text { ui.t("bots.settings.runtime_hint"):get(), style = "caption", tone = "secondary" },
+		},
+		confirm = {
+			label = ui.t("bots.settings.save"):get(),
+			busy = saving,
+			on_click = save_runtime,
+		},
+		cancel = ui.t("bots.settings.cancel"):get(),
+	}
+end
+
 local function agent_rows(): Node
 	return group(ui.t("bots.settings.group_agent"):get(), ui.column {
 		ds.Settings.Row {
@@ -945,9 +1090,25 @@ local function agent_rows(): Node
 				w = 170,
 				disabled = remote,
 				on_change = function(value: string)
-					harness:set(value)
+					if value == selected_harness then
+						return
+					end
+					selected_harness = value
+					model:set("")
+					runtime:set({ slimClaude = false, worker = runtime:get().worker })
 					save()
 				end,
+			},
+		},
+		ds.Settings.Row {
+			icon = "bot",
+			label = ui.t("bots.settings.roles"):get(),
+			description = ui.t("bots.settings.roles_hint"):get(),
+			control = ds.Button {
+				ui.t("bots.settings.runtime"):get(),
+				size = "sm",
+				disabled = remote,
+				on_click = edit_runtime,
 			},
 		},
 		ds.Settings.Row {
@@ -1232,6 +1393,7 @@ function M.view(bot_id: string): Node
 			cancel = ui.t("bots.settings.cancel"):get(),
 		},
 		avatar_dialog(),
+		runtime_dialog(),
 		channel_dialog(),
 	}
 end

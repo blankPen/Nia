@@ -2638,6 +2638,12 @@ async fn handle(
                 "external server gateway capability cannot access Nia pool endpoints",
             );
         }
+        if grant.origin.frontdesk_only {
+            return refusal(
+                StatusCode::FORBIDDEN,
+                "Bot tools cannot access external MCP servers",
+            );
+        }
         let path = request.uri().path().to_owned();
         return handle_pool(&inner, grant, &path, peer_pid, request).await;
     }

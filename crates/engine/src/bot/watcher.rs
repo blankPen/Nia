@@ -139,7 +139,13 @@ impl Evidence {
 ///
 /// The replay a subscribe returns is the chat's history — already handled by
 /// whoever restarted us — so only live events count.
-pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String, attempt_key: String) {
+pub fn spawn(
+    deps: BotDeps,
+    ticket_id: String,
+    chat_id: String,
+    attempt_key: String,
+    mut claimed_at: Option<std::time::Instant>,
+) {
     tokio::spawn(async move {
         let (replay, mut rx) = match deps.sessions.subscribe(&chat_id, 0) {
             Ok(subscription) => subscription,
@@ -153,7 +159,21 @@ pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String, attempt_key: Str
             }
         };
         let mut evidence = Evidence::default();
+        // A queue acknowledgement alone does not mean the harness has started.
+        // Recovering a watcher after a restart must not emit a second timing.
+        let mut observe_start = |event: &AgentEvent| {
+            if (matches!(
+                event,
+                AgentEvent::SessionStarted { .. } | AgentEvent::ToolCall { .. }
+            ) || matches!(event, AgentEvent::TextDelta { text } if !text.trim().is_empty()))
+                && let Some(started) = claimed_at.take()
+            {
+                tracing::debug!(target: "first_word", ticket = %ticket_id, chat = %chat_id,
+                    elapsed_ms = started.elapsed().as_millis() as u64, "bot.worker_started");
+            }
+        };
         for event in &replay {
+            observe_start(&event.event);
             evidence.observe(&event.event);
         }
         let mut last_seq = replay.last().map(|event| event.seq).unwrap_or(0);
@@ -188,6 +208,7 @@ pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String, attempt_key: Str
                             for missed in gap {
                                 if missed.seq <= last_seq { continue; }
                                 last_seq = missed.seq;
+                                observe_start(&missed.event);
                                 evidence.observe(&missed.event);
                                 match apply(&deps, &ticket_id, &chat_id, &attempt_key, &missed, &evidence) {
                                     Watched::Finished => { finished = true; break; }
@@ -221,6 +242,7 @@ pub fn spawn(deps: BotDeps, ticket_id: String, chat_id: String, attempt_key: Str
                         continue;
                     }
                     last_seq = event.seq;
+                    observe_start(&event.event);
                     evidence.observe(&event.event);
                     match apply(&deps, &ticket_id, &chat_id, &attempt_key, &event, &evidence) {
                         Watched::Finished => break,

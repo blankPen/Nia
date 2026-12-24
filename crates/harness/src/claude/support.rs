@@ -17,7 +17,23 @@ const HELP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// that never resumes, and the session it would otherwise leave behind is a
 /// file in the user's own `~/.claude/projects`.
 pub(super) fn accepts_no_session_persistence(exe: &Path) -> bool {
-    static PROBED: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+    flags(exe).no_session_persistence
+}
+
+/// A CLI with prompt snapshots otherwise keeps the old Bot instructions
+/// across a resume, even if the new process passes a different prompt.
+pub(super) fn accepts_prompt_snapshot(exe: &Path) -> bool {
+    flags(exe).prompt_snapshot
+}
+
+#[derive(Default, Copy, Clone)]
+struct Flags {
+    no_session_persistence: bool,
+    prompt_snapshot: bool,
+}
+
+fn flags(exe: &Path) -> Flags {
+    static PROBED: OnceLock<Mutex<HashMap<PathBuf, Flags>>> = OnceLock::new();
     let mut probed = PROBED
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -32,7 +48,7 @@ pub(super) fn accepts_no_session_persistence(exe: &Path) -> bool {
 
 /// The CLI's own help, read once. A CLI that will not print it (or does not
 /// exist) is taken not to know the option.
-fn probe_help(exe: &Path) -> bool {
+fn probe_help(exe: &Path) -> Flags {
     let mut child = match std::process::Command::new(exe)
         .arg("--help")
         .stdin(std::process::Stdio::null())
@@ -41,7 +57,7 @@ fn probe_help(exe: &Path) -> bool {
         .spawn()
     {
         Ok(child) => child,
-        Err(_) => return false,
+        Err(_) => return Flags::default(),
     };
     let reader = child.stdout.take().map(|mut out| {
         std::thread::spawn(move || {
@@ -65,9 +81,13 @@ fn probe_help(exe: &Path) -> bool {
             }
         }
     }
-    reader
+    let help = reader
         .and_then(|reader| reader.join().ok())
-        .is_some_and(|text| text.contains("--no-session-persistence"))
+        .unwrap_or_default();
+    Flags {
+        no_session_persistence: help.contains("--no-session-persistence"),
+        prompt_snapshot: help.contains("--system-prompt-snapshot"),
+    }
 }
 
 #[cfg(test)]
@@ -100,6 +120,16 @@ mod tests {
             "  --no-session-persistence   Don't save sessions to disk",
         );
         assert!(accepts_no_session_persistence(&cli));
+        assert!(!accepts_prompt_snapshot(&cli));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bot_snapshot_flag_is_detected_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_cli(dir.path(), "  --system-prompt-snapshot <on|off>");
+        assert!(accepts_prompt_snapshot(&cli));
+        assert!(!accepts_no_session_persistence(&cli));
     }
 
     #[cfg(unix)]

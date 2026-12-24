@@ -5042,11 +5042,16 @@ impl RpcService for EngineRpc {
                         bot.name = name.trim().to_owned();
                     }
                 }
-                if let Some(policy) = bot_section::<nia_proto::BotPolicy>(&params, "policy")? {
+                let old_home = bot.home_config();
+                if let Some(mut policy) = bot_section::<nia_proto::BotPolicy>(&params, "policy")? {
                     if policy.context_rotate_percent == 0 || policy.context_rotate_percent > 100 {
                         return Err(RpcError::Failed(
                             "policy.contextRotatePercent must be between 1 and 100".into(),
                         ));
+                    }
+                    // Older clients send the entire policy without runtime overrides.
+                    if params["policy"].get("runtime").is_none() {
+                        policy.runtime = bot.policy.runtime.clone();
                     }
                     bot.policy = policy;
                 }
@@ -5063,6 +5068,12 @@ impl RpcService for EngineRpc {
                     let parsed = nia_proto::HarnessId::from_slug(harness).ok_or_else(|| {
                         RpcError::Failed(format!("no such agent: {harness}"))
                     })?;
+                    if parsed != bot.harness {
+                        bot.model = None;
+                        if params["policy"].get("runtime").is_none() {
+                            bot.policy.runtime.reasoning = None;
+                        }
+                    }
                     bot.harness = parsed;
                 }
                 if let Some(model) = params.get("model").and_then(serde_json::Value::as_str) {
@@ -5082,6 +5093,34 @@ impl RpcService for EngineRpc {
                 store
                     .upsert_bot(&bot)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let home = bot.home_config();
+                if home != old_home
+                    && let Some(id) = bot.home_chat_id.as_deref()
+                {
+                    // The composer may have changed the live chat independently.
+                    // Only apply the fields that changed in the Bot settings.
+                    let mut config = deps
+                        .workspace
+                        .chat_config(id)
+                        .unwrap_or_else(|| old_home.clone());
+                    if home.harness != old_home.harness || home.model != old_home.model {
+                        config.harness = home.harness;
+                        config.model = home.model;
+                        config.model_options.clear();
+                        config.reasoning = home.reasoning;
+                    } else if home.reasoning != old_home.reasoning {
+                        config.reasoning = home.reasoning;
+                    }
+                    if home.sandbox != old_home.sandbox {
+                        config.sandbox = home.sandbox;
+                    }
+                    if home.access != old_home.access {
+                        config.access = home.access;
+                    }
+                    deps.workspace
+                        .set_chat_config(id, &config)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                }
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!(bot))
             }
@@ -5178,6 +5217,7 @@ impl RpcService for EngineRpc {
                             .map_err(|error| RpcError::Failed(error.to_string()))?
                         {
                             let mut reply = serde_json::json!(ticket);
+                            turn.log_receipt(&chat, &ticket.id, true);
                             reply["reused"] = true.into();
                             return RpcReply::value(&reply);
                         }
@@ -5269,6 +5309,7 @@ impl RpcService for EngineRpc {
                     let receipt = store
                         .create_ticket_for_turn(&turn.source, &turn.message_id, &new)
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    turn.log_receipt(&chat, &receipt.ticket.id, receipt.reused);
                     (receipt.ticket, receipt.reused)
                 } else {
                     // Preserve manual and external event idempotency.

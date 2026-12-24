@@ -15,9 +15,43 @@
 
 这些是对话示例。模型负责理解意图，原话校验只能证明文字来源，无法证明用户一定想执行某个操作。
 
+## 分开配置主会话与工单
+
+桌面端进入 Bot 的「设置 → 智能体 → 模型设置」。主会话智能体在设置页选择，弹窗中可以指定它的模型和推理强度，再为工单单独选择智能体、模型和推理强度。两边都复用本机已安装并登录的 Claude Code、Codex、Cursor 或 Pi。模型栏接受本地客户端支持的 ID 或别名，留空使用对应客户端的默认模型。推理强度取决于所用客户端和模型的支持情况。
+
+| 想要的行为 | 主会话 | 工单 |
+| --- | --- | --- |
+| 先试精简前台 | Claude Code，打开精简，模型留空，推理选低 | 沿用主会话的智能体和模型，推理使用客户端默认值 |
+| 同一家模型分工 | Claude Code，填本机可用的快速模型别名 | 明确选择 Claude Code，填写更强的模型别名，推理选高 |
+| 跨客户端分工 | Claude Code 负责对话 | 选择 Codex 或 Pi，填本机可用的模型 ID |
+
+[配置结构](../../crates/proto/src/bot.rs)保留顶层 `harness` 和 `model`。新增的 `policy.runtime` 存放 `slimClaude`、`reasoning` 和可选的 `worker`。工单沿用主会话模型时不会继承低推理强度。显式选同一个智能体后，工单的模型留空就会使用该智能体自己的默认值。[工单派发](../../crates/engine/src/bot/dispatch.rs)创建新会话时才解析这组配置，因此改动也会影响还在排队的单。已有 worker 保持原配置，访问权限、沙箱和审批仍按原有规则执行。模型是否需要升级由用户配置决定，主会话负责判断何时派单。
+
+从[新建向导](../../apps/zgx/ui/screens/bots/wizard.luau)创建 Claude Code Bot 时默认开启精简前台并使用低推理强度，可以取消。旧 Bot 通过 SQLite 增量迁移获得空配置，保留原行为。旧客户端更新策略时省略 `runtime`，新引擎会保留已保存的配置。旧引擎无法应用新能力，应先更新运行 Bot 的主机。此改动不要求升级 relay。关闭精简模式只恢复工具和提示词配置，模型与推理强度仍由[模型设置](../../apps/zgx/ui/screens/bots/settings_tab.luau)中的独立选项控制。
+
+## Claude Code 精简模式
+
+[会话驱动](../../crates/engine/src/sessions.rs)只为本机 Bot 的 Claude Code 主会话选择专用模式。冷启动与[预热](../../crates/engine/src/warm_start.rs)共用同一套工具授权。切换模式会使旧进程失去复用资格。空闲窗口设为 10 分钟，即使当前没有桌面端打开该会话，也可以接收渠道的后续消息。全局 `NIA_SESSION_IDLE_MS` 覆盖该值。
+
+[Claude 启动参数](../../crates/harness/src/claude/mod.rs)用 `--system-prompt` 注入人格、记忆索引和派单规则。支持 `--system-prompt-snapshot` 的版本会关闭提示词快照，避免恢复旧会话时沿用之前的指令。精简模式关闭内置工具、斜杠命令、技能及额外 MCP。保留 CLI 登录和用户设置的环境变量，跳过项目配置、插件和 hooks。依赖特殊配置的环境可退回普通模式。若设备受管 MCP 配置与严格隔离冲突，启动会报错。
+
+[工具授权](../../crates/mcp/src/tools.rs)仅提供 `bot_project_list`、`bot_memory_remember` 和工单的 `create`、`list`、`get`、`update`、`steer`、`answer`。引擎同时限制工具列表和实际调用，拒绝通用代理工具、插件和外部 MCP 池。派单不依赖前台运行 Shell。完整项目执行交给 worker，主会话可以继续接收消息。
+
+## 怎样量首字和派单时间
+
+给引擎启用 `first_word=debug` 日志过滤，按 chat 和 ticket 对照下列事件。各事件的 `elapsed_ms` 起点不同，不能直接相加。日志只记录标识、耗时和状态等元数据。
+
+| 事件 | 从何时开始 | 到何时结束 |
+| --- | --- | --- |
+| `bot.first_text` | 引擎开始派发用户输入或中途补充 | 收到首段非空正文，排除推理和工具输出 |
+| `bot.ticket_receipt` | 同一轮输入开始派发 | 开单 RPC 取得账本回执，`reused` 区分新单和重复投递 |
+| `bot.worker_started` | 调度器成功认领工单 | 观察到 worker 会话启动、首个工具调用或首段正文，包含准备工作目录的时间 |
+
+测量时分别记录冷启动和复用进程的表现。先固定模型切换精简开关，再固定前台切换 worker 模型，分别比较对话与派单的中位数和长尾。上面的计时不包含渠道传输、界面绘制和认领前的排队耗时。
+
 ## 为什么能少等
 
-1. [主会话规则](../../crates/engine/src/bot/prompt.rs)放在稳定的系统指令里。SOUL 和 MEMORY 继续生效。工单手册按需读取。已有 Bot 只替换与旧版内置模板完全相同的工具手册。
+1. [主会话规则](../../crates/engine/src/bot/prompt.rs)放在稳定的系统指令里。SOUL 和 MEMORY 继续生效。普通模式可按需读取工单手册。已有 Bot 只替换与旧版内置模板完全相同的工具手册。
 2. [会话驱动](../../crates/engine/src/sessions.rs)在首次运行、复用运行时和中途 steer 时，给发往 harness 的消息副本追加[最新任务板](../../crates/engine/src/bot/frontdesk.rs)。原文、会话文档和重试请求不追加任务板。原生斜杠命令整行透传，避免改写命令参数。模型服务可能保留历史输入，提示词要求只使用最后一份板。
 3. 板上给出本机项目别名和 spaceId，最多展示 10 个。状态计数覆盖该 Bot 的所有工单，明细最多 8 张活动单和 2 张最近结束的单。等待优先，其次执行和排队。摘要按字符截断，运行中只摘取匹配当前 worker 的最新片段。超出范围或需要完整证据时再查详情。
 4. [开单 RPC](../../crates/engine/src/rpc.rs)只探测选中项目的 Git 分支。新单入账后异步唤醒调度器。[MCP](../../crates/mcp/src/tools.rs)返回编号、标题、项目、状态和 reused。主会话不用通用等待或子会话工具。[后台报告](../../crates/engine/src/bot/reporter.rs)排到当前对话结束后处理，正文最多取 600 个字符并标注截断，账本和 worker 会话保留完整记录。

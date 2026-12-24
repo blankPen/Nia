@@ -212,8 +212,8 @@ impl BotStore {
             transaction.execute(
                 "INSERT INTO bots (id, name, folder, harness, model, home_chat_id,
                      max_concurrent_tickets, max_open_tickets, access, sandbox, paused,
-                     created_at, updated_at, avatar, context_rotate_percent)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                     created_at, updated_at, avatar, context_rotate_percent, runtime_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  ON CONFLICT(id) DO UPDATE SET
                      name=excluded.name, folder=excluded.folder, harness=excluded.harness,
                      model=excluded.model, home_chat_id=excluded.home_chat_id,
@@ -221,7 +221,8 @@ impl BotStore {
                      max_open_tickets=excluded.max_open_tickets, access=excluded.access,
                      sandbox=excluded.sandbox, paused=excluded.paused,
                      updated_at=excluded.updated_at, avatar=excluded.avatar,
-                     context_rotate_percent=excluded.context_rotate_percent",
+                     context_rotate_percent=excluded.context_rotate_percent,
+                     runtime_json=excluded.runtime_json",
                 params![
                     bot.id,
                     bot.name,
@@ -238,6 +239,8 @@ impl BotStore {
                     bot.updated_at.timestamp(),
                     bot.avatar,
                     bot.policy.context_rotate_percent,
+                    serde_json::to_string(&bot.policy.runtime)
+                        .map_err(|error| StoreError::Invalid(error.to_string()))?,
                 ],
             )?;
             transaction.execute("DELETE FROM project_bindings WHERE bot_id = ?1", [&bot.id])?;
@@ -1946,7 +1949,8 @@ fn prepare(conn: &Connection) -> Result<()> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             avatar TEXT,
-            context_rotate_percent INTEGER NOT NULL DEFAULT 80
+            context_rotate_percent INTEGER NOT NULL DEFAULT 80,
+            runtime_json TEXT NOT NULL DEFAULT '{}'
         );
         CREATE TABLE IF NOT EXISTS project_bindings (
             bot_id TEXT NOT NULL,
@@ -2133,7 +2137,7 @@ fn prepare(conn: &Connection) -> Result<()> {
     ensure_ticket_need_columns(conn)?;
     ensure_ticket_branch_slug_column(conn)?;
     ensure_bot_avatar_column(conn)?;
-    ensure_bot_context_rotate_column(conn)?;
+    ensure_bot_policy_columns(conn)?;
     ensure_outbox_claim_columns(conn)?;
     ensure_channel_credential_columns(conn)?;
     Ok(())
@@ -2235,9 +2239,8 @@ fn ensure_bot_avatar_column(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Add `context_rotate_percent` to a `bots` table that predates it. Old
-/// rows read back as the default (80).
-fn ensure_bot_context_rotate_column(conn: &Connection) -> Result<()> {
+/// Migrate each setting independently so existing bots retain their behavior.
+fn ensure_bot_policy_columns(conn: &Connection) -> Result<()> {
     let columns: Vec<String> = {
         let mut statement = conn.prepare("PRAGMA table_info(bots)")?;
         let rows = statement
@@ -2245,6 +2248,12 @@ fn ensure_bot_context_rotate_column(conn: &Connection) -> Result<()> {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         rows
     };
+    if !columns.iter().any(|name| name == "runtime_json") {
+        conn.execute(
+            "ALTER TABLE bots ADD COLUMN runtime_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        )?;
+    }
     if !columns.iter().any(|name| name == "context_rotate_percent") {
         conn.execute(
             "ALTER TABLE bots ADD COLUMN context_rotate_percent INTEGER NOT NULL DEFAULT 80",
@@ -2278,6 +2287,14 @@ fn ensure_ticket_result_columns(conn: &Connection) -> Result<()> {
 }
 
 fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
+    let index = row.as_ref().column_index("runtime_json")?;
+    let runtime = serde_json::from_str(&row.get::<_, String>(index)?).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })?;
     Ok(Bot {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -2287,6 +2304,7 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         model: row.get("model")?,
         home_chat_id: row.get("home_chat_id")?,
         policy: BotPolicy {
+            runtime,
             max_concurrent_tickets: row.get("max_concurrent_tickets")?,
             max_open_tickets: row.get("max_open_tickets")?,
             access: parse_enum::<AccessMode>(
@@ -2585,6 +2603,40 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn legacy_bot_runtime_migrates_and_roundtrips_independent_worker() {
+        let store = store();
+        let mut bot = bot("bot_a", "Desk");
+        store.upsert_bot(&bot).unwrap();
+        store
+            .with(|conn| {
+                conn.execute("ALTER TABLE bots DROP COLUMN runtime_json", [])?;
+                ensure_bot_policy_columns(conn)?;
+                ensure_bot_policy_columns(conn)
+            })
+            .unwrap();
+        let legacy = store.bot("bot_a").unwrap().unwrap();
+        assert_eq!(legacy.home_config(), legacy.worker_config());
+        assert_eq!(legacy.policy, bot.policy);
+        bot.policy.runtime = serde_json::from_value(serde_json::json!({
+            "slimClaude":true, "reasoning":"low",
+            "worker":{"harness":"pi", "model":"custom", "reasoning":"high"}
+        }))
+        .unwrap();
+        store.upsert_bot(&bot).unwrap();
+        let mut saved = store.bot("bot_a").unwrap().unwrap();
+        assert_eq!(saved.policy, bot.policy);
+        assert_eq!(
+            saved.home_config().reasoning,
+            Some(nia_proto::ReasoningLevel::Low)
+        );
+        assert_eq!(saved.worker_config().harness, HarnessId::Pi);
+        assert_eq!(saved.worker_config().model.as_deref(), Some("custom"));
+        saved.policy.runtime.worker = None;
+        assert_eq!(saved.worker_config().model.as_deref(), Some("sonnet"));
+        assert_eq!(saved.worker_config().reasoning, None);
     }
 
     fn ticket(title: &str) -> NewTicket {

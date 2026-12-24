@@ -16,7 +16,7 @@ use std::path::Path;
 use nia_bot::BotFiles;
 use nia_bot::{DISPATCH_FAILED, DispatchLease};
 use nia_proto::bot::{CheckoutMode, TicketStatus, WorktreeRef};
-use nia_proto::{ChatConfig, Ticket};
+use nia_proto::Ticket;
 
 use crate::EngineError;
 use crate::bot::BotDeps;
@@ -79,6 +79,7 @@ pub async fn dispatch_ticket_for(
         return Ok(DispatchOutcome::Taken);
     };
 
+    let claimed_at = std::time::Instant::now();
     // Worktree mode isolates the ticket from every other one; shared mode runs
     // in the project folder itself (and the scheduler keeps it alone there).
     let (path, branch, worktree) = match ticket.project.checkout {
@@ -141,15 +142,7 @@ pub async fn dispatch_ticket_for(
         ),
     };
 
-    let config = ChatConfig {
-        harness: bot.harness,
-        model: bot.model.clone(),
-        reasoning: None,
-        model_options: serde_json::Map::new(),
-        sandbox: bot.policy.sandbox,
-        access: bot.policy.access,
-        plan: false,
-    };
+    let config = bot.worker_config();
     let chat_id = uuid::Uuid::new_v4().to_string();
     if let Err(error) = deps.workspace.create_chat_hosted(
         &chat_id,
@@ -199,6 +192,7 @@ pub async fn dispatch_ticket_for(
         ticket_id.to_string(),
         chat_id.clone(),
         lease.attempt_key.clone(),
+        Some(claimed_at),
     );
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,

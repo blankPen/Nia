@@ -864,6 +864,8 @@ impl McpServer {
     /// gets the bot tools ([`crate::bot`]); a worker or an ordinary chat has
     /// no such env and never sees them.
     pub const BOT_ID_ENV: &'static str = "NIA_BOT_ID";
+    /// Set by the host for Claude home runs with just the Bot MCP tools.
+    pub const FRONTDESK_ENV: &'static str = "NIA_BOT_FRONTDESK";
     pub const SIDE_CHATS_ONLY_ENV: &'static str = "NIA_SIDE_CHATS_ONLY";
 
     /// The Bot this chat belongs to, when the host launched it as one.
@@ -872,6 +874,10 @@ impl McpServer {
             .get(Self::BOT_ID_ENV)
             .map(String::as_str)
             .filter(|value| !value.is_empty())
+    }
+
+    pub fn frontdesk(&self) -> bool {
+        self.bot_id().is_some() && self.env.get(Self::FRONTDESK_ENV).is_some_and(|v| v == "1")
     }
 
     pub fn side_chats_only(&self) -> bool {

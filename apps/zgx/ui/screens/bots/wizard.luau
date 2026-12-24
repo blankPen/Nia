@@ -16,6 +16,7 @@ local open = ui.state("bots_wizard_open", false)
 local name = ui.state("bots_wizard_name", "")
 local soul = ui.state("bots_wizard_soul", "")
 local harness = ui.state("bots_wizard_harness", "claude-code")
+local slim = ui.state("bots_wizard_slim", true)
 local creating = ui.state("bots_wizard_creating", false)
 local failed = ui.state("bots_wizard_failed", "")
 local choosing = ui.state("bots_wizard_choosing", false)
@@ -24,6 +25,7 @@ local HARNESSES = {
 	{ value = "claude-code", label = "Claude Code" },
 	{ value = "codex", label = "Codex" },
 	{ value = "cursor", label = "Cursor" },
+	{ value = "pi", label = "Pi" },
 }
 
 -- The starters a person may begin from. Each one is a line of persona; the
@@ -52,6 +54,7 @@ function M.open()
 			name:set("")
 			soul:set("")
 			harness:set("claude-code")
+			slim:set(true)
 		end
 		resume = false
 		failed:set("")
@@ -66,11 +69,16 @@ local function create()
 	end
 	failed:set("")
 	creating:set(true)
+	local slim_claude = harness:get() == "claude-code" and slim:get()
 	bots.call("CreateBot", {
 		name = name:get(),
 		soul = soul:get(),
 		harness = harness:get(),
 		policy = {
+			runtime = {
+				slimClaude = slim_claude,
+				reasoning = if slim_claude then "low" else nil,
+			},
 			maxConcurrentTickets = 5,
 			maxOpenTickets = 20,
 			access = "full-access",
@@ -138,6 +146,14 @@ local function body(): Node
 				},
 			},
 		},
+		ui.show(function(): boolean
+			return harness:get() == "claude-code"
+		end, ds.Settings.Row {
+			icon = "bot",
+			label = ui.t("bots.settings.slim"):get(),
+			description = ui.t("bots.settings.slim_new_hint"):get(),
+			control = ds.Switch { value = slim },
+		}),
 		ui.show(function(): boolean
 			return failed:get() ~= ""
 		end, ds.Callout {
