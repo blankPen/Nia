@@ -248,17 +248,14 @@ local function folding(open: () -> boolean, cap: number, body: Node, key: string
 	-- of no height would be a warning); opening, it is laid out at once and
 	-- the clip eases to it.
 	local laid = ui.use_state(open())
-	local leaving: (() -> ())? = nil
 	ui.effect(function()
 		if open() then
-			if leaving then
-				leaving()
-				leaving = nil
-			end
 			laid:set(true)
+		elseif motion.reduced() then
+			laid:set(false)
 		elseif laid:peek() then
-			leaving = ui.after(FOLD_MS + 40, function()
-				leaving = nil
+			-- The effect owns this timer, including a reversal mid-fold.
+			ui.after(FOLD_MS + 40, function()
 				laid:set(false)
 			end)
 		end
@@ -269,12 +266,12 @@ local function folding(open: () -> boolean, cap: number, body: Node, key: string
 		overflow = "hidden",
 		-- (Folded to a point, not nothing: a clip of no height holding a
 		-- scroll is a layout warning while the fold plays.)
-		h = ui.tween(ui.computed(function(): number
+		h = motion.resize(ui.computed(function(): number
 			return if open() then want() else 1
 		end), FOLD),
 		opacity = ui.tween(ui.computed(function(): number
 			return if open() then 1 else 0
-		end), { duration = 180 }),
+		end), { duration = 120 }),
 		-- The scroll fills the clip: as tall as the body, or the cap, and
 		-- past the cap the body scrolls in it.
 		ui.scroll {
@@ -397,17 +394,14 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 	end
 	-- The top is laid out while open, and until its fold has played.
 	local laid = ui.use_state(is_open())
-	local leaving: (() -> ())? = nil
 	ui.effect(function()
 		if is_open() then
-			if leaving then
-				leaving()
-				leaving = nil
-			end
 			laid:set(true)
+		elseif motion.reduced() then
+			laid:set(false)
 		elseif laid:peek() then
-			leaving = ui.after(FOLD_MS + 40, function()
-				leaving = nil
+			-- The effect owns this timer, including a reversal mid-fold.
+			ui.after(FOLD_MS + 40, function()
 				laid:set(false)
 			end)
 		end
@@ -622,12 +616,12 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 			w_full = true,
 			shrink = 0,
 			overflow = "hidden",
-			h = ui.tween(ui.computed(function(): number
+			h = motion.resize(ui.computed(function(): number
 				return if is_open() then tab_h + inset * 2 else 0
 			end), FOLD),
 			opacity = ui.tween(ui.computed(function(): number
 				return if is_open() then 1 else 0
-			end), { duration = 180 }),
+			end), { duration = 120 }),
 			ui.column {
 				w_full = true,
 				p = ui.raw(inset, "the header's inset: its capsules concentric with the frame"),
@@ -644,7 +638,7 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 			aria_hidden = true,
 			opacity = ui.tween(ui.computed(function(): number
 				return if is_open() then 1 else 0
-			end), { duration = 180 }),
+			end), { duration = 120 }),
 		},
 	}
 
@@ -780,8 +774,8 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 		ui.presence(function(): string?
 			return if any() and not is_open() then "pill" else nil
 		end, pill, {
-			enter = { opacity = { 0, 1 }, y = { 8, 0 }, duration = 180, ease = "outQuad" },
-			exit = { opacity = 0, y = 8, duration = 120 },
+			enter = motion.transition { opacity = { 0, 1 }, y = { 8, 0 }, duration = 180, ease = "outQuad" },
+			exit = motion.transition { opacity = 0, y = 8, duration = 120 },
 		}),
 	}
 	if on_pill_width then
@@ -1794,9 +1788,9 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 				key = function(x: Alert): string
 					return x.id
 				end,
-				animate = { duration = 220, ease = "outCubic" },
-				enter = { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
-				exit = { opacity = 0, duration = 120 },
+				animate = motion.layout { duration = 220, ease = "outCubic" },
+				enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+				exit = motion.transition { opacity = 0, duration = 120 },
 			}),
 		}
 		table.insert(tabs, {
@@ -1937,9 +1931,9 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 				key = function(s: Shown): string
 					return if s.kind == "fold" then (if s.later then "\0later" else "\0earlier") else s.todo.id
 				end,
-				animate = { duration = 220, ease = "outCubic" },
-				enter = { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
-				exit = { opacity = 0, duration = 120 },
+				animate = motion.layout { duration = 220, ease = "outCubic" },
+				enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+				exit = motion.transition { opacity = 0, duration = 120 },
 			}),
 		}
 		table.insert(tabs, {
@@ -2119,9 +2113,9 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 					key = function(item: Listed): string
 						return if item.kind == "finished" then "\0finished" else item.task.id
 					end,
-					animate = { duration = 220, ease = "outCubic" },
-					enter = { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
-					exit = { opacity = 0, duration = 120 },
+					animate = motion.layout { duration = 220, ease = "outCubic" },
+					enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+					exit = motion.transition { opacity = 0, duration = 120 },
 				}),
 			}
 			-- Subagents: the right panel's side chat's glyph; what runs, the
@@ -2210,9 +2204,9 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 					return q.id
 				end,
 				gap = "$nia.space.hair",
-				animate = { duration = 220, ease = "outCubic" },
-				enter = { opacity = { 0, 1 }, y = { 6, 0 }, duration = 220, ease = "outCubic" },
-				exit = { opacity = 0, duration = 140 },
+				animate = motion.layout { duration = 220, ease = "outCubic" },
+				enter = motion.transition { opacity = { 0, 1 }, y = { 6, 0 }, duration = 220, ease = "outCubic" },
+				exit = motion.transition { opacity = 0, duration = 140 },
 				reorder = props.on_queue_reorder,
 				item_label = function(q: Queued): string
 					return q.text
@@ -2249,7 +2243,7 @@ M.Dock = ui.component(function(props: Props): Node
 	return ui.column {
 		w_full = true,
 		shrink = 0,
-		gap = M.PILL_GAP,
+		gap = "$nia.space.tight",
 		items = "start",
 		pill,
 		top,

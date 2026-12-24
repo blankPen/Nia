@@ -6,6 +6,8 @@
 -- `RadioGroup { value = state, options = { { value = "merge", label = "Merge commit" }, … } }`.
 -- `direction = "row"` lays them across (a few short ones).
 
+local motion = require("@self/motion")
+
 local control = require("@self/control")
 
 -- (An option's words may be messages, `ui.t`, drawn as they are.)
@@ -76,7 +78,7 @@ local Radio = ui.component(function(props: { option: Option, value: State<any>, 
 					h = 6,
 					rounded = "$radius.full",
 					bg = "$nia.check.mark",
-					scale = ui.spring(ui.computed(function(): number
+					scale = motion.spring(ui.computed(function(): number
 						return if chosen() then 1 else 0
 					end), { stiffness = 520, damping = 26 }),
 				},

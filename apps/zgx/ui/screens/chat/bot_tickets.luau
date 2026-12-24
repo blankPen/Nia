@@ -3,10 +3,21 @@
 local Delegation = require("@ds/delegation")
 local locale = require("@ds/locale")
 local Bots = require("@account/bots")
+local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local prefs = require("@app/screens/settings/prefs")
 
 local M = {}
+local MAX_ROWS = 3
+
+-- A worker can be archived or restored without any change to its ticket.
+local archived_ids = ui.computed(function(): { [string]: boolean }
+	local ids = {}
+	for _, chat in sessions.archived:get() do
+		ids[chat.id] = true
+	end
+	return ids
+end)
 
 local function ticket_state(status: string): (any, string, string)
 	if status == "running" then
@@ -21,63 +32,84 @@ local function ticket_state(status: string): (any, string, string)
 	return "waiting", "waiting", "chat.session.bot_tickets.todo_detail"
 end
 
+local function ticket_row(ticket: Bots.TicketSummary): Delegation.Row
+	local state, icon, detail_key = ticket_state(ticket.status)
+	return {
+		id = ticket.id,
+		title = `tk-{ticket.number} · {ticket.title}`,
+		agent = nil,
+		state = state,
+		detail = locale.s(detail_key),
+		wordless = true,
+		chat = ticket.workerChatId,
+		status_icon = icon,
+	}
+end
+
 function M.view(chat_id: () -> string?, foot: () -> number): (Node, () -> boolean)
-	local rows = ui.computed(function(): { Delegation.Row }
-		local bot = Bots.for_chat(chat_id())
+	local preview = ui.computed(function()
+		local id = chat_id()
+		local bot = if id then Bots.for_chat(id) else nil
+		local summary = { rows = {} :: { Delegation.Row }, total = 0, running = 0 }
 		if not bot then
-			return {}
+			return summary
 		end
-		local out = {}
+		local archived = archived_ids:get()
+		-- The feed is newest first. Keep its order within each group, but
+		-- leave room for workers still running or waiting for a reply.
+		local active, queued, done = {}, {}, {}
 		for _, ticket in Bots.tickets:get() do
-			if ticket.botId == bot.id and ticket.status ~= "cancelled" then
-				local state, icon, detail_key = ticket_state(ticket.status)
-				table.insert(out, {
-					id = ticket.id,
-					title = `tk-{ticket.number} · {ticket.title}`,
-					agent = nil,
-					state = state,
-					detail = locale.s(detail_key),
-					wordless = true,
-					chat = ticket.workerChatId,
-					status_icon = icon,
-				})
+			if ticket.botId ~= bot.id or ticket.status == "cancelled" then
+				continue
+			end
+			if ticket.workerChatId and archived[ticket.workerChatId] then
+				continue
+			end
+			summary.total += 1
+			if ticket.status == "running" then
+				summary.running += 1
+			end
+			local group = if ticket.status == "done" then done
+				elseif ticket.status == "todo" then queued
+				else active
+			if #group < MAX_ROWS then
+				table.insert(group, ticket)
 			end
 		end
-		return out
-	end)
-	local count = ui.computed(function(): number
-		return #rows:get()
-	end)
-	local running = ui.computed(function(): number
-		local n = 0
-		for _, ticket in Bots.tickets:get() do
-			local bot = Bots.for_chat(chat_id())
-			if bot and ticket.botId == bot.id and ticket.status == "running" then
-				n += 1
+		for _, group in { active, queued, done } do
+			for _, ticket in group do
+				if #summary.rows == MAX_ROWS then
+					return summary
+				end
+				table.insert(summary.rows, ticket_row(ticket))
 			end
 		end
-		return n
+		return summary
 	end)
 	local delegation = Delegation.Delegation {
 		key = "bot-tickets",
 		hook = "chat.bot_tickets",
 		class = "bot-ticket-group",
 		said = function(): string
-			return locale.s("chat.session.bot_tickets.opened", { n = count:get() })
+			local summary = preview:get()
+			if summary.total > #summary.rows then
+				return locale.s("chat.session.bot_tickets.limited", { shown = #summary.rows, total = summary.total })
+			end
+			return locale.s("chat.session.bot_tickets.opened", { n = summary.total })
 		end,
 		note = function(): string?
-			local n = running:get()
+			local n = preview:get().running
 			return if n > 0 then locale.s("chat.session.bot_tickets.running", { n = n }) else nil
 		end,
 		rows = function(): { Delegation.Row }
-			return rows:get()
+			return preview:get().rows
 		end,
 		on_open = function(chat: string, _title: string)
 			route.open_session(chat)
 		end,
 	}
 	local function visible(): boolean
-		return count:get() > 0
+		return preview:get().total > 0
 	end
 	return ui.show(visible, ui.row {
 		shrink = 0,

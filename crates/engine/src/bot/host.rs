@@ -8,7 +8,7 @@
 
 use chrono::Utc;
 use nia_bot::{BotFiles, folder_slug, new_bot_id, unique_folder_slug};
-use nia_proto::{Bot, BotPolicy, ChatConfig, HarnessId, ProjectBinding};
+use nia_proto::{Bot, BotPolicy, HarnessId, ProjectBinding};
 
 use crate::EngineError;
 use crate::bot::BotDeps;
@@ -82,15 +82,7 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
     // message. Its cwd is absolute so nothing rewrites it into a scratch
     // directory on the way through.
     let chat_id = uuid::Uuid::new_v4().to_string();
-    let config = ChatConfig {
-        harness: bot.harness,
-        model: bot.model.clone(),
-        reasoning: None,
-        model_options: serde_json::Map::new(),
-        sandbox: bot.policy.sandbox,
-        access: bot.policy.access,
-        plan: false,
-    };
+    let config = bot.home_config();
     let cwd = files.root().to_string_lossy().to_string();
     deps.workspace.create_chat_hosted(
         &chat_id,

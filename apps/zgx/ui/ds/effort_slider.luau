@@ -432,7 +432,7 @@ return ui.component(function(props: Props): Node
 				top = 2,
 				bottom = 2,
 				pointer_events = "none",
-				w = ui.tween(ui.computed(function(): number
+				w = motion.resize(ui.computed(function(): number
 					return edge(math.max(hover:get(), 0))
 				end), { duration = 140 }),
 				opacity = ui.tween(ui.computed(function(): number

@@ -81,9 +81,59 @@ function M.tween(target: any, opts: TweenOptions): any
 	return if M.reduced_now() then landed(target, opts :: any) else ui.tween(target, opts)
 end
 
--- The same for `ui.spring`.
-function M.spring(target: any, opts: SpringOptions): any
-	return if M.reduced_now() then landed(target, opts :: any) else ui.spring(target, opts)
+-- Numeric motion that needs to react after mount. A native binding fixes
+-- its curve when built. Here the effect owns the current run, so changing
+-- the target or the preference interrupts it at the displayed value.
+local function follow(target: any, opts: any, spring: boolean, key: string?): State<number>
+	local function read(): number
+		local v = target:get()
+		local n = if type(v) == "boolean" then (if v then 1 else 0) else v
+		if opts.from ~= nil and opts.to ~= nil then
+			return opts.from + n * (opts.to - opts.from)
+		end
+		return n
+	end
+	-- The window's composer is constructed at the script root. Controls
+	-- use component-local state so independent instances never share a run.
+	local initial = read()
+	local current = if key then ui.state(key, initial) else ui.use_state(initial)
+	local velocity = 0
+	local was_reduced = M.reduced_now()
+	ui.effect(function()
+		local goal, reduced = read(), M.reduced()
+		-- Switching the preference off is itself an immediate change.
+		local snap = reduced or was_reduced
+		was_reduced = reduced
+		if current:peek() == goal then
+			velocity = 0
+		elseif snap then
+			velocity = 0
+			current:set(goal)
+		elseif spring then
+			local stop = ui.spring_to(current, goal, {
+				stiffness = opts.stiffness,
+				damping = opts.damping,
+				velocity = velocity,
+			})
+			ui.on_cleanup(function()
+				velocity = stop()
+			end)
+		else
+			local run = anime.animate(current, { value = goal, duration = opts.duration, ease = opts.ease })
+			ui.on_cleanup(function()
+				run:cancel()
+			end)
+		end
+	end)
+	return current
+end
+
+function M.spring(target: any, opts: SpringOptions, key: string?): State<number>
+	return follow(target, opts, true, key)
+end
+
+function M.resize(target: any, opts: TweenOptions): State<number>
+	return follow(target, opts, false, nil)
 end
 
 -- What of an animation is movement (it travels or grows), as opposed to a

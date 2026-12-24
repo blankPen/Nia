@@ -8,6 +8,8 @@
 -- `Slider { value = state, min = 0, max = 100, step = 5, label = "Volume" }`;
 -- `format` shows the value at the end (`function(v) return `{v}%` end`).
 
+local motion = require("@self/motion")
+
 local control = require("@self/control")
 local locale = require("@self/locale")
 
@@ -223,8 +225,8 @@ return ui.component(function(props: Props): Node
 		border_color = "$border.subtle",
 		pointer_events = "none",
 		x = knob_x,
-		scale = ui.spring(ui.computed(function(): number
-			return if held:get() then 1.15 elseif hovered:get() then 1.08 else 1
+		scale = motion.spring(ui.computed(function(): number
+			return if motion.reduced() then 1 elseif held:get() then 1.15 elseif hovered:get() then 1.08 else 1
 		end), { stiffness = 500, damping = 30 }),
 	}
 

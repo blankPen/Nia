@@ -1,11 +1,243 @@
 //! Feishu channel adapter for Bot messages and lark-cli event integration.
 
 use async_trait::async_trait;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use tokio::io::AsyncWriteExt;
 
 use nia_bot::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelUser, InboundEvent, OutboundMessage, ReplyTarget};
 
 use super::channel_host::{ChannelAdapter, ChannelError};
+
+/// Pinned lark-cli release installed into Nia's own data directory. The
+/// system-wide `lark-cli` (and its `~/.lark-cli` credentials) is never used.
+const LARK_CLI_VERSION: &str = "1.0.101";
+const LARK_CLI_NAME: &str = "lark-cli";
+
+struct LarkCliArchive {
+    asset: String,
+    entry: &'static str,
+    sha256: &'static str,
+}
+
+fn lark_cli_archive() -> Result<LarkCliArchive, ChannelError> {
+    let (platform, sha256) = if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+        ("darwin-arm64", "c59d07d9de7e3179c29129c2d5334abc6820b2ae656d99f60b0a653c835e58d8")
+    } else if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
+        ("darwin-amd64", "c87827a0fc615465d40a891b21cc1699da882bd567691b1a757fe2cbb4865c2b")
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") {
+        ("linux-arm64", "0d464632c2ab595c454de36f42f0d85d7e2f26dbc5254cd863effaabc0fcba8a")
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
+        ("linux-amd64", "39bdfb5e290bd81061117b66d994f2cdf160a23139ee7bb2e01301c4e3253334")
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "riscv64") {
+        ("linux-riscv64", "6d7168975dc5dbce6c9c10f9dc4ff104dc9355064243d163d516b80bcb2f6191")
+    } else if cfg!(target_os = "windows") && cfg!(target_arch = "x86_64") {
+        ("windows-amd64", "3263e8368bd24c8ec523cd4757b23cff0c8c78de11d9b77cf7eb41c7d22bffde")
+    } else if cfg!(target_os = "windows") && cfg!(target_arch = "aarch64") {
+        ("windows-arm64", "bb8528320d4af5ff1b284ca20f82a7e4c077f99646d0c20f1335fc4e6bdef888")
+    } else {
+        return Err(ChannelError::Failed("lark-cli is not available for this platform".into()));
+    };
+    let extension = if cfg!(windows) { "zip" } else { "tar.gz" };
+    Ok(LarkCliArchive {
+        asset: format!("{LARK_CLI_NAME}-{LARK_CLI_VERSION}-{platform}.{extension}"),
+        entry: if cfg!(windows) { "lark-cli.exe" } else { "lark-cli" },
+        sha256,
+    })
+}
+
+/// The built-in lark-cli entry when it is already installed.
+pub(crate) fn lark_cli_installed() -> Option<PathBuf> {
+    let archive = lark_cli_archive().ok()?;
+    nia_harness::archive_install::installed_entry_with_marker(
+        LARK_CLI_NAME,
+        LARK_CLI_VERSION,
+        archive.entry,
+        archive.sha256,
+    )
+}
+
+#[derive(Clone)]
+enum LarkCliInstall {
+    Idle,
+    Downloading,
+    Failed { message: String, at: Instant },
+}
+
+fn lark_cli_install_state() -> &'static Mutex<LarkCliInstall> {
+    static STATE: OnceLock<Mutex<LarkCliInstall>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(LarkCliInstall::Idle))
+}
+
+fn lock_lark_cli_install() -> std::sync::MutexGuard<'static, LarkCliInstall> {
+    lark_cli_install_state().lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Kick off the built-in lark-cli download in the background. Safe to call
+/// repeatedly; failed attempts retry after a short cooldown.
+pub(crate) fn spawn_lark_cli_install() {
+    if lark_cli_installed().is_some() {
+        return;
+    }
+    {
+        let mut state = lock_lark_cli_install();
+        match &*state {
+            LarkCliInstall::Downloading => return,
+            LarkCliInstall::Failed { at, .. } if at.elapsed() < Duration::from_secs(60) => return,
+            _ => {}
+        }
+        *state = LarkCliInstall::Downloading;
+    }
+    tokio::spawn(async move {
+        let result = download_lark_cli().await;
+        let mut state = lock_lark_cli_install();
+        *state = match result {
+            Ok(_) => LarkCliInstall::Idle,
+            Err(error) => {
+                tracing::warn!(target: "nia::bot", %error, "background lark-cli install failed");
+                LarkCliInstall::Failed { message: error.to_string(), at: Instant::now() }
+            }
+        };
+    });
+}
+
+/// Return the built-in lark-cli path, starting a background download when it
+/// is not installed yet. Never waits for the download.
+fn builtin_lark_cli() -> Result<PathBuf, ChannelError> {
+    if let Some(path) = lark_cli_installed() {
+        return Ok(path);
+    }
+    spawn_lark_cli_install();
+    let state = lock_lark_cli_install().clone();
+    Err(match state {
+        LarkCliInstall::Failed { message, at } if at.elapsed() < Duration::from_secs(60) => {
+            ChannelError::Failed(format!(
+                "内置 lark-cli 下载失败，稍后自动重试：{}",
+                message.chars().take(200).collect::<String>()
+            ))
+        }
+        _ => ChannelError::Failed("内置 lark-cli 正在后台下载，请稍后重试".into()),
+    })
+}
+
+async fn download_lark_cli() -> Result<PathBuf, ChannelError> {
+    if let Some(path) = lark_cli_installed() {
+        return Ok(path);
+    }
+    let archive = lark_cli_archive()?;
+    let mirror = format!(
+        "https://registry.npmmirror.com/-/binary/lark-cli/v{LARK_CLI_VERSION}/{}",
+        archive.asset
+    );
+    let github = format!(
+        "https://github.com/larksuite/cli/releases/download/v{LARK_CLI_VERSION}/{}",
+        archive.asset
+    );
+    let mut last_error = String::new();
+    for url in [github, mirror] {
+        let release = nia_harness::archive_install::VerifiedRelease {
+            name: LARK_CLI_NAME,
+            version: LARK_CLI_VERSION,
+            url: &url,
+            entry: archive.entry,
+            sha512: None,
+            sha256: Some(archive.sha256),
+            marker: archive.sha256,
+        };
+        match nia_harness::archive_install::install_verified(&release, "lark-cli", |_| async {
+            Ok::<(), nia_harness::HarnessError>(())
+        }).await {
+            Ok(path) => {
+                tracing::info!(target: "nia::bot", path = %path.display(), "built-in lark-cli installed");
+                return Ok(path);
+            }
+            Err(error) => {
+                tracing::warn!(target: "nia::bot", %url, %error, "lark-cli download failed");
+                last_error = error.to_string();
+            }
+        }
+    }
+    Err(ChannelError::Failed(format!(
+        "lark-cli install failed: {}",
+        last_error.chars().take(300).collect::<String>()
+    )))
+}
+
+/// Readiness of the built-in lark-cli for the settings screen. Triggers a
+/// background download when it is missing.
+pub(crate) fn lark_cli_status() -> serde_json::Value {
+    if lark_cli_installed().is_some() {
+        return serde_json::json!({ "state": "ready", "version": LARK_CLI_VERSION });
+    }
+    spawn_lark_cli_install();
+    let state = lock_lark_cli_install().clone();
+    match state {
+        LarkCliInstall::Failed { message, at } if at.elapsed() < Duration::from_secs(60) => {
+            serde_json::json!({ "state": "failed", "version": LARK_CLI_VERSION, "error": message })
+        }
+        _ => serde_json::json!({ "state": "downloading", "version": LARK_CLI_VERSION }),
+    }
+}
+
+/// Nia-owned root for lark-cli's config, cache and encrypted secrets, kept
+/// away from the user's system-wide `~/.lark-cli`.
+fn lark_cli_state_root() -> Result<PathBuf, ChannelError> {
+    let non_empty = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
+    if let Some(dir) = non_empty("NIA_DATA_DIR").or_else(|| non_empty("ZERON_DATA_DIR")) {
+        return Ok(PathBuf::from(dir).join("lark-cli"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(dir) = non_empty("LOCALAPPDATA") {
+            return Ok(PathBuf::from(dir).join("Nia").join("lark-cli"));
+        }
+        if let Some(home) = non_empty("USERPROFILE") {
+            return Ok(PathBuf::from(home).join("AppData").join("Local").join("Nia").join("lark-cli"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = non_empty("HOME") {
+            return Ok(PathBuf::from(home).join(".nia").join("lark-cli"));
+        }
+    }
+    Err(ChannelError::Failed("cannot locate Nia data directory for lark-cli".into()))
+}
+
+/// A lark-cli command with every path lark-cli derives from the home or config
+/// directory redirected into Nia's own state root.
+pub(crate) fn lark_cli_command(binary: &Path) -> Result<tokio::process::Command, ChannelError> {
+    let root = lark_cli_state_root()?;
+    let home = root.join("home");
+    let config = root.join("config");
+    std::fs::create_dir_all(&home)
+        .and_then(|_| std::fs::create_dir_all(&config))
+        .map_err(|error| ChannelError::Failed(format!("lark-cli state directory: {error}")))?;
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("LARKSUITE_CLI_CONFIG_DIR", &config)
+        .env("LARKSUITE_CLI_NO_UPDATE_NOTIFIER", "1")
+        .env("LARKSUITE_CLI_NO_SKILLS_NOTIFIER", "1");
+    #[cfg(not(windows))]
+    {
+        command
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("XDG_DATA_HOME", home.join(".local").join("share"))
+            .env("XDG_STATE_HOME", home.join(".local").join("state"));
+    }
+    #[cfg(windows)]
+    {
+        command
+            .env("APPDATA", home.join("AppData").join("Roaming"))
+            .env("LOCALAPPDATA", home.join("AppData").join("Local"));
+    }
+    Ok(command)
+}
 
 #[derive(Clone)]
 pub struct FeishuConfig {
@@ -29,7 +261,8 @@ impl FeishuConfig {
 /// secret travels through stdin and is then owned by lark-cli's credential
 /// store, so the event path does not need a tenant key or a raw HTTP token.
 pub async fn configure_lark_cli(app_id: &str, app_secret: &str) -> Result<(), ChannelError> {
-    let mut child = tokio::process::Command::new("lark-cli")
+    let binary = builtin_lark_cli()?;
+    let mut child = lark_cli_command(&binary)?
         .args(["config", "init", "--app-id", app_id.trim(), "--app-secret-stdin"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -49,8 +282,23 @@ pub async fn configure_lark_cli(app_id: &str, app_secret: &str) -> Result<(), Ch
     Ok(())
 }
 
+/// Whether the isolated lark-cli config already has this app. Used by channel
+/// startup to restore saved binding credentials without re-running the
+/// validating `config init` on every supervisor tick.
+fn lark_cli_config_has_app(app_id: &str) -> bool {
+    let Ok(root) = lark_cli_state_root() else { return false; };
+    let Ok(text) = std::fs::read_to_string(root.join("config").join("config.json")) else { return false; };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return false; };
+    value.get("apps").and_then(serde_json::Value::as_array).is_some_and(|apps| {
+        apps.iter().any(|app| {
+            app.get("appId").and_then(serde_json::Value::as_str).is_some_and(|id| id.eq_ignore_ascii_case(app_id.trim()))
+        })
+    })
+}
+
 pub async fn probe_lark_cli() -> Result<(), ChannelError> {
-    let output = tokio::process::Command::new("lark-cli")
+    let binary = builtin_lark_cli()?;
+    let output = lark_cli_command(&binary)?
         .args(["auth", "status", "--json"])
         .output().await
         .map_err(|error| ChannelError::Failed(format!("lark-cli auth status: {error}")))?;
@@ -415,7 +663,12 @@ impl ChannelAdapter for FeishuAdapter {
             max_text_length: Some(30_000), ..Default::default() }
     }
 
-    async fn start(&self, _binding: ChannelBinding) -> Result<(), ChannelError> {
+    async fn start(&self, binding: ChannelBinding) -> Result<(), ChannelError> {
+        if let (Some(app_id), Some(app_secret)) = (binding.app_id.as_deref(), binding.app_secret.as_deref())
+            && !lark_cli_config_has_app(app_id)
+        {
+            configure_lark_cli(app_id, app_secret).await?;
+        }
         probe_lark_cli().await?;
         Ok(())
     }
@@ -434,7 +687,8 @@ impl ChannelAdapter for FeishuAdapter {
         }
         args.push(format!("--{}={}", if markdown.is_some() { "markdown" } else { "text" }, text));
         args.extend(["--idempotency-key".into(), message.idempotency_key, "--as".into(), "bot".into(), "--json".into()]);
-        let output = tokio::process::Command::new("lark-cli").args(&args).output().await
+        let binary = builtin_lark_cli()?;
+        let output = lark_cli_command(&binary)?.args(&args).output().await
             .map_err(|error| ChannelError::Failed(format!("lark-cli send: {error}")))?;
         if !output.status.success() {
             let detail = String::from_utf8_lossy(&output.stderr).trim().chars().take(300).collect::<String>();

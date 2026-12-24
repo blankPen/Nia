@@ -222,8 +222,18 @@ end
 M.Delegation = ui.component(function(props: Props): Node
 	local key = props.key
 	local rows = ui.computed(props.rows)
-	local count = ui.computed(function(): number
-		return #rows:get()
+	-- Animated rows keep their original index when another row leaves or
+	-- moves. Follow the row's id for both its contents and its branch.
+	local by_id = ui.computed(function(): { [string]: Row }
+		local items = {}
+		for _, r in rows:get() do
+			items[r.id] = r
+		end
+		return items
+	end)
+	local last_id = ui.computed(function(): string?
+		local list = rows:get()
+		return if #list > 0 then list[#list].id else nil
 	end)
 	local open = ui.computed(function(): boolean
 		return FOLDED:get()[key] ~= true
@@ -291,12 +301,12 @@ M.Delegation = ui.component(function(props: Props): Node
 				mounted,
 				ui.column {
 					w_full = true,
-					ui.each(rows, function(r: Row, i: number): Node
+					ui.each(rows, function(r: Row): Node
 						local function now(): Row
-							return rows:get()[i] or r
+							return by_id:get()[r.id] or r
 						end
 						return row(now, function(): boolean
-							return i < count:get()
+							return r.id ~= last_id:get()
 						end, props.on_open)
 					end, {
 						-- (Made again as its chat comes: what opens it is a button.)

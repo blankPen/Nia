@@ -14,6 +14,8 @@
 -- title bar. The gallery's examples stage a Step in a drawing of that window
 -- (demos/example_kit.luau); the app puts it in the real one, in a Frame.
 
+local motion = require("@self/motion")
+
 local Button = require("@self/button")
 local control = require("@self/control")
 local Icon = require("@self/icon")
@@ -669,7 +671,9 @@ local WayInPill = ui.component(function(props: WayIn): Node
 		border = 1,
 		border_color = "$nia.scene.pill.edge",
 		focus = FOCUS,
-		scale = ui.spring(pressed, { from = 1, to = 0.98, stiffness = 520, damping = 30 }),
+		scale = motion.spring(ui.computed(function()
+			return if motion.reduced() then 0 else pressed:get()
+		end), { from = 1, to = 0.98, stiffness = 520, damping = 30 }),
 		disabled = props.disabled,
 		on_click = props.on_click,
 		on_press = function()

@@ -57,7 +57,7 @@ local recipe = ui.variants {
 	defaults = { chosen = false },
 }
 
-return function(props: Props): Node
+return ui.component(function(props: Props): Node
 	local value = props.value
 	local fixed = props.segment
 	-- The track's height (26 unless the caller says otherwise: the
@@ -231,4 +231,4 @@ return function(props: Props): Node
 	}
 	control.contain(track, { radius = TRACK_RADIUS, inset = "$nia.space.hair" })
 	return ui.row(track)
-end
+end)

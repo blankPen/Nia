@@ -10,7 +10,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{AccessMode, HarnessId, SandboxLevel};
+use crate::{AccessMode, ChatConfig, HarnessId, ReasoningLevel, SandboxLevel};
 
 /// Default number of tickets a Bot may run at once.
 pub const DEFAULT_MAX_CONCURRENT_TICKETS: u8 = 5;
@@ -246,10 +246,41 @@ pub struct ProjectBinding {
     pub max_concurrent: Option<u8>,
 }
 
+/// Optional overrides. Old bots keep the full home agent and use its
+/// harness/model with the provider's default effort for new tickets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BotRuntime {
+    pub slim_claude: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<BotWorkerConfig>,
+}
+
+impl BotRuntime {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotWorkerConfig {
+    pub harness: HarnessId,
+    /// Omit to use the worker provider default, even on the same harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningLevel>,
+}
+
 /// A Bot's limits and permissions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotPolicy {
+    #[serde(default, skip_serializing_if = "BotRuntime::is_default")]
+    pub runtime: BotRuntime,
     #[serde(default = "default_max_concurrent_tickets")]
     pub max_concurrent_tickets: u8,
     #[serde(default = "default_max_open_tickets")]
@@ -280,6 +311,7 @@ fn default_max_open_tickets() -> u8 {
 impl Default for BotPolicy {
     fn default() -> Self {
         BotPolicy {
+            runtime: BotRuntime::default(),
             max_concurrent_tickets: DEFAULT_MAX_CONCURRENT_TICKETS,
             max_open_tickets: DEFAULT_MAX_OPEN_TICKETS,
             access: AccessMode::default(),
@@ -324,6 +356,37 @@ pub struct Bot {
     pub device_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Bot {
+    pub fn home_config(&self) -> ChatConfig {
+        ChatConfig {
+            harness: self.harness,
+            model: self.model.clone(),
+            reasoning: self.policy.runtime.reasoning,
+            model_options: Default::default(),
+            sandbox: self.policy.sandbox,
+            access: self.policy.access,
+            plan: false,
+        }
+    }
+
+    pub fn worker_config(&self) -> ChatConfig {
+        let mut config = self.home_config();
+        // Never propagate a low foreground reasoning budget to a ticket.
+        config.reasoning = None;
+        if let Some(worker) = &self.policy.runtime.worker {
+            config.harness = worker.harness;
+            config.model = worker
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            config.reasoning = worker.reasoning;
+        }
+        config
+    }
 }
 
 /// The short form the Bots list and the board show.

@@ -107,6 +107,9 @@ end
 return ui.component(function(props: Props): Node
 	local size: control.Size = props.size or "md"
 	local value = props.value
+	-- Enter is local to this input. Menus, editors and focused buttons
+	-- must get their own key handling, even inside a form.
+	local submit: (() -> ())? = ui.use_context("dialog_submit") or nil
 	local focused = ui.use_state(false)
 	if props.on_focus_change then
 		local heard = focused:peek()
@@ -154,6 +157,13 @@ return ui.component(function(props: Props): Node
 				else nil,
 			on_key = function(e)
 				if props.on_key and props.on_key(e) then
+					return true
+				end
+				if submit and not props.on_commit and not props.role and props.inputmode ~= "search" and e.key == "Enter"
+					and not (e.shift or e.cmd or e.alt or e.ctrl or e.meta) then
+					if not e["repeat"] then
+						submit()
+					end
 					return true
 				end
 				if e.key == "Escape" and props.escape_clears and value:peek() ~= "" then

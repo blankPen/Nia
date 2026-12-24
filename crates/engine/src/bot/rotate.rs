@@ -20,7 +20,7 @@
 use nia_bot::BotFiles;
 use nia_doc::{MessagePart, MessageRole, SessionMessageEntry};
 use nia_proto::bot::{Bot, Ticket, TicketStatus};
-use nia_proto::{ChatConfig, ContextUsage};
+use nia_proto::ContextUsage;
 
 use crate::EngineError;
 use crate::bot::BotDeps;
@@ -406,18 +406,10 @@ pub fn rotate_home_chat_with_reason(
     let existed = deps.workspace.chat(&new_id)?.is_some();
 
     if !existed {
-        let config = match old_chat.as_ref().and_then(|chat| chat.config.clone()) {
-            Some(config) => config,
-            None => ChatConfig {
-                harness: bot.harness,
-                model: bot.model.clone(),
-                reasoning: None,
-                model_options: serde_json::Map::new(),
-                sandbox: bot.policy.sandbox,
-                access: bot.policy.access,
-                plan: false,
-            },
-        };
+        let config = old_chat
+            .as_ref()
+            .and_then(|chat| chat.config.clone())
+            .unwrap_or_else(|| bot.home_config());
         let cwd = old_chat
             .as_ref()
             .and_then(|chat| chat.cwd.clone())

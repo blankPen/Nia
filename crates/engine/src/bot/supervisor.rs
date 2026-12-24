@@ -249,6 +249,7 @@ fn restore_watchers(deps: &BotDeps) {
             dispatch.ticket_id,
             chat_id,
             dispatch.attempt_key,
+            None,
         );
     }
 }

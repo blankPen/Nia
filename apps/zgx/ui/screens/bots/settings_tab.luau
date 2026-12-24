@@ -31,6 +31,18 @@ local name = ui.state("bots_tab_name", "")
 local soul = ui.state("bots_tab_soul", "")
 local harness = ui.state("bots_tab_harness", "")
 local model = ui.state("bots_tab_model", "")
+local runtime = ui.state("bots_tab_runtime", { slimClaude = false } :: any)
+-- Select writes the value before calling on_change. Remember the previous
+-- selection so re-selecting it preserves a custom model and reasoning level.
+local selected_harness = ""
+local selected_worker = "inherit"
+local runtime_editor = ui.state("bots_tab_runtime_editor", false)
+local slim = ui.state("bots_tab_slim", false)
+local home_model = ui.state("bots_tab_home_model", "")
+local home_effort = ui.state("bots_tab_home_effort", "default")
+local worker_agent = ui.state("bots_tab_worker_agent", "inherit")
+local worker_model = ui.state("bots_tab_worker_model", "")
+local worker_effort = ui.state("bots_tab_worker_effort", "default")
 local access = ui.state("bots_tab_access", "full-access")
 local sandbox = ui.state("bots_tab_sandbox", "workspace-write")
 local concurrency = ui.state("bots_tab_concurrency", 5)
@@ -75,11 +87,16 @@ local channel_admins = ui.state("bots_tab_channel_admins", "")
 local channel_progress = ui.state("bots_tab_channel_progress", true)
 local channel_delivery = ui.state("bots_tab_channel_delivery", true)
 local channel_busy = ui.state("bots_tab_channel_busy", false)
+local channel_cli_status = ui.state("bots_tab_channel_cli_status", "checking")
+local channel_cli_version = ui.state("bots_tab_channel_cli_version", "")
+local channel_cli_error = ui.state("bots_tab_channel_cli_error", "")
+local channel_cli_poll = 0
 
 local HARNESSES = {
 	{ value = "claude-code", label = "Claude Code" },
 	{ value = "codex", label = "Codex" },
 	{ value = "cursor", label = "Cursor" },
+	{ value = "pi", label = "Pi" },
 }
 
 local ACCESS = {
@@ -108,6 +125,7 @@ end
 -- its value.
 local function policy(): any
 	return {
+		runtime = runtime:get(),
 		maxConcurrentTickets = concurrency:get(),
 		maxOpenTickets = open_tickets:get(),
 		access = access:get(),
@@ -130,6 +148,8 @@ function M.load(bot_id: string)
 			soul:set("")
 			harness:set("")
 			model:set("")
+			runtime:set({ slimClaude = false })
+			runtime_editor:set(false)
 			memory_files:set(0)
 			memory_lines:set(0)
 			editing_soul:set(false)
@@ -163,8 +183,10 @@ function M.load(bot_id: string)
 			name:set(bot.name or "")
 			home:set(bot.homeChatId or "")
 			soul:set(bot.soulText or "")
-			harness:set(tostring(bot.harness or ""))
+			selected_harness = tostring(bot.harness or "")
+			harness:set(selected_harness)
 			model:set(bot.model or "")
+			runtime:set(p.runtime or { slimClaude = false })
 			access:set(p.access or "full-access")
 			sandbox:set(p.sandbox or "workspace-write")
 			concurrency:set(p.maxConcurrentTickets or 5)
@@ -673,6 +695,38 @@ local function channel_label(binding: any): string
 	return tostring(binding.channel or "Channel")
 end
 
+local function refresh_cli_status(): ()
+	channel_cli_poll = channel_cli_poll + 1
+	local gen = channel_cli_poll
+	local ok, call = pcall(function()
+		return bots.call("GetLarkCliStatus", { botId = id:get() })
+	end)
+	if not ok then
+		channel_cli_status:set("unavailable")
+		return
+	end
+	call:after(function(status: any)
+		if gen ~= channel_cli_poll then
+			return
+		end
+		local state = tostring((status and status.state) or "checking")
+		channel_cli_status:set(state)
+		channel_cli_version:set(tostring((status and status.version) or ""))
+		channel_cli_error:set(tostring((status and status.error) or ""))
+		if state == "downloading" and channel_editor:get() then
+			ui.after(1500, function()
+				if gen == channel_cli_poll and channel_editor:get() then
+					refresh_cli_status()
+				end
+			end)
+		end
+	end, function()
+		if gen == channel_cli_poll then
+			channel_cli_status:set("unavailable")
+		end
+	end)
+end
+
 local function test_channel(binding: any?, include_form: boolean?): ()
 	channel_status:set("testing")
 	local params: { [string]: any } = {
@@ -740,6 +794,7 @@ local function channel_cell(binding: any): Node
 					channel_progress:set(binding.notifyProgress ~= false)
 					channel_delivery:set(binding.notifyDelivery ~= false)
 					channel_editor:set(true)
+					refresh_cli_status()
 				end,
 			},
 			ds.IconButton {
@@ -810,6 +865,36 @@ local function channel_dialog(): Node
 			w_full = true,
 			gap = "$space.2",
 			ds.Text { ui.t("bots.settings.channel_dialog_hint"):get(), style = "caption", tone = "secondary" },
+			ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$space.2",
+				ds.Icon {
+					name = if channel_cli_status:get() == "ready" then "check-circle" elseif channel_cli_status:get() == "failed" then "close-circle" else "clock-circle",
+					size = 16,
+					color = if channel_cli_status:get() == "ready" then "$success" elseif channel_cli_status:get() == "failed" then "$danger" else "$text.tertiary",
+				},
+				ds.Text { function(): string
+					local state = channel_cli_status:get()
+					if state == "ready" then
+						return ui.t("bots.settings.lark_cli_ready", { version = channel_cli_version:get() }):get()
+					end
+					if state == "downloading" then
+						return ui.t("bots.settings.lark_cli_downloading"):get()
+					end
+					if state == "failed" then
+						local detail = channel_cli_error:get()
+						if detail ~= "" then
+							return ui.t("bots.settings.lark_cli_failed"):get() .. ": " .. string.sub(detail, 1, 120)
+						end
+						return ui.t("bots.settings.lark_cli_failed"):get()
+					end
+					if state == "unavailable" then
+						return ui.t("bots.settings.lark_cli_unavailable"):get()
+					end
+					return ui.t("bots.settings.lark_cli_checking"):get()
+				end, style = "caption", tone = "secondary" },
+			},
 			ds.Select {
 				value = channel_kind,
 				options = { { value = "feishu", label = ui.t("bots.settings.channel_feishu"):get() } },
@@ -920,10 +1005,138 @@ local function channel_rows(): Node
 					channel_users:set("")
 					channel_admins:set("")
 					channel_editor:set(true)
+					refresh_cli_status()
 				end,
 			},
 		},
 	})
+end
+
+local function edit_runtime()
+	local current = runtime:get()
+	local worker = current.worker or {}
+	ui.batch(function()
+		slim:set(current.slimClaude == true)
+		home_model:set(model:get())
+		home_effort:set(current.reasoning or "default")
+		selected_worker = worker.harness or "inherit"
+		worker_agent:set(selected_worker)
+		worker_model:set(worker.model or "")
+		worker_effort:set(worker.reasoning or "default")
+		runtime_editor:set(true)
+	end)
+end
+
+local function save_runtime()
+	if remote:get() or saving:get() then
+		return
+	end
+	local bot_id = id:get()
+	local front = home_model:get():match("^%s*(.-)%s*$") or ""
+	local back = worker_model:get():match("^%s*(.-)%s*$") or ""
+	local next_runtime: any = {
+		slimClaude = harness:get() == "claude-code" and slim:get(),
+		reasoning = if home_effort:get() == "default" then nil else home_effort:get(),
+	}
+	if worker_agent:get() ~= "inherit" then
+		next_runtime.worker = {
+			harness = worker_agent:get(),
+			model = if back == "" then nil else back,
+			reasoning = if worker_effort:get() == "default" then nil else worker_effort:get(),
+		}
+	end
+	local next_policy = policy()
+	next_policy.runtime = next_runtime
+	saving:set(true)
+	bots.call("UpdateBot", { botId = bot_id, model = front, policy = next_policy }):after(function()
+		saving:set(false)
+		if id:get() == bot_id then
+			model:set(front)
+			runtime:set(next_runtime)
+			runtime_editor:set(false)
+		end
+		bots.refresh()
+	end, function()
+		saving:set(false)
+		toast.show { title = ui.t("bots.settings.toast_save"):get(), tone = "danger" }
+	end)
+end
+
+local function model_fields(value: State<string>, effort: State<string>, label: string): Node
+	local options = {}
+	for _, level in { "default", "low", "medium", "high", "xhigh", "max" } do
+		table.insert(options, { value = level, label = ui.t("bots.settings.effort_" .. level):get() })
+	end
+	return ui.row {
+		gap = "$space.2",
+		w_full = true,
+		items = "end",
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			ds.TextField {
+				value = value,
+				label = label,
+				placeholder = ui.t("bots.settings.model_default"):get(),
+				w_full = true,
+			},
+		},
+		ds.Select {
+			value = effort,
+			label = ui.t("bots.settings.effort"):get(),
+			options = options,
+			w = 130,
+		},
+	}
+end
+
+local function runtime_dialog(): Node
+	local agents = { { value = "inherit", label = ui.t("bots.settings.worker_inherit"):get() } }
+	for _, option in HARNESSES do
+		table.insert(agents, option)
+	end
+	return ds.Dialog {
+		open = runtime_editor,
+		title = ui.t("bots.settings.runtime"):get(),
+		size = "md",
+		ui.column {
+			w_full = true,
+			gap = "$space.3",
+			model_fields(home_model, home_effort, ui.t("bots.settings.home_model"):get()),
+			ui.show(function(): boolean
+				return harness:get() == "claude-code"
+			end, ds.Settings.Row {
+				icon = "bot",
+				label = ui.t("bots.settings.slim"):get(),
+				description = ui.t("bots.settings.slim_hint"):get(),
+				control = ds.Switch { value = slim },
+			}),
+			ds.Select {
+				value = worker_agent,
+				options = agents,
+				label = ui.t("bots.settings.worker_agent"):get(),
+				w_full = true,
+				on_change = function(value: string)
+					if value == selected_worker then
+						return
+					end
+					selected_worker = value
+					worker_model:set("")
+					worker_effort:set("default")
+				end,
+			},
+			ui.show(function(): boolean
+				return worker_agent:get() ~= "inherit"
+			end, model_fields(worker_model, worker_effort, ui.t("bots.settings.worker_model"):get())),
+			ds.Text { ui.t("bots.settings.runtime_hint"):get(), style = "caption", tone = "secondary" },
+		},
+		confirm = {
+			label = ui.t("bots.settings.save"):get(),
+			busy = saving,
+			on_click = save_runtime,
+		},
+		cancel = ui.t("bots.settings.cancel"):get(),
+	}
 end
 
 local function agent_rows(): Node
@@ -945,9 +1158,25 @@ local function agent_rows(): Node
 				w = 170,
 				disabled = remote,
 				on_change = function(value: string)
-					harness:set(value)
+					if value == selected_harness then
+						return
+					end
+					selected_harness = value
+					model:set("")
+					runtime:set({ slimClaude = false, worker = runtime:get().worker })
 					save()
 				end,
+			},
+		},
+		ds.Settings.Row {
+			icon = "bot",
+			label = ui.t("bots.settings.roles"):get(),
+			description = ui.t("bots.settings.roles_hint"):get(),
+			control = ds.Button {
+				ui.t("bots.settings.runtime"):get(),
+				size = "sm",
+				disabled = remote,
+				on_click = edit_runtime,
 			},
 		},
 		ds.Settings.Row {
@@ -1232,6 +1461,7 @@ function M.view(bot_id: string): Node
 			cancel = ui.t("bots.settings.cancel"):get(),
 		},
 		avatar_dialog(),
+		runtime_dialog(),
 		channel_dialog(),
 	}
 end

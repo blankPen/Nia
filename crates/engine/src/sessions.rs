@@ -240,6 +240,8 @@ struct RunHandle {
 /// How Nia's own tools (and pooled external MCP servers) reach an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NiaToolsMode {
+    /// Claude home chat with a dedicated, restricted Nia MCP grant.
+    FrontDesk,
     /// Neither the HTTP MCP endpoint nor a legacy IPC port is serving.
     None,
     /// Pure CLI-first default (`request.mcp = None`): run-scoped
@@ -1691,6 +1693,7 @@ impl SessionsEngine {
         stops_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        let dispatched_at = std::time::Instant::now();
         // The chat row says where the chat lives; the request's cwd is only
         // the sender's hint (see `DocHost::adopt_chat_cwd`).
         if let Some(host) = self.inner.doc_host() {
@@ -1794,8 +1797,8 @@ impl SessionsEngine {
                 || self.code_mode_changed(chat_id, harness_id, code_mode)
                 || self.nia_mcp_only_changed(chat_id, harness_id, nia_mcp_only)
                 || self.delegation_changed(chat_id, delegation)
-                || self.extra_mcp_changed(chat_id, harness_id, &request, &extra_mcp_key)
                 || self.tools_mode_changed(chat_id, harness_id, &request, tools_mode)
+                || self.extra_mcp_changed(chat_id, tools_mode, &request, &extra_mcp_key)
             {
                 None
             } else {
@@ -1829,6 +1832,7 @@ impl SessionsEngine {
                     config: reconfigure.then(|| Box::new(request.clone())),
                 };
                 let bot_turn = self.inner.prepare_bot_turn(
+                    dispatched_at,
                     chat_id,
                     &user_id,
                     &request.prompt,
@@ -2064,6 +2068,11 @@ impl SessionsEngine {
         // message sent meanwhile registers its own: a retry the user stopped
         // (or the shutdown overtook) while no run was live, and a revival a
         // newer message has taken the chat from, end here instead of starting.
+        // Resolve the Bot role before taking the run lock, once for both keys.
+        let tools_mode = self.inner.nia_tools_mode(chat_id, harness_id, &request);
+        let extra_mcp_key =
+            self.inner
+                .expected_extra_mcp_key(chat_id, tools_mode, &request);
         let mut runs = lock(&self.inner.runs);
         let stops = self.inner.user_stop_count(chat_id);
         let moved_on = superseded || (revival.is_some() && runs.contains_key(chat_id));
@@ -2130,8 +2139,8 @@ impl SessionsEngine {
                 code_mode,
                 nia_mcp_only,
                 delegation,
-                extra_mcp_key: self.inner.expected_extra_mcp_key(chat_id, harness_id, &request),
-                tools_mode: self.inner.nia_tools_mode(harness_id, &request),
+                extra_mcp_key,
+                tools_mode,
             },
         );
         drop(runs);
@@ -2180,6 +2189,7 @@ impl SessionsEngine {
             engine_rx,
             cancel_rx,
             RunResumeState {
+                dispatched_at,
                 idle,
                 voice_active,
                 user_message_id: user_id,
@@ -2337,14 +2347,14 @@ impl SessionsEngine {
     fn extra_mcp_changed(
         &self,
         chat_id: &str,
-        harness_id: HarnessId,
+        mode: NiaToolsMode,
         request: &RunRequest,
         started: &[u8; 32],
     ) -> bool {
         if self.turn_in_flight(chat_id) || self.holds_background_work(chat_id) {
             return false;
         }
-        let current = self.inner.expected_extra_mcp_key(chat_id, harness_id, request);
+        let current = self.inner.expected_extra_mcp_key(chat_id, mode, request);
         if &current == started {
             return false;
         }
@@ -2359,7 +2369,7 @@ impl SessionsEngine {
         request: &RunRequest,
         started: NiaToolsMode,
     ) -> bool {
-        let current = self.inner.nia_tools_mode(harness_id, request);
+        let current = self.inner.nia_tools_mode(chat_id, harness_id, request);
         if current == started {
             return false;
         }
@@ -2387,7 +2397,7 @@ impl SessionsEngine {
         if !self.turn_in_flight(chat_id) && !self.holds_background_work(chat_id) {
             return false;
         }
-        let wanted = self.inner.nia_tools_mode(harness_id, request);
+        let wanted = self.inner.nia_tools_mode(chat_id, harness_id, request);
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.tools_mode != wanted)
@@ -2401,7 +2411,9 @@ impl SessionsEngine {
         harness_id: HarnessId,
         access: nia_proto::AccessMode,
     ) -> bool {
-        let wanted = self.inner.nia_tools_mode_for_access(harness_id, access);
+        let wanted = self
+            .inner
+            .nia_tools_mode_for_access(chat_id, harness_id, access);
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.tools_mode != wanted)
@@ -2469,6 +2481,7 @@ impl SessionsEngine {
         message_id: Option<String>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
+        let dispatched_at = std::time::Instant::now();
         let target = lock(&self.inner.runs)
             .get(chat_id)
             .filter(|h| h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire))
@@ -2508,6 +2521,7 @@ impl SessionsEngine {
             config: None,
         };
         let bot_turn = self.inner.prepare_bot_turn(
+            dispatched_at,
             chat_id,
             &user_id,
             prompt,
@@ -4185,17 +4199,26 @@ impl Inner {
     ///   (`nia_discover` + `nia_call`, ~850 B total).
     pub(super) fn nia_tools_mode(
         &self,
+        chat_id: &str,
         harness_id: HarnessId,
         request: &RunRequest,
     ) -> NiaToolsMode {
-        self.nia_tools_mode_for_access(harness_id, request.effective_access())
+        self.nia_tools_mode_for_access(chat_id, harness_id, request.effective_access())
     }
 
     pub(super) fn nia_tools_mode_for_access(
         &self,
+        chat_id: &str,
         harness_id: HarnessId,
         access: nia_proto::AccessMode,
     ) -> NiaToolsMode {
+        if harness_id == HarnessId::ClaudeCode
+            && self
+                .bot_for_chat(chat_id)
+                .is_some_and(|bot| bot.policy.runtime.slim_claude)
+        {
+            return NiaToolsMode::FrontDesk;
+        }
         if let Some(endpoint) = lock(&self.mcp_endpoint).as_ref() {
             if legacy_mcp_enabled() {
                 return NiaToolsMode::LegacyMcp;
@@ -4230,7 +4253,8 @@ impl Inner {
         mode: NiaToolsMode,
         access: nia_proto::AccessMode,
     ) -> bool {
-        mode == NiaToolsMode::CliOnly || access == nia_proto::AccessMode::FullAccess
+        mode != NiaToolsMode::FrontDesk
+            && (mode == NiaToolsMode::CliOnly || access == nia_proto::AccessMode::FullAccess)
     }
 
     fn include_managed_external_mcp_for(
@@ -4238,9 +4262,10 @@ impl Inner {
         mode: NiaToolsMode,
         access: nia_proto::AccessMode,
     ) -> bool {
-        direct_mcp_enabled()
-            || !Self::allows_external_pool_calls_for(mode, access)
-            || lock(&self.mcp_endpoint).is_none()
+        mode != NiaToolsMode::FrontDesk
+            && (direct_mcp_enabled()
+                || !Self::allows_external_pool_calls_for(mode, access)
+                || lock(&self.mcp_endpoint).is_none())
     }
 
     /// Build the developer/system instructions for `mode` (used both to stamp a
@@ -4254,6 +4279,7 @@ impl Inner {
         waits: bool,
     ) -> Option<String> {
         let sandboxed_bridge = match mode {
+            NiaToolsMode::FrontDesk => return self.render_bot_persona(chat_id, true),
             NiaToolsMode::CliOnly => false,
             NiaToolsMode::CompactBridge => true,
             NiaToolsMode::LegacyMcp | NiaToolsMode::None => return self.bot_persona(chat_id),
@@ -4282,6 +4308,7 @@ impl Inner {
     /// warm-runtime configuration must never carry an earlier task board.
     fn prepare_bot_turn(
         &self,
+        dispatched_at: std::time::Instant,
         chat_id: &str,
         message_id: &str,
         original: &str,
@@ -4290,7 +4317,9 @@ impl Inner {
     ) -> Option<Arc<crate::bot::frontdesk::BotTurn>> {
         let host = lock(&self.bot_host).clone()?;
         let words = crate::doc_host::user_message_words(original, attachments);
-        host.prepare_turn(chat_id, message_id, words, wire)
+        let mut turn = host.prepare_turn(chat_id, message_id, words, wire)?;
+        turn.dispatched_at = dispatched_at;
+        Some(Arc::new(turn))
     }
 
     /// The Bot whose main chat this is, when it is one.
@@ -4304,6 +4333,10 @@ impl Inner {
     }
 
     fn bot_persona(&self, chat_id: &str) -> Option<String> {
+        self.render_bot_persona(chat_id, false)
+    }
+
+    fn render_bot_persona(&self, chat_id: &str, slim: bool) -> Option<String> {
         let host = self
             .bot_host
             .lock()
@@ -4311,6 +4344,9 @@ impl Inner {
             .clone()?;
         let bot = host.store().bot_for_home_chat(chat_id).ok().flatten()?;
         let files = nia_bot::BotFiles::new(host.folder(&bot.folder));
+        if slim {
+            return Some(crate::bot::prompt::frontdesk_prompt(&bot, &files));
+        }
         // Bots made before the guides existed have no file for the prompt to
         // point at; write them on the way past.
         let _ = files.write_bot_guide();
@@ -4338,37 +4374,19 @@ impl Inner {
     ) -> NiaToolsSetup {
         let access = request.effective_access();
         let cwd = Some(request.cwd.clone());
-        let mode = self.nia_tools_mode_for_access(harness_id, access);
+        let mode = self.nia_tools_mode_for_access(chat_id, harness_id, access);
         let is_bot_home = self.bot_for_chat(chat_id).is_some();
         let include_external = |mode: NiaToolsMode| {
             !is_bot_home && self.include_managed_external_mcp_for(mode, access)
         };
         let fallback_mcp = |compact_bridge: bool| {
-            let allow_external_pool_calls =
-                !is_bot_home
-                    && Self::allows_external_pool_calls_for(
-                        if compact_bridge {
-                            NiaToolsMode::CompactBridge
-                        } else {
-                            NiaToolsMode::LegacyMcp
-                        },
-                        access,
-                    );
-            match self.nia_mcp(
-                chat_id,
-                side_chats_only,
-                waits,
-                compact_bridge,
-                access,
-                cwd.clone(),
-                allow_external_pool_calls,
-            ) {
+            let final_mode = if compact_bridge {
+                NiaToolsMode::CompactBridge
+            } else {
+                NiaToolsMode::LegacyMcp
+            };
+            match self.nia_mcp(chat_id, side_chats_only, waits, final_mode, access, cwd.clone()) {
                 Some((server, grant)) => {
-                    let final_mode = if compact_bridge {
-                        NiaToolsMode::CompactBridge
-                    } else {
-                        NiaToolsMode::LegacyMcp
-                    };
                     NiaToolsSetup {
                         mode: final_mode,
                         mcp: Some(server),
@@ -4398,6 +4416,22 @@ impl Inner {
         };
 
         match mode {
+            NiaToolsMode::FrontDesk => {
+                let (mcp, grant) = self
+                    .nia_mcp(chat_id, false, false, mode, access, cwd.clone())
+                    .map(|(server, grant)| (Some(server), grant))
+                    .unwrap_or_default();
+                NiaToolsSetup {
+                    mode,
+                    mcp,
+                    grant,
+                    run_file: None,
+                    include_managed_external_mcp: false,
+                    system_instructions: self
+                        .nia_system_instructions(chat_id, mode, access, false, false),
+                    disable_native_subagents: true,
+                }
+            }
             NiaToolsMode::None => NiaToolsSetup {
                 mode,
                 mcp: None,
@@ -4423,6 +4457,7 @@ impl Inner {
                     access,
                     cwd: cwd.clone(),
                     allow_external_pool_calls: !is_bot_home,
+                    frontdesk_only: false,
                 };
                 match endpoint.grant(origin) {
                     Ok(grant) => {
@@ -4472,17 +4507,19 @@ impl Inner {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn nia_mcp(
         &self,
         chat_id: &str,
         side_chats_only: bool,
         waits: bool,
-        compact_bridge: bool,
+        mode: NiaToolsMode,
         access: nia_proto::AccessMode,
         cwd: Option<String>,
-        allow_external_pool_calls: bool,
     ) -> Option<(nia_proto::McpServer, Option<nia_mcp::http::Grant>)> {
+        let compact_bridge = mode == NiaToolsMode::CompactBridge;
+        let frontdesk_only = mode == NiaToolsMode::FrontDesk;
+        let allow_external_pool_calls = self.bot_for_chat(chat_id).is_none()
+            && Self::allows_external_pool_calls_for(mode, access);
         let command = crate::managed::mcp_executable()?.to_str()?.to_owned();
         let mut env: std::collections::BTreeMap<String, String> = [
             (nia_proto::McpServer::CHAT_ID_ENV.to_owned(), chat_id.to_owned()),
@@ -4512,7 +4549,16 @@ impl Inner {
                 bot_id.clone(),
             );
         }
-        let delegation = self.delegation(chat_id);
+        let delegation = if frontdesk_only {
+            bot_id.as_ref()?;
+            env.insert(
+                nia_proto::McpServer::FRONTDESK_ENV.to_owned(),
+                "1".to_owned(),
+            );
+            nia_mcp::Delegation::Off
+        } else {
+            self.delegation(chat_id)
+        };
         if let Some(value) = delegation.env_value() {
             env.insert(
                 nia_proto::McpServer::ASYNC_DELEGATION_ENV.to_owned(),
@@ -4532,6 +4578,7 @@ impl Inner {
                 access,
                 cwd,
                 allow_external_pool_calls,
+                frontdesk_only,
             };
             match endpoint.grant(origin) {
                 Ok(grant) => {
@@ -4677,19 +4724,18 @@ impl Inner {
     }
 
     /// Stable digest of the `extra_mcp` servers that would be stamped right now
-    /// for `(harness_id, request)` (built from the exact same logical server
+    /// for the selected mode (built from the exact same logical server
     /// descriptors, independent of ephemeral grant tokens).
     pub(super) fn expected_extra_mcp_key(
         &self,
         chat_id: &str,
-        harness_id: HarnessId,
+        mode: NiaToolsMode,
         request: &RunRequest,
     ) -> [u8; 32] {
-        if self.is_bot_home_chat(chat_id) {
+        if self.is_bot_home_chat(chat_id) || mode == NiaToolsMode::FrontDesk {
             return extra_mcp_digest(&[]);
         }
         let access = request.effective_access();
-        let mode = self.nia_tools_mode_for_access(harness_id, access);
         let include = self.include_managed_external_mcp_for(mode, access);
         let mut out = self
             .plugins
@@ -7141,6 +7187,7 @@ fn finish_segment<'a>(
 /// engine-injected resumes retry — a caller-specified resume fails loudly),
 /// and whether this run already IS the retry (one attempt only).
 struct RunResumeState {
+    dispatched_at: std::time::Instant,
     idle: bool,
     voice_active: Arc<VoiceActivity>,
     user_message_id: String,
@@ -7321,10 +7368,14 @@ async fn drive_run(
     };
     // Refresh synced external MCP servers before building instructions or
     // checking whether a parked warm start still matches.
-    inner.refresh_mcp_servers_for_run().await;
     let expected_access = request.effective_access();
-    let expected_tools_mode = inner.nia_tools_mode_for_access(harness_id, expected_access);
-    let expected_extra_mcp_key = inner.expected_extra_mcp_key(&chat_id, harness_id, &request);
+    let expected_tools_mode =
+        inner.nia_tools_mode_for_access(&chat_id, harness_id, expected_access);
+    if expected_tools_mode != NiaToolsMode::FrontDesk {
+        inner.refresh_mcp_servers_for_run().await;
+    }
+    let expected_extra_mcp_key =
+        inner.expected_extra_mcp_key(&chat_id, expected_tools_mode, &request);
     let expected_instructions = inner.nia_system_instructions(
         &chat_id,
         expected_tools_mode,
@@ -7420,8 +7471,11 @@ async fn drive_run(
                 cwd: Some(run_cwd.clone()),
                 ..Default::default()
             });
-        let (extra_mcp, extra_grants) =
-            inner.extra_mcp_servers(Some(&extra_origin), include_managed_external_mcp);
+        let (extra_mcp, extra_grants) = if setup.mode == NiaToolsMode::FrontDesk {
+            Default::default()
+        } else {
+            inner.extra_mcp_servers(Some(&extra_origin), include_managed_external_mcp)
+        };
         request.extra_mcp = extra_mcp;
         _extra_mcp_grants = extra_grants;
     }
@@ -7582,6 +7636,7 @@ async fn drive_run(
         });
     }
     let mut entry_id = new_id();
+    let mut text_segment = String::new();
     let mut segment_started = now_ms();
     let mut writer: Option<SegmentWriter<'_>> = None;
     let prepared = if let Some(refused) = auto_unavailable(&request, harness.access_modes()) {
@@ -7635,6 +7690,7 @@ async fn drive_run(
                 }
                 if !resume_state.idle {
                     let bot_turn = inner.prepare_bot_turn(
+                        resume_state.dispatched_at,
                         &chat_id,
                         &resume_state.user_message_id,
                         &user_prompt,
@@ -7703,6 +7759,17 @@ async fn drive_run(
                 }
                 tracing::debug!(target: "first_word", chat = %chat_id, "drive_run: prepared");
                 match prepared {
+                    Ok(())
+                        if expected_tools_mode == NiaToolsMode::FrontDesk
+                            && !wire_request
+                                .mcp
+                                .as_ref()
+                                .is_some_and(nia_proto::McpServer::frontdesk) =>
+                    {
+                        Err(nia_harness::HarnessError::Protocol(
+                            "Bot MCP unavailable for slim Claude".into(),
+                        ))
+                    }
                     Ok(()) if resume_state.idle => harness.start_idle(wire_request, controls).await,
                     Ok(()) => {
                         match warm.take() {
@@ -7979,6 +8046,9 @@ async fn drive_run(
     let session_idle = idle_override.unwrap_or(
         if nia_proto::voice::is_orchestrator_chat(&chat_id) {
             std::time::Duration::from_secs(5 * 60)
+        } else if expected_tools_mode == NiaToolsMode::FrontDesk {
+            // A Bot may be serving a channel with no desktop viewer.
+            std::time::Duration::from_secs(10 * 60)
         } else if stops_when_idle {
             AGENT_IDLE_STOP
         } else {
@@ -7988,6 +8058,7 @@ async fn drive_run(
     // A chat open nowhere: the shorter window, from the later of the turn's
     // end and its last viewer leaving (only where the short window applies).
     let short_window = idle_override.is_none()
+        && expected_tools_mode != NiaToolsMode::FrontDesk
         && stops_when_idle
         && !nia_proto::voice::is_orchestrator_chat(&chat_id);
     let unwatched_idle = if short_window { UNWATCHED_IDLE_STOP } else { session_idle };
@@ -8987,6 +9058,20 @@ async fn drive_run(
                     AgentEvent::InputResolved { .. } => continue,
                     _ => continue,
                 }
+            }
+        }
+        // Once per visible segment, including messages sent to a parked process.
+        if text_segment != entry_id
+            && matches!(&event, AgentEvent::TextDelta { text } if !text.trim().is_empty())
+        {
+            text_segment.clone_from(&entry_id);
+            if tracing::enabled!(target: "first_word", tracing::Level::DEBUG)
+                && let Some(turn) = lock(&inner.runs)
+                    .get(&chat_id)
+                    .and_then(|h| h.bot_turn.clone())
+            {
+                tracing::debug!(target: "first_word", chat = %chat_id, harness = ?harness_id,
+                    elapsed_ms = turn.elapsed_ms(), "bot.first_text");
             }
         }
         // Empty reasoning deltas are PURE heartbeats: redacted thinking and
@@ -11502,6 +11587,49 @@ mod tests {
         rig.core.sessions.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn bot_frontdesk_only_applies_to_the_claude_home_and_replaces_parked_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let host = crate::bot::BotHost::open(dir.path()).unwrap();
+        sessions.set_bot_host(host.clone());
+        sessions.set_ipc_port(27699);
+        let mut bot: nia_proto::Bot = serde_json::from_value(serde_json::json!({
+            "id": "bot_1", "name": "Desk", "folder": "desk", "homeChatId": "home",
+            "harness": "claude-code", "createdAt": chrono::Utc::now(), "updatedAt": chrono::Utc::now()
+        })).unwrap();
+        host.store().upsert_bot(&bot).unwrap();
+        let build = |chat, harness| sessions.inner.build_nia_tools(chat, harness, &request(), true, true);
+        let old = build("home", HarnessId::ClaudeCode);
+        assert_eq!(old.mode, NiaToolsMode::LegacyMcp);
+        bot.policy.runtime.slim_claude = true;
+        host.store().upsert_bot(&bot).unwrap();
+        assert!(sessions.tools_mode_changed("home", HarnessId::ClaudeCode, &request(), old.mode));
+        let setup = build("home", HarnessId::ClaudeCode);
+        assert_eq!(setup.mode, NiaToolsMode::FrontDesk);
+        assert!(setup.disable_native_subagents);
+        assert!(!setup.include_managed_external_mcp && setup.run_file.is_none());
+        let server = setup.mcp.unwrap();
+        assert!(server.frontdesk());
+        assert!(!server.side_chats_only() && !server.waits_on_background());
+        assert_eq!(server.bot_id(), Some("bot_1"));
+        assert!(
+            setup
+                .system_instructions
+                .unwrap()
+                .contains("mcp__nia__bot_")
+        );
+        assert_ne!(build("worker", HarnessId::ClaudeCode).mode, setup.mode);
+        assert_ne!(build("home", HarnessId::Pi).mode, setup.mode);
+        bot.policy.runtime.slim_claude = false;
+        host.store().upsert_bot(&bot).unwrap();
+        assert!(sessions.tools_mode_changed("home", HarnessId::ClaudeCode, &request(), setup.mode));
+    }
+
     /// What a turn revived on boot waits on before it dispatches: the port its
     /// Nia tools dial. An engine serving none goes on at the limit.
     #[tokio::test(start_paused = true)]
@@ -11771,7 +11899,7 @@ mod tests {
             assert_eq!(
                 sessions
                     .inner
-                    .expected_extra_mcp_key("chat-1", HarnessId::Codex, &sandboxed_req),
+                    .expected_extra_mcp_key("chat-1", codex_auto.mode, &sandboxed_req),
                 extra_mcp_digest(&stamped_auto),
                 "expected and stamped extra_mcp digests must match identically for restricted Codex"
             );
@@ -11792,7 +11920,7 @@ mod tests {
             assert_eq!(
                 sessions.inner.expected_extra_mcp_key(
                     "chat-1",
-                    HarnessId::ClaudeCode,
+                    NiaToolsMode::CliOnly,
                     &RunRequest {
                         prompt: "hi".into(),
                         harness: Some(HarnessId::ClaudeCode),

@@ -353,7 +353,11 @@ impl SessionsEngine {
             // servers, the chat's origin and the host's credentials.
             let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
             let delegation = self.inner.delegation(chat_id);
-            self.inner.refresh_mcp_servers_for_run().await;
+            if self.inner.nia_tools_mode(chat_id, harness_id, &request)
+                != super::NiaToolsMode::FrontDesk
+            {
+                self.inner.refresh_mcp_servers_for_run().await;
+            }
             let setup = self.inner.build_nia_tools(
                 chat_id,
                 harness_id,
@@ -363,6 +367,11 @@ impl SessionsEngine {
             );
             let tools_mode = setup.mode;
             let mcp = setup.mcp;
+            if tools_mode == super::NiaToolsMode::FrontDesk
+                && !mcp.as_ref().is_some_and(nia_proto::McpServer::frontdesk)
+            {
+                return Err("Bot MCP unavailable for slim Claude".to_owned());
+            }
             let grant = setup.grant;
             let run_file = setup.run_file;
             let include_managed_external_mcp = setup.include_managed_external_mcp;
@@ -382,9 +391,12 @@ impl SessionsEngine {
                     cwd: Some(request.cwd.clone()),
                     ..Default::default()
                 });
-            let (extra_mcp, extra_grants) = self
-                .inner
-                .extra_mcp_servers(Some(&extra_origin), include_managed_external_mcp);
+            let (extra_mcp, extra_grants) = if tools_mode == super::NiaToolsMode::FrontDesk {
+                Default::default()
+            } else {
+                self.inner
+                    .extra_mcp_servers(Some(&extra_origin), include_managed_external_mcp)
+            };
             request.extra_mcp = extra_mcp.clone();
             let extra_mcp_key = super::extra_mcp_digest(&request.extra_mcp);
             request.env.insert(

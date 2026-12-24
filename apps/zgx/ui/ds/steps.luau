@@ -6,11 +6,13 @@
 -- fades in at its place and one going fades out, the rest sliding to
 -- theirs.
 
+local motion = require("@self/motion")
+
 export type Props = { count: number | () -> number, current: State<number> | () -> number }
 
 local DOT, LONG = 6, 20
 
-return function(props: Props): Node
+return ui.component(function(props: Props): Node
 	local current = props.current
 	local function at(): number
 		return if type(current) == "function" then current() else current:get()
@@ -25,7 +27,7 @@ return function(props: Props): Node
 		return ui.div {
 			h = DOT,
 			rounded = "$radius.full",
-			w = ui.spring(here, { from = DOT, to = LONG, stiffness = 320, damping = 22 }),
+			w = motion.spring(here, { from = DOT, to = LONG, stiffness = 320, damping = 22 }),
 			bg = ui.tween(reached, { from = "$border.strong", to = "$text.primary", duration = 220 }),
 		}
 	end
@@ -53,8 +55,8 @@ return function(props: Props): Node
 		direction = "row",
 		gap = "$space.1",
 		items = "center",
-		animate = { duration = 220, ease = "outCubic" },
-		enter = { opacity = { 0, 1 }, duration = 160 },
+		animate = motion.layout { duration = 220, ease = "outCubic" },
+		enter = motion.transition { opacity = { 0, 1 }, duration = 160 },
 		exit = { opacity = 0, duration = 100 },
 	})
-end
+end)

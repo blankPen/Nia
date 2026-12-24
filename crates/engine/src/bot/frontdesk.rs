@@ -30,6 +30,7 @@ pub(crate) struct BotTurn {
     pub source: String,
     pub message_id: String,
     pub words: String,
+    pub dispatched_at: std::time::Instant,
 }
 
 impl BotTurn {
@@ -53,7 +54,17 @@ impl BotTurn {
             source,
             message_id: id.into(),
             words: words.into(),
+            dispatched_at: std::time::Instant::now(),
         })
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        self.dispatched_at.elapsed().as_millis() as u64
+    }
+
+    pub fn log_receipt(&self, chat: &str, ticket: &str, reused: bool) {
+        tracing::debug!(target: "first_word", %chat, %ticket, reused,
+            elapsed_ms = self.elapsed_ms(), "bot.ticket_receipt");
     }
 
     /// An excerpt is only a locator. Forward the complete original, including
@@ -210,7 +221,7 @@ impl BotHost {
         message_id: &str,
         original: &str,
         wire: &mut String,
-    ) -> Option<std::sync::Arc<BotTurn>> {
+    ) -> Option<BotTurn> {
         let bot = self.store().bot_for_home_chat(chat_id).ok()??;
         let turn = BotTurn::from_message(chat_id, message_id, original);
         // Providers parse everything after a slash command as arguments
@@ -222,7 +233,7 @@ impl BotHost {
             .and_then(|s| s.split_whitespace().next())
             .is_some_and(nia_proto::invocation::valid_skill_command_name)
         {
-            return turn.map(std::sync::Arc::new);
+            return turn;
         }
         let workspace = self.workspace.lock().ok().and_then(|slot| slot.clone());
         let projects = match workspace.and_then(|ws| {
@@ -234,7 +245,7 @@ impl BotHost {
             None => bot.projects.clone(),
         };
         wire.push_str(&board(self.store(), &bot, &projects, turn.is_some()));
-        turn.map(std::sync::Arc::new)
+        turn
     }
 }
 

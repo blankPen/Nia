@@ -6,6 +6,8 @@
 -- `ink`: its colour, the secondary text's by default (a title bar's controls
 -- give theirs, `$nia.bar.ink`, solid so their wash never shows through).
 
+local motion = require("@self/motion")
+
 export type Props = { open: State<boolean>, size: number?, side: ("left" | "right")?, ink: string? }
 
 -- The source's 24-unit box: frame `x=3 y=4 w=18 h=16 rx=4`, stroke 1.75;
@@ -13,7 +15,7 @@ export type Props = { open: State<boolean>, size: number?, side: ("left" | "righ
 -- line, and the panel's width closed, are the theme's glyph stroke (heavier
 -- in light, so it reads the same weight); the frame's grows inward from the
 -- source's outer edge.
-return function(props: Props): Node
+return ui.component(function(props: Props): Node
 	local size = props.size or 16
 	local s = size / 24
 	local stroke = 1.75
@@ -48,7 +50,7 @@ return function(props: Props): Node
 			rounded = raw(0.875 * s),
 			bg = ink,
 			ui.div { w = "$nia.glyph.stroke", shrink = 0 },
-			ui.div { w = ui.tween(props.open, { from = 0, to = (5.5 - 1.75) * s, duration = 200 }), shrink = 0 },
+			ui.div { w = motion.resize(props.open, { from = 0, to = (5.5 - 1.75) * s, duration = 200 }), shrink = 0 },
 		},
 	}
-end
+end)

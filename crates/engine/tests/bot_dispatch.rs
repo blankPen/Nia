@@ -101,7 +101,11 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
                 "name": "Repo keeper",
                 "soul": "Keeps the relay's tests green.",
                 "harness": "mock",
-                "policy": { "maxConcurrentTickets": 3 },
+                "model": "quick",
+                "policy": { "maxConcurrentTickets": 3, "runtime": {
+                    "reasoning": "low",
+                    "worker": {"harness": "mock", "model": "deep", "reasoning": "high"}
+                } },
                 "projects": [{
                     "spaceId": "space-1",
                     "alias": "repo",
@@ -114,6 +118,26 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
         .unwrap();
     let bot_id = bot["id"].as_str().unwrap().to_owned();
     let home = bot["homeChatId"].as_str().expect("a main chat").to_owned();
+
+    let config = || core.workspace.chat(&home).unwrap().unwrap().config.unwrap();
+    assert_eq!(config().model.as_deref(), Some("quick"));
+    assert_eq!(config().reasoning, Some(nia_proto::ReasoningLevel::Low));
+    let mut in_chat = config();
+    in_chat.access = nia_proto::AccessMode::Supervised;
+    core.workspace.set_chat_config(&home, &in_chat).unwrap();
+    // Simulate an old client editing a Bot without knowing about worker settings.
+    let saved: Value = person
+        .call(
+            "UpdateBot",
+            json!({
+                "botId": bot_id, "model": "quick-v2", "policy": { "maxConcurrentTickets": 2 }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["policy"]["runtime"]["worker"]["model"], "deep");
+    assert_eq!(config().model.as_deref(), Some("quick-v2"));
+    assert_eq!(config().access, nia_proto::AccessMode::Supervised);
 
     // (The Bot's own agent opens the ticket.)
     let agent = memory_client(agent_service(core.rpc_service(), home.clone()));
@@ -171,6 +195,12 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
         .chat(&worker)
         .unwrap()
         .unwrap_or_else(|| panic!("no worker chat {worker}"));
+    let worker_config = chat.config.as_ref().unwrap();
+    assert_eq!(worker_config.model.as_deref(), Some("deep"));
+    assert_eq!(
+        worker_config.reasoning,
+        Some(nia_proto::ReasoningLevel::High)
+    );
     assert_eq!(chat.cwd.as_deref(), Some(path.as_str()), "{chat:?}");
     // The worker got the dispatch packet: it says what to do, where, and
     // what counts as done — without the Bot's persona in it.

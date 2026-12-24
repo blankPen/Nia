@@ -24,7 +24,6 @@
 
 local Icon = require("@self/icon")
 local FadeText = require("@self/fade_text")
-local RollText = require("@self/roll_text")
 local Kbd = require("@self/kbd")
 local Menu = require("@self/menu")
 local glass_of = require("@self/glass")
@@ -88,9 +87,6 @@ local TYPEAHEAD = 750
 -- A second choice of an armed item within this long is the first one's
 -- double click, not a decision.
 local ARM_GUARD = 300
--- A choice blinks before the menu closes, as AppKit's do: off, then on.
-local BLINK = 50
-
 -- Rules between groups (edge to edge, the groups inset themselves) and a
 -- group's title: the menus' own (`Menu.Rule`, `Menu.Heading`).
 local function rule(): Node
@@ -145,7 +141,7 @@ end
 
 -- An entry's words as strings, read as its level is built (it opens anew
 -- each time): a label, confirm, heading or reason may be a message (`ui.t`),
--- and the keys' typeahead and the armed confirm's roll read them as text.
+-- and the keys' typeahead and the armed confirm read them as text.
 local function plain(list: { Entry }): { Entry }
 	local out: { Entry } = {}
 	for i, e in list do
@@ -174,10 +170,16 @@ local function build_panel(props: PanelProps): Node
 	local focused = ui.use_state(0)
 	-- An item asking once more (its place), and when it began to.
 	local armed = ui.use_state(0)
-	local armed_at = 0
-	-- The item blinking as it is chosen.
-	local blinking = ui.use_state(0)
-	local blink_on = ui.use_state(true)
+	local guarded: (() -> ())? = nil
+	local function disarm()
+		if guarded then
+			guarded()
+			guarded = nil
+		end
+		armed:set(0)
+	end
+	-- One choice per opening, including keyboard repeats in the same frame.
+	local chosen = false
 
 	-- Hover intent: the open submenu's trigger (its place), where the
 	-- pointer last was on that trigger, and a row waiting for the grace to run out (its place, where the
@@ -322,12 +324,11 @@ local function build_panel(props: PanelProps): Node
 	end
 
 	-- Choosing item `i`: a submenu opens (and its first item takes the
-	-- focus); an item asking once more arms; otherwise it blinks, the menu
-	-- closes (all of it, unless it stays open to toggle again) and then it
-	-- runs.
+	-- focus); an item asking once more arms. A choice that leaves the
+	-- menu hands focus to the next action in this event.
 	local function choose(i: number, from_keys: boolean)
 		local s = stops[i]
-		if not s or not s.enabled or blinking:peek() ~= 0 then
+		if not s or not s.enabled or chosen then
 			return
 		end
 		local e = s.entry
@@ -337,11 +338,14 @@ local function build_panel(props: PanelProps): Node
 			return
 		end
 		if e.confirm and armed:peek() ~= i then
+			disarm()
 			armed:set(i)
-			armed_at = ui.now()
+			guarded = ui.after(ARM_GUARD, function()
+				guarded = nil
+			end)
 			return
 		end
-		if e.confirm and ui.now() - armed_at < ARM_GUARD then
+		if e.confirm and guarded then
 			return
 		end
 		if e.keep_open then
@@ -350,18 +354,11 @@ local function build_panel(props: PanelProps): Node
 			end
 			return
 		end
-		blinking:set(i)
-		blink_on:set(false)
-		ui.after(BLINK, function()
-			blink_on:set(true)
-			ui.after(BLINK, function()
-				blinking:set(0)
-				chain.close()
-				if e.on_select then
-					e.on_select()
-				end
-			end)
-		end)
+		chosen = not props.still
+		chain.close()
+		if e.on_select then
+			e.on_select()
+		end
 	end
 
 	-- Typing: what has been typed toward a name, and when last.
@@ -503,9 +500,6 @@ local function build_panel(props: PanelProps): Node
 		local ink = if not enabled then "$text.disabled" elseif e.danger then "$danger" else "$text.primary"
 		local glyph_ink = if not enabled then "$text.disabled" elseif e.danger then "$danger" else nil
 		local lit = function(): boolean
-			if blinking:get() == i then
-				return blink_on:get()
-			end
 			return focused:get() == i
 		end
 		-- What it says: its name, or, armed, what it asks.
@@ -513,7 +507,7 @@ local function build_panel(props: PanelProps): Node
 			return if armed:get() == i then e.confirm or "" else e.label or ""
 		end
 		local glyph = if e.icon then Menu.glyph(e.icon, glyph_ink) else nil
-		local name: Node = if e.confirm then RollText { said, text_size = "$font.size.md", color = ink, grow = 1, min_w = 0 } else FadeText {
+		local name: Node = if e.confirm then ui.text { said, truncate = true, text_size = "$font.size.md", color = ink, grow = 1, min_w = 0 } else FadeText {
 			e.label or "",
 			text_size = "$font.size.md",
 			color = ink,
@@ -555,7 +549,7 @@ local function build_panel(props: PanelProps): Node
 		-- danger's), whichever lit it (the pointer or the keys).
 		local look: { [any]: any } = {
 			cursor = if enabled then "pointer" else "default",
-			label = e.label,
+			label = if e.confirm then said else e.label,
 			description = reason,
 			bg = function()
 				if armed:get() == i then
@@ -568,9 +562,9 @@ local function build_panel(props: PanelProps): Node
 				return "#00000000"
 			end,
 			focus = { outline = 0, border = 0 },
-			-- (No wash of zgx's own under the pointer or pressed: `bg` says.)
+			-- Keyboard and hover share a highlight. Press is stronger.
 			hover = {},
-			active = {},
+			active = if enabled then { bg = if e.danger then "$nia.menu.danger_active" else "$pressed" } else {},
 			on_mount = function(el: Element)
 				stop.el = el
 			end,
@@ -582,7 +576,7 @@ local function build_panel(props: PanelProps): Node
 					focused:set(0)
 				end
 				if armed:peek() == i then
-					armed:set(0)
+					disarm()
 				end
 			end,
 			on_hover = function(inside: boolean)
