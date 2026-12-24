@@ -47,8 +47,8 @@ pub(super) fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
         let options = WindowOptions {
             title: seed.field("title").map(crate::auth::text).unwrap_or_default(),
-            width: 532.,
-            height: 458.,
+            width: 560.,
+            height: 512.,
             min_size: Some((490., 372.)),
             tabbing: Tabbing::Disallowed,
             frame_autosave: Some("nia-zgx-theme-editor".into()),

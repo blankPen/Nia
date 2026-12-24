@@ -59,6 +59,7 @@ end
 local said = ui.state("calls", "")
 local worn = ui.state("worn", "")
 local accent = ui.state("seen_accent", "")
+local colours = ui.state("seen_colours", {} :: any)
 local saved_scheme = ui.state("saved_scheme", "")
 ui.command { id = "preset", title = "Use blue", run = function() ds.look.accent:set("blue") end }
 local slots_said = ui.state("slots", "")
@@ -198,6 +199,22 @@ ui.command { id = "read", title = "Read what's worn", run = function()
 	worn:set(`{ui.theme.current:peek()} {ui.theme.get("nia.window")}`)
 	local overrides = ds.look.window_theme()
 	accent:set(if overrides and overrides.accent then overrides.accent else ui.theme.get("accent"))
+	colours:set({
+		chart = ui.theme.get("nia.visual.series.sky"), info = ui.theme.get("info"),
+		accent_text = ui.theme.get("accent.text"), danger_text = ui.theme.get("nia.destructive.text"),
+		pane = ui.theme.get("nia.pane.solid"), field = ui.theme.get("nia.field.bg"),
+		frame = ui.theme.get("nia.inset.edge"),
+		popup = ui.theme.get("nia.dialog.solid"), group = ui.theme.get("nia.group.solid"),
+		glass = {
+			window = ui.theme.get("background"), pane = ui.theme.get("nia.pane.tint"),
+			active = ui.theme.get("nia.pane.active_tint"), sidebar = ui.theme.get("nia.sidebar.tint"),
+			group = ui.theme.get("nia.group.tint"), field = ui.theme.get("nia.field.glass"),
+			hover = ui.theme.get("nia.field.glass_hover"), composer = ui.theme.get("nia.composer.tint"),
+			popup = ui.theme.get("nia.dialog.tint"),
+			compact = if overrides then overrides["nia.field.control"] else nil,
+			pressed = if overrides then overrides["nia.field.control_active"] else nil,
+		},
+	})
 	saved_scheme:set(appearance.scheme:peek())
 	slots_said:set(`{if slots.light then slots.light.id else "nia"} {if slots.dark then slots.dark.id or "ledger" else "nia"}`)
 end }

@@ -453,3 +453,377 @@ test("theme editor cancellation reveals the latest selection after a catalogue r
 	app:frames(15)
 	expect(read(app, "worn")).to_contain("#2a1430")
 end)
+
+local function colour_editor()
+	local app = open()
+	app:command("scheme_dark")
+	app:frames(10)
+	app:click('role:button "Customise colours"')
+	app:frames(15)
+	return app
+end
+
+local function edit_colour(app: any, key: string, value: string)
+	app:click(`#editor-{key}`)
+	app:fill('role:textbox "Hex colour"', value)
+	app:frames(6)
+end
+
+test("theme editor keeps automatic surfaces unset until edited and allows restoring the recipe", function()
+	local app = colour_editor()
+	local before = read(app, "worn")
+	for _, key in { "pane", "group", "popup", "field" } do
+		app:click(`#editor-{key}`)
+		app:frames(6)
+		expect(app:state("themes_editor_draft").dark[key]).to_be(nil)
+		expect(read(app, "worn")).to_be(before)
+	end
+	edit_colour(app, "field", "#223646")
+	expect(app:state("themes_editor_draft").dark.field).to_be("#223646")
+	app:click('role:button "Reset colour"')
+	app:frames(6)
+	expect(app:state("themes_editor_draft").dark.field).to_be(nil)
+	app:click('role:switch "Automatic until you choose a colour"')
+	app:frames(6)
+	expect(app:state("themes_editor_draft").dark.field).to_be("#18181b")
+	app:click('role:switch "Automatic until you choose a colour"')
+	app:frames(6)
+	expect(app:state("themes_editor_draft").dark.field).to_be(nil)
+	edit_colour(app, "pane", "#1b2938")
+	edit_colour(app, "group", "#243643")
+	edit_colour(app, "popup", "#344657")
+	edit_colour(app, "field", "#132331")
+	local draft = app:state("themes_editor_draft")
+	expect(draft.light.pane).to_be(nil)
+	expect(draft.dark.pane).to_be("#1b2938")
+	expect(draft.dark.group).to_be("#243643")
+	expect(draft.dark.popup).to_be("#344657")
+	expect(draft.dark.field).to_be("#132331")
+	expect(draft.dark.card).to_be("#18181b")
+	read(app, "worn")
+	local worn = app:state("seen_colours")
+	for _, key in { "pane", "field", "popup", "group" } do
+		expect(worn[key]).to_be(draft.dark[key] .. "ff")
+	end
+	expect(calls(app)).to_be("")
+end)
+
+test("theme editor smart palette generates live, repeats without drift and undoes by scheme", function()
+	local app = colour_editor()
+	local seed = app:state("themes_editor_draft")
+	local before = read(app, "worn")
+	app:click('role:radio "Smart palette"')
+	app:frames(8)
+	expect(app:state("themes_editor_draft").dark.pane).to_be(nil)
+	expect(read(app, "worn")).to_be(before)
+	edit_colour(app, "background", "#112237")
+	edit_colour(app, "accent", "#63d8cf")
+	local first = app:state("themes_editor_draft").dark
+	expect(read(app, "worn")).to_contain("theme-dark #112237")
+	expect(first.accent).to_be("#63d8cf")
+	expect(first.text).to_be(seed.dark.text)
+	expect(first.pane).never.to_be(first.background)
+	expect(first.popup).never.to_be(first.field)
+	expect(first.syntax[2]).never.to_be(seed.dark.syntax[2])
+	expect(first.ansi[5]).never.to_be(seed.dark.ansi[5])
+	expect(#first.syntax).to_be(12)
+	expect(#first.ansi).to_be(16)
+	app:click('role:button "Generate"')
+	app:frames(8)
+	local second = app:state("themes_editor_draft")
+	expect(second.dark.field).to_be(first.field)
+	expect(second.dark.ansi[6]).to_be(first.ansi[6])
+	expect(second.dark.syntax[3]).to_be(first.syntax[3])
+	expect(second.light.field).to_be(nil)
+	app:click('role:radio "Light"')
+	app:frames(6)
+	expect(app:state("themes_editor_draft").light.pane).to_be(nil)
+	app:click('role:button "Generate"')
+	app:frames(8)
+	local light = app:state("themes_editor_draft").light
+	expect(light.pane).never.to_be(nil)
+	app:click('role:radio "Dark"')
+	app:frames(6)
+	app:click('role:button "Undo palette"')
+	app:frames(8)
+	local d = app:state("themes_editor_draft")
+	expect(d.dark.pane).to_be(nil)
+	expect(d.dark.accent).to_be(seed.dark.accent)
+	expect(d.dark.ansi[5]).to_be(seed.dark.ansi[5])
+	expect(d.dark.syntax[2]).to_be(seed.dark.syntax[2])
+	expect(d.light.pane).to_be(light.pane)
+	expect(read(app, "worn")).to_be(before)
+	expect(calls(app)).to_be("")
+end)
+
+local function expect_lighter_panel(p: any)
+	local function luma(c: string): number
+		local function channel(i: number): number
+			return tonumber(c:sub(i, i + 1), 16) or 0
+		end
+		return 0.2126 * channel(2) + 0.7152 * channel(4) + 0.0722 * channel(6)
+	end
+	expect(luma(p.pane) > luma(p.background)).to_be(true)
+end
+
+test("theme editor smart palette derives the window from light anchors and preserves dark layering", function()
+	local app = colour_editor()
+	app:click('role:radio "Smart palette"')
+	app:frames(8)
+	edit_colour(app, "background", "#000000")
+	local dark = app:state("themes_editor_draft").dark
+	expect(dark.background).to_be("#000000")
+	expect(dark.pane).to_be("#0f0e10")
+
+	app:click('role:radio "Light"')
+	app:frames(6)
+	edit_colour(app, "background", "#ffffff")
+	local function check_white()
+		local p = app:state("themes_editor_draft").light
+		expect_lighter_panel(p)
+		expect(p.pane).to_be("#ffffff")
+		expect(read(app, "worn")).to_contain("theme-light " .. p.background)
+		expect(app:state("seen_colours").pane).to_be("#ffffffff")
+		return p.background
+	end
+	local first = check_white()
+	expect(app:has(`~"Window {first}"`)).to_be(true)
+	app:click('role:button "Generate"')
+	app:frames(6)
+	expect(check_white()).to_be(first)
+	edit_colour(app, "accent", "#256386")
+	local cool = check_white()
+	expect(cool).never.to_be(first)
+	edit_colour(app, "text", "#522319")
+	local warm = check_white()
+	expect(warm).never.to_be(cool)
+	expect(app:state("seen_colours").frame:sub(1, 7)).to_be("#522319")
+	app:click("#editor-background")
+	app:frames(6)
+	expect(app:state("themes_editor_hex")).to_be("#ffffff")
+	app:click('role:button "Save and apply"')
+	app:frames(15)
+	app:click('role:button "Customise colours"')
+	app:frames(15)
+	expect(check_white()).to_be(warm)
+	app:click('role:radio "Smart palette"')
+	app:frames(6)
+	app:click('role:button "Generate"')
+	app:frames(6)
+	expect(check_white()).to_be(warm)
+end)
+
+test("theme editor smart palette lifts tinted light panels without changing manual colours", function()
+	local app = colour_editor()
+	app:click('role:radio "Light"')
+	app:frames(6)
+	edit_colour(app, "background", "#ffffff")
+	edit_colour(app, "pane", "#e6e7ec")
+	app:click('role:radio "Smart palette"')
+	app:frames(6)
+	app:click('role:radio "UI only"')
+	app:frames(6)
+	local before = app:state("themes_editor_draft").light
+	expect(before.background).to_be("#ffffff")
+	expect(before.pane).to_be("#e6e7ec")
+	edit_colour(app, "background", "#dfedf5")
+	local light = app:state("themes_editor_draft").light
+	expect(light.background).to_be("#dfedf5")
+	expect_lighter_panel(light)
+	expect(light.pane).never.to_be("#ffffff")
+	expect(light.terminal).to_be(before.terminal)
+	edit_colour(app, "accent", "#000000")
+	edit_colour(app, "accent", light.accent)
+	expect(app:state("themes_editor_draft").light.background).to_be(light.background)
+	expect(app:state("themes_editor_draft").light.pane).to_be(light.pane)
+	local previous = light
+	for _, base in { "#ffffff80", "#f9f9f980", "#f4f4f480", "#d3fcff80", "#fff6ea80" } do
+		edit_colour(app, "background", base)
+		local current = app:state("themes_editor_draft").light
+		expect_lighter_panel(current)
+		expect(current.background:sub(8)).to_be("80")
+		expect(current.background).never.to_be(previous.background)
+		expect(current.pane).never.to_be(previous.pane)
+		app:click('role:button "Generate"')
+		app:frames(6)
+		local again = app:state("themes_editor_draft").light
+		expect(again.background).to_be(current.background)
+		expect(again.pane).to_be(current.pane)
+		previous = current
+	end
+	app:click('role:button "Undo palette"')
+	app:frames(6)
+	local restored = app:state("themes_editor_draft").light
+	expect(restored.background).to_be(before.background)
+	expect(restored.pane).to_be(before.pane)
+end)
+
+-- Each successive surface covers part of what is still visible through
+-- its parent. Check the stack, not just the window's translucency.
+local function transmission(...: string): number
+	local left = 1
+	for _, c in { ... } do
+		left *= 1 - (tonumber(c:sub(8, 9), 16) or 255) / 255
+	end
+	return left
+end
+
+test("theme editor smart palette keeps the desktop visible through layers of glass", function()
+	for _, scheme in { "Dark", "Light" } do
+		local app = colour_editor()
+		app:set_state("frosted", true)
+		app:click(`role:radio "{scheme}"`)
+		app:frames(6)
+		read(app, "worn")
+		local old = app:state("seen_colours").glass
+		expect(old.compact).to_be(nil)
+		app:click('role:radio "Smart palette"')
+		app:frames(6)
+		edit_colour(app, "background", if scheme == "Light" then "#dfedf5" else "#112237")
+		read(app, "worn")
+		local c = app:state("seen_colours")
+		local g = c.glass
+		expect(transmission(g.window)).to_be(transmission(old.window))
+		expect(transmission(g.window, g.pane, g.group, g.field) >=
+			0.85 * transmission(old.window, old.pane, old.group, old.field)).to_be(true)
+		local sidebar_opacity = if scheme == "Light" then 0.25 else 0.05
+		expect(tonumber(g.sidebar:sub(8, 9), 16)).to_be(math.round(255 * sidebar_opacity))
+		for _, key in { "active", "composer" } do
+			expect(transmission(g[key]) >= 0.85 * transmission(old[key])).to_be(true)
+		end
+		expect(transmission(g.hover) < transmission(g.field)).to_be(true)
+		expect(g.compact).to_be(g.field)
+		expect(transmission(g.pressed) < transmission(g.hover)).to_be(true)
+		expect(transmission(g.popup) < transmission(g.pane)).to_be(true)
+		local solid = app:state("themes_editor_draft")[string.lower(scheme)]
+		for _, key in { "pane", "group", "field" } do
+			expect(c[key]).to_be(solid[key] .. "ff")
+		end
+		app:click('role:button "Save and apply"')
+		app:frames(15)
+		read(app, "worn")
+		local saved = app:state("seen_colours").glass
+		for key, color in g do expect(saved[key]).to_be(color) end
+		app:set_state("frosted", false)
+		read(app, "worn")
+		local opaque = app:state("seen_colours")
+		expect(opaque.glass.compact).to_be(nil)
+		expect(opaque.field).to_be(c.field)
+		expect(opaque.pane).to_be(c.pane)
+		app:set_state("frosted", true)
+		read(app, "worn")
+		expect(app:state("seen_colours").glass.compact).to_be(g.compact)
+	end
+end)
+
+test("theme editor glass follows explicit surface hues and honours authored opacity", function()
+	local app = colour_editor()
+	app:set_state("frosted", true)
+	edit_colour(app, "background", "#000000")
+	edit_colour(app, "pane", "#04100a80")
+	edit_colour(app, "group", "#00000000")
+	edit_colour(app, "field", "#ff00ff00")
+	read(app, "worn")
+	local c = app:state("seen_colours")
+	expect(c.pane).to_be("#04100a80")
+	local g = c.glass
+	local function channel(start: number): number
+		return tonumber(g.pane:sub(start, start + 1), 16) or 0
+	end
+	expect(channel(4) > channel(6) and channel(6) > channel(2)).to_be(true)
+	expect(transmission(g.pane) > 0.95).to_be(true)
+	expect(transmission(g.active) > 0.93).to_be(true)
+	expect(transmission(g.group, g.field, g.hover, g.pressed)).to_be(1)
+end)
+
+test("theme editor smart palette respects scene boundaries, manual edits and save", function()
+	local app = colour_editor()
+	local seed = app:state("themes_editor_draft").dark
+	app:click('role:radio "Smart palette"')
+	app:frames(8)
+	app:click('role:radio "UI only"')
+	app:frames(8)
+	edit_colour(app, "accent", "#7ec2f8")
+	local interface = app:state("themes_editor_draft").dark
+	expect(interface.group).never.to_be(nil)
+	expect(interface.syntax[1]).to_be(seed.syntax[1])
+	expect(interface.terminal).to_be(seed.terminal)
+	expect(interface.ansi[2]).to_be(seed.ansi[2])
+	app:click('role:radio "Code only"')
+	app:frames(8)
+	edit_colour(app, "keyword", "#eeb2e4")
+	local code = app:state("themes_editor_draft").dark
+	expect(code.syntax[2]).to_be("#eeb2e4")
+	expect(code.syntax[3]).to_be(seed.syntax[3])
+	expect(code.syntax[4]).never.to_be(seed.syntax[4])
+	expect(code.ansi[1]).to_be(seed.ansi[1])
+	expect(code.pane).to_be(interface.pane)
+	app:click('role:radio "Terminal"')
+	app:frames(8)
+	edit_colour(app, "terminal", "#fcfaf0")
+	edit_colour(app, "blue", "#156297")
+	local term = app:state("themes_editor_draft").dark
+	expect(term.terminal).to_be("#fcfaf0")
+	expect(term.ansi[5]).to_be("#156297")
+	expect(term.ansi[3]).to_be(code.ansi[3])
+	expect(term.ansi[4]).never.to_be(code.ansi[4])
+	expect(term.syntax[2]).to_be("#eeb2e4")
+	expect(term.popup).to_be(interface.popup)
+	app:click('role:radio "Interface"')
+	app:frames(8)
+	edit_colour(app, "popup", "#253749")
+	app:fill('role:textbox "Name"', "Deep water")
+	app:click('role:button "Save and apply"')
+	app:frames(15)
+	expect(calls(app)).to_be("apply:Deep water")
+	app:click('role:button "Customise colours"')
+	app:frames(15)
+	local saved = app:state("themes_editor_draft").dark
+	expect(saved.popup).to_be("#253749")
+	expect(saved.syntax[2]).to_be("#eeb2e4")
+	expect(saved.ansi[5]).to_be("#156297")
+	expect(saved.group).to_be(interface.group)
+end)
+
+test("theme editor pairs edited fills with readable labels and isolates ANSI, charts and info", function()
+	local app = colour_editor()
+	local function colours()
+		read(app, "worn")
+		return app:state("seen_colours")
+	end
+	local initial = colours()
+	expect(initial.accent_text).to_be("#ffffffff")
+	edit_colour(app, "accent", "#63d8cf")
+	edit_colour(app, "danger", "#ffaab8")
+	expect(colours().accent_text).to_be("#000000ff")
+	expect(colours().danger_text).to_be("#000000ff")
+	app:click('role:radio "ANSI 16"')
+	app:frames(6)
+	edit_colour(app, "bright_blue", "#a0e0ff")
+	expect(colours().chart).to_be(initial.chart)
+	expect(colours().info).to_be(initial.info)
+	app:click('role:radio "Charts"')
+	app:frames(6)
+	edit_colour(app, "sky", "#abcdea")
+	expect(colours().chart).to_be("#abcdeaff")
+	expect(colours().info).to_be(initial.info)
+	edit_colour(app, "info", "#cabefa")
+	expect(colours().info).to_be("#cabefaff")
+	app:click('role:radio "Smart palette"')
+	app:frames(6)
+	app:click('role:radio "Terminal"')
+	app:frames(6)
+	app:click('role:button "Generate"')
+	app:frames(6)
+	expect(colours().chart).to_be("#abcdeaff")
+	expect(colours().info).to_be("#cabefaff")
+end)
+
+test("theme editor identifies conflicting field contrast without overwriting the chosen fill", function()
+	local app = colour_editor()
+	edit_colour(app, "field", "#ffffff")
+	expect(app:has('~"Low text contrast on Fields"')).to_be(true)
+	expect(app:state("themes_editor_draft").dark.field).to_be("#ffffff")
+	edit_colour(app, "field", "#1e2a34")
+	expect(app:has('~"Low text contrast on Fields"')).to_be(false)
+end)

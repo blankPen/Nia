@@ -476,6 +476,13 @@ mod tests {
         assert_eq!(read(), before);
         editor.click("role:switch \"Live preview in main window\"");
         assert!(read().contains("theme-light #efeadd"));
+        editor.click("role:radio \"Smart palette\"");
+        editor.frames(8);
+        editor.click("#editor-background");
+        editor.fill(field, "#dfedf5");
+        assert!(read().contains("theme-light #dfedf5"));
+        editor.click("role:button \"Undo palette\"");
+        assert!(read().contains("theme-light #efeadd"));
         editor.keys("escape");
         assert_eq!(read(), before);
         assert!(library(&dir).entries.is_empty());

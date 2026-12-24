@@ -116,7 +116,7 @@ function M.customise(entry: Entry?)
 		local id = if entry then M.has(entry, kind) else M.worn(kind)
 		local p = M.palette(id)
 		if p then
-			if type(p.syntax) ~= "table" or #p.syntax ~= 12 or (p.ansi and #p.ansi ~= 16) then
+			if type(p.syntax) ~= "table" or #p.syntax ~= 12 or (p.ansi and #p.ansi ~= 16) or (p.series and #p.series ~= 6) then
 				ds.toast.show { title = ui.t("themes.page.needs_fixing"):get(), tone = "warning" }
 				return
 			end
