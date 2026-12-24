@@ -123,6 +123,7 @@ impl Evidence {
             .filter(|text| !text.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| self.text.trim().to_string());
+        let previous = ticket.result.as_ref();
         TicketResult {
             // The ledger is the full record; only the message into the main
             // chat is shortened (see reporter.rs).
@@ -132,6 +133,12 @@ impl Evidence {
             branch: ticket.worktree.as_ref().map(|worktree| worktree.branch.clone()),
             commands: self.commands.clone(),
             checks: self.checks.clone(),
+            // Delivery evidence already observed for this ticket (a PR opened
+            // by an earlier attempt, CI, merge) stays on the result when the
+            // worker's final report replaces the rest.
+            pull_request: previous.and_then(|result| result.pull_request.clone()),
+            ci_passed: previous.is_some_and(|result| result.ci_passed),
+            merged: previous.is_some_and(|result| result.merged),
             ..Default::default()
         }
     }
@@ -628,5 +635,25 @@ mod tests {
         );
         let snapshot = evidence.snapshot(&ticket, "chat_1", "Running");
         assert_eq!(snapshot.changed_files, result.changed_files);
+    }
+
+    #[test]
+    fn the_ledger_result_keeps_delivery_evidence_already_on_the_ticket() {
+        let mut ticket = ticket();
+        ticket.result = Some(serde_json::from_value(serde_json::json!({
+            "pullRequest": "https://github.com/example/repo/pull/9",
+            "ciPassed": true,
+            "merged": false,
+        })).expect("previous result"));
+        let mut evidence = Evidence::default();
+        evidence.text.push_str("新的结论");
+        let result = evidence.into_result(&ticket, Some("新的结论"));
+        assert_eq!(result.summary, "新的结论");
+        assert_eq!(
+            result.pull_request.as_deref(),
+            Some("https://github.com/example/repo/pull/9")
+        );
+        assert!(result.ci_passed);
+        assert!(!result.merged);
     }
 }
