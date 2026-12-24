@@ -75,6 +75,10 @@ local channel_admins = ui.state("bots_tab_channel_admins", "")
 local channel_progress = ui.state("bots_tab_channel_progress", true)
 local channel_delivery = ui.state("bots_tab_channel_delivery", true)
 local channel_busy = ui.state("bots_tab_channel_busy", false)
+local channel_cli_status = ui.state("bots_tab_channel_cli_status", "checking")
+local channel_cli_version = ui.state("bots_tab_channel_cli_version", "")
+local channel_cli_error = ui.state("bots_tab_channel_cli_error", "")
+local channel_cli_poll = 0
 
 local HARNESSES = {
 	{ value = "claude-code", label = "Claude Code" },
@@ -673,6 +677,38 @@ local function channel_label(binding: any): string
 	return tostring(binding.channel or "Channel")
 end
 
+local function refresh_cli_status(): ()
+	channel_cli_poll = channel_cli_poll + 1
+	local gen = channel_cli_poll
+	local ok, call = pcall(function()
+		return bots.call("GetLarkCliStatus", { botId = id:get() })
+	end)
+	if not ok then
+		channel_cli_status:set("unavailable")
+		return
+	end
+	call:after(function(status: any)
+		if gen ~= channel_cli_poll then
+			return
+		end
+		local state = tostring((status and status.state) or "checking")
+		channel_cli_status:set(state)
+		channel_cli_version:set(tostring((status and status.version) or ""))
+		channel_cli_error:set(tostring((status and status.error) or ""))
+		if state == "downloading" and channel_editor:get() then
+			ui.after(1500, function()
+				if gen == channel_cli_poll and channel_editor:get() then
+					refresh_cli_status()
+				end
+			end)
+		end
+	end, function()
+		if gen == channel_cli_poll then
+			channel_cli_status:set("unavailable")
+		end
+	end)
+end
+
 local function test_channel(binding: any?, include_form: boolean?): ()
 	channel_status:set("testing")
 	local params: { [string]: any } = {
@@ -740,6 +776,7 @@ local function channel_cell(binding: any): Node
 					channel_progress:set(binding.notifyProgress ~= false)
 					channel_delivery:set(binding.notifyDelivery ~= false)
 					channel_editor:set(true)
+					refresh_cli_status()
 				end,
 			},
 			ds.IconButton {
@@ -810,6 +847,36 @@ local function channel_dialog(): Node
 			w_full = true,
 			gap = "$space.2",
 			ds.Text { ui.t("bots.settings.channel_dialog_hint"):get(), style = "caption", tone = "secondary" },
+			ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$space.2",
+				ds.Icon {
+					name = if channel_cli_status:get() == "ready" then "check-circle" elseif channel_cli_status:get() == "failed" then "close-circle" else "clock-circle",
+					size = 16,
+					color = if channel_cli_status:get() == "ready" then "$success" elseif channel_cli_status:get() == "failed" then "$danger" else "$text.tertiary",
+				},
+				ds.Text { function(): string
+					local state = channel_cli_status:get()
+					if state == "ready" then
+						return ui.t("bots.settings.lark_cli_ready", { version = channel_cli_version:get() }):get()
+					end
+					if state == "downloading" then
+						return ui.t("bots.settings.lark_cli_downloading"):get()
+					end
+					if state == "failed" then
+						local detail = channel_cli_error:get()
+						if detail ~= "" then
+							return ui.t("bots.settings.lark_cli_failed"):get() .. ": " .. string.sub(detail, 1, 120)
+						end
+						return ui.t("bots.settings.lark_cli_failed"):get()
+					end
+					if state == "unavailable" then
+						return ui.t("bots.settings.lark_cli_unavailable"):get()
+					end
+					return ui.t("bots.settings.lark_cli_checking"):get()
+				end, style = "caption", tone = "secondary" },
+			},
 			ds.Select {
 				value = channel_kind,
 				options = { { value = "feishu", label = ui.t("bots.settings.channel_feishu"):get() } },
@@ -920,6 +987,7 @@ local function channel_rows(): Node
 					channel_users:set("")
 					channel_admins:set("")
 					channel_editor:set(true)
+					refresh_cli_status()
 				end,
 			},
 		},
