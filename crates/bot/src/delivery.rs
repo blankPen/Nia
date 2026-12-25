@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn completion_requires_merge_ci_and_no_review() {
         let mut record = DeliveryRecord {
-            ticket_id: "tk-1".into(),
+            ticket_id: "NIA-1".into(),
             stage: DeliveryStage::Delivery,
             pull_request: Some("https://example/pr/1".into()),
             ci_passed: true,
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn before_delivery_requires_summary_and_changed_files() {
-        let ticket = Ticket { id: "tk-1".into(), bot_id: "b".into(), number: 1, branch_slug: String::new(),
+        let ticket = Ticket { id: "NIA-1".into(), bot_id: "b".into(), number: 1, branch_slug: String::new(),
             title: "task".into(), brief: "brief".into(), done_means: "tests pass".into(),
             request: "request".into(), status: nia_proto::bot::TicketStatus::Running,
             need: None, project: nia_proto::bot::ProjectBinding { space_id: "s".into(), alias: "a".into(), base_branch: "main".into(), checkout: nia_proto::bot::CheckoutMode::Worktree, instructions: String::new(), max_concurrent: None },

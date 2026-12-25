@@ -364,7 +364,7 @@ impl BotStore {
 
     // ---- Tickets --------------------------------------------------------
 
-    /// Open a queued ticket. The public tk-N id is unique across this ledger.
+    /// Open a queued ticket. The public NIA-N id is unique across this ledger.
     pub fn create_ticket(&self, new: &NewTicket) -> Result<Ticket> {
         self.with(|conn| {
             let transaction = conn.transaction()?;
@@ -2481,7 +2481,7 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
         |row| row.get(0),
     )?;
     let now = Utc::now();
-    let id = format!("tk-{number}");
+    let id = crate::ids::ticket_id(number as u32);
     conn.execute(
         "INSERT INTO tickets (id, number, bot_id, title, brief, done_means, request,
              status, need_kind, need_note, need_question, need_options,
@@ -2835,11 +2835,11 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         let first = store.create_ticket(&ticket("one")).unwrap();
         let second = store.create_ticket(&ticket("two")).unwrap();
-        assert_eq!(first.id, "tk-1");
+        assert_eq!(first.id, "NIA-1");
         assert_eq!(first.number, 1);
-        assert_eq!(second.id, "tk-2");
+        assert_eq!(second.id, "NIA-2");
         assert_eq!(first.status, TicketStatus::Todo);
-        let events = store.events("tk-1").unwrap();
+        let events = store.events("NIA-1").unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "created");
     }
@@ -2852,13 +2852,13 @@ mod tests {
         new.branch_slug = "limit-login-timeout".into();
         let created = store.create_ticket(&new).unwrap();
         assert_eq!(created.branch_slug, "limit-login-timeout");
-        let read = store.ticket("tk-1").unwrap().unwrap();
+        let read = store.ticket("NIA-1").unwrap().unwrap();
         assert_eq!(read.branch_slug, "limit-login-timeout");
 
         // A ticket opened without a slug round-trips as empty.
         let plain = store.create_ticket(&ticket("two")).unwrap();
         assert_eq!(plain.branch_slug, "");
-        assert_eq!(store.ticket("tk-2").unwrap().unwrap().branch_slug, "");
+        assert_eq!(store.ticket("NIA-2").unwrap().unwrap().branch_slug, "");
     }
 
     #[test]
@@ -2867,13 +2867,13 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         let running = store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         assert_eq!(running.status, TicketStatus::Running);
         // Done now needs a result; complete_ticket writes the two together.
         let done = store
             .complete_ticket(
-                "tk-1",
+                "NIA-1",
                 &TicketResult {
                     summary: "finished".into(),
                     ..Default::default()
@@ -2884,9 +2884,9 @@ mod tests {
         assert!(done.closed_at.is_some());
         // A finished ticket stays finished.
         assert!(store
-            .set_ticket_status("tk-1", TicketStatus::Todo, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Todo, None, "bot")
             .is_err());
-        assert_eq!(store.events("tk-1").unwrap().len(), 3);
+        assert_eq!(store.events("NIA-1").unwrap().len(), 3);
     }
 
     #[test]
@@ -2895,7 +2895,7 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         let need = Need {
             kind: NeedKind::Input,
@@ -2907,14 +2907,14 @@ mod tests {
             expires_at: None,
         };
         let waiting = store
-            .set_ticket_status("tk-1", TicketStatus::Waiting, Some(need.clone()), "worker")
+            .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(need.clone()), "worker")
             .unwrap();
         assert_eq!(waiting.need, Some(need));
         let inbox = store.inbox().unwrap();
         assert_eq!(inbox.len(), 1);
         // An answer sends it back to work.
         let running = store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "owner")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "owner")
             .unwrap();
         assert_eq!(running.status, TicketStatus::Running);
         assert!(running.need.is_none());
@@ -2926,11 +2926,11 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         store
             .set_ticket_status(
-                "tk-1",
+                "NIA-1",
                 TicketStatus::Waiting,
                 Some(Need {
                     kind: NeedKind::Approval,
@@ -2945,11 +2945,11 @@ mod tests {
             )
             .unwrap();
         let error = store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .expect_err("automation must not bypass a human approval");
         assert!(error.to_string().contains("approval"));
         let resumed = store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "owner")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "owner")
             .unwrap();
         assert_eq!(resumed.status, TicketStatus::Running);
     }
@@ -2960,11 +2960,11 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         let error = store
             .set_ticket_status(
-                "tk-1",
+                "NIA-1",
                 TicketStatus::Waiting,
                 Some(Need { kind: NeedKind::Input, note: " ".into(), question: None, options: Vec::new(), ..Default::default() }),
                 "worker",
@@ -2979,25 +2979,25 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         store
             .set_ticket_dispatch(
-                "tk-1",
+                "NIA-1",
                 "chat_worker",
                 Some(&WorktreeRef {
-                    path: "/wt/tk-1".into(),
-                    branch: "nia/tk-1-one".into(),
+                    path: "/wt/NIA-1".into(),
+                    branch: "nia/NIA-1-one".into(),
                 }),
                 1,
             )
             .unwrap();
-        let read = store.ticket("tk-1").unwrap().unwrap();
+        let read = store.ticket("NIA-1").unwrap().unwrap();
         assert_eq!(read.worker_chat_id.as_deref(), Some("chat_worker"));
-        assert_eq!(read.worktree.unwrap().branch, "nia/tk-1-one");
+        assert_eq!(read.worktree.unwrap().branch, "nia/NIA-1-one");
         assert_eq!(read.attempt, 1);
         let by_worker = store.ticket_for_worker_chat("chat_worker").unwrap();
-        assert_eq!(by_worker.unwrap().id, "tk-1");
+        assert_eq!(by_worker.unwrap().id, "NIA-1");
     }
 
     #[test]
@@ -3005,19 +3005,19 @@ mod tests {
         let store = store();
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
-        store.set_ticket_dispatch("tk-1", "chat_worker", None, 1).unwrap();
-        store.set_ticket_dispatch("tk-1", "", None, 0).unwrap();
-        let read = store.ticket("tk-1").unwrap().unwrap();
+        store.set_ticket_dispatch("NIA-1", "chat_worker", None, 1).unwrap();
+        store.set_ticket_dispatch("NIA-1", "", None, 0).unwrap();
+        let read = store.ticket("NIA-1").unwrap().unwrap();
         assert_eq!(read.worker_chat_id, None, "an empty id means no worker chat");
         assert_eq!(store.ticket_summaries(None).unwrap()[0].worker_chat_id, None);
         // A ledger row written before the normalized write still reads empty as none.
         store
             .with(|conn| {
-                conn.execute("UPDATE tickets SET worker_chat_id = '' WHERE id = 'tk-1'", [])?;
+                conn.execute("UPDATE tickets SET worker_chat_id = '' WHERE id = 'NIA-1'", [])?;
                 Ok(())
             })
             .unwrap();
-        assert_eq!(store.ticket("tk-1").unwrap().unwrap().worker_chat_id, None);
+        assert_eq!(store.ticket("NIA-1").unwrap().unwrap().worker_chat_id, None);
     }
 
     #[test]
@@ -3027,14 +3027,14 @@ mod tests {
         store.create_ticket(&ticket("one")).unwrap();
         store.create_ticket(&ticket("two")).unwrap();
         let next = store.next_todo("bot_1").unwrap().unwrap();
-        assert_eq!(next.id, "tk-1");
+        assert_eq!(next.id, "NIA-1");
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         let (running, todo) = store.ticket_counts("bot_1").unwrap();
         assert_eq!((running, todo), (1, 1));
         assert_eq!(store.running_count("bot_1").unwrap(), 1);
-        assert_eq!(store.next_todo("bot_1").unwrap().unwrap().id, "tk-2");
+        assert_eq!(store.next_todo("bot_1").unwrap().unwrap().id, "NIA-2");
     }
 
     #[test]
@@ -3053,11 +3053,11 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         store
             .set_ticket_status(
-                "tk-1",
+                "NIA-1",
                 TicketStatus::Waiting,
                 Some(Need {
                     kind: NeedKind::Approval,
@@ -3325,8 +3325,8 @@ mod tests {
         let store = store();
         let ticket_id = leased_ticket(&store);
         let worktree = WorktreeRef {
-            path: "/tmp/wt/tk-1".into(),
-            branch: "nia/tk-1".into(),
+            path: "/tmp/wt/NIA-1".into(),
+            branch: "nia/NIA-1".into(),
         };
         store
             .record_worktree(&ticket_id, None, "/tmp/repo", &worktree, "main")
@@ -3354,7 +3354,7 @@ mod tests {
             .unwrap();
         let orphans = store.orphan_worktrees().unwrap();
         assert_eq!(orphans.len(), 1);
-        assert_eq!(orphans[0].path, "/tmp/wt/tk-1");
+        assert_eq!(orphans[0].path, "/tmp/wt/NIA-1");
         assert_eq!(orphans[0].base_branch, "main");
     }
 
@@ -3363,8 +3363,8 @@ mod tests {
         let store = store();
         let ticket_id = leased_ticket(&store);
         let worktree = WorktreeRef {
-            path: "/tmp/wt/tk-1".into(),
-            branch: "nia/tk-1".into(),
+            path: "/tmp/wt/NIA-1".into(),
+            branch: "nia/NIA-1".into(),
         };
         store
             .record_worktree(&ticket_id, Some("dp_1"), "/tmp/repo", &worktree, "main")
@@ -3373,7 +3373,7 @@ mod tests {
             .record_worktree(&ticket_id, Some("dp_2"), "/tmp/repo", &worktree, "main")
             .unwrap();
         assert_eq!(store.worktrees(None).unwrap().len(), 1);
-        store.set_worktree_state("/tmp/wt/tk-1", WORKTREE_CLEANED).unwrap();
+        store.set_worktree_state("/tmp/wt/NIA-1", WORKTREE_CLEANED).unwrap();
         assert!(store.worktrees(Some(WORKTREE_ACTIVE)).unwrap().is_empty());
         assert_eq!(store.worktrees(Some(WORKTREE_CLEANED)).unwrap().len(), 1);
     }
@@ -3382,8 +3382,8 @@ mod tests {
         TicketResult {
             summary: "改好了，测试通过".into(),
             changed_files: vec!["crates/bot/src/store.rs".into()],
-            worktree: Some("/wt/tk-1".into()),
-            branch: Some("nia/tk-1-one".into()),
+            worktree: Some("/wt/NIA-1".into()),
+            branch: Some("nia/NIA-1-one".into()),
             commands: vec!["cargo test -p nia-bot".into()],
             checks: vec!["scripts/dev.sh affected".into()],
             artifacts: vec!["target/debug".into()],
@@ -3400,15 +3400,15 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         let error = store
-            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Done, None, "bot")
             .unwrap_err();
         assert!(error.to_string().contains("needs a result"), "{error}");
         // Still running — the refusal didn't move it.
         assert_eq!(
-            store.ticket("tk-1").unwrap().unwrap().status,
+            store.ticket("NIA-1").unwrap().unwrap().status,
             TicketStatus::Running
         );
     }
@@ -3419,13 +3419,13 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
-        let recorded = store.record_result("tk-1", &full_result(), "worker").unwrap();
+        let recorded = store.record_result("NIA-1", &full_result(), "worker").unwrap();
         // Recording does not close the ticket.
         assert_eq!(recorded.status, TicketStatus::Running);
         assert_eq!(recorded.result, Some(full_result()));
-        assert_eq!(store.ticket("tk-1").unwrap().unwrap().result, Some(full_result()));
+        assert_eq!(store.ticket("NIA-1").unwrap().unwrap().result, Some(full_result()));
     }
 
     #[test]
@@ -3434,7 +3434,7 @@ mod tests {
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         // Sabotage the status write so the result write must roll back too.
         store
@@ -3448,9 +3448,9 @@ mod tests {
                  END;",
             )
             .unwrap();
-        let error = store.complete_ticket("tk-1", &full_result(), "bot").unwrap_err();
+        let error = store.complete_ticket("NIA-1", &full_result(), "bot").unwrap_err();
         assert!(error.to_string().contains("injected"), "{error}");
-        let read = store.ticket("tk-1").unwrap().unwrap();
+        let read = store.ticket("NIA-1").unwrap().unwrap();
         assert_eq!(read.status, TicketStatus::Running);
         assert_eq!(read.result, None);
     }
@@ -3467,12 +3467,12 @@ mod tests {
             store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
             store.create_ticket(&ticket("one")).unwrap();
             store
-                .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+                .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
                 .unwrap();
-            store.record_result("tk-1", &full_result(), "worker").unwrap();
+            store.record_result("NIA-1", &full_result(), "worker").unwrap();
         }
         let store = BotStore::open(&path).unwrap();
-        let read = store.ticket("tk-1").unwrap().unwrap();
+        let read = store.ticket("NIA-1").unwrap().unwrap();
         assert_eq!(read.result, Some(full_result()));
         assert_eq!(read.completion_policy, TicketCompletionPolicy::WorkerReport);
         let _ = std::fs::remove_file(&path);
@@ -3520,18 +3520,18 @@ mod tests {
             .unwrap();
             conn.execute(
                 "INSERT INTO tickets (id, number, bot_id, title, status, space_id, alias, base_branch, created_at, updated_at)
-                 VALUES ('tk-1', 1, 'bot_1', 'old', 'running', 'space_1', 'nia', 'main', 0, 0)",
+                 VALUES ('NIA-1', 1, 'bot_1', 'old', 'running', 'space_1', 'nia', 'main', 0, 0)",
                 [],
             )
             .unwrap();
         }
         let store = BotStore::open(&path).unwrap();
-        let read = store.ticket("tk-1").unwrap().unwrap();
+        let read = store.ticket("NIA-1").unwrap().unwrap();
         assert_eq!(read.result, None);
         assert_eq!(read.completion_policy, TicketCompletionPolicy::WorkerReport);
         // An old row without a result still cannot be talked into done.
         assert!(store
-            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Done, None, "bot")
             .is_err());
         let _ = std::fs::remove_file(&path);
     }
@@ -3581,7 +3581,7 @@ mod tests {
             .unwrap();
             conn.execute(
                 "INSERT INTO tickets (id, number, bot_id, title, status, space_id, alias, base_branch, created_at, updated_at)
-                 VALUES ('tk-1', 1, 'bot_1', 'old', 'running', 'space_1', 'nia', 'main', 0, 0)",
+                 VALUES ('NIA-1', 1, 'bot_1', 'old', 'running', 'space_1', 'nia', 'main', 0, 0)",
                 [],
             )
             .unwrap();
@@ -3589,7 +3589,7 @@ mod tests {
         let store = BotStore::open(&path).unwrap();
         // The column was added on open; the old row reads as empty so its
         // worker branch falls back to the title.
-        assert_eq!(store.ticket("tk-1").unwrap().unwrap().branch_slug, "");
+        assert_eq!(store.ticket("NIA-1").unwrap().unwrap().branch_slug, "");
         // New rows write through the patched column.
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         let mut new = ticket("next");
@@ -3712,26 +3712,26 @@ mod tests {
         let created = store.create_ticket(&new).unwrap();
         assert_eq!(created.completion_policy, TicketCompletionPolicy::CommandPass);
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
         let mut result = full_result();
         result.checks.clear();
-        let error = store.complete_ticket("tk-1", &result, "worker").unwrap_err();
+        let error = store.complete_ticket("NIA-1", &result, "worker").unwrap_err();
         assert!(error.to_string().contains("passing check"), "{error}");
         assert_eq!(
-            store.ticket("tk-1").unwrap().unwrap().status,
+            store.ticket("NIA-1").unwrap().unwrap().status,
             TicketStatus::Running
         );
         // The worker's evidence is kept even though the ticket stays open.
-        let recorded = store.record_result("tk-1", &result, "worker").unwrap();
+        let recorded = store.record_result("NIA-1", &result, "worker").unwrap();
         assert_eq!(recorded.status, TicketStatus::Running);
         assert_eq!(recorded.result, Some(result));
         let error = store
-            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Done, None, "bot")
             .unwrap_err();
         assert!(error.to_string().contains("passing check"), "{error}");
         // Once a check passed, the ticket may close.
-        let closed = store.complete_ticket("tk-1", &full_result(), "worker").unwrap();
+        let closed = store.complete_ticket("NIA-1", &full_result(), "worker").unwrap();
         assert_eq!(closed.status, TicketStatus::Done);
         assert_eq!(closed.result, Some(full_result()));
     }
@@ -3744,22 +3744,22 @@ mod tests {
         new.completion_policy = TicketCompletionPolicy::HumanReview;
         store.create_ticket(&new).unwrap();
         store
-            .set_ticket_status("tk-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
             .unwrap();
-        let error = store.complete_ticket("tk-1", &full_result(), "worker").unwrap_err();
+        let error = store.complete_ticket("NIA-1", &full_result(), "worker").unwrap_err();
         assert!(error.to_string().contains("person"), "{error}");
         assert_eq!(
-            store.ticket("tk-1").unwrap().unwrap().status,
+            store.ticket("NIA-1").unwrap().unwrap().status,
             TicketStatus::Running
         );
-        store.record_result("tk-1", &full_result(), "worker").unwrap();
+        store.record_result("NIA-1", &full_result(), "worker").unwrap();
         let error = store
-            .set_ticket_status("tk-1", TicketStatus::Done, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Done, None, "bot")
             .unwrap_err();
         assert!(error.to_string().contains("person"), "{error}");
         // A person may accept the result.
         let closed = store
-            .set_ticket_status("tk-1", TicketStatus::Done, None, "owner")
+            .set_ticket_status("NIA-1", TicketStatus::Done, None, "owner")
             .unwrap();
         assert_eq!(closed.status, TicketStatus::Done);
         assert_eq!(closed.result, Some(full_result()));
@@ -3848,12 +3848,12 @@ mod tests {
         store.mark_outbox_failed(terminal_item.id, 5, now, "permanent", true).unwrap();
         assert!(store.due_outbox(now + chrono::Duration::days(1), 10).unwrap().is_empty());
         let delivery = crate::delivery::DeliveryRecord {
-            ticket_id: "tk-1".into(), stage: crate::delivery::DeliveryStage::Before,
+            ticket_id: "NIA-1".into(), stage: crate::delivery::DeliveryStage::Before,
             pull_request: None, ci_passed: false, review_pending: false, merged: false, updated_at: now,
         };
         store.upsert_delivery(&delivery).unwrap();
         let candidate = crate::memory::MemoryCandidate {
-            id: "memory-1".into(), bot_id: "bot-1".into(), source_ticket: Some("tk-1".into()),
+            id: "memory-1".into(), bot_id: "bot-1".into(), source_ticket: Some("NIA-1".into()),
             kind: crate::memory::MemoryKind::Verification, fact: "run tests".into(),
             evidence: vec!["ticket result".into()], confidence: 0.95, sensitive: false,
             review: crate::memory::MemoryReview::Pending, created_at: now,
@@ -3861,16 +3861,16 @@ mod tests {
         assert!(store.add_memory_candidate(&candidate).unwrap());
         assert!(!store.add_memory_candidate(&candidate).unwrap());
         let snapshot = crate::model::WorkerSnapshot {
-            ticket_id: "tk-1".into(), worker_chat_id: "worker-chat".into(), session_status: "running".into(),
+            ticket_id: "NIA-1".into(), worker_chat_id: "worker-chat".into(), session_status: "running".into(),
             last_activity_at: Some(now), summary: Some("running".into()), waiting: None,
             changed_files: vec!["src/lib.rs".into()], commands: vec!["cargo test".into()],
             checks: Vec::new(), result: None, pull_request: None,
-            worktree: Some("/tmp/worktree".into()), branch: Some("nia/tk-1".into()),
+            worktree: Some("/tmp/worktree".into()), branch: Some("nia/NIA-1".into()),
         };
         store.upsert_worker_snapshot(&snapshot).unwrap();
-        assert_eq!(store.worker_snapshot("tk-1").unwrap(), Some(snapshot));
+        assert_eq!(store.worker_snapshot("NIA-1").unwrap(), Some(snapshot));
         let delivery_event = crate::delivery::DeliveryEvent {
-            event_id: "delivery-event-1".into(), ticket_id: "tk-1".into(), kind: "ci_failed".into(),
+            event_id: "delivery-event-1".into(), ticket_id: "NIA-1".into(), kind: "ci_failed".into(),
             summary: "CI failed".into(), pull_request: None, source: Some("test".into()), received_at: now,
         };
         assert!(store.claim_delivery_event(&delivery_event).unwrap());

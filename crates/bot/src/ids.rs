@@ -7,7 +7,7 @@
 //! * A Bot's folder is a slug derived from its name: NFKD, lower case,
 //!   non-alphanumerics become `-`, trimmed, at most 40 characters. A name
 //!   that collides with an existing folder gets `-2`, `-3`, … appended.
-//! * A ticket's id is `tk-<number>`, where the number is the Bot's own
+//! * A ticket's id is `NIA-<number>`, where the number is the ledger's
 //!   running count of tickets.
 
 use unicode_normalization::UnicodeNormalization;
@@ -26,9 +26,9 @@ pub fn new_bot_id() -> String {
     format!("bot_{}", new_ulid())
 }
 
-/// A ticket id for a running number: `tk-12`.
+/// A ticket id for a running number: `NIA-12`.
 pub fn ticket_id(number: u32) -> String {
-    format!("tk-{number}")
+    format!("NIA-{number}")
 }
 
 /// The slug a Bot's folder takes, before collision handling.
@@ -60,11 +60,11 @@ pub fn title_slug(title: &str) -> String {
 }
 
 /// Longest a Bot-supplied branch slug may be. The worker's branch leaf is
-/// `tk-<number>-<slug>`, so this stays short enough to read in a branch list.
+/// `NIA-<number>-<slug>`, so this stays short enough to read in a branch list.
 const MAX_BRANCH_SLUG_LENGTH: usize = 32;
 
 /// Clean the semantic branch slug a Bot supplies when it opens a ticket
-/// (`limit-bot-reply-length`), before the engine prefixes `tk-<number>-`.
+/// (`limit-bot-reply-length`), before the engine prefixes `NIA-<number>-`.
 ///
 /// Unlike [`title_slug`] this does *not* transliterate Han characters to
 /// pinyin: the whole point of the field is a semantic English slug the Bot
@@ -275,6 +275,6 @@ mod tests {
     #[test]
     fn bot_id_and_ticket_id_have_their_prefixes() {
         assert!(new_bot_id().starts_with("bot_"));
-        assert_eq!(ticket_id(12), "tk-12");
+        assert_eq!(ticket_id(12), "NIA-12");
     }
 }

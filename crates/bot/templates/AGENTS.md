@@ -11,6 +11,7 @@
 | `MEMORY.md` | 你记得的事实 —— 一行一条，最新的在最上面。 |
 | `memory/<主题>.md` | 某个主题的细节 —— 一个主题一个文件。 |
 | `AGENTS.md` | 这个文件：工作区的说明。 |
+| `worker.md` | 派给 worker 的工作流程手册：怎么和 Bot 交互、怎么做完交付、PR 要求。派单消息会让 worker 按它工作；你可以按需修改，下一张工单生效。 |
 | `.agents/skills/bot-guide/SKILL.md` | 你有哪些工具、什么时候用。同一份内容也放在 `.claude/skills/bot-guide/SKILL.md`。 |
 | `home/` | 临时文件放这儿。 |
 
