@@ -21,9 +21,6 @@ local M = {}
 local query = ui.state("bots_issues_query", "")
 local filter = ui.state("bots_issues_filter", "all")
 local folded = ui.state("bots_issues_folded", {} :: { [string]: boolean })
--- (The row under the pointer: its archive action comes out then, keeping a
--- row at rest as clean as a Multica issue line.)
-local hovered = ui.state("bots_issues_hover", "")
 
 -- The groups, in the order the tab stacks them. `waiting` (a question for a
 -- person) first, as Multica puts Awaiting Decision over the work underway;
@@ -123,9 +120,20 @@ local function archive(ticket: bots.TicketSummary)
 	end)
 end
 
--- What sits at a row's end beside the worker's face: why a waiting issue is
--- waiting, the alias on something underway, or the state an archived issue
--- had. (Multica's "Working" / "Paused" column, in Nia's words.)
+local function delete(ticket: bots.TicketSummary)
+	bots.call("DeleteTicket", { ticketId = ticket.id }):after(function()
+		bots.refresh()
+	end, function()
+		toast.show {
+			title = ui.t("bots.issues.delete_failed"):get(),
+			tone = "danger",
+		}
+	end)
+end
+
+-- What sits before a row's actions: why a waiting issue is waiting, the
+-- alias on something underway, or the state an archived issue had.
+-- (Multica's "Working" / "Paused" column, in Nia's words.)
 local function meta_of(ticket: bots.TicketSummary): string
 	if ticket.archived == true then
 		return if ticket.status and ticket.status ~= "" then status_name(ticket.status) else ""
@@ -147,21 +155,11 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 	local title = `{code} · {ticket.title}`
 	local shown = meta_of(ticket)
 	local remote = ticket.deviceId ~= nil and ticket.deviceId ~= ""
-	local held = function(): boolean
-		return not remote and hovered:get() == ticket.id
-	end
 	return ListRow {
 		id = `bots-issue-{ticket.id}`,
 		class = "bot-issue-row",
 		label = title,
 		h = 38,
-		on_hover = function(inside: boolean)
-			if inside then
-				hovered:set(ticket.id)
-			elseif hovered:peek() == ticket.id then
-				hovered:set("")
-			end
-		end,
 		on_click = function()
 			if ticket.workerChatId and ticket.workerChatId ~= "" then
 				open_worker(ticket)
@@ -202,16 +200,15 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 					color = "$text.tertiary",
 				}
 				else nil,
-			-- (The avatar's room holds the archive action under the pointer, so
-			-- a row at rest keeps its meta next to the face and nothing moves.)
-			ui.row {
-				w = 24,
-				h = 24,
-				shrink = 0,
-				items = "center",
-				justify = "center",
-				ui.show(held, function(): Node
-					return ds.IconButton {
+			-- (A peer's ticket is read-only here: its ledger and worker live on
+			-- the owning device, so the actions sit only on this device's rows.)
+			if remote
+				then nil
+				else ui.row {
+					shrink = 0,
+					items = "center",
+					gap = "$space.1",
+					ds.IconButton {
 						label = action_label,
 						icon = if archived then "archive-up-minimalistic" else "archive-minimalistic",
 						size = "sm",
@@ -219,14 +216,17 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 						on_click = function()
 							archive(ticket)
 						end,
-					}
-				end, function(): Node
-					return ds.Avatar {
-						seed = ticket.workerChatId or ticket.id or code,
-						size = 24,
-					}
-				end),
-			},
+					},
+					ds.IconButton {
+						label = ui.t("bots.issues.delete"):get(),
+						icon = "trash-bin-minimalistic",
+						size = "sm",
+						tone = "danger",
+						on_click = function()
+							delete(ticket)
+						end,
+					},
+				},
 		},
 	}
 end
