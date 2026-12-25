@@ -122,22 +122,29 @@ end
 -- it (screens/chat/dock: a side chat's tab docks its composer the same).
 local Dock = require("@app/screens/chat/dock")
 
+local function session_id(id: string?): string?
+	return if type(id) == "string" and id ~= "" then id else nil
+end
+
 local function resolve(id: Id): () -> string?
 	if type(id) == "string" then
 		return function()
-			return id
+			return session_id(id)
 		end
 	elseif type(id) == "function" then
-		return id :: () -> string?
+		local read = id :: () -> string?
+		return function()
+			return session_id(read())
+		end
 	elseif id ~= nil then
 		local s = id :: any
 		return function()
-			return s:get()
+			return session_id(s:get())
 		end
 	end
 	return function()
 		local now = route.current:get()
-		return if now.name == "session" then now.session else nil
+		return if now.name == "session" then session_id(now.session) else nil
 	end
 end
 

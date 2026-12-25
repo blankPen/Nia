@@ -32,6 +32,14 @@ local function ticket_state(status: string): (any, string, string)
 	return "waiting", "waiting", "chat.session.bot_tickets.todo_detail"
 end
 
+-- A ticket has a worker chat only when its id is a real one: a ticket
+-- cleared for retry or waiting on a person carries an empty string, which
+-- must not become a session route or a clickable row.
+local function worker_chat(ticket: Bots.TicketSummary): string?
+	local id = ticket.workerChatId
+	return if type(id) == "string" and id ~= "" then id else nil
+end
+
 local function ticket_row(ticket: Bots.TicketSummary): Delegation.Row
 	local state, icon, detail_key = ticket_state(ticket.status)
 	return {
@@ -41,7 +49,7 @@ local function ticket_row(ticket: Bots.TicketSummary): Delegation.Row
 		state = state,
 		detail = locale.s(detail_key),
 		wordless = true,
-		chat = ticket.workerChatId,
+		chat = worker_chat(ticket),
 		status_icon = icon,
 	}
 end
@@ -62,7 +70,8 @@ function M.view(chat_id: () -> string?, foot: () -> number): (Node, () -> boolea
 			if ticket.botId ~= bot.id or ticket.status == "cancelled" then
 				continue
 			end
-			if ticket.workerChatId and archived[ticket.workerChatId] then
+			local chat = worker_chat(ticket)
+			if chat and archived[chat] then
 				continue
 			end
 			summary.total += 1

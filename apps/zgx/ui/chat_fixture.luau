@@ -2439,6 +2439,22 @@ for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9" } do
 		end,
 	}
 end
+-- An empty session id (a ticket without a worker chat) and a chat that
+-- isn't here: what old or broken links can ask the session page to open.
+ui.command {
+	id = "open_empty_session",
+	title = "Open an empty session id",
+	run = function()
+		route.open_session("")
+	end,
+}
+ui.command {
+	id = "open_missing_chat",
+	title = "Open a chat that isn't here",
+	run = function()
+		route.open_session("gone-chat")
+	end,
+}
 -- A new chat with no project asked of it (⌘N, the sidebar's New chat).
 ui.command {
 	id = "go_new",
