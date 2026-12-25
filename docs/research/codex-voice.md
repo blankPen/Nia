@@ -1,5 +1,8 @@
 # Native Codex subscription voice
 
+> **Note (2026-12-25):** the voice protocol still lives in `crates/harness/src/codex/realtime.rs`, `crates/voice-session` and `crates/voice-media`; the desktop UI is now zgx. The `gpui-thinking-orbs` mention below is a third-party MIT package name kept for attribution.
+
+
 Nia connects a local Codex chat to the installed Codex voice runtime. Voice
 uses ChatGPT authentication and the normal Codex plan budget. Codex may use
 additional credits according to the user's account settings and usage limits.

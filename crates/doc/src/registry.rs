@@ -46,6 +46,8 @@ pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 /// A repository's name and icon, shared by its copies; see `repository_looks`.
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
+mod bot_tickets;
+pub use bot_tickets::{KIND_BOT_TICKETS, bot_ticket_row_id};
 mod bots;
 pub use bots::{KIND_BOTS, SyncedBot};
 mod repository_looks;
@@ -143,6 +145,9 @@ pub fn private_field(kind: &str, field: &str) -> bool {
         // A Bot's identity is user content too: its name, its soul summary,
         // the projects (with their notes) and the avatar picture.
         KIND_BOTS => matches!(field, "name" | "soulSummary" | "projects" | "avatar"),
+        // A ticket's title is what the person asked for; its project alias
+        // is a name they chose.
+        KIND_BOT_TICKETS => matches!(field, "title" | "alias"),
         _ => false,
     }
 }

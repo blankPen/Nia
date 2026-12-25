@@ -4,7 +4,7 @@ Project Actions are named shell commands attached to a project. They can be run 
 
 ## Trust and storage
 
-Actions are private configuration on the device that owns the project. Nia stores them in the active engine profile's `project-actions.json`; they are not written to the workspace registry, session documents, or the edge service.
+Actions are private configuration on the device that owns the project. Nia stores them in the active engine profile's `project-actions.json`; they are not written to the workspace registry, session documents, or the relay.
 
 Opening a repository never authorizes a command. A repository may offer Actions through `nia.json`, but each candidate must be explicitly imported before it can be run or selected as setup.
 

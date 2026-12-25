@@ -5,7 +5,7 @@
 -- "Stop" ends it where it is, as interrupting an agent does.
 --
 -- The composer under it is the real one. Select text anywhere in the
--- conversation: Mention quotes it in the draft, Attach adds it to the strip.
+-- conversation: Quote adds it to the strip.
 
 local ds = require("@ds")
 local T = require("@ds/transcript")
@@ -369,14 +369,6 @@ return {
 					pictures = pictures,
 					chat_of = function(id: string): any
 						return CHILDREN[id]
-					end,
-					on_mention = function(q)
-						local line = Quote.line(q)
-						local kept = table.clone(quotes:peek())
-						kept[line] = q.text
-						quotes:set(kept)
-						typed:set(Quote.add(typed:peek(), line))
-						to_composer:add(1)
 					end,
 					on_attach = function(q)
 						chips += 1

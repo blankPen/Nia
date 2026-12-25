@@ -33,7 +33,7 @@ pub use memory::{MemoryCandidate, MemoryKind, MemoryReview};
 pub use completion::{check_completion, is_human_actor};
 pub use files::{
     BotFiles, FileError, HistoryEntry, MemoryLine, agent_guide_template, bot_guide_template,
-    soul_template,
+    soul_template, worker_guide_template,
 };
 pub use ids::{
     branch_slug, folder_slug, new_bot_id, new_ulid, ticket_id, title_slug, unique_folder_slug,

@@ -3,7 +3,7 @@
   "ds/tokens.luau": "53ccf56fda03cbfa",
   "screens/chat/composer.luau": "0313298edf6cbd1f",
   "screens/chat/lane_tab.luau": "855d94472e45dcc4",
-  "screens/panel/init.luau": "d2f4b663561a68fd",
+  "screens/panel/init.luau": "4f2243b51223a27d",
   "screens/shell/init.luau": "ae343e2088cc44ef",
   "screens/shell/page.luau": "195757fb6ac124b9",
   "screens/shell/view.luau": "8bad283da6ff32e6"

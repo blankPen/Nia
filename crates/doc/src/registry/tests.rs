@@ -4054,11 +4054,91 @@ fn a_bot_syncs_to_a_peer_with_its_source_device_and_avatar() {
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
     let plain = b.synced_bot("bot_2").expect("the second Bot came over");
     assert_eq!(plain.bot.avatar, None);
+    // Clearing an avatar (resetting it to the default) reaches the peer as
+    // an explicit null instead of being dropped from the write.
+    a.sync_bot(&bot_row("bot_1", "Keeper", Some("data:image/jpeg;base64,AAAA")), "Keeps the tests green");
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(
+        b.synced_bot("bot_1").unwrap().bot.avatar.as_deref(),
+        Some("data:image/jpeg;base64,AAAA")
+    );
+    a.sync_bot(&bot_row("bot_1", "Keeper", None), "Keeps the tests green");
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(
+        b.synced_bot("bot_1").unwrap().bot.avatar,
+        None,
+        "the default avatar synced to the peer"
+    );
     // Removing it leaves a tombstone; the peer stops seeing it.
     a.remove_bot("bot_1");
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
     assert!(b.synced_bot("bot_1").is_none());
     assert!(b.synced_bot("bot_2").is_some());
+}
+
+#[test]
+fn bot_ticket_summaries_sync_with_the_bot_and_read_back_on_peers() {
+    use nia_proto::bot::{NeedKind, TicketStatus, TicketSummary};
+    let mut a = RegistryDoc::new("dev-a");
+    let mut b = RegistryDoc::new("dev-b");
+    let mut ticket = TicketSummary {
+        id: "tk-7".into(),
+        bot_id: "bot_1".into(),
+        number: 7,
+        title: "Fix sync".into(),
+        status: TicketStatus::Running,
+        alias: "nia".into(),
+        need_kind: None,
+        worker_chat_id: Some("chat-worker".into()),
+        archived: false,
+        updated_at: ts(3_000),
+        device_id: None,
+    };
+    a.sync_bot_ticket(&ticket);
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let synced = b.synced_bot_tickets();
+    assert_eq!(synced.len(), 1);
+    assert_eq!(synced[0].id, "tk-7");
+    assert_eq!(synced[0].bot_id, "bot_1");
+    assert_eq!(synced[0].title, "Fix sync");
+    assert_eq!(synced[0].status, TicketStatus::Running);
+    assert_eq!(synced[0].worker_chat_id.as_deref(), Some("chat-worker"));
+    assert_eq!(synced[0].device_id.as_deref(), Some("dev-a"));
+
+    // A status change and a cleared need kind travel too.
+    ticket.status = TicketStatus::Waiting;
+    ticket.need_kind = Some(NeedKind::Input);
+    ticket.updated_at = ts(4_000);
+    a.sync_bot_ticket(&ticket);
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(b.synced_bot_tickets()[0].status, TicketStatus::Waiting);
+    assert_eq!(b.synced_bot_tickets()[0].need_kind, Some(NeedKind::Input));
+    ticket.status = TicketStatus::Running;
+    ticket.need_kind = None;
+    ticket.updated_at = ts(5_000);
+    a.sync_bot_ticket(&ticket);
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(b.synced_bot_tickets()[0].need_kind, None);
+
+    // Another device's ticket numbered tk-7 under another Bot is its own row.
+    let other = TicketSummary {
+        id: "tk-7".into(),
+        bot_id: "bot_2".into(),
+        title: "Other Bot's work".into(),
+        ..ticket.clone()
+    };
+    a.sync_bot_ticket(&other);
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(b.synced_bot_tickets().len(), 2);
+
+    // Tombstoning removes it from the peer.
+    a.remove_bot_ticket("bot_1", "tk-7");
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let left = b.synced_bot_tickets();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].bot_id, "bot_2");
 }
 
 #[test]

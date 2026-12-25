@@ -354,9 +354,12 @@ local function Stack(up: () -> boolean): Node
 		key = function(t: any)
 			return t.id
 		end,
-		animate = motion.layout({ duration = 260, ease = "out(3)" }),
-		enter = motion.transition({ opacity = { 0, 1 }, y = { 16, 0 }, duration = 260, ease = "out(3)" }),
-		exit = motion.transition({ opacity = { 1, 0 }, scale = { 1, 0.96 }, duration = 160, ease = "in(2)" }),
+		-- (Each rises from the corner it lives in, 12 points out and a little
+		-- small, with a touch of give; the ones beside it step up on the same
+		-- spring. Leaving is quicker and gives nothing back.)
+		animate = motion.layout({ spring = anime.createSpring { stiffness = 600, damping = 30 } }),
+		enter = motion.transition({ opacity = { 0, 1 }, y = { 12, 0 }, scale = { 0.96, 1 }, duration = 260, ease = motion.ENTER_FIRM }),
+		exit = motion.transition({ opacity = { 1, 0 }, scale = { 1, 0.96 }, duration = motion.EXIT_MS, ease = "in(2)" }),
 		absolute = true,
 		-- (Insets take points: space.4 off the corner, and up from the
 		-- foot as the host says.)

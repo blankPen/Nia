@@ -1,5 +1,9 @@
 # Bounded chat synchronization
 
+> **Status:** current behavior for `crates/engine/src/doc_host.rs` and
+> `crates/sync`. The Cloudflare/edge references in older design notes are
+> historical; the transport is now the self-hosted Node relay.
+
 Historical chat count must not determine concurrent network resource use. Local
 inspection, a document's lifetime, and its sync client's lifetime are separate.
 The changes require no manual data cleanup. They do not change the OS file limit.
@@ -171,9 +175,8 @@ cargo test --locked -p nia-engine --test sync_resources -- --nocapture
 cargo test --locked -p nia-engine --lib --test session_publication --test restart_resume --test misc --test born_chat2_race --test message_queue --test transcript_salvage
 cargo test --locked -p nia-sync --lib
 cargo test --locked -p nia-rpc --test device_room
-cargo check --locked -p nia-ui
-cd edge
-npm run typecheck
+cargo check -p nia
+cd relay
 npm test
 ```
 
@@ -182,8 +185,7 @@ queues 1000 chats, serves real loopback WebSockets, drops connections together,
 checks bounded documents/transports, repeatedly launches Git, waits for durable
 work to drain, and checks socket release on shutdown. It measures a two-worker
 headless test process, not the complete desktop application's platform baseline.
-The workerd tests use real DO SQLite and sockets for old ACKs, retry, overflow and
-more-than-256-wake delivery. Other coverage checks restart publication, lost ACKs,
+The relay tests cover old ACKs, retry, overflow and more-than-256-wake delivery. Other coverage checks restart publication, lost ACKs,
 checkpoint rejection, constructor/shutdown cancellation and the view-attachment
 race. Loopback lifecycle tests hold 28 valid checkpoints beyond the idle
 grace, verify durable snapshots after release, and admit an unrelated chat while

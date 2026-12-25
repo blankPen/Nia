@@ -5,16 +5,18 @@ existing completion and agent-question sounds, adds one shared attention cue for
 run failures and durable connection outages, and preserves the Appshot capture cue
 from the separate Appshots contribution.
 
-- [`done.wav`](../../crates/ui/assets/sounds/done.wav): completion, settling
+- [`done.wav`](../../apps/zgx/sounds/done.wav): completion, settling
   rounded pair.
-- [`request.wav`](../../crates/ui/assets/sounds/request.wav): agent question,
+- [`request.wav`](../../apps/zgx/sounds/request.wav): agent question,
   rising rounded pair.
-- [`attention.wav`](../../crates/ui/assets/sounds/attention.wav): failure or
+- [`attention.wav`](../../apps/zgx/sounds/attention.wav): failure or
   durable disconnection, restrained downward rounded pair.
 - [`generate-notification-sounds.py`](../../scripts/generate-notification-sounds.py):
   reproduces the completion and question assets;
   `--variants-dir <directory>` also exports the two click-only alternatives.
 
+The desktop assets live in `apps/zgx/sounds/` and are played by the zgx host
+(`apps/zgx/src/main.rs`, settings in `apps/zgx/ui/screens/settings/chimes.luau`).
 Settings → Notifications has a master session-sounds switch and independent
 choices for completion, input required, and errors/disconnections. Appshot capture
 keeps its independent **Capture sound** setting on the Appshots page.

@@ -427,9 +427,11 @@ local function project_cell(row: any): Node
 				},
 			},
 		},
-		ui.show(function(): boolean
-			return editing_project:get() == row.spaceId
-		end, ds.Surface {
+		ds.Reveal {
+			open = function(): boolean
+				return editing_project:get() == row.spaceId
+			end,
+			ds.Surface {
 			kind = "sunken",
 			w_full = true,
 			ui.column {
@@ -441,8 +443,8 @@ local function project_cell(row: any): Node
 					items = "center",
 					ds.TextField {
 						value = project_draft,
+						label = ui.t("bots.settings.project_branch"):get(),
 						placeholder = ui.t("bots.settings.project_branch_placeholder"):get(),
-						name = ui.t("bots.settings.project_branch"):get(),
 						w_full = true,
 					},
 				},
@@ -469,7 +471,8 @@ local function project_cell(row: any): Node
 					},
 				},
 			},
-		}),
+			},
+		},
 	}
 end
 
@@ -851,13 +854,28 @@ local function save_channel()
 end
 
 local function channel_dialog(): Node
+	local function status(): string
+		local state = channel_status:get()
+		if state == "connected" then
+			return ui.t("bots.settings.channel_status_connected"):get()
+		elseif state == "testing" then
+			return ui.t("bots.settings.channel_status_testing"):get()
+		elseif state == "missing" then
+			return ui.t("bots.settings.channel_status_missing"):get()
+		elseif state == "configured" then
+			return ui.t("bots.settings.channel_status_configured"):get()
+		elseif state == "failed" then
+			return ui.t("bots.settings.channel_status_failed"):get()
+		end
+		return ui.t("bots.settings.channel_status_unchecked"):get()
+	end
 	return ds.Dialog {
 		open = channel_editor,
 		title = ui.t("bots.settings.channel_dialog_title"):get(),
 		size = "md",
 		ui.column {
 			w_full = true,
-			gap = "$space.2",
+			gap = "$space.3",
 			ds.Text { ui.t("bots.settings.channel_dialog_hint"):get(), style = "caption", tone = "secondary" },
 			ui.row {
 				w_full = true,
@@ -889,72 +907,73 @@ local function channel_dialog(): Node
 					return ui.t("bots.settings.lark_cli_checking"):get()
 				end, style = "caption", tone = "secondary" },
 			},
-			ds.Select {
-				value = channel_kind,
-				options = { { value = "feishu", label = ui.t("bots.settings.channel_feishu"):get() } },
-				name = ui.t("bots.settings.channel_type"):get(),
-				w_full = true,
-			},
-			ds.TextField { value = channel_conversation, label = ui.t("bots.settings.channel_conversation"):get(), placeholder = ui.t("bots.settings.channel_conversation_placeholder"):get(), w_full = true },
-			ds.TextField { value = channel_app_id, label = ui.t("bots.settings.channel_app_id"):get(), placeholder = "cli_xxx", w_full = true },
-			ds.TextField { value = channel_app_secret, label = ui.t("bots.settings.channel_app_secret"):get(), placeholder = function(): string
-				return if channel_credentials_configured:get() then ui.t("bots.settings.channel_app_secret_configured"):get() else "app secret"
-			end, password = true, w_full = true },
-		ui.row {
-			w_full = true,
-			items = "center",
-			gap = "$space.2",
-			ds.Icon { name = if channel_status:get() == "connected" then "check-circle" elseif channel_status:get() == "failed" then "close-circle" else "shield-check", size = 16, color = if channel_status:get() == "connected" then "$success" elseif channel_status:get() == "failed" then "$danger" else "$text.tertiary" },
-			ds.Text { function(): string
-				local status = channel_status:get()
-				if status == "connected" then return ui.t("bots.settings.channel_status_connected"):get() end
-				if status == "testing" then return ui.t("bots.settings.channel_status_testing"):get() end
-				if status == "missing" then return ui.t("bots.settings.channel_status_missing"):get() end
-				if status == "configured" then return ui.t("bots.settings.channel_status_configured"):get() end
-				if status == "failed" then return ui.t("bots.settings.channel_status_failed"):get() end
-				return ui.t("bots.settings.channel_status_unchecked"):get()
-			end, style = "caption", tone = "secondary" },
-			ds.Button {
-			ui.t("bots.settings.channel_test"):get(),
-			tone = "ghost",
-			size = "sm",
-			on_click = function()
-				local existing_id = channel_id:peek()
-				local existing_binding = nil
-				if existing_id ~= "" then
-					existing_binding = { id = existing_id, channel = channel_kind:get() }
-				end
-				test_channel(existing_binding, true)
-			end,
-		},
-		},
-			ds.Select {
-				value = channel_mode,
-				options = {
-					{ value = "mention", label = ui.t("bots.settings.channel_mode_mention"):get() },
-					{ value = "all", label = ui.t("bots.settings.channel_mode_all"):get() },
-					{ value = "direct", label = ui.t("bots.settings.channel_mode_direct"):get() },
-				},
-				name = ui.t("bots.settings.channel_mode"):get(),
-				w_full = true,
-			},
-			ds.TextField { value = channel_project, label = ui.t("bots.settings.channel_project"):get(), placeholder = "项目别名（可选）", w_full = true },
-			ds.TextField { value = channel_branch, label = ui.t("bots.settings.channel_branch"):get(), placeholder = "main（可选）", w_full = true },
-			ds.TextField { value = channel_users, label = ui.t("bots.settings.channel_users"):get(), placeholder = "open_id，用逗号分隔（可选）", w_full = true },
+			-- (The connection first: what it is and whether it answers.)
 			ui.column {
 				w_full = true,
-				gap = "$space.1",
-				ds.Settings.Row {
-					icon = "clock-circle",
+				gap = "$space.2",
+				ds.TextField { value = channel_conversation, label = ui.t("bots.settings.channel_conversation"):get(), placeholder = ui.t("bots.settings.channel_conversation_placeholder"):get(), w_full = true },
+				ds.TextField { value = channel_app_id, label = ui.t("bots.settings.channel_app_id"):get(), placeholder = "cli_xxx", w_full = true },
+				ds.TextField { value = channel_app_secret, label = ui.t("bots.settings.channel_app_secret"):get(), placeholder = function(): string
+					return if channel_credentials_configured:get() then ui.t("bots.settings.channel_app_secret_configured"):get() else "app secret"
+				end, password = true, w_full = true },
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ui.row {
+						grow = 1,
+						min_w = 0,
+						items = "center",
+						gap = "$space.2",
+						ds.Icon { name = if channel_status:get() == "connected" then "check-circle" elseif channel_status:get() == "failed" then "close-circle" else "shield-check", size = 16, color = if channel_status:get() == "connected" then "$success" elseif channel_status:get() == "failed" then "$danger" else "$text.tertiary" },
+						ds.Text { status, grow = 1, min_w = 0, style = "caption", tone = "secondary" },
+					},
+					ds.Button {
+						ui.t("bots.settings.channel_test"):get(),
+						tone = "ghost",
+						size = "sm",
+						on_click = function()
+							local existing_id = channel_id:peek()
+							local existing_binding = nil
+							if existing_id ~= "" then
+								existing_binding = { id = existing_id, channel = channel_kind:get() }
+							end
+							test_channel(existing_binding, true)
+						end,
+					},
+				},
+			},
+			ds.Divider {},
+			-- (Then where its messages go and what it sends back.)
+			ui.column {
+				w_full = true,
+				gap = "$space.2",
+				ds.Select {
+					value = channel_mode,
+					options = {
+						{ value = "mention", label = ui.t("bots.settings.channel_mode_mention"):get() },
+						{ value = "all", label = ui.t("bots.settings.channel_mode_all"):get() },
+						{ value = "direct", label = ui.t("bots.settings.channel_mode_direct"):get() },
+					},
+					label = ui.t("bots.settings.channel_mode"):get(),
+					w_full = true,
+				},
+				ui.row {
+					w_full = true,
+					gap = "$space.2",
+					ds.TextField { value = channel_project, label = ui.t("bots.settings.channel_project"):get(), placeholder = ui.t("bots.settings.channel_project_placeholder"):get(), grow = 1, min_w = 0 },
+					ds.TextField { value = channel_branch, label = ui.t("bots.settings.channel_branch"):get(), placeholder = ui.t("bots.settings.channel_branch_placeholder"):get(), grow = 1, min_w = 0 },
+				},
+				ds.TextField { value = channel_users, label = ui.t("bots.settings.channel_users"):get(), placeholder = ui.t("bots.settings.channel_users_placeholder"):get(), w_full = true },
+				ds.Checkbox {
+					value = channel_progress,
 					label = ui.t("bots.settings.channel_progress"):get(),
 					description = ui.t("bots.settings.channel_progress_hint"):get(),
-					control = ds.Switch { value = channel_progress, label = ui.t("bots.settings.channel_progress"):get() },
 				},
-				ds.Settings.Row {
-					icon = "check-circle",
+				ds.Checkbox {
+					value = channel_delivery,
 					label = ui.t("bots.settings.channel_delivery"):get(),
 					description = ui.t("bots.settings.channel_delivery_hint"):get(),
-					control = ds.Switch { value = channel_delivery, label = ui.t("bots.settings.channel_delivery"):get() },
 				},
 			},
 		},
@@ -1095,33 +1114,50 @@ local function runtime_dialog(): Node
 		size = "md",
 		ui.column {
 			w_full = true,
-			gap = "$space.3",
-			model_fields(home_model, home_effort, ui.t("bots.settings.home_model"):get()),
-			ui.show(function(): boolean
-				return harness:get() == "claude-code"
-			end, ds.Settings.Row {
-				icon = "bot",
-				label = ui.t("bots.settings.slim"):get(),
-				description = ui.t("bots.settings.slim_hint"):get(),
-				control = ds.Switch { value = slim },
-			}),
-			ds.Select {
-				value = worker_agent,
-				options = agents,
-				label = ui.t("bots.settings.worker_agent"):get(),
+			gap = "$space.4",
+			-- (What the chat itself thinks with, on one block.)
+			ui.column {
 				w_full = true,
-				on_change = function(value: string)
-					if value == selected_worker then
-						return
-					end
-					selected_worker = value
-					worker_model:set("")
-					worker_effort:set("default")
-				end,
+				gap = "$space.3",
+				model_fields(home_model, home_effort, ui.t("bots.settings.home_model"):get()),
+				ds.Reveal {
+					open = function(): boolean
+						return harness:get() == "claude-code"
+					end,
+					ds.Checkbox {
+						value = slim,
+						label = ui.t("bots.settings.slim"):get(),
+						description = ui.t("bots.settings.slim_hint"):get(),
+					},
+				},
 			},
-			ui.show(function(): boolean
-				return worker_agent:get() ~= "inherit"
-			end, model_fields(worker_model, worker_effort, ui.t("bots.settings.worker_model"):get())),
+			-- (And what its workers use, apart from it: a hairline is the
+			-- one separation between the two blocks, no box in a box.)
+			ds.Divider {},
+			ui.column {
+				w_full = true,
+				gap = "$space.3",
+				ds.Select {
+					value = worker_agent,
+					options = agents,
+					label = ui.t("bots.settings.worker_agent"):get(),
+					w_full = true,
+					on_change = function(value: string)
+						if value == selected_worker then
+							return
+						end
+						selected_worker = value
+						worker_model:set("")
+						worker_effort:set("default")
+					end,
+				},
+				ds.Reveal {
+					open = function(): boolean
+						return worker_agent:get() ~= "inherit"
+					end,
+					model_fields(worker_model, worker_effort, ui.t("bots.settings.worker_model"):get()),
+				},
+			},
 			ds.Text { ui.t("bots.settings.runtime_hint"):get(), style = "caption", tone = "secondary" },
 		},
 		confirm = {
@@ -1294,7 +1330,9 @@ local function soul_rows(): Node
 				end,
 			},
 		},
-		ui.show(editing_soul, ds.Surface {
+		ds.Reveal {
+			open = editing_soul,
+			ds.Surface {
 			kind = "sunken",
 			w_full = true,
 			ui.column {
@@ -1303,6 +1341,7 @@ local function soul_rows(): Node
 				p = "$space.3",
 				ds.TextArea {
 					value = soul,
+					label = ui.t("bots.settings.soul"):get(),
 					w_full = true,
 					rows = 8,
 					placeholder = ui.t("bots.settings.soul_hint"):get(),
@@ -1325,7 +1364,8 @@ local function soul_rows(): Node
 					},
 				},
 			},
-		}),
+			},
+		},
 		ds.Settings.Row {
 			icon = "archive-minimalistic",
 			label = ui.t("bots.settings.memory"):get(),

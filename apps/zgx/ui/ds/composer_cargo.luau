@@ -35,6 +35,7 @@ local FileIcon = require("@self/file_icons")
 local FadeText = require("@self/fade_text")
 local control = require("@self/control")
 local locale = require("@self/locale")
+local motion = require("@self/motion")
 
 local M = {}
 
@@ -815,8 +816,8 @@ M.Strip = ui.component(function(props: Props): Node
 			flex_wrap = true,
 			items = "center",
 			gap = "$nia.composer.chip.gap",
-			animate = { duration = 220, ease = "outCubic" },
-			enter = { opacity = { 0, 1 }, scale = { 0.9, 1 }, duration = 220, ease = "outCubic" },
+			animate = { duration = 220, ease = motion.ENTER_EASE },
+			enter = { opacity = { 0, 1 }, scale = { 0.94, 1 }, duration = 220, ease = motion.ENTER_EASE },
 			exit = { opacity = 0, duration = 120, ease = "outCubic" },
 		}),
 	}

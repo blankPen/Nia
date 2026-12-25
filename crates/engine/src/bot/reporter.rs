@@ -209,23 +209,23 @@ mod tests {
         let result = TicketResult {
             summary: long_summary,
             changed_files: vec!["crates/engine/src/bot/reporter.rs".into()],
-            branch: Some("nia/tk-12".into()),
+            branch: Some("nia/NIA-12".into()),
             checks: vec!["cargo test: passed".into()],
             commands: vec!["cargo test -p nia-engine".into()],
             ..Default::default()
         };
         let message = compose_message(
-            "tk-12",
+            "NIA-12",
             "规范回报格式",
             true,
             "chat_worker_1",
             Some(&result),
             None,
         );
-        assert!(message.contains("[工单回报] tk-12 · 规范回报格式"), "{message}");
+        assert!(message.contains("[工单回报] NIA-12 · 规范回报格式"), "{message}");
         assert!(message.contains("worker 会话 `chat_worker_1` 已完成。"), "{message}");
         assert!(message.contains("简述：改完了，测试全部通过。"), "{message}");
-        assert!(message.contains("bot_ticket_get tk-12"), "{message}");
+        assert!(message.contains("bot_ticket_get NIA-12"), "{message}");
         // The real conclusion, evidence lists and commands stay on the ticket.
         assert!(!message.contains("补充细节"), "{message}");
         assert!(!message.contains("改了："), "{message}");
@@ -243,7 +243,7 @@ mod tests {
     fn a_raw_result_falls_back_when_there_is_no_structured_one() {
         let raw = format!("worker 原始结论。测试全绿。{}", "补充细节".repeat(500));
         let message = compose_message(
-            "tk-12",
+            "NIA-12",
             "规范回报格式",
             false,
             "chat_worker_1",
@@ -252,13 +252,13 @@ mod tests {
         );
         assert!(message.contains("已结束。"), "{message}");
         assert!(message.contains("简述：worker 原始结论。"), "{message}");
-        assert!(message.contains("bot_ticket_get tk-12"), "{message}");
+        assert!(message.contains("bot_ticket_get NIA-12"), "{message}");
         assert!(!message.contains("补充细节"), "raw text was not condensed: {message}");
         assert!(message.chars().count() < 400, "{message}");
         // An empty structured result still falls back to the raw text.
         let empty = TicketResult::default();
         let fallback = compose_message(
-            "tk-12",
+            "NIA-12",
             "规范回报格式",
             true,
             "chat_worker_1",
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn no_result_at_all_points_at_the_worker_chat_and_ticket() {
         let message = compose_message(
-            "tk-12",
+            "NIA-12",
             "规范回报格式",
             true,
             "chat_worker_1",
@@ -280,7 +280,7 @@ mod tests {
         );
         assert!(message.contains("worker 没有留下结论"), "{message}");
         assert!(message.contains("`chat_worker_1`"), "{message}");
-        assert!(message.contains("bot_ticket_get tk-12"), "{message}");
+        assert!(message.contains("bot_ticket_get NIA-12"), "{message}");
     }
 
     #[test]

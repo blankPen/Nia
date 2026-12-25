@@ -228,7 +228,7 @@ fn clip(text: &str, max: usize) -> String {
 
 fn iso(millis: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(millis)
-        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .map(nia_proto::local_time::local_rfc3339)
         .unwrap_or_default()
 }
 
@@ -320,7 +320,9 @@ mod tests {
                 .and_then(|v| v["requestId"].as_str()),
             Some("req-1")
         );
-        assert_eq!(rendered[1].created_at_iso, "2023-11-14T22:13:20Z");
+        let created = chrono::DateTime::parse_from_rfc3339(&rendered[1].created_at_iso).unwrap();
+        assert_eq!(created.timestamp_millis(), 1_700_000_000_000);
+        assert!(!rendered[1].created_at_iso.ends_with('Z'));
     }
 
     #[test]

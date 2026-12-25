@@ -1,6 +1,6 @@
 # Cursor model and conversation stability
 
-Validation: Linux, Node v22.22.1, pinned `@cursor/sdk@1.0.28`, Cursor CLI
+Validation: Linux, Node v22.22.1, pinned `@cursor/sdk@1.0.28` (the workspace now pins `1.0.32` in `crates/harness/src/cursor/mod.rs`), Cursor CLI
 `2026.09.15-d2fe57e` (the updater confirmed it was current on 2026-09-18).
 Machine-readable evidence: [results.json](results.json).
 

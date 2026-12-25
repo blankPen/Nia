@@ -221,4 +221,105 @@ mod tests {
         );
         assert_eq!(c.open("title", &sealed), Value::Null);
     }
+
+    #[test]
+    fn a_bot_avatar_and_ticket_summary_seal_and_fit_one_op() {
+        use nia_doc::registry::{apply_op, RegistryDoc, MAX_OP_BYTES};
+        use nia_proto::bot::{Bot, TicketSummary, TicketStatus};
+
+        let mut a = RegistryDoc::new("dev-a");
+        let mut b = RegistryDoc::new("dev-b");
+        let codec = Arc::new(codec(Some([7u8; 32])));
+        a.set_field_codec(codec.clone());
+        b.set_field_codec(codec);
+
+        // The largest avatar the picker allows: 8 KB of base64 under the key's
+        // AES-GCM envelope must still fit one registry op.
+        let avatar = format!("data:image/jpeg;base64,{}", "A".repeat(8 * 1024));
+        let mut bot = Bot {
+            id: "bot_1".into(),
+            name: "Keeper".into(),
+            folder: "keeper".into(),
+            harness: nia_proto::HarnessId::ClaudeCode,
+            model: None,
+            home_chat_id: Some("chat-home".into()),
+            policy: Default::default(),
+            projects: Vec::new(),
+            paused: false,
+            avatar: Some(avatar.clone()),
+            device_id: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let ticket = TicketSummary {
+            id: "tk-7".into(),
+            bot_id: "bot_1".into(),
+            number: 7,
+            title: "修复头像和工单同步".into(),
+            status: TicketStatus::Running,
+            alias: "nia".into(),
+            need_kind: None,
+            worker_chat_id: Some("chat-worker".into()),
+            archived: false,
+            updated_at: chrono::Utc::now(),
+            device_id: None,
+        };
+        a.sync_bot(&bot, "Keeps the tests green");
+        a.sync_bot_ticket(&ticket);
+
+        let ops: Vec<_> = a
+            .take_pushable()
+            .into_iter()
+            .flat_map(|batch| batch.ops)
+            .collect();
+        let sealed = a.seal_ops_for_wire(&ops);
+        for op in &sealed {
+            let bytes = serde_json::to_vec(op).expect("serialize op");
+            assert!(
+                bytes.len() <= MAX_OP_BYTES,
+                "sealed {} op is {} bytes, over the {} budget",
+                op.kind,
+                bytes.len(),
+                MAX_OP_BYTES
+            );
+            for field in ["avatar", "title"] {
+                if let Some(value) = op.set.as_ref().and_then(|set| set.get(field)) {
+                    let text = value.as_str().expect("sealed text");
+                    assert!(text.starts_with(SEALED_FIELD_PREFIX_V2));
+                    assert!(!text.contains("data:image/jpeg"));
+                    assert!(!text.contains("修复头像和工单同步"));
+                }
+            }
+        }
+        let rows: Vec<_> = sealed
+            .iter()
+            .filter_map(|op| apply_op(None, op).0)
+            .collect();
+        assert!(b.apply_rows(1, rows));
+        assert_eq!(
+            b.synced_bot("bot_1").unwrap().bot.avatar.as_deref(),
+            Some(avatar.as_str())
+        );
+        let synced = b.synced_bot_tickets();
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].title, "修复头像和工单同步");
+        assert_eq!(synced[0].status, TicketStatus::Running);
+
+        // Resetting the avatar to the default travels as a sealed null and
+        // clears the peer's copy.
+        bot.avatar = None;
+        a.sync_bot(&bot, "Keeps the tests green");
+        let ops: Vec<_> = a
+            .take_pushable()
+            .into_iter()
+            .flat_map(|batch| batch.ops)
+            .collect();
+        let sealed = a.seal_ops_for_wire(&ops);
+        let rows: Vec<_> = sealed
+            .iter()
+            .filter_map(|op| apply_op(None, op).0)
+            .collect();
+        assert!(b.apply_rows(2, rows));
+        assert_eq!(b.synced_bot("bot_1").unwrap().bot.avatar, None);
+    }
 }

@@ -615,7 +615,7 @@ function M.own_page(nav: Nav): Node
 					},
 				},
 			},
-			ui.show(function()
+			ds.Reveal { open = function()
 				return phase:get() == "failed"
 			end, ds.Callout {
 				tone = "danger",
@@ -626,7 +626,7 @@ function M.own_page(nav: Nav): Node
 						then ui.t("settings.providers.add.failed_offline", { device = device }):get()
 						else ui.t("settings.providers.add.failed_body", { reason = w, device = device }):get()
 				end,
-			}),
+			} },
 			ui.row {
 				w_full = true,
 				justify = "end",

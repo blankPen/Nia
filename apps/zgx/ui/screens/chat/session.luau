@@ -29,7 +29,6 @@ local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
 local BotMessages = require("@app/screens/chat/bot_messages")
-local BotTickets = require("@app/screens/chat/bot_tickets")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -122,22 +121,29 @@ end
 -- it (screens/chat/dock: a side chat's tab docks its composer the same).
 local Dock = require("@app/screens/chat/dock")
 
+local function session_id(id: string?): string?
+	return if type(id) == "string" and id ~= "" then id else nil
+end
+
 local function resolve(id: Id): () -> string?
 	if type(id) == "string" then
 		return function()
-			return id
+			return session_id(id)
 		end
 	elseif type(id) == "function" then
-		return id :: () -> string?
+		local read = id :: () -> string?
+		return function()
+			return session_id(read())
+		end
 	elseif id ~= nil then
 		local s = id :: any
 		return function()
-			return s:get()
+			return session_id(s:get())
 		end
 	end
 	return function()
 		local now = route.current:get()
-		return if now.name == "session" then now.session else nil
+		return if now.name == "session" then session_id(now.session) else nil
 	end
 end
 
@@ -379,7 +385,6 @@ local function Session(id: Id?): Node
 					fill = true,
 				}
 			end
-			local tickets, has_tickets = BotTickets.view(which, room.foot)
 			return ui.column {
 				hook = "chat.transcript",
 				w_full = true,
@@ -389,7 +394,7 @@ local function Session(id: Id?): Node
 				pb = Dock.page_pad(),
 				ui.column {
 					w_full = true,
-					ui.show(ui.computed(function(): boolean
+					ds.Reveal { open = ui.computed(function(): boolean
 						return old_home(store.session:get()) ~= nil
 					end), ds.Banner {
 						edge = true,
@@ -405,8 +410,8 @@ local function Session(id: Id?): Node
 								end
 							end,
 						},
-					}),
-					ui.show(ui.computed(function(): boolean
+					} },
+					ds.Reveal { open = ui.computed(function(): boolean
 						return context_full(store.session:get()) ~= nil
 					end), ds.Banner {
 						edge = true,
@@ -449,7 +454,7 @@ local function Session(id: Id?): Node
 								rotate_dismissed:set(next)
 							end
 						end,
-					}),
+					} },
 				},
 				ui.column {
 					w_full = true,
@@ -482,14 +487,8 @@ local function Session(id: Id?): Node
 						was_at_end = function(id: string): boolean?
 							return if entering and entering.id == id then entering.at_end else nil
 						end,
-						-- When tickets sit below the list, they already reserve
-						-- the composer's height.
-						foot = function(): number
-							return if has_tickets() then 0 else room.foot()
-						end,
-						foot_target = function(): number
-							return if has_tickets() then 0 else (room.foot_target or room.foot)()
-						end,
+						foot = room.foot,
+						foot_target = room.foot_target or room.foot,
 						-- (Its pair with the window's composer: shared's
 						-- `pill_width_of`.)
 						beside = function(): number?
@@ -502,7 +501,6 @@ local function Session(id: Id?): Node
 						compact = function(): boolean
 							return prefs.compact_transcript:get()
 						end,
-						on_mention = shared.mention,
 						chat_of = shared.chat_of,
 						open_sender = function(chat: string, title: string)
 							local s = which()
@@ -545,7 +543,6 @@ local function Session(id: Id?): Node
 					},
 					Find.Bar(),
 				},
-				tickets,
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
 		lanes.Overlay(),

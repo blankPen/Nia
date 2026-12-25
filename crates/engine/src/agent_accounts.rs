@@ -4795,7 +4795,10 @@ fn parse_cursor_auth(auth: serde_json::Value) -> Option<Detected> {
         Some(if ms < now_ms() {
             "Key expired".to_string()
         } else {
-            format!("Key expires {}", when.format("%b %-d"))
+            format!(
+                "Key expires {}",
+                when.with_timezone(&chrono::Local).format("%b %-d")
+            )
         })
     });
     Some(Detected {

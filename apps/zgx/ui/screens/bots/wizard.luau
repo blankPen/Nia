@@ -115,6 +115,60 @@ local function body(): Node
 			rows = 5,
 			w_full = true,
 		},
+		-- (Where to start from: the button stands above what it opens, so
+		-- the click that opens the chooser does not move it out from under
+		-- the pointer; the chooser grows in place under it.)
+		ui.row {
+			w_full = true,
+			items = "center",
+			justify = "end",
+			ds.Button {
+				ui.t("bots.wizard.template"):get(),
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					choosing:set(not choosing:get())
+				end,
+			},
+		},
+		ds.Reveal {
+			open = choosing,
+			duration = 220,
+			ui.column {
+				gap = "$space.1",
+				w_full = true,
+				ds.Text {
+					ui.t("bots.wizard.templates_title"):get(),
+					style = "caption",
+					tone = "secondary",
+				},
+				(function(): Node
+					local buttons = {}
+					for _, template in templates() do
+						local body = template.soul
+						table.insert(buttons, ds.Button {
+							template.title,
+							tone = "ghost",
+							size = "sm",
+							on_click = function()
+								ui.batch(function()
+									soul:set(body)
+									choosing:set(false)
+								end)
+							end,
+						})
+					end
+					return ui.row {
+						gap = "$space.1",
+						w_full = true,
+						table.unpack(buttons),
+					}
+				end)(),
+			},
+		},
+		-- (Two facts side by side: the computer it already runs on (fixed)
+		-- and the agent it thinks with (a choice). Both labels sit on one
+		-- line and both values on the next, in fields of one height.)
 		ui.row {
 			gap = "$space.3",
 			w_full = true,
@@ -122,21 +176,30 @@ local function body(): Node
 			ui.column {
 				grow = 1,
 				min_w = 0,
-				gap = "$space.1",
-				ds.Text {
+				gap = "$nia.space.tight",
+				ui.text {
 					ui.t("bots.wizard.computer_label"):get(),
-					style = "caption",
-					tone = "secondary",
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					weight = "$font.weight.medium",
+					color = "$text.secondary",
 				},
-				ds.Text {
-					ui.t("bots.wizard.computer_local"):get(),
-					style = "body",
+				ui.row {
+					w_full = true,
+					h = 32,
+					items = "center",
+					ui.text {
+						ui.t("bots.wizard.computer_local"):get(),
+						text_size = "$font.size.md",
+						line_height = "$font.line.md",
+						color = "$text.primary",
+					},
 				},
 			},
 			ui.column {
 				grow = 1,
 				min_w = 0,
-				gap = "$space.1",
+				gap = "$nia.space.tight",
 				ds.Select {
 					value = harness,
 					options = HARNESSES,
@@ -145,64 +208,26 @@ local function body(): Node
 				},
 			},
 		},
-		ui.show(function(): boolean
-			return harness:get() == "claude-code"
-		end, ds.Settings.Row {
-			icon = "bot",
-			label = ui.t("bots.settings.slim"):get(),
-			description = ui.t("bots.settings.slim_new_hint"):get(),
-			control = ds.Switch { value = slim },
-		}),
-		ui.show(function(): boolean
-			return failed:get() ~= ""
-		end, ds.Callout {
-			tone = "danger",
-			title = ui.t("bots.wizard.failed_title"):get(),
-			body = failed,
-		}),
-		ui.show(function(): boolean
-			return choosing:get()
-		end, ui.column {
-			gap = "$space.1",
-			w_full = true,
-			ds.Text {
-				ui.t("bots.wizard.templates_title"):get(),
-				style = "caption",
-				tone = "secondary",
+		-- (A boolean in a form applied on Create is a checkbox, with its
+		-- line under it — not a switch, which would say it saved itself.)
+		ds.Reveal {
+			open = function(): boolean
+				return harness:get() == "claude-code"
+			end,
+			ds.Checkbox {
+				value = slim,
+				label = ui.t("bots.settings.slim"):get(),
+				description = ui.t("bots.settings.slim_new_hint"):get(),
 			},
-			(function(): Node
-				local buttons = {}
-				for _, template in templates() do
-					local body = template.soul
-					table.insert(buttons, ds.Button {
-						template.title,
-						tone = "ghost",
-						size = "sm",
-						on_click = function()
-							ui.batch(function()
-								soul:set(body)
-								choosing:set(false)
-							end)
-						end,
-					})
-				end
-				return ui.row {
-					gap = "$space.1",
-					w_full = true,
-					table.unpack(buttons),
-				}
-			end)(),
-		}),
-		ui.row {
-			w_full = true,
-			items = "end",
-			ds.Button {
-				ui.t("bots.wizard.template"):get(),
-				tone = "ghost",
-				size = "sm",
-				on_click = function()
-					choosing:set(not choosing:get())
-				end,
+		},
+		ds.Reveal {
+			open = function(): boolean
+				return failed:get() ~= ""
+			end,
+			ds.Callout {
+				tone = "danger",
+				title = ui.t("bots.wizard.failed_title"):get(),
+				body = failed,
 			},
 		},
 	}

@@ -186,9 +186,9 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
         path.starts_with(worktrees.to_string_lossy().as_ref()),
         "the worktree is not the test's: {path}"
     );
-    assert!(branch.starts_with("nia/tk-"), "{branch}");
+    assert!(branch.starts_with("nia/NIA-"), "{branch}");
     // The Bot's own semantic slug (not a slug of the title) names the branch.
-    assert_eq!(branch, "nia/tk-1-force-green-suite", "{branch}");
+    assert_eq!(branch, "nia/NIA-1-force-green-suite", "{branch}");
     // The worker works in that worktree, nowhere else.
     let chat = core
         .workspace
@@ -216,11 +216,15 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
             nia_doc::parts::MessagePart::Text { text, .. } => Some(text.clone()),
             _ => None,
         }))
-        .find(|text| text.contains("[工单]"))
+        .find(|text| text.contains("工单："))
         .expect("the dispatch packet");
     assert!(packet.contains("Keep the tests green"), "{packet}");
     assert!(packet.contains("The suite passes."), "{packet}");
     assert!(packet.contains(&path), "{packet}");
+    assert!(packet.starts_with("工单：NIA-1 · Keep the tests green\n"), "{packet}");
+    assert!(packet.contains("目标："), "{packet}");
+    assert!(packet.contains("worker.md` 的工作流程完成下述任务"), "{packet}");
+    assert!(packet.contains("nia/NIA-1-force-green-suite"), "{packet}");
     assert!(packet.contains("[原话优先]"), "{packet}");
     assert!(
         packet.contains(words) && !packet.contains("<bot_board"),
@@ -241,7 +245,7 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
         .unwrap();
     let said = entries.iter().any(|entry| {
         entry.parts.iter().any(|part| match part {
-            nia_doc::parts::MessagePart::Text { text, .. } => text.contains("tk-"),
+            nia_doc::parts::MessagePart::Text { text, .. } => text.contains("NIA-"),
             _ => false,
         })
     });

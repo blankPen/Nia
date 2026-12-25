@@ -5116,7 +5116,6 @@ impl RpcService for EngineRpc {
                 let bot_id = own.or(asked);
                 let tickets = self
                     .bot_host()?
-                    .store()
                     .ticket_summaries(bot_id.as_deref())
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&serde_json::json!(tickets))
@@ -5369,7 +5368,7 @@ impl RpcService for EngineRpc {
                 let text = bot_str(&params, "text")?;
                 let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
                 let line = nia_bot::MemoryLine {
-                    at: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+                    at: nia_proto::local_time::local_date(chrono::Utc::now()),
                     text: text.clone(),
                     source: "tool".into(),
                     topic: None,
@@ -5512,6 +5511,26 @@ impl RpcService for EngineRpc {
                 )
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&serde_json::json!(rotated))
+            }
+            methods::ARCHIVE_TICKET => {
+                let deps = self.bot_deps()?;
+                let store = deps.bot.store();
+                let ticket_id = bot_str(&params, "ticketId")?;
+                self.bot_scope_for_ticket(&ticket_id)?;
+                if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed(
+                        "only a person can archive a ticket".into(),
+                    ));
+                }
+                let archived = params
+                    .get("archived")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let ticket = store
+                    .set_ticket_archived(&ticket_id, archived)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                deps.bot.notify();
+                RpcReply::value(&serde_json::json!(ticket))
             }
             methods::CANCEL_TICKET | methods::RETRY_TICKET => {
                 let deps = self.bot_deps()?;

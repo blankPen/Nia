@@ -1,5 +1,12 @@
 # Model catalog validation
 
+> **Status note (2026-12-25):** the engine/harness behavior described here is
+> still the model-catalog contract (`crates/harness/src/catalog.rs`,
+> `crates/harness/src/cursor/catalog.rs`, `crates/engine`). The validation table
+> below includes `nia-ui` commands from the retired GPUI desktop; the picker UI
+> now lives in `apps/zgx/ui/ds/model_picker.luau` and
+> `apps/zgx/ui/tests/providers_stability.test.luau`.
+
 ## Scope and behavior
 
 The model RPC still returns a bare array. Catalog provenance (`live`, `cache`, or
@@ -36,7 +43,7 @@ validation pass.
 | --- | --- |
 | `cargo test -p nia-harness` | 351 passed, 11 ignored, 0 failed |
 | `cargo test -p nia-engine` | 416 passed, 13 ignored, 0 failed |
-| `cargo test -p nia-ui --lib pickers::` | 29 passed, 0 ignored, 0 failed; 1125 filtered out |
+| `cargo test -p nia-ui --lib pickers::` | 29 passed (historical; picker UI now in zgx) |
 | `cargo clippy -p nia-harness -p nia-engine -p nia-ui --all-targets --message-format=json` | Exit 0; no diagnostics intersect added lines. Existing unrelated warnings remain. |
 | `git diff --check` | Clean |
 | `cargo test -p nia-harness --test cursor_shim repeated_startup_failures_retain_all_user_messages_without_nesting_or_duplicates -- --exact` | 1 passed; also passed in the final full suite (all 11 Cursor shim tests passed) |

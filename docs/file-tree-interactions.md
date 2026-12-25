@@ -110,36 +110,31 @@ with no-replacement rollback. Distinct case-similar hard links are collisions.
 
 ## Verification
 
+The desktop tree and its interactions live in `apps/zgx/ui/ds/file_tree.luau`,
+`apps/zgx/ui/ds/files_pane.luau`, `apps/zgx/ui/screens/files/` and
+`apps/zgx/ui/ds/context_menu.luau`; host-side mutation and search go through
+`crates/engine` and the zgx host (`apps/zgx/src/files.rs`).
+
 Automated coverage includes protocol compatibility, filesystem mutation and
 collision tests, real RPC/watch integration, two engines forwarding through a
 relay into a plain folder, tree model relocation, dirty-buffer reconciliation,
-menus, inline rename, cancellation, and timed hover expansion. A GPUI fixture
-renders the production tree beside `Shell::render_main` to test both directions
-between the tree and the real conversation drop zone.
+menus, inline rename, cancellation, hover expansion, and the tree-to-composer
+drop zone.
 
 Commands from the repository root:
 
 ```sh
-cargo test --release --locked -p nia-proto --lib
-cargo test --release --locked -p nia-engine --lib workspace_files::
-cargo test --release --locked -p nia-engine --lib rpc::
-cargo test --release --locked -p nia-engine --test workspace_files
-cargo test --release --locked -p nia-engine --test device_routing workspace_entry_mutations_are_forwarded
-cargo test --release --locked -p nia-ui --lib -- --test-threads=1
-cargo check --release --locked -p nia
+cargo test -p nia-proto --lib
+cargo test -p nia-engine --lib workspace_files::
+cargo test -p nia-engine --lib rpc::
+cargo test -p nia-engine --test workspace_files
+cargo test -p nia-engine --test device_routing workspace_entry_mutations_are_forwarded
+scripts/dev.sh ui 'file tree'
+scripts/dev.sh ui 'files'
 ```
 
-This implementation was exercised on Linux with GPUI's test backend. Native
-macOS/Windows interaction, Windows junctions, and the case-insensitive-volume
-fallback require verification on those hosts. A Windows-specific regression is
-included for row-click jitter and intentional row dragging. A desktop visual
-review of themes, narrow windows and pointer feel is still required; headless
-tests do not establish native rendering quality.
-
-Validated on 2026-09-23: 1,274 UI tests, 45 protocol tests, 37 workspace engine
-tests, 18 RPC tests (one ignored), four workspace RPC integration tests, and the
-two-engine forwarding test passed. The application release check also passed.
-An initial full UI run hit a sidebar scheduler failure; its isolated rerun and
-the subsequent complete suite passed. Formatting checks passed for every Rust
-file changed here; the workspace-wide formatting check still reports existing
-differences in unrelated files.
+`file_tree_in_place.test.luau`, `files_in_place.test.luau`,
+`files_find.test.luau` and `files_settings.test.luau` cover the tree, inline
+rename, hover/selection, drag-to-chat, search and file viewer redraws. Native
+macOS/Windows interaction, Windows junctions and the case-insensitive-volume
+fallback require verification on those hosts.

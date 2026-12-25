@@ -573,7 +573,7 @@ mod tests {
         let payload = serde_json::json!({
             "header": {"event_id": "action-1", "tenant_key": "tenant", "event_type": "card.action.trigger"},
             "event": {"open_chat_id": "chat", "open_message_id": "message",
-                "operator": {"open_id": "ou_1"}, "action": {"value": {"ticketId": "tk-1", "version": 3}}}
+                "operator": {"open_id": "ou_1"}, "action": {"value": {"ticketId": "NIA-1", "version": 3}}}
         });
         let event = parse_message_event("binding", &payload).expect("card action");
         assert_eq!(event.sender.id, "ou_1");

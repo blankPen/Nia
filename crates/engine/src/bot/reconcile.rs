@@ -102,7 +102,7 @@ pub fn apply_delivery_event(
         let auto_retry = matches!(event.kind.as_str(), "ci_failed" | "review_changes_requested" | "conflict");
         let active_dispatch = deps.bot.store().live_dispatch(&ticket.id)?.is_some();
         if auto_retry && !active_dispatch && ticket.status != nia_proto::bot::TicketStatus::Todo {
-            let _ = crate::bot::dispatch::note_failure(deps, &ticket.id, &event.summary);
+            let _ = crate::bot::dispatch::note_worker_failure(deps, &ticket.id, &event.summary);
         } else if !active_dispatch
             && ticket.status != nia_proto::bot::TicketStatus::Todo
             && matches!(event.kind.as_str(), "pr_closed" | "ci_failed" | "review_changes_requested" | "conflict")
