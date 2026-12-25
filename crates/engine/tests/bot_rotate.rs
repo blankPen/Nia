@@ -135,7 +135,7 @@ async fn rotating_the_home_chat_archives_old_and_hands_over() {
             completion_policy: Default::default(),
         })
         .unwrap();
-    assert_eq!(open.id, "tk-1");
+    assert_eq!(open.id, "NIA-1");
 
     wait_idle(&core, &old_home).await;
 
@@ -213,7 +213,7 @@ async fn rotating_the_home_chat_archives_old_and_hands_over() {
     assert!(packet.contains("只做被要求的事"), "{packet}");
     assert!(packet.contains("fact-199"), "{packet}");
     assert!(!packet.contains("fact-200"), "memory is cut at 200 lines: {packet}");
-    assert!(packet.contains("tk-1 · 修登录 · 待办"), "{packet}");
+    assert!(packet.contains("NIA-1 · 修登录 · 待办"), "{packet}");
     assert!(packet.contains(&old_home), "{packet}");
 
     // Retrying the same click is safe: no second chat, no second packet.

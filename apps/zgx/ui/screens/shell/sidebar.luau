@@ -510,13 +510,29 @@ local groups = ui.computed(function(): Groups
 	return out
 end)
 
+-- The chats Bot workers run in: the sidebar keeps them out (they live in
+-- the Bot's right panel, on its Issues tab), while a ticket names them.
+local function worker_chats(): { [string]: boolean }
+	local ids: { [string]: boolean } = {}
+	for _, ticket in bots.tickets:get() do
+		if ticket.workerChatId and ticket.workerChatId ~= "" then
+			ids[ticket.workerChatId] = true
+		end
+	end
+	return ids
+end
+
 -- The Archived shelf's sessions (the most recently moved first), as the
 -- list's rows read them.
 local shelf = ui.computed(function(): { any }
 	local names = devices()
 	local of = groups:get().of
 	local out = {}
+	local workers = worker_chats()
 	for _, c in sessions.archived:get() do
+		if workers[c.id] then
+			continue
+		end
 		table.insert(out, {
 			id = c.id,
 			title = c.title,
@@ -563,11 +579,15 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			bot_homes[bot.homeChatId] = true
 		end
 	end
+	local workers = worker_chats()
 	-- (Which have sessions listed, and which archived ones.)
 	-- (By group: a repository isn't empty while any clone of it has a session.)
 	local just_group = if just then by[just] else nil
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
+		if workers[c.id] then
+			continue
+		end
 		local group = if c.project then by[c.project] else nil
 		if group then
 			listed[group] = true
@@ -575,6 +595,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	local archived: { [any]: boolean } = {}
 	for _, c in now.archived or {} do
+		if workers[c.id] then
+			continue
+		end
 		local group = if c.project then by[c.project] else nil
 		if group then
 			archived[group] = true
@@ -620,7 +643,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 		-- (A Bot's main chat is its card above; an old main chat of a Bot
 		-- stands here again once it is revived by a reply, not as a home.)
-		if bot_homes[c.id] or (c.bot_id and (bots.state:get() ~= "ready" or bots.bot(c.bot_id) == nil)) then
+		if bot_homes[c.id] or workers[c.id] or (c.bot_id and (bots.state:get() ~= "ready" or bots.bot(c.bot_id) == nil)) then
 			continue
 		end
 		local group = (c.project and by[c.project]) or loose

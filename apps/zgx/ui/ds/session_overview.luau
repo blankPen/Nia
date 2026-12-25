@@ -23,6 +23,7 @@ local store = require("@app/screens/chat/store")
 local boundary = require("@app/screens/shell/boundary")
 local files = require("@app/screens/files/api")
 local control = require("@ds/control")
+local motion = require("@ds/motion")
 local toast = require("@ds/toast")
 local status = require("@ds/status")
 local prefs = require("@app/screens/settings/prefs")
@@ -1110,7 +1111,7 @@ function M.Overlay(id: (() -> string?)?, width: (() -> number)?): Node
 			if kind == "inline" then
 				return ui.show(M.open, M.Panel(id, width, false))
 			end
-			return ui.popover {
+			return ui.popover(motion.pop_in {
 				open = popover_open,
 				on_close = function()
 					if popover_open:peek() then
@@ -1136,7 +1137,7 @@ function M.Overlay(id: (() -> string?)?, width: (() -> number)?): Node
 				build = function(): Node
 					return M.Panel(id, width, true)
 				end,
-			}
+			})
 		end, { w_full = true, h_full = true, pointer_events = "none" }),
 	}
 end

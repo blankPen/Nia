@@ -1193,6 +1193,26 @@ impl SessionsEngine {
             .is_some_and(|h| h.turn.background_live())
     }
 
+    /// Whether the chat's turn ended into a [parked wait](ParkedWait) on
+    /// background work that will wake it: the completion is still held.
+    pub fn waiting_on_background(&self, chat_id: &str) -> bool {
+        lock(&self.inner.runtime_waits).contains_key(chat_id)
+    }
+
+    /// The chat's latest journal sequence, or 0 when it has no journal yet.
+    ///
+    /// Used as a baseline before queuing a continuation: anything the worker
+    /// journals after this point must be seen by the new watcher.
+    pub fn journal_seq(&self, chat_id: &str) -> u64 {
+        self.inner
+            .journal
+            .last_event(chat_id)
+            .ok()
+            .flatten()
+            .map(|(seq, _)| seq)
+            .unwrap_or(0)
+    }
+
     /// The chat's agent says it waits on these background processes (or,
     /// `waiting` false, no longer): its turn's end reads as a wait on them
     /// (see [`ParkedWait`]).

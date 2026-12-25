@@ -1,0 +1,52 @@
+-- A ticket's worker chat opens in its Bot's right panel, as a tab beside the
+-- Issues tab — the worker never replaces the main session page. The Bot's
+-- home chat is the session whose panel holds the worker; a worker already
+-- open there comes to the front instead of opening twice.
+
+local route = require("@app/screens/shell/route")
+local bots = require("@account/bots")
+local state = require("@app/screens/panel/state")
+
+local shell_view: any = nil
+do
+	local ok, found = pcall(function()
+		return (require :: any)("@app/screens/shell/view")
+	end)
+	if ok then
+		shell_view = found
+	end
+end
+
+local M = {}
+
+function M.open(ticket: any): boolean
+	local chat = ticket.workerChatId
+	if not chat or chat == "" then
+		return false
+	end
+	local bot = bots.bot(ticket.botId)
+	local home = bot and bot.homeChatId
+	if not home or home == "" then
+		return false
+	end
+	local key = "chat:" .. home
+	route.open_session(home)
+	for _, t in state.of(key).tabs do
+		if t.kind == "worker" and t.chat == chat then
+			state.activate(key, t.id)
+			if shell_view and shell_view.set_files then
+				shell_view.set_files(true)
+			end
+			return true
+		end
+	end
+	local code = if ticket.id and ticket.id ~= "" then ticket.id else string.format("tk-%d", ticket.number or 0)
+	local title = string.format("%s · %s", code, ticket.title or "")
+	state.open(key, "worker", { chat = chat, title = title })
+	if shell_view and shell_view.set_files then
+		shell_view.set_files(true)
+	end
+	return true
+end
+
+return M
