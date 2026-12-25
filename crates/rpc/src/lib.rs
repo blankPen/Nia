@@ -221,6 +221,9 @@ pub mod methods {
     pub const RETRY_TICKET: &str = "RetryTicket";
     /// `{ticketId}` → `Ticket`. Marks it done without a worker.
     pub const CLOSE_TICKET: &str = "CloseTicket";
+    /// `{ticketId, archived}` → `Ticket`. Puts a ticket away in the archive
+    /// (or brings it back); no status changes.
+    pub const ARCHIVE_TICKET: &str = "ArchiveTicket";
     /// Tickets waiting on a person, across Bots: current list first, then
     /// every change.
     pub const WATCH_BOT_INBOX: &str = "WatchBotInbox";

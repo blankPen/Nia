@@ -622,6 +622,7 @@ mod tests {
             closed_at: None,
             result: None,
             completion_policy: Default::default(),
+            archived: false,
         }
     }
 

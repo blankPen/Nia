@@ -731,6 +731,37 @@ impl BotStore {
         })
     }
 
+    /// Put a ticket away (or bring it back). Archiving is the person's
+    /// bookkeeping: it changes no status and stops no worker.
+    pub fn set_ticket_archived(&self, ticket_id: &str, archived: bool) -> Result<Ticket> {
+        self.with(|conn| {
+            let current = conn
+                .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .optional()?
+                .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))?;
+            if current.archived == archived {
+                return Ok(current);
+            }
+            conn.execute(
+                "UPDATE tickets SET archived = ?2 WHERE id = ?1",
+                params![ticket_id, i64::from(archived)],
+            )?;
+            insert_event(
+                conn,
+                &TicketEvent {
+                    id: 0,
+                    ticket_id: ticket_id.to_string(),
+                    at: Utc::now(),
+                    kind: "archived".into(),
+                    actor: "owner".into(),
+                    data: serde_json::json!({ "archived": archived }),
+                },
+            )?;
+            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .map_err(StoreError::from)
+        })
+    }
+
     /// Record the auditable result a worker left, without moving the ticket.
     /// The Bot reads this back before deciding whether to close.
     pub fn record_result(
@@ -1533,6 +1564,7 @@ impl BotStore {
                 alias: ticket.project.alias,
                 need_kind: ticket.need.as_ref().map(|need| need.kind),
                 worker_chat_id: ticket.worker_chat_id.clone(),
+                archived: ticket.archived,
                 updated_at: ticket.updated_at,
             })
             .collect())
@@ -1994,6 +2026,7 @@ fn prepare(conn: &Connection) -> Result<()> {
             result TEXT,
             completion_policy TEXT NOT NULL DEFAULT 'worker-report',
             branch_slug TEXT NOT NULL DEFAULT '',
+            archived INTEGER NOT NULL DEFAULT 0,
             UNIQUE (bot_id, number)
         );
         CREATE INDEX IF NOT EXISTS idx_tickets_bot ON tickets(bot_id, status, updated_at DESC);
@@ -2136,6 +2169,7 @@ fn prepare(conn: &Connection) -> Result<()> {
     ensure_ticket_result_columns(conn)?;
     ensure_ticket_need_columns(conn)?;
     ensure_ticket_branch_slug_column(conn)?;
+    ensure_ticket_archived_column(conn)?;
     ensure_bot_avatar_column(conn)?;
     ensure_bot_policy_columns(conn)?;
     ensure_outbox_claim_columns(conn)?;
@@ -2199,6 +2233,24 @@ fn ensure_outbox_claim_columns(conn: &Connection) -> Result<()> {
     }
     if !columns.iter().any(|name| name == "dead_lettered_at") {
         conn.execute("ALTER TABLE bot_outbox ADD COLUMN dead_lettered_at INTEGER", [])?;
+    }
+    Ok(())
+}
+
+/// Add `archived` to a `tickets` table that predates it. Old rows read as
+/// not archived.
+fn ensure_ticket_archived_column(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(tickets)")?;
+        statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    if !columns.iter().any(|name| name == "archived") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -2432,6 +2484,13 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
             .flatten()
             .and_then(|policy| TicketCompletionPolicy::from_str_lossy(&policy))
             .unwrap_or_default(),
+        // Added after the original table; a pre-archive ledger reads 0.
+        archived: row
+            .get::<_, Option<i64>>("archived")
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+            != 0,
     })
 }
 
