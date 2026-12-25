@@ -11,6 +11,8 @@
 //! recovery can act on.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::process::Command;
 
 use nia_proto::agent::{DoneStatus, ToolCall};
 use nia_proto::bot::{Need, NeedKind, TicketResult, TicketStatus};
@@ -31,6 +33,10 @@ use crate::bot::lease;
 /// back in the queue the old way.
 const INTERRUPT_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How long a held completion waits for a wake turn once the background work
+/// it depended on has ended.
+const HELD_FALLBACK_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// What one worker event asks of the watch loop.
 enum Watched {
     /// Keep watching.
@@ -38,6 +44,10 @@ enum Watched {
     /// The worker's turn was interrupted while its lease is still alive:
     /// keep watching, and give it [`INTERRUPT_GRACE`] to pick up again.
     Interrupted,
+    /// The turn reported Completed while the session still has background
+    /// work (or a parked wait on it): hold the completion and keep watching
+    /// for the wake turn's own Done.
+    Held(Option<String>),
     /// Nothing more is coming for this ticket.
     Finished,
 }
@@ -53,6 +63,8 @@ struct Evidence {
     commands: Vec<String>,
     checks: Vec<String>,
     changed_files: Vec<String>,
+    /// Pull request URLs seen in tool output.
+    pull_requests: Vec<String>,
     /// Command by tool-call id, so a ToolResult can be attributed to it.
     running: HashMap<String, String>,
     last_activity_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -83,8 +95,16 @@ impl Evidence {
                 id,
                 is_error,
                 exit_code,
+                output,
                 ..
             } => {
+                if !*is_error
+                    && let Some(output) = output.as_deref()
+                    && let Some(url) = pull_request_url(output)
+                    && !self.pull_requests.contains(&url)
+                {
+                    self.pull_requests.push(url);
+                }
                 if let Some(command) = self.running.remove(id) {
                     let passed = !is_error && exit_code.map_or(true, |code| code == 0);
                     if passed && !self.checks.iter().any(|check| check.contains(&command)) {
@@ -124,23 +144,39 @@ impl Evidence {
             .map(str::to_owned)
             .unwrap_or_else(|| self.text.trim().to_string());
         let previous = ticket.result.as_ref();
+        let mut changed_files = self.changed_files_in(ticket);
+        for path in git_changed_files(ticket) {
+            if !changed_files.contains(&path) {
+                changed_files.push(path);
+            }
+        }
         TicketResult {
             // The ledger is the full record; only the message into the main
             // chat is shortened (see reporter.rs).
             summary,
-            changed_files: self.changed_files_in(ticket),
+            changed_files,
             worktree: ticket.worktree.as_ref().map(|worktree| worktree.path.clone()),
             branch: ticket.worktree.as_ref().map(|worktree| worktree.branch.clone()),
             commands: self.commands.clone(),
             checks: self.checks.clone(),
             // Delivery evidence already observed for this ticket (a PR opened
             // by an earlier attempt, CI, merge) stays on the result when the
-            // worker's final report replaces the rest.
-            pull_request: previous.and_then(|result| result.pull_request.clone()),
+            // worker's final report replaces the rest. When none was observed,
+            // fall back to a PR URL the worker itself reported or printed.
+            pull_request: previous
+                .and_then(|result| result.pull_request.clone())
+                .or_else(|| self.pull_request_in(report)),
             ci_passed: previous.is_some_and(|result| result.ci_passed),
             merged: previous.is_some_and(|result| result.merged),
             ..Default::default()
         }
+    }
+
+    fn pull_request_in(&self, report: Option<&str>) -> Option<String> {
+        report
+            .and_then(pull_request_url)
+            .or_else(|| pull_request_url(&self.text))
+            .or_else(|| self.pull_requests.last().cloned())
     }
 
     fn snapshot(&self, ticket: &nia_proto::bot::Ticket, chat_id: &str, status: &str) -> nia_bot::WorkerSnapshot {
@@ -162,16 +198,139 @@ impl Evidence {
     }
 }
 
+/// Files changed in the ticket's worktree, found through git rather than only
+/// through file-edit tool calls. Workers often edit through shell commands
+/// (`python3`, `cat >`, `sed`), which never show up as a Write/Edit call.
+fn git_changed_files(ticket: &nia_proto::bot::Ticket) -> Vec<String> {
+    let Some(root) = ticket
+        .worktree
+        .as_ref()
+        .map(|worktree| worktree.path.trim_end_matches('/'))
+        .filter(|root| !root.is_empty() && Path::new(root).is_dir())
+    else {
+        return Vec::new();
+    };
+    git_changed_files_in(root, &ticket.project.base_branch)
+}
+
+fn git_changed_files_in(root: &str, base: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    let base = base.trim();
+    let base_ref = [base.to_owned(), format!("origin/{base}")]
+        .into_iter()
+        .filter(|name| !name.is_empty() && name != "origin/")
+        .find(|name| git_ok(root, &["rev-parse", "--verify", "--quiet", name]));
+    if let Some(base_ref) = base_ref {
+        files.extend(git_lines(root, &["diff", "--name-only", &format!("{base_ref}...HEAD")]));
+    }
+    // Staged and unstaged edits in the working tree, plus untracked files.
+    files.extend(git_lines(root, &["diff", "--name-only", "HEAD"]));
+    files.extend(git_lines(root, &["ls-files", "--others", "--exclude-standard"]));
+    let mut out: Vec<String> = Vec::new();
+    for path in files {
+        let path = normalize_changed_file(root, &path);
+        if !path.is_empty() && !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn normalize_changed_file(root: &str, path: &str) -> String {
+    let root = root.trim_end_matches('/');
+    path.strip_prefix(root)
+        .filter(|rest| !rest.is_empty())
+        .map(|rest| rest.trim_start_matches('/').to_owned())
+        .unwrap_or_else(|| path.trim_start_matches("./").to_owned())
+}
+
+fn git_ok(root: &str, args: &[&str]) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn git_lines(root: &str, args: &[&str]) -> Vec<String> {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|line| line.trim().to_owned())
+                .filter(|line| !line.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The last pull request URL in `text`, if any. Recognizes GitHub/Gitea
+/// `/pull/<n>`, GitLab `/-/merge_requests/<n>` and Bitbucket
+/// `/pull-requests/<n>` links.
+fn pull_request_url(text: &str) -> Option<String> {
+    let mut found = None;
+    let mut rest = text;
+    while let Some(start) = [rest.find("http://"), rest.find("https://")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        let candidate = &rest[start..];
+        let end = candidate
+            .char_indices()
+            .find(|(_, ch)| {
+                ch.is_whitespace()
+                    || !ch.is_ascii()
+                    || matches!(
+                        ch,
+                        ')' | ']' | '>' | '"' | '\'' | '`' | ',' | ';'
+                    )
+            })
+            .map(|(index, _)| index)
+            .unwrap_or(candidate.len());
+        let url = candidate[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        if is_pull_request_url(url) {
+            found = Some(url.to_owned());
+        }
+        rest = &candidate[end.min(candidate.len()).max(1)..];
+    }
+    found
+}
+
+fn is_pull_request_url(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or(rest);
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    parts.windows(2).any(|pair| {
+        matches!(pair[0], "pull" | "merge_requests" | "pull-requests")
+            && !pair[1].is_empty()
+            && pair[1].chars().all(|ch| ch.is_ascii_digit())
+    })
+}
+
 /// Follow one worker chat until it finishes.
 ///
-/// The replay a subscribe returns is the chat's history — already handled by
-/// whoever restarted us — so only live events count.
+/// The replay a subscribe returns is the chat's history. For a fresh or
+/// recovered watcher it is already handled, so only live events count. A
+/// continuation passes `apply_after`: events journaled after that sequence
+/// are the continuation's own work (some may have landed before we
+/// subscribed), so they are applied as well as observed.
 pub fn spawn(
     deps: BotDeps,
     ticket_id: String,
     chat_id: String,
     attempt_key: String,
     mut claimed_at: Option<std::time::Instant>,
+    apply_after: Option<u64>,
 ) {
     tokio::spawn(async move {
         let (replay, mut rx) = match deps.sessions.subscribe(&chat_id, 0) {
@@ -199,20 +358,53 @@ pub fn spawn(
                     elapsed_ms = started.elapsed().as_millis() as u64, "bot.worker_started");
             }
         };
+        // When the worker's last turn was interrupted and we are still
+        // waiting for it to come back, and since when.
+        let mut interrupted_at: Option<tokio::time::Instant> = None;
+        // A Completed turn held back because its session still has background
+        // work: its result and since when, so a wake turn that never comes
+        // does not leave the ticket running forever.
+        let mut held_done: Option<(Option<String>, tokio::time::Instant)> = None;
+        let mut last_seq = 0;
+        let mut finished = false;
         for event in &replay {
+            if event.seq <= last_seq {
+                continue;
+            }
+            last_seq = event.seq;
             observe_start(&event.event);
             evidence.observe(&event.event);
+            if apply_after.is_some_and(|after| event.seq > after) {
+                if starts_new_turn(&event.event) {
+                    held_done = None;
+                }
+                match apply(&deps, &ticket_id, &chat_id, &attempt_key, event, &evidence) {
+                    Watched::Finished => {
+                        held_done = None;
+                        finished = true;
+                        break;
+                    }
+                    Watched::Interrupted => {
+                        held_done = None;
+                        interrupted_at = Some(tokio::time::Instant::now());
+                    }
+                    Watched::Held(result) => {
+                        interrupted_at = None;
+                        held_done = Some((result, tokio::time::Instant::now()));
+                    }
+                    Watched::Continue => interrupted_at = None,
+                }
+            }
         }
-        let mut last_seq = replay.last().map(|event| event.seq).unwrap_or(0);
+        if finished {
+            return;
+        }
         if let Ok(Some(ticket)) = deps.bot.store().ticket(&ticket_id) {
             let _ = deps.bot.store().upsert_worker_snapshot(&evidence.snapshot(&ticket, &chat_id, "running"));
         }
         let mut ticker = tokio::time::interval(lease::HEARTBEAT);
         // The first tick is due at once; the lease was just taken.
         ticker.tick().await;
-        // When the worker's last turn was interrupted and we are still
-        // waiting for it to come back, and since when.
-        let mut interrupted_at: Option<tokio::time::Instant> = None;
         'watch: loop {
             tokio::select! {
                 event = rx.recv() => {
@@ -224,9 +416,13 @@ pub fn spawn(
                                 Ok(subscription) => subscription,
                                 Err(error) => {
                                     let reason = format!("worker 事件流丢失，无法恢复：{error}");
-                                    let _ = crate::bot::dispatch::note_failure(&deps, &ticket_id, &reason);
+                                    let _ = crate::bot::dispatch::note_worker_failure(&deps, &ticket_id, &reason);
                                     crate::bot::reporter::report_failure(&deps, &ticket_id, &chat_id, &reason);
                                     let _ = deps.bot.store().end_dispatch(&attempt_key, nia_bot::DISPATCH_LOST);
+                                    let deps = deps.clone();
+                                    tokio::spawn(async move {
+                                        crate::bot::scheduler::dispatch_queued(&deps).await;
+                                    });
                                     break 'watch;
                                 }
                             };
@@ -237,9 +433,23 @@ pub fn spawn(
                                 last_seq = missed.seq;
                                 observe_start(&missed.event);
                                 evidence.observe(&missed.event);
+                                if starts_new_turn(&missed.event) {
+                                    held_done = None;
+                                }
                                 match apply(&deps, &ticket_id, &chat_id, &attempt_key, &missed, &evidence) {
-                                    Watched::Finished => { finished = true; break; }
-                                    Watched::Interrupted => interrupted_at = Some(tokio::time::Instant::now()),
+                                    Watched::Finished => {
+                                        held_done = None;
+                                        finished = true;
+                                        break;
+                                    }
+                                    Watched::Interrupted => {
+                                        held_done = None;
+                                        interrupted_at = Some(tokio::time::Instant::now());
+                                    }
+                                    Watched::Held(result) => {
+                                        interrupted_at = None;
+                                        held_done = Some((result, tokio::time::Instant::now()));
+                                    }
                                     Watched::Continue => interrupted_at = None,
                                 }
                             }
@@ -248,20 +458,25 @@ pub fn spawn(
                         }
                         Err(broadcast::error::RecvError::Closed) => {
                             // The stream ended without a result: the worker is
-                            // gone, and the ticket says so.
+                            // gone, and the ticket says so. The worker chat and
+                            // worktree are kept for the retry.
                             tracing::warn!(
                                 target: "nia::bot",
                                 %ticket_id,
                                 %chat_id,
                                 "watch: worker stream ended"
                             );
-                            let _ = crate::bot::dispatch::note_failure(
+                            let _ = crate::bot::dispatch::note_worker_failure(
                                 &deps,
                                 &ticket_id,
                                 "worker 会话结束了，但没有结果",
                             );
                             crate::bot::reporter::report_failure(&deps, &ticket_id, &chat_id, "worker 会话结束了，但没有结果");
                             let _ = deps.bot.store().end_dispatch(&attempt_key, nia_bot::DISPATCH_LOST);
+                            let deps = deps.clone();
+                            tokio::spawn(async move {
+                                crate::bot::scheduler::dispatch_queued(&deps).await;
+                            });
                             break;
                         }
                     };
@@ -271,10 +486,18 @@ pub fn spawn(
                     last_seq = event.seq;
                     observe_start(&event.event);
                     evidence.observe(&event.event);
+                    if starts_new_turn(&event.event) {
+                        held_done = None;
+                    }
                     match apply(&deps, &ticket_id, &chat_id, &attempt_key, &event, &evidence) {
                         Watched::Finished => break,
                         Watched::Interrupted => {
+                            held_done = None;
                             interrupted_at = Some(tokio::time::Instant::now());
+                        }
+                        Watched::Held(result) => {
+                            interrupted_at = None;
+                            held_done = Some((result, tokio::time::Instant::now()));
                         }
                         Watched::Continue => {
                             interrupted_at = None;
@@ -282,17 +505,48 @@ pub fn spawn(
                     }
                 }
                 _ = ticker.tick() => {
+                    if let Some((result, since)) = held_done.clone()
+                        && since.elapsed() >= HELD_FALLBACK_GRACE
+                        && !deps.sessions.holds_background_work(&chat_id)
+                        && !deps.sessions.waiting_on_background(&chat_id)
+                        && !deps.sessions.turn_in_flight(&chat_id)
+                    {
+                        // Background work ended and no wake turn came: the
+                        // held completion stands. Replay it through the normal
+                        // Done path so ticket, reporter and dispatch close the
+                        // same way.
+                        let event = JournaledEvent {
+                            seq: last_seq,
+                            event: AgentEvent::Done {
+                                status: DoneStatus::Completed,
+                                result,
+                                error: None,
+                                session_id: None,
+                            },
+                        };
+                        match apply(&deps, &ticket_id, &chat_id, &attempt_key, &event, &evidence) {
+                            Watched::Finished => break,
+                            Watched::Held(result) => {
+                                held_done = Some((result, tokio::time::Instant::now()));
+                            }
+                            Watched::Interrupted => {
+                                held_done = None;
+                                interrupted_at = Some(tokio::time::Instant::now());
+                            }
+                            Watched::Continue => held_done = None,
+                        }
+                    }
                     if interrupted_at.is_some_and(|at| at.elapsed() >= INTERRUPT_GRACE) {
                         // The worker never came back after its turn was
                         // interrupted: it is gone, and the ticket goes back
-                        // where it can be started again.
+                        // where it can be started again, in the same worker.
                         tracing::warn!(
                             target: "nia::bot",
                             %ticket_id,
                             %chat_id,
                             "watch: worker did not come back after an interrupt"
                         );
-                        let _ = crate::bot::dispatch::note_failure(
+                        let _ = crate::bot::dispatch::note_worker_failure(
                             &deps,
                             &ticket_id,
                             "worker 被中断后没有回来",
@@ -302,6 +556,10 @@ pub fn spawn(
                             .bot
                             .store()
                             .end_dispatch(&attempt_key, nia_bot::DISPATCH_LOST);
+                        let deps = deps.clone();
+                        tokio::spawn(async move {
+                            crate::bot::scheduler::dispatch_queued(&deps).await;
+                        });
                         break;
                     }
                     match deps.bot.store().heartbeat(&attempt_key, lease::LEASE) {
@@ -327,6 +585,16 @@ pub fn spawn(
     });
 }
 
+/// Whether an event begins a fresh worker turn (meaning a held Done is no
+/// longer the latest word; the new turn will end with its own Done).
+fn starts_new_turn(event: &AgentEvent) -> bool {
+    match event {
+        AgentEvent::TextDelta { text } => !text.trim().is_empty(),
+        AgentEvent::ToolCall { .. } | AgentEvent::Steered { .. } => true,
+        _ => false,
+    }
+}
+
 /// Apply one event and say what the watch loop should do next.
 fn apply(
     deps: &BotDeps,
@@ -338,9 +606,13 @@ fn apply(
 ) -> Watched {
     let watched = apply_event(deps, ticket_id, chat_id, attempt_key, event, evidence);
     if let Ok(Some(ticket)) = deps.bot.store().ticket(ticket_id) {
-        let status = match &event.event {
-            AgentEvent::InputRequested { .. } | AgentEvent::ToolReviewed { .. } => "waiting",
-            AgentEvent::Done { .. } => "finished",
+        let status = match (&event.event, &watched) {
+            (_, Watched::Held(_)) => "running",
+            (
+                AgentEvent::InputRequested { .. } | AgentEvent::ToolReviewed { .. },
+                _,
+            ) => "waiting",
+            (AgentEvent::Done { .. }, _) => "finished",
             _ => "running",
         };
         let _ = deps.bot.store().upsert_worker_snapshot(&evidence.snapshot(&ticket, chat_id, status));
@@ -434,6 +706,16 @@ fn apply_event(
         } => {
             match status {
                 DoneStatus::Completed => {
+                    // A turn that reports Completed while its session still
+                    // holds background work (a running shell, subagent) is
+                    // only pausing: the runtime will wake the agent with
+                    // another turn. Hold the completion instead of failing the
+                    // delivery and dispatching a second worker.
+                    if deps.sessions.holds_background_work(chat_id)
+                        || deps.sessions.waiting_on_background(chat_id)
+                    {
+                        return Watched::Held(result.clone());
+                    }
                     // The worker finishing is evidence, not the verdict: the
                     // result it left is gathered off its stream and written to
                     // the ledger. Under `worker-report` the ticket may close
@@ -445,7 +727,20 @@ fn apply_event(
                         .flatten()
                         .filter(|ticket| !ticket.status.is_closed())
                     {
-                        let outcome = evidence.into_result(&ticket, result.as_deref());
+                        let mut outcome = evidence.into_result(&ticket, result.as_deref());
+                        // Shared-checkout workers edit the project folder
+                        // itself, so there is no ticket worktree to diff; use
+                        // the project space's folder instead.
+                        if ticket.worktree.is_none()
+                            && ticket.project.checkout == nia_proto::bot::CheckoutMode::Shared
+                            && let Ok(Some(space)) = deps.workspace.space(&ticket.project.space_id)
+                        {
+                            for path in git_changed_files_in(&space.path, &ticket.project.base_branch) {
+                                if !outcome.changed_files.contains(&path) {
+                                    outcome.changed_files.push(path);
+                                }
+                            }
+                        }
                         if !outcome.is_empty() {
                             crate::bot::memory::propose_from_result(deps, &ticket, &outcome);
                             let has_pull_request = outcome.pull_request.is_some();
@@ -473,7 +768,7 @@ fn apply_event(
                                 // Keep the worker session and worktree on the
                                 // ticket: the retry continues in this same
                                 // worker instead of starting a new one.
-                                let _ = crate::bot::dispatch::note_delivery_failure(
+                                let _ = crate::bot::dispatch::note_worker_failure(
                                     deps, ticket_id, &failure,
                                 );
                                 crate::bot::reporter::report_failure(deps, ticket_id, chat_id, &failure);
@@ -517,7 +812,10 @@ fn apply_event(
                 }
                 DoneStatus::Errored => {
                     let reason = error.clone().unwrap_or_else(|| "worker 报错结束".into());
-                    let _ = crate::bot::dispatch::note_failure(deps, ticket_id, &reason);
+                    // Keep the worker session and worktree on the ticket: the
+                    // retry continues in this same worker instead of starting
+                    // a new one.
+                    let _ = crate::bot::dispatch::note_worker_failure(deps, ticket_id, &reason);
                     crate::bot::reporter::report_failure(deps, ticket_id, chat_id, &reason);
                     let _ = store.end_dispatch(attempt_key, nia_bot::DISPATCH_FAILED);
                 }
@@ -644,6 +942,88 @@ mod tests {
         );
         let snapshot = evidence.snapshot(&ticket, "chat_1", "Running");
         assert_eq!(snapshot.changed_files, result.changed_files);
+    }
+
+    #[test]
+    fn the_ledger_reads_a_pull_request_url_the_worker_reported() {
+        let mut evidence = Evidence::default();
+        evidence.text.push_str("已完成，PR 链接：https://github.com/example/repo/pull/158。");
+        let result = evidence.into_result(&ticket(), None);
+        assert_eq!(
+            result.pull_request.as_deref(),
+            Some("https://github.com/example/repo/pull/158")
+        );
+
+        let mut from_output = Evidence::default();
+        from_output.observe(&AgentEvent::ToolResult {
+            id: "t1".into(),
+            is_error: false,
+            output: Some("https://github.com/example/repo/pull/159\n".into()),
+            diff: None,
+            preview_paths: Vec::new(),
+            image_payloads: Vec::new(),
+            exit_code: Some(0),
+        });
+        let result = from_output.into_result(&ticket(), None);
+        assert_eq!(
+            result.pull_request.as_deref(),
+            Some("https://github.com/example/repo/pull/159")
+        );
+
+        let report = "见 [PR](https://gitlab.com/group/proj/-/merge_requests/42)";
+        assert_eq!(
+            pull_request_url(report).as_deref(),
+            Some("https://gitlab.com/group/proj/-/merge_requests/42")
+        );
+        assert_eq!(
+            pull_request_url("https://github.com/a/b/pull/3，完成").as_deref(),
+            Some("https://github.com/a/b/pull/3")
+        );
+        assert_eq!(pull_request_url("https://github.com/a/b/issues/3"), None);
+    }
+
+    #[test]
+    fn the_ledger_finds_changes_made_through_the_shell() {
+        let repo = tempfile::tempdir().expect("temp dir");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Nia")
+                .env("GIT_AUTHOR_EMAIL", "nia@example.com")
+                .env("GIT_COMMITTER_NAME", "Nia")
+                .env("GIT_COMMITTER_EMAIL", "nia@example.com")
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.path().join("README.md"), "base\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "base"]);
+        git(&["checkout", "-b", "nia/tk-1-shell"]);
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        std::fs::write(repo.path().join("src/shell.py"), "print('hi')\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "shell edit"]);
+        std::fs::write(repo.path().join("README.md"), "changed\n").unwrap();
+        std::fs::write(repo.path().join("notes.txt"), "untracked\n").unwrap();
+
+        let mut ticket = ticket();
+        ticket.project.base_branch = "main".into();
+        ticket.worktree = Some(nia_proto::bot::WorktreeRef {
+            path: repo.path().to_string_lossy().into_owned(),
+            branch: "nia/tk-1-shell".into(),
+        });
+        let evidence = Evidence::default();
+        let result = evidence.into_result(&ticket, Some("改了文件"));
+        assert!(result.changed_files.contains(&"src/shell.py".to_owned()), "{:?}", result.changed_files);
+        assert!(result.changed_files.contains(&"README.md".to_owned()), "{:?}", result.changed_files);
+        assert!(result.changed_files.contains(&"notes.txt".to_owned()), "{:?}", result.changed_files);
     }
 
     #[test]

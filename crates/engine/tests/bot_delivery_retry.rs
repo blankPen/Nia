@@ -112,7 +112,7 @@ impl Harness for StageHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        if request.prompt.starts_with("[工单] ") {
+        if request.prompt.starts_with("工单：") {
             self.prompts.lock().unwrap().push(request.prompt);
             return Ok(delayed(vec![
                 Ok(AgentEvent::TextDelta {
@@ -346,7 +346,7 @@ async fn a_before_delivery_failure_continues_in_the_same_worker_and_closes() {
     // failed evidence and telling it to continue here, not start over.
     let prompts = prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 2, "{prompts:?}");
-    assert!(prompts[0].starts_with("[工单] "), "{}", prompts[0]);
+    assert!(prompts[0].starts_with("工单："), "{}", prompts[0]);
     assert!(prompts[1].starts_with("[工单续作] "), "{}", prompts[1]);
     assert!(prompts[1].contains("missing changed files"), "{}", prompts[1]);
     assert!(prompts[1].contains("不要新开会话、不要新开分支"), "{}", prompts[1]);
