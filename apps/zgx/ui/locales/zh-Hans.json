@@ -4078,6 +4078,8 @@
       "restore": "恢复工单",
       "archive_failed": "归档失败",
       "restore_failed": "恢复失败",
+      "delete": "删除工单",
+      "delete_failed": "删除失败",
       "no_worker": "这张工单还没有工人会话",
       "worker_tab": "工人会话",
       "group_waiting": "等你决定",

@@ -4078,6 +4078,8 @@
       "restore": "Restore issue",
       "archive_failed": "Couldn't archive the issue",
       "restore_failed": "Couldn't restore the issue",
+      "delete": "Delete issue",
+      "delete_failed": "Couldn't delete the issue",
       "no_worker": "This issue has no worker chat yet",
       "worker_tab": "Worker",
       "group_waiting": "Awaiting decision",

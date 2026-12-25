@@ -4105,7 +4105,20 @@ fn bot_ticket_summaries_sync_with_the_bot_and_read_back_on_peers() {
     assert_eq!(synced[0].title, "Fix sync");
     assert_eq!(synced[0].status, TicketStatus::Running);
     assert_eq!(synced[0].worker_chat_id.as_deref(), Some("chat-worker"));
+    assert!(!synced[0].archived);
     assert_eq!(synced[0].device_id.as_deref(), Some("dev-a"));
+
+    // Archiving travels too, and restoring clears it.
+    ticket.archived = true;
+    ticket.updated_at = ts(3_500);
+    a.sync_bot_ticket(&ticket);
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert!(b.synced_bot_tickets()[0].archived);
+    ticket.archived = false;
+    ticket.updated_at = ts(3_600);
+    a.sync_bot_ticket(&ticket);
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert!(!b.synced_bot_tickets()[0].archived);
 
     // A status change and a cleared need kind travel too.
     ticket.status = TicketStatus::Waiting;

@@ -1708,6 +1708,17 @@ publish()
 -- shared list here, as the engine's watch would; the rest stay on their way.
 local bots_account = require("@account/bots")
 bots_account.call = function(method: string, params: any?): any
+	if method == "DeleteTicket" and params and type(params.ticketId) == "string" then
+		local now = bots_account.tickets_now:peek()
+		local tickets = {}
+		for _, ticket in now.tickets or {} do
+			if ticket.id ~= params.ticketId then
+				table.insert(tickets, ticket)
+			end
+		end
+		bots_account.tickets_now:set({ state = now.state or "ready", tickets = tickets })
+		return { after = function(_: any, ok: (any) -> ()) ok({ deleted = true }) end }
+	end
 	if method == "ArchiveTicket" and params and type(params.ticketId) == "string" then
 		local now = bots_account.tickets_now:peek()
 		local tickets = table.clone(now.tickets or {})

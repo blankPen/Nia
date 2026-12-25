@@ -34,6 +34,7 @@ impl RegistryDoc {
         set.insert("alias".into(), json!(ticket.alias));
         set.insert("needKind".into(), json!(ticket.need_kind));
         set.insert("workerChatId".into(), json!(ticket.worker_chat_id));
+        set.insert("archived".into(), json!(ticket.archived));
         set.insert("updatedAt".into(), json!(ticket.updated_at));
         set.insert("deviceId".into(), json!(self.device_id()));
         self.write(KIND_BOT_TICKETS, &row_id, OpKind::Upsert, set);
