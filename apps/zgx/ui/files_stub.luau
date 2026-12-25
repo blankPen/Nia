@@ -280,6 +280,31 @@ stub.search = function(_target: api.Target, query: string): any
 	end
 	return settle(found)
 end
+stub.resolve = function(target: api.Target, path: string): any
+	if string.sub(path, 1, 1) == "/" then
+		return settle({ path = path })
+	end
+	local base = root_of(target)
+	local rel = string.gsub(path, "^%./", "")
+	if disk[base .. rel] then
+		return settle({ path = rel })
+	end
+	local exact, suffix, name: string?
+	local want = string.match(rel, "([^/]+)$") or rel
+	for p in disk do
+		if string.sub(p, 1, 1) ~= "/" and string.sub(p, 1, #base) == base then
+			local r = string.sub(p, #base + 1)
+			if r == rel then
+				exact = exact or r
+			elseif string.sub(r, -#rel - 1) == "/" .. rel and (not suffix or #r < #suffix) then
+				suffix = r
+			elseif string.match(r, "([^/]+)$") == want and (not name or #r < #name) then
+				name = r
+			end
+		end
+	end
+	return settle({ path = exact or suffix or name or path })
+end
 -- The host's watches: let go of, one lives on for a moment (a reload asks
 -- again within it, and finds it kept); here, for the test's length.
 local watching: { [string]: boolean } = {}

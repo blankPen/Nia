@@ -84,6 +84,7 @@ local state = require("@app/screens/panel/state")
 require("@app/screens/panel/lanes_seen")
 local Files = require("@app/screens/files")
 local FilePaths = require("@app/screens/files/paths")
+local FileApi = require("@app/screens/files/api")
 -- The shell's layout (whether a session's panel is expanded), if it's there
 -- (a fixture mounts the panel alone).
 local shell_view: any = nil
@@ -696,9 +697,13 @@ local SessionRow = require("@ds/session_row")
 -- it was made with.)
 function M.tab_with_file(key: string, path: string, except: string?): string?
 	for _, t in state.of(key).tabs do
-		if t.kind == "files" and t.id ~= except then
-			local shown = Files.tab_file(t.id)
-			if (shown or t.path) == path then
+		if t.id ~= except then
+			if t.kind == "files" then
+				local shown = Files.tab_file(t.id)
+				if (shown or t.path) == path then
+					return t.id
+				end
+			elseif t.kind == "file" and t.path == path then
 				return t.id
 			end
 		end
@@ -740,40 +745,59 @@ function M.open_file(session: any, path: string, project: any?, at: any?)
 	end
 end
 
--- A link's file, in `session`'s panel: every click its own tab. A path
--- outside the session's folder (an absolute host path) gets a standalone
--- file tab, read-only with no tree; one inside gets a files tab of its own.
-function M.open_link(session: any, path: string, project: any?, at: any?)
+-- A link's file, in `session`'s panel: its tab if one shows it already
+-- (no file opens twice); else a new one. A path outside the session's
+-- folder (an absolute host path) gets a standalone file tab, read-only with
+-- no tree; one inside gets a files tab with its tree hidden (just the
+-- file). A relative or partial path (a reply's `parse.rs` or `src/a.rs`) is
+-- resolved to the workspace's file first.
+function M.open_link(session: any, path: string, project: any?, at: any?, resolved: boolean?)
 	local k = state.key(session, project)
 	if not k then
 		return
 	end
 	local target = FilePaths.target_of(project, session)
 	local root = if target and target.root then (string.gsub(target.root, "/+$", "")) else ""
-	local absolute = string.sub(path, 1, 1) == "/"
-	local outside = false
-	local rel = path
-	if absolute then
-		if root ~= "" and (path == root or string.sub(path, 1, #root + 1) == root .. "/") then
-			rel = if path == root then "" else string.sub(path, #root + 2)
+	local function show(found: string)
+		local absolute = string.sub(found, 1, 1) == "/"
+		local outside = false
+		local rel = found
+		if absolute then
+			if root ~= "" and (found == root or string.sub(found, 1, #root + 1) == root .. "/") then
+				rel = if found == root then "" else string.sub(found, #root + 2)
+			else
+				outside = true
+			end
+		end
+		local want = if outside then found else rel
+		local other = M.tab_with_file(k, want)
+		local shown: string
+		if other then
+			state.activate(k, other)
+			shown = other
+		elseif outside then
+			shown = state.open(k, "file", { path = found })
 		else
-			outside = true
+			shown = state.open(k, "files", { path = rel, tree_hidden = true })
+		end
+		if at ~= nil and Files.show_line then
+			Files.show_line(shown, want, at)
+		end
+		local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+		if set_files then
+			set_files(true)
 		end
 	end
-	local shown: string
-	local want = if outside then path else rel
-	if outside then
-		shown = state.open(k, "file", { path = path })
-	else
-		shown = state.open(k, "files", { path = rel })
+	if resolved or string.sub(path, 1, 1) == "/" or not target or not FileApi.resolve then
+		show(path)
+		return
 	end
-	if at ~= nil and Files.show_line then
-		Files.show_line(shown, want, at)
-	end
-	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
-	if set_files then
-		set_files(true)
-	end
+	FileApi.resolve(target, path):after(function(res: any)
+		local found = if type(res) == "table" and type(res.path) == "string" and res.path ~= "" then res.path else path
+		show(found)
+	end, function()
+		show(path)
+	end)
 end
 
 -- The terminal a chat mentions (`nia-terminal:<id>`), in `session`'s panel:
@@ -1784,6 +1808,9 @@ M.Panel = ui.component(function(props: Props): Node
 				session = session,
 				view = tab.id,
 				initial = tab.path,
+				-- (A file a chat linked opens just itself; its toggle still
+				-- brings the tree out.)
+				initial_tree = if tab.tree_hidden then false else nil,
 				-- (Said with the code: Tab indents there.)
 				-- (A string, read as the tab is made.)
 				escape_hint = ui.t("panel.escape_hint"):get(),

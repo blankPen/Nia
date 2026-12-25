@@ -1728,8 +1728,10 @@ local function component(props: Props): Node
 						items = "center",
 						ui.column {
 							w_full = true,
-							-- (A theme number: max_w takes points.)
-							max_w = ui.theme.get("nia.prose.measure") :: number?,
+							-- (A Markdown file reads wider than chat prose: its
+							-- measure is the viewer's own, not the transcript's
+							-- 660.)
+							max_w = 1000,
 							px = "$space.6",
 							py = "$space.5",
 							Markdown {

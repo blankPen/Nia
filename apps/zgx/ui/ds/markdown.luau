@@ -849,10 +849,24 @@ end
 
 -- A file path written bare in a run's words, or as inline code: a link of
 -- its own (the page opens it where it opens a file link). A path has a
--- `/`, a file name with a dot, and no `.`/`..` step; a line or column after
--- it (`:12`, `:12:5`, `:12-20`, `#L12`) goes with it. Shell variables,
--- dotted names without a `/` and commands stay as they are.
+-- `/`, a file name with a dot, and no `.`/`..` step; a bare file name
+-- (`README.md`, `parse.rs`) is one too when its extension is a file's.
+-- A line or column after it (`:12`, `:12:5`, `:12-20`, `#L12`) goes with
+-- it. Shell variables, dotted names without a known extension (`foo.bar`)
+-- and commands stay as they are.
 local PATH = "[%w%-%._~/@%+%%:#]+"
+local FILE_EXT: { [string]: boolean } = {}
+for ext in string.gmatch(
+	"rs ts tsx js jsx mjs cjs json jsonc json5 toml yaml yml md mdx markdown txt text "
+		.. "html htm xhtml css scss sass less vue svelte astro luau lua py pyi pyw go mod "
+		.. "java kt kts swift m mm c h cc cpp cxx hpp hh cs rb php sh bash zsh fish ps1 "
+		.. "bat cmd sql graphql gql proto xml svg png jpg jpeg gif webp ico pdf lock ini "
+		.. "cfg conf csv tsv log env nix dart ex exs erl hrl hs ml mli clj cljs scala "
+		.. "groovy gradle pl pm r rst tex org adoc gitignore",
+	"%S+"
+) do
+	FILE_EXT[ext] = true
+end
 local function path_of(token: string): string?
 	local path = trimmed(token)
 	-- A command with arguments (`scripts/dev.sh zgx-check-test`) is not a
@@ -875,6 +889,7 @@ local function path_of(token: string): string?
 	end
 	local bare = string.gsub(rest, "#L%d[%w%-:]*$", "")
 	bare = string.gsub(bare, ":%d[%d%-:]*$", "")
+	bare = string.gsub(bare, "^%./+", "")
 	if string.find(bare, ":", 1, true) or string.find(bare, "#", 1, true) then
 		return nil
 	end
@@ -882,8 +897,17 @@ local function path_of(token: string): string?
 	if name == "" or name == "." or name == ".." or string.sub(name, -1) == "." then
 		return nil
 	end
-	if not file_url and (not string.find(bare, "/", 1, true) or not string.find(name, ".", 2, true)) then
-		return nil
+	if not file_url then
+		if string.find(bare, "/", 1, true) then
+			if not string.find(name, ".", 2, true) then
+				return nil
+			end
+		else
+			local ext = string.match(name, "%.([%w_%-]+)$")
+			if not ext or not FILE_EXT[string.lower(ext)] then
+				return nil
+			end
+		end
 	end
 	for part in string.gmatch(bare, "[^/]+") do
 		if part == "." or part == ".." then
@@ -899,7 +923,7 @@ local function path_linked(list: { MarkdownRun }, ctx: Ctx?): { MarkdownRun }
 	local out: { MarkdownRun }? = nil
 	for i, r in list do
 		local pieces: { MarkdownRun }? = nil
-		if not r.a and not r.img and not (r :: any).attached and type(r.x) == "string" and string.find(r.x, "/", 1, true) then
+		if not r.a and not r.img and not (r :: any).attached and type(r.x) == "string" and (string.find(r.x, "/", 1, true) or string.find(r.x, ".", 1, true)) then
 			if r.c then
 				-- (Inline code: the whole of it, as written.)
 				local path = path_of(r.x)

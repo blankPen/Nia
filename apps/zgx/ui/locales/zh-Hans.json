@@ -1071,7 +1071,8 @@
       "copied_link": "已拷贝链接",
       "link_not_ready": "此聊天的链接尚未就绪",
       "file_elsewhere": "该文件在另一台设备上",
-      "open_default": "用默认应用打开"
+      "open_default": "用默认应用打开",
+      "open_in_viewer": "在文件查看器中打开"
     },
     "emoji_picker": {
       "search": "搜索表情",

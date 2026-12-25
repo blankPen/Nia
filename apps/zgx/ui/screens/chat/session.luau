@@ -175,8 +175,11 @@ local function Session(id: Id?): Node
 	local which = resolve(id :: any)
 	-- A file a reply links or a prompt mentions: opened in the session's
 	-- panel (a link outside its folder stays as it is); a chat mentioned,
-	-- that chat.
-	local function open_link(target: string, external: boolean?)
+	-- that chat. A relative or partial path is resolved to the workspace's
+	-- file first. A local HTML page opens in the browser (the system's own
+	-- app); `viewer` (the menu's Open in File Viewer) opens it in the panel
+	-- instead.
+	local function open_link(target: string, external: boolean?, viewer: boolean?)
 		local chat = string.match(target, "^nia%-chat:([%w%-_]+)$")
 		if chat then
 			route.open_session(chat)
@@ -199,36 +202,50 @@ local function Session(id: Id?): Node
 		end
 		local panel: any = boundary.load("@app/screens/panel")
 		local id = which()
-		local name = string.match(r.path, "([^/]+)/?$") or r.path
 		local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
-		if external then
-			-- (Command-click or the menu: opened with the system's own app on
-			-- this Mac; another device's, or one that can't be, says so.)
-			if not (here and s) then
+		local function opened(path: string)
+			local name = string.match(path, "([^/]+)/?$") or path
+			local html = FileLinks.is_html(path)
+			if external or (html and here and not viewer) then
+				-- (Command-click or the menu, or a local HTML page: opened with
+				-- the system's own app on this Mac; another device's, or one
+				-- that can't be, says so.)
+				if not (here and s) then
+					ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
+					return
+				end
+				local opening = if r.outside
+					then files.open_path({ chat = s.id, device = s.device }, path)
+					else files.open_external({ chat = s.id, device = s.device, root = s.cwd }, path)
+				opening:after(function() end, function()
+					ds.toast.show { title = ui.t("files.workspace.not_opened", { name = name }), tone = "danger" }
+				end)
+				return
+			end
+			if r.outside and not here then
 				ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
 				return
 			end
-			local opening = if r.outside
-				then files.open_path({ chat = s.id, device = s.device }, r.path)
-				else files.open_external({ chat = s.id, device = s.device, root = s.cwd }, r.path)
-			opening:after(function() end, function()
-				ds.toast.show { title = ui.t("files.workspace.not_opened", { name = name }), tone = "danger" }
-			end)
-			return
-		end
-		if r.outside and not here then
-			ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
-			return
-		end
-		if panel and id then
-			-- (Each link its own tab. Its line too, for the files pane to go
-			-- to. One outside the session's folder goes by its whole path:
-			-- read-only, in a tab of its own without the tree.)
-			local open = panel.open_link or panel.open_file
-			if open then
-				open(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+			if panel and id then
+				-- (Its line too, for the files pane to go to. One outside the
+				-- session's folder goes by its whole path: read-only, in a tab
+				-- of its own without the tree.)
+				local open = panel.open_link or panel.open_file
+				if open then
+					open(id, path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line }, true)
+				end
 			end
 		end
+		if r.outside or not s or not files.resolve then
+			opened(r.path)
+			return
+		end
+		files.resolve({ chat = s.id, device = s.device, root = s.cwd }, r.path):after(function(res: any)
+			local found = if type(res) == "table" and type(res.path) == "string" and res.path ~= "" then res.path else r.path
+			opened(found)
+		end, function()
+			opened(r.path)
+		end)
 	end
 	-- Watch the session the page is on, and let it go as the page goes.
 	ui.effect(function()

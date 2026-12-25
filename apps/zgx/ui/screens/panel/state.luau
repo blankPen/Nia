@@ -21,8 +21,10 @@ export type Kind = "files" | "file" | "terminal" | "plugin" | "browser" | "side_
 export type Tab = {
 	id: string,
 	kind: Kind,
-	-- A file tab's first file (opened as the tab is made).
+	-- A file tab's first file (opened as the tab is made), and whether its
+	-- tree starts hidden (a file a chat links: just the file).
 	path: string?,
+	tree_hidden: boolean?,
 	-- A browser tab's address, as it was last navigated (its page lives in
 	-- the host by the tab's id, screens/panel/browser).
 	url: string?,
@@ -172,6 +174,9 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	next_id:set(n + 1)
 	local id = `tab{n}`
 	local tab: Tab = { id = id, kind = kind, path = if extra then extra.path else nil }
+	if kind == "files" and extra and extra.tree_hidden then
+		tab.tree_hidden = true
+	end
 	if kind == "plugin" and extra then
 		tab.plugin, tab.plugin_kind = extra.plugin, extra.plugin_kind
 		tab.title, tab.icon, tab.data = extra.title, extra.icon, extra.data

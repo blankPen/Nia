@@ -200,14 +200,18 @@ function M.outside_menu(url: () -> string?, open: (() -> ())?): (e: PointerEvent
 	end
 end
 
--- A file's entries: Open, Open in default app (with `open_default`: on this
--- Mac), Reveal in Finder (with `reveal`: on this Mac), Copy path (with
--- `path`: its whole path).
-export type FileFacts = { open: (() -> ())?, open_default: (() -> ())?, reveal: (() -> ())?, path: string? }
+-- A file's entries: Open, Open in File Viewer (with `open_viewer`: an HTML
+-- page, whose Open is the browser's), Open in default app (with
+-- `open_default`: on this Mac), Reveal in Finder (with `reveal`: on this
+-- Mac), Copy path (with `path`: its whole path).
+export type FileFacts = { open: (() -> ())?, open_viewer: (() -> ())?, open_default: (() -> ())?, reveal: (() -> ())?, path: string? }
 function M.file(f: FileFacts): { Entry }
 	local out: { Entry } = {}
 	if f.open then
 		table.insert(out, item("ds.links.open", "document", f.open))
+	end
+	if f.open_viewer then
+		table.insert(out, item("ds.links.open_in_viewer", "document", f.open_viewer))
 	end
 	if f.open_default then
 		table.insert(out, item("ds.links.open_default", "arrow-up-right", f.open_default))
