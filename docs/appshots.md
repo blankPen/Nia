@@ -51,24 +51,20 @@ persistent schema migration is introduced. Existing settings deserialize with
 backward-compatible defaults. Appshots setup controls support Tab/Shift-Tab,
 Enter/Space, accessible names and state, and visible keyboard focus.
 
-## Verification and visual fixtures
+## Implementation and validation
 
-The focused final suites passed on macOS (829 UI tests), native Linux (849 UI
-tests), and iOS Simulator (107 unit tests plus one Appshots UI flow). App checks
-passed on macOS and Linux. Native capture permission dialogs, real desktop
-focus changes, interactive Linux portals, VoiceOver, and physical remote-device
-delivery still require a live release pass; the fixtures do not establish them.
+On the desktop, capture, settings and the composer chip belong to zgx:
+`apps/zgx/src/appshots/{mod,macos}.rs` (capture, permissions and files),
+`apps/zgx/src/settings.rs` (per-device settings), and
+`apps/zgx/ui/screens/chat/appshots.luau` (composer staging and destination).
+The Luau suite `apps/zgx/ui/tests/appshots.test.luau` covers landing on an
+open or new session, the staged 96 MB budget, failed captures, reload
+deduplication, chip/lightbox presentation and the context block
+(`scripts/dev.sh ui 'appshot'`).
 
-The opt-in `appshots-fixture` Rust example renders isolated native GPUI frames
-from supplied PNG fixtures. Run it with an output directory and a directory
-containing `wide.png`, `tall.png`, and `square.png` after building with
-`cargo build -p nia-ui --example appshots-fixture --features appshots-fixture`.
-It uses a temporary data directory and an ephemeral IPC listener. iOS's
-`-demo -appshots` fixture supplies neutral images; `AppshotUITests` verifies
-portrait/landscape presentation, image opening, the gallery, and queue actions.
-Neither fixture sends an agent prompt.
-
-The initial whole-workspace review reported four failures, three reproduced on
-an upstream baseline, plus existing upstream formatting differences. Focused
-passing suites do not imply the global gate is clean. See the accompanying
-review resolution and logs when preparing publication.
+Native capture permission dialogs, real desktop focus changes, interactive
+Linux portals, VoiceOver, and physical remote-device delivery still require a
+live pass; the fixtures do not establish them. iOS's `-demo -appshots` fixture
+supplies neutral images; `AppshotUITests` verifies portrait/landscape
+presentation, image opening, the gallery, and queue actions. Neither fixture
+sends an agent prompt.

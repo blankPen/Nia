@@ -77,49 +77,28 @@ X-Forwarded-Host, and rewrites absolute localhost redirects. Set-Cookie and othe
 end-to-end headers remain intact. WebSocket upgrades retain their byte stream,
 subprotocol and close handshake, allowing Vite HMR through the same URL.
 
-## Presence and P2P
+## Cross-device previews (not wired to the current relay)
 
-The Worker authenticates the existing access token, verifies the organization
-claim, and derives a PreviewRoom name from the verified organization and user.
-Clients cannot select another user's room. The coordinator stamps device sender
-identity and accepts only bounded service catalogs and pairing SDP. Gathered ICE
-candidates are included in SDP, along with the DTLS fingerprint. Binary frames
-and arbitrary proxy protocol messages are rejected.
-
-Presence has a heartbeat lease, hibernation-safe catalog storage and periodic
-credential refresh. Disconnects clear advertised routes and peer connections.
-Only the lexicographically lower device creates offers, avoiding simultaneous
-offer collisions. DataChannels are opened lazily when a preview is requested.
-DTLS authenticates the fingerprint exchanged through the authenticated signaling
-connection. Application requests, response bodies and WebSocket messages never
-pass through the Durable Object.
-
-The initial transport uses host candidates and public STUN, without a TURN
-service or a cloud byte-relay fallback. Networks that prohibit direct ICE
-connectivity return a bounded connection error. Deploy the Worker with its v4
-PreviewRoom migration to enable cross-device coordination; local previews work
-independently of edge availability. macOS and Linux currently provide discovery.
+The WebRTC DataChannel transport and signaling message types still exist in
+`crates/preview`, but the Cloudflare Worker `PreviewRoom` coordinator that used
+to broker signaling was part of the removed edge. The self-hosted Node relay
+(`relay/`) has no preview room, so cross-device preview discovery/signaling is
+currently unavailable; local previews on the device running the server work
+independently. Tests that used an in-process stand-in for the preview room
+(`crates/preview/tests/misc/login_tunnel_e2e.rs`,
+`crates/engine/tests/registry_login_tunnel.rs`) document that seam.
 
 ## Validation
 
-`cargo test --locked -p nia-preview` covers real process/cwd isolation, non-HTTP
+`cargo test -p nia-preview` covers real process/cwd isolation, non-HTTP
 exclusion, live disappearance, persistent aliases, port changes, concurrent
 streams, slow readers, cancellation, large bodies, streaming HTTP headers and
-redirects, WebSocket traffic, and a real WebRTC pair in both directions.
+redirects, WebSocket traffic, and a WebRTC pair in both directions.
 
-`npm --prefix edge test` includes real workerd tests for room isolation,
-organization authorization, stamped signaling, disconnect cleanup and binary
-traffic rejection. CI runs networking tests on Linux and macOS.
-
-Build `cargo build -p nia-ui --example preview-fixture --features browser-fixture`.
-Run the fixture with an output directory, an available display and `VITE_BINARY`
-pointing to an installed `vite/bin/vite.js`. It starts real Vite/API processes in
-an isolated project, discovers them through daemon RPC and waits for a native
-click on Vite's Open button. It then verifies HMR, disappearance and a port-change
-restart while capturing the native UI. Screenshots/videos belong in PR user
-attachments, not the repository.
-
-The opt-in `coordinator` integration test connects two authenticated clients to a
-local Worker, advertises a service, pairs over SDP/ICE, then transfers a 4 MiB
-HTTP response through the remote hostname. Run it with
-`NIA_PREVIEW_TEST_EDGE=http://127.0.0.1:28641 cargo test -p nia-preview --test coordinator -- --ignored`.
+The zgx desktop displays the engine's preview catalog through
+`apps/zgx/src/previews.rs` and `apps/zgx/ui/screens/panel/browser.luau`. A
+manual check starts a real Vite/API process in a project, opens the session's
+Browser tab, verifies **Open** and HMR, then checks disappearance and a
+port-change restart. The old `nia-ui` `preview-fixture` example and the
+`NIA_PREVIEW_TEST_EDGE` coordinator test were retired with the GPUI desktop
+and the Cloudflare edge.

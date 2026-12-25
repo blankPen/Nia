@@ -6,10 +6,13 @@ works wherever pages embed: macOS, Linux and Windows.
 
 ## Picking
 
-`browser/annotate.js` is injected only while picking. Its overlay lives in
-closed shadow roots, so page styles cannot reach it and hit testing is
-unchanged, and it takes the app's theme (accent, popover surface, border, text
-and UI font) from the host, so it reads as Nia chrome in light and dark.
+`apps/zgx/ui/screens/panel/annotate_script.luau` is injected only while
+picking. Its overlay lives in closed shadow roots, so page styles cannot reach
+it and hit testing is unchanged, and it takes the design system's colours and
+type from the host, so it reads as Nia chrome in light and dark. The page posts
+picks to the zgx host (`window.zgx.postMessage`) instead of being polled; a
+drag over the page selects a region, and the smallest element holding it stands
+for that pick.
 
 - Outlines sit just outside the element (a 2px gap, then a 1.5px accent
   line) and round like it, so they never draw over the element's own border.
@@ -25,8 +28,7 @@ and UI font) from the host, so it reads as Nia chrome in light and dark.
   hint counts them); Escape (in the page or the toolbar) or the button ends it.
   Page clicks are swallowed while picking.
 
-The host polls `take(nonce)` every 100 ms only while a pick is active. When the
-page navigates, the poll reports `gone` and the session ends.
+When the page navigates or the tab changes, the session ends.
 
 Each picked element keeps its outline, numbered like its chip. The number is
 a tab in the outline's top-left corner, flush with its edges; an element
@@ -105,5 +107,6 @@ Styles: display: block; padding: 22px; border-radius: 14px
 
 Field limits are enforced again when a token is parsed.
 
-`cargo run --locked -p nia-ui --example browser-annotation-fixture --features appshots-fixture`
-opens an isolated session with a local mock site to try it.
+To try it in the app, open a local site in a Browser tab and use the toolbar's
+annotate button. `apps/zgx/ui/tests/annotation_flow.test.luau` covers the picker
+lifecycle and chip/card rendering (`scripts/dev.sh ui 'annotation flow'`).

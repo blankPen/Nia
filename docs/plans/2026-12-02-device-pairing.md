@@ -1,5 +1,11 @@
 # Device pairing: replace accounts/orgs with a match code
 
+> **Status:** shipped. Pairing identity, the six-digit match code and the Node
+> relay described here are the current implementation (`crates/client/src/pairing.rs`,
+> `crates/sync/src/cipher.rs`, `relay/`). The cloud-account/org layer mentioned
+> in the history is gone. Keep this as the decision record; current operational
+> details live in `relay/DEPLOY.md` and `ARCHITECTURE.md`.
+
 > Phase 1 (commercialization cut, `d773e74`) removed the commercial surfaces;
 > this plan removes the identity layer it kept: WorkOS sign-in and the
 > organization concept, replaced by device pairing over a self-hosted Node relay.
