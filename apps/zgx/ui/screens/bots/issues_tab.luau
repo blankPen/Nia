@@ -178,6 +178,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 		end,
 		ui.row {
 			w_full = true,
+			h_full = true,
 			items = "center",
 			gap = "$space.2",
 			-- (Lines up with the group's title: 8 bar pad + 12 chevron + 8 + 16
