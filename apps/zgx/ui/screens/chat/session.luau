@@ -29,7 +29,6 @@ local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
 local BotMessages = require("@app/screens/chat/bot_messages")
-local BotTickets = require("@app/screens/chat/bot_tickets")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -386,7 +385,6 @@ local function Session(id: Id?): Node
 					fill = true,
 				}
 			end
-			local tickets, has_tickets = BotTickets.view(which, room.foot)
 			return ui.column {
 				hook = "chat.transcript",
 				w_full = true,
@@ -489,14 +487,8 @@ local function Session(id: Id?): Node
 						was_at_end = function(id: string): boolean?
 							return if entering and entering.id == id then entering.at_end else nil
 						end,
-						-- When tickets sit below the list, they already reserve
-						-- the composer's height.
-						foot = function(): number
-							return if has_tickets() then 0 else room.foot()
-						end,
-						foot_target = function(): number
-							return if has_tickets() then 0 else (room.foot_target or room.foot)()
-						end,
+						foot = room.foot,
+						foot_target = room.foot_target or room.foot,
 						-- (Its pair with the window's composer: shared's
 						-- `pill_width_of`.)
 						beside = function(): number?
@@ -552,7 +544,6 @@ local function Session(id: Id?): Node
 					},
 					Find.Bar(),
 				},
-				tickets,
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
 		lanes.Overlay(),

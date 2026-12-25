@@ -6,6 +6,7 @@
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local bots = require("@account/bots")
+local open_worker = require("@app/screens/bots/open_worker")
 
 local M = {}
 
@@ -49,8 +50,11 @@ end
 local function row(ticket: bots.TicketSummary): Node
 	local bot = bots.bot(ticket.botId)
 	local open_chat = ticket.workerChatId
+	-- A ticket synced from another device is read-only: its ledger lives
+	-- there, so retry/cancel are not offered here.
+	local remote = ticket.deviceId ~= nil and ticket.deviceId ~= ""
 	return ds.Settings.Row {
-		label = string.format("tk-%d · %s", ticket.number, ticket.title),
+		label = string.format("%s · %s", ticket.id, ticket.title),
 		description = string.format("%s · %s", if bot then bot.name else "Bot", ticket.alias),
 		control = ui.row {
 			gap = "$space.1",
@@ -62,12 +66,12 @@ local function row(ticket: bots.TicketSummary): Node
 				disabled = open_chat == nil,
 				on_click = function()
 					if open_chat then
-						route.open_session(open_chat)
+						open_worker.open(ticket)
 					end
 				end,
 			},
 			ui.show(function(): boolean
-				return ticket.status == "waiting"
+				return not remote and ticket.status == "waiting"
 			end, ds.Button {
 				ui.t("bots.board.retry"):get(),
 				tone = "ghost",
@@ -77,7 +81,8 @@ local function row(ticket: bots.TicketSummary): Node
 				end,
 			}),
 			ui.show(function(): boolean
-				return ticket.status == "todo" or ticket.status == "running" or ticket.status == "waiting"
+				return not remote
+					and (ticket.status == "todo" or ticket.status == "running" or ticket.status == "waiting")
 			end, ds.Button {
 				ui.t("bots.board.cancel"):get(),
 				tone = "ghost",
@@ -112,7 +117,7 @@ function M.view(): Node
 					return row(ticket)
 				end, {
 					key = function(ticket: bots.TicketSummary): string
-						return ticket.id
+						return string.format("%s/%s", ticket.botId, ticket.id)
 					end,
 				}),
 			},

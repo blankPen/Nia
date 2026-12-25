@@ -357,7 +357,7 @@ async fn an_old_main_binding_says_what_is_missing_and_can_be_changed() {
     let ticket_id = ticket["id"].as_str().unwrap().to_owned();
     let ticket = wait_for_worktree(&person, &ticket_id).await;
     let branch = ticket["worktree"]["branch"].as_str().unwrap();
-    assert!(branch.starts_with("nia/tk-"), "{branch}");
+    assert!(branch.starts_with("nia/NIA-"), "{branch}");
     let path = ticket["worktree"]["path"].as_str().unwrap();
     assert!(std::path::Path::new(path).join("README.md").exists());
 }
@@ -450,7 +450,7 @@ async fn a_changed_base_branch_is_where_the_new_worktree_starts() {
             nia_doc::parts::MessagePart::Text { text, .. } => Some(text.clone()),
             _ => None,
         }))
-        .find(|text| text.contains("[工单]"))
+        .find(|text| text.contains("工单："))
         .expect("the dispatch packet");
     assert!(packet.contains("基分支 release"), "{packet}");
 }

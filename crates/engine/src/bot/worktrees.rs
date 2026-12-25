@@ -13,7 +13,7 @@
 //!   finished, the ticket is done or cancelled — the checkout is left over.
 //! * **The ledger does not know it.** The dispatch died between making the
 //!   checkout and writing it down. The branch still says who made it
-//!   (`nia/tk-…` is a Bot worker's branch).
+//!   (`nia/NIA-…` is a Bot worker's branch; older ones were `nia/tk-…`).
 //!
 //! Cleaning one up is destructive, so it is only done when the checkout has
 //! nothing to lose: no uncommitted changes, and no commits of its own
@@ -81,7 +81,7 @@ pub async fn list(deps: &BotDeps) -> Vec<OrphanWorktree> {
     }
 
     // The ones the ledger never heard of. The branch says whose they are:
-    // a Bot worker's branch is `nia/tk-…`.
+    // a Bot worker's branch is `nia/NIA-…` (or legacy `nia/tk-…`).
     for managed in deps.repos.managed_worktrees() {
         let path = managed.path.to_string_lossy().into_owned();
         if orphans.iter().any(|orphan| orphan.path == path) {
@@ -110,11 +110,14 @@ pub async fn list(deps: &BotDeps) -> Vec<OrphanWorktree> {
 }
 
 /// Whether a branch is a Bot worker's branch.
+///
+/// Legacy `nia/tk-…` branches are still recognised: checkouts created before
+/// tickets were named `NIA-<number>` must remain cleanable.
 fn is_worker_branch(branch: &str) -> bool {
     branch
         .strip_prefix(WORKER_NAMESPACE)
         .and_then(|rest| rest.strip_prefix('/'))
-        .is_some_and(|slug| slug.starts_with("tk-"))
+        .is_some_and(|slug| slug.starts_with("NIA-") || slug.starts_with("tk-"))
 }
 
 /// Remove the orphan checkouts that have nothing to lose.

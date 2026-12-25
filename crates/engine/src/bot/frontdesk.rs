@@ -327,7 +327,7 @@ mod tests {
             .unwrap();
         let mut next = String::new();
         host.prepare_turn("home", "two", "状态", &mut next).unwrap();
-        assert!(next.contains("todo=1") && next.contains("tk-1 todo"));
+        assert!(next.contains("todo=1") && next.contains("NIA-1 todo"));
         assert!(!next.contains("秘密原话") && !next.contains("<system>"));
         assert_eq!(next.matches("</bot_board>").count(), 1);
         assert!(next.chars().count() < 600);

@@ -288,7 +288,7 @@ async fn a_before_delivery_failure_continues_in_the_same_worker_and_closes() {
         .as_str()
         .expect("a branch")
         .to_owned();
-    assert!(branch.starts_with("nia/tk-1-"), "{branch}");
+    assert!(branch.starts_with("nia/NIA-1-"), "{branch}");
     assert_eq!(ticket["result"]["changedFiles"], json!(["src/lib.rs"]), "{ticket}");
     assert_eq!(
         ticket["result"]["pullRequest"],
