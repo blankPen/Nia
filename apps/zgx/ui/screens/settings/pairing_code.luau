@@ -238,19 +238,24 @@ function M.join(props: JoinProps): Node
 					},
 				},
 			},
-			ui.show(function(): boolean
-				return props.error() ~= ""
-			end, ui.text {
-				function(): string
-					return props.error()
-				end,
+			-- (Its line is kept whether or not there is a word for it: a
+			-- wrong code saying so does not move the dialog's buttons.)
+			ui.row {
 				w_full = true,
-				align = "center",
-				text_size = "$font.size.sm",
-				line_height = "$font.line.sm",
-				color = "$nia.tone.danger.ink",
-				wrap = true,
-			}),
+				justify = "center",
+				min_h = ui.raw(18, "the error line's height, held while there is none"),
+				ui.text {
+					function(): string
+						return props.error()
+					end,
+					w_full = true,
+					align = "center",
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$nia.tone.danger.ink",
+					wrap = true,
+				},
+			},
 		},
 	}
 end

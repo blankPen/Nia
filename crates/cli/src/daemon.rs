@@ -20,27 +20,15 @@ const SYSTEMD_UNIT: &str = "nia.service";
 /// Environment captured into the unit file. `PATH` is always included (the
 /// engine spawns harness CLIs like `claude`, which service managers' minimal
 /// default PATH won't find); the `NIA_*`/logging vars only when set.
-///
-/// The upstream `ZERON_*` names are captured too: a deployment that has not
-/// renamed its environment yet still gets its relay and its release feed.
 const CAPTURED_ENV: &[&str] = &[
     "PATH",
     "NIA_DATA_DIR",
     "NIA_RELAY_URL",
-    "NIA_EDGE_URL",
     "NIA_EDGE_TOKEN",
     "NIA_ORG_ID",
     "NIA_IPC_PORT",
     "NIA_HARNESS",
     "NIA_DEVICE_NAME",
-    "ZERON_DATA_DIR",
-    "ZERON_RELAY_URL",
-    "ZERON_EDGE_URL",
-    "ZERON_EDGE_TOKEN",
-    "ZERON_ORG_ID",
-    "ZERON_IPC_PORT",
-    "ZERON_HARNESS",
-    "ZERON_DEVICE_NAME",
     "RUST_LOG",
 ];
 
@@ -392,13 +380,13 @@ mod tests {
             Path::new("/usr/local/bin/nia"),
             &[
                 ("PATH".into(), "/usr/bin:/bin".into()),
-                ("NIA_EDGE_URL".into(), "https://edge.example".into()),
+                ("NIA_RELAY_URL".into(), "https://edge.example".into()),
                 ("RUST_LOG".into(), "info,nia=\"debug\"".into()),
             ],
         );
         assert!(unit.contains("ExecStart=/usr/local/bin/nia headless\n"));
         assert!(unit.contains("Environment=\"PATH=/usr/bin:/bin\"\n"));
-        assert!(unit.contains("Environment=\"NIA_EDGE_URL=https://edge.example\"\n"));
+        assert!(unit.contains("Environment=\"NIA_RELAY_URL=https://edge.example\"\n"));
         // Inner quotes escaped so systemd re-parses the value verbatim.
         assert!(unit.contains("Environment=\"RUST_LOG=info,nia=\\\"debug\\\"\"\n"));
         assert!(unit.contains("StartLimitIntervalSec=60\n"));
@@ -447,7 +435,7 @@ mod tests {
     fn launchd_plist_shape() {
         let plist = render_launchd_plist(
             Path::new("/Users/x/nia & co/nia"),
-            &[("NIA_EDGE_URL".into(), "https://e?a=1&b=2".into())],
+            &[("NIA_RELAY_URL".into(), "https://e?a=1&b=2".into())],
             Path::new("/Users/x/.nia/daemon.log"),
         );
         assert!(plist.contains("<key>Label</key><string>sh.nia.app</string>"));

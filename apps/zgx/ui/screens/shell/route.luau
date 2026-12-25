@@ -426,6 +426,12 @@ end)
 M.opening = nil :: ((id: string) -> ())?
 
 function M.open_session(id: string)
+	-- (No empty id: a ticket without a worker carries "", and navigating to
+	-- an empty session id would leave the page loading a chat that can't
+	-- exist.)
+	if type(id) ~= "string" or id == "" then
+		return
+	end
 	local r = at()
 	if r.name == "session" and r.params.id == id then
 		return

@@ -7,7 +7,7 @@
 //! what was asked of the Bot, and the ledger outlives the Bot's folder.
 
 use chrono::Utc;
-use nia_bot::{BotFiles, folder_slug, new_bot_id, unique_folder_slug};
+use nia_bot::{BotFiles, new_bot_id, unique_folder_slug};
 use nia_proto::{Bot, BotPolicy, HarnessId, ProjectBinding};
 
 use crate::EngineError;
@@ -177,20 +177,6 @@ pub fn delete_bot(deps: &BotDeps, bot_id: &str) -> Result<(), EngineError> {
     deps.bot.store().delete_bot(bot_id)?;
     deps.bot.notify();
     Ok(())
-}
-
-/// The folder a Bot's files live in, given its name — exposed for the
-/// wizard's preview so the person sees where it will land.
-pub fn folder_preview(deps: &BotDeps, name: &str) -> String {
-    let existing = deps
-        .bot
-        .store()
-        .bots()
-        .map(|bots| bots.into_iter().map(|bot| bot.folder).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let slug = unique_folder_slug(name, |candidate| existing.iter().any(|f| f == candidate));
-    let _ = folder_slug(name);
-    slug
 }
 
 #[cfg(test)]

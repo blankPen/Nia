@@ -1,5 +1,8 @@
 # Cursor authentication-error follow-up
 
+> **Note (2026-12-25):** kept as investigation background; the current Cursor SDK pin is in `crates/harness/src/cursor/mod.rs` (`CURSOR_SDK_PIN`), and the adapter still runs through `crates/harness/src/cursor/shim.mjs`.
+
+
 Investigated against main `10c9d3e2` using the supplied redacted JSONL export.
 No user prompt, tool argument, output, credential, or original transcript is
 checked into this repository.

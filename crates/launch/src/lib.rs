@@ -105,7 +105,7 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
         .env(APP_ENV, app_path(app_exe))
         .env("NIA_DATA_DIR", &config.data_dir)
         .env("NIA_IPC_PORT", config.ipc_port.to_string())
-        .env("NIA_EDGE_URL", &config.edge_url);
+        .env("NIA_RELAY_URL", &config.edge_url);
     match &config.edge_token {
         Some(token) => command.env("NIA_EDGE_TOKEN", token),
         None => command.env_remove("NIA_EDGE_TOKEN"),
@@ -178,22 +178,6 @@ pub fn data_dir_held(data_dir: &Path) -> bool {
 /// `{data_dir}/ipc-port`. The port is a wish, not a promise (see
 /// [`free_port`]), so whoever serves on it says which one it is.
 pub const PORT_FILE: &str = "ipc-port";
-
-/// The IPC ports Nia served on before its own port range began: 0.1.0's
-/// production port, and the one Nia v3's Windows install serves beside it.
-///
-/// An install upgrading from 0.1.0 has its engine on the old port, holding
-/// the very same data dir (and the very same token) this app talks with —
-/// so that engine is this install's engine, and it is used as it is
-/// ("one already serving that port is used as it is"). The RPC protocol
-/// didn't change, so nothing has to be started for the upgrade to be
-/// seamless; the old engine then follows the new bundle by itself
-/// (crates/update `SupersededRestart`).
-///
-/// These are probed with the data dir's own token, so an engine that isn't
-/// this install's (the upstream Zeron's, on 27654, with its own data dir
-/// and token) refuses it, and is ignored.
-pub const LEGACY_IPC_PORTS: &[u16] = &[27654, 27655];
 
 /// Whether `port` is free on the loopback right now: nothing is listening
 /// on it.

@@ -945,9 +945,21 @@ function M.tab_menu(tab: Tab): { any }
 	return more or {}
 end
 
+-- A worker tab's chat as a side chat's lane tab shows it (screens/chat/lane_tab):
+-- the same transcript and composer, in this panel.
+local function worker_lane(tab: Tab): any
+	return { id = tab.id, kind = "side_chat", chat = tab.chat, title = tab.title, data = tab.data }
+end
+
 local function title_of(tab: Tab): (string, boolean)
 	if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 		return Lanes.title(tab), false
+	end
+	if tab.kind == "worker" then
+		return if tab.title and tab.title ~= "" then tab.title else ui.t("bots.issues.worker_tab"):get(), false
+	end
+	if tab.kind == "issues" then
+		return ui.t("bots.issues.tab"):get(), false
 	end
 	if tab.kind == "bot" then
 		return ui.t("bots.panel_tab"):get(), false
@@ -1016,6 +1028,7 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		bot_tab_done[k] = true
 		state.ensure(k, "bot", { bot = bot.id })
+		state.ensure(k, "issues", { bot = bot.id })
 	end)
 	-- The last tab closed, closing the panel with it: still shown, its
 	-- chip and its view, until the panel has eased shut (or opens again,
@@ -1057,7 +1070,7 @@ M.Panel = ui.component(function(props: Props): Node
 			Terminal.close(tab)
 		elseif tab.kind == "browser" and Browser then
 			Browser.close(tab)
-		elseif (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
+		elseif (tab.kind == "side_chat" or tab.kind == "subagent" or tab.kind == "worker") and lanes_card then
 			-- Its chat let go (a reload never does this).
 			lanes_card.watch(tab.id, nil)
 		elseif tab.kind == "files" or tab.kind == "file" then
@@ -1097,10 +1110,10 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		let_go(tab)
 	end
-	-- A tab that is not the person's to close: a Bot's settings, there for as
-	-- long as its chat is (it goes when the Bot does).
+	-- A tab that is not the person's to close: a Bot's settings and its
+	-- issues, there for as long as its chat is (they go when the Bot does).
 	local function fixed(tab: Tab): boolean
-		return tab.kind == "bot"
+		return tab.kind == "bot" or tab.kind == "issues"
 	end
 	local function close(id: string)
 		local k = key:peek()
@@ -1212,6 +1225,8 @@ M.Panel = ui.component(function(props: Props): Node
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
 			elseif tab.kind == "bot" then Icon { name = "bot", size = 14 }
+			elseif tab.kind == "issues" then Icon { name = "list", size = 14 }
+			elseif tab.kind == "worker" then Icon { name = "side-chat", size = 14 }
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
@@ -1234,8 +1249,8 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		-- Its tile: a side chat's its project's, as a chat's on the top bar.
 		local function make_tile(): Node
-			if tab.kind == "side_chat" and Lanes then
-				return Lanes.tile(tab)
+			if (tab.kind == "side_chat" or tab.kind == "worker") and Lanes then
+				return Lanes.tile(if tab.kind == "worker" then worker_lane(tab) else tab)
 			end
 			return ds.Tile { size = SLOT, inside = make_icon() }
 		end
@@ -1739,6 +1754,33 @@ M.Panel = ui.component(function(props: Props): Node
 	-- tab is another view; each keeps its state outside, so coming back
 	-- finds it as it was).
 	local function body(k: string, tab: Tab): Node
+		if tab.kind == "issues" then
+			local IssuesTab = require("@app/screens/bots/issues_tab")
+			return IssuesTab.view(tab.bot or "", function(ticket: any)
+				local chat = ticket.workerChatId
+				if not chat or chat == "" then
+					return
+				end
+				local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+				for _, t in state.of(k).tabs do
+					if t.kind == "worker" and t.chat == chat then
+						state.activate(k, t.id)
+						if set_files then
+							set_files(true)
+						end
+						return
+					end
+				end
+				local title = string.format("tk-%d · %s", ticket.number or 0, ticket.title or "")
+				state.open(k, "worker", { chat = chat, title = title })
+				if set_files then
+					set_files(true)
+				end
+			end)
+		end
+		if tab.kind == "worker" and Lanes then
+			return Lanes.Tab { tab = worker_lane(tab) }
+		end
 		if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 			return Lanes.Tab { tab = tab }
 		end

@@ -111,7 +111,6 @@ impl AsyncDelegation {
         let mut others = devices
             .iter()
             .filter(|d| d.id != workspace.device_id())
-            .filter(|d| !nia_proto::is_cloud_device(&d.id, &d.platform))
             // (Phones run no agents, and say nothing of this.)
             .filter(|d| !matches!(d.platform.as_str(), "ios" | "android" | "ipados"))
             .peekable();

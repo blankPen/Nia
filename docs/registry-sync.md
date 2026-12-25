@@ -1,6 +1,9 @@
 # Registry sync — the workspace index without a CRDT
 
 **Status: shipped behind the `reg1/` room namespace; replaces the `ws4/` Loro workspace doc.**
+The room is served by the self-hosted Node relay (`relay/src/registry-room.ts`);
+the Durable Object / Workers edge mentioned below has been removed
+(`docs/plans/2026-12-02-device-pairing.md`).
 
 ## Why
 

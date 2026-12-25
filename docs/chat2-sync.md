@@ -1,6 +1,14 @@
 # chat2: dumb-relay session sync + thin docs
 
-Status: PLANNED · Author: 2026-08-09 investigation (whale-doc dissection + t3code comparison)
+> **Status note (2026-12-25):** this is the original 2026-08-09 design record.
+> Chat2 sync has since shipped, and the Cloudflare Durable Object rooms it
+> describes were replaced by the self-hosted Node relay (`relay/`, rooms
+> `chat2`); the Durable Object / worker deployment no longer exists in this
+> tree. Current implementation: `crates/sync`, `crates/engine/src/doc_host.rs`,
+> `crates/doc`, and `relay/src/chat-room.ts`. Keep this file for the design
+> rationale and acceptance criteria, not as a deployment guide.
+
+Status: shipped (original design) · Author: 2026-08-09 investigation (whale-doc dissection + t3code comparison)
 Prior art: `docs/registry-sync.md` (the same argument, applied to the workspace index).
 
 ## Why

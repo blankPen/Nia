@@ -279,38 +279,6 @@ fn load_or_create_locked(data_dir: &Path) -> Result<SigningKey, String> {
     Ok(key)
 }
 
-/// Delete the current key (and any set aside by older versions as
-/// `plugin-signing-key.revoked-<unix>`) and make a fresh one. A retired
-/// private key is never kept: whoever holds it can sign as it.
-pub fn rotate_key(data_dir: &Path) -> Result<SigningKey, String> {
-    let _held = KEY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    delete_locked(data_dir)?;
-    load_or_create_locked(data_dir)
-}
-
-/// Delete this device's key, and old ones set aside (the next use makes
-/// a fresh one).
-pub fn delete_key(data_dir: &Path) {
-    let _held = KEY_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Err(error) = delete_locked(data_dir) {
-        tracing::warn!(%error, "plugins: couldn't delete the old signing key");
-    }
-}
-
-fn delete_locked(data_dir: &Path) -> Result<(), String> {
-    let path = data_dir.join(KEY_FILE);
-    if std::fs::symlink_metadata(&path).is_ok() {
-        std::fs::remove_file(&path).map_err(|_| "Couldn't replace this device's signing key".to_string())?;
-    }
-    let aside = format!("{KEY_FILE}.revoked-");
-    for entry in std::fs::read_dir(data_dir).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&aside) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-    Ok(())
-}
-
 /// The manifest as Nia writes it: 2-space indent, trailing newline.
 pub fn pretty(value: &serde_json::Value) -> Vec<u8> {
     let mut bytes = serde_json::to_vec_pretty(value).unwrap_or_default();

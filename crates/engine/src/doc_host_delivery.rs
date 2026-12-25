@@ -277,7 +277,12 @@ mod tests {
                 .await
                 .unwrap();
         });
-        crate::chat2_host::EdgeChatTransport::new(reqwest::Client::new(), edge, "chat", "sender")
+        crate::chat2_host::EdgeChatTransport::new(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            edge,
+            "chat",
+            "sender",
+        )
             .with_host_device(Some("remote-host".into()))
             .push("batch".into(), vec![1])
             .await

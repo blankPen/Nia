@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use nia_client::pairing::{
     DeviceIdentity, GroupKey, KeyDelivery, MatchCode, PairingError, Peers,
-    CODE_TTL_SECS, RELAY_AUDIENCE, RELAY_JWT_TTL_SECS,
+    CODE_TTL_SECS, RELAY_AUDIENCE,
 };
 
 use crate::EngineError;
@@ -161,10 +161,6 @@ pub struct Pairing {
     name: Mutex<String>,
     path: PathBuf,
     state: Mutex<PairingFile>,
-    /// The group a legacy account tree was moved to
-    /// ([`crate::profile::migrate_legacy_orgs`]): a first code proposes it, so
-    /// the data this installation already has joins the group it pairs.
-    legacy_group: Option<String>,
     /// Injectable for tests; wall clock otherwise.
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Whether the relay took this device's key attestation this run. The
@@ -234,27 +230,12 @@ impl Pairing {
         let device = DeviceIdentity::load_or_create(data_dir)?;
         let path = data_dir.join(PAIRING_FILE);
         let state = read_state(&path)?;
-        // Migration (`docs/plans/2026-12-02-device-pairing.md`): an
-        // installation that signed in before has its data in `orgs/`; move it
-        // to the group tree once, and let the first code propose that group.
-        let legacy_group = if state.group_id.is_none() {
-            match crate::profile::migrate_legacy_orgs(data_dir, device.device_id()) {
-                Ok(group) => group,
-                Err(error) => {
-                    tracing::warn!(error = %error, "could not move legacy organizations");
-                    None
-                }
-            }
-        } else {
-            None
-        };
         Ok(Self {
             device,
             relay_url: relay_url.trim_end_matches('/').to_owned(),
             name: Mutex::new(kept_name(data_dir)),
             path,
             state: Mutex::new(state),
-            legacy_group,
             now: Arc::new(now_secs),
             attested: AtomicBool::new(false),
         })
@@ -368,11 +349,6 @@ impl Pairing {
         self.device.relay_jwt(RELAY_AUDIENCE, (self.now)())
     }
 
-    /// This bearer's expiry, for clients that cache it.
-    pub fn relay_jwt_expiry(&self) -> i64 {
-        (self.now)() + RELAY_JWT_TTL_SECS
-    }
-
     // -- pairing operations ------------------------------------------------
 
     /// Open a group with a six-digit match code.
@@ -385,10 +361,7 @@ impl Pairing {
         let before = self.group_id();
         let group_id = match before.clone() {
             Some(id) => id,
-            None => self
-                .opening_group()
-                .or_else(|| self.legacy_group.clone())
-                .unwrap_or_else(random_group_id),
+            None => self.opening_group().unwrap_or_else(random_group_id),
         };
         let code = MatchCode::generate();
         let salt = MatchCode::new_salt();
@@ -1342,11 +1315,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lost_register_answer_is_checked_against_the_relay() {
         let dir = tempfile::tempdir().unwrap();
-        // A legacy org gives the first code a known group id.
-        let legacy = dir.path().join("orgs/acme/user-1");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::write(legacy.join("chats.sqlite3"), b"rows").unwrap();
-        let group = crate::profile::legacy_group_id("acme");
+        // An interrupted earlier code already chose this group.
+        let group = "ab".repeat(16);
+        std::fs::write(
+            dir.path().join("pairing.json"),
+            format!(r#"{{"openingGroup":"{group}"}}"#),
+        )
+        .unwrap();
         let peers = serde_json::json!({
             "deviceId": "x",
             "groups": [group],
@@ -1444,29 +1419,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_first_code_proposes_the_group_a_legacy_org_moved_to() {
-        let dir = tempfile::tempdir().unwrap();
-        let legacy = dir.path().join("orgs/acme/user-1");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::write(legacy.join("chats.sqlite3"), b"rows").unwrap();
-        let (relay, _recorded) = mock_relay(vec![("/pair/register".into(), 204, String::new())]).await;
-        let pairing = pairing(dir.path(), &relay, 1_700_000_000);
-        let group = crate::profile::legacy_group_id("acme");
-        let view = pairing.new_code().await.unwrap();
-        assert_eq!(view.group_id, group, "the code proposes the migrated group");
-        assert!(
-            dir.path()
-                .join("groups")
-                .join(&group)
-                .join(pairing.device_id())
-                .join("chats.sqlite3")
-                .is_file()
-        );
-        // Another code before somebody joins proposes that same group, not a new
-        // one.
-        assert_eq!(pairing.new_code().await.unwrap().group_id, group);
-    }
+
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn joining_agrees_the_group_key_with_the_device_that_opened_it() {

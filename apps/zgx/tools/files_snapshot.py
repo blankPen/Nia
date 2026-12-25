@@ -54,7 +54,6 @@ TEXT_GLOBS = [
 ]
 # Docs that stay out of the demo: listed in the tree, their text not embedded.
 TEXT_LEFT_OUT = {
-    "docs/PARITY.md",
     "docs/chat2-sync.md",
     "docs/performance-workspace-search.md",
     "docs/mobile-polish.md",

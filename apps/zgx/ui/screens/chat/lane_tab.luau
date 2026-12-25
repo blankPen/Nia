@@ -1223,29 +1223,10 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			opened(r.path)
 		end)
 	end
-	-- A passage quoted (its menu's Mention, or Attach): into its own draft.
+	-- A passage quoted (its menu's Quote or bar's Quote): a chip on its own
+	-- draft, as the chat page's.
 	local draft = ui.state(`chat_lane_draft_{chat}`, "")
 	local quotes = ui.state(`chat_lane_quotes_{chat}`, {} :: { [string]: string })
-	local function quote(q: any)
-		-- (A split's pane: into its chat's own draft, which the window's
-		-- composer types into once it's focused.)
-		if split then
-			route.open_session(chat)
-			ui.after(0, function()
-				Shared.mention(q)
-			end)
-			return
-		end
-		local line = Quote.line(q)
-		local now = table.clone(quotes:peek())
-		now[line] = q.text
-		ui.batch(function()
-			quotes:set(now)
-			draft:set(Quote.add(draft:peek(), line))
-		end)
-		focus:add(1)
-	end
-	-- Or attached (its bar's Attach): a chip, as the chat page's.
 	local function attach_quote(q: any)
 		if split then
 			route.open_session(chat)
@@ -1286,7 +1267,6 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		compact = function(): boolean
 			return prefs.compact_transcript:get()
 		end,
-		on_mention = quote,
 		on_attach = attach_quote,
 		find = if split then nil else find.marks(),
 		-- (A subagent's liveness is its own doc's: no session of its own.)

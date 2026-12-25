@@ -14,12 +14,6 @@
 //! Liveness: `lastSeenAt` is a row write on boot/shutdown ONLY — the periodic 15s
 //! heartbeat rides the room's presence frames (memory-only on the DO), so staying
 //! online never grows server state.
-//!
-//! Migration: first boot after the update finds no `registry1` snapshot, reads
-//! the legacy `workspace2` Loro snapshot, and seeds the registry from it as
-//! pending upserts (historical HLCs — live writes always win). The overlay
-//! serves the full sidebar before any server contact; the old `ws4` rooms are
-//! simply never joined again. The legacy snapshot is kept for rollback.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -27,8 +21,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use chrono::Utc;
 use tokio::sync::watch;
 
-use nia_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
+use nia_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc};
 use nia_proto::projectless;
+use nia_proto::bot::TicketSummary;
 use nia_proto::{Chat, ChatConfig, Device, HarnessId, Session, SidebarPreferencesState, Space};
 use nia_sync::{DocsStore, RegistryClient, RegistryTuning};
 
@@ -36,11 +31,6 @@ use crate::doc_host::EdgeConfig;
 use crate::http_error::describe_http_error;
 use crate::{EngineError, now_ms};
 
-/// Legacy Loro workspace snapshot row — now only read once, as the migration
-/// source for the registry seed. Kept on disk for rollback.
-pub const WORKSPACE_DOC_ID: &str = "workspace2";
-/// Legacy (pre-spaces) snapshot row — best-effort deleted on open.
-const LEGACY_WORKSPACE_DOC_ID: &str = "workspace";
 /// Org used when none is configured (matches the edge's dev-mode `user@org` bearers).
 pub const DEFAULT_ORG_ID: &str = "dev-org";
 /// User used when none is configured (dev mode without a bearer).
@@ -89,8 +79,13 @@ fn relay_probe_every(quiet_ms: i64) -> std::time::Duration {
 
 /// Per-request timeout for a relay-status probe.
 const RELAY_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-/// Debounce window for local snapshot saves after a change.
+/// Debounce window for local snapshot saves after a change. Shrunk under
+/// `cfg(test)`: tests wait this window out (and poll for the save), so the
+/// production second added up to more than half a minute across the suite.
+#[cfg(not(test))]
 const SNAPSHOT_DEBOUNCE_MS: u64 = 1_000;
+#[cfg(test)]
+const SNAPSHOT_DEBOUNCE_MS: u64 = 150;
 /// Snapshot debounce when only the server's rows changed. Those come back
 /// from the room after a restart (the snapshot's server seq backfills them),
 /// so a save per remote frame bought nothing: on a 5-device account the
@@ -212,6 +207,8 @@ struct WorkspaceHostInner {
     devices_tx: watch::Sender<Vec<Device>>,
     /// Bot rows synced through the registry (all devices).
     bots_tx: watch::Sender<Vec<nia_doc::SyncedBot>>,
+    /// Ticket summary rows synced through the registry (all devices).
+    bot_tickets_tx: watch::Sender<Vec<TicketSummary>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     spaces_tx: watch::Sender<Vec<Space>>,
     sidebar_preferences_tx: watch::Sender<SidebarPreferencesState>,
@@ -256,6 +253,12 @@ struct WorkspaceHostInner {
     snapshot_saves: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     whole_saves: std::sync::atomic::AtomicUsize,
+    /// Compaction thresholds in milliseconds; tests that stream changes can
+    /// raise them so compaction does not depend on how loaded the runner is.
+    #[cfg(test)]
+    compact_when_quiet_ms: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    compact_at_most_every_ms: std::sync::atomic::AtomicU64,
 }
 
 /// The registry's last whole save in this process, and the row deltas saved
@@ -276,10 +279,14 @@ const REGISTRY_DELTA_ROWS: usize = 512;
 /// this long, and at the latest this long after the oldest of them: a build
 /// without row deltas (a downgrade after a crash) reads the whole save alone,
 /// so what it can miss stays bounded in time.
-const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 30 });
-const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 5 } else { 300 });
+#[cfg(not(test))]
+const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
+#[cfg(not(test))]
+const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+#[cfg(test)]
+const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration = std::time::Duration::from_millis(800);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PublishedVersions {
@@ -288,6 +295,7 @@ struct PublishedVersions {
     devices: u64,
     spaces: u64,
     bots: u64,
+    bot_tickets: u64,
 }
 
 /// The registry replica a store holds: its whole snapshot plus the row
@@ -346,52 +354,9 @@ impl WorkspaceHost {
     /// Load (or migrate, or init) the registry, upsert this device's row, start
     /// the change-driven task, and join the edge registry room when configured.
     pub fn open(store: Arc<DocsStore>, config: WorkspaceHostConfig) -> Result<Self, EngineError> {
-        let stored = load_registry(&store, &config.device_id)?;
-        let mut doc = match stored {
+        let mut doc = match load_registry(&store, &config.device_id)? {
             Some(doc) => doc,
-            None => {
-                // MIGRATION (instant, one-time): seed from the legacy Loro
-                // workspace snapshot when one exists. Seeds are pending upserts
-                // with historical HLCs — the overlay serves the full sidebar
-                // immediately, the room converges on first join, and any live
-                // write beats a migrated value. The legacy snapshot stays on
-                // disk for rollback.
-                let mut doc = RegistryDoc::new(&config.device_id);
-                match store.load_snapshot(WORKSPACE_DOC_ID) {
-                    Ok(Some(bytes)) => {
-                        let raw = loro::LoroDoc::new();
-                        match raw.import(&bytes) {
-                            Ok(_) => {
-                                let legacy = WorkspaceDoc::from_doc(raw);
-                                match legacy.read_all() {
-                                    Ok(state) => match doc.seed_from_workspace(&state) {
-                                        Ok(rows) => {
-                                            tracing::info!(
-                                                rows,
-                                                "migrated legacy workspace doc into the registry"
-                                            );
-                                        }
-                                        Err(err) => {
-                                            tracing::warn!(error = %err, "workspace migration seed failed");
-                                        }
-                                    },
-                                    Err(err) => {
-                                        tracing::warn!(error = %err, "legacy workspace read failed; starting empty");
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                tracing::warn!(error = %err, "legacy workspace import failed; starting empty");
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        tracing::warn!(error = %err, "legacy workspace snapshot load failed; starting empty");
-                    }
-                }
-                doc
-            }
+            None => RegistryDoc::new(&config.device_id),
         };
         // User-content fields (titles, previews, paths) are sealed before
         // they are queued for the relay and opened on read. Set before the
@@ -400,13 +365,11 @@ impl WorkspaceHost {
             doc.set_field_codec(Arc::new(nia_sync::registry_seal::GroupFieldCodec::new(key)));
         }
         // A Local profile never has an edge to ack a pending batch: fold the
-        // queue (a pre-fix snapshot's 178k never-acked batches, or this
-        // boot's migration seeds) into the local rows and keep folding every
-        // write. Otherwise this re-seeds once if local-only writes exist that
-        // no server has seen. The boot save below persists the result.
+        // queue (a pre-fix snapshot's 178k never-acked batches) into the local
+        // rows and keep folding every write. Otherwise this re-seeds once if
+        // local-only writes exist that no server has seen. The boot save below
+        // persists the result.
         doc.set_local_only(config.local_only);
-        // Destructive-break hygiene: the pre-spaces row stays unreachable.
-        store.delete_snapshot(LEGACY_WORKSPACE_DOC_ID).ok();
 
         // Boot: upsert our own device row. A user-set name (RenameDevice is LWW from
         // any device) survives restarts. The old fallback sentinel is repaired with
@@ -438,6 +401,7 @@ impl WorkspaceHost {
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
         let (bots_tx, _) = watch::channel(doc.synced_bots());
+        let (bot_tickets_tx, _) = watch::channel(doc.synced_bot_tickets());
         let (sessions_tx, _) = watch::channel(state.sessions);
         let (spaces_tx, _) = watch::channel(state.spaces);
         let preferences = doc.sidebar_preferences();
@@ -464,6 +428,7 @@ impl WorkspaceHost {
                 chats_tx,
                 devices_tx,
                 bots_tx,
+                bot_tickets_tx,
                 sessions_tx,
                 spaces_tx,
                 sidebar_preferences_tx,
@@ -483,6 +448,14 @@ impl WorkspaceHost {
                 snapshot_saves: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 whole_saves: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                compact_when_quiet_ms: std::sync::atomic::AtomicU64::new(
+                    REGISTRY_COMPACT_WHEN_QUIET.as_millis() as u64,
+                ),
+                #[cfg(test)]
+                compact_at_most_every_ms: std::sync::atomic::AtomicU64::new(
+                    REGISTRY_COMPACT_AT_MOST_EVERY.as_millis() as u64,
+                ),
             }),
         };
         // Persist immediately: after this boot the migration source is never
@@ -840,11 +813,6 @@ impl WorkspaceHost {
 
     pub fn read_chats(&self) -> Result<Vec<Chat>, EngineError> {
         Ok(self.read(|doc| doc.read_chats())?)
-    }
-
-    /// A single chat row as currently known (overlay view).
-    pub fn read_synced_bot(&self, bot_id: &str) -> Option<nia_doc::SyncedBot> {
-        self.read(|doc| doc.synced_bot(bot_id))
     }
 
     pub fn read_devices(&self) -> Result<Vec<Device>, EngineError> {
@@ -1486,6 +1454,28 @@ impl WorkspaceHost {
         self.inner.bots_tx.subscribe()
     }
 
+    /// Publish (or update) a local ticket summary in the synced registry.
+    pub fn sync_bot_ticket(&self, ticket: &TicketSummary) {
+        self.mutate(|doc| doc.sync_bot_ticket(ticket));
+    }
+
+    /// Tombstone a local ticket summary in the synced registry.
+    pub fn remove_synced_bot_ticket(&self, bot_id: &str, ticket_id: &str) {
+        self.mutate(|doc| doc.remove_bot_ticket(bot_id, ticket_id));
+    }
+
+    /// Every ticket summary currently in the synced registry (this device's
+    /// and peers').
+    pub fn read_synced_bot_tickets(&self) -> Vec<TicketSummary> {
+        self.read(|doc| doc.synced_bot_tickets())
+    }
+
+    /// Ticket summary rows synced through the registry (changes on any
+    /// device).
+    pub fn watch_synced_bot_tickets(&self) -> watch::Receiver<Vec<TicketSummary>> {
+        self.inner.bot_tickets_tx.subscribe()
+    }
+
     /// Backdate a chat's activity timestamps (epoch ms). Returns false when
     /// the chat doesn't exist.
     pub fn set_chat_activity(
@@ -1553,56 +1543,6 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.delete_device(device_id))?)
     }
 
-    /// Move the rows this device hosted under a previous id to its current
-    /// one, and drop the old device row.
-    ///
-    /// Pairing replaced the installation's generated UUID with the device's
-    /// fingerprint (`docs/plans/2026-12-02-device-pairing.md`): the chats,
-    /// sessions and spaces the old id hosted are this device's own, and must
-    /// not stay behind as another device's rows. Returns how many rows moved.
-    pub fn rekey_device_rows(&self, previous: &str, current: &str) -> Result<usize, EngineError> {
-        if previous == current || previous.is_empty() {
-            return Ok(0);
-        }
-        let moved = self.mutate(|doc| {
-            let mut moved = 0;
-            for mut chat in doc.read_chats()? {
-                if chat.device_id == previous {
-                    chat.device_id = current.to_owned();
-                    doc.upsert_chat(&chat)?;
-                    moved += 1;
-                }
-            }
-            for mut session in doc.read_sessions()? {
-                if session.device_id == previous {
-                    session.device_id = current.to_owned();
-                    doc.upsert_session(&session)?;
-                    moved += 1;
-                }
-            }
-            for mut space in doc.read_spaces()? {
-                if space.device_id == previous {
-                    space.device_id = current.to_owned();
-                    doc.upsert_space(&space)?;
-                    moved += 1;
-                }
-            }
-            // The old row was this device's own: drop it, so the device list
-            // shows one device instead of two.
-            let _ = doc.delete_device(previous);
-            Ok::<usize, EngineError>(moved)
-        })?;
-        if moved > 0 {
-            tracing::info!(
-                previous = %previous,
-                current = %current,
-                moved,
-                "re-keyed the rows this device hosted under its previous id"
-            );
-        }
-        Ok(moved)
-    }
-
     // ── git metadata (diff-sync host writes) ────────────────────────────────
 
     /// HEAD-watcher reconciliation: the branch checked out at the chat's cwd.
@@ -1650,6 +1590,32 @@ impl WorkspaceHost {
 }
 
 impl WorkspaceHostInner {
+    fn compact_timings(&self) -> (std::time::Duration, std::time::Duration) {
+        #[cfg(test)]
+        {
+            (
+                std::time::Duration::from_millis(
+                    self.compact_when_quiet_ms.load(Ordering::Relaxed),
+                ),
+                std::time::Duration::from_millis(
+                    self.compact_at_most_every_ms.load(Ordering::Relaxed),
+                ),
+            )
+        }
+        #[cfg(not(test))]
+        {
+            (REGISTRY_COMPACT_WHEN_QUIET, REGISTRY_COMPACT_AT_MOST_EVERY)
+        }
+    }
+
+    #[cfg(test)]
+    fn set_compact_timings(&self, quiet: std::time::Duration, at_most: std::time::Duration) {
+        self.compact_when_quiet_ms
+            .store(quiet.as_millis() as u64, Ordering::Relaxed);
+        self.compact_at_most_every_ms
+            .store(at_most.as_millis() as u64, Ordering::Relaxed);
+    }
+
     fn bump_changed(&self) {
         self.changed_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
@@ -1705,11 +1671,6 @@ impl WorkspaceHostInner {
         if registry_synced {
             self.registry_synced_tx.send_if_modified(|synced| !std::mem::replace(synced, true));
         }
-        // Sidebar pins are viewport state. A device with no viewport of its
-        // own (a Cloud device row) doesn't own the preferences row, and the
-        // edge refuses its writes to rows it doesn't own: reconciling here
-        // would rewrite the missing preferences row after every refused push.
-        let owns_sidebar = self.config.platform != nia_proto::CLOUD_PLATFORM;
         let mut published = lock(&self.published);
         let mut doc = lock(&self.reg);
         // A device that is in no group right now keeps the rows it already
@@ -1731,6 +1692,7 @@ impl WorkspaceHostInner {
             spaces: doc.kind_version(nia_doc::KIND_SPACES)
                 .wrapping_add(doc.kind_version(nia_doc::KIND_REPOSITORY_LOOKS)),
             bots: doc.kind_version(nia_doc::KIND_BOTS),
+            bot_tickets: doc.kind_version(nia_doc::KIND_BOT_TICKETS),
         };
         let last = *published;
         let changed = |pick: fn(&PublishedVersions) -> u64| last.is_none_or(|last| pick(&last) != pick(&now));
@@ -1739,18 +1701,19 @@ impl WorkspaceHostInner {
         let devices = (clock_tick || changed(|v| v.devices)).then(|| doc.read_devices());
         let spaces = changed(|v| v.spaces).then(|| doc.read_spaces());
         let bots = changed(|v| v.bots).then(|| doc.synced_bots());
+        let bot_tickets = changed(|v| v.bot_tickets).then(|| doc.synced_bot_tickets());
         // Pins reconcile against the chats as they read now: just read, or
         // (unchanged) as last published.
         let reconciled = match &chats {
             Some(Ok(chats)) => doc.reconcile_sidebar_pins_with(
-                registry_synced && owns_sidebar,
+                registry_synced,
                 chats.iter().map(|c| c.id.as_str()),
             ),
-            Some(Err(_)) => doc.reconcile_sidebar_pins(registry_synced && owns_sidebar),
+            Some(Err(_)) => doc.reconcile_sidebar_pins(registry_synced),
             None => {
                 let current = self.chats_tx.borrow();
                 doc.reconcile_sidebar_pins_with(
-                    registry_synced && owns_sidebar,
+                    registry_synced,
                     current.iter().map(|c| c.id.as_str()),
                 )
             }
@@ -1815,6 +1778,9 @@ impl WorkspaceHostInner {
         }
         if let Some(bots) = bots {
             publish_if_changed(&self.bots_tx, bots);
+        }
+        if let Some(bot_tickets) = bot_tickets {
+            publish_if_changed(&self.bot_tickets_tx, bot_tickets);
         }
         // A failed read retries every list on the next publish.
         *published = (!failed).then_some(now);
@@ -1992,6 +1958,14 @@ impl WorkspaceHostInner {
         // Keep export and disk write serialized: an older background snapshot
         // must not overwrite an acknowledged migration's durable snapshot.
         let mut base = lock(&self.registry_base);
+        // A debounce timer left over from before an explicit flush still
+        // wakes; with nothing owed it must not append an empty delta.
+        if !compact
+            && !self.local_unsaved.load(Ordering::Acquire)
+            && !lock(&self.reg).has_unsaved_changes()
+        {
+            return Ok(0);
+        }
         // Cleared before the export: a write after this point is a new one.
         let had_local = self.local_unsaved.swap(false, Ordering::AcqRel);
         let failed = |error: nia_sync::StoreError| {
@@ -2138,7 +2112,10 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
     // On the beat grid (`nia_sync::wake`): it wakes with the sockets' pings.
     let mut tick =
         nia_sync::wake::beat_interval(std::time::Duration::from_millis(RELAY_PROBE_INTERVAL_MS));
-    let client = reqwest::Client::new();
+    let builder = reqwest::Client::builder();
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    let client = builder.build().unwrap_or_else(|_| reqwest::Client::new());
     // When each device was last probed (epoch ms).
     let mut probed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     loop {
@@ -2245,8 +2222,10 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
     let mut oldest_delta: Option<tokio::time::Instant> = None;
     loop {
         let sleep_until = save_deadline.unwrap_or_else(tokio::time::Instant::now);
-        let compact_at = oldest_delta.map(|oldest| {
-            (last_change + REGISTRY_COMPACT_WHEN_QUIET).min(oldest + REGISTRY_COMPACT_AT_MOST_EVERY)
+        let compact_at = oldest_delta.and_then(|oldest| {
+            let inner = weak.upgrade()?;
+            let (quiet, at_most) = inner.compact_timings();
+            Some((last_change + quiet).min(oldest + at_most))
         });
         tokio::select! {
             changed = changed_rx.changed() => {
@@ -2312,10 +2291,7 @@ fn publish_if_changed<T: PartialEq>(sender: &watch::Sender<T>, value: T) {
 
 fn device_name_on_boot(existing_name: Option<&str>, detected_name: &str) -> String {
     existing_name
-        .filter(|name| {
-            let name = name.trim();
-            !name.is_empty() && name != crate::LEGACY_UNKNOWN_DEVICE_NAME
-        })
+        .filter(|name| !name.trim().is_empty())
         .unwrap_or(detected_name)
         .to_string()
 }
@@ -2335,7 +2311,12 @@ impl WsDerivedRegistryTransport {
     fn new(url: Arc<dyn nia_sync::UrlProvider>) -> Self {
         Self {
             url,
-            client: reqwest::Client::new(),
+            client: {
+                let builder = reqwest::Client::builder();
+                #[cfg(test)]
+                let builder = builder.no_proxy();
+                builder.build().unwrap_or_else(|_| reqwest::Client::new())
+            },
         }
     }
 
@@ -2443,6 +2424,20 @@ impl nia_sync::RegistryTransport for WsDerivedRegistryTransport {
 #[cfg(test)]
 mod tests {
 
+    /// Poll for a condition a background save/task reaches on the (shrunk)
+    /// test timings. A timeout instead of a fixed sleep: fast when idle,
+    /// forgiving on a loaded machine.
+    async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if done() {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+
     #[test]
     fn relay_probes_slow_down_with_how_long_a_device_has_been_gone() {
         let minute = 60_000;
@@ -2546,28 +2541,28 @@ mod tests {
             let store = DocsStore::open(dir.path()).unwrap();
             load_registry(&store, "test-device").unwrap().unwrap().read_all().unwrap()
         };
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        // Let boot's own writes settle.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
 
         // A server change arrives first and starts its long debounce.
         host.inner.bump_changed();
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         host.create_space("kept", "test-device", "/project", None, false).unwrap();
-        // Server changes keep coming while the local write waits to save.
+        // Server changes keep coming while the local write waits to save;
+        // the local deadline still wins, so it reaches disk.
         for _ in 0..7 {
             host.inner.bump_changed();
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
-        let state = on_disk();
-        assert!(
-            state.spaces.iter().any(|space| space.id == "kept"),
-            "a local write was missing from disk 1.4 s later"
-        );
+        wait_for("the local write on disk", || {
+            on_disk().spaces.iter().any(|space| space.id == "kept")
+        })
+        .await;
         host.rename_space("kept", Some("Renamed")).unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
-        assert_eq!(
-            on_disk().spaces.iter().find(|space| space.id == "kept").unwrap().name.as_deref(),
-            Some("Renamed")
-        );
+        wait_for("the rename on disk", || {
+            on_disk().spaces.iter().find(|space| space.id == "kept").unwrap().name.as_deref()
+                == Some("Renamed")
+        })
+        .await;
     }
 
     /// Row deltas don't wait on disk indefinitely: once the registry has
@@ -2591,26 +2586,27 @@ mod tests {
             },
         )
         .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         host.create_space("space", "test-device", "/project", None, false).unwrap();
-        // The debounced save (1 s) writes a row delta...
-        tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
-        assert!(store.row_delta_stats(REGISTRY_DOC_ID).unwrap().0 > 0, "no row delta was written");
+        // The debounced save writes a row delta...
+        wait_for("the row delta", || store.row_delta_stats(REGISTRY_DOC_ID).unwrap().0 > 0)
+            .await;
         // ...and a quiet registry folds it into a whole save.
-        tokio::time::sleep(REGISTRY_COMPACT_WHEN_QUIET + std::time::Duration::from_millis(1_000)).await;
-        assert_eq!(store.row_delta_stats(REGISTRY_DOC_ID).unwrap(), (0, 0), "row deltas never folded in");
+        wait_for("the quiet compaction", || {
+            store.row_delta_stats(REGISTRY_DOC_ID).unwrap() == (0, 0)
+        })
+        .await;
         let loaded = load_registry(&store, "test-device").unwrap().unwrap();
         assert_eq!(loaded.read_spaces().unwrap()[0].id, "space");
         // A busy registry still folds them in at the latest bound.
         let whole = host.inner.whole_saves.load(std::sync::atomic::Ordering::Relaxed);
-        for i in 0..10 {
+        let mut i = 0;
+        while host.inner.whole_saves.load(std::sync::atomic::Ordering::Relaxed) <= whole {
+            assert!(i < 100, "a busy registry never folded its deltas");
             host.rename_space("space", Some(&format!("n{i}"))).unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            i += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(
-            host.inner.whole_saves.load(std::sync::atomic::Ordering::Relaxed) > whole,
-            "a busy registry never folded its deltas"
-        );
     }
 
     /// A steady stream of session-status changes (every agent turn writes
@@ -2637,6 +2633,12 @@ mod tests {
             },
         )
         .unwrap();
+        // Keep the streaming part from compacting mid-stream no matter how
+        // loaded the runner is; flush below still folds the deltas.
+        host.inner.set_compact_timings(
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(300),
+        );
         let session = |chat: &str, status| Session {
             last_completed_turn: None,
             last_turn_outcome: None,
@@ -2715,25 +2717,25 @@ mod tests {
         .unwrap();
         let saves = || host.inner.snapshot_saves.load(std::sync::atomic::Ordering::Relaxed);
         // Let boot's own writes settle.
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         host.flush();
         let base = saves();
 
         // A server frame applied (RegistryEvent::Applied): no local write.
         host.inner.bump_changed();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
-        assert_eq!(saves(), base, "a server-only change saved within the second");
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(saves(), base, "a server-only change saved on the local debounce");
 
-        // A local write: saved on the 1 s debounce, as before.
+        // A local write: saved on the local debounce.
         host.create_space("space", "test-device", "/project", None, false).unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
-        assert_eq!(saves(), base + 1, "a local write must save within the second");
+        wait_for("the local save", || saves() >= base + 1).await;
+        assert_eq!(saves(), base + 1, "a local write must save within the debounce");
 
         // A server change first, then a local write: the local deadline wins.
         host.inner.bump_changed();
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         host.rename_space("space", Some("Renamed")).unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        wait_for("the second local save", || saves() >= base + 2).await;
         assert_eq!(saves(), base + 2);
 
         // Shutdown flushes whatever the long debounce still holds.
@@ -3122,14 +3124,6 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-    }
-
-    #[test]
-    fn boot_repairs_the_legacy_unknown_device_sentinel() {
-        assert_eq!(
-            device_name_on_boot(Some("unknown-device"), "MacBook Pro"),
-            "MacBook Pro"
-        );
     }
 
     #[test]

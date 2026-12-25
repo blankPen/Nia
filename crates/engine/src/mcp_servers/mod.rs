@@ -1028,9 +1028,12 @@ fn shown_to(caller: &nia_rpc::Caller, mut snapshot: McpServersSnapshot) -> McpSe
 }
 
 fn build_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
-        .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")));
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -1779,7 +1782,7 @@ mod tests {
         let scoped_grant = ep
             .grant_external_server(nia_mcp::Origin::default(), "mock-oauth")
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
         // Missing grant token -> 401
         let unauth = client

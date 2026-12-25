@@ -21,22 +21,19 @@ pub mod files;
 pub mod ids;
 pub mod model;
 pub mod memory;
-pub mod project;
 pub mod state;
-pub mod stage;
 pub mod store;
 
 pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelUser,
-    DeliveryReceipt, InboundEvent, OutboxItem, OutboundCard, OutboundChoice, OutboundContent,
+    InboundEvent, OutboxItem, OutboundCard, OutboundChoice, OutboundContent,
     OutboundMessage, ReplyTarget};
 pub use delivery::{DeliveryEvent, DeliveryRecord, DeliveryStage};
 pub use memory::{MemoryCandidate, MemoryKind, MemoryReview};
-pub use stage::{StageFacts, TicketStage};
 
 pub use completion::{check_completion, is_human_actor};
 pub use files::{
     BotFiles, FileError, HistoryEntry, MemoryLine, agent_guide_template, bot_guide_template,
-    soul_template,
+    soul_template, worker_guide_template,
 };
 pub use ids::{
     branch_slug, folder_slug, new_bot_id, new_ulid, ticket_id, title_slug, unique_folder_slug,
@@ -44,13 +41,12 @@ pub use ids::{
 pub use model::{
     Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,
     ProjectBinding, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus,
-    TicketSummary, WorktreeRef, WorkerSnapshot, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_MAX_OPEN_TICKETS,
+    TicketSummary, WorktreeRef, WorkerSnapshot, DEFAULT_MAX_CONCURRENT_TICKETS,
     MAX_CONCURRENT_TICKETS_LIMIT,
 };
-pub use project::{ProjectCandidate, ProjectResolution};
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
 pub use store::{
     BotStore, BotWorktree, DispatchLease, Recovery, StoreError, DISPATCH_CLAIMED,
     DISPATCH_DISPATCHED, DISPATCH_FAILED, DISPATCH_FINISHED, DISPATCH_LOST, DISPATCH_RELEASED,
-    LEDGER_FILE, WORKTREE_ACTIVE, WORKTREE_CLEANED, WORKTREE_PENDING_CLEANUP,
+    WORKTREE_ACTIVE, WORKTREE_CLEANED, WORKTREE_PENDING_CLEANUP,
 };

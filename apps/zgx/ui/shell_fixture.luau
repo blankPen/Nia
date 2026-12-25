@@ -1704,6 +1704,38 @@ publish()
 -- The plugins screen (what plugins ask of the shell: a tab in a panel, a
 -- link), as the app loads it beside the shell: on for the tests that need
 -- it (`shell_fixture.plugins`), so the rest stay as they are.
+-- The Bot calls the shell's screens make: archiving a ticket updates the
+-- shared list here, as the engine's watch would; the rest stay on their way.
+local bots_account = require("@account/bots")
+bots_account.call = function(method: string, params: any?): any
+	if method == "DeleteTicket" and params and type(params.ticketId) == "string" then
+		local now = bots_account.tickets_now:peek()
+		local tickets = {}
+		for _, ticket in now.tickets or {} do
+			if ticket.id ~= params.ticketId then
+				table.insert(tickets, ticket)
+			end
+		end
+		bots_account.tickets_now:set({ state = now.state or "ready", tickets = tickets })
+		return { after = function(_: any, ok: (any) -> ()) ok({ deleted = true }) end }
+	end
+	if method == "ArchiveTicket" and params and type(params.ticketId) == "string" then
+		local now = bots_account.tickets_now:peek()
+		local tickets = table.clone(now.tickets or {})
+		local next_ticket: any = nil
+		for i, ticket in tickets do
+			if ticket.id == params.ticketId then
+				next_ticket = table.clone(ticket)
+				next_ticket.archived = params.archived ~= false
+				tickets[i] = next_ticket
+			end
+		end
+		bots_account.tickets_now:set({ state = now.state or "ready", tickets = tickets })
+		return { after = function(_: any, ok: (any) -> ()) ok(next_ticket) end }
+	end
+	return { after = function() end }
+end
+
 local plugins_on = ui.state("shell_fixture.plugins", false)
 ui.effect(function()
 	if plugins_on:get() then

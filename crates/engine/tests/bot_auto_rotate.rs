@@ -122,7 +122,7 @@ async fn a_full_home_chat_rotates_itself_and_hands_over_the_digest() {
     let handle = core.doc_host.open(&old_home).unwrap();
     for n in 0..105 {
         handle
-            .write_user_message(&format!("hist-{n}"), &format!("历史消息 {n} 讨论 tk-8"), n as i64)
+            .write_user_message(&format!("hist-{n}"), &format!("历史消息 {n} 讨论 NIA-8"), n as i64)
             .unwrap();
     }
     drop(handle);
@@ -205,8 +205,8 @@ async fn a_full_home_chat_rotates_itself_and_hands_over_the_digest() {
     assert!(packet.contains("换脑原因："), "{packet}");
     assert!(packet.contains("近期脉络（旧会话压缩摘要）"), "{packet}");
     assert!(packet.contains("最后确认一下"), "{packet}");
-    assert!(packet.contains("涉及工单：tk-8"), "{packet}");
-    assert!(packet.contains("tk-1 · 慢活"), "{packet}");
+    assert!(packet.contains("涉及工单：NIA-8"), "{packet}");
+    assert!(packet.contains("NIA-1 · 慢活"), "{packet}");
     // The digest is bounded: it doesn't carry all 105 seeded messages whole.
     assert!(packet.chars().count() < 12_000, "packet too long: {}", packet.chars().count());
 

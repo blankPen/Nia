@@ -22,7 +22,7 @@ fn background_engine_serves_its_port_and_stops_on_request() {
         .env("NIA_IPC_PORT", port.to_string())
         // Development auth with no bearer: an offline runtime.
         .env_remove("NIA_EDGE_TOKEN")
-        .env("NIA_EDGE_URL", "http://127.0.0.1:1")
+        .env("NIA_RELAY_URL", "http://127.0.0.1:1")
         .env("NIA_DISABLE_NOTIFICATIONS", "1")
         .env("NIA_AUTO_UPDATE", "0")
         .spawn()

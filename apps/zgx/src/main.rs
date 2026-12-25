@@ -35,7 +35,6 @@ mod acp_registry;
 mod agents;
 mod appshots;
 mod auth;
-mod carried_settings;
 mod chat;
 mod dev;
 mod dictation;
@@ -574,12 +573,6 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     // The active template laid over Nia's own, in `<data>/templates/.live/`
     // (src/plugins/live.rs): the host's file is fixed as it's made, so it's
     // that folder's, whichever template is in use.
-    // (A beta: the sidebar as it was in the app it replaces.)
-    if cfg!(feature = "beta") {
-        let from = engine::data_dir().map(|dir| dir.join("ui-settings.json"));
-        let state = zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("script-state").join("app.luau"));
-        carried_settings::carry(from.as_deref(), state.as_deref());
-    }
     let live = plugins::prepare_live();
     zgx::profile::mark("templates laid");
     let host = script_host_at(cx, live, "app.luau");
@@ -606,7 +599,7 @@ fn onboarded_marker() -> Option<PathBuf> {
 }
 
 fn onboarded() -> bool {
-    onboarded_marker().is_some_and(|path| path.is_file()) || (cfg!(feature = "beta") && finished_in_nia_app())
+    onboarded_marker().is_some_and(|path| path.is_file())
 }
 
 /// This launch welcomes someone who already had Nia to this interface.
@@ -621,9 +614,9 @@ fn welcomed() -> bool {
     welcomed_marker().is_some_and(|path| path.is_file())
 }
 
-/// Whether someone signed in had finished setup, here or in the Nia app.
+/// Whether someone signed in had finished setup here.
 fn finished_setup_before() -> bool {
-    onboarded_marker().is_some_and(|path| path.is_file()) || finished_in_nia_app()
+    onboarded_marker().is_some_and(|path| path.is_file())
 }
 
 /// Where a launch that asked for no screen opens.
@@ -662,17 +655,6 @@ fn opening(session: bool, finished_before: bool, welcomed: bool, onboarded: bool
 /// haven't seen it. (Mid-way through their first setup, they carry on with that.)
 fn welcome_due(finished_before: bool, welcomed: bool) -> bool {
     finished_before && !welcomed
-}
-
-/// Whether setup was finished in the Nia app's own interface before this
-/// one replaced it (its `onboardingCompleted` in the data dir's
-/// ui-settings.json, crates/ui settings.rs): someone who has used Nia isn't
-/// walked through it again.
-fn finished_in_nia_app() -> bool {
-    engine::data_dir()
-        .and_then(|dir| std::fs::read(dir.join("ui-settings.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|settings| settings["onboardingCompleted"].as_bool() == Some(true))
 }
 
 /// How long a window's scripts get to load; zgx's 500 ms is too short for

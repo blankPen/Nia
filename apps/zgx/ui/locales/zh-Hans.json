@@ -737,10 +737,8 @@
       "several_messages": "多条消息",
       "two_names": "{first}和{final}",
       "n_messages": "{n} 条消息",
-      "mention": "提及",
-      "attach": "附加",
-      "mention_hint": "在草稿中提及所选内容",
-      "attach_hint": "将所选内容附加到消息",
+      "attach": "引用",
+      "attach_hint": "引用所选内容",
       "conversation": "对话",
       "jump_to_latest": "跳至最新",
       "new_reply": "新回复",
@@ -1783,8 +1781,7 @@
       "waiting_hint": "该组已有密钥，需要由某个成员交过来。",
       "failed": "配对未成功",
       "relay_unreachable": "Nia 正在运行，但现在连不上 {relay}。请检查「Relay 服务」里的地址，然后再试一次。",
-      "relay_answer_lost": "Nia 已经把请求发到了 {relay}，但没有收到回复。操作可能已经生效——请过一会儿先看看设备列表，再决定要不要重试。",
-      "try_later": "请稍后重试。"
+      "relay_answer_lost": "Nia 已经把请求发到了 {relay}，但没有收到回复。操作可能已经生效——请过一会儿先看看设备列表，再决定要不要重试。"
     },
     "relay": {
       "title": "Relay 服务",
@@ -2138,19 +2135,6 @@
         "plugins": "插件",
         "browser": "浏览器"
       }
-    },
-    "store": {
-      "says": {
-        "not_found": "该项目已不存在。",
-        "invalid": "内容似乎有误。",
-        "too_large": "图片太大。请尝试较小的图片。",
-        "try_again": "暂时无法删除你的账户，所有内容均未删除。请稍后再试。",
-        "timed_out": "重新登录超时，所有内容均未删除。请重试。"
-      },
-      "couldnt_save_name": "无法保存你的名称",
-      "couldnt_save_title": "无法保存你的职位",
-      "couldnt_change_photo": "无法更改你的头像",
-      "couldnt_remove_photo": "无法移除你的头像"
     },
     "browser": {
       "title": "浏览器",
@@ -2877,7 +2861,6 @@
   },
   "onboarding": {
     "skip_for_now": "暂时跳过",
-    "not_now": "以后再说",
     "appearance": {
       "title": "打造你的专属外观",
       "body": "选择一种外观。你可以随时在设置中更改。"
@@ -2891,7 +2874,6 @@
       "couldnt_add_some": "{n} 个项目未能添加。"
     },
     "done": {
-      "owner": "所有者",
       "synced": {
         "label": "对话保持同步",
         "description": "你的对话和智能体会在所有设备间同步。"
@@ -2912,8 +2894,7 @@
       "none": "此电脑上还没有智能体。请安装一个以继续。",
       "found": "{n, plural, other {在此电脑上找到 # 个智能体。请登录你想使用的智能体。}}",
       "this_mac": "此电脑"
-    },
-    "try_again": "重试"
+    }
   },
   "intro": {
     "headline": {
@@ -4085,6 +4066,50 @@
       "empty_body": "告诉 Bot 你要做什么，它会开一张工单、挑一个项目、起一个工人会话。",
       "empty_action": "回到 Bot"
     },
+    "issues": {
+      "tab": "工单",
+      "search": "搜索标识或标题...",
+      "new": "新建工单",
+      "new_hint": "在主会话里告诉 Bot，让它开一张工单。",
+      "empty_title": "还没有工单",
+      "empty_body": "告诉 Bot 你要做什么，它会开一张工单，并起一个自己的工人会话。",
+      "none_title": "没有匹配的工单",
+      "none_body": "换个搜索词或筛选条件试试。",
+      "archive": "归档工单",
+      "restore": "恢复工单",
+      "archive_failed": "归档失败",
+      "restore_failed": "恢复失败",
+      "delete": "删除工单",
+      "delete_failed": "删除失败",
+      "no_worker": "这张工单还没有工人会话",
+      "worker_tab": "工人会话",
+      "group_waiting": "等你决定",
+      "group_running": "进行中",
+      "group_todo": "待办",
+      "group_done": "已完成",
+      "group_cancelled": "已取消",
+      "group_archived": "已归档",
+      "status_waiting": "等待中",
+      "status_running": "进行中",
+      "status_todo": "待办",
+      "status_done": "完成",
+      "status_cancelled": "已取消",
+      "need_input": "提问",
+      "need_approval": "审批",
+      "need_review": "复核",
+      "need_unblock": "卡住了",
+      "need_other": "等待中",
+      "filter_all": "全部状态",
+      "filter_waiting": "等你决定",
+      "filter_running": "进行中",
+      "filter_todo": "待办",
+      "filter_done": "已完成",
+      "filter_cancelled": "已取消",
+      "filter_archived": "已归档",
+      "filter": "筛选",
+      "expand_all": "展开全部分组",
+      "collapse_all": "折叠全部分组"
+    },
     "inbox": {
       "title": "收件箱",
       "kind_input": "提问",
@@ -4160,8 +4185,6 @@
       "automatic_hint": "收到执行请求后自动创建工单并调度 worker。关闭后只保留对话和查询。",
       "concurrency": "同时跑的工单",
       "concurrency_hint": "同时最多跑几张工单。每张都有自己的工作树。",
-      "open_tickets": "同时开工单上限",
-      "open_tickets_hint": "最多几张工单开着；到了就不再接新的。",
       "soul": "灵魂",
       "soul_hint": "它的 `SOUL.md`。下一轮读到的就是它现在的样子。",
       "memory": "记忆",
@@ -4254,8 +4277,11 @@
       "channel_mode_all": "群聊全部消息",
       "channel_mode_direct": "只处理私聊",
       "channel_project": "默认项目",
+      "channel_project_placeholder": "项目别名（可选）",
       "channel_branch": "默认分支",
+      "channel_branch_placeholder": "main（可选）",
       "channel_users": "允许的用户",
+      "channel_users_placeholder": "open_id，用逗号分隔（可选）",
       "channel_progress": "发送进度通知",
       "channel_progress_hint": "任务开始、排队和执行中的状态变化会发到这个会话。",
       "channel_delivery": "发送交付通知",

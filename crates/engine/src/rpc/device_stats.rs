@@ -132,7 +132,7 @@ pub(crate) fn last_seen(device: &Device, now: DateTime<Utc>) -> String {
     };
     format!(
         "last seen {}, {ago}",
-        at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        nia_proto::local_time::local_rfc3339(at)
     )
 }
 
@@ -171,7 +171,9 @@ mod tests {
     #[test]
     fn an_unreachable_device_is_offline_with_when_it_was_last_seen() {
         let now: DateTime<Utc> = "2026-11-10T12:00:00Z".parse().unwrap();
-        let seen = Some("2026-11-10T09:00:00Z".parse().unwrap());
+        let seen_at: DateTime<Utc> = "2026-11-10T09:00:00Z".parse().unwrap();
+        let when = nia_proto::local_time::local_rfc3339(seen_at);
+        let seen = Some(seen_at);
         for error in [
             RpcError::Transport("peer dev-b: device is offline (no recent presence)".into()),
             RpcError::Closed,
@@ -182,7 +184,7 @@ mod tests {
             let said = remote_error(&device(None, seen), error, now).to_string();
             assert_eq!(
                 said,
-                "devbox is offline (last seen 2026-11-10T09:00:00Z, 3 h ago)"
+                format!("devbox is offline (last seen {when}, 3 h ago)")
             );
         }
         let said = remote_error(&device(None, None), RpcError::Closed, now).to_string();

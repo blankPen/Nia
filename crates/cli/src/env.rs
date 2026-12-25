@@ -5,7 +5,6 @@
 //! address and every deployment is configured explicitly.
 //!
 //!   NIA_RELAY_URL   the relay's base URL
-//!   NIA_EDGE_URL    the old name for the same thing, still honoured
 //!   <data>/relay-url  the same for a launch with no environment (a GUI)
 
 /// The relay's default address: the deployment this build syncs through
@@ -24,8 +23,8 @@ pub const DEFAULT_RELAY_URL: &str = "http://49.235.61.172:27641/";
 /// wins over it.
 pub const RELAY_FILE: &str = "relay-url";
 
-/// The relay's base URL: `NIA_RELAY_URL`, else the legacy `NIA_EDGE_URL`,
-/// else `<data dir>/relay-url`, else [`DEFAULT_RELAY_URL`].
+/// The relay's base URL: `NIA_RELAY_URL`, else `<data dir>/relay-url`,
+/// else [`DEFAULT_RELAY_URL`].
 pub fn relay_url_from_env() -> String {
     resolve(|key| std::env::var(key).ok(), relay_url_file(&crate::paths::data_dir()))
 }
@@ -54,8 +53,6 @@ pub fn relay_url_from(var: impl Fn(&str) -> Option<String>) -> String {
 
 fn configured(var: impl Fn(&str) -> Option<String>) -> Option<String> {
     nia_env::var_from(&var, "RELAY_URL")
-        .or_else(|| nia_env::var_from(&var, "ZGX_EDGE"))
-        .or_else(|| nia_env::var_from(&var, "EDGE_URL"))
 }
 
 /// `<data dir>/relay-url`, when it names one.
@@ -111,31 +108,17 @@ mod tests {
     }
 
     #[test]
-    fn the_relay_url_wins_over_the_legacy_name() {
+    fn the_relay_url_overrides_the_default() {
         assert_eq!(
-            relay_url_from(env(&[
-                ("NIA_RELAY_URL", "https://relay.example"),
-                ("NIA_EDGE_URL", "https://old.example"),
-            ])),
+            relay_url_from(env(&[("NIA_RELAY_URL", "https://relay.example")])),
             "https://relay.example"
         );
     }
 
     #[test]
-    fn the_legacy_edge_url_is_still_honoured() {
-        assert_eq!(
-            relay_url_from(env(&[("NIA_EDGE_URL", "https://old.example")])),
-            "https://old.example"
-        );
-    }
-
-    #[test]
     fn a_blank_override_is_no_override() {
-        assert_eq!(
-            relay_url_from(env(&[("NIA_RELAY_URL", "  "), ("NIA_EDGE_URL", "https://old.example")])),
-            "https://old.example"
-        );
-        assert_eq!(relay_url_from(env(&[("NIA_RELAY_URL", " "), ("NIA_EDGE_URL", "")])), DEFAULT_RELAY_URL);
+        assert_eq!(relay_url_from(env(&[("NIA_RELAY_URL", "  ")])), DEFAULT_RELAY_URL);
+        assert_eq!(relay_url_from(env(&[("NIA_RELAY_URL", "")])), DEFAULT_RELAY_URL);
     }
 
     #[test]

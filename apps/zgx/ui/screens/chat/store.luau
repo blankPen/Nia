@@ -150,6 +150,9 @@ end
 -- "Try again" does before asking again) reaches it.
 local watching = ui.shared("chat.watching", "")
 function M.open(id: string?)
+	if id == "" then
+		id = nil
+	end
 	local key = id or ""
 	if watching:peek() == key then
 		return

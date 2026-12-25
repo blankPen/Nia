@@ -32,25 +32,23 @@ The recorded release binary has SHA-256
 
 ## Automated validation
 
-All 620 release UI tests passed:
+The desktop transcript and runway live in `apps/zgx/ui/ds/transcript.luau` and
+`apps/zgx/ui/screens/chat/`. Luau tests use the zgx test host and real pointer
+and wheel input:
 
 ```sh
-cargo test --release --locked -p nia-ui --lib -- --test-threads=1
+scripts/dev.sh ui 'transcript'
 ```
 
-The new headless tests use the cached transcript view and real mouse events.
 They cover a burst between mouse-down and the first drag movement, selection
-across streaming and completion, and expanding/collapsing a live prompt before
-jumping to enough output to retire the reservation. The burst and Show more
-regressions both failed before their respective fixes.
-
-The existing suite also covers runway geometry, wheel escape and re-sticking,
-resizes, completion shrinkage, viewport restoration, and selection edge scrolling.
-The native app also built with `cargo build --release --locked -p nia`.
+across streaming and completion, expanding/collapsing a live prompt, leaving
+and returning to the tail, runway geometry, wheel escape and re-sticking,
+resizes, and completion shrinkage. The native recordings above were taken on
+the earlier GPUI desktop and are kept as functional evidence, not as evidence
+about zgx rendering.
 
 Replay with `scripts/resource-profile.mjs` and `scripts/replay-claude.py`:
 use `scripts/fixtures/transcript-selection-stream.jsonl` at 1200 ms per delta
 for the short turn, or `scripts/fixtures/resource-stream.jsonl` at 300 ms per
 delta for overflow. Set `NIA_PROFILE_SUBMIT_UI=1`; the short-turn prompt
-must be long enough to expose Show more. The recordings used a 1939-character
-prompt for that case.
+must be long enough to expose Show more.

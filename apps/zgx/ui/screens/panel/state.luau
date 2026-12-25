@@ -17,7 +17,7 @@
 
 local M = {}
 
-export type Kind = "files" | "file" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent" | "bot"
+export type Kind = "files" | "file" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent" | "bot" | "issues" | "worker"
 export type Tab = {
 	id: string,
 	kind: Kind,
@@ -50,7 +50,8 @@ export type Tab = {
 	-- A lane's (a side chat, a subagent: screens/chat/lane_tab): the chat
 	-- it shows (a side chat's id, a subagent's doc).
 	chat: string?,
-	-- A Bot's settings (screens/bots/settings_tab): which Bot.
+	-- A Bot's settings (screens/bots/settings_tab) or its issues
+	-- (screens/bots/issues_tab): which Bot.
 	bot: string?,
 }
 export type Session = { tabs: { Tab }, active: string?, visited: { string } }
@@ -187,8 +188,12 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	if (kind == "side_chat" or kind == "subagent") and extra then
 		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data
 	end
-	if kind == "bot" and extra then
+	if (kind == "bot" or kind == "issues") and extra then
 		tab.bot = extra.bot
+	end
+	if kind == "worker" and extra then
+		-- (A Bot ticket's worker chat, shown as a side chat in the panel.)
+		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data
 	end
 	if kind == "terminal" and extra then
 		-- (A run action's: its name, and what runs it.)

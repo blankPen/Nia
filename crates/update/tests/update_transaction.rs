@@ -524,25 +524,6 @@ mod versioned {
         rig.app_settles_to(&["1.0.0", "2.0.0", "current"]);
     }
 
-    /// A wake updates before it answers. A bad release's rollback has to end with
-    /// the old version up and answering, and with that boot not trying it again,
-    /// or a machine would go round for as long as the release stayed out.
-    #[test]
-    fn a_boot_doesnt_try_again_a_release_it_went_back_from() {
-        for (behavior, deadline) in [("exit-1", 60), ("gives-up", 60), ("hang", 2)] {
-            let rig = Rig::new(behavior);
-            let reason = |latest| nia_update::boot_skip_reason(&rig.data, latest, "1.0.0");
-            assert_eq!(reason("2.0.0"), None, "{behavior}: nothing against it yet");
-            let id = rig.request(Rig::service(), deadline);
-            assert_eq!(reason("2.0.0"), Some(nia_update::BootSkipReason::InProgress), "{behavior}");
-            rig.run_until_settled();
-            rig.assert_back_on_the_old_version(&id, Phase::RolledBack);
-            assert_eq!(reason("2.0.0"), Some(nia_update::BootSkipReason::WentBack), "{behavior}");
-            // The next release is a new chance.
-            assert_eq!(reason("2.0.1"), None, "{behavior}");
-        }
-    }
-
     /// The machine going to sleep (or the service restarting) mid-trial isn't the
     /// release's fault: back on the old version for now, saying so, and the next
     /// boot tries the release again instead of leaving it for good.
@@ -557,7 +538,6 @@ mod versioned {
         let reason = record.reason.unwrap();
         assert!(reason.starts_with("Nia was stopped while it was trying the new version"), "{reason}");
         assert!(reason.ends_with("will try 2.0.0 again."), "{reason}");
-        assert_eq!(nia_update::boot_skip_reason(&rig.data, "2.0.0", "1.0.0"), None);
         // Kept for the next try, unlike a release it gave up on.
         assert!(rig.app.join("2.0.0").join("nia").exists());
     }
@@ -576,10 +556,6 @@ mod versioned {
         assert!(
             reason.starts_with("The new version crashed while starting (index out of bounds"),
             "{reason}"
-        );
-        assert_eq!(
-            nia_update::boot_skip_reason(&rig.data, "2.0.0", "1.0.0"),
-            Some(nia_update::BootSkipReason::WentBack)
         );
     }
 

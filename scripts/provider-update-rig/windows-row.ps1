@@ -29,7 +29,7 @@ foreach ($d in $data, $home_, "$home_\AppData\Roaming", "$home_\AppData\Local", 
 
 $vars = @{
   NIA_DATA_DIR = $data; NIA_IPC_PORT = "$Port"
-  NIA_EDGE_URL = "http://127.0.0.1:1"; NIA_DISABLE_NOTIFICATIONS = "1"; NIA_AUTO_UPDATE = "0"
+  NIA_RELAY_URL = "http://127.0.0.1:1"; NIA_DISABLE_NOTIFICATIONS = "1"; NIA_AUTO_UPDATE = "0"
   NIA_NO_LOGIN_SHELL = "1"
   USERPROFILE = $home_; HOME = $home_
   APPDATA = "$home_\AppData\Roaming"; LOCALAPPDATA = "$home_\AppData\Local"

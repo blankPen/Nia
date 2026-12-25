@@ -395,7 +395,6 @@ describe("match code verification", () => {
     const b = newDevice();
     assert.equal(f.call("POST", "/pair/join", { body: joinBody(b, "12345") }).status, 400);
     assert.equal(f.call("POST", "/pair/join", { body: joinBody(b, "abcdef") }).status, 400);
-    // Twelve digits is neither the new width nor the legacy one.
     assert.equal(f.call("POST", "/pair/join", { body: joinBody(b, "123456789012") }).status, 400);
   });
 

@@ -260,10 +260,12 @@ call fails and nothing is stored. The doc carries only the path and title, so
 clients read the script with `ReadAttachmentChunk` like any attachment; old
 clients see an empty part.
 
-The desktop (`crates/ui/src/visuals.rs`) renders the tree with the transcript's
-own GPUI elements: markdown's table treatment, the settings tab, switch, and
-button idioms, canvases as GPUI paths and shaped text in theme colors, and
-scenes and shaders as images. Shaders run offscreen on the GPU through wgpu
+The desktop (`apps/zgx/ui/ds/visual.luau`, host in `apps/zgx/src/visuals.rs`)
+renders the tree with the design system's own elements: markdown's table
+treatment, the settings tab, switch, and button idioms, canvases as paths and
+shaped text in theme colors, and scenes and shaders as images. Scripts run in
+`crates/visual` (no I/O, memory and time bounded, seeded randomness) the same
+way on every platform; shaders run offscreen on the GPU through wgpu
 (`crates/visual-gpu`, one shared device, pipelines cached by source) and are
 read back like a scene's image. Nothing foreign is hosted, so a visual scrolls, clips, blurs under
 the glass composer, and takes input like any other row, identically on Linux,

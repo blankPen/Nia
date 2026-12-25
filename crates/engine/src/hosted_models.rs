@@ -445,9 +445,7 @@ impl HostedModels {
     /// lives on the deployment's own host (`NIA_HOSTED_MODELS_HOST`) and is off
     /// for every relay that does not name one.
     pub fn for_engine(data_dir: &Path) -> Arc<Self> {
-        let edge = nia_env::var("RELAY_URL")
-            .or_else(|| nia_env::var("EDGE_URL"))
-            .unwrap_or_else(|| DEFAULT_EDGE.into());
+        let edge = nia_env::var("RELAY_URL").unwrap_or_else(|| DEFAULT_EDGE.into());
         let url = list_url(&edge);
         if url.is_none() {
             tracing::info!(%edge, "Hosted model list off: edge is not HTTPS on a named host");
@@ -491,14 +489,14 @@ impl HostedModels {
             None => (None, 0, None),
         };
         let client = url.as_ref().and_then(|_| {
-            reqwest::Client::builder()
+            let builder = reqwest::Client::builder()
                 .https_only(!insecure_for_tests)
                 // A redirect could leave our domain: none are followed.
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(TIMEOUT)
-                .user_agent(concat!("nia-engine/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .ok()
+                .user_agent(concat!("nia-engine/", env!("CARGO_PKG_VERSION")));
+            let builder = if insecure_for_tests { builder.no_proxy() } else { builder };
+            builder.build().ok()
         });
         Arc::new(Self {
             path,

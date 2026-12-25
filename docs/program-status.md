@@ -84,15 +84,8 @@ clearing. Registry tests verify replication, persistence, and clearing additive
 fields. Native interrupt integration coverage checks that sidebar/MCP do not
 report a cancelled turn as successful completion.
 
-For native visual evidence, run the isolated production Shell fixture:
-
-```sh
-cargo run -p nia-ui --example program-status-fixture \
-  --features appshots-fixture,resource-profile -- /tmp/nia-program-status-captures
-```
-
-It sends real OSC reports through three PTYs and captures working, needs input,
-and done in dark/light themes, then acknowledges the done result. The transcript
-table is generated from the shared status projection. Captures must be outside
-the checkout. Linux capture uses Hyprland and `grim`; macOS uses native window
-rendering. No agent or external provider is invoked.
+The zgx desktop renders the same shared status projection
+(`apps/zgx/ui/ds/status.luau`, `ds/activity.luau`). For visual evidence, run a
+development build, drive a terminal that emits OSC 7501 reports through working,
+needs-input and done states, and check the sidebar and MCP status in light and
+dark themes. No agent or external provider is needed.

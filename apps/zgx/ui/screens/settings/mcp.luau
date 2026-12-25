@@ -1190,7 +1190,7 @@ local function form_dialog(): Node
 			placeholder = ui.t("settings.mcp.form.name_placeholder"),
 			w_full = true,
 		},
-		ui.show(function(): boolean
+		ds.Reveal { open = function(): boolean
 			return custom() and editing:get() == nil
 		end, ds.Segmented {
 			value = form_kind,
@@ -1200,9 +1200,9 @@ local function form_dialog(): Node
 				{ value = "remote", label = ui.t("settings.mcp.form.kind_remote") },
 				{ value = "local", label = ui.t("settings.mcp.form.kind_local") },
 			},
-		}),
+		} },
 		-- A remote server: its address and how it signs in.
-		ui.show(remote, ui.column {
+		ds.Reveal { open = remote, ui.column {
 			w_full = true,
 			gap = "$space.3",
 			ds.TextField {
@@ -1225,7 +1225,7 @@ local function form_dialog(): Node
 					}
 				end,
 			},
-			ui.show(function(): boolean
+			ds.Reveal { open = function(): boolean
 				return form_auth:get() == "bearer"
 			end, ds.TextField {
 				value = form_bearer,
@@ -1236,8 +1236,8 @@ local function form_dialog(): Node
 				end,
 				password = true,
 				w_full = true,
-			}),
-			ui.show(function(): boolean
+			} },
+			ds.Reveal { open = function(): boolean
 				return form_auth:get() == "headers"
 			end, ds.TextArea {
 				value = form_headers,
@@ -1254,14 +1254,14 @@ local function form_dialog(): Node
 				max_rows = 6,
 				mono = true,
 				w_full = true,
-			}),
+			} },
 			-- Your own OAuth app, for a server that registers none itself.
-			ui.show(function(): boolean
+			ds.Reveal { open = function(): boolean
 				return form_auth:get() == "oauth"
 			end, ui.column {
 				w_full = true,
 				gap = "$space.3",
-				ui.show(function(): boolean
+				ds.Reveal { open = function(): boolean
 					return not form_own_client:get()
 				end, ds.Button {
 					tone = "ghost",
@@ -1271,8 +1271,8 @@ local function form_dialog(): Node
 						form_own_client:set(true)
 					end,
 					ui.t("settings.mcp.form.own_client"),
-				}),
-				ui.show(form_own_client, ui.column {
+				} },
+				ds.Reveal { open = form_own_client, ui.column {
 					w_full = true,
 					gap = "$space.3",
 					label_text(ui.t("settings.mcp.form.own_client_hint")),
@@ -1288,11 +1288,11 @@ local function form_dialog(): Node
 						placeholder = ui.t("settings.mcp.form.scopes_placeholder"),
 						w_full = true,
 					},
-				}),
-			}),
-		}),
+				} },
+			} },
+		} },
 		-- A command on this computer: what runs, with what.
-		ui.show(function(): boolean
+		ds.Reveal { open = function(): boolean
 			return custom() and form_kind:get() == "local"
 		end, ui.column {
 			w_full = true,
@@ -1324,17 +1324,18 @@ local function form_dialog(): Node
 				w_full = true,
 			},
 			label_text(ui.t("settings.mcp.form.local_note")),
-		}),
+		} },
 		-- Where it's kept (signing in, more accounts and removing are the
 		-- server's card's, on the page).
-		ui.show(syncable, ds.Settings.Group {
-			ds.Settings.Row {
+		ds.Reveal {
+			open = syncable,
+			ds.Checkbox {
+				value = form_sync,
 				label = ui.t("settings.mcp.form.sync"),
 				description = ui.t("settings.mcp.form.sync_description"),
-				control = ds.Switch { value = form_sync, label = ui.t("settings.mcp.form.sync") },
 			},
-		}),
-		ui.show(function(): boolean
+		},
+		ds.Reveal { open = function(): boolean
 			return form_error:get() ~= ""
 		end, ui.text {
 			function(): string
@@ -1344,7 +1345,7 @@ local function form_dialog(): Node
 			line_height = "$font.line.sm",
 			color = "$nia.tone.danger.ink",
 			wrap = true,
-		}),
+		} },
 	}
 end
 

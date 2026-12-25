@@ -58,7 +58,6 @@ pub mod reason {
     pub const TAMPERED: &str = "tampered";
     pub const BAD_SIGNATURE: &str = "bad_signature";
     pub const TOO_BIG: &str = "too_big";
-    pub const BAD_FILE: &str = "bad_file";
     /// `git` isn't installed (or can't be run) on the device.
     pub const GIT_MISSING: &str = "git_missing";
     pub const GIT_TIMEOUT: &str = "git_timeout";
@@ -475,10 +474,13 @@ pub fn origin(link: &str, git_ref: Option<&str>, path: Option<&str>) -> Result<O
 }
 
 fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .https_only(!cfg!(test))
-        .user_agent("Nia")
+        .user_agent("Nia");
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }

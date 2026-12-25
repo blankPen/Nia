@@ -1305,6 +1305,8 @@ return ui.component(function(props: Props): Node
 	local panel = Menu.panel {
 		-- (Named for tests.)
 		class = "dropdown-panel",
+		-- (Never see-through as it opens: it settles into place only.)
+		motion = { fade = false },
 		open = open,
 		anchor = trigger,
 		placement = props.placement or { side = "bottom", align = "start", offset = 6 },

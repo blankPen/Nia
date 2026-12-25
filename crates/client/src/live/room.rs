@@ -375,7 +375,7 @@ impl CheckpointFetcher for ChatHttp {
                     .http(nia_sync::budget::Priority::Interactive)
                     .await?;
                 let token = bearer.get().await?;
-                let mut request = crate::auth::http()
+                let mut request = crate::auth::http_for(&url)
                     .get(&url)
                     .bearer_auth(&token)
                     .timeout(Duration::from_secs(300));
@@ -438,7 +438,7 @@ impl ChatHttp {
                 .http(nia_sync::budget::Priority::Interactive)
                 .await?;
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = crate::auth::http_for(&url)
                 .get(url)
                 .bearer_auth(token)
                 .timeout(Duration::from_secs(120))
@@ -481,7 +481,7 @@ impl ChatTransport for ChatHttp {
                 .http(nia_sync::budget::Priority::Interactive)
                 .await?;
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = crate::auth::http_for(&url)
                 .post(url)
                 .bearer_auth(token)
                 .body(bytes)
@@ -506,7 +506,7 @@ impl ChatTransport for ChatHttp {
                 .http(nia_sync::budget::Priority::Interactive)
                 .await?;
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = crate::auth::http_for(&url)
                 .get(url)
                 .bearer_auth(token)
                 .timeout(Duration::from_secs(30))

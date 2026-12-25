@@ -19,20 +19,24 @@ custom `nextSession` / `prevSession` bindings retain their stored keys.
 
 ## Automated checks
 
-`cargo test --locked -p nia-ui --lib -- --test-threads=1`
+The rules live in `apps/zgx/ui/screens/shell/keymap.luau`
+(`shell.next_session` / `shell.previous_session`, Ctrl+Tab and
+Ctrl+Shift+Tab). Luau tests render the production shell and dispatch configured
+keys without starting an engine:
 
-The `shell::navigation_tests` suite renders production pane components and
-dispatches real configured keystrokes without starting an engine. It covers
-repeated cycling, reordering, side-chat and diff focus, tab closure, empty
-panes, stale entries, per-session tabs, hiding/reopening, expansion, custom
-bindings, modal/picker guards, browser focus, and both terminal locations.
-`shell::navigation_focus::tests` exercises a real input's mouse-down blur.
-`browser::model::native_shortcut_tests` checks native Tab/BackTab normalization.
-Existing shortcut, recording, focus-recovery and tab-mouse tests remain applicable.
+```sh
+scripts/dev.sh ui 'keymap'
+scripts/dev.sh ui 'session tabs'
+scripts/dev.sh ui 'shortcuts'
+```
+
+`keymap.test.luau` covers binding resolution and modal/picker guards;
+`session_tabs.test.luau` covers pane/tab focus and cycling; `shortcuts_settings.test.luau`
+covers rebinding.
 
 ## Native desktop checks
 
-These are manual checks; headless GPUI tests do not validate native OS event delivery.
+These are manual checks; the zgx test host does not deliver native OS events.
 Run on macOS, Linux (X11 and Wayland), and Windows with a real session:
 
 1. Open a side chat, a diff, a file editor, a terminal, and (where supported) a

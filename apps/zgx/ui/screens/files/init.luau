@@ -190,7 +190,7 @@ local function notice(w: Workspace): Node
 		hook = "files.notice",
 		w_full = true,
 		shrink = 0,
-		ui.show(function(): boolean
+		ds.Reveal { open = function(): boolean
 			local p = w.problem:get()
 			return p ~= nil and p.retry == true
 		end, ds.Banner {
@@ -212,11 +212,11 @@ local function notice(w: Workspace): Node
 					end,
 				},
 			},
-		}),
-		ui.show(function(): boolean
+		} },
+		ds.Reveal { open = function(): boolean
 			local p = w.problem:get()
 			return p ~= nil and p.retry ~= true
-		end, ds.Banner { edge = true, tone = "warning", title = title, body = body, on_dismiss = dismiss }),
+		end, ds.Banner { edge = true, tone = "warning", title = title, body = body, on_dismiss = dismiss } },
 	}
 end
 

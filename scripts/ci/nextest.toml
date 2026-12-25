@@ -5,13 +5,10 @@
 # pass-on-retry as FLAKY, so it stays visible in the log. Remove an override once
 # its test is fixed.
 
-# nia-harness `opencode::mcp_injection_tests::mcp_injection_reaches_isolated_server_processes`
-# starts `node` fixture scripts and `binary_version` gives each `--version` probe 2 s;
-# on a loaded 4-core runner the probe occasionally times out ("cannot determine
-# opencode version for MCP configuration").
-[[profile.default.overrides]]
-filter = 'package(nia-harness) & test(mcp_injection_reaches_isolated_server_processes)'
-retries = 2
+# No retry overrides: the retry that hid a real flake here
+# (`mcp_injection_reaches_isolated_server_processes`: a 5 s node start budget
+# and a 2 s `--version` probe on a loaded runner) is gone; the test now allows
+# 30 s to start, and opencode's version probe retries past the shared cache.
 
 # preview `discovery` tests bind the fixed port 7331 and serialize with a mutex,
 # which does nothing when every test is its own process (nextest): one at a time.
@@ -43,3 +40,9 @@ not (
       | test(=authentication_callbacks_receive_no_discovery_connections)))
 )
 '''
+
+# The same fixed-port serialisation for the `ci` profile: overrides are per
+# profile, not inherited from `default`.
+[[profile.ci.overrides]]
+filter = 'binary_id(nia-preview::discovery)'
+test-group = 'preview-discovery'

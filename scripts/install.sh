@@ -16,8 +16,7 @@ set -eu
 
 # Where the release artifacts live: the latest release's asset downloads.
 # Overridable with NIA_BASE_URL, for a mirror or a self-hosted release feed.
-# ZERON_BASE_URL is the upstream's name for the same thing, still honoured.
-BASE="${NIA_BASE_URL:-${ZERON_BASE_URL:-https://github.com/blankPen/Nia/releases/latest/download}}"
+BASE="${NIA_BASE_URL:-https://github.com/blankPen/Nia/releases/latest/download}"
 
 # --- platform ---------------------------------------------------------------
 os="$(uname -s)"

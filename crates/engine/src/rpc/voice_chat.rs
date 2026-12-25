@@ -9,7 +9,12 @@ use nia_proto::voice::{ORCHESTRATOR_CHAT_PREFIX, ORCHESTRATOR_CHAT_TITLE, VoiceR
 use nia_proto::{Chat, SessionStatus};
 
 /// Transcript entries after which the next call starts a new segment.
+/// Shrunk under `cfg(test)`: the test writes this many entries through
+/// `write_user_message`, and a thousand of them took ~16 s in a debug build.
+#[cfg(not(test))]
 pub(super) const ROTATE_AFTER: usize = 1000;
+#[cfg(test)]
+pub(super) const ROTATE_AFTER: usize = 16;
 
 /// This device's current orchestrator chat: its newest one, if any.
 fn current<'a>(chats: &'a [Chat], device: &str) -> Option<&'a Chat> {

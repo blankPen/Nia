@@ -24,6 +24,21 @@ use nia_proto::{
     SteeringMode, UserInputAnswer, UserInputQuestion,
 };
 
+/// Whether `url` points at this machine. A system/env proxy must never carry
+/// loopback traffic (reqwest's proxy support has no loopback exemption).
+pub(crate) fn is_loopback_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host.eq_ignore_ascii_case("localhost"),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessError {
     #[error("harness binary not found: {0}")]

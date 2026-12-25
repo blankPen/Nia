@@ -5,6 +5,7 @@
 //! ├── SOUL.md              # persona and rules — the only truth about them
 //! ├── MEMORY.md            # one fact per line, newest first
 //! ├── AGENTS.md            # what each of these files is for
+//! ├── worker.md            # the workflow a worker follows for this Bot's tickets
 //! ├── memory/
 //! │   ├── <topic>.md       # longer notes, one file per topic
 //! │   ├── archive.md       # lines that fell out of MEMORY.md (reserved, not written yet)
@@ -31,9 +32,6 @@ use chrono::{DateTime, Utc};
 /// How long a `MEMORY.md` line may get before it is refused. Short facts are
 /// what makes the file useful; a paragraph belongs in `memory/<topic>.md`.
 pub const MAX_MEMORY_LINE_CHARS: usize = 500;
-
-/// How many topic files a Bot may have.
-pub const MAX_MEMORY_TOPICS: usize = 100;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
@@ -69,7 +67,7 @@ pub struct MemoryLine {
     /// `YYYY-MM-DD`.
     pub at: String,
     pub text: String,
-    /// `tool` | `owner` | `ticket:tk-12` | …
+    /// `tool` | `owner` | `ticket:NIA-12` | …
     pub source: String,
     /// The `memory/<topic>.md` file the line lives in, when it isn't in
     /// `MEMORY.md`.
@@ -167,6 +165,20 @@ pub fn agent_guide_template() -> String {
     include_str!("../templates/AGENTS.md").to_string()
 }
 
+/// The workflow a worker follows for one of this Bot's tickets: how to talk to
+/// the Bot, how to verify work, and what a PR has to contain.
+///
+/// The dispatch packet points at this file by absolute path instead of
+/// inlining it, so a person can adjust the workflow per Bot and a worker
+/// reads it only when it starts a ticket.
+///
+/// The body lives as a plain file — [`include_str!`] bakes it into the binary
+/// while keeping it editable and reviewable as Markdown — at
+/// `crates/bot/templates/worker.md`.
+pub fn worker_guide_template() -> String {
+    include_str!("../templates/worker.md").to_string()
+}
+
 /// The guide to the tools a Bot has: the Bot-specific ones and the general
 /// ones it needs to look after a worker.
 ///
@@ -233,6 +245,11 @@ impl BotFiles {
         self.root.join("AGENTS.md")
     }
 
+    /// The workflow guide a worker reads when it is dispatched a ticket.
+    pub fn worker_guide_path(&self) -> PathBuf {
+        self.root.join("worker.md")
+    }
+
     /// The tool guide: the skill a Bot reads when it is about to open a
     /// ticket or look after a worker. It is written in two places because
     /// harnesses look for skills in different places — `.agents/skills` is
@@ -271,14 +288,15 @@ impl BotFiles {
         self.write_bot_guide()
     }
 
-    /// Write `AGENTS.md` and the tool guide, if they are not there yet, and
-    /// drop the manuals this one replaced.
+    /// Write `AGENTS.md`, `worker.md` and the tool guide, if they are not
+    /// there yet, and drop the manuals this one replaced.
     ///
     /// Bots created before the guides existed have no file for the prompt to
     /// point at, so this heals them on the next look.
     pub fn write_bot_guide(&self) -> Result<()> {
         for path in [
             self.agent_guide_path(),
+            self.worker_guide_path(),
             self.skill_path(),
             self.claude_skill_path(),
         ] {
@@ -286,20 +304,24 @@ impl BotFiles {
                 std::fs::create_dir_all(dir).map_err(io_error("create", dir))?;
             }
             if path.exists() {
-                // Refresh only the exact, unedited pre-frontdesk skill.
-                // People may customize either copy independently.
+                // `AGENTS.md` is regenerated so its file table stays current.
+                // Otherwise refresh only the exact, unedited pre-frontdesk
+                // skill; `worker.md` and customized skills are left alone.
                 use sha2::{Digest, Sha256};
                 const OLD_GUIDE: &str =
                     "38115f6747bb8bc7e82ce4925c055ff87613c5b407261711f071d9f27eb3bd38";
-                if path == self.agent_guide_path()
-                    || !std::fs::read(&path)
-                        .is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == OLD_GUIDE)
-                {
+                let is_old_skill = (path == self.skill_path()
+                    || path == self.claude_skill_path())
+                    && std::fs::read(&path)
+                        .is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == OLD_GUIDE);
+                if path != self.agent_guide_path() && !is_old_skill {
                     continue;
                 }
             }
             let body = if path == self.agent_guide_path() {
                 agent_guide_template()
+            } else if path == self.worker_guide_path() {
+                worker_guide_template()
             } else {
                 bot_guide_template()
             };
@@ -411,25 +433,6 @@ impl BotFiles {
         }
         self.write_atomic(&archive, archive_text.as_bytes())?;
         Ok(true)
-    }
-
-    /// The memory lines as they go into the prompt: the newest `limit` owner
-    /// facts, one per line.
-    pub fn memory_summary(&self, limit: usize) -> String {
-        let Ok(lines) = self.read_memory() else {
-            return String::new();
-        };
-        lines
-            .iter()
-            .take(limit)
-            .map(MemoryLine::to_markdown)
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    /// Read `memory/<topic>.md`, if it exists.
-    pub fn read_topic(&self, topic: &str) -> Result<String> {
-        std::fs::read_to_string(self.topic_path(topic)).map_err(io_error("read", &self.topic_path(topic)))
     }
 
     /// Append to `memory/<topic>.md`, creating it with a heading if needed.
@@ -675,6 +678,7 @@ mod tests {
         // The prompt points at these files, so they have to be there before
         // the Bot's first turn — and the skill in both places harnesses look.
         assert!(files.agent_guide_path().is_file());
+        assert!(files.worker_guide_path().is_file());
         assert!(files.skill_path().is_file());
         assert!(files.claude_skill_path().is_file());
         let guide = std::fs::read_to_string(files.skill_path()).unwrap();
@@ -683,6 +687,29 @@ mod tests {
         let agents = std::fs::read_to_string(files.agent_guide_path()).unwrap();
         assert!(agents.contains("SOUL.md"), "{agents}");
         assert!(agents.contains("MEMORY.md"), "{agents}");
+        assert!(agents.contains("worker.md"), "{agents}");
+        let worker = std::fs::read_to_string(files.worker_guide_path()).unwrap();
+        assert!(worker.contains("和 Bot 交互"), "{worker}");
+        assert!(worker.contains("PR"), "{worker}");
+    }
+
+    #[test]
+    fn a_personalized_worker_guide_is_preserved_on_refresh() {
+        let (_dir, files) = scratch();
+        std::fs::write(files.worker_guide_path(), "our custom worker flow").unwrap();
+        files.write_bot_guide().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(files.worker_guide_path()).unwrap(),
+            "our custom worker flow"
+        );
+    }
+
+    #[test]
+    fn an_older_bot_gets_a_worker_guide_on_heal() {
+        let (_dir, files) = scratch();
+        std::fs::remove_file(files.worker_guide_path()).unwrap();
+        files.write_bot_guide().unwrap();
+        assert!(files.worker_guide_path().is_file());
     }
 
     #[test]
@@ -790,7 +817,7 @@ mod tests {
         files
             .remember_in_topic("Deploy Steps", &line("先跑 scripts/release.sh"))
             .unwrap();
-        let text = files.read_topic("deploy-steps").unwrap();
+        let text = std::fs::read_to_string(files.topic_path("Deploy Steps")).unwrap();
         assert_eq!(text.matches("release.sh").count(), 1);
         assert_eq!(files.read_memory().unwrap().len(), 1);
     }
@@ -853,14 +880,4 @@ mod tests {
         files.remove().unwrap();
     }
 
-    #[test]
-    fn the_memory_summary_is_capped() {
-        let (_dir, files) = scratch();
-        for index in 0..5 {
-            files.remember(line(&format!("fact {index}"))).unwrap();
-        }
-        let summary = files.memory_summary(3);
-        assert_eq!(summary.lines().count(), 3);
-        assert!(summary.contains("fact 4"));
-    }
 }

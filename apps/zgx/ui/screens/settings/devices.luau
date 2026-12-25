@@ -1105,52 +1105,55 @@ function M.view(): Node
 				end,
 				on_click = relay_save,
 			},
+			-- (One field with its label over it: the refused word sits under
+			-- it where a field's error does, on a line already held for it,
+			-- so the dialog keeps its height as the answer arrives.)
 			ui.column {
 				w_full = true,
 				gap = "$space.3",
-				items = "center",
 				ds.TextField {
 					value = relay_edit,
-					name = ui.t("settings.relay.address"),
+					label = ui.t("settings.relay.address"),
 					placeholder = "https://relay.example.com",
 					w_full = true,
 					disabled = function(): boolean
 						return relay_busy:get()
 					end,
+					error = function(): string?
+						local word = relay_error:get()
+						if word == "" then
+							return nil
+						end
+						return ui.t("settings.relay.failed"):get()
+					end,
 					on_commit = function(text: string)
 						relay_edit:set(text)
 					end,
 				},
-				ui.show(function(): boolean
-					return relay_error:get() ~= ""
-				end, ui.column {
+				-- (The host's own word under the page's, on a line held for
+				-- it whether or not there is one: the refused answer does not
+				-- move the dialog's buttons.)
+				ui.row {
 					w_full = true,
-					gap = "$space.1",
-					items = "center",
+					min_h = "$font.line.sm",
 					ui.text {
 						function(): string
-							return ui.t("settings.relay.failed"):get()
+							local word = relay_error:get()
+							local title = ui.t("settings.relay.failed"):get()
+							return if word == "" or word == title then "" else word
 						end,
 						w_full = true,
-						align = "center",
-						text_size = "$font.size.sm",
-						line_height = "$font.line.sm",
-						weight = "$font.weight.medium",
-						color = "$nia.tone.danger.ink",
-						wrap = true,
-					},
-					ui.text {
-						function(): string
-							return relay_error:get()
-						end,
-						w_full = true,
-						align = "center",
 						text_size = "$font.size.sm",
 						line_height = "$font.line.sm",
 						color = "$nia.tone.danger.ink",
 						wrap = true,
+						opacity = function(): number
+							local word = relay_error:get()
+							local title = ui.t("settings.relay.failed"):get()
+							return if word == "" or word == title then 0 else 1
+						end,
 					},
-				}),
+				},
 			},
 		},
 		ds.Dialog {

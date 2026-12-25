@@ -207,12 +207,6 @@ fn default_channel() -> ChannelKind {
     ChannelKind::Feishu
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeliveryReceipt {
-    pub provider_message_id: Option<String>,
-    pub delivered_at: DateTime<Utc>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxItem {
     pub id: i64,

@@ -1,5 +1,10 @@
 # Remote sends, cold hosts, and mobile suspension
 
+> **Historical note:** an investigation against the retired Cloudflare edge
+> (`upstream 9e1a1115`, 2026-10-03). Some of its fixes still apply to chat2
+> delivery through the Node relay, but commands and suite names below (edge,
+> workerd, `nia-ui`) no longer exist. Treat it as background, not a runbook.
+
 Investigation base: upstream `9e1a1115` (2026-10-03).
 
 ## Report and probable cause

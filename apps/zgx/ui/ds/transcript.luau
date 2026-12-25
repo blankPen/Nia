@@ -32,12 +32,11 @@
 --
 -- Quoting:
 -- - A selection (one message or several; a code block, a tool's row) offers
---   Mention and Attach under its last line, clear of the text: above its
---   first line if the view has no room below, and at the view's foot if the
---   selection fills it. It goes on a scroll, or when the selection does. zgx
---   gives scripts no selection, so the host reads it (`read_selection`), each
---   time a press lets go in the list. Its context menu (ds/selection_menu)
---   offers the same two.
+--   Quote under its last line, clear of the text: above its first line if
+--   the view has no room below, and at the view's foot if the selection fills
+--   it. It goes on a scroll, or when the selection does. zgx gives scripts no
+--   selection, so the host reads it (`read_selection`), each time a press lets
+--   go in the list. Its context menu (ds/selection_menu) offers the same.
 --
 -- `Transcript { messages = state, offset = state }`; `latest()`
 -- goes to the end (a person sending goes there too, whatever they were
@@ -134,9 +133,8 @@ export type Props = {
 	-- growing writes here, a small state, rather than into the whole list
 	-- on every word; its message takes the text once it's done.
 	draft: State<Draft>?,
-	-- What a selection's Mention and Attach do with it. With neither, a
-	-- selection offers nothing.
-	on_mention: ((q: Quote.Quote) -> ())?,
+	-- What a selection's Quote does with it. Without it, a selection offers
+	-- nothing.
 	on_attach: ((q: Quote.Quote) -> ())?,
 	-- A prompt that wasn't delivered, sent again (by its id).
 	on_retry: ((id: string) -> ())?,
@@ -2159,19 +2157,57 @@ local function Transcript(props: Props): Node
 		el:scroll_to_row(index, { align = "start" })
 		local back = { id = at.id, dy = at.dy }
 		returning = back
-		local function correct()
-			if returning ~= back then
-				return
+		-- The first corrections stay at the original 16 / 48 / 80 ms beats.
+		-- A place whose row never lays out (a relaunch whose saved rows aren't
+		-- this mount's) is let go at 80 ms as before. A laid-out row is
+		-- tracked past 80 while later-measuring rows above still move it,
+		-- until the offset has rested; the old fixed 80 ms gave up early on
+		-- a slow runner and left the view a message over.
+		local quiet_since = ui.now()
+		local ever_laid_out = false
+		local function touch()
+			local before = offset:peek()
+			local laid_out = put_back(at.id)
+			if laid_out then
+				ever_laid_out = true
+				if math.abs(offset:peek() - before) >= 0.5 then
+					quiet_since = ui.now()
+				end
 			end
-			put_back(at.id)
+		end
+		local function correct()
+			if returning == back then
+				touch()
+			end
 		end
 		ui.after(16, correct)
 		ui.after(48, correct)
-		ui.after(80, function()
-			if returning == back then
+		local function rest()
+			if returning ~= back then
+				return
+			end
+			if ui.now() - quiet_since >= 160 then
 				placing:set(false)
 				returning = nil
+				return
 			end
+			ui.after(48, function()
+				if returning == back then
+					touch()
+					rest()
+				end
+			end)
+		end
+		ui.after(80, function()
+			if returning ~= back then
+				return
+			end
+			if not ever_laid_out then
+				placing:set(false)
+				returning = nil
+				return
+			end
+			rest()
 		end)
 		return true
 	end
@@ -2300,8 +2336,12 @@ local function Transcript(props: Props): Node
 		-- had picked is theirs no longer.)
 		picked:set(nil)
 		-- (Taken somewhere of their own: a place still to come back to is
-		-- let go.)
+		-- let go, and so is a restore still settling.)
 		waiting = nil
+		if returning then
+			returning = nil
+			placing:set(false)
+		end
 		-- A send's glide under way (or its prompt still to land, a steer's):
 		-- the scroll is theirs, so the glide stops where it is rather than
 		-- pulling the view back to the end. The old reply keeps the room it
@@ -2557,15 +2597,6 @@ local function Transcript(props: Props): Node
 		spot:set(nil)
 		local q = quote_of(s)
 		local out: { any } = {}
-		if props.on_mention then
-			table.insert(out, {
-				label = locale.s("ds.transcript.mention"),
-				icon = "chat-round-line",
-				on_select = function()
-					take(props.on_mention, q)
-				end,
-			})
-		end
 		if props.on_attach then
 			table.insert(out, {
 				label = locale.s("ds.transcript.attach"),
@@ -2645,7 +2676,6 @@ local function Transcript(props: Props): Node
 			items = "center",
 			shadow = "$shadow.md",
 			selectable = false,
-			word(locale.t("ds.transcript.mention"), locale.t("ds.transcript.mention_hint"), props.on_mention),
 			word(locale.t("ds.transcript.attach"), locale.t("ds.transcript.attach_hint"), props.on_attach),
 		}
 		control.contain(glass.style(bar, "menu"), { radius = "$radius.full", inset = "$nia.space.hair", border = 1 })
@@ -3081,7 +3111,7 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				h_full = true,
 				more = offers,
-				on_release = if props.on_mention or props.on_attach
+				on_release = if props.on_attach
 					then function()
 						-- (A turn on: the release ends the gesture first.)
 						ui.after(0, settle)
@@ -3146,8 +3176,8 @@ local function Transcript(props: Props): Node
 			top = 0,
 			bottom = 0,
 			pointer_events = "none",
-			enter = { opacity = { 0, 1 }, y = { 4, 0 }, duration = 140, ease = "outQuad" },
-			exit = { opacity = 0, duration = 90 },
+			enter = motion.transition { opacity = { 0, 1 }, y = { 4, 0 }, duration = 160, ease = motion.ENTER_EASE },
+			exit = motion.transition { opacity = 0, duration = 90 },
 		}),
 		-- Away from the end: the way back, over the list's foot.
 		ui.row {
@@ -3211,8 +3241,8 @@ local function Transcript(props: Props): Node
 				pill[3] = Icon { name = "arrow-down", size = 14 }
 				return ui.button(pill)
 			end, {
-				enter = { opacity = { 0, 1 }, y = { 8, 0 }, duration = 180, ease = "outQuad" },
-				exit = { opacity = 0, y = 8, duration = 120 },
+				enter = motion.transition { opacity = { 0, 1 }, y = { 8, 0 }, duration = 200, ease = motion.ENTER_EASE },
+				exit = motion.transition { opacity = 0, y = 8, duration = motion.EXIT_MS },
 			}),
 		},
 	}

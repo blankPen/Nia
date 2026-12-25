@@ -1,5 +1,8 @@
 # Cursor steering and recent-message retention audit
 
+> **Note (2026-12-25):** kept as investigation background; the current Cursor SDK pin is in `crates/harness/src/cursor/mod.rs` (`CURSOR_SDK_PIN`), and the adapter still runs through `crates/harness/src/cursor/shim.mjs`.
+
+
 This follow-up to PR #454 uses the production engine, production Cursor adapter,
 SDK 1.0.31, and authenticated `muse-spark-1.3` sessions. Test conversations and
 workspaces are disposable. No real user's conversation is resumed or modified.
