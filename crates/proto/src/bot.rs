@@ -569,6 +569,11 @@ pub struct TicketSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_chat_id: Option<String>,
     pub updated_at: DateTime<Utc>,
+    /// Source device for a ticket synced from another device; `None` = this
+    /// device's own ledger. A synced ticket is read-only here: its ledger
+    /// and worker live on the device that owns the Bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 /// An item in the inbox: something waiting on a person.

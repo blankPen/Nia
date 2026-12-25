@@ -5157,7 +5157,6 @@ impl RpcService for EngineRpc {
                 let bot_id = own.or(asked);
                 let tickets = self
                     .bot_host()?
-                    .store()
                     .ticket_summaries(bot_id.as_deref())
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&serde_json::json!(tickets))
