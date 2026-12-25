@@ -148,7 +148,10 @@ async fn relay(hold: Hold) -> Relay {
 }
 
 async fn until(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    // Under the full nextest run many relays and hosts share the machine; a
+    // handoff that takes ~2.4 s alone can pass five seconds under that load.
+    // Keep waiting rather than turning scheduler contention into a failure.
+    tokio::time::timeout(Duration::from_secs(20), async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

@@ -347,7 +347,12 @@ impl CheckoutDiffSync {
                 workspace: workspace.clone(),
                 device_id: device_id.to_string(),
                 edge,
-                http: reqwest::Client::new(),
+                http: {
+                    let builder = reqwest::Client::builder();
+                    #[cfg(test)]
+                    let builder = builder.no_proxy();
+                    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+                },
                 entries: Mutex::new(HashMap::new()),
                 reconcile_gate: tokio::sync::Mutex::new(()),
                 capture_gate: tokio::sync::Mutex::new(()),

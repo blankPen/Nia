@@ -185,7 +185,7 @@ async fn store_uploads(inner: &Arc<ClientInner>, send: &HeldSend) -> Result<bool
         };
         let key = inner.credentials.group_key_source();
         let stored =
-            attachment_store::put(crate::auth::http(), &url, &token, key.as_deref(), bytes, progress)
+            attachment_store::put(crate::auth::http_for(&url), &url, &token, key.as_deref(), bytes, progress)
                 .await;
         if let Some(core) = &core {
             core.set_transfer_progress(None);
@@ -270,7 +270,7 @@ fn forget(inner: &Arc<ClientInner>, send: &HeldSend) {
         };
         for upload in &send.payload.uploads {
             let url = attachment_store::blob_url(&edge, &send.chat_id, &upload.upload_id);
-            if let Err(err) = attachment_store::delete(crate::auth::http(), &url, &token).await {
+            if let Err(err) = attachment_store::delete(crate::auth::http_for(&url), &url, &token).await {
                 tracing::warn!(send = %send.id, %err, "removed send's file not deleted");
             }
         }

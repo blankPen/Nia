@@ -2159,19 +2159,57 @@ local function Transcript(props: Props): Node
 		el:scroll_to_row(index, { align = "start" })
 		local back = { id = at.id, dy = at.dy }
 		returning = back
-		local function correct()
-			if returning ~= back then
-				return
+		-- The first corrections stay at the original 16 / 48 / 80 ms beats.
+		-- A place whose row never lays out (a relaunch whose saved rows aren't
+		-- this mount's) is let go at 80 ms as before. A laid-out row is
+		-- tracked past 80 while later-measuring rows above still move it,
+		-- until the offset has rested; the old fixed 80 ms gave up early on
+		-- a slow runner and left the view a message over.
+		local quiet_since = ui.now()
+		local ever_laid_out = false
+		local function touch()
+			local before = offset:peek()
+			local laid_out = put_back(at.id)
+			if laid_out then
+				ever_laid_out = true
+				if math.abs(offset:peek() - before) >= 0.5 then
+					quiet_since = ui.now()
+				end
 			end
-			put_back(at.id)
+		end
+		local function correct()
+			if returning == back then
+				touch()
+			end
 		end
 		ui.after(16, correct)
 		ui.after(48, correct)
-		ui.after(80, function()
-			if returning == back then
+		local function rest()
+			if returning ~= back then
+				return
+			end
+			if ui.now() - quiet_since >= 160 then
 				placing:set(false)
 				returning = nil
+				return
 			end
+			ui.after(48, function()
+				if returning == back then
+					touch()
+					rest()
+				end
+			end)
+		end
+		ui.after(80, function()
+			if returning ~= back then
+				return
+			end
+			if not ever_laid_out then
+				placing:set(false)
+				returning = nil
+				return
+			end
+			rest()
 		end)
 		return true
 	end
@@ -2300,8 +2338,12 @@ local function Transcript(props: Props): Node
 		-- had picked is theirs no longer.)
 		picked:set(nil)
 		-- (Taken somewhere of their own: a place still to come back to is
-		-- let go.)
+		-- let go, and so is a restore still settling.)
 		waiting = nil
+		if returning then
+			returning = nil
+			placing:set(false)
+		end
 		-- A send's glide under way (or its prompt still to land, a steer's):
 		-- the scroll is theirs, so the glide stops where it is rather than
 		-- pulling the view back to the end. The old reply keeps the room it

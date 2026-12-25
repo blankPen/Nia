@@ -976,8 +976,10 @@ impl AgentAccounts {
             }
         }
         let pins = pins::PinState::load(&config.root_dir().join(pins::PINS_FILE));
-        let http = reqwest::Client::builder()
-            .timeout(HTTP_TIMEOUT)
+        let builder = reqwest::Client::builder().timeout(HTTP_TIMEOUT);
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let http = builder
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         // Last known usage from the previous run — a missing or torn file is
@@ -7493,6 +7495,39 @@ mod login_tests {
         );
     }
 
+    /// Read one HTTP request off `socket` whole: headers and the
+    /// `Content-Length` body. A single `read` may return only the headers (or
+    /// part of the request line), which made tests flaky whenever the client
+    /// wrote header and body separately.
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let (head_end, length) = loop {
+            let n = socket.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                return raw;
+            }
+            raw.extend_from_slice(&chunk[..n]);
+            if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                break (end + 4, length);
+            }
+        };
+        while raw.len() < head_end + length {
+            let n = socket.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..n]);
+        }
+        raw
+    }
+
     /// A stand-in for Anthropic's token endpoint: accepts one code and
     /// replies with a token set naming the account.
     async fn token_server() -> (String, tokio::task::JoinHandle<()>) {
@@ -7502,9 +7537,7 @@ mod login_tests {
         let url = format!("http://{}/token", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
-                let mut request = vec![0u8; 16 * 1024];
-                let n = socket.read(&mut request).await.unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..n]).to_string();
+                let request = String::from_utf8_lossy(&read_http_request(&mut socket).await).to_string();
                 let leaky = request.contains("\"code\":\"leaky-code\"");
                 let body = if request.contains("\"code\":\"good-code\"")
                     && request.contains("\"redirect_uri\":\"http://localhost:")
@@ -7676,8 +7709,7 @@ mod login_tests {
         let counter = hits.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
-                let mut request = vec![0u8; 16 * 1024];
-                let _ = socket.read(&mut request).await;
+                let request = read_http_request(&mut socket).await;
                 // (A preview scan elsewhere in the test process probes every
                 // local listener with `HEAD /`: not counted.)
                 if !request.starts_with(b"HEAD ") {

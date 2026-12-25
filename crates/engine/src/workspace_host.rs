@@ -89,8 +89,13 @@ fn relay_probe_every(quiet_ms: i64) -> std::time::Duration {
 
 /// Per-request timeout for a relay-status probe.
 const RELAY_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-/// Debounce window for local snapshot saves after a change.
+/// Debounce window for local snapshot saves after a change. Shrunk under
+/// `cfg(test)`: tests wait this window out (and poll for the save), so the
+/// production second added up to more than half a minute across the suite.
+#[cfg(not(test))]
 const SNAPSHOT_DEBOUNCE_MS: u64 = 1_000;
+#[cfg(test)]
+const SNAPSHOT_DEBOUNCE_MS: u64 = 150;
 /// Snapshot debounce when only the server's rows changed. Those come back
 /// from the room after a restart (the snapshot's server seq backfills them),
 /// so a save per remote frame bought nothing: on a 5-device account the
@@ -256,6 +261,12 @@ struct WorkspaceHostInner {
     snapshot_saves: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     whole_saves: std::sync::atomic::AtomicUsize,
+    /// Compaction thresholds in milliseconds; tests that stream changes can
+    /// raise them so compaction does not depend on how loaded the runner is.
+    #[cfg(test)]
+    compact_when_quiet_ms: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    compact_at_most_every_ms: std::sync::atomic::AtomicU64,
 }
 
 /// The registry's last whole save in this process, and the row deltas saved
@@ -276,10 +287,14 @@ const REGISTRY_DELTA_ROWS: usize = 512;
 /// this long, and at the latest this long after the oldest of them: a build
 /// without row deltas (a downgrade after a crash) reads the whole save alone,
 /// so what it can miss stays bounded in time.
-const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 30 });
-const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 5 } else { 300 });
+#[cfg(not(test))]
+const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
+#[cfg(not(test))]
+const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+#[cfg(test)]
+const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration = std::time::Duration::from_millis(800);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PublishedVersions {
@@ -483,6 +498,14 @@ impl WorkspaceHost {
                 snapshot_saves: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 whole_saves: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                compact_when_quiet_ms: std::sync::atomic::AtomicU64::new(
+                    REGISTRY_COMPACT_WHEN_QUIET.as_millis() as u64,
+                ),
+                #[cfg(test)]
+                compact_at_most_every_ms: std::sync::atomic::AtomicU64::new(
+                    REGISTRY_COMPACT_AT_MOST_EVERY.as_millis() as u64,
+                ),
             }),
         };
         // Persist immediately: after this boot the migration source is never
@@ -1650,6 +1673,32 @@ impl WorkspaceHost {
 }
 
 impl WorkspaceHostInner {
+    fn compact_timings(&self) -> (std::time::Duration, std::time::Duration) {
+        #[cfg(test)]
+        {
+            (
+                std::time::Duration::from_millis(
+                    self.compact_when_quiet_ms.load(Ordering::Relaxed),
+                ),
+                std::time::Duration::from_millis(
+                    self.compact_at_most_every_ms.load(Ordering::Relaxed),
+                ),
+            )
+        }
+        #[cfg(not(test))]
+        {
+            (REGISTRY_COMPACT_WHEN_QUIET, REGISTRY_COMPACT_AT_MOST_EVERY)
+        }
+    }
+
+    #[cfg(test)]
+    fn set_compact_timings(&self, quiet: std::time::Duration, at_most: std::time::Duration) {
+        self.compact_when_quiet_ms
+            .store(quiet.as_millis() as u64, Ordering::Relaxed);
+        self.compact_at_most_every_ms
+            .store(at_most.as_millis() as u64, Ordering::Relaxed);
+    }
+
     fn bump_changed(&self) {
         self.changed_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
@@ -1992,6 +2041,14 @@ impl WorkspaceHostInner {
         // Keep export and disk write serialized: an older background snapshot
         // must not overwrite an acknowledged migration's durable snapshot.
         let mut base = lock(&self.registry_base);
+        // A debounce timer left over from before an explicit flush still
+        // wakes; with nothing owed it must not append an empty delta.
+        if !compact
+            && !self.local_unsaved.load(Ordering::Acquire)
+            && !lock(&self.reg).has_unsaved_changes()
+        {
+            return Ok(0);
+        }
         // Cleared before the export: a write after this point is a new one.
         let had_local = self.local_unsaved.swap(false, Ordering::AcqRel);
         let failed = |error: nia_sync::StoreError| {
@@ -2138,7 +2195,10 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
     // On the beat grid (`nia_sync::wake`): it wakes with the sockets' pings.
     let mut tick =
         nia_sync::wake::beat_interval(std::time::Duration::from_millis(RELAY_PROBE_INTERVAL_MS));
-    let client = reqwest::Client::new();
+    let builder = reqwest::Client::builder();
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    let client = builder.build().unwrap_or_else(|_| reqwest::Client::new());
     // When each device was last probed (epoch ms).
     let mut probed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     loop {
@@ -2245,8 +2305,10 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
     let mut oldest_delta: Option<tokio::time::Instant> = None;
     loop {
         let sleep_until = save_deadline.unwrap_or_else(tokio::time::Instant::now);
-        let compact_at = oldest_delta.map(|oldest| {
-            (last_change + REGISTRY_COMPACT_WHEN_QUIET).min(oldest + REGISTRY_COMPACT_AT_MOST_EVERY)
+        let compact_at = oldest_delta.and_then(|oldest| {
+            let inner = weak.upgrade()?;
+            let (quiet, at_most) = inner.compact_timings();
+            Some((last_change + quiet).min(oldest + at_most))
         });
         tokio::select! {
             changed = changed_rx.changed() => {
@@ -2335,7 +2397,12 @@ impl WsDerivedRegistryTransport {
     fn new(url: Arc<dyn nia_sync::UrlProvider>) -> Self {
         Self {
             url,
-            client: reqwest::Client::new(),
+            client: {
+                let builder = reqwest::Client::builder();
+                #[cfg(test)]
+                let builder = builder.no_proxy();
+                builder.build().unwrap_or_else(|_| reqwest::Client::new())
+            },
         }
     }
 
@@ -2443,6 +2510,20 @@ impl nia_sync::RegistryTransport for WsDerivedRegistryTransport {
 #[cfg(test)]
 mod tests {
 
+    /// Poll for a condition a background save/task reaches on the (shrunk)
+    /// test timings. A timeout instead of a fixed sleep: fast when idle,
+    /// forgiving on a loaded machine.
+    async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if done() {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+
     #[test]
     fn relay_probes_slow_down_with_how_long_a_device_has_been_gone() {
         let minute = 60_000;
@@ -2546,28 +2627,28 @@ mod tests {
             let store = DocsStore::open(dir.path()).unwrap();
             load_registry(&store, "test-device").unwrap().unwrap().read_all().unwrap()
         };
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        // Let boot's own writes settle.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
 
         // A server change arrives first and starts its long debounce.
         host.inner.bump_changed();
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         host.create_space("kept", "test-device", "/project", None, false).unwrap();
-        // Server changes keep coming while the local write waits to save.
+        // Server changes keep coming while the local write waits to save;
+        // the local deadline still wins, so it reaches disk.
         for _ in 0..7 {
             host.inner.bump_changed();
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
-        let state = on_disk();
-        assert!(
-            state.spaces.iter().any(|space| space.id == "kept"),
-            "a local write was missing from disk 1.4 s later"
-        );
+        wait_for("the local write on disk", || {
+            on_disk().spaces.iter().any(|space| space.id == "kept")
+        })
+        .await;
         host.rename_space("kept", Some("Renamed")).unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
-        assert_eq!(
-            on_disk().spaces.iter().find(|space| space.id == "kept").unwrap().name.as_deref(),
-            Some("Renamed")
-        );
+        wait_for("the rename on disk", || {
+            on_disk().spaces.iter().find(|space| space.id == "kept").unwrap().name.as_deref()
+                == Some("Renamed")
+        })
+        .await;
     }
 
     /// Row deltas don't wait on disk indefinitely: once the registry has
@@ -2591,26 +2672,27 @@ mod tests {
             },
         )
         .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         host.create_space("space", "test-device", "/project", None, false).unwrap();
-        // The debounced save (1 s) writes a row delta...
-        tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
-        assert!(store.row_delta_stats(REGISTRY_DOC_ID).unwrap().0 > 0, "no row delta was written");
+        // The debounced save writes a row delta...
+        wait_for("the row delta", || store.row_delta_stats(REGISTRY_DOC_ID).unwrap().0 > 0)
+            .await;
         // ...and a quiet registry folds it into a whole save.
-        tokio::time::sleep(REGISTRY_COMPACT_WHEN_QUIET + std::time::Duration::from_millis(1_000)).await;
-        assert_eq!(store.row_delta_stats(REGISTRY_DOC_ID).unwrap(), (0, 0), "row deltas never folded in");
+        wait_for("the quiet compaction", || {
+            store.row_delta_stats(REGISTRY_DOC_ID).unwrap() == (0, 0)
+        })
+        .await;
         let loaded = load_registry(&store, "test-device").unwrap().unwrap();
         assert_eq!(loaded.read_spaces().unwrap()[0].id, "space");
         // A busy registry still folds them in at the latest bound.
         let whole = host.inner.whole_saves.load(std::sync::atomic::Ordering::Relaxed);
-        for i in 0..10 {
+        let mut i = 0;
+        while host.inner.whole_saves.load(std::sync::atomic::Ordering::Relaxed) <= whole {
+            assert!(i < 100, "a busy registry never folded its deltas");
             host.rename_space("space", Some(&format!("n{i}"))).unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            i += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(
-            host.inner.whole_saves.load(std::sync::atomic::Ordering::Relaxed) > whole,
-            "a busy registry never folded its deltas"
-        );
     }
 
     /// A steady stream of session-status changes (every agent turn writes
@@ -2637,6 +2719,12 @@ mod tests {
             },
         )
         .unwrap();
+        // Keep the streaming part from compacting mid-stream no matter how
+        // loaded the runner is; flush below still folds the deltas.
+        host.inner.set_compact_timings(
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(300),
+        );
         let session = |chat: &str, status| Session {
             last_completed_turn: None,
             last_turn_outcome: None,
@@ -2715,25 +2803,25 @@ mod tests {
         .unwrap();
         let saves = || host.inner.snapshot_saves.load(std::sync::atomic::Ordering::Relaxed);
         // Let boot's own writes settle.
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         host.flush();
         let base = saves();
 
         // A server frame applied (RegistryEvent::Applied): no local write.
         host.inner.bump_changed();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
-        assert_eq!(saves(), base, "a server-only change saved within the second");
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(saves(), base, "a server-only change saved on the local debounce");
 
-        // A local write: saved on the 1 s debounce, as before.
+        // A local write: saved on the local debounce.
         host.create_space("space", "test-device", "/project", None, false).unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
-        assert_eq!(saves(), base + 1, "a local write must save within the second");
+        wait_for("the local save", || saves() >= base + 1).await;
+        assert_eq!(saves(), base + 1, "a local write must save within the debounce");
 
         // A server change first, then a local write: the local deadline wins.
         host.inner.bump_changed();
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         host.rename_space("space", Some("Renamed")).unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        wait_for("the second local save", || saves() >= base + 2).await;
         assert_eq!(saves(), base + 2);
 
         // Shutdown flushes whatever the long debounce still holds.

@@ -491,14 +491,14 @@ impl HostedModels {
             None => (None, 0, None),
         };
         let client = url.as_ref().and_then(|_| {
-            reqwest::Client::builder()
+            let builder = reqwest::Client::builder()
                 .https_only(!insecure_for_tests)
                 // A redirect could leave our domain: none are followed.
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(TIMEOUT)
-                .user_agent(concat!("nia-engine/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .ok()
+                .user_agent(concat!("nia-engine/", env!("CARGO_PKG_VERSION")));
+            let builder = if insecure_for_tests { builder.no_proxy() } else { builder };
+            builder.build().ok()
         });
         Arc::new(Self {
             path,

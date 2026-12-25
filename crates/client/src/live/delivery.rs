@@ -104,8 +104,9 @@ async fn deliver(weak: std::sync::Weak<ClientInner>, chat: &str) {
         // arrives and default missing rows to chat2 (the born-chat race).
         let result = async {
             let token = inner.tokens.bearer().await?;
-            let response = crate::auth::http()
-                .post(super::urls::nudge(&live.edge, &row.device_id))
+            let url = super::urls::nudge(&live.edge, &row.device_id);
+            let response = crate::auth::http_for(&url)
+                .post(url)
                 .bearer_auth(token)
                 .json(&serde_json::json!({ "chatId": chat }))
                 .timeout(Duration::from_secs(10))

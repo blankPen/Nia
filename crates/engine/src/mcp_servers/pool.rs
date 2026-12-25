@@ -851,7 +851,7 @@ impl Drop for McpClientPool {
 
 impl McpClientPool {
     pub fn new(servers: &Arc<McpServers>) -> Arc<Self> {
-        let http = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             // Never leak credentials across origin redirects.
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 let same = attempt
@@ -866,7 +866,10 @@ impl McpClientPool {
             }))
             .connect_timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(120))
-            .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")));
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let http = builder
             .build()
             .map_err(|e| format!("failed to construct MCP pool HTTP client: {e}"));
 
@@ -5535,13 +5538,16 @@ done
         .await
         .unwrap();
 
-        for i in 0..5 {
-            let scope = chat_scope(&format!("broken-chat-{i}"));
-            let res = pool
-                .list_tools(&scope, Some("broken".into()), None, false)
-                .await;
-            assert!(res.is_err());
-        }
+        let scopes: Vec<_> = (0..5)
+            .map(|i| chat_scope(&format!("broken-chat-{i}")))
+            .collect();
+        let results = futures::future::join_all(
+            scopes
+                .iter()
+                .map(|scope| pool.list_tools(scope, Some("broken".into()), None, false)),
+        )
+        .await;
+        assert!(results.iter().all(Result::is_err));
         assert_eq!(
             pool.slot_counts(),
             (0, 0),
@@ -5964,9 +5970,35 @@ done
                 let init_count = init_count_srv.clone();
                 let expire_once = expire_once_srv.clone();
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 16384];
-                    let n = stream.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
+                    // Read the whole request (headers and Content-Length body):
+                    // a single read can stop after the headers, leaving the
+                    // JSON-RPC body empty and the reply stamped with id 1.
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 16384];
+                    let (head_end, length) = loop {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break (buf.len(), 0);
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                            let length = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            break (end + 4, length);
+                        }
+                    };
+                    while buf.len() < head_end + length {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let req = String::from_utf8_lossy(&buf);
                     let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
                     let msg: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     let id = msg.get("id").cloned().unwrap_or(json!(1));

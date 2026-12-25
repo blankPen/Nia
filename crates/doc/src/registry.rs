@@ -1513,6 +1513,28 @@ impl RegistryDoc {
         self.unsaved.clone()
     }
 
+    /// Whether a delta would carry anything. A retired save timer after an
+    /// explicit flush used to append an empty row delta for every wake; that
+    /// is a real store write (and counted as a delta) for no change.
+    pub fn has_unsaved_changes(&self) -> bool {
+        if !self.pending.is_empty() || !self.held.is_empty() {
+            return true;
+        }
+        match &self.unsaved {
+            None => true,
+            Some(rows) => {
+                if !rows.is_empty() {
+                    return true;
+                }
+                let plain = self
+                    .plain
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                !plain.versions.is_empty()
+            }
+        }
+    }
+
     /// A save written from a snapshot taken at `mark` recorded everything
     /// that was unsaved then. What was written after the snapshot is still
     /// owed, so the next save carries it.

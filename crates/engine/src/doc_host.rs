@@ -1549,14 +1549,19 @@ impl DocHost {
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
-                http: reqwest::Client::builder()
-                    .pool_max_idle_per_host(2)
-                    .pool_idle_timeout(std::time::Duration::from_secs(10))
-                    .connect_timeout(std::time::Duration::from_secs(15))
-                    .read_timeout(std::time::Duration::from_secs(30))
-                    .timeout(std::time::Duration::from_secs(30))
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new()),
+                http: {
+                    let builder = reqwest::Client::builder()
+                        .pool_max_idle_per_host(2)
+                        .pool_idle_timeout(std::time::Duration::from_secs(10))
+                        .connect_timeout(std::time::Duration::from_secs(15))
+                        .read_timeout(std::time::Duration::from_secs(30))
+                        .timeout(std::time::Duration::from_secs(30));
+                    #[cfg(test)]
+                    let builder = builder.no_proxy();
+                    builder
+                        .build()
+                        .unwrap_or_else(|_| reqwest::Client::new())
+                },
             }),
         };
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -8758,11 +8763,15 @@ mod publication_eviction_tests {
         assert_eq!(handle.doc().entries_cached(), 0, "an unwatched chat keeps no second copy");
         let doc = Arc::downgrade(&handle.doc_arc());
         drop(handle);
+        // Give the eviction LRU timestamps distinct milliseconds: opened in
+        // the same millisecond, a tie could evict another chat and leave
+        // "big" under the cap.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         for i in 0..WARM_DOC_CAP {
             host.open(&format!("other-{i}")).unwrap();
         }
         host.open("overflow").unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 host.evict_over_budget();
                 if !lock(&host.inner.handles).contains_key("big") && doc.upgrade().is_none() {
@@ -8805,6 +8814,9 @@ mod publication_eviction_tests {
         .await
         .unwrap();
         assert!(lock(&handle.chat2).as_ref().unwrap().stats().pending_pushes > 0);
+        // Keep its LRU timestamp older than the handles opened next even
+        // when the whole test fits in one millisecond.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         for i in 0..WARM_DOC_CAP {
             host.open(&format!("other-{i}")).unwrap();
         }

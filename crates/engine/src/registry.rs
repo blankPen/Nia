@@ -1702,7 +1702,13 @@ mod tests {
     /// nothing runnable behind a guard that thinks it is covered.
     #[test]
     fn detection_never_enables_the_mock() {
-        let registry = default_registry();
+        // Register the mock ourselves: a release build's default registry
+        // doesn't carry the rig at all, and this invariant must hold in both
+        // profiles (the release-profile suite caught it assuming debug).
+        let dir = tempfile::tempdir().unwrap();
+        let registry = HarnessRegistry::new();
+        registry.register(mock_harness());
+        registry.load_prefs(dir.path());
         let enabled = registry.enabled_set();
         assert!(!enabled.contains(&HarnessId::Mock), "{enabled:?}");
         let mock = registry

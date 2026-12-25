@@ -46,6 +46,34 @@ pub fn journal_chat(doc_id: &str) -> &str {
         .map_or(doc_id, |(chat, _)| chat)
 }
 
+// The last output this thread redacted, for chunk-by-chunk reads.
+//
+// A caller expanding a big output asks for chunk after chunk at increasing
+// offsets; each call used to redact the whole output again (redaction is
+// the expensive part — 23 full passes over 1 MiB for a 1 MiB output). The
+// journal hands back a fresh copy each time, so the output is compared by
+// value.
+thread_local! {
+    static REDACTED: std::cell::RefCell<Option<(String, String, Option<nia_doc::CommandTail>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn redacted_output(command: &str, output: &str) -> Option<nia_doc::CommandTail> {
+    REDACTED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((cached_command, cached_output, tail)) = cache.as_ref()
+            && cached_command.as_str() == command
+            && cached_output.as_str() == output
+        {
+            return tail.clone();
+        }
+        let tail =
+            nia_doc::command_output_end(command, output, usize::MAX, TOOL_OUTPUT_MAX_BYTES);
+        *cache = Some((command.to_owned(), output.to_owned(), tail.clone()));
+        tail
+    })
+}
+
 /// One chunk of the whole output of tool `tool_id` (bound by host
 /// `execution_key`) in `doc_id`, from byte `offset` of the redacted text.
 pub fn read(
@@ -77,9 +105,7 @@ pub fn read(
         Some(ToolOutputDecision::Suppressed) => return Err(ToolOutputError::NotACommand),
         None => return Err(ToolOutputError::NotAvailable),
     }
-    let whole = result.output.as_deref().and_then(|output| {
-        nia_doc::command_output_end(command, output, usize::MAX, TOOL_OUTPUT_MAX_BYTES)
-    });
+    let whole = result.output.as_deref().and_then(|output| redacted_output(command, output));
     let (text, lines, trimmed) = match whole {
         Some(end) => (end.text, end.lines, end.truncated),
         // It printed nothing: an empty, finished answer.

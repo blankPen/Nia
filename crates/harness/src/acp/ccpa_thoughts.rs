@@ -75,10 +75,17 @@ impl ThoughtsProxy {
         let base_url = format!("http://{addr}");
         let shutdown = CancellationToken::new();
         let (activity_tx, activity_rx) = watch::channel(0u64);
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .build()
-            .map_err(std::io::Error::other)?;
+        let builder = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30));
+        let builder = if fixed_upstream
+            .as_deref()
+            .is_some_and(crate::is_loopback_url)
+        {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        let client = builder.build().map_err(std::io::Error::other)?;
         let state = Arc::new(ProxyState {
             client,
             fixed_upstream: fixed_upstream.map(|u| u.trim_end_matches('/').to_owned()),
@@ -748,7 +755,10 @@ mod tests {
         let proxy = ThoughtsProxy::start_with_upstream(Some(format!("http://{upstream_addr}")))
             .await
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
 
         // 1. Normal thinking model receives includeThoughts=true and streams SSE back.
         let r1 = client

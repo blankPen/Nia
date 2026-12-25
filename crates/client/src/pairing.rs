@@ -1058,7 +1058,7 @@ pub async fn register_code(
     });
     run_pairing(async move {
         let response = send_pairing(
-            crate::auth::http()
+            crate::auth::http_for(&url)
                 .post(url.as_str())
                 .bearer_auth(token)
                 .json(&body),
@@ -1092,7 +1092,7 @@ pub async fn attest(relay_url: &str, device: &DeviceIdentity) -> Result<()> {
     });
     run_pairing(async move {
         let response = send_pairing(
-            crate::auth::http()
+            crate::auth::http_for(&url)
                 .post(url.as_str())
                 .bearer_auth(token)
                 .json(&body),
@@ -1128,7 +1128,7 @@ pub async fn join_group(
     });
     run_pairing(async move {
         let response = send_pairing(
-            crate::auth::http().post(url.as_str()).json(&body),
+            crate::auth::http_for(&url).post(url.as_str()).json(&body),
             &url,
             true,
         )
@@ -1152,7 +1152,7 @@ pub async fn set_name(relay_url: &str, device: &DeviceIdentity, name: &str) -> R
     let body = serde_json::json!({ "name": name });
     run_pairing(async move {
         let response = send_pairing(
-            crate::auth::http()
+            crate::auth::http_for(&url)
                 .post(url.as_str())
                 .bearer_auth(token)
                 .json(&body),
@@ -1190,7 +1190,7 @@ pub async fn peers(
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     run_pairing(async move {
         let response = send_pairing(
-            crate::auth::http().get(url.as_str()).bearer_auth(token),
+            crate::auth::http_for(&url).get(url.as_str()).bearer_auth(token),
             &url,
             true,
         )
@@ -1218,7 +1218,7 @@ pub async fn revoke(
     let body = serde_json::json!({ "device_id": target });
     run_pairing(async move {
         let response = send_pairing(
-            crate::auth::http()
+            crate::auth::http_for(&url)
                 .post(url.as_str())
                 .bearer_auth(token)
                 .json(&body),
@@ -1247,7 +1247,7 @@ pub async fn leave(relay_url: &str, device: &DeviceIdentity) -> Result<Leave> {
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     run_pairing(async move {
         let response = send_pairing(
-            crate::auth::http()
+            crate::auth::http_for(&url)
                 .post(url.as_str())
                 .bearer_auth(token),
             &url,
@@ -1310,7 +1310,7 @@ pub async fn deliver_keys(
     let body = serde_json::json!({ "group_id": group_id, "deliveries": entries });
     run_pairing(async move {
         let response = send_pairing(
-            crate::auth::http()
+            crate::auth::http_for(&url)
                 .post(url.as_str())
                 .bearer_auth(token)
                 .json(&body),
@@ -1335,7 +1335,7 @@ pub async fn fetch_keys(relay_url: &str, device: &DeviceIdentity) -> Result<Vec<
     let token = device.relay_jwt(RELAY_AUDIENCE, relay_now());
     run_pairing(async move {
         let response = send_pairing(
-            crate::auth::http().get(url.as_str()).bearer_auth(token),
+            crate::auth::http_for(&url).get(url.as_str()).bearer_auth(token),
             &url,
             true,
         )
