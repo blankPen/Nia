@@ -538,6 +538,7 @@ mod tests {
             alias: "nia".into(),
             need_kind: None,
             worker_chat_id: Some(format!("chat-{id}")),
+            archived: false,
             updated_at: chrono::Utc::now(),
             device_id: device.map(str::to_string),
         }
