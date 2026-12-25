@@ -263,7 +263,7 @@ mod tests {
     fn status(change_request: Option<ChangeRequestSummary>) -> nia_proto::CheckoutChangeRequestStatus {
         nia_proto::CheckoutChangeRequestStatus {
             checkout_id: "checkout".into(), device_id: "device".into(), cwd: "/tmp/wt".into(),
-            branch: "nia/tk-1".into(), change_request, updated_at: Utc::now(),
+            branch: "nia/NIA-1".into(), change_request, updated_at: Utc::now(),
         }
     }
 
@@ -271,18 +271,18 @@ mod tests {
         ChangeRequestSummary {
             provider: "github".into(), number: 7, title: "Bot work".into(),
             url: "https://github.com/example/repo/pull/7".into(), state,
-            base_ref: "main".into(), head_ref: "nia/tk-1".into(), signals,
+            base_ref: "main".into(), head_ref: "nia/NIA-1".into(), signals,
         }
     }
 
     #[test]
     fn provider_status_becomes_stable_idempotent_delivery_events() {
-        let event = delivery_event_from_status(None, "tk-1", &status(Some(pr(
+        let event = delivery_event_from_status(None, "NIA-1", &status(Some(pr(
             Some(ChangeRequestSignals { review_decision: ChangeRequestReviewDecision::ChangesRequested, ..Default::default() }),
             ChangeRequestState::Open,
         )))).expect("review event");
         assert_eq!(event.kind, "review_changes_requested");
-        let duplicate = delivery_event_from_status(None, "tk-1", &status(Some(pr(
+        let duplicate = delivery_event_from_status(None, "NIA-1", &status(Some(pr(
             Some(ChangeRequestSignals { review_decision: ChangeRequestReviewDecision::ChangesRequested, ..Default::default() }),
             ChangeRequestState::Open,
         )))).expect("duplicate review event");
@@ -292,18 +292,18 @@ mod tests {
     #[test]
     fn a_closed_provider_request_is_reported_when_previous_delivery_exists() {
         let previous = nia_bot::DeliveryRecord {
-            ticket_id: "tk-1".into(), stage: nia_bot::DeliveryStage::Delivery,
+            ticket_id: "NIA-1".into(), stage: nia_bot::DeliveryStage::Delivery,
             pull_request: Some("https://github.com/example/repo/pull/7".into()),
             ci_passed: false, review_pending: false, merged: false, updated_at: Utc::now(),
         };
-        let event = delivery_event_from_status(Some(previous), "tk-1", &status(None)).expect("closed event");
+        let event = delivery_event_from_status(Some(previous), "NIA-1", &status(None)).expect("closed event");
         assert_eq!(event.kind, "pr_closed");
         assert!(event.pull_request.is_some());
     }
 
     #[test]
     fn one_provider_snapshot_emits_all_independent_delivery_facts() {
-        let events = delivery_events_from_status(None, "tk-1", &status(Some(pr(
+        let events = delivery_events_from_status(None, "NIA-1", &status(Some(pr(
             Some(ChangeRequestSignals {
                 review_decision: ChangeRequestReviewDecision::Approved,
                 ci: nia_proto::change_request_assessment::CiState::Passed,

@@ -50,7 +50,7 @@ local function row(ticket: bots.TicketSummary): Node
 	local bot = bots.bot(ticket.botId)
 	local open_chat = ticket.workerChatId
 	return ds.Settings.Row {
-		label = string.format("tk-%d · %s", ticket.number, ticket.title),
+		label = string.format("%s · %s", ticket.id, ticket.title),
 		description = string.format("%s · %s", if bot then bot.name else "Bot", ticket.alias),
 		control = ui.row {
 			gap = "$space.1",

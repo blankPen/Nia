@@ -36,7 +36,7 @@ local function ticket_row(ticket: Bots.TicketSummary): Delegation.Row
 	local state, icon, detail_key = ticket_state(ticket.status)
 	return {
 		id = ticket.id,
-		title = `tk-{ticket.number} · {ticket.title}`,
+		title = `{ticket.id} · {ticket.title}`,
 		agent = nil,
 		state = state,
 		detail = locale.s(detail_key),

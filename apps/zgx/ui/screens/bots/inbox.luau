@@ -41,7 +41,7 @@ end
 local function row(item: bots.InboxItem): Node
 	local kind = kind_of(item.need.kind)
 	return ds.Settings.Row {
-		label = string.format("%s · tk-%d · %s", item.botName, item.number, item.title),
+		label = string.format("%s · %s · %s", item.botName, item.ticketId, item.title),
 		description = item.need.note,
 		badge = ds.Badge { kind, tone = if item.need.kind == "unblock" then "danger" else "accent" },
 		on_click = function()

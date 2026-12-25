@@ -570,7 +570,7 @@ mod tests {
 
     fn ticket() -> nia_proto::bot::Ticket {
         serde_json::from_value(serde_json::json!({
-            "id": "tk-1",
+            "id": "NIA-1",
             "botId": "bot_1",
             "number": 1,
             "title": "长回报",
@@ -607,7 +607,7 @@ mod tests {
         let mut ticket = ticket();
         ticket.worktree = Some(nia_proto::bot::WorktreeRef {
             path: "/Volumes/work/repo".into(),
-            branch: "nia/tk-1".into(),
+            branch: "nia/NIA-1".into(),
         });
         let mut evidence = Evidence::default();
         evidence.observe(&AgentEvent::ToolCall {
