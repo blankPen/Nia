@@ -23,20 +23,47 @@ pub const DEFAULT_RELAY_URL: &str = "http://49.235.61.172:27641/";
 
 pub(crate) fn http() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        // Keep-alive has to line up with the relay's `keepAliveTimeout`
-        // (`relay/src/server.ts`): a pooled connection the relay has already
-        // closed fails the next request before it is written, which pairing
-        // used to report as "relay unreachable". Drop idle connections here
-        // first, and keep the TCP socket itself warm through NAT/proxies.
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .pool_idle_timeout(Duration::from_secs(30))
-            .tcp_keepalive(Duration::from_secs(30))
-            .build()
-            .expect("reqwest client")
-    })
+    CLIENT.get_or_init(|| build_http(true))
+}
+
+/// The client for `relay_url`: loopback never goes through a proxy.
+///
+/// reqwest's system-proxy lookup on macOS takes the HTTP/HTTPS proxy settings
+/// without their exception list (`hyper-util` never reads it), so with a
+/// local proxy enabled (Clash and friends) a relay or test server on
+/// `127.0.0.1` was sent to the proxy and its dropped answer came back as a
+/// 502. Loopback is always the local machine: go direct.
+pub(crate) fn http_for(relay_url: &str) -> &'static reqwest::Client {
+    static LOOPBACK: OnceLock<reqwest::Client> = OnceLock::new();
+    let loopback = reqwest::Url::parse(relay_url)
+        .ok()
+        .and_then(|url| {
+            url.host_str().map(|host| match host.parse::<std::net::IpAddr>() {
+                Ok(ip) => ip.is_loopback(),
+                Err(_) => host.eq_ignore_ascii_case("localhost"),
+            })
+        })
+        .unwrap_or(false);
+    if loopback {
+        LOOPBACK.get_or_init(|| build_http(false))
+    } else {
+        http()
+    }
+}
+
+fn build_http(system_proxy: bool) -> reqwest::Client {
+    // Keep-alive has to line up with the relay's `keepAliveTimeout`
+    // (`relay/src/server.ts`): a pooled connection the relay has already
+    // closed fails the next request before it is written, which pairing
+    // used to report as "relay unreachable". Drop idle connections here
+    // first, and keep the TCP socket itself warm through NAT/proxies.
+    let builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(30));
+    let builder = if system_proxy { builder } else { builder.no_proxy() };
+    builder.build().expect("reqwest client")
 }
 
 enum Mode {

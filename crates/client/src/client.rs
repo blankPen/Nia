@@ -1447,7 +1447,7 @@ impl Client {
             "environment": environment,
             "prefs": { "done": prefs.done, "input": prefs.input, "failed": prefs.failed },
         });
-        let response = crate::auth::http()
+        let response = crate::auth::http_for(&url)
             .post(url)
             .bearer_auth(token_value)
             .json(&body)
@@ -1474,7 +1474,7 @@ impl Client {
             &self.inner.config.device_id,
         );
         let token_value = self.inner.tokens.bearer().await?;
-        let response = crate::auth::http()
+        let response = crate::auth::http_for(&url)
             .delete(url)
             .bearer_auth(token_value)
             .send()

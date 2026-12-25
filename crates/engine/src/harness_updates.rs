@@ -939,11 +939,14 @@ impl HarnessUpdateCoordinator {
                 shutdown: CancellationToken::new(),
                 worker: Mutex::new(None),
                 antigravity_release: Mutex::new(None),
-                client: reqwest::Client::builder()
-                    .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")))
-                    .timeout(COMMAND_TIMEOUT)
-                    .build()
-                    .unwrap_or_default(),
+                client: {
+                    let builder = reqwest::Client::builder()
+                        .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")))
+                        .timeout(COMMAND_TIMEOUT);
+                    #[cfg(test)]
+                    let builder = builder.no_proxy();
+                    builder.build().unwrap_or_default()
+                },
             }),
         }
     }

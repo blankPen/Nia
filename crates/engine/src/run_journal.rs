@@ -69,7 +69,10 @@ const FLUSH_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
 /// Lines waiting past this many bytes are written at once.
 const FLUSH_BYTES: usize = 64 * 1024;
 /// The longest a line waits when no append follows it (the flusher thread).
+#[cfg(not(test))]
 const IDLE_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(test)]
+const IDLE_FLUSH: std::time::Duration = std::time::Duration::from_millis(100);
 /// What a chat's journal keeps to retry while its writes fail; past it, what waits is
 /// dropped (a gap in the journal, logged as an error).
 const MAX_PENDING: usize = 8 * 1024 * 1024;

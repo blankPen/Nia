@@ -45,7 +45,12 @@ use crate::repos::Repos;
 use crate::workspace_host::WorkspaceHost;
 
 /// Trailing debounce after a filesystem event burst.
+#[cfg(not(test))]
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
+/// The same trailing debounce, shrunk for tests (they wait it out several
+/// times; the production half second added up to ~13 s).
+#[cfg(test)]
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(20);
 /// Slow repair pass: recheck every owned space + orphan sweep.
 const REPAIR_INTERVAL: Duration = Duration::from_secs(120);
 
@@ -598,7 +603,9 @@ mod tests {
             .unwrap();
         let sync = SpacesSync::start(Repos::new(data.path(), "dev"), workspace.clone(), "dev");
         let probes = || sync.inner.git_probes.load(std::sync::atomic::Ordering::Relaxed);
-        let settle = || tokio::time::sleep(Duration::from_millis(1_500));
+        // Long enough for the debounce to fire and the row write to land
+        // (the debounce is shrunk under cfg(test)).
+        let settle = || tokio::time::sleep(Duration::from_millis(150));
         let kick = || {
             for entry in lock(&sync.inner.entries).values() {
                 let _ = entry.kick_tx.send(());

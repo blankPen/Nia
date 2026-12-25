@@ -927,8 +927,14 @@ async fn download_checked(url: &str, sha256: Option<&str>, dest: &Path, name: &s
     if !safe_url(url) {
         return Err(failed("not an https address".into()));
     }
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
+    let builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30));
+    let builder = if crate::is_loopback_url(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    let client = builder
         .build()
         .map_err(|e| failed(e.to_string()))?;
     let response = client
@@ -1113,11 +1119,15 @@ fn make_executable(path: &Path) -> std::io::Result<()> {
 /// Fetches the index (`url`, normally [`INDEX_URL`]): its bytes, and the
 /// ETag to ask with next time. `None` bytes: unchanged since `etag`.
 pub async fn fetch_index(url: &str, etag: Option<&str>) -> Result<(Option<Vec<u8>>, Option<String>), String> {
-    let client = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+        .timeout(Duration::from_secs(30));
+    let builder = if crate::is_loopback_url(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    let client = builder.build().map_err(|e| e.to_string())?;
     let mut request = client.get(url);
     if let Some(etag) = etag {
         request = request.header(reqwest::header::IF_NONE_MATCH, etag);
@@ -1143,10 +1153,13 @@ pub async fn fetch_icon(url: &str) -> Option<String> {
     if !(url.starts_with(ICON_ORIGIN) || test_registry) || !safe_url(url) {
         return None;
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .ok()?;
+    let builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
+    let builder = if crate::is_loopback_url(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    let client = builder.build().ok()?;
     let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
     let bytes = read_capped(response, MAX_ICON_BYTES).await.ok()?;
     let text = String::from_utf8(bytes).ok()?;

@@ -7297,6 +7297,20 @@ struct ParkedWait {
     grace: Option<tokio::time::Instant>,
 }
 
+/// How long a cancelled run may take to end its stream before the run loop
+/// synthesizes an interrupted `Done`. Tests use a short window: their fake
+/// harnesses keep the stream open until the run ends.
+fn interrupt_grace() -> std::time::Duration {
+    #[cfg(test)]
+    {
+        std::time::Duration::from_millis(25)
+    }
+    #[cfg(not(test))]
+    {
+        std::time::Duration::from_secs(3)
+    }
+}
+
 /// How long a wait outlives the work it waited on before the turn's end
 /// stands. The runtime normally starts its wake turn at once (Claude Code:
 /// 0.1 s after the roster drains, live-verified 2.1.319), so this only ever
@@ -8167,7 +8181,7 @@ async fn drive_run(
                     let _ = changed;
                     interrupted = true;
                     interrupt_deadline = Some(
-                        tokio::time::Instant::now() + std::time::Duration::from_secs(3),
+                        tokio::time::Instant::now() + interrupt_grace(),
                     );
                     continue;
                 }
@@ -12747,7 +12761,7 @@ mod tests {
         assert_eq!(child_grant.execution_key(), Some(key_b.as_str()));
 
         // Send a REAL HTTP CLI dispatch (`X-Nia-Cli: 1`) using subagent B's child grant.
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let call_body = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,

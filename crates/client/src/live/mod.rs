@@ -144,7 +144,7 @@ impl RegistryTransport for RegistryHttp {
         let url = urls::registry_rows(&self.edge, &self.org_id, &self.device_id, since);
         Box::pin(async move {
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = crate::auth::http_for(&url)
                 .get(url)
                 .bearer_auth(token)
                 .send()
@@ -165,7 +165,7 @@ impl RegistryTransport for RegistryHttp {
         let url = urls::registry_push(&self.edge, &self.org_id, &self.device_id);
         Box::pin(async move {
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = crate::auth::http_for(&url)
                 .post(url)
                 .bearer_auth(token)
                 .header("content-type", "application/json")
@@ -345,7 +345,7 @@ impl LiveBackend {
     pub(crate) fn probe_health(&self) {
         let url = urls::health(&self.edge);
         crate::runtime::shared().spawn(async move {
-            let ok = crate::auth::http()
+            let ok = crate::auth::http_for(&url)
                 .get(url)
                 .timeout(Duration::from_secs(3))
                 .send()

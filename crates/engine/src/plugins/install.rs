@@ -474,10 +474,13 @@ pub fn origin(link: &str, git_ref: Option<&str>, path: Option<&str>) -> Result<O
 }
 
 fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .https_only(!cfg!(test))
-        .user_agent("Nia")
+        .user_agent("Nia");
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }

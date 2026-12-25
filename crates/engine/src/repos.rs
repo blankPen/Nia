@@ -273,11 +273,16 @@ impl Repos {
                     worktrees_root,
                     environment_override,
                 ),
-                http: reqwest::Client::builder()
-                    .timeout(GITHUB_AVATAR_TIMEOUT)
-                    .user_agent("Comet-Git-History")
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new()),
+                http: {
+                    let builder = reqwest::Client::builder()
+                        .timeout(GITHUB_AVATAR_TIMEOUT)
+                        .user_agent("Comet-Git-History");
+                    #[cfg(test)]
+                    let builder = builder.no_proxy();
+                    builder
+                        .build()
+                        .unwrap_or_else(|_| reqwest::Client::new())
+                },
                 github_avatars: std::sync::Mutex::new(HashMap::new()),
                 trunk_roots: std::sync::Mutex::new(HashMap::new()),
                 origins: std::sync::Mutex::new(origins),

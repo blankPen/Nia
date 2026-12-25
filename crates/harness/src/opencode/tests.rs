@@ -965,7 +965,11 @@ async fn catalog_decodes_fragmented_http_without_retaining_unused_fields() {
             tokio::task::yield_now().await;
         }
     });
-    let response = reqwest::get(format!("http://{address}")).await.unwrap();
+    let response = http_client()
+        .get(format!("http://{address}"))
+        .send()
+        .await
+        .unwrap();
     let catalog: ProviderCatalog = decode_json_response(response).await.unwrap();
     assert_eq!(
         models_from_providers(&catalog),
@@ -990,7 +994,11 @@ async fn cancelled_catalog_decode_releases_a_stalled_http_body() {
         let result = socket.read(&mut [0; 1]).await;
         let _ = closed_tx.send(result);
     });
-    let response = reqwest::get(format!("http://{address}")).await.unwrap();
+    let response = http_client()
+        .get(format!("http://{address}"))
+        .send()
+        .await
+        .unwrap();
     let decode = tokio::spawn(decode_json_response::<ProviderCatalog>(response));
     tokio::time::sleep(Duration::from_millis(20)).await;
     decode.abort();
@@ -3372,7 +3380,11 @@ async fn stream_bus_counts_only_framed_streams_and_abandons_silent_ones() {
     let mut models = HashMap::new();
     // Accepted, then nothing: not a healthy stream (the reconnect budget
     // must keep counting), and never announced.
-    let resp = reqwest::get(format!("{base}/global/event")).await.unwrap();
+    let resp = http_client()
+        .get(format!("{base}/global/event"))
+        .send()
+        .await
+        .unwrap();
     let silence = Duration::from_millis(300);
     let before = tokio::time::Instant::now();
     let mut last_frame = before;
@@ -3389,7 +3401,11 @@ async fn stream_bus_counts_only_framed_streams_and_abandons_silent_ones() {
     assert!(rx.try_recv().is_err());
     assert_eq!(last_frame, before, "no frame, no stamp");
     // A frame, then silence past the bound: abandoned for a reconnect.
-    let resp = reqwest::get(format!("{base}/global/event")).await.unwrap();
+    let resp = http_client()
+        .get(format!("{base}/global/event"))
+        .send()
+        .await
+        .unwrap();
     let start = tokio::time::Instant::now();
     let streamed = stream_bus(
         &tx,
