@@ -240,20 +240,6 @@ fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// Report a handled desktop error without blocking the caller.
-#[allow(dead_code)]
-pub fn capture_error(
-    kind: &str,
-    severity: &str,
-    message: &str,
-    location: Option<&str>,
-    context: Option<Json>,
-) {
-    if let Some(reporter) = REPORTER.get() {
-        reporter.capture(kind, severity, message, location, None, context, false);
-    }
-}
-
 /// Attach `ScriptHost::on_error` (Luau runtime errors) and `ScriptHost::on_issue`
 /// (`zgx` renderer/layout issues) for a window's script host.
 pub fn attach_host(host: &ScriptHost, entry: &str) {

@@ -10,9 +10,8 @@
 //!
 //! Sealed values carry [`SEALED_FIELD_PREFIX_V2`] and hold JSON, so any value
 //! — a title, a chat's source context, a session's background tasks —
-//! survives the round trip exactly. Values without a marker — history, or rows
-//! written by an unpaired build — pass through unchanged, so old and new data
-//! coexist. The field name is sealed in with the value, so a sealed title
+//! survives the round trip exactly. Values without a marker pass through
+//! unchanged. The field name is sealed in with the value, so a sealed title
 //! cannot be replayed into `cwd`.
 
 use std::sync::Arc;
@@ -20,7 +19,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use serde_json::Value;
 
-use nia_doc::registry::{FieldCodec, SEALED_FIELD_PREFIX, SEALED_FIELD_PREFIX_V2};
+use nia_doc::registry::{FieldCodec, SEALED_FIELD_PREFIX_V2};
 
 use crate::cipher::{GroupKeySource, open, seal};
 
@@ -83,13 +82,8 @@ impl FieldCodec for GroupFieldCodec {
         let Some(text) = value.as_str() else {
             return value.clone();
         };
-        // The current envelope holds JSON; the older one holds text.
-        let (encoded, legacy) = match text.strip_prefix(SEALED_FIELD_PREFIX_V2) {
-            Some(encoded) => (encoded, false),
-            None => match text.strip_prefix(SEALED_FIELD_PREFIX) {
-                Some(encoded) => (encoded, true),
-                None => return value.clone(),
-            },
+        let Some(encoded) = text.strip_prefix(SEALED_FIELD_PREFIX_V2) else {
+            return value.clone();
         };
         // Sealed, but this device cannot open it yet (in a group without its
         // key): show nothing rather than an envelope. The value is not lost —
@@ -110,9 +104,6 @@ impl FieldCodec for GroupFieldCodec {
             return Value::Null;
         }
         let payload = &plain[split + 1..];
-        if legacy {
-            return Value::String(String::from_utf8_lossy(payload).into_owned());
-        }
         match serde_json::from_slice::<Value>(payload) {
             Ok(value) => value,
             Err(_) => Value::Null,
@@ -161,7 +152,7 @@ mod tests {
         let plain = json!("plain history");
         assert_eq!(c.seal("title", &plain), plain);
         assert_eq!(c.open("title", &plain), plain);
-        let sealed = json!(format!("{SEALED_FIELD_PREFIX}AAAA"));
+        let sealed = json!(format!("{SEALED_FIELD_PREFIX_V2}AAAA"));
         assert_eq!(c.open("title", &sealed), Value::Null);
     }
 
@@ -217,22 +208,6 @@ mod tests {
         let value = json!("123");
         let sealed = c.seal("title", &value);
         assert_eq!(c.open("title", &sealed), value);
-    }
-
-    #[test]
-    fn an_older_text_envelope_still_opens_as_text() {
-        let c = codec(Some([7u8; 32]));
-        // `nseal1:` held the text of a string field, with no tag saying so.
-        let mut plain = Vec::new();
-        plain.extend_from_slice(b"title");
-        plain.push(0);
-        plain.extend_from_slice(b"Fix the relay");
-        let bytes = seal(&[7u8; 32], &plain).expect("seal");
-        let legacy = json!(format!(
-            "{SEALED_FIELD_PREFIX}{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ));
-        assert_eq!(c.open("title", &legacy), json!("Fix the relay"));
     }
 
     #[test]

@@ -155,13 +155,6 @@ fn larger_sizes_add_detail_without_changing_the_legacy_presets() {
     }
 }
 
-#[test]
-fn legacy_all_constant_keeps_its_original_array_shape() {
-    #[allow(deprecated)]
-    let original_nine: [OrbState; 9] = OrbState::ALL;
-    assert_eq!(original_nine.len(), 9);
-    assert_eq!(OrbState::ALL_STATES.len(), 12);
-}
 /// Strokes are painted at their exact colour, one `Path` per segment. Batching
 /// them into shared paths was tried and reverted for visibly brightening the
 /// web (see `paint.rs`), so what matters now is that every alpha the engine

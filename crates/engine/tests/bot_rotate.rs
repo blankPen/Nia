@@ -129,7 +129,6 @@ async fn rotating_the_home_chat_archives_old_and_hands_over() {
                 base_branch: "main".into(),
                 checkout: Default::default(),
                 instructions: String::new(),
-                max_concurrent: None,
             },
             requester: None,
             completion_policy: Default::default(),
@@ -287,7 +286,6 @@ async fn rotating_the_home_chat_archives_old_and_hands_over() {
                 "botId": bot_id,
                 "policy": {
                     "maxConcurrentTickets": 3,
-                    "maxOpenTickets": 20,
                     "access": "full-access",
                     "sandbox": "workspace-write",
                     "contextRotatePercent": 90,
@@ -309,7 +307,6 @@ async fn rotating_the_home_chat_archives_old_and_hands_over() {
                 "botId": bot_id,
                 "policy": {
                     "maxConcurrentTickets": 3,
-                    "maxOpenTickets": 20,
                     "access": "full-access",
                     "sandbox": "workspace-write",
                     "contextRotatePercent": 0,

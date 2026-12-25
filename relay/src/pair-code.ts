@@ -14,9 +14,6 @@
 // one secret this relay has to keep; back it up separately from the
 // database, or the database is worth as much as the code it holds.
 //
-// Codes minted at the previous width (eighteen digits) stay joinable until
-// they expire.
-//
 // The relay's copy of the stretch the Rust client mints
 // (crates/client/src/pairing.rs) — the two have to agree exactly, or a typed
 // code is never accepted.
@@ -38,12 +35,9 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
  * enumerate — so the width is not what makes this safe. What makes it safe
  * is that the stored verifier is keyed by the relay's pepper, which is not
  * in the database: a database leak gives an attacker no way to test a
- * guess. Codes minted at the previous width stay joinable until they
- * expire.
+ * guess.
  */
 export const MATCH_CODE_LEN = 6;
-/** The old width, still accepted for codes minted before the change. */
-export const LEGACY_MATCH_CODE_LEN = 18;
 /** How long a match code stays valid. */
 export const CODE_TTL_SECS = 600;
 export const MATCH_CODE_PBKDF2_ITERS = 120_000;
@@ -84,13 +78,13 @@ export function fingerprint(signPub: Uint8Array): Buffer {
 }
 
 /**
- * The digits of a typed code, at either width. Spaces, dashes, and dots are
- * ignored, so a code read aloud is written down as it is spoken.
+ * The digits of a typed code. Spaces, dashes, and dots are ignored, so a
+ * code read aloud is written down as it is spoken.
  */
 export function parseMatchCode(text: string): string {
   const digits = text.replace(/[\s\-.]/g, "");
   if (
-    (digits.length !== MATCH_CODE_LEN && digits.length !== LEGACY_MATCH_CODE_LEN) ||
+    digits.length !== MATCH_CODE_LEN ||
     !/^[0-9]+$/.test(digits)
   ) {
     throw new PairingCodeError("malformed", `a match code is ${MATCH_CODE_LEN} digits`);

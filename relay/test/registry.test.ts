@@ -365,7 +365,7 @@ describe("registry room protocol", () => {
     client.send({ t: "probe" });
     const probe = await client.next((f) => f.t === "probe-ok");
     assert.equal(typeof probe.seq, "number");
-    assert.match(String(probe.digest), /^[0-9a-f]{16}$/);
+    assert.match(String(probe.digestV2), /^[0-9a-f]{16}$/);
     client.close();
   });
 
@@ -373,7 +373,7 @@ describe("registry room protocol", () => {
     const client = await open(deviceUrl(current!.a));
     client.send({ t: "hello", cursor: null });
     const first = await client.next((f) => f.t === "state");
-    assert.match(String(first.digest), /^[0-9a-f]{16}$/);
+    assert.match(String(first.digestV2), /^[0-9a-f]{16}$/);
     const pushed = await push(current!.base, current!.a, [
       {
         kind: "preferences",
@@ -386,7 +386,7 @@ describe("registry room protocol", () => {
     assert.equal(pushed.status, 200, await pushed.text());
     client.send({ t: "probe" });
     const probe = await client.next((f) => f.t === "probe-ok");
-    assert.notEqual(probe.digest, first.digest);
+    assert.notEqual(probe.digestV2, first.digestV2);
     client.close();
   });
 

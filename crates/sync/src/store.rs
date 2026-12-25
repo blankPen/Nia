@@ -104,20 +104,9 @@ const MIGRATIONS: &[&str] = &[
         bytes BLOB NOT NULL
      ) STRICT;
      CREATE INDEX IF NOT EXISTS chat_inbox_doc ON chat_inbox(doc_id,ordinal);",
-    // Sends waiting for their attachment bytes to reach the edge
-    // (held_sends.rs). Ordinal order is send order, per chat.
     // The relay inbox again: a pre-release build took the previous slot for
     // this table, so a device that ran it skipped the inbox above.
-    "CREATE TABLE IF NOT EXISTS held_sends (
-        ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
-        id TEXT NOT NULL UNIQUE,
-        chat_id TEXT NOT NULL,
-        payload TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        failure TEXT
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS held_sends_chat ON held_sends(chat_id,ordinal);
-    CREATE TABLE IF NOT EXISTS chat_inbox (
+    "CREATE TABLE IF NOT EXISTS chat_inbox (
         ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
         doc_id TEXT NOT NULL,
         bytes BLOB NOT NULL
@@ -438,19 +427,6 @@ impl DocsStore {
             .collect::<Result<_, _>>()?)
     }
 
-    /// Keep an update that arrived by relay until a saved snapshot covers it.
-    /// Returns its position, for [`Self::retire_chat_inbox`].
-    pub fn journal_chat_inbox(&self, doc_id: &str, bytes: &[u8]) -> Result<i64, StoreError> {
-        store_blocking(|| {
-            let conn = self.conn();
-            conn.execute(
-                "INSERT INTO chat_inbox(doc_id,bytes) VALUES (?1,?2)",
-                params![doc_id, bytes],
-            )?;
-            Ok(conn.last_insert_rowid())
-        })
-    }
-
     /// What a crash left unsaved, oldest first, with the newest position.
     pub fn pending_chat_inbox(&self, doc_id: &str) -> Result<(Vec<Vec<u8>>, i64), StoreError> {
         store_blocking(|| {
@@ -484,26 +460,6 @@ impl DocsStore {
 
     pub fn acknowledge_chat_update(&self, doc_id: &str, batch_id: &str) -> Result<(), StoreError> {
         store_blocking(|| self.acknowledge_chat_update_blocking(doc_id, batch_id))
-    }
-
-    /// [`Self::acknowledge_chat_update`] for several rows, in one transaction.
-    pub fn acknowledge_chat_updates(&self, doc_id: &str, batch_ids: &[String]) -> Result<(), StoreError> {
-        if batch_ids.is_empty() {
-            return Ok(());
-        }
-        store_blocking(|| {
-            let mut conn = self.conn();
-            let tx = conn.transaction()?;
-            {
-                let mut delete =
-                    tx.prepare_cached("DELETE FROM chat_outbox WHERE doc_id=?1 AND batch_id=?2")?;
-                for batch_id in batch_ids {
-                    delete.execute(params![doc_id, batch_id])?;
-                }
-            }
-            tx.commit()?;
-            Ok(())
-        })
     }
 
     fn acknowledge_chat_update_blocking(
@@ -1146,42 +1102,6 @@ impl DocsStore {
             )
             .optional()?;
         Ok(hit.is_some())
-    }
-
-    /// The full command ledger — profile-import reads the source's claims so
-    /// imported pending commands can never re-execute under the new profile.
-    pub fn processed_commands(&self) -> Result<Vec<(String, i64)>, StoreError> {
-        store_blocking(|| self.processed_commands_blocking())
-    }
-
-    fn processed_commands_blocking(&self) -> Result<Vec<(String, i64)>, StoreError> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT command_id, processed_at FROM processed_commands")?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    /// Merge foreign ledger claims (profile import). Existing claims win;
-    /// returns how many rows were newly inserted.
-    pub fn import_processed_commands(&self, rows: &[(String, i64)]) -> Result<usize, StoreError> {
-        store_blocking(|| self.import_processed_commands_blocking(rows))
-    }
-
-    fn import_processed_commands_blocking(
-        &self,
-        rows: &[(String, i64)],
-    ) -> Result<usize, StoreError> {
-        let mut inserted = 0;
-        let conn = self.conn();
-        for (command_id, processed_at) in rows {
-            inserted += conn.execute(
-                "INSERT OR IGNORE INTO processed_commands (command_id, processed_at) VALUES (?1, ?2)",
-                params![command_id, processed_at],
-            )?;
-        }
-        Ok(inserted)
     }
 
     /// Whether `command_id` has already been claimed for execution.

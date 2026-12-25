@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { digestRows, digestRowsPublic } from "../src/registry-core.ts";
+import { digestRowsPublic } from "../src/registry-core.ts";
 
 const row = (title: string) => ({
   kind: "chats",
@@ -23,7 +23,6 @@ describe("digestRowsPublic", () => {
     const plain = row("First chat");
     const sealed = row("nseal2:AAAA");
     assert.equal(digestRowsPublic([plain]), digestRowsPublic([sealed]));
-    assert.notEqual(digestRows([plain]), digestRows([sealed]));
 
     // Pinned with the Rust test `the_public_digest_ignores_private_field_values`.
     assert.equal(digestRowsPublic([plain]), "6aa5e4a8bbdf68b4");

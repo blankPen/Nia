@@ -246,26 +246,6 @@ pub fn sort_active(rows: &mut Vec<(ChatIndicator, &Chat)>) {
     });
 }
 
-/// Session-tab order for a space: creation order (activity never reorders
-/// tabs), id tiebreak. Pure.
-pub fn sort_tabs(chats: &mut [&Chat]) {
-    chats.sort_by(|a, b| {
-        a.created_at
-            .cmp(&b.created_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-}
-
-/// Spaces list order: creation order, id tiebreak — total and stable across
-/// devices. Pure.
-pub fn sort_spaces(spaces: &mut [Space]) {
-    spaces.sort_by(|a, b| {
-        a.created_at
-            .cmp(&b.created_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-}
-
 /// The project a space belongs to: spaces sharing a repository identity —
 /// clones and worktrees of one repository, on any device — are one project.
 /// A space without an identity is a project of its own. Pure.
@@ -289,19 +269,6 @@ pub fn representative_space<'a>(spaces: &'a [Space], space: &'a Space) -> &'a Sp
         .filter(|s| s.repository_id.as_deref() == Some(repository_id))
         .min_by_key(|s| (s.created_at, s.id.as_str()))
         .unwrap_or(space)
-}
-
-/// Sidebar order: `last_message_at` desc, falling back to `created_at`; ties
-/// break by `created_at` desc then id so the sort is total and stable across
-/// devices. Pure.
-pub fn sort_chats(chats: &mut [Chat]) {
-    chats.sort_by(|a, b| {
-        let ka = a.last_message_at.unwrap_or(a.created_at);
-        let kb = b.last_message_at.unwrap_or(b.created_at);
-        kb.cmp(&ka)
-            .then_with(|| b.created_at.cmp(&a.created_at))
-            .then_with(|| a.id.cmp(&b.id))
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -653,132 +620,9 @@ mod gate_tests {
     }
 }
 
-/// Parse an `AuthStatus` frame tolerantly. The engine currently serializes its
-/// own enum (`{"_tag": "SignedIn", ...}`) while the proto type expects
-/// `{"state": "signedIn", ...}` — accept both so either side can converge
-/// without breaking a viewport.
-pub fn parse_auth_state(value: &serde_json::Value) -> Option<AuthState> {
-    if let Ok(state) = serde_json::from_value::<AuthState>(value.clone()) {
-        return Some(state);
-    }
-    let tag = value.get("_tag").and_then(|t| t.as_str())?;
-    let user = || -> Option<crate::UserProfile> {
-        let u = value.get("user")?;
-        Some(crate::UserProfile {
-            id: u.get("id")?.as_str()?.to_string(),
-            email: u.get("email")?.as_str()?.to_string(),
-            name: u.get("name").and_then(|n| n.as_str()).map(str::to_string),
-        })
-    };
-    match tag {
-        "SignedOut" => Some(AuthState::SignedOut),
-        "SignedIn" => Some(AuthState::SignedIn {
-            user: user()?,
-            org_id: value
-                .get("orgId")
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
-        }),
-        _ => None,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Sidebar grouping
 // ---------------------------------------------------------------------------
-
-/// One grouped-by-project sidebar section.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChatGroup<'a> {
-    pub label: String,
-    pub chats: Vec<&'a Chat>,
-}
-
-/// Project label for a chat: the basename of its cwd, or "No project".
-pub fn project_label(cwd: Option<&str>) -> String {
-    let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) else {
-        return "No project".to_string();
-    };
-    if crate::projectless::is_projectless_cwd(Some(cwd)) {
-        return "No project".to_string();
-    }
-    std::path::Path::new(cwd.trim_end_matches(['/', '\\']))
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| cwd.to_string())
-}
-
-/// Group chats by project label, preserving the incoming (recency) order both
-/// for groups (by their most recent chat) and rows within a group. Pure.
-pub fn group_chats<'a>(chats: impl IntoIterator<Item = &'a Chat>) -> Vec<ChatGroup<'a>> {
-    let mut groups: Vec<ChatGroup<'a>> = Vec::new();
-    for chat in chats {
-        let label = project_label(chat.cwd.as_deref());
-        match groups.iter_mut().find(|g| g.label == label) {
-            Some(group) => group.chats.push(chat),
-            None => groups.push(ChatGroup {
-                label,
-                chats: vec![chat],
-            }),
-        }
-    }
-    groups
-}
-
-/// Compact relative time ("now", "5m", "3h", "2d", "1w", …) — no "ago" suffix;
-/// port of nia's `formatTimeAgo`.
-pub fn format_time_ago(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let s = now.signed_duration_since(then).num_seconds().max(0);
-    // Under a minute reads as "now" — otherwise 45–59s floors to a bare "0m".
-    if s < 60 {
-        return "now".to_string();
-    }
-    let m = s / 60;
-    if m < 60 {
-        return format!("{m}m");
-    }
-    let h = m / 60;
-    if h < 24 {
-        return format!("{h}h");
-    }
-    let d = h / 24;
-    if d < 7 {
-        return format!("{d}d");
-    }
-    let w = d / 7;
-    if w < 5 {
-        return format!("{w}w");
-    }
-    let mo = d / 30;
-    if mo < 12 {
-        return format!("{mo}mo");
-    }
-    format!("{}y", d / 365)
-}
-
-/// Session-row sub-line, "project · branch" (nia `chatLocation`): the repo
-/// checkout identity. Either part may be missing; empty when both are. A
-/// projectless chat names no project and no folder.
-pub fn chat_location(chat: &Chat) -> Option<String> {
-    let project = chat
-        .cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !crate::projectless::is_projectless_cwd(Some(c)))
-        .map(|c| project_label(Some(c)));
-    let reference = chat
-        .branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|b| !b.is_empty());
-    match (project, reference) {
-        (Some(p), Some(r)) => Some(format!("{p} · {r}")),
-        (Some(p), None) => Some(p),
-        (None, Some(r)) => Some(r.to_string()),
-        (None, None) => None,
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Tool summaries (pure)
@@ -839,10 +683,6 @@ fn tool_chip_content_raw(call: &crate::ToolCall) -> (&'static str, String) {
         // (every native driver's convention): label them "Agent" with the
         // description as the detail — "Tool · Agent: scan repo" read as two
         // labels fighting.
-        // A Cloud machine's own setup ("Cloned acme/app").
-        call @ ToolCall::Unknown { name, .. } if crate::cloud_setup_step(call).is_some() => {
-            ("Cloud", name.clone())
-        }
         ToolCall::Unknown { name, .. } => match name.strip_prefix("Agent: ") {
             Some(description) => ("Agent", description.to_owned()),
             None if name == "Agent" => ("Agent", String::new()),
@@ -857,25 +697,6 @@ fn tool_chip_content_raw(call: &crate::ToolCall) -> (&'static str, String) {
 /// the summary itself is one implementation for both.
 pub fn tool_group_summary(tools: &[(crate::ToolCall, bool)]) -> String {
     use crate::ToolCall;
-    // A Cloud machine's setup steps read as what happened to the machine.
-    if !tools.is_empty() {
-        let steps: Option<Vec<&str>> = tools
-            .iter()
-            .map(|(call, _)| crate::cloud_setup_step(call))
-            .collect();
-        if let Some(steps) = steps {
-            let mut summary = if steps.contains(&"wake") {
-                "Woke the Cloud machine".to_string()
-            } else {
-                "Set up the Cloud machine".to_string()
-            };
-            let failed = tools.iter().filter(|(_, is_error)| *is_error).count();
-            if failed > 0 {
-                summary.push_str(&format!(" · {failed} failed"));
-            }
-            return summary;
-        }
-    }
     let mut commands = 0usize;
     let mut edited: Vec<&str> = Vec::new();
     let mut reads = 0usize;
@@ -1102,8 +923,6 @@ pub mod dot {
     /// Running. Pink, not amber: the harsh yellow read as a warning, and running
     /// is routine (user request).
     pub const WORKING: (f32, f32, f32) = (0.718, 0.202, 349.761);
-    /// Asking a question. Indigo — must read differently from "busy" at a glance.
-    pub const AWAITING: (f32, f32, f32) = (0.673, 0.182, 276.935);
     /// Errored. Red-400.
     pub const ERRORED: (f32, f32, f32) = (0.704, 0.191, 22.216);
     /// Finished but unseen. Emerald — reads as "ready for you".
@@ -1374,56 +1193,5 @@ mod input_outcome_tests {
         };
         assert!(parsed[0].answer.ends_with("…”"), "{}", parsed[0].answer);
         assert!(parsed[0].answer.chars().count() <= ANSWER_DISPLAY_MAX + 3);
-    }
-}
-
-#[cfg(test)]
-mod cloud_setup_tests {
-    use super::*;
-    use crate::ToolCall;
-
-    fn step(step: &str, name: &str) -> ToolCall {
-        ToolCall::Unknown {
-            name: name.into(),
-            input: Some(
-                serde_json::json!({ crate::CLOUD_SETUP_KEY: step, "command": "git clone x" }),
-            ),
-        }
-    }
-
-    #[test]
-    fn cloud_setup_steps_read_as_what_happened_to_the_machine() {
-        let start = step("start", "Started a machine");
-        let clone = step("clone", "Cloned acme/app");
-        assert_eq!(crate::cloud_setup_step(&clone), Some("clone"));
-        assert_eq!(
-            tool_chip_content(&clone),
-            ("Cloud", "Cloned acme/app".to_string())
-        );
-        assert_eq!(
-            tool_group_summary(&[(start.clone(), false), (clone.clone(), false)]),
-            "Set up the Cloud machine"
-        );
-        assert_eq!(
-            tool_group_summary(&[(step("wake", "Woke the machine"), false)]),
-            "Woke the Cloud machine"
-        );
-        assert_eq!(
-            tool_group_summary(&[(start, false), (clone.clone(), true)]),
-            "Set up the Cloud machine · 1 failed"
-        );
-        // Mixed with ordinary tools: the ordinary summary.
-        let exec = ToolCall::Exec {
-            command: "ls".into(),
-        };
-        assert_eq!(
-            tool_group_summary(&[(clone, false), (exec, false)]),
-            "Ran 1 command · called 1 tool"
-        );
-        let other = ToolCall::Unknown {
-            name: "x".into(),
-            input: Some(serde_json::json!({"a": 1})),
-        };
-        assert_eq!(crate::cloud_setup_step(&other), None);
     }
 }

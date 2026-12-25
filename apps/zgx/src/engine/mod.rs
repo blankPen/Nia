@@ -599,24 +599,11 @@ fn next_delay(delay: Duration, stale_token: bool) -> Duration {
 /// it must be reachable. A refusal (a token the engine doesn't know) is
 /// the engine's own answer and is passed on as it is — the engine is
 /// there, and it says so.
-///
-/// The ports Nia served on before its own range (crates/launch's
-/// [`LEGACY_IPC_PORTS`]) are tried last: an install upgrading from 0.1.0
-/// has its engine on the old port, holding this same data dir and this
-/// same token — so that engine is this install's, and the upgrade must be
-/// seamless. A refusal there (the upstream Zeron's engine on 27654, with
-/// another data dir and another token) is ignored: it isn't ours.
 async fn dial_engine(config: &Config, token: Option<String>) -> Result<Rpc, DialError> {
-    dial_engine_on(config, token, nia_launch::LEGACY_IPC_PORTS).await
+    dial_engine_on(config, token).await
 }
 
-/// [`dial_engine`] with the older ports to try last named: the tests
-/// name ports of their own.
-async fn dial_engine_on(
-    config: &Config,
-    token: Option<String>,
-    legacy: &[u16],
-) -> Result<Rpc, DialError> {
+async fn dial_engine_on(config: &Config, token: Option<String>) -> Result<Rpc, DialError> {
     let served = nia_launch::served_port(&config.data_dir);
     // The said port first (where our engine says it is), then the one
     // asked for (where it will be if it moved and hasn't said yet).
@@ -634,30 +621,7 @@ async fn dial_engine_on(
     // doesn't know us (a stale token, or one that isn't ours).
     match rpc::connect(config.port, token.clone()).await {
         Ok(rpc) => Ok(rpc),
-        Err(error) => {
-            // No engine answered on the port this app asked for. An engine
-            // of ours may be serving on an older port: it holds this data
-            // dir (the lock), so it is this install's engine — an install
-            // upgrading from 0.1.0 has its engine on the old port, with
-            // this same data dir and this same token, and the upgrade is
-            // seamless. Another app's engine there (the upstream Zeron's,
-            // with another data dir and another token) is refused, and
-            // ignored: it isn't ours.
-            if nia_launch::data_dir_held(&config.data_dir) {
-                for port in legacy {
-                    if *port == config.port {
-                        continue;
-                    }
-                    if let Ok(rpc) = rpc::connect(*port, token.clone()).await {
-                        eprintln!(
-                            "nia-zgx: engine: using the engine on {port} (the port Nia used before its own range)"
-                        );
-                        return Ok(rpc);
-                    }
-                }
-            }
-            Err(error)
-        }
+        Err(error) => Err(error),
     }
 }
 
@@ -851,62 +815,11 @@ mod tests {
         // The port this app asked for has nothing on it.
         let config = Config::for_test(free_port(), dir.path().to_path_buf());
         nia_launch::publish_port(&config.data_dir, served).unwrap();
-        let rpc = run(dial_engine_on(&config, Some("the-token".into()), &[]));
+        let rpc = run(dial_engine_on(&config, Some("the-token".into())));
         assert!(
             rpc.is_ok(),
             "the engine on the port it published was not used"
         );
-    }
-
-    /// An engine on an older port, holding this data dir and answering with
-    /// this data dir's token: it is this install's engine (an install
-    /// upgrading from 0.1.0 has exactly that), and it is used as it is.
-    #[cfg(unix)]
-    #[test]
-    fn an_engine_on_an_older_port_holding_this_data_dir_is_used() {
-        let dir = tempfile::tempdir().unwrap();
-        // The data dir's token, and an engine that refuses any other.
-        std::fs::write(dir.path().join("ipc-token"), "the-token").unwrap();
-        let legacy = engine_on_legacy_port("the-token");
-        // The data dir is held: an engine of this install's has it.
-        let lock = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .open(dir.path().join("engine.lock"))
-            .unwrap();
-        lock.try_lock().unwrap();
-        assert!(nia_launch::data_dir_held(dir.path()), "the lock is held");
-        // The port this app asked for has nothing on it.
-        let wanted = free_port();
-        let config = Config::for_test(wanted, dir.path().to_path_buf());
-        let rpc = run(dial_engine_on(&config, Some("the-token".into()), &[legacy]));
-        assert!(rpc.is_ok(), "the engine on the older port was not used");
-        drop(lock);
-    }
-
-    /// An engine on an older port that refuses this data dir's token: it is
-    /// another app's engine (the upstream Zeron's, with another data dir),
-    /// and it is not used.
-    #[cfg(unix)]
-    #[test]
-    fn an_engine_on_an_older_port_refusing_the_token_is_not_used() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("ipc-token"), "the-token").unwrap();
-        let legacy = engine_on_legacy_port("another-token");
-        let lock = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .open(dir.path().join("engine.lock"))
-            .unwrap();
-        lock.try_lock().unwrap();
-        assert!(nia_launch::data_dir_held(dir.path()));
-        let wanted = free_port();
-        let config = Config::for_test(wanted, dir.path().to_path_buf());
-        let rpc = run(dial_engine_on(&config, Some("the-token".into()), &[legacy]));
-        assert!(rpc.is_err(), "another app's engine was used");
-        drop(lock);
     }
 
     /// A port nothing holds: one the OS picks and hands back.

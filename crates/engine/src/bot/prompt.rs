@@ -121,16 +121,6 @@ pub(super) fn escape_prompt_data(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// A short line for logs and summaries: the soul's first non-heading line.
-pub fn persona_summary(bot: &Bot, files: &BotFiles) -> String {
-    let soul = files.read_soul().unwrap_or_default();
-    soul.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| line.chars().take(120).collect())
-        .unwrap_or_else(|| bot.name.clone())
-}
-
 /// The first turn's opening message — what a freshly made Bot is asked to do.
 pub fn opening_message(bot: &Bot, files: &BotFiles) -> String {
     format!(

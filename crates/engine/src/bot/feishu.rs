@@ -185,7 +185,7 @@ pub(crate) fn lark_cli_status() -> serde_json::Value {
 /// away from the user's system-wide `~/.lark-cli`.
 fn lark_cli_state_root() -> Result<PathBuf, ChannelError> {
     let non_empty = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
-    if let Some(dir) = non_empty("NIA_DATA_DIR").or_else(|| non_empty("ZERON_DATA_DIR")) {
+    if let Some(dir) = non_empty("NIA_DATA_DIR") {
         return Ok(PathBuf::from(dir).join("lark-cli"));
     }
     #[cfg(windows)]
@@ -237,24 +237,6 @@ pub(crate) fn lark_cli_command(binary: &Path) -> Result<tokio::process::Command,
             .env("LOCALAPPDATA", home.join("AppData").join("Local"));
     }
     Ok(command)
-}
-
-#[derive(Clone)]
-pub struct FeishuConfig {
-    pub app_id: String,
-    pub app_secret: String,
-    pub api_base: String,
-}
-
-impl FeishuConfig {
-    pub fn from_env() -> Option<Self> {
-        let app_id = std::env::var("NIA_FEISHU_APP_ID").ok()?.trim().to_owned();
-        let app_secret = std::env::var("NIA_FEISHU_APP_SECRET").ok()?.trim().to_owned();
-        if app_id.is_empty() || app_secret.is_empty() { return None; }
-        Some(Self { app_id, app_secret,
-            api_base: std::env::var("NIA_FEISHU_API_BASE").unwrap_or_else(|_| "https://open.feishu.cn".into()) })
-    }
-
 }
 
 /// Configure the same lark-cli profile used by the event consumer. The
@@ -318,10 +300,6 @@ pub async fn probe_lark_cli() -> Result<(), ChannelError> {
 
 #[derive(Clone, Default)]
 pub struct FeishuAdapter;
-
-impl FeishuAdapter {
-    pub fn new(_config: FeishuConfig) -> Self { Self }
-}
 
 /// Convert a Feishu v2 message event into the platform-neutral ingress model.
 /// Signature verification and HTTP acknowledgement belong to the transport
@@ -437,27 +415,6 @@ pub fn resolve_binding_id(store: &nia_bot::BotStore, payload: &serde_json::Value
     candidates.into_iter().find(|binding| !binding.conversation_id.is_empty())
         .map(|binding| binding.id)
         .ok_or_else(|| ChannelError::Failed("this Feishu group is not configured for a Bot".into()))
-}
-
-/// Validate the verification token sent by Feishu's webhook challenge. The
-/// transport must reject the request before parsing or claiming an event.
-pub fn verify_event_token(payload: &serde_json::Value, expected: &str) -> bool {
-    payload.pointer("/token").and_then(serde_json::Value::as_str)
-        .is_some_and(|token| !expected.is_empty() && token == expected)
-}
-
-/// Handle Feishu's URL verification challenge. Message events are returned to
-/// the caller for normal ingress processing after token validation.
-pub fn webhook_challenge(payload: &serde_json::Value, expected_token: &str) -> Result<Option<serde_json::Value>, ChannelError> {
-    if !verify_event_token(payload, expected_token) {
-        return Err(ChannelError::Failed("feishu webhook token mismatch".into()));
-    }
-    if payload.get("type").and_then(serde_json::Value::as_str) == Some("url_verification") {
-        let challenge = payload.get("challenge").cloned()
-            .ok_or_else(|| ChannelError::Failed("feishu challenge missing".into()))?;
-        return Ok(Some(serde_json::json!({ "challenge": challenge })));
-    }
-    Ok(None)
 }
 
 /// Parse and claim an event in one operation. A duplicate returns `Ok(None)`
@@ -579,12 +536,6 @@ mod tests {
     }
 
     #[test]
-    fn verifies_webhook_token_before_ingress() {
-        assert!(verify_event_token(&serde_json::json!({"token":"secret"}), "secret"));
-        assert!(!verify_event_token(&serde_json::json!({"token":"wrong"}), "secret"));
-    }
-
-    #[test]
     fn resolves_binding_from_tenant_and_conversation() {
         let store = nia_bot::BotStore::open_in_memory().expect("store");
         let now = chrono::Utc::now();
@@ -615,12 +566,6 @@ mod tests {
             "chat_type": "p2p", "sender_id": "ou-user", "content": "hello"
         });
         assert_eq!(resolve_binding_id(&store, &payload).expect("direct binding"), "direct");
-    }
-
-    #[test]
-    fn answers_url_verification_challenge() {
-        let payload = serde_json::json!({"type":"url_verification","token":"secret","challenge":"c"});
-        assert_eq!(webhook_challenge(&payload, "secret").expect("challenge").unwrap()["challenge"], "c");
     }
 
     #[test]
@@ -672,8 +617,6 @@ impl ChannelAdapter for FeishuAdapter {
         probe_lark_cli().await?;
         Ok(())
     }
-
-    async fn probe(&self) -> Result<(), ChannelError> { probe_lark_cli().await }
 
     async fn send(&self, message: OutboundMessage) -> Result<(), ChannelError> {
         let markdown = message.content.as_ref().and_then(|content| content.markdown.as_deref())

@@ -706,163 +706,6 @@ async fn two_engines_converge_through_a_real_workspace_room() {
     b.shutdown().await;
 }
 
-#[tokio::test]
-async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
-    use nia_proto::{Chat, Device, Session, Space};
-
-    let dir_a = tempfile::tempdir().unwrap();
-    // Seed the identity-scoped store with a LEGACY Loro workspace snapshot —
-    // what an updated engine finds on its first boot after the registry change.
-    let org_dir = dir_a.path().join("orgs").join("dev-org").join("dev-user");
-    {
-        let store = nia_sync::DocsStore::open(&org_dir).expect("open store");
-        let legacy = nia_doc::WorkspaceDoc::new();
-        let now = chrono::Utc::now();
-        legacy
-            .upsert_device(&Device {
-                id: "dev-a".into(),
-                name: "old laptop".into(),
-                platform: "linux".into(),
-                last_seen_at: Some(now),
-                created_at: Some(now),
-                version: Some("0.1.17".into()),
-                cursor_sdk_version: None,
-                capabilities: Vec::new(),
-            })
-            .unwrap();
-        legacy
-            .upsert_space(&Space {
-                id: "space-legacy".into(),
-                device_id: "dev-a".into(),
-                path: "/tmp/legacy".into(),
-                name: Some("Legacy Space".into()),
-                git_detected: true,
-                git_checked_at: Some(now),
-                checkout_id: Some("co-1".into()),
-                repository_id: None,
-                github_repo: None,
-                icon: None,
-                created_at: now,
-            })
-            .unwrap();
-        legacy
-            .upsert_chat(&Chat {
-                id: "chat-legacy".into(),
-                device_id: "dev-a".into(),
-                title: Some("Migrated chat".into()),
-                archived: false,
-                cwd: Some("/tmp/legacy".into()),
-                branch: Some("main".into()),
-                checkout_id: None,
-                source_context: None,
-                config: None,
-                last_message_preview: Some("old preview".into()),
-                last_message_at: Some(now),
-                created_at: now,
-                harness_session_id: Some("hs-9".into()),
-                room_gen: None,
-                parent_chat_id: None,
-                child_kind: None,
-                harness_session_cwd: Some("/tmp/legacy".into()),
-                harness_session_harness: None,
-                space_id: Some("space-legacy".into()),
-                last_seen_at: Some(now),
-                sleep: None,
-                bot_id: None,
-            })
-            .unwrap();
-        legacy
-            .upsert_session(&Session {
-                last_completed_turn: None,
-                last_turn_outcome: None,
-                terminal_activity: None,
-                running_subagents: 0,
-                background_tasks: Vec::new(),
-                chat_id: "chat-legacy".into(),
-                device_id: "dev-a".into(),
-                status: SessionStatus::Idle,
-                started_at: Some(now),
-                updated_at: now,
-                waiting: None,
-                blocked_on_wait: false,
-            })
-            .unwrap();
-        store
-            .save_snapshot("workspace2", &legacy.export_snapshot().unwrap())
-            .expect("save legacy snapshot");
-    }
-
-    // Boot: migration is instant — the full sidebar state is readable before
-    // any server contact.
-    let a = assemble(dir_a.path(), "dev-a");
-    let chats = a.workspace.read_chats().expect("chats");
-    assert_eq!(chats.len(), 1);
-    assert_eq!(chats[0].title.as_deref(), Some("Migrated chat"));
-    assert_eq!(chats[0].harness_session_id.as_deref(), Some("hs-9"));
-    assert_eq!(chats[0].space_id.as_deref(), Some("space-legacy"));
-    let spaces = a.workspace.read_spaces().expect("spaces");
-    assert_eq!(spaces.len(), 1);
-    assert!(spaces[0].git_detected);
-    // The boot-time device upsert kept the LEGACY user-set name (LWW row
-    // exists), not the hostname.
-    let devices = a.workspace.read_devices().expect("devices");
-    assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].name, "old laptop");
-
-    // A second (fresh) device converges through the room from the migrated seed.
-    let dir_b = tempfile::tempdir().unwrap();
-    let b = assemble(dir_b.path(), "dev-b");
-    let link = bridge(&a, &b).await;
-    wait_for(
-        || {
-            b.workspace
-                .chat("chat-legacy")
-                .ok()
-                .flatten()
-                .is_some_and(|c| c.title.as_deref() == Some("Migrated chat"))
-        },
-        "migrated chat on B",
-    )
-    .await;
-
-    // A live rename beats the migrated (historical-HLC) title everywhere.
-    b.workspace
-        .rename_chat("chat-legacy", "renamed live")
-        .expect("rename");
-    wait_for(
-        || {
-            a.workspace
-                .chat("chat-legacy")
-                .ok()
-                .flatten()
-                .is_some_and(|c| c.title.as_deref() == Some("renamed live"))
-        },
-        "live rename beats migration on A",
-    )
-    .await;
-
-    drop(link);
-    a.shutdown().await;
-    b.shutdown().await;
-
-    // The registry snapshot now exists; the legacy snapshot is kept for rollback.
-    let store = nia_sync::DocsStore::open(&org_dir).expect("reopen store");
-    assert!(
-        store
-            .load_snapshot(nia_doc::REGISTRY_DOC_ID)
-            .expect("load registry snapshot")
-            .is_some(),
-        "registry snapshot persisted"
-    );
-    assert!(
-        store
-            .load_snapshot("workspace2")
-            .expect("load legacy snapshot")
-            .is_some(),
-        "legacy snapshot retained for rollback"
-    );
-}
-
 fn git(cwd: &std::path::Path, args: &[&str]) {
     let output = std::process::Command::new("git")
         .args(args)
@@ -992,13 +835,8 @@ async fn remove_device_retires_an_away_device_everywhere_and_refuses_the_rest() 
         capabilities,
     };
     // An old computer that hasn't opened Nia in a long while, with a chat
-    // of its own; and a Cloud session's machine.
+    // of its own.
     b.workspace.upsert_device_row(&device("dev-old", "linux", Vec::new()));
-    b.workspace.upsert_device_row(&device(
-        "sess-machine",
-        "linux",
-        vec![nia_proto::CLOUD_SESSION_CAPABILITY.into()],
-    ));
     let link = bridge(&a, &b).await;
     let client_b = nia_rpc::memory_client(b.rpc_service());
     client_b
@@ -1022,10 +860,8 @@ async fn remove_device_retires_an_away_device_everywhere_and_refuses_the_rest() 
         let params = serde_json::json!({ "op": "removeDevice", "deviceId": id });
         async move { client.call(methods::MUTATE, params).await.map_err(|e| e.to_string()) }
     };
-    // This device, and Cloud's: refused, nothing written.
+    // This device: refused, nothing written.
     assert!(remove("dev-b").await.unwrap_err().contains("this_device"));
-    assert!(remove("sess-machine").await.unwrap_err().contains("cloud_device"));
-    assert!(remove("cloud-acct").await.unwrap_err().contains("cloud_device"));
     // A, beating in the room now: online, refused.
     wait_for(
         || b.workspace.peer_liveness("dev-a") == nia_rpc::PeerLiveness::Live,
@@ -1040,7 +876,6 @@ async fn remove_device_retires_an_away_device_everywhere_and_refuses_the_rest() 
     };
     assert!(ids(&b).contains(&"dev-a".to_string()));
     assert!(ids(&b).contains(&"dev-b".to_string()));
-    assert!(ids(&b).contains(&"sess-machine".to_string()));
 
     // The old computer: gone on both, never dialed again, its chat kept.
     remove("dev-old").await.expect("remove the old computer");

@@ -64,9 +64,5 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
             ))
         }
         EngineCommand::Engine => crate::background::run(),
-        EngineCommand::DiscoverModels(harness) => {
-            let runtime = tokio::runtime::Runtime::new()?;
-            runtime.block_on(nia_engine::sign_in_catalog::print_discovered(&harness))
-        }
     }
 }

@@ -63,7 +63,6 @@ bots.call = function(method: string, params: any?): any
 					projects = saved_projects:get(),
 					policy = {
 						maxConcurrentTickets = 5,
-						maxOpenTickets = 20,
 						access = "full-access",
 						sandbox = "workspace-write",
 					},
