@@ -32,12 +32,11 @@
 --
 -- Quoting:
 -- - A selection (one message or several; a code block, a tool's row) offers
---   Mention and Attach under its last line, clear of the text: above its
---   first line if the view has no room below, and at the view's foot if the
---   selection fills it. It goes on a scroll, or when the selection does. zgx
---   gives scripts no selection, so the host reads it (`read_selection`), each
---   time a press lets go in the list. Its context menu (ds/selection_menu)
---   offers the same two.
+--   Quote under its last line, clear of the text: above its first line if
+--   the view has no room below, and at the view's foot if the selection fills
+--   it. It goes on a scroll, or when the selection does. zgx gives scripts no
+--   selection, so the host reads it (`read_selection`), each time a press lets
+--   go in the list. Its context menu (ds/selection_menu) offers the same.
 --
 -- `Transcript { messages = state, offset = state }`; `latest()`
 -- goes to the end (a person sending goes there too, whatever they were
@@ -134,9 +133,8 @@ export type Props = {
 	-- growing writes here, a small state, rather than into the whole list
 	-- on every word; its message takes the text once it's done.
 	draft: State<Draft>?,
-	-- What a selection's Mention and Attach do with it. With neither, a
-	-- selection offers nothing.
-	on_mention: ((q: Quote.Quote) -> ())?,
+	-- What a selection's Quote does with it. Without it, a selection offers
+	-- nothing.
 	on_attach: ((q: Quote.Quote) -> ())?,
 	-- A prompt that wasn't delivered, sent again (by its id).
 	on_retry: ((id: string) -> ())?,
@@ -2557,15 +2555,6 @@ local function Transcript(props: Props): Node
 		spot:set(nil)
 		local q = quote_of(s)
 		local out: { any } = {}
-		if props.on_mention then
-			table.insert(out, {
-				label = locale.s("ds.transcript.mention"),
-				icon = "chat-round-line",
-				on_select = function()
-					take(props.on_mention, q)
-				end,
-			})
-		end
 		if props.on_attach then
 			table.insert(out, {
 				label = locale.s("ds.transcript.attach"),
@@ -2645,7 +2634,6 @@ local function Transcript(props: Props): Node
 			items = "center",
 			shadow = "$shadow.md",
 			selectable = false,
-			word(locale.t("ds.transcript.mention"), locale.t("ds.transcript.mention_hint"), props.on_mention),
 			word(locale.t("ds.transcript.attach"), locale.t("ds.transcript.attach_hint"), props.on_attach),
 		}
 		control.contain(glass.style(bar, "menu"), { radius = "$radius.full", inset = "$nia.space.hair", border = 1 })
@@ -3081,7 +3069,7 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				h_full = true,
 				more = offers,
-				on_release = if props.on_mention or props.on_attach
+				on_release = if props.on_attach
 					then function()
 						-- (A turn on: the release ends the gesture first.)
 						ui.after(0, settle)

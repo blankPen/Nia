@@ -1,12 +1,12 @@
 -- A passage quoted from a conversation, in words alone: who said it, a short
--- excerpt, how it reads in the draft, and the chip it makes in the
--- composer's strip. ds/transcript finds the passage; the composer carries it.
+-- excerpt, and the chip it makes in the composer's strip. ds/transcript finds
+-- the passage; the composer carries it.
 --
--- Mentioned, a quote is one line of the draft (`> Opus 5.5: the excerpt…`),
--- the whole passage kept beside the draft by that line, as a mention keeps
--- the path its token stands for: delete the line and the passage goes with
--- it. Sending puts the whole passage back (`expand`). Attached, it is a chip:
--- who said it over the excerpt, the passage in its card.
+-- Quoted, it is a chip: the passage's excerpt over who said it. Sending adds
+-- the whole passage to the prompt (`with_quotes`), and the sent message shows
+-- it as the same chip again. (Drafts written when a selection could also be
+-- mentioned into the draft as a `>` line keep their lines: `kept` and `expand`
+-- put the whole passage back on send.)
 
 local M = {}
 
@@ -40,13 +40,6 @@ function M.excerpt(text: string, most: number?): string
 	return `{word or cut}…`
 end
 
--- `text` on one line, uncut past what a chip can show: a chip fades its
--- detail at its own edge, as the others do.
-function M.flat(text: string): string
-	local line = string.gsub(string.gsub(text, "%s+", " "), "^ ", "")
-	return first_bytes(line, 240)
-end
-
 -- What of a selection's first word it missed, from `source`, the text it
 -- came from: a drag begun inside a word still quotes the word.
 function M.lead(selected: string, source: string): string
@@ -67,20 +60,6 @@ function M.lead(selected: string, source: string): string
 		from -= 1
 	end
 	return string.sub(source, from, at - 1)
-end
-
--- The quote's line in the draft.
-function M.line(q: Quote): string
-	return `> {q.who}: {M.excerpt(q.text)}`
-end
-
--- `draft` with `line`, on a line of its own, and room to write after it.
-function M.add(draft: string, line: string): string
-	local base = string.gsub(draft, "%s+$", "")
-	if base == "" then
-		return `{line}\n\n`
-	end
-	return `{base}\n\n{line}\n\n`
 end
 
 -- What of `quotes` (each passage by its line) the draft still holds.
@@ -108,9 +87,10 @@ function M.expand(draft: string, quotes: { [string]: string }): string
 	return out
 end
 
--- The chip in the composer's strip (ds/composer_cargo).
+-- The chip in the composer's strip (ds/composer_cargo): the passage's excerpt
+-- over who said it (and when).
 function M.chip(q: Quote, id: string): { [string]: any }
-	return { id = id, kind = "annotation", name = q.who, meta = M.flat(q.text), quote = q.text, from = q.from }
+	return { id = id, kind = "annotation", name = M.excerpt(q.text), meta = M.where(q), quote = q.text, who = q.who, from = q.from }
 end
 
 -- What attached passages add to a prompt: a block after the words, as
