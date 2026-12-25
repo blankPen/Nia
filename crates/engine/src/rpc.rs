@@ -5663,6 +5663,35 @@ impl RpcService for EngineRpc {
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!(ticket))
             }
+            methods::DELETE_TICKET => {
+                let deps = self.bot_deps()?;
+                let store = deps.bot.store();
+                let ticket_id = bot_str(&params, "ticketId")?;
+                self.bot_scope_for_ticket(&ticket_id)?;
+                if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed(
+                        "only a person can delete a ticket".into(),
+                    ));
+                }
+                let ticket = store
+                    .ticket(&ticket_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such ticket: {ticket_id}")))?;
+                let worker_chat = ticket
+                    .worker_chat_id
+                    .filter(|chat| !chat.is_empty());
+                if let Some(chat) = &worker_chat {
+                    let _ = deps.sessions.interrupt(chat).await;
+                }
+                store
+                    .delete_ticket(&ticket_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if let Some(chat) = &worker_chat {
+                    let _ = deps.workspace.delete_chat(chat);
+                }
+                deps.bot.notify();
+                RpcReply::value(&serde_json::json!({ "deleted": true }))
+            }
             methods::CANCEL_TICKET
             | methods::RETRY_TICKET
             | methods::CLOSE_TICKET => {

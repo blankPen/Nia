@@ -762,6 +762,33 @@ impl BotStore {
         })
     }
 
+    /// Remove a ticket and everything the ledger kept about it: its events,
+    /// dispatches, worktrees, triggers, delivery records and worker snapshot.
+    /// The Bot row and the worker chat live elsewhere; the caller deals with
+    /// the chat.
+    pub fn delete_ticket(&self, ticket_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            for table in [
+                "ticket_events",
+                "ticket_dispatches",
+                "bot_worktrees",
+                "bot_triggers",
+                "bot_delivery",
+                "bot_delivery_events",
+                "bot_worker_snapshots",
+            ] {
+                transaction.execute(
+                    &format!("DELETE FROM {table} WHERE ticket_id = ?1"),
+                    [ticket_id],
+                )?;
+            }
+            let removed = transaction.execute("DELETE FROM tickets WHERE id = ?1", [ticket_id])?;
+            transaction.commit()?;
+            Ok(removed > 0)
+        })
+    }
+
     /// Record the auditable result a worker left, without moving the ticket.
     /// The Bot reads this back before deciding whether to close.
     pub fn record_result(
@@ -3934,5 +3961,17 @@ mod tests {
         };
         assert!(store.claim_delivery_event(&delivery_event).unwrap());
         assert!(!store.claim_delivery_event(&delivery_event).unwrap());
+    }
+
+    #[test]
+    fn deleting_a_ticket_removes_it_and_its_ledger_rows() {
+        let store = store();
+        let created = store.create_ticket(&ticket("delete me")).unwrap();
+        store.set_ticket_archived(&created.id, true).unwrap();
+        assert!(!store.events(&created.id).unwrap().is_empty());
+        assert!(store.delete_ticket(&created.id).unwrap());
+        assert!(store.ticket(&created.id).unwrap().is_none());
+        assert!(store.events(&created.id).unwrap().is_empty());
+        assert!(!store.delete_ticket(&created.id).unwrap());
     }
 }

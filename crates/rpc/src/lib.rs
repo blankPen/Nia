@@ -223,6 +223,9 @@ pub mod methods {
     /// `{ticketId, archived}` → `Ticket`. Puts a ticket away in the archive
     /// (or brings it back); no status changes.
     pub const ARCHIVE_TICKET: &str = "ArchiveTicket";
+    /// `{ticketId}` → `{deleted}`. Removes the ticket from the ledger (its
+    /// worker chat and events go too).
+    pub const DELETE_TICKET: &str = "DeleteTicket";
     /// Tickets waiting on a person, across Bots: current list first, then
     /// every change.
     pub const WATCH_BOT_INBOX: &str = "WatchBotInbox";
