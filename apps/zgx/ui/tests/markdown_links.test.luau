@@ -73,6 +73,17 @@ test("file paths in prose and inline code open at their line", function()
 	app:click('role:link "scripts/dev.sh"')
 	app:frames(5)
 	expect(app:state("calls")).to_contain("open_file:s2:scripts/dev.sh")
+	-- A bare file name (prose or inline code) and a partial path are links
+	-- too, opening the workspace's own file.
+	app:click('role:link "README.md"')
+	app:frames(5)
+	expect(app:state("calls")).to_contain("open_file:s2:README.md")
+	app:click('role:link "parse.rs"')
+	app:frames(5)
+	expect(app:state("calls")).to_contain("open_file:s2:src/parse.rs")
+	app:click('role:link "package.json"')
+	app:frames(5)
+	expect(app:state("calls")).to_contain("open_file:s2:package.json")
 	expect(app:error()).to_be_nil()
 end)
 

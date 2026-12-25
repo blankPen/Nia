@@ -845,6 +845,25 @@ files_stub.search = function(target: any, query: string): any
 	end
 	return settled(found)
 end
+files_stub.resolve = function(_target: any, path: string): any
+	if string.sub(path, 1, 1) == "/" then
+		return settled({ path = path })
+	end
+	local rel = string.gsub(path, "^%./", "")
+	local exact, suffix, name: string?
+	local want = string.match(rel, "([^/]+)$") or rel
+	local known = { "src/chat.rs", "src/main.rs", "src/parse.rs", "ui/screens/chat/composer.luau", "README.md", "package.json", "docs/index.html" }
+	for _, p in known do
+		if p == rel then
+			exact = exact or p
+		elseif string.sub(p, -#rel - 1) == "/" .. rel and (not suffix or #p < #suffix) then
+			suffix = p
+		elseif string.match(p, "([^/]+)$") == want and (not name or #p < #name) then
+			name = p
+		end
+	end
+	return settled({ path = exact or suffix or name or path })
+end
 
 -- The terminals the chat has open on its device, as the host lists them
 -- (screens/panel/terminal_api), asked as `@` opens.
@@ -2126,6 +2145,7 @@ ui.command {
 			copy = "Look at chat.rs please",
 		}
 		local reply = "The fix is in [the parser](src/parse.rs#L12) and [the host](/work/atlas/src/main.rs:40). "
+			.. "See [the page](docs/index.html). "
 			.. "Not [this one](/etc/hosts.conf), nor [the docs](https://example.com/a.rs). "
 			.. "PR: **https://github.com/zeronsh/example/pull/1**."
 		store.messages:push {
@@ -2151,6 +2171,7 @@ ui.command {
 		local reply = "The config is /Users/pz/.config/billion-context/billion-context.json and src/a.rs:10. "
 			.. "See `src/b.rs:12` and `https://github.com/blankPen/Nia/pull/99`, not `place()`, `foo.bar`, `$HOME/x` or `git branch`. "
 			.. "Also file:///tmp/notes.md#L3 and /etc/hosts.conf. "
+			.. "Look at README.md, parse.rs and `package.json`. "
 			.. "Run `scripts/dev.sh zgx-check-test` or scripts/dev.sh zgx-check-test. "
 			.. "PR: https://github.com/zeronsh/example/pull/2."
 		store.messages:push {

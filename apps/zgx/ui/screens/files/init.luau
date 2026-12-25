@@ -64,6 +64,9 @@ export type Props = {
 	escape_hint: string?,
 	-- A file outside the folder (a link's host path): read-only, alone, no tree.
 	outside: boolean?,
+	-- Whether the tree shows beside the file when this pane is made (a
+	-- chat's link: just the file); nil follows the remembered setting.
+	initial_tree: boolean?,
 	[any]: any,
 }
 
@@ -88,6 +91,15 @@ local LIMIT = 8 * 1024 * 1024
 
 -- Whether the tree shows beside the file: remembered, as the app would.
 local tree_shown = ui.persist("files_tree", true)
+
+-- A pane made with its own answer (a chat's link opens just the file):
+-- its toggle works from there, kept by the view.
+local function tree_for(v: View, initial: boolean?): any
+	if initial == nil then
+		return tree_shown
+	end
+	return ui.state(`files_tree_view:{v.id}`, initial)
+end
 
 type Where = { key: string, target: api.Target, name: string }
 
@@ -357,7 +369,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 		hook = "files.pane",
 		-- (An outside file keeps the tree hidden for good: no toggle, no ⇧⌘E.)
 		locked = outside,
-		shown = tree_shown,
+		shown = tree_for(v, props.initial_tree),
 		-- Narrow with a file open, the tree over it: kept by the view, so a
 		-- pane made again shows it as it was.
 		over = ui.state(`files_tree_over:{v.id}`, false),
@@ -634,7 +646,7 @@ local Folder = ui.component(function(props: Props): Node
 	end
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "project" and k ~= "session" and k ~= "radius" and k ~= "children" and k ~= "view" and k ~= "on_open_in_new_tab" and k ~= "initial" and k ~= "open_elsewhere" and k ~= "on_add_to_chat" and k ~= "escape_hint" and k ~= "outside" then
+		if k ~= "project" and k ~= "session" and k ~= "radius" and k ~= "children" and k ~= "view" and k ~= "on_open_in_new_tab" and k ~= "initial" and k ~= "open_elsewhere" and k ~= "on_add_to_chat" and k ~= "escape_hint" and k ~= "outside" and k ~= "initial_tree" then
 			box[k] = v
 		end
 	end

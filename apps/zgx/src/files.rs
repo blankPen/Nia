@@ -56,6 +56,9 @@
 //!                                  { status = "rejected", reason, message }
 //!   files.search { target, query } paths whose names match, best first:
 //!                                  { { path, dir } }
+//!   files.resolve { target, path } a path a reply mentions (relative, or
+//!                                  only a file's name) as the workspace's
+//!                                  own file: { path }
 //!   files.create { target, path, dir, checkout }
 //!                                  made empty (the engine's
 //!                                  CreateWorkspaceEntry, on any device; an
@@ -231,6 +234,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     crate::plugins::app_async_action(&host, "files.search", move |arg| {
         let f = f.clone();
         async move { f.search(arg).await }
+    });
+    let f = files.clone();
+    crate::plugins::app_async_action(&host, "files.resolve", move |arg| {
+        let f = f.clone();
+        async move { f.resolve(arg).await }
     });
     let f = files.clone();
     crate::plugins::app_async_action(&host, "files.search_content", move |arg| {
@@ -1032,6 +1040,48 @@ impl Files {
         Ok(list(items))
     }
 
+    /// A path a reply mentions (a relative path or only a file's name) as
+    /// the workspace's own file: as written when it is a file under the
+    /// folder, else the best workspace file matching its path suffix or
+    /// file name; the path as written when nothing matches.
+    async fn resolve(&self, arg: Value) -> Result<Value, String> {
+        let raw = text(arg.field("path"));
+        let raw = raw.trim();
+        let raw = raw.strip_prefix("./").map_or(raw, |_| raw.trim_start_matches("./"));
+        if raw.is_empty() || raw.starts_with('/') {
+            return Ok(Value::record([("path", Value::from(raw))]));
+        }
+        let Some(target) = arg.field("target") else {
+            return Ok(Value::record([("path", Value::from(raw))]));
+        };
+        // A path that is already there under the folder needs no search.
+        if self.is_local(target).await
+            && let Some(root) = opt_text(target.field("root"))
+            && inside(Path::new(&root), raw).is_ok()
+        {
+            return Ok(Value::record([("path", Value::from(raw))]));
+        }
+        let name = raw.rsplit('/').next().unwrap_or(raw);
+        let Ok(mut params) = self.params(Some(target)).await else {
+            return Ok(Value::record([("path", Value::from(raw))]));
+        };
+        params.insert("query".into(), Json::String(name.to_string()));
+        params.insert("includeIgnored".into(), Json::Bool(false));
+        params.insert("limit".into(), json!(200));
+        let Ok(found) = self.call("SearchWorkspaceFiles", params).await else {
+            return Ok(Value::record([("path", Value::from(raw))]));
+        };
+        let candidates: Vec<String> = found
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["kind"].as_str() != Some("directory"))
+            .filter_map(|m| m["path"].as_str().map(str::to_owned))
+            .collect();
+        let resolved = pick_path(&candidates, raw).unwrap_or_else(|| raw.to_string());
+        Ok(Value::record([("path", Value::from(resolved.as_str()))]))
+    }
+
     async fn write(&self, arg: Value) -> Result<Value, String> {
         let mut params = self.params(arg.field("target")).await?;
         let encoding = match text(arg.field("encoding")).as_str() {
@@ -1329,6 +1379,49 @@ fn kind(value: Option<&Value>) -> String {
         _ => "file",
     }
     .into()
+}
+
+/// The workspace file `wanted` names: an exact path first, then one ending
+/// with its path suffix, then one with its file name; the shortest path
+/// (and, for a tie, the search's order). A case-insensitive pass follows
+/// only when nothing matched as written.
+fn pick_path(candidates: &[String], wanted: &str) -> Option<String> {
+    fn rank(path: &str, wanted: &str) -> Option<(u8, usize)> {
+        if wanted.is_empty() {
+            return None;
+        }
+        if path == wanted {
+            return Some((0, path.len()));
+        }
+        if path.len() > wanted.len()
+            && path.ends_with(wanted)
+            && path.as_bytes()[path.len() - wanted.len() - 1] == b'/'
+        {
+            return Some((1, path.len()));
+        }
+        let name = wanted.rsplit('/').next().unwrap_or(wanted);
+        let found = path.rsplit('/').next().unwrap_or(path);
+        if found == name {
+            return Some((2, path.len()));
+        }
+        None
+    }
+    let wanted = wanted.trim_start_matches("./");
+    let best = |w: &str, fold: bool| -> Option<String> {
+        candidates
+            .iter()
+            .filter_map(|path| {
+                let (p, w) = if fold {
+                    (path.to_lowercase(), w.to_lowercase())
+                } else {
+                    (path.clone(), w.to_string())
+                };
+                rank(&p, &w).map(|(kind, len)| ((kind, len), path))
+            })
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, path)| path.clone())
+    };
+    best(wanted, false).or_else(|| best(wanted, true))
 }
 
 /// `relative` under `root`, as it is on disk (links followed), refused if

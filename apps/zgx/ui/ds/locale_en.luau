@@ -869,6 +869,7 @@ return {
 	["ds.links.link_not_ready"] = "This chat's link isn't ready yet",
 	["ds.links.file_elsewhere"] = "That file is on another device",
 	["ds.links.open_default"] = "Open in default app",
+	["ds.links.open_in_viewer"] = "Open in File Viewer",
 	["ds.emoji_picker.search"] = "Search emoji",
 	["ds.emoji_picker.results"] = "Results",
 	["ds.emoji_picker.none"] = "No emoji found",

@@ -4,6 +4,8 @@
 --   a file in its folder   Open, Open in default app (the chat on this Mac),
 --                          Reveal in Finder (this Mac), Copy path (its whole
 --                          path, on the chat's device)
+--   an HTML page           Open (the browser's), Open in File Viewer, Reveal,
+--                          Copy path
 --   a file outside it      Open, Open in default app (this Mac), Reveal in
 --                          Finder (this Mac), Copy path
 -- Anything else that isn't a file (a `#section`, a link still arriving) has
@@ -21,7 +23,7 @@ local function base_name(path: string): string
 	return string.match(path, "([^/]+)/?$") or path
 end
 
-return function(open: (target: string) -> (), session: () -> any?): (target: string) -> { Links.Entry }?
+return function(open: (target: string, external: boolean?, viewer: boolean?) -> (), session: () -> any?): (target: string) -> { Links.Entry }?
 	return function(target: string): { Links.Entry }?
 		local chat = string.match(target, "^nia%-chat:([%w%-_]+)$")
 		if chat then
@@ -50,6 +52,7 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 			return {}
 		end
 		local path = r.path
+		local html = FileLinks.is_html(path)
 		if r.outside then
 			-- (A file outside the session's folder: opens in the panel on this
 			-- Mac, read-only; with the system's app from the menu. Another
@@ -59,7 +62,12 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 				open = function()
 					open(target)
 				end,
-				open_default = if here and s
+				open_viewer = if html
+					then function()
+						open(target, false, true)
+					end
+					else nil,
+				open_default = if here and s and not html
 					then function()
 						open(target, true)
 					end
@@ -79,7 +87,12 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 			open = function()
 				open(target)
 			end,
-			open_default = if here and s
+			open_viewer = if html
+				then function()
+					open(target, false, true)
+				end
+				else nil,
+			open_default = if here and s and not html
 				then function()
 					open(target, true)
 				end

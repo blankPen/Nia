@@ -1069,7 +1069,8 @@
       "copied_link": "Link copied",
       "link_not_ready": "This chat's link isn't ready yet",
       "file_elsewhere": "That file is on another device",
-      "open_default": "Open in default app"
+      "open_default": "Open in default app",
+      "open_in_viewer": "Open in File Viewer"
     },
     "emoji_picker": {
       "search": "Search emoji",

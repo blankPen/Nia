@@ -213,6 +213,13 @@ function M.chip(target: string, root: string?): boolean
 	return r ~= nil and not r.outside
 end
 
+-- Whether a file is a local HTML page (opened in the system's browser by
+-- default, and in the panel's viewer from its menu).
+function M.is_html(path: string): boolean
+	local ext = string.match(string.lower(path), "%.([%w]+)$")
+	return ext == "html" or ext == "htm"
+end
+
 function M.resolve(target: string, root: string?): Resolved?
 	target = string.match(target, "^%s*(.-)%s*$") or target
 	if target == "" then
@@ -246,6 +253,9 @@ function M.resolve(target: string, root: string?): Resolved?
 		return nil
 	end
 	local path = if string.find(p2, "%", 1, true) then (decode(p2) or p2) else p2
+	if string.sub(path, 1, 1) ~= "/" then
+		path = string.gsub(path, "^%./+", "")
+	end
 	if path == "" or not clean(path) then
 		return nil
 	end

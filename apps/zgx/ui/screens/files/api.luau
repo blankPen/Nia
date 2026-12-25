@@ -12,6 +12,8 @@
 --   api.move(target, request)      { status = "applied" }
 --   api.delete(target, request)    or { status = "rejected", message }
 --   api.search(target, query)      { { path, dir } }, best first
+--   api.resolve(target, path)      { path }: a reply's relative or partial
+--                                  path as the workspace's own file
 --   api.create(target, path, dir, checkout)
 --   api.reveal(target, path), api.open_external(target, path)   (this Mac's)
 --   api.watch(key, target)         its changes from now on, in `api.events`
@@ -112,6 +114,12 @@ end
 -- Paths whose names match `query`, best first (folders not read yet too).
 function M.search(target: Target, query: string): any
 	return ui.call("files.search", { target = target, query = query })
+end
+
+-- A path a reply mentions (a relative path, or only a file's name) as the
+-- workspace's own file: `{ path }`, the path as written when nothing matches.
+function M.resolve(target: Target, path: string): any
+	return ui.call("files.resolve", { target = target, path = path })
 end
 
 -- `{ status = "applied" }` or `{ status = "rejected", message }`.
