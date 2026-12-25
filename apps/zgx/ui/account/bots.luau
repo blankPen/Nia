@@ -10,8 +10,8 @@
 --   A Bot shared from another device carries `deviceId` (its source
 --   device; nil on the Bot's own device) and is read-only here.
 --   bots.tickets:get()  { state, tickets = { { id, botId, number, title,
---                        status, alias, needKind?, workerChatId?, updatedAt,
---                        deviceId? } } }
+--                        status, alias, needKind?, workerChatId?, archived?,
+--                        updatedAt, deviceId? } } }
 --   A ticket from another device carries `deviceId` and is read-only here.
 --   bots.inbox:get()    { state, items = { { ticketId, botId, botName,
 --                        number, title, need, updatedAt } } }
@@ -55,6 +55,7 @@ export type TicketSummary = {
 	alias: string,
 	needKind: string?,
 	workerChatId: string?,
+	archived: boolean?,
 	updatedAt: string,
 	deviceId: string?,
 }

@@ -534,6 +534,10 @@ pub struct Ticket {
     /// How much evidence closing needs, fixed when the ticket was opened.
     #[serde(default)]
     pub completion_policy: TicketCompletionPolicy,
+    /// Put away by a person: hidden from the open board and the sidebar,
+    /// still in the ledger. Archiving never changes the status.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// One entry of a ticket's audit trail. Who moved the ticket where, and when.
@@ -568,6 +572,9 @@ pub struct TicketSummary {
     /// under its Bot).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_chat_id: Option<String>,
+    /// Put away by a person (see [`Ticket::archived`]).
+    #[serde(default)]
+    pub archived: bool,
     pub updated_at: DateTime<Utc>,
     /// Source device for a ticket synced from another device; `None` = this
     /// device's own ledger. A synced ticket is read-only here: its ledger

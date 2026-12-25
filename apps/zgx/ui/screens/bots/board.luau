@@ -6,6 +6,7 @@
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local bots = require("@account/bots")
+local open_worker = require("@app/screens/bots/open_worker")
 
 local M = {}
 
@@ -65,7 +66,7 @@ local function row(ticket: bots.TicketSummary): Node
 				disabled = open_chat == nil,
 				on_click = function()
 					if open_chat then
-						route.open_session(open_chat)
+						open_worker.open(ticket)
 					end
 				end,
 			},
