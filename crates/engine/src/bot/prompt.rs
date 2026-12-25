@@ -188,6 +188,63 @@ pub fn dispatch_packet(
     out
 }
 
+/// The worker's follow-up message after a before-delivery failure.
+///
+/// This goes into the same worker chat, in the same worktree and on the same
+/// branch: the worker keeps its context and its edits, and is only told what
+/// evidence the delivery check found missing.
+pub fn continuation_packet(ticket: &Ticket, reason: &str, cwd: &str) -> String {
+    let branch = ticket
+        .worktree
+        .as_ref()
+        .map(|worktree| worktree.branch.as_str())
+        .unwrap_or(ticket.project.base_branch.as_str());
+    let mut out = String::new();
+    out.push_str(&format!("[工单续作] {} · {}\n", ticket.id, ticket.title));
+    out.push_str(&format!(
+        "[项目] {} · 分支 {} · 工作目录 `{}`\n",
+        ticket.project.alias, branch, cwd
+    ));
+    out.push_str(&format!(
+        "[原因] 上一轮交付前检查未通过：{}\n",
+        reason.trim()
+    ));
+    out.push_str(
+        "[要求] 这是同一个 worker 会话的续作：直接沿用已有上下文、worktree 和分支继续推进，\
+         不要新开会话、不要新开分支、不要换工作目录，也不要重做已经完成的部分。\n",
+    );
+    out.push_str(&format!(
+        "[补齐] 请针对上面的原因补齐交付证据后按原格式结束：{}\n",
+        delivery_hint(reason)
+    ));
+    out.push_str(
+        "[约束] 只改这个工作目录里的东西；不要动其它仓库、不要发布、不要改版本号。\
+         拿不准的时候停下来问，不要猜。\n",
+    );
+    out.push_str(
+        "[回报] 结束时的最终回复只写状态（完成 / 失败 / 需要人）加一两句简述；\
+         如果改了文件，说清改了哪些文件；如果创建了 PR，带上 PR 链接。\n",
+    );
+    out
+}
+
+/// What the worker should supply for one before-delivery failure reason.
+fn delivery_hint(reason: &str) -> &'static str {
+    if reason.contains("missing changed files") {
+        "确保改动落在当前 worktree 里，并说清改了哪些文件"
+    } else if reason.contains("missing pull request") {
+        "创建 PR 并在结果里带上 PR 链接"
+    } else if reason.contains("missing worker summary") {
+        "在最终回复里写清完成了什么"
+    } else if reason.contains("missing acceptance evidence") {
+        "运行验收命令并说明通过情况"
+    } else if reason.contains("worktree") || reason.contains("branch") {
+        "在当前 worktree 和分支上继续，不要切到别的目录或分支"
+    } else {
+        "补齐缺失的改动、验证结果或 PR 等交付证据"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +442,36 @@ mod tests {
         .expect("ticket");
         let packet = dispatch_packet(&bot_at(), &ticket, &files, "/tmp/wt", "nia/NIA-3");
         assert!(packet.contains("目标：整理发布说明\n"), "{packet}");
+    }
+
+    #[test]
+    fn the_continuation_packet_names_the_missing_evidence_and_keeps_the_worktree() {
+        let ticket: Ticket = serde_json::from_value(serde_json::json!({
+            "id": "NIA-7",
+            "botId": "bot_test",
+            "number": 7,
+            "title": "补齐交付",
+            "status": "todo",
+            "project": { "spaceId": "s1", "alias": "nia", "baseBranch": "main" },
+            "worktree": { "path": "/tmp/wt/NIA-7", "branch": "nia/NIA-7-fix" },
+            "attempt": 2,
+            "createdAt": "2026-12-25T00:00:00Z",
+            "updatedAt": "2026-12-25T00:00:00Z",
+            "request": "fix it",
+        }))
+        .expect("ticket");
+        let packet = continuation_packet(
+            &ticket,
+            "before-delivery 检查失败：missing changed files",
+            "/tmp/wt/NIA-7",
+        );
+        assert!(packet.starts_with("[工单续作] NIA-7 · 补齐交付"), "{packet}");
+        assert!(packet.contains("分支 nia/NIA-7-fix"), "{packet}");
+        assert!(packet.contains("/tmp/wt/NIA-7"), "{packet}");
+        assert!(packet.contains("missing changed files"), "{packet}");
+        assert!(packet.contains("不要新开会话、不要新开分支"), "{packet}");
+        assert!(packet.contains("说清改了哪些文件"), "{packet}");
+        let pr = continuation_packet(&ticket, "missing pull request", "/tmp/wt/NIA-7");
+        assert!(pr.contains("带上 PR 链接"), "{pr}");
     }
 }

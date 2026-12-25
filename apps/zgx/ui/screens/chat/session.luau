@@ -122,22 +122,29 @@ end
 -- it (screens/chat/dock: a side chat's tab docks its composer the same).
 local Dock = require("@app/screens/chat/dock")
 
+local function session_id(id: string?): string?
+	return if type(id) == "string" and id ~= "" then id else nil
+end
+
 local function resolve(id: Id): () -> string?
 	if type(id) == "string" then
 		return function()
-			return id
+			return session_id(id)
 		end
 	elseif type(id) == "function" then
-		return id :: () -> string?
+		local read = id :: () -> string?
+		return function()
+			return session_id(read())
+		end
 	elseif id ~= nil then
 		local s = id :: any
 		return function()
-			return s:get()
+			return session_id(s:get())
 		end
 	end
 	return function()
 		local now = route.current:get()
-		return if now.name == "session" then now.session else nil
+		return if now.name == "session" then session_id(now.session) else nil
 	end
 end
 
@@ -389,7 +396,7 @@ local function Session(id: Id?): Node
 				pb = Dock.page_pad(),
 				ui.column {
 					w_full = true,
-					ui.show(ui.computed(function(): boolean
+					ds.Reveal { open = ui.computed(function(): boolean
 						return old_home(store.session:get()) ~= nil
 					end), ds.Banner {
 						edge = true,
@@ -405,8 +412,8 @@ local function Session(id: Id?): Node
 								end
 							end,
 						},
-					}),
-					ui.show(ui.computed(function(): boolean
+					} },
+					ds.Reveal { open = ui.computed(function(): boolean
 						return context_full(store.session:get()) ~= nil
 					end), ds.Banner {
 						edge = true,
@@ -449,7 +456,7 @@ local function Session(id: Id?): Node
 								rotate_dismissed:set(next)
 							end
 						end,
-					}),
+					} },
 				},
 				ui.column {
 					w_full = true,

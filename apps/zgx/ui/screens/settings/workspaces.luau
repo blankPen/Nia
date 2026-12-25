@@ -715,7 +715,7 @@ local function matching(rule: Rule): Node
 				end,
 			},
 		},
-		ui.show(is_open, hits_list(rule)),
+		ds.Reveal { open = is_open, hits_list(rule) },
 	}
 end
 
@@ -1105,7 +1105,7 @@ local function panel_row(candidate: Candidate): Node
 			},
 		},
 		-- Opened: what it is, then the word to go look at it.
-		ui.show(is_open, ui.row {
+		ds.Reveal { open = is_open, ui.row {
 			w_full = true,
 			items = "start",
 			gap = "$space.3",
@@ -1135,7 +1135,7 @@ local function panel_row(candidate: Candidate): Node
 					},
 				},
 			},
-		}),
+		} },
 	}
 end
 

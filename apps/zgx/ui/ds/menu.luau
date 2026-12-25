@@ -27,6 +27,7 @@ local Icon = require("@self/icon")
 local FadeText = require("@self/fade_text")
 local Kbd = require("@self/kbd")
 local glass = require("@self/glass")
+local motion = require("@self/motion")
 
 local M = {}
 
@@ -423,7 +424,12 @@ end
 function M.panel(props: { [any]: any }): { [any]: any }
 	props.p = props.p or 0
 	props.gap = props.gap or 0
-	return glass.style(props, "menu")
+	-- (Its entrance: from its trigger's side; a caret's panel, as a tip.
+	-- `motion` is the entrance's own option table, not a prop of the popup.)
+	local opts = props.motion
+	props.motion = nil
+	glass.style(props, "menu")
+	return motion.pop_in(props, { tip = props.at_caret == true, fade = if opts then opts.fade else nil })
 end
 
 -- Submenu hover-intent corridor (safe polygon):

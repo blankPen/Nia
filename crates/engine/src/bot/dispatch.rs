@@ -80,6 +80,21 @@ pub async fn dispatch_ticket_for(
     };
 
     let claimed_at = std::time::Instant::now();
+    // A ticket requeued after a before-delivery failure still has its worker
+    // session and worktree. Continue in that same worker — same chat, same
+    // worktree, same branch — instead of starting a second one. Only when the
+    // recorded worker is really gone does this fall through to a fresh worker.
+    if let Some(chat_id) = reusable_worker_chat(deps, &ticket) {
+        return continue_worker(
+            deps,
+            &ticket,
+            &lease,
+            &space.path,
+            &chat_id,
+            event_id,
+            claimed_at,
+        );
+    }
     // Worktree mode isolates the ticket from every other one; shared mode runs
     // in the project folder itself (and the scheduler keeps it alone there).
     let (path, branch, worktree) = match ticket.project.checkout {
@@ -218,6 +233,128 @@ pub async fn dispatch_ticket_for(
     Ok(DispatchOutcome::Started(ticket))
 }
 
+/// The worker session a requeued ticket can still be continued in.
+///
+/// Only a ticket that kept its `worker_chat_id` (currently: a before-delivery
+/// failure) has one. The chat must still exist in the workspace, and in
+/// worktree mode the worktree directory must still be on disk; anything else
+/// means the old session is genuinely gone and a new worker is justified.
+fn reusable_worker_chat(deps: &BotDeps, ticket: &Ticket) -> Option<String> {
+    let chat_id = ticket
+        .worker_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|chat_id| !chat_id.is_empty())?;
+    let chat = deps.workspace.chat(chat_id).ok().flatten()?;
+    if ticket.project.checkout == CheckoutMode::Worktree {
+        let worktree = ticket.worktree.as_ref()?;
+        if !Path::new(&worktree.path).is_dir() {
+            return None;
+        }
+    }
+    Some(chat.id)
+}
+
+/// Continue the ticket's existing worker in place: record the same chat and
+/// worktree against the new lease, queue the corrective packet into that chat
+/// and watch it again. No worktree, branch or chat is created.
+fn continue_worker(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    lease: &DispatchLease,
+    space_path: &str,
+    chat_id: &str,
+    event_id: &str,
+    claimed_at: std::time::Instant,
+) -> Result<DispatchOutcome, EngineError> {
+    let store = deps.bot.store();
+    let ticket_id = &ticket.id;
+    let worktree = ticket.worktree.as_ref();
+    let path = worktree
+        .map(|worktree| worktree.path.as_str())
+        .unwrap_or(space_path);
+    let branch = worktree
+        .map(|worktree| worktree.branch.as_str())
+        .unwrap_or(ticket.project.base_branch.as_str());
+    let reason = last_continuation_reason(store, ticket_id)
+        .unwrap_or_else(|| "before-delivery 检查未通过".to_owned());
+    let packet = crate::bot::prompt::continuation_packet(ticket, &reason, path);
+
+    if let Err(error) = store.set_ticket_dispatch(
+        ticket_id,
+        chat_id,
+        worktree,
+        ticket.attempt,
+    ) {
+        give_up(deps, ticket_id, lease, worktree, &error.to_string());
+        return Err(EngineError::Other(error.to_string()));
+    }
+    if let Err(error) = store.attach_worker(&lease.attempt_key, chat_id, lease::LEASE) {
+        give_up(deps, ticket_id, lease, worktree, &error.to_string());
+        return Err(EngineError::Other(error.to_string()));
+    }
+    // Queued after the ticket and lease remember the worker, like a first
+    // dispatch; a packet that never lands releases the ticket for a fresh try.
+    if let Err(error) = deps
+        .doc_host
+        .queue_message_with_behavior(chat_id, &packet, Vec::new(), false)
+    {
+        give_up(deps, ticket_id, lease, worktree, &error.to_string());
+        return Err(error);
+    }
+    crate::bot::watcher::spawn(
+        deps.clone(),
+        ticket_id.to_string(),
+        chat_id.to_string(),
+        lease.attempt_key.clone(),
+        Some(claimed_at),
+    );
+    store.append_event(&nia_proto::bot::TicketEvent {
+        id: 0,
+        ticket_id: ticket_id.to_string(),
+        at: chrono::Utc::now(),
+        kind: "dispatched".into(),
+        actor: "bot".into(),
+        data: serde_json::json!({
+            "chatId": chat_id,
+            "worktree": worktree.map(|worktree| worktree.path.clone()),
+            "branch": branch,
+            "attemptKey": lease.attempt_key,
+            "eventId": event_id,
+            "continued": true,
+        }),
+    })?;
+    deps.bot.notify();
+    let ticket = store
+        .ticket(ticket_id)?
+        .ok_or_else(|| EngineError::Other(format!("ticket {ticket_id} vanished mid-dispatch")))?;
+    Ok(DispatchOutcome::Started(ticket))
+}
+
+/// The reason the last before-delivery continuation was queued, written by
+/// [`note_delivery_failure`] onto the ticket's audit trail.
+fn last_continuation_reason(store: &nia_bot::BotStore, ticket_id: &str) -> Option<String> {
+    store
+        .events(ticket_id)
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|event| {
+            event
+                .data
+                .get("reuseWorker")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        })
+        .and_then(|event| {
+            event
+                .data
+                .get("dispatchFailed")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+}
+
 /// The dispatch could not happen: let the ticket go back to the queue and
 /// release the lease, so recovery does not trip over it later.
 fn give_up(
@@ -285,6 +422,42 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
         kind: "note".into(),
         actor: "auto".into(),
         data: serde_json::json!({ "dispatchFailed": error, "attempt": attempt }),
+    })?;
+    deps.bot.notify();
+    Ok(())
+}
+
+/// Put a ticket back in the queue after its before-delivery check failed,
+/// **keeping** the worker session and worktree on the ticket.
+///
+/// The next dispatch sees that worker and continues in it (same chat, same
+/// worktree, same branch) instead of creating a second one. The attempt
+/// counter and the waiting-on-exhaustion rule match [`note_failure`].
+pub fn note_delivery_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), EngineError> {
+    let store = deps.bot.store();
+    let Some(ticket) = store.ticket(ticket_id)? else {
+        return Ok(());
+    };
+    let attempt = ticket.attempt.saturating_add(1);
+    store.set_ticket_attempt(ticket_id, attempt)?;
+    let status = nia_bot::state::after_failure(attempt);
+    if status == TicketStatus::Waiting {
+        let need = nia_bot::state::unblock_need(attempt, error);
+        store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need), "auto")?;
+    } else {
+        store.set_ticket_status(ticket_id, status, None, "auto")?;
+    }
+    store.append_event(&nia_proto::bot::TicketEvent {
+        id: 0,
+        ticket_id: ticket_id.to_string(),
+        at: chrono::Utc::now(),
+        kind: "note".into(),
+        actor: "auto".into(),
+        data: serde_json::json!({
+            "dispatchFailed": error,
+            "attempt": attempt,
+            "reuseWorker": true,
+        }),
     })?;
     deps.bot.notify();
     Ok(())

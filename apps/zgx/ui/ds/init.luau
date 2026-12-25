@@ -128,6 +128,7 @@ return {
 	ProgressBar = progress.ProgressBar,
 	ProgressRing = progress.ProgressRing,
 	Divider = layout.Divider,
+	Reveal = require("@self/reveal"),
 	Link = layout.Link,
 	Breadcrumbs = layout.Breadcrumbs,
 	KeyValue = layout.KeyValue,
