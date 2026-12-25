@@ -1588,6 +1588,19 @@ impl Tools {
     }
 
     async fn bot_ticket_list(&self, args: Value) -> anyhow::Result<Value> {
+        // The RPC keeps timestamps in UTC; the Bot reports them to a person,
+        // so hand it local RFC3339 with the offset instead of a `Z` stamp.
+        fn local_time(value: Option<&Value>) -> Value {
+            let Some(raw) = value.and_then(Value::as_str) else {
+                return value.cloned().unwrap_or(Value::Null);
+            };
+            match chrono::DateTime::parse_from_rfc3339(raw) {
+                Ok(at) => Value::String(nia_proto::local_time::local_rfc3339(
+                    at.with_timezone(&chrono::Utc),
+                )),
+                Err(_) => Value::String(raw.to_string()),
+            }
+        }
         let bot_id = self.bot_id()?;
         let tickets = self
             .bot_call(nia_rpc::methods::LIST_TICKETS, json!({ "botId": bot_id }))
@@ -1608,7 +1621,7 @@ impl Tools {
                     "title": row.get("title").cloned().unwrap_or_default(),
                     "status": row.get("status").cloned().unwrap_or_default(),
                     "project": row.get("alias").cloned().unwrap_or_default(),
-                    "updatedAt": row.get("updatedAt").cloned().unwrap_or_default(),
+                    "updatedAt": local_time(row.get("updatedAt")),
                 });
                 if let Some(kind) = row.get("needKind") {
                     short["needKind"] = kind.clone();
@@ -1629,8 +1642,39 @@ impl Tools {
             .get("ticketId")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("ticketId is required"))?;
-        self.bot_call(nia_rpc::methods::GET_TICKET, json!({ "ticketId": ticket_id }))
-            .await
+        let mut reply = self
+            .bot_call(nia_rpc::methods::GET_TICKET, json!({ "ticketId": ticket_id }))
+            .await?;
+        let local_time = |value: Option<&Value>| -> Value {
+            let Some(raw) = value.and_then(Value::as_str) else {
+                return value.cloned().unwrap_or(Value::Null);
+            };
+            match chrono::DateTime::parse_from_rfc3339(raw) {
+                Ok(at) => Value::String(nia_proto::local_time::local_rfc3339(
+                    at.with_timezone(&chrono::Utc),
+                )),
+                Err(_) => Value::String(raw.to_string()),
+            }
+        };
+        if let Some(ticket) = reply.get_mut("ticket").and_then(Value::as_object_mut) {
+            for key in ["createdAt", "updatedAt", "closedAt"] {
+                if ticket.contains_key(key) {
+                    let local = local_time(ticket.get(key));
+                    ticket.insert(key.to_string(), local);
+                }
+            }
+        }
+        if let Some(events) = reply.get_mut("events").and_then(Value::as_array_mut) {
+            for event in events {
+                if let Some(object) = event.as_object_mut() {
+                    if object.contains_key("at") {
+                        let local = local_time(object.get("at"));
+                        object.insert("at".to_string(), local);
+                    }
+                }
+            }
+        }
+        Ok(reply)
     }
 
     async fn bot_project_list(&self) -> anyhow::Result<Value> {
