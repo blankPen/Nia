@@ -181,11 +181,12 @@ pub fn dispatch_packet(bot: &Bot, ticket: &Ticket, files: &BotFiles, cwd: &str) 
     out
 }
 
-/// The worker's follow-up message after a before-delivery failure.
+/// The worker's follow-up message after a failure that kept its session.
 ///
 /// This goes into the same worker chat, in the same worktree and on the same
 /// branch: the worker keeps its context and its edits, and is only told what
-/// evidence the delivery check found missing.
+/// went wrong (missing delivery evidence, an errored turn, a lost stream) and
+/// how to finish the same ticket.
 pub fn continuation_packet(ticket: &Ticket, reason: &str, cwd: &str) -> String {
     let branch = ticket
         .worktree
@@ -199,7 +200,7 @@ pub fn continuation_packet(ticket: &Ticket, reason: &str, cwd: &str) -> String {
         ticket.project.alias, branch, cwd
     ));
     out.push_str(&format!(
-        "[原因] 上一轮交付前检查未通过：{}\n",
+        "[原因] 上一轮没有完成交付：{}\n",
         reason.trim()
     ));
     out.push_str(
@@ -207,7 +208,7 @@ pub fn continuation_packet(ticket: &Ticket, reason: &str, cwd: &str) -> String {
          不要新开会话、不要新开分支、不要换工作目录，也不要重做已经完成的部分。\n",
     );
     out.push_str(&format!(
-        "[补齐] 请针对上面的原因补齐交付证据后按原格式结束：{}\n",
+        "[补齐] 请针对上面的原因补齐缺失的部分后按原格式结束：{}\n",
         delivery_hint(reason)
     ));
     out.push_str(
@@ -233,6 +234,10 @@ fn delivery_hint(reason: &str) -> &'static str {
         "运行验收命令并说明通过情况"
     } else if reason.contains("worktree") || reason.contains("branch") {
         "在当前 worktree 和分支上继续，不要切到别的目录或分支"
+    } else if reason.contains("中断") || reason.contains("会话结束") || reason.contains("事件流") {
+        "先确认当前 worktree 和已有改动，再从这里继续完成并汇报"
+    } else if reason.contains("报错") || reason.contains("error") || reason.contains("失败") {
+        "先定位上一轮失败的原因，在当前 worktree 里修复后继续完成并汇报"
     } else {
         "补齐缺失的改动、验证结果或 PR 等交付证据"
     }

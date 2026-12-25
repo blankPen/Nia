@@ -251,6 +251,7 @@ fn restore_watchers(deps: &BotDeps) {
             chat_id,
             dispatch.attempt_key,
             None,
+            None,
         );
     }
 }

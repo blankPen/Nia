@@ -208,6 +208,7 @@ pub async fn dispatch_ticket_for(
         chat_id.clone(),
         lease.attempt_key.clone(),
         Some(claimed_at),
+        None,
     );
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,
@@ -274,7 +275,7 @@ fn continue_worker(
         .map(|worktree| worktree.branch.as_str())
         .unwrap_or(ticket.project.base_branch.as_str());
     let reason = last_continuation_reason(store, ticket_id)
-        .unwrap_or_else(|| "before-delivery 检查未通过".to_owned());
+        .unwrap_or_else(|| "上一轮没有产出可交付的结果".to_owned());
     let packet = crate::bot::prompt::continuation_packet(ticket, &reason, path);
 
     if let Err(error) = store.set_ticket_dispatch(
@@ -283,20 +284,26 @@ fn continue_worker(
         worktree,
         ticket.attempt,
     ) {
-        give_up(deps, ticket_id, lease, worktree, &error.to_string());
+        give_up_keeping_worker(deps, ticket_id, lease, &error.to_string());
         return Err(EngineError::Other(error.to_string()));
     }
     if let Err(error) = store.attach_worker(&lease.attempt_key, chat_id, lease::LEASE) {
-        give_up(deps, ticket_id, lease, worktree, &error.to_string());
+        give_up_keeping_worker(deps, ticket_id, lease, &error.to_string());
         return Err(EngineError::Other(error.to_string()));
     }
+    // Everything the worker journals from here on belongs to this
+    // continuation. Capture the baseline before queuing so a fast reply that
+    // lands before the watcher subscribes is still applied, not merely
+    // observed.
+    let baseline = deps.sessions.journal_seq(chat_id);
     // Queued after the ticket and lease remember the worker, like a first
-    // dispatch; a packet that never lands releases the ticket for a fresh try.
+    // dispatch; a packet that never lands releases the ticket for another try
+    // in this same worker.
     if let Err(error) = deps
         .doc_host
         .queue_message_with_behavior(chat_id, &packet, Vec::new(), false)
     {
-        give_up(deps, ticket_id, lease, worktree, &error.to_string());
+        give_up_keeping_worker(deps, ticket_id, lease, &error.to_string());
         return Err(error);
     }
     crate::bot::watcher::spawn(
@@ -305,6 +312,7 @@ fn continue_worker(
         chat_id.to_string(),
         lease.attempt_key.clone(),
         Some(claimed_at),
+        Some(baseline),
     );
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,
@@ -328,8 +336,8 @@ fn continue_worker(
     Ok(DispatchOutcome::Started(ticket))
 }
 
-/// The reason the last before-delivery continuation was queued, written by
-/// [`note_delivery_failure`] onto the ticket's audit trail.
+/// The reason the last worker-preserving continuation was queued, written by
+/// [`note_worker_failure`] onto the ticket's audit trail.
 fn last_continuation_reason(store: &nia_bot::BotStore, ticket_id: &str) -> Option<String> {
     store
         .events(ticket_id)
@@ -371,6 +379,19 @@ fn give_up(
     }
     let _ = store.end_dispatch(&lease.attempt_key, DISPATCH_FAILED);
     let _ = note_failure(deps, ticket_id, reason);
+}
+
+/// The continuation dispatch could not be recorded or queued: release the
+/// lease and put the ticket back in the queue, but keep the worker chat and
+/// worktree remembered so the retry still continues in it.
+fn give_up_keeping_worker(
+    deps: &BotDeps,
+    ticket_id: &str,
+    lease: &DispatchLease,
+    reason: &str,
+) {
+    let _ = deps.bot.store().end_dispatch(&lease.attempt_key, DISPATCH_FAILED);
+    let _ = note_worker_failure(deps, ticket_id, reason);
 }
 
 /// The branch leaf for a ticket: `tk-12-login-timeout`.
@@ -424,13 +445,15 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
     Ok(())
 }
 
-/// Put a ticket back in the queue after its before-delivery check failed,
-/// **keeping** the worker session and worktree on the ticket.
+/// Put a ticket back in the queue after a worker-side failure (failed
+/// before-delivery check, errored turn, lost stream, interrupt timeout, or a
+/// provider auto-retry), **keeping** the worker session and worktree on the
+/// ticket.
 ///
 /// The next dispatch sees that worker and continues in it (same chat, same
 /// worktree, same branch) instead of creating a second one. The attempt
 /// counter and the waiting-on-exhaustion rule match [`note_failure`].
-pub fn note_delivery_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), EngineError> {
+pub fn note_worker_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), EngineError> {
     let store = deps.bot.store();
     let Some(ticket) = store.ticket(ticket_id)? else {
         return Ok(());
