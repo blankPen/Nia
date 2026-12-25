@@ -822,7 +822,7 @@ impl BotStore {
     ) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "UPDATE tickets SET worker_chat_id = ?2, worktree_path = ?3,
+                "UPDATE tickets SET worker_chat_id = NULLIF(?2, ''), worktree_path = ?3,
                      worktree_branch = ?4, attempt = ?5, updated_at = ?6
                  WHERE id = ?1",
                 params![
@@ -2415,7 +2415,9 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
                 .get::<_, Option<i64>>("project_max_concurrent")?
                 .map(|cap| cap as u8),
         },
-        worker_chat_id: row.get("worker_chat_id")?,
+        worker_chat_id: row
+            .get::<_, Option<String>>("worker_chat_id")?
+            .filter(|id| !id.is_empty()),
         worktree,
         attempt: row.get::<_, i64>("attempt")? as u8,
         created_at: timestamp(row.get("created_at")?),
@@ -2995,6 +2997,26 @@ mod tests {
         assert_eq!(read.attempt, 1);
         let by_worker = store.ticket_for_worker_chat("chat_worker").unwrap();
         assert_eq!(by_worker.unwrap().id, "tk-1");
+    }
+
+    #[test]
+    fn clearing_the_dispatch_clears_the_worker_chat() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store.set_ticket_dispatch("tk-1", "chat_worker", None, 1).unwrap();
+        store.set_ticket_dispatch("tk-1", "", None, 0).unwrap();
+        let read = store.ticket("tk-1").unwrap().unwrap();
+        assert_eq!(read.worker_chat_id, None, "an empty id means no worker chat");
+        assert_eq!(store.ticket_summaries(None).unwrap()[0].worker_chat_id, None);
+        // A ledger row written before the normalized write still reads empty as none.
+        store
+            .with(|conn| {
+                conn.execute("UPDATE tickets SET worker_chat_id = '' WHERE id = 'tk-1'", [])?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.ticket("tk-1").unwrap().unwrap().worker_chat_id, None);
     }
 
     #[test]
