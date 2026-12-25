@@ -68,7 +68,6 @@ pub mod settings;
 pub mod recovery;
 pub mod remote;
 pub mod templates;
-pub mod retired_themes;
 pub mod official;
 pub mod tokens;
 pub mod looks;
@@ -1020,16 +1019,6 @@ pub fn prepare_live() -> PathBuf {
     if NIA_TEMPLATE.swap(false, std::sync::atomic::Ordering::Relaxed) {
         preview::enter_safe();
     }
-    // The built-in themes once installed as templates, retired: one in use
-    // gives way to the default template, wearing that theme
-    // (retired_themes.rs).
-    if let Some(data) = crate::engine::data_dir() {
-        retired_themes::retire(&root, &data);
-    }
-    // The T3 Code template, retired when its session overview card moved
-    // into the default: one in use goes back to the default, its folder
-    // removed (official.rs).
-    official::retire(&root);
     let ui = crate::ui_dir();
     // (Read once: the preview it runs as is the one laid.)
     let id = live::active(&root);

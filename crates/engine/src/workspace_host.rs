@@ -14,12 +14,6 @@
 //! Liveness: `lastSeenAt` is a row write on boot/shutdown ONLY — the periodic 15s
 //! heartbeat rides the room's presence frames (memory-only on the DO), so staying
 //! online never grows server state.
-//!
-//! Migration: first boot after the update finds no `registry1` snapshot, reads
-//! the legacy `workspace2` Loro snapshot, and seeds the registry from it as
-//! pending upserts (historical HLCs — live writes always win). The overlay
-//! serves the full sidebar before any server contact; the old `ws4` rooms are
-//! simply never joined again. The legacy snapshot is kept for rollback.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -27,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use chrono::Utc;
 use tokio::sync::watch;
 
-use nia_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
+use nia_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc};
 use nia_proto::projectless;
 use nia_proto::bot::TicketSummary;
 use nia_proto::{Chat, ChatConfig, Device, HarnessId, Session, SidebarPreferencesState, Space};
@@ -37,11 +31,6 @@ use crate::doc_host::EdgeConfig;
 use crate::http_error::describe_http_error;
 use crate::{EngineError, now_ms};
 
-/// Legacy Loro workspace snapshot row — now only read once, as the migration
-/// source for the registry seed. Kept on disk for rollback.
-pub const WORKSPACE_DOC_ID: &str = "workspace2";
-/// Legacy (pre-spaces) snapshot row — best-effort deleted on open.
-const LEGACY_WORKSPACE_DOC_ID: &str = "workspace";
 /// Org used when none is configured (matches the edge's dev-mode `user@org` bearers).
 pub const DEFAULT_ORG_ID: &str = "dev-org";
 /// User used when none is configured (dev mode without a bearer).
@@ -350,52 +339,9 @@ impl WorkspaceHost {
     /// Load (or migrate, or init) the registry, upsert this device's row, start
     /// the change-driven task, and join the edge registry room when configured.
     pub fn open(store: Arc<DocsStore>, config: WorkspaceHostConfig) -> Result<Self, EngineError> {
-        let stored = load_registry(&store, &config.device_id)?;
-        let mut doc = match stored {
+        let mut doc = match load_registry(&store, &config.device_id)? {
             Some(doc) => doc,
-            None => {
-                // MIGRATION (instant, one-time): seed from the legacy Loro
-                // workspace snapshot when one exists. Seeds are pending upserts
-                // with historical HLCs — the overlay serves the full sidebar
-                // immediately, the room converges on first join, and any live
-                // write beats a migrated value. The legacy snapshot stays on
-                // disk for rollback.
-                let mut doc = RegistryDoc::new(&config.device_id);
-                match store.load_snapshot(WORKSPACE_DOC_ID) {
-                    Ok(Some(bytes)) => {
-                        let raw = loro::LoroDoc::new();
-                        match raw.import(&bytes) {
-                            Ok(_) => {
-                                let legacy = WorkspaceDoc::from_doc(raw);
-                                match legacy.read_all() {
-                                    Ok(state) => match doc.seed_from_workspace(&state) {
-                                        Ok(rows) => {
-                                            tracing::info!(
-                                                rows,
-                                                "migrated legacy workspace doc into the registry"
-                                            );
-                                        }
-                                        Err(err) => {
-                                            tracing::warn!(error = %err, "workspace migration seed failed");
-                                        }
-                                    },
-                                    Err(err) => {
-                                        tracing::warn!(error = %err, "legacy workspace read failed; starting empty");
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                tracing::warn!(error = %err, "legacy workspace import failed; starting empty");
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        tracing::warn!(error = %err, "legacy workspace snapshot load failed; starting empty");
-                    }
-                }
-                doc
-            }
+            None => RegistryDoc::new(&config.device_id),
         };
         // User-content fields (titles, previews, paths) are sealed before
         // they are queued for the relay and opened on read. Set before the
@@ -404,13 +350,11 @@ impl WorkspaceHost {
             doc.set_field_codec(Arc::new(nia_sync::registry_seal::GroupFieldCodec::new(key)));
         }
         // A Local profile never has an edge to ack a pending batch: fold the
-        // queue (a pre-fix snapshot's 178k never-acked batches, or this
-        // boot's migration seeds) into the local rows and keep folding every
-        // write. Otherwise this re-seeds once if local-only writes exist that
-        // no server has seen. The boot save below persists the result.
+        // queue (a pre-fix snapshot's 178k never-acked batches) into the local
+        // rows and keep folding every write. Otherwise this re-seeds once if
+        // local-only writes exist that no server has seen. The boot save below
+        // persists the result.
         doc.set_local_only(config.local_only);
-        // Destructive-break hygiene: the pre-spaces row stays unreachable.
-        store.delete_snapshot(LEGACY_WORKSPACE_DOC_ID).ok();
 
         // Boot: upsert our own device row. A user-set name (RenameDevice is LWW from
         // any device) survives restarts. The old fallback sentinel is repaired with
@@ -846,11 +790,6 @@ impl WorkspaceHost {
 
     pub fn read_chats(&self) -> Result<Vec<Chat>, EngineError> {
         Ok(self.read(|doc| doc.read_chats())?)
-    }
-
-    /// A single chat row as currently known (overlay view).
-    pub fn read_synced_bot(&self, bot_id: &str) -> Option<nia_doc::SyncedBot> {
-        self.read(|doc| doc.synced_bot(bot_id))
     }
 
     pub fn read_devices(&self) -> Result<Vec<Device>, EngineError> {
@@ -1581,56 +1520,6 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.delete_device(device_id))?)
     }
 
-    /// Move the rows this device hosted under a previous id to its current
-    /// one, and drop the old device row.
-    ///
-    /// Pairing replaced the installation's generated UUID with the device's
-    /// fingerprint (`docs/plans/2026-12-02-device-pairing.md`): the chats,
-    /// sessions and spaces the old id hosted are this device's own, and must
-    /// not stay behind as another device's rows. Returns how many rows moved.
-    pub fn rekey_device_rows(&self, previous: &str, current: &str) -> Result<usize, EngineError> {
-        if previous == current || previous.is_empty() {
-            return Ok(0);
-        }
-        let moved = self.mutate(|doc| {
-            let mut moved = 0;
-            for mut chat in doc.read_chats()? {
-                if chat.device_id == previous {
-                    chat.device_id = current.to_owned();
-                    doc.upsert_chat(&chat)?;
-                    moved += 1;
-                }
-            }
-            for mut session in doc.read_sessions()? {
-                if session.device_id == previous {
-                    session.device_id = current.to_owned();
-                    doc.upsert_session(&session)?;
-                    moved += 1;
-                }
-            }
-            for mut space in doc.read_spaces()? {
-                if space.device_id == previous {
-                    space.device_id = current.to_owned();
-                    doc.upsert_space(&space)?;
-                    moved += 1;
-                }
-            }
-            // The old row was this device's own: drop it, so the device list
-            // shows one device instead of two.
-            let _ = doc.delete_device(previous);
-            Ok::<usize, EngineError>(moved)
-        })?;
-        if moved > 0 {
-            tracing::info!(
-                previous = %previous,
-                current = %current,
-                moved,
-                "re-keyed the rows this device hosted under its previous id"
-            );
-        }
-        Ok(moved)
-    }
-
     // ── git metadata (diff-sync host writes) ────────────────────────────────
 
     /// HEAD-watcher reconciliation: the branch checked out at the chat's cwd.
@@ -1733,11 +1622,6 @@ impl WorkspaceHostInner {
         if registry_synced {
             self.registry_synced_tx.send_if_modified(|synced| !std::mem::replace(synced, true));
         }
-        // Sidebar pins are viewport state. A device with no viewport of its
-        // own (a Cloud device row) doesn't own the preferences row, and the
-        // edge refuses its writes to rows it doesn't own: reconciling here
-        // would rewrite the missing preferences row after every refused push.
-        let owns_sidebar = self.config.platform != nia_proto::CLOUD_PLATFORM;
         let mut published = lock(&self.published);
         let mut doc = lock(&self.reg);
         // A device that is in no group right now keeps the rows it already
@@ -1773,14 +1657,14 @@ impl WorkspaceHostInner {
         // (unchanged) as last published.
         let reconciled = match &chats {
             Some(Ok(chats)) => doc.reconcile_sidebar_pins_with(
-                registry_synced && owns_sidebar,
+                registry_synced,
                 chats.iter().map(|c| c.id.as_str()),
             ),
-            Some(Err(_)) => doc.reconcile_sidebar_pins(registry_synced && owns_sidebar),
+            Some(Err(_)) => doc.reconcile_sidebar_pins(registry_synced),
             None => {
                 let current = self.chats_tx.borrow();
                 doc.reconcile_sidebar_pins_with(
-                    registry_synced && owns_sidebar,
+                    registry_synced,
                     current.iter().map(|c| c.id.as_str()),
                 )
             }
@@ -2345,10 +2229,7 @@ fn publish_if_changed<T: PartialEq>(sender: &watch::Sender<T>, value: T) {
 
 fn device_name_on_boot(existing_name: Option<&str>, detected_name: &str) -> String {
     existing_name
-        .filter(|name| {
-            let name = name.trim();
-            !name.is_empty() && name != crate::LEGACY_UNKNOWN_DEVICE_NAME
-        })
+        .filter(|name| !name.trim().is_empty())
         .unwrap_or(detected_name)
         .to_string()
 }
@@ -3155,14 +3036,6 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-    }
-
-    #[test]
-    fn boot_repairs_the_legacy_unknown_device_sentinel() {
-        assert_eq!(
-            device_name_on_boot(Some("unknown-device"), "MacBook Pro"),
-            "MacBook Pro"
-        );
     }
 
     #[test]

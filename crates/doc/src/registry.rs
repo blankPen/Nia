@@ -50,8 +50,6 @@ mod bot_tickets;
 pub use bot_tickets::{KIND_BOT_TICKETS, bot_ticket_row_id};
 mod bots;
 pub use bots::{KIND_BOTS, SyncedBot};
-mod cloud_agents;
-pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
 mod repository_looks;
 mod row_cache;
 mod sidebar_pins;
@@ -69,19 +67,10 @@ pub const REGISTRY_DOC_ID: &str = "registry1";
 // carry no marker (written by an unpaired build, or before this existed) pass
 // through untouched, so old and new rows coexist.
 
-/// Marker that a field value was sealed by [`FieldCodec::seal`].
-///
-/// `nseal1:` carries the text of a string field, with nothing saying that it
-/// is text: a value that was not a string could not be sealed at all, and a
-/// string that happened to read as JSON could not be told apart from one.
-pub const SEALED_FIELD_PREFIX: &str = "nseal1:";
-
 /// Marker for a sealed value whose payload is JSON.
 ///
 /// Every value — a string, an object, an array, a null — is written as JSON
-/// behind this marker, so the reader recovers exactly what was sealed. The
-/// older `nseal1:` envelopes stay readable: they hold text, and they open as
-/// text.
+/// behind this marker, so the reader recovers exactly what was sealed.
 pub const SEALED_FIELD_PREFIX_V2: &str = "nseal2:";
 
 /// Encrypts the registry fields that must not reach the relay.
@@ -225,9 +214,7 @@ fn really_opened(stored: &Value, opened: &Value) -> bool {
 /// envelope inside a second one, and the reader would open the outer layer
 /// and find the inner envelope instead of the content.
 fn is_sealed_value(value: &Value) -> bool {
-    value.as_str().is_some_and(|text| {
-        text.starts_with(SEALED_FIELD_PREFIX_V2) || text.starts_with(SEALED_FIELD_PREFIX)
-    })
+    value.as_str().is_some_and(|text| text.starts_with(SEALED_FIELD_PREFIX_V2))
 }
 
 /// The same op, carrying only some of its fields (and only their clocks).
@@ -354,35 +341,14 @@ impl RegistryRow {
 
 /// FNV-1a over a canonical, length-prefixed encoding of the whole row table.
 ///
-/// Mirrors `digestRows` in `relay/src/registry-core.ts` byte for byte. The
-/// digest deliberately excludes `seq`: it names the batch that last touched a
-/// row, not the row's content, and a locally folded write keeps its old seq.
-/// Two replicas that hold the same rows must produce the same value or one of
-/// them missed an update the cursor claimed to cover.
-pub fn digest_rows<'a>(rows: impl IntoIterator<Item = &'a RegistryRow>) -> u64 {
-    digest_rows_with(rows, false)
-}
-
-/// The digest the relay and a client agree on WITHOUT the private field
-/// values.
-///
-/// A client now keeps user content in plaintext on its own disk (it seals
-/// only what it pushes), while the relay stores the sealed envelope it was
-/// sent. Hashing the values would therefore always disagree. Hashing the
-/// field NAMES and CLOCKS still catches the divergence the digest exists
-/// for — which rows this replica has, and which write won each field — and
-/// both sides can compute it: the relay knows a private field's clock and
-/// name, the client knows its plaintext's clock and name. The relay sends
-/// this as `digestV2`; a client that has one compares against it, and a
-/// relay that does not (an older build) skips the comparison.
+/// Mirrors `digestRowsPublic` in `relay/src/registry-core.ts` byte for byte.
+/// The digest excludes `seq` (it names the batch that last touched a row, not
+/// the row's content) and private field values (a client keeps user content
+/// in plaintext while the relay stores the sealed envelope; field names and
+/// clocks still catch divergence). Two replicas that hold the same rows must
+/// produce the same value or one of them missed an update the cursor claimed
+/// to cover.
 pub fn digest_rows_public<'a>(rows: impl IntoIterator<Item = &'a RegistryRow>) -> u64 {
-    digest_rows_with(rows, true)
-}
-
-fn digest_rows_with<'a>(
-    rows: impl IntoIterator<Item = &'a RegistryRow>,
-    skip_private_values: bool,
-) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
 
@@ -455,7 +421,7 @@ fn digest_rows_with<'a>(
             // A private field contributes its name and (below) its clock,
             // never its value: locally it is plaintext, on the relay it is a
             // sealed envelope, and the two must still hash the same.
-            if skip_private_values && private_field(&row.kind, key) {
+            if private_field(&row.kind, key) {
                 feed(&mut hash, b"p");
             } else {
                 feed_value(&mut hash, value);
@@ -844,24 +810,10 @@ pub enum StateOutcome {
     Reseeded,
 }
 
-/// Bump to force every client ONE full resync on its next boot (persisted
-/// snapshots below this epoch zero their cursor on load). 1 = the
-/// cursor-jump healing (ack/gap fixes below). 2 = rooms that lost rows under
-/// an intact seq: a full hello/re-pull is the only way a replica notices its
-/// local-only rows and re-seeds them (field incident: restored chats that
-/// could not be archived because the room never had their rows).
-const CURRENT_RESYNC_EPOCH: u32 = 2;
-
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedState {
     v: u32,
-    /// Cursor-integrity epoch: bumping [`CURRENT_RESYNC_EPOCH`] forces every
-    /// client one full resync on its first load after upgrading (heals
-    /// snapshots whose cursor jumped past unapplied rows). Additive —
-    /// pre-epoch snapshots default to 0.
-    #[serde(default)]
-    resync_epoch: u32,
     device_id: String,
     server_seq: u64,
     gc_floor: u64,
@@ -889,7 +841,6 @@ struct PersistedState {
 #[serde(rename_all = "camelCase")]
 struct PersistedDelta {
     v: u32,
-    resync_epoch: u32,
     server_seq: u64,
     gc_floor: u64,
     clock: HlcClock,
@@ -952,10 +903,6 @@ pub struct RegistryDoc {
     rows_touched_at_snapshot: std::sync::atomic::AtomicU64,
     /// Rows parsed by typed reads so far (diagnostics and tests).
     rows_parsed: std::sync::atomic::AtomicU64,
-    /// `(generation, digest)` — probes ask every minute and most of them
-    /// land on an unchanged table; hashing thousands of rows under the doc
-    /// lock each time would stall local writes for no new information.
-    digest_cache: std::sync::Mutex<Option<(u64, u64)>>,
     /// `(generation, digest)` of [`Self::digest_public`] — the digest that
     /// ignores private field values, which is the one the relay can agree on
     /// now that the local copy is plaintext.
@@ -993,7 +940,6 @@ impl RegistryDoc {
             rows_touched: std::sync::atomic::AtomicU64::new(0),
             rows_touched_at_snapshot: std::sync::atomic::AtomicU64::new(0),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
-            digest_cache: std::sync::Mutex::new(None),
             digest_public_cache: std::sync::Mutex::new(None),
             codec: Arc::new(PlainFields),
             plain: std::sync::Mutex::new(PlainState::default()),
@@ -1270,22 +1216,6 @@ impl RegistryDoc {
         self.server_seq
     }
 
-    /// Content digest of the authoritative rows — see [`digest_rows`].
-    pub fn digest(&self) -> u64 {
-        let mut cache = self
-            .digest_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((generation, digest)) = *cache
-            && generation == self.generation
-        {
-            return digest;
-        }
-        let digest = digest_rows(self.authoritative.values().flat_map(|m| m.values()));
-        *cache = Some((self.generation, digest));
-        digest
-    }
-
     /// The table digest the relay can agree on: private field values are
     /// excluded, because this device stores their plaintext and the relay
     /// stores their sealed envelope.
@@ -1438,8 +1368,6 @@ impl RegistryDoc {
 
     // ── persistence ─────────────────────────────────────────────────────────
 
-    // (see PersistedState::resync_epoch)
-
     pub fn to_bytes(&self) -> Result<Vec<u8>, DocError> {
         // What the snapshot holds, for `mark_saved_at`: a row written after
         // this point is not in it.
@@ -1454,7 +1382,6 @@ impl RegistryDoc {
             .collect();
         let state = PersistedState {
             v: 1,
-            resync_epoch: CURRENT_RESYNC_EPOCH,
             device_id: self.device_id.clone(),
             server_seq: self.server_seq,
             gc_floor: self.gc_floor,
@@ -1484,7 +1411,6 @@ impl RegistryDoc {
             .collect();
         let delta = PersistedDelta {
             v: 1,
-            resync_epoch: CURRENT_RESYNC_EPOCH,
             server_seq: self.server_seq,
             gc_floor: self.gc_floor,
             clock: self.clock.clone(),
@@ -1624,11 +1550,7 @@ impl RegistryDoc {
     }
 
     fn apply_delta(&mut self, delta: PersistedDelta) {
-        self.server_seq = if delta.resync_epoch < CURRENT_RESYNC_EPOCH {
-            0
-        } else {
-            delta.server_seq
-        };
+        self.server_seq = delta.server_seq;
         self.gc_floor = delta.gc_floor;
         self.clock = delta.clock;
         self.local_writes = delta.local_writes;
@@ -1674,17 +1596,7 @@ impl RegistryDoc {
             )));
         }
         let mut doc = Self::new(device_id);
-        // One-shot healing resync: snapshots from before a cursor-integrity
-        // fix may have a cursor that JUMPED past rows this replica never
-        // applied (the ack/gap bugs above) — those rows are invisible and no
-        // amount of ordinary syncing refetches them. Zeroing the cursor once
-        // forces the next hello/pull to return full state; local rows are
-        // kept (and local-only ones re-seed through apply_state's full path).
-        if state.resync_epoch < CURRENT_RESYNC_EPOCH {
-            doc.server_seq = 0;
-        } else {
-            doc.server_seq = state.server_seq;
-        }
+        doc.server_seq = state.server_seq;
         doc.gc_floor = state.gc_floor;
         doc.clock = state.clock;
         doc.local_writes = state.local_writes;
@@ -3313,168 +3225,6 @@ impl RegistryDoc {
         })
     }
 
-    // ── migration ───────────────────────────────────────────────────────────
-
-    /// Seed from the legacy Loro workspace doc's materialized state (first
-    /// boot after the update). Every row becomes a pending upsert whose HLC
-    /// derives from the row's own newest timestamp — historical, so any
-    /// genuinely newer live write beats the migrated value; identical across
-    /// devices, so N devices seeding the same converged doc is idempotent
-    /// (equal values, deterministic device tie-break).
-    pub fn seed_from_workspace(&mut self, state: &WorkspaceState) -> Result<usize, DocError> {
-        let mut ops: Vec<RowOp> = Vec::new();
-        let mut seed = |kind: &str, id: &str, ms: i64, set: BTreeMap<String, Value>| {
-            ops.push(RowOp {
-                kind: kind.to_string(),
-                id: id.to_string(),
-                op: OpKind::Upsert,
-                set: Some(set),
-                hlc: encode_hlc(ms.max(1), 0, "migration"),
-                clocks: None,
-            });
-        };
-        for device in &state.devices {
-            let ms = newest(&[device.last_seen_at, device.created_at]);
-            seed(
-                KIND_DEVICES,
-                &device.id,
-                ms,
-                fields([
-                    ("id", json!(device.id)),
-                    ("name", json!(device.name)),
-                    ("platform", json!(device.platform)),
-                    ("lastSeenAt", opt_ms(device.last_seen_at)),
-                    ("createdAt", opt_ms(device.created_at)),
-                    ("version", opt_str(device.version.as_deref())),
-                    (
-                        "cursorSdkVersion",
-                        opt_str(device.cursor_sdk_version.as_deref()),
-                    ),
-                    ("cursorSdkEngineVersion", opt_str(device.version.as_deref())),
-                    ("capabilities", json!(device.capabilities)),
-                ]),
-            );
-        }
-        for space in &state.spaces {
-            let ms = newest(&[space.git_checked_at, Some(space.created_at)]);
-            seed(
-                KIND_SPACES,
-                &space.id,
-                ms,
-                fields([
-                    ("id", json!(space.id)),
-                    ("deviceId", json!(space.device_id)),
-                    ("path", json!(space.path)),
-                    ("name", opt_str(space.name.as_deref())),
-                    ("gitDetected", json!(space.git_detected)),
-                    ("gitCheckedAt", opt_ms(space.git_checked_at)),
-                    ("checkoutId", opt_str(space.checkout_id.as_deref())),
-                    ("repositoryId", opt_str(space.repository_id.as_deref())),
-                    ("githubRepo", opt_str(space.github_repo.as_deref())),
-                    ("createdAt", json!(space.created_at.timestamp_millis())),
-                ]),
-            );
-        }
-        for chat in &state.chats {
-            let ms = newest(&[
-                chat.last_message_at,
-                chat.last_seen_at,
-                Some(chat.created_at),
-            ]);
-            let config = match &chat.config {
-                Some(config) => serde_json::to_value(config)?,
-                None => Value::Null,
-            };
-            seed(
-                KIND_CHATS,
-                &chat.id,
-                ms,
-                fields([
-                    ("id", json!(chat.id)),
-                    ("deviceId", json!(chat.device_id)),
-                    ("title", opt_str(chat.title.as_deref())),
-                    ("archived", json!(chat.archived)),
-                    ("cwd", opt_str(chat.cwd.as_deref())),
-                    ("branch", opt_str(chat.branch.as_deref())),
-                    ("checkoutId", opt_str(chat.checkout_id.as_deref())),
-                    ("config", config),
-                    (
-                        "lastMessagePreview",
-                        opt_str(chat.last_message_preview.as_deref()),
-                    ),
-                    ("lastMessageAt", opt_ms(chat.last_message_at)),
-                    ("createdAt", json!(chat.created_at.timestamp_millis())),
-                    (
-                        "harnessSessionId",
-                        opt_str(chat.harness_session_id.as_deref()),
-                    ),
-                    (
-                        "harnessSessionCwd",
-                        opt_str(chat.harness_session_cwd.as_deref()),
-                    ),
-                    (
-                        "harnessSessionHarness",
-                        opt_str(chat.harness_session_harness.as_deref()),
-                    ),
-                    ("spaceId", opt_str(chat.space_id.as_deref())),
-                    ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-                    ("lastSeenAt", opt_ms(chat.last_seen_at)),
-                    ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-                    ("childKind", opt_str(chat.child_kind.map(nia_proto::ChildKind::as_str))),
-                ]),
-            );
-        }
-        for session in &state.sessions {
-            let ms = newest(&[Some(session.updated_at), session.started_at]);
-            seed(
-                KIND_SESSIONS,
-                &session.chat_id,
-                ms,
-                fields([
-                    ("chatId", json!(session.chat_id)),
-                    ("deviceId", json!(session.device_id)),
-                    ("status", serde_json::to_value(session.status)?),
-                    ("lastCompletedTurn", json!(session.last_completed_turn)),
-                    ("lastTurnOutcome", json!(session.last_turn_outcome)),
-                    (
-                        "terminalActivity",
-                        serde_json::to_value(&session.terminal_activity)?,
-                    ),
-                    ("startedAt", opt_ms(session.started_at)),
-                    ("updatedAt", json!(session.updated_at.timestamp_millis())),
-                    ("runningSubagents", json!(session.running_subagents)),
-                ]),
-            );
-        }
-        let count = ops.len();
-        // Migrated rows carry the same user content as live ones, so they
-        // leave this device sealed too — and their plaintext stays here, so
-        // the migrated history is readable without the group key.
-        for op in &mut ops {
-            if let Some(set) = op.set.as_mut() {
-                for (field, value) in set.iter_mut() {
-                    if private_field(&op.kind, field) {
-                        let sealed = self.codec.seal(field, value);
-                        if !sealed.is_null() && sealed != *value {
-                            self.remember_plain(
-                                &op.kind,
-                                &op.id,
-                                field,
-                                value.clone(),
-                                &op.hlc,
-                            );
-                        }
-                        *value = sealed;
-                    }
-                }
-            }
-        }
-        // Chunk so a huge legacy workspace never exceeds the server's batch cap.
-        for chunk in ops.chunks(400) {
-            self.enqueue_ops(chunk.to_vec());
-        }
-        Ok(count)
-    }
 }
 
 /// Replay `ops` (one row's, in queue order) over its authoritative state;
@@ -3529,14 +3279,6 @@ fn opt_ms(value: Option<DateTime<Utc>>) -> Value {
     }
 }
 
-fn newest(candidates: &[Option<DateTime<Utc>>]) -> i64 {
-    candidates
-        .iter()
-        .flatten()
-        .map(|at| at.timestamp_millis())
-        .max()
-        .unwrap_or(1)
-}
 
 // SessionStatus needs to serialize to the same strings the loro doc used
 // ("idle"/"working"/…) — nia_proto's serde derives already use camelCase;

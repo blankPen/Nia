@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # port): the build's own defaults hold only without them. NIA_RELAY_URL is
 # left as given, so a run can point at another relay.
 unset NIA_APP NIA_ORIGIN NIA_MANAGED_ENGINE NIA_DATA_DIR NIA_IPC_PORT \
-  NIA_EDGE_URL NIA_IPC_TOKEN NIA_IPC_TOKEN_FILE
+  NIA_RELAY_URL NIA_IPC_TOKEN NIA_IPC_TOKEN_FILE
 
 # The engine it starts, built as releases build it (no Luau asserts).
 (cd "$ROOT" && LUAU_CXXFLAGS=-DNDEBUG cargo build --release -p nia --bin nia-engine)

@@ -109,7 +109,6 @@ pub(crate) fn project_pool(bot: &Bot, spaces: &[Space], device: &str) -> Vec<Pro
             base_branch: String::new(),
             checkout: nia_proto::bot::CheckoutMode::Worktree,
             instructions: String::new(),
-            max_concurrent: None,
         });
     }
     pool
@@ -307,7 +306,6 @@ mod tests {
                 base_branch: "main".into(),
                 checkout: nia_proto::bot::CheckoutMode::Worktree,
                 instructions: String::new(),
-                max_concurrent: None,
             }],
         };
         store.upsert_bot(&bot).unwrap();

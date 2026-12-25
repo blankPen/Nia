@@ -10,8 +10,7 @@
 //! The engine owns all of it, so this app holds no session of its own. Here:
 //!   - `account` follows the engine's `AuthStatus`.
 //!
-//! The relay is configurable: `NIA_RELAY_URL` (`NIA_ZGX_EDGE` and
-//! `NIA_EDGE_URL` still work as aliases), else the deployment's own.
+//! The relay is configurable: `NIA_RELAY_URL`, else the deployment's own.
 //! Nia.app's beta and a development build differ only in which engine they
 //! start, not in which server they talk to.
 //!
@@ -61,7 +60,6 @@ struct Env {
 /// the self-hosted relay, whose address is configurable.
 ///
 ///   NIA_RELAY_URL   the relay's base URL (the default above)
-///   NIA_ZGX_EDGE    the variable this app used before the relay
 pub struct Endpoint {
     pub name: &'static str,
     pub relay: String,
@@ -108,14 +106,11 @@ pub fn endpoint() -> Endpoint {
     )
 }
 
-/// The relay's address: `NIA_RELAY_URL`, the app's former `NIA_ZGX_EDGE`, or
-/// the legacy `NIA_EDGE_URL`, then `<data dir>/relay-url` (a launch from
-/// Finder has no environment), else the default.
+/// The relay's address: `NIA_RELAY_URL`, then `<data dir>/relay-url` (a
+/// launch from Finder has no environment), else the default.
 fn endpoint_with(var: impl Fn(&str) -> Option<String>, file: Option<String>) -> Endpoint {
     let base = &DEFAULT;
-    let from_env = nia_env::var_from(&var, "RELAY_URL")
-        .or_else(|| nia_env::var_from(&var, "ZGX_EDGE"))
-        .or_else(|| nia_env::var_from(&var, "EDGE_URL"));
+    let from_env = nia_env::var_from(&var, "RELAY_URL");
     let source = match (&from_env, &file) {
         (Some(_), _) => Source::Env,
         (None, Some(_)) => Source::File,
@@ -236,10 +231,7 @@ pub fn default_endpoint() -> Endpoint {
 /// Settings keeps, so the app and the engine both follow it.
 fn env_relay() -> Option<String> {
     let var = |key: &str| std::env::var(key).ok().filter(|v: &String| !v.trim().is_empty());
-    var("NIA_RELAY_URL")
-        .or_else(|| var("NIA_ZGX_EDGE"))
-        .or_else(|| var("NIA_EDGE_URL"))
-        .map(|v| v.trim().trim_end_matches('/').to_owned())
+    var("NIA_RELAY_URL").map(|v| v.trim().trim_end_matches('/').to_owned())
 }
 
 /// The address the app follows: the environment's, if it names one, else the
@@ -355,24 +347,6 @@ mod endpoint_tests {
         for local in ["http://127.0.0.1:28641", "http://localhost:28641", "http://[::1]:28641"] {
             assert!(write_relay_to(dir.path(), local).is_ok(), "{local} should be kept");
         }
-    }
-
-    #[test]
-    fn the_app_s_former_variable_and_the_legacy_one_still_work() {
-        let former = endpoint_with(|key| (key == "NIA_ZGX_EDGE").then(|| "https://relay.example".into()), None);
-        assert_eq!(former.relay, "https://relay.example");
-        let legacy = endpoint_with(|key| (key == "NIA_EDGE_URL").then(|| "https://relay.example".into()), None);
-        assert_eq!(legacy.relay, "https://relay.example");
-        // The canonical one wins over both.
-        let both = endpoint_with(
-            |key| match key {
-                "NIA_RELAY_URL" => Some("https://new.example".into()),
-                "NIA_ZGX_EDGE" | "NIA_EDGE_URL" => Some("https://old.example".into()),
-                _ => None,
-            },
-            None,
-        );
-        assert_eq!(both.relay, "https://new.example");
     }
 
     #[test]
@@ -517,29 +491,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     crate::plugins::app_async_action(&host, "account.pairing_code", move |_| {
         let a = a.clone();
         { let allowed = crate::plugins::preview::refuse("account.pairing_code"); async move { allowed?; a.pairing("PairingCode", json!({})).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.pairing_claim", move |code| {
-        let a = a.clone();
-        let code = text(&code);
-        { let allowed = crate::plugins::preview::refuse("account.pairing_claim"); async move { allowed?; a.pairing("PairingClaim", json!({ "code": code })).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.pairing_pending", move |_| {
-        let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.pairing_pending"); async move { allowed?; a.pairing("PairingPending", json!({})).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.pairing_approve", move |claim_id| {
-        let a = a.clone();
-        let claim_id = text(&claim_id);
-        { let allowed = crate::plugins::preview::refuse("account.pairing_approve"); async move { allowed?; a.pairing("PairingApprove", json!({ "claimId": claim_id })).await.map_err(String::from) } }
-    });
-    let a = auth.clone();
-    crate::plugins::app_async_action(&host, "account.pairing_reject", move |claim_id| {
-        let a = a.clone();
-        let claim_id = text(&claim_id);
-        { let allowed = crate::plugins::preview::refuse("account.pairing_reject"); async move { allowed?; a.pairing("PairingReject", json!({ "claimId": claim_id })).await.map_err(String::from) } }
     });
 }
 

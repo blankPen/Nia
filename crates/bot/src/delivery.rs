@@ -124,7 +124,7 @@ mod tests {
         let ticket = Ticket { id: "NIA-1".into(), bot_id: "b".into(), number: 1, branch_slug: String::new(),
             title: "task".into(), brief: "brief".into(), done_means: "tests pass".into(),
             request: "request".into(), status: nia_proto::bot::TicketStatus::Running,
-            need: None, project: nia_proto::bot::ProjectBinding { space_id: "s".into(), alias: "a".into(), base_branch: "main".into(), checkout: nia_proto::bot::CheckoutMode::Worktree, instructions: String::new(), max_concurrent: None },
+            need: None, project: nia_proto::bot::ProjectBinding { space_id: "s".into(), alias: "a".into(), base_branch: "main".into(), checkout: nia_proto::bot::CheckoutMode::Worktree, instructions: String::new() },
             worker_chat_id: None, worktree: None, attempt: 1, created_at: Utc::now(), updated_at: Utc::now(), closed_at: None, result: None, completion_policy: nia_proto::bot::TicketCompletionPolicy::WorkerReport, archived: false };
         assert!(before_delivery(&ticket, &TicketResult::default()).is_err());
         let result = TicketResult { summary: "done".into(), changed_files: vec!["src/lib.rs".into()], checks: vec!["cargo test: passed".into()], ..Default::default() };

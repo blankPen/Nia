@@ -1780,8 +1780,7 @@
       "waiting_hint": "该组已有密钥，需要由某个成员交过来。",
       "failed": "配对未成功",
       "relay_unreachable": "Nia 正在运行，但现在连不上 {relay}。请检查「Relay 服务」里的地址，然后再试一次。",
-      "relay_answer_lost": "Nia 已经把请求发到了 {relay}，但没有收到回复。操作可能已经生效——请过一会儿先看看设备列表，再决定要不要重试。",
-      "try_later": "请稍后重试。"
+      "relay_answer_lost": "Nia 已经把请求发到了 {relay}，但没有收到回复。操作可能已经生效——请过一会儿先看看设备列表，再决定要不要重试。"
     },
     "relay": {
       "title": "Relay 服务",
@@ -2135,19 +2134,6 @@
         "plugins": "插件",
         "browser": "浏览器"
       }
-    },
-    "store": {
-      "says": {
-        "not_found": "该项目已不存在。",
-        "invalid": "内容似乎有误。",
-        "too_large": "图片太大。请尝试较小的图片。",
-        "try_again": "暂时无法删除你的账户，所有内容均未删除。请稍后再试。",
-        "timed_out": "重新登录超时，所有内容均未删除。请重试。"
-      },
-      "couldnt_save_name": "无法保存你的名称",
-      "couldnt_save_title": "无法保存你的职位",
-      "couldnt_change_photo": "无法更改你的头像",
-      "couldnt_remove_photo": "无法移除你的头像"
     },
     "browser": {
       "title": "浏览器",
@@ -2874,7 +2860,6 @@
   },
   "onboarding": {
     "skip_for_now": "暂时跳过",
-    "not_now": "以后再说",
     "appearance": {
       "title": "打造你的专属外观",
       "body": "选择一种外观。你可以随时在设置中更改。"
@@ -2888,7 +2873,6 @@
       "couldnt_add_some": "{n} 个项目未能添加。"
     },
     "done": {
-      "owner": "所有者",
       "synced": {
         "label": "对话保持同步",
         "description": "你的对话和智能体会在所有设备间同步。"
@@ -2909,8 +2893,7 @@
       "none": "此电脑上还没有智能体。请安装一个以继续。",
       "found": "{n, plural, other {在此电脑上找到 # 个智能体。请登录你想使用的智能体。}}",
       "this_mac": "此电脑"
-    },
-    "try_again": "重试"
+    }
   },
   "intro": {
     "headline": {
@@ -4199,8 +4182,6 @@
       "automatic_hint": "收到执行请求后自动创建工单并调度 worker。关闭后只保留对话和查询。",
       "concurrency": "同时跑的工单",
       "concurrency_hint": "同时最多跑几张工单。每张都有自己的工作树。",
-      "open_tickets": "同时开工单上限",
-      "open_tickets_hint": "最多几张工单开着；到了就不再接新的。",
       "soul": "灵魂",
       "soul_hint": "它的 `SOUL.md`。下一轮读到的就是它现在的样子。",
       "memory": "记忆",

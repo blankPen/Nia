@@ -33,22 +33,6 @@ pub enum DispatchOutcome {
     Taken,
 }
 
-/// Dispatch one ticket: create its worktree and worker chat, record both on
-/// the ticket, then send the packet that starts the turn.
-///
-/// Failure is deliberate about what it leaves behind: a worktree made before
-/// a failed chat creation is recorded on the ticket anyway, so the cleanup
-/// prompt can find it; the ticket goes back to `todo` with `attempt + 1`.
-pub async fn dispatch_ticket(deps: &BotDeps, ticket_id: &str) -> Result<Ticket, EngineError> {
-    let event_id = lease::new_event_id("dispatch");
-    match dispatch_ticket_for(deps, ticket_id, &event_id).await? {
-        DispatchOutcome::Started(ticket) => Ok(ticket),
-        DispatchOutcome::Taken => Err(EngineError::Other(format!(
-            "ticket {ticket_id} was taken by another dispatch"
-        ))),
-    }
-}
-
 /// Dispatch one ticket for one trigger.
 ///
 /// `event_id` names the trigger that asked for the dispatch. The same
@@ -508,7 +492,6 @@ mod tests {
                 base_branch: "main".into(),
                 checkout: CheckoutMode::Worktree,
                 instructions: String::new(),
-                max_concurrent: None,
             },
             worker_chat_id: None,
             worktree: None,

@@ -624,7 +624,6 @@ mod tests {
                 base_branch: "main".into(),
                 checkout: Default::default(),
                 instructions: String::new(),
-                max_concurrent: None,
             },
             worker_chat_id: None,
             worktree: None,
@@ -693,7 +692,6 @@ mod tests {
         // Older payloads without the field still parse as the default.
         let parsed: nia_proto::BotPolicy = serde_json::from_value(serde_json::json!({
             "maxConcurrentTickets": 2,
-            "maxOpenTickets": 4,
             "access": "full-access",
             "sandbox": "workspace-write"
         }))

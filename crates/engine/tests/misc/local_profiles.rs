@@ -312,51 +312,6 @@ async fn synced_accounts_isolate_uploads_and_assign_the_legacy_cache_once() {
     shutdown(core).await;
 }
 
-#[tokio::test]
-async fn a_legacy_org_tree_moves_under_the_group_the_first_code_proposes() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let historical = EngineProfile::synced(dir.path(), "legacy-org", "legacy-user");
-    {
-        let core = assemble(historical.clone());
-        core.workspace
-            .create_space(
-                "legacy-space",
-                &core.device_id,
-                "/shared/legacy-project",
-                None,
-                false,
-            )
-            .expect("create historical space");
-        core.workspace
-            .create_chat("legacy-chat", Some("legacy-space"), None, None, None)
-            .expect("create historical chat");
-        shutdown(core).await;
-    }
-
-    let config = config(dir.path(), stub_relay().await, None);
-    let auth = Engine::build_auth(&config).await;
-    // Nothing paired yet: the installation is local, even though its old
-    // account tree was moved (`docs/plans/2026-12-02-device-pairing.md`).
-    let scope = Engine::initial_workspace_scope(&auth);
-    assert_eq!(scope, WorkspaceScope::Local);
-    assert_eq!(auth.state().org_id(), None);
-
-    let group = nia_engine::profile::legacy_group_id("legacy-org");
-    let device = auth.user_id().expect("device identity");
-    let moved = dir.path().join("groups").join(&group).join(&device);
-    assert!(moved.is_dir(), "the old tree moved under the group");
-    assert!(
-        dir.path().join("orgs/legacy-org/legacy-user").is_dir(),
-        "the old tree stays read-only for one release"
-    );
-    assert!(!dir.path().join("profiles/synced").exists());
-
-    // The first code this installation shows proposes that same group, so
-    // pairing a second device brings the old chats into the shared workspace.
-    let code = auth.pairing_new_code().await.expect("a pairing code");
-    assert_eq!(code.group_id, group);
-}
-
 struct RecordingEdge {
     url: String,
     requests: Arc<Mutex<Vec<String>>>,

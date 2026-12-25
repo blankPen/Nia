@@ -10,7 +10,7 @@ pub fn data_dir() -> PathBuf {
 /// [`data_dir`] from `env` (`NIA_DATA_DIR`, `HOME`, and on Windows
 /// `LOCALAPPDATA`/`USERPROFILE`): for an app resolving it as Nia does.
 pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBuf {
-    if let Some(dir) = env("NIA_DATA_DIR").or_else(|| env("ZERON_DATA_DIR")) {
+    if let Some(dir) = env("NIA_DATA_DIR") {
         return PathBuf::from(dir);
     }
     #[cfg(windows)]
@@ -27,30 +27,12 @@ pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBu
                     .map(|home| PathBuf::from(home).join("AppData").join("Local"))
             })
             .expect("LOCALAPPDATA and USERPROFILE not set; set NIA_DATA_DIR");
-        let dir = local.join("Nia");
-        // One-shot rename migration: adopt the pre-rename data dir.
-        adopt(&local.join("Zeron"), &dir);
-        dir
+        local.join("Nia")
     }
     #[cfg(not(windows))]
     {
         let home = PathBuf::from(env("HOME").expect("HOME not set"));
-        let dir = home.join(".nia");
-        // One-shot 0.2.0 migration: adopt the pre-rename data dir.
-        adopt(&home.join(".comet-native"), &dir);
-        // One-shot rename migration: adopt the pre-rename data dir, which the
-        // 0.2.0 migration may have put there.
-        adopt(&home.join(".zeron"), &dir);
-        dir
-    }
-}
-
-/// Move `old` to `new` when the new one is not there yet and the old one is.
-/// A failure is not an error: the data stays where it is and the app reads
-/// the new directory, which the user can move by hand.
-fn adopt(old: &std::path::Path, new: &std::path::Path) {
-    if !new.exists() && old.exists() && std::fs::rename(old, new).is_ok() {
-        eprintln!("migrated data dir {} -> {}", old.display(), new.display());
+        home.join(".nia")
     }
 }
 

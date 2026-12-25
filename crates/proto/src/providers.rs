@@ -162,16 +162,6 @@ pub fn api_key_option(harness: HarnessId, provider: &str) -> Option<ApiKeyOption
         .find(|option| option.provider == provider)
 }
 
-/// What adding one says: "Add OpenRouter API key" (or, inside the
-/// provider's own group, "Add API key"). Pure.
-pub fn add_key_label(option: ApiKeyOption, in_group: bool) -> String {
-    if in_group {
-        "Add API key".to_string()
-    } else {
-        format!("Add {} API key", option.label)
-    }
-}
-
 /// Whether `harness` keeps one login PER model provider (OpenCode, Pi,
 /// Hermes): its accounts show grouped by provider, each group with its own
 /// account in use, and a run uses the account of its model's provider.
@@ -236,27 +226,6 @@ pub fn account_group_label(harness: HarnessId, provider: &str) -> String {
         .join(" ")
 }
 
-/// How to add another account to a provider group nia can neither sign
-/// in to nor add a key for (a Pi login nia can't run, a Hermes provider
-/// without a device code or key): the agent's own way, said under the
-/// group. `None` where nia adds one itself. Pure.
-pub fn account_group_hint(harness: HarnessId, provider: &str) -> Option<String> {
-    if login_option(harness, provider).is_some() || api_key_option(harness, provider).is_some() {
-        return None;
-    }
-    let label = account_group_label(harness, provider);
-    match harness {
-        HarnessId::Pi => Some(format!("To add another {label} account, run /login in Pi.")),
-        HarnessId::Opencode => Some(format!(
-            "To add another {label} account, run `opencode auth login`."
-        )),
-        HarnessId::Hermes => Some(format!(
-            "To add another {label} account, run `hermes auth add {provider}`."
-        )),
-        _ => None,
-    }
-}
-
 /// The list's last row: connect the first account, or add another. Pure.
 pub fn add_account_label(harness: HarnessId, empty: bool) -> String {
     if empty {
@@ -281,7 +250,7 @@ pub fn add_option_label(harness: HarnessId, option: LoginOption, empty: bool) ->
 /// Credentials a credential store can hold. Logins (`codex`, `claude`,
 /// `grok`, …) are one account's sign-in; `*-key` providers are the user's
 /// own API keys, one vendor's each, used by every agent that reaches that
-/// vendor ([`cloud_credentials`] says which agent takes which).
+/// vendor.
 ///
 /// The cloud vault that used to hold these is gone; the enum stays because
 /// it is the wire's spelling of a credential provider, and the agent rules
@@ -390,318 +359,12 @@ impl VaultProvider {
         self.as_str().ends_with("-key")
     }
 
-    /// Who issues the key, for a pasted API key: "OpenRouter".
-    pub fn key_vendor(self) -> Option<&'static str> {
-        Some(match self {
-            VaultProvider::AnthropicKey => "Anthropic",
-            VaultProvider::OpenaiKey => "OpenAI",
-            VaultProvider::OpenrouterKey => "OpenRouter",
-            VaultProvider::GeminiKey => "Google Gemini",
-            VaultProvider::XaiKey => "xAI",
-            VaultProvider::DeepseekKey => "DeepSeek",
-            VaultProvider::AiGatewayKey => "Vercel AI Gateway",
-            VaultProvider::MetaKey => "Meta",
-            VaultProvider::CursorKey => "Cursor",
-            _ => return None,
-        })
-    }
 
-    /// The sign-in a machine prefers over this API key, for the agent whose
-    /// card both sit on: saving the key as the one to use steps that login
-    /// aside, as on a laptop (Claude Code, Codex and Grok run a login first).
-    pub fn login_it_replaces(self) -> Option<VaultProvider> {
-        match self {
-            VaultProvider::AnthropicKey => Some(VaultProvider::Claude),
-            VaultProvider::OpenaiKey => Some(VaultProvider::Codex),
-            VaultProvider::XaiKey => Some(VaultProvider::Grok),
-            VaultProvider::GeminiKey => Some(VaultProvider::Antigravity),
-            VaultProvider::MetaKey => Some(VaultProvider::Muse),
-            _ => None,
-        }
-    }
-}
-
-// ── Cloud ───────────────────────────────────────────────────────────────────
-
-/// How a Cloud machine hands a vault credential to an agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloudDelivery {
-    /// These environment variables of the agent's process, set at spawn: a
-    /// static key (a new one replaces the session at its next turn).
-    Env(&'static [&'static str]),
-    /// A file the agent reads, written by the machine's credential broker
-    /// and rewritten ahead of the access token's expiry (never with a
-    /// refresh token: the vault is the only refresher).
-    File,
-    /// Handed to the agent's own credential API when its server starts
-    /// (OpenCode 2.x keeps logins in its database, not a file), and again
-    /// with each new grant.
-    Api,
-}
-
-/// One vault credential an agent runs on, on Cloud.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CloudCredential {
-    pub vault: crate::VaultProvider,
-    /// The account group it fills on the agent's card: the agent's own id
-    /// for the model provider (its store key, as [`login_options`] and
-    /// [`api_key_options`] name them). Within one group the first credential
-    /// the vault grants is the one used (a sign-in before a key); separate
-    /// groups are all used at once.
-    pub group: &'static str,
-    pub delivery: CloudDelivery,
-}
-
-const fn cloud(
-    vault: crate::VaultProvider,
-    group: &'static str,
-    delivery: CloudDelivery,
-) -> CloudCredential {
-    CloudCredential {
-        vault,
-        group,
-        delivery,
-    }
-}
-
-/// The vault credentials `harness` runs on, on Cloud, in preference order
-/// (docs/design/cloud-device.md, "Providers"): every login the agent signs
-/// in with on a computer, plus its vendors' API keys. The vault is each
-/// login's only refresher (or the login never expires); one login serves
-/// every agent that takes it (one ChatGPT sign-in runs Codex, Pi, OpenCode
-/// and Hermes). Pure.
-pub fn cloud_credentials(harness: HarnessId) -> &'static [CloudCredential] {
-    use crate::VaultProvider as V;
-    use CloudDelivery::{Api, Env, File};
-    const ANTHROPIC: &[&str] = &["ANTHROPIC_API_KEY"];
-    const OPENAI: &[&str] = &["OPENAI_API_KEY"];
-    const OPENROUTER: &[&str] = &["OPENROUTER_API_KEY"];
-    const XAI: &[&str] = &["XAI_API_KEY"];
-    const DEEPSEEK: &[&str] = &["DEEPSEEK_API_KEY"];
-    const GATEWAY: &[&str] = &["AI_GATEWAY_API_KEY"];
-    const CLAUDE_CODE: &[CloudCredential] = &[
-        cloud(V::Claude, "anthropic", File),
-        cloud(V::AnthropicKey, "anthropic", Env(ANTHROPIC)),
-    ];
-    const CODEX: &[CloudCredential] = &[
-        cloud(V::Codex, "openai", File),
-        cloud(V::OpenaiKey, "openai", File),
-    ];
-    const CURSOR: &[CloudCredential] = &[cloud(V::CursorKey, "cursor", Env(&["CURSOR_API_KEY"]))];
-    const DEVIN: &[CloudCredential] = &[cloud(V::Devin, "devin", File)];
-    const GROK: &[CloudCredential] = &[
-        cloud(V::Grok, "xai", File),
-        cloud(V::XaiKey, "xai", Env(XAI)),
-    ];
-    const MUSE: &[CloudCredential] = &[
-        cloud(V::Muse, "meta", File),
-        cloud(V::MetaKey, "meta", Env(&["META_API_KEY"])),
-    ];
-    const ANTIGRAVITY: &[CloudCredential] = &[
-        cloud(V::Antigravity, "gemini", File),
-        cloud(V::GeminiKey, "gemini", File),
-    ];
-    const FX: &[CloudCredential] = &[
-        cloud(V::AiGatewayKey, "vercel", Env(GATEWAY)),
-        cloud(V::OpenaiKey, "openai", Env(OPENAI)),
-        cloud(V::AnthropicKey, "anthropic", Env(ANTHROPIC)),
-    ];
-    const PI: &[CloudCredential] = &[
-        cloud(V::Codex, "openai-codex", File),
-        cloud(V::Claude, "anthropic", File),
-        cloud(V::Copilot, "github-copilot", Env(&["COPILOT_GITHUB_TOKEN"])),
-        cloud(V::AnthropicKey, "anthropic", Env(ANTHROPIC)),
-        cloud(V::OpenaiKey, "openai", Env(OPENAI)),
-        cloud(V::OpenrouterKey, "openrouter", Env(OPENROUTER)),
-        cloud(V::GeminiKey, "google", Env(&["GEMINI_API_KEY"])),
-        cloud(V::XaiKey, "xai", Env(XAI)),
-        cloud(V::DeepseekKey, "deepseek", Env(DEEPSEEK)),
-        cloud(V::AiGatewayKey, "vercel-ai-gateway", Env(GATEWAY)),
-    ];
-    const OPENCODE: &[CloudCredential] = &[
-        cloud(V::Codex, "openai", Api),
-        cloud(V::Copilot, "github-copilot", Api),
-        cloud(V::AnthropicKey, "anthropic", Env(ANTHROPIC)),
-        cloud(V::OpenaiKey, "openai", Env(OPENAI)),
-        cloud(V::OpenrouterKey, "openrouter", Env(OPENROUTER)),
-        cloud(
-            V::GeminiKey,
-            "google",
-            Env(&["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY"]),
-        ),
-        cloud(V::XaiKey, "xai", Env(XAI)),
-        cloud(V::DeepseekKey, "deepseek", Env(DEEPSEEK)),
-        cloud(V::AiGatewayKey, "vercel", Env(GATEWAY)),
-    ];
-    const HERMES: &[CloudCredential] = &[
-        cloud(V::Codex, "openai-codex", File),
-        cloud(V::Nous, "nous", File),
-        cloud(V::XaiOauth, "xai-oauth", File),
-        cloud(V::AnthropicKey, "anthropic", Env(ANTHROPIC)),
-        cloud(V::OpenaiKey, "openai-api", Env(OPENAI)),
-        cloud(V::OpenrouterKey, "openrouter", Env(OPENROUTER)),
-        cloud(
-            V::GeminiKey,
-            "gemini",
-            Env(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
-        ),
-        cloud(V::XaiKey, "xai", Env(XAI)),
-        cloud(V::DeepseekKey, "deepseek", Env(DEEPSEEK)),
-    ];
-    match harness {
-        HarnessId::ClaudeCode => CLAUDE_CODE,
-        HarnessId::Codex => CODEX,
-        HarnessId::Cursor => CURSOR,
-        HarnessId::Devin => DEVIN,
-        HarnessId::Grok => GROK,
-        HarnessId::Muse => MUSE,
-        HarnessId::Antigravity => ANTIGRAVITY,
-        HarnessId::Fx => FX,
-        HarnessId::Pi => PI,
-        HarnessId::Opencode => OPENCODE,
-        HarnessId::Hermes => HERMES,
-        _ => &[],
-    }
-}
-
-/// Whether `harness` runs on Cloud at all. Pure.
-pub fn runs_on_cloud(harness: HarnessId) -> bool {
-    !cloud_credentials(harness).is_empty()
-}
-
-/// The sign-ins Cloud offers for `harness` (Settings → Providers with Cloud
-/// shown), in button order: the same ones the agent offers on a computer
-/// ([`login_options`]), each captured on the user's own device and sent
-/// straight to the vault. Pure.
-pub fn cloud_login_options(harness: HarnessId) -> Vec<LoginOption> {
-    if runs_on_cloud(harness) && signs_in(harness) {
-        login_options(harness)
-    } else {
-        Vec::new()
-    }
-}
-
-/// The vault provider a Cloud sign-in of `harness` (for `provider`, on an
-/// agent that signs in per model provider) fills. Pure.
-pub fn cloud_login_vault(
-    harness: HarnessId,
-    provider: Option<&str>,
-) -> Option<crate::VaultProvider> {
-    use crate::VaultProvider as V;
-    // An agent with one sign-in takes it whatever group asked (a Cloud
-    // card lists every agent's accounts by group).
-    let provider = provider.filter(|p| !p.is_empty() && groups_by_provider(harness));
-    let option = cloud_login_options(harness)
-        .into_iter()
-        .find(|o| o.provider == provider)?;
-    Some(match (harness, option.provider) {
-        (HarnessId::ClaudeCode, _) | (HarnessId::Pi, Some("anthropic")) => V::Claude,
-        (HarnessId::Codex, _)
-        | (HarnessId::Pi, Some("openai-codex"))
-        | (HarnessId::Opencode, Some("openai"))
-        | (HarnessId::Hermes, Some("openai-codex")) => V::Codex,
-        (HarnessId::Pi | HarnessId::Opencode, Some("github-copilot")) => V::Copilot,
-        (HarnessId::Hermes, Some("nous")) => V::Nous,
-        (HarnessId::Hermes, Some("xai-oauth")) => V::XaiOauth,
-        (HarnessId::Cursor, _) => V::CursorKey,
-        (HarnessId::Devin, _) => V::Devin,
-        (HarnessId::Grok, _) => V::Grok,
-        (HarnessId::Antigravity, _) => V::Antigravity,
-        (HarnessId::Muse, _) => V::Muse,
-        _ => return None,
-    })
-}
-
-/// The API keys `harness` takes on Cloud, in its card's order. Pure.
-pub fn cloud_key_providers(harness: HarnessId) -> Vec<crate::VaultProvider> {
-    cloud_credentials(harness)
-        .iter()
-        .map(|c| c.vault)
-        .filter(|v| v.is_api_key())
-        .collect()
-}
-
-/// What an agent's Cloud card says about how it signs in there, where that
-/// differs from the agent's own sign-ins. Pure.
-pub fn cloud_note(harness: HarnessId) -> Option<&'static str> {
-    match harness {
-        HarnessId::Fx => Some("On Cloud, fx uses your Vercel AI Gateway, OpenAI or Anthropic key."),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_built_in_agent_runs_on_cloud_on_credentials_the_vault_holds() {
-        use crate::VaultProvider as V;
-        for harness in HarnessId::ALL {
-            let wire = harness.as_str();
-            assert_eq!(
-                runs_on_cloud(harness),
-                crate::CLOUD_HARNESSES.contains(&wire),
-                "{wire}"
-            );
-        }
-        // Every sign-in an agent offers on a computer, it offers on Cloud.
-        for harness in HarnessId::ALL.into_iter().filter(|h| runs_on_cloud(*h)) {
-            if signs_in(harness) {
-                assert_eq!(
-                    cloud_login_options(harness),
-                    login_options(harness),
-                    "{harness:?}"
-                );
-            }
-        }
-        // Every sign-in Cloud offers fills a credential the agent runs on.
-        for harness in HarnessId::ALL {
-            for option in cloud_login_options(harness) {
-                let vault = cloud_login_vault(harness, option.provider)
-                    .unwrap_or_else(|| panic!("{harness:?} {option:?}"));
-                assert!(!vault.is_api_key() || vault == V::CursorKey, "{harness:?}");
-                assert!(
-                    cloud_credentials(harness).iter().any(|c| c.vault == vault),
-                    "{harness:?} {vault:?}"
-                );
-            }
-        }
-        // A per-provider agent's groups are its own provider ids.
-        for harness in [HarnessId::Pi, HarnessId::Opencode, HarnessId::Hermes] {
-            for credential in cloud_credentials(harness) {
-                if credential.vault.is_api_key() {
-                    assert!(
-                        api_key_option(harness, credential.group).is_some()
-                            || credential.vault == V::AiGatewayKey,
-                        "{harness:?} {}",
-                        credential.group
-                    );
-                }
-            }
-        }
-        assert_eq!(
-            cloud_login_vault(HarnessId::Pi, Some("anthropic")),
-            Some(V::Claude)
-        );
-        assert_eq!(
-            cloud_login_vault(HarnessId::Hermes, Some("nous")),
-            Some(V::Nous)
-        );
-        assert_eq!(
-            cloud_login_vault(HarnessId::Opencode, Some("anthropic")),
-            None
-        );
-        assert_eq!(
-            cloud_login_vault(HarnessId::Pi, Some("openai-codex")),
-            Some(V::Codex)
-        );
-        assert_eq!(cloud_login_vault(HarnessId::Grok, None), Some(V::Grok));
-        // A one-sign-in agent's card group names it too.
-        assert_eq!(cloud_login_vault(HarnessId::Grok, Some("xai")), Some(V::Grok));
-        assert_eq!(cloud_login_vault(HarnessId::ClaudeCode, Some("anthropic")), Some(V::Claude));
-        assert_eq!(cloud_key_providers(HarnessId::Grok), vec![V::XaiKey]);
-    }
 
     #[test]
     fn per_provider_agents_group_and_offer_a_sign_in_per_provider() {
@@ -745,9 +408,6 @@ mod tests {
             add_option_label(HarnessId::Pi, copilot, true),
             "Connect GitHub Copilot"
         );
-        let openrouter = api_key_option(HarnessId::Hermes, "openrouter").unwrap();
-        assert_eq!(add_key_label(openrouter, false), "Add OpenRouter API key");
-        assert_eq!(add_key_label(openrouter, true), "Add API key");
         assert!(api_key_option(HarnessId::Hermes, "openai").is_none());
         assert!(api_key_option(HarnessId::Hermes, "openai-api").is_some());
     }
@@ -773,22 +433,5 @@ mod tests {
             account_group_label(HarnessId::Hermes, "my-local_llm"),
             "My Local Llm"
         );
-    }
-
-    #[test]
-    fn a_group_nia_cant_add_to_says_the_agents_own_way() {
-        assert_eq!(
-            account_group_hint(HarnessId::Pi, "kimi-coding").as_deref(),
-            Some("To add another Kimi account, run /login in Pi.")
-        );
-        assert_eq!(
-            account_group_hint(HarnessId::Hermes, "minimax-oauth").as_deref(),
-            Some("To add another MiniMax account, run `hermes auth add minimax-oauth`.")
-        );
-        // Nia adds these itself (a sign-in, a key): no hint.
-        assert!(account_group_hint(HarnessId::Pi, "anthropic").is_none());
-        assert!(account_group_hint(HarnessId::Hermes, "openrouter").is_none());
-        assert!(account_group_hint(HarnessId::Opencode, "github-copilot").is_none());
-        assert!(account_group_hint(HarnessId::ClaudeCode, "anthropic").is_none());
     }
 }

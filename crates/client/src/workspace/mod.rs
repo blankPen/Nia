@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use nia_doc::{
-    KIND_BOTS, KIND_CHATS, KIND_CLOUD_AGENTS, KIND_DEVICES, KIND_PREFERENCES, KIND_REPOSITORY_LOOKS,
+    KIND_BOTS, KIND_CHATS, KIND_DEVICES, KIND_PREFERENCES, KIND_REPOSITORY_LOOKS,
     KIND_SESSIONS, KIND_SIDEBAR_PINS, KIND_SPACES, RegistryDoc, WorkspaceState,
 };
 use nia_proto::{CheckoutChangeRequestStatus, SidebarPreferences};
@@ -162,7 +162,6 @@ impl WorkspaceStore {
                 KIND_PREFERENCES,
                 KIND_SIDEBAR_PINS,
                 KIND_REPOSITORY_LOOKS,
-                KIND_CLOUD_AGENTS,
                 KIND_BOTS,
             ] {
                 let version = doc.kind_version(kind);

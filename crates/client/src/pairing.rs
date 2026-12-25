@@ -54,9 +54,6 @@ pub const REGISTER_AUDIENCE: &str = "relay-register";
 /// `PBKDF2(code, salt)` and never learns the pepper, so the relay still
 /// never holds a code and a client cannot forge a verifier.
 pub const MATCH_CODE_DIGITS: usize = 6;
-/// The width before the change: eighteen digits. Still accepted, so a code
-/// minted before the upgrade can still be joined until it expires.
-pub const LEGACY_MATCH_CODE_DIGITS: usize = 18;
 /// How many times the relay's verifier stretches a match code. The relay
 /// must check a typed code, so it can always test a guess; stretching only
 /// raises the cost per guess. What makes the search infeasible is the
@@ -398,17 +395,13 @@ impl MatchCode {
     }
 
     /// Parse a typed code. Spaces, dashes, and dots are fine — a code read
-    /// aloud is written down in groups. An eighteen-digit code (minted
-    /// before the width changed) is still accepted until it expires.
+    /// aloud is written down in groups.
     pub fn parse(text: &str) -> Result<Self> {
         let digits: String = text
             .chars()
             .filter(|c| !c.is_whitespace() && *c != '-' && *c != '.')
             .collect();
-        let legacy = digits.len() == LEGACY_MATCH_CODE_DIGITS;
-        if (legacy || digits.len() == MATCH_CODE_DIGITS)
-            && digits.bytes().all(|b| b.is_ascii_digit())
-        {
+        if digits.len() == MATCH_CODE_DIGITS && digits.bytes().all(|b| b.is_ascii_digit()) {
             Ok(Self(digits))
         } else {
             Err(PairingError::Malformed(format!(
@@ -1488,14 +1481,13 @@ impl PairingFileKeySource {
 /// The two fields of a pairing file the sync layer reads.
 ///
 /// The pairing file is written in camel case (the engine and the mobile
-/// facade agree on that); the snake case names are accepted too, so a file
-/// written by an older build still reads.
+/// facade agree on that).
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PairingFileState {
-    #[serde(default, alias = "group_id")]
+    #[serde(default)]
     group_id: Option<String>,
-    #[serde(default, alias = "group_key")]
+    #[serde(default)]
     group_key: Option<String>,
 }
 
@@ -1728,11 +1720,6 @@ mod tests {
         assert_eq!(code.as_str(), "472913");
         assert_eq!(MatchCode::parse(" 472 913 ").unwrap(), code);
         assert_eq!(MatchCode::parse("472-913").unwrap(), code);
-        // An eighteen-digit code shown before the width changed still reads
-        // back, so a device upgraded mid-pairing can still join.
-        let legacy = MatchCode::parse("472913284105736291").unwrap();
-        assert_eq!(legacy.as_str(), "472913284105736291");
-        assert_eq!(MatchCode::parse(" 472 913 284 105 736 291 ").unwrap(), legacy);
     }
 
     #[test]
@@ -1746,7 +1733,7 @@ mod tests {
             MatchCode::parse("1234567"),
             Err(PairingError::Malformed(_))
         ));
-        // Neither the old width nor the new one: a truncated paste.
+        // A truncated paste.
         assert!(matches!(
             MatchCode::parse("472913284105"),
             Err(PairingError::Malformed(_))

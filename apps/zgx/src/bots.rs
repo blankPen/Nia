@@ -46,7 +46,6 @@ const BOT_METHODS: &[&str] = &[
     "UpdateTicket",
     "CancelTicket",
     "RetryTicket",
-    "CloseTicket",
     "ArchiveTicket",
     "ListBotInbox",
     "RotateBotHomeChat",
