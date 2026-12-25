@@ -54,6 +54,7 @@ export type TicketSummary = {
 	status: string,
 	alias: string,
 	needKind: string?,
+	needNote: string?,
 	workerChatId: string?,
 	archived: boolean?,
 	updatedAt: string,

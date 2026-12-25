@@ -4525,6 +4525,29 @@ impl DocHost {
         }))
     }
 
+    /// 等待回答的问题：request id 与问题列表（最新一条未解决的 Input）。
+    pub(crate) fn pending_question(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<(String, Vec<nia_proto::UserInputQuestion>)>, EngineError> {
+        let handle = self.open(chat_id)?;
+        let entries = handle.doc.read_entries_shared()?;
+        for entry in entries.iter().rev() {
+            for part in entry.parts.iter().rev() {
+                if let nia_doc::MessagePart::Input {
+                    request_id,
+                    questions,
+                    resolved: false,
+                    ..
+                } = part
+                {
+                    return Ok(Some((request_id.clone(), questions.clone())));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Record who sent message (or queued row) `id` of `chat_id`, beside
     /// its transcript (`SessionDoc::sent_by`; synced with the chat, shown
     /// nowhere).

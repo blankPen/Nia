@@ -74,7 +74,9 @@ export type Message = {
 	-- ("wake": Nia's, not a person's: its subagents came to something, and
 	-- the agent goes on. Nothing of it shows but the working line while its
 	-- turn starts, as a native subagent's return shows nothing.)
-	role: "user" | "assistant" | "switch" | "wake",
+	-- ("tickets": the caller's own last row, e.g. a Bot main chat's ticket
+	-- strip; `props.tickets` draws it, so it scrolls with the conversation.)
+	role: "user" | "assistant" | "switch" | "wake" | "tickets",
 	text: string,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
@@ -218,6 +220,9 @@ export type Props = {
 	-- A subagent's spawn (an agent row naming its doc): what opens it (a
 	-- lane of its own). Without it, the row opens its call as any does.
 	on_open_subagent: ((sub: { ref: string, title: string?, status: string? }) -> ())?,
+	-- What a synthetic `tickets` row draws (the Bot main chat's ticket strip,
+	-- the last row of its message list).
+	tickets: (() -> Node)?,
 }
 export type Anchor = { id: string, dy: number }
 export type TranscriptFind = {
@@ -279,6 +284,7 @@ local ROW_ESTIMATE: any = {
 	cases = {
 		user = { height = 64, text = { field = "text", size = 15, line = 24, most = 520 } },
 		wake = { height = 0 },
+		tickets = { height = 116 },
 		assistant = {
 			height = 40,
 			has = {
@@ -1559,8 +1565,17 @@ local function Transcript(props: Props): Node
 	-- message into the script on each word a reply writes.)
 	local writing = ui.computed(function(): boolean
 		local n = messages:len()
-		local last = if n > 0 then messages:at(n) else nil
-		return last ~= nil and last.streaming == true
+		while n > 0 do
+			local last = messages:at(n)
+			if last == nil then
+				return false
+			end
+			if last.role ~= "tickets" then
+				return last.streaming == true
+			end
+			n -= 1
+		end
+		return false
 	end)
 	local count = ui.computed(function(): number
 		return messages:len()
@@ -2702,6 +2717,15 @@ local function Transcript(props: Props): Node
 
 	local function row(m: Message, index: State<number>, state: State<Message>): Node
 		local mine = m.role == "user"
+		-- A caller's own row at the end of the message stream (the Bot main
+		-- chat's ticket strip, role "tickets"): drawn by `props.tickets`.
+		local function tickets_row(): Node
+			local draw = props.tickets
+			if draw then
+				return draw()
+			end
+			return ui.column { w_full = true }
+		end
 		-- The runway: the room under the newest prompt (and any provider-switch
 		-- seam directly above it) that lets the turn start at the view's top
 		-- while its reply is written under it. A prompt sent alone holds the
@@ -2728,6 +2752,11 @@ local function Transcript(props: Props): Node
 					return 0
 				end
 				return math.max(0, (list.height or 0) - switch_height_above(i))
+			end
+			-- Only a reply takes the runway under a prompt; a wake seam or
+			-- the ticket strip after it must not grow to fill the view.
+			if m.role ~= "assistant" then
+				return 0
 			end
 			if i < 2 then
 				return 0
@@ -2864,6 +2893,7 @@ local function Transcript(props: Props): Node
 						provide = { message = m.id },
 						waiting_line(state, nil, props.turn_state),
 					}
+					elseif m.role == "tickets" then tickets_row()
 					elseif mine then ui.column {
 						hook = "chat.message.prompt",
 						-- What it is, for a plugin's selector (and the

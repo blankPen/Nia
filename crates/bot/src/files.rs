@@ -435,6 +435,217 @@ impl BotFiles {
         Ok(true)
     }
 
+    /// 全部活跃记忆行：`MEMORY.md` 加上 `memory/<topic>.md`（不含 archive）。
+    pub fn all_memory_lines(&self) -> Vec<MemoryLine> {
+        let mut lines = self.read_memory().unwrap_or_default();
+        for (topic, body) in self.topic_files() {
+            for line in body.lines().filter_map(MemoryLine::parse) {
+                lines.push(MemoryLine {
+                    topic: Some(topic.clone()),
+                    ..line
+                });
+            }
+        }
+        lines
+    }
+
+    /// 把某条记忆改写成新文本（`old_text` 精确匹配第一条，可在 MEMORY.md
+    /// 或任一 topic 文件里）。保留原来的日期与来源。
+    pub fn replace_memory_line(&self, old_text: &str, new_text: &str) -> Result<Option<MemoryLine>> {
+        let old_text = old_text.trim();
+        let new_text = new_text.trim();
+        if new_text.is_empty() {
+            return Err(FileError::EmptyMemoryLine);
+        }
+        if new_text.chars().count() > MAX_MEMORY_LINE_CHARS {
+            return Err(FileError::MemoryLineTooLong);
+        }
+        // 先看 MEMORY.md。
+        let raw = self.read_memory_markdown()?;
+        if let Some(replaced) = replace_in_raw(&raw, old_text, new_text) {
+            let (next, line) = replaced;
+            self.write_atomic(&self.memory_path(), next.as_bytes())?;
+            return Ok(Some(line));
+        }
+        // 再看 topic 文件。
+        for (topic, body) in self.topic_files() {
+            if let Some((next, mut line)) = replace_in_raw(&body, old_text, new_text) {
+                let path = self.topic_path(&topic);
+                self.write_atomic(&path, next.as_bytes())?;
+                line.topic = Some(topic);
+                return Ok(Some(line));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 忘掉一条记忆：从 MEMORY.md 与 topic 文件移除，并把原文追加到
+    /// `memory/archive.md`。topic 清空后同时移除 MEMORY.md 的指针与文件。
+    pub fn forget_memory_line(&self, text: &str, at: &str, source: &str) -> Result<Option<MemoryLine>> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(FileError::EmptyMemoryLine);
+        }
+        let mut removed: Vec<(String, MemoryLine)> = Vec::new();
+        let mut archive_raw: Vec<String> = Vec::new();
+        // MEMORY.md
+        let raw = self.read_memory_markdown()?;
+        let mut kept: Vec<String> = Vec::new();
+        let mut pointers_removed = false;
+        let mut emptied_topics: Vec<String> = Vec::new();
+        for line in raw.lines() {
+            match MemoryLine::parse(line) {
+                Some(memory) if memory.text == text => {
+                    if memory.source == "topic" {
+                        // 直接忘掉一条指针行：算移除，但不额外清文件。
+                        pointers_removed = true;
+                    }
+                    archive_raw.push(line.to_owned());
+                    removed.push((String::new(), memory));
+                }
+                _ => kept.push(line.to_owned()),
+            }
+        }
+        // topic 文件
+        for (topic, body) in self.topic_files() {
+            let mut kept_body: Vec<String> = Vec::new();
+            let mut changed = false;
+            for line in body.lines() {
+                match MemoryLine::parse(line) {
+                    Some(memory) if memory.text == text => {
+                        archive_raw.push(line.to_owned());
+                        removed.push((topic.clone(), MemoryLine { topic: Some(topic.clone()), ..memory }));
+                        changed = true;
+                    }
+                    _ => kept_body.push(line.to_owned()),
+                }
+            }
+            if !changed {
+                continue;
+            }
+            let remaining = kept_body.iter().filter_map(|line| MemoryLine::parse(line)).count();
+            if remaining == 0 {
+                emptied_topics.push(topic.clone());
+                let _ = std::fs::remove_file(self.topic_path(&topic));
+            } else {
+                let mut next = kept_body.join("\n");
+                if !next.ends_with('\n') {
+                    next.push('\n');
+                }
+                self.write_atomic(&self.topic_path(&topic), next.as_bytes())?;
+            }
+        }
+        if !emptied_topics.is_empty() {
+            let before = kept.len();
+            kept.retain(|line| {
+                let Some(memory) = MemoryLine::parse(line) else {
+                    return true;
+                };
+                if memory.source != "topic" {
+                    return true;
+                }
+                !emptied_topics
+                    .iter()
+                    .any(|topic| memory.text.contains(&format!("memory/{topic}.md")))
+            });
+            pointers_removed = pointers_removed || kept.len() != before;
+        }
+        if removed.is_empty() {
+            return Ok(None);
+        }
+        let mut next = kept.join("\n");
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        self.write_atomic(&self.memory_path(), next.as_bytes())?;
+        if pointers_removed || !removed.is_empty() {
+            self.append_archive_raw(at, source, &archive_raw)?;
+        }
+        let _ = pointers_removed;
+        Ok(removed.into_iter().next().map(|(_, line)| line))
+    }
+
+    /// 整理时的去重：跨 `MEMORY.md` 与 topic 文件保留第一条，后续重复行
+    /// 移入 archive；指针对行与普通注释不动。
+    pub fn consolidate_duplicates(&self, at: &str) -> Result<Vec<MemoryLine>> {
+        use std::collections::HashSet;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut removed: Vec<MemoryLine> = Vec::new();
+        let mut archive_raw: Vec<String> = Vec::new();
+        // MEMORY.md
+        let raw = self.read_memory_markdown()?;
+        let mut kept: Vec<String> = Vec::new();
+        let mut changed = false;
+        for line in raw.lines() {
+            match MemoryLine::parse(line) {
+                Some(memory) if memory.source != "topic" => {
+                    let key = normalize_fact(&memory.text);
+                    if !key.is_empty() && seen.insert(key) {
+                        kept.push(line.to_owned());
+                    } else {
+                        archive_raw.push(line.to_owned());
+                        removed.push(memory);
+                        changed = true;
+                    }
+                }
+                _ => kept.push(line.to_owned()),
+            }
+        }
+        if changed {
+            let mut next = kept.join("\n");
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            self.write_atomic(&self.memory_path(), next.as_bytes())?;
+        }
+        // topic 文件
+        for (topic, body) in self.topic_files() {
+            let mut kept_body: Vec<String> = Vec::new();
+            let mut topic_changed = false;
+            for line in body.lines() {
+                match MemoryLine::parse(line) {
+                    Some(memory) => {
+                        let key = normalize_fact(&memory.text);
+                        if !key.is_empty() && seen.insert(key) {
+                            kept_body.push(line.to_owned());
+                        } else {
+                            archive_raw.push(line.to_owned());
+                            removed.push(MemoryLine { topic: Some(topic.clone()), ..memory });
+                            topic_changed = true;
+                        }
+                    }
+                    None => kept_body.push(line.to_owned()),
+                }
+            }
+            if topic_changed {
+                let mut next = kept_body.join("\n");
+                if !next.is_empty() && !next.ends_with('\n') {
+                    next.push('\n');
+                }
+                self.write_atomic(&self.topic_path(&topic), next.as_bytes())?;
+            }
+        }
+        if !archive_raw.is_empty() {
+            self.append_archive_raw(at, "consolidate", &archive_raw)?;
+        }
+        Ok(removed)
+    }
+
+    fn append_archive_raw(&self, at: &str, source: &str, lines: &[String]) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let archive = self.archive_path();
+        let mut archive_text = std::fs::read_to_string(&archive).unwrap_or_else(|_| "# Archived memory\n\n".into());
+        if !archive_text.ends_with('\n') {
+            archive_text.push('\n');
+        }
+        for line in lines {
+            archive_text.push_str(&format!("- {at} · {source} · {line}\n"));
+        }
+        self.write_atomic(&archive, archive_text.as_bytes())
+    }
+
     /// Append to `memory/<topic>.md`, creating it with a heading if needed.
     ///
     /// A topic is where the detail lives; `MEMORY.md` only points at it. The
@@ -581,6 +792,41 @@ impl BotFiles {
             }
         })
     }
+}
+
+/// 在原始文件里找到第一条文本等于 `old_text` 的记忆行并改写，保留原日期与来源。
+fn replace_in_raw(raw: &str, old_text: &str, new_text: &str) -> Option<(String, MemoryLine)> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut replaced = None;
+    for line in raw.lines() {
+        if replaced.is_none()
+            && let Some(memory) = MemoryLine::parse(line)
+            && memory.text == old_text
+        {
+            let next = MemoryLine {
+                text: new_text.to_string(),
+                ..memory.clone()
+            };
+            lines.push(next.to_markdown());
+            replaced = Some(memory);
+            continue;
+        }
+        lines.push(line.to_owned());
+    }
+    let replaced = replaced?;
+    let mut out = lines.join("\n");
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Some((out, replaced))
+}
+
+fn normalize_fact(text: &str) -> String {
+    let lower = text.trim().to_lowercase();
+    let collapsed = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
+        .trim_end_matches(['。', '.', '!', '！', '?', '？', ';', '；'])
+        .to_string()
 }
 
 /// A topic name safe as a file stem: lower-case ASCII, `-` between words.
@@ -880,4 +1126,46 @@ mod tests {
         files.remove().unwrap();
     }
 
+    #[test]
+    fn forget_removes_from_index_and_topic_and_archives() {
+        let (_dir, files) = scratch();
+        files.remember(line("索引里的事实")).unwrap();
+        files
+            .remember_in_topic("release", &line("发版走 GitHub Actions"))
+            .unwrap();
+        assert_eq!(files.all_memory_lines().len(), 3); // 含指针行
+        let forgotten = files
+            .forget_memory_line("发版走 GitHub Actions", "2026-12-25", "owner")
+            .unwrap()
+            .expect("removed");
+        assert_eq!(forgotten.topic.as_deref(), Some("release"));
+        assert!(!files.all_memory_lines().iter().any(|l| l.text == "发版走 GitHub Actions"));
+        // 指针行随空 topic 一起移除。
+        assert!(!files.read_memory().unwrap().iter().any(|l| l.source == "topic"));
+        let archive = std::fs::read_to_string(files.archive_path()).unwrap();
+        assert!(archive.contains("发版走 GitHub Actions"));
+    }
+
+    #[test]
+    fn replace_and_dedupe_keep_first_occurrence() {
+        let (_dir, files) = scratch();
+        // 直接写文件模拟手写重复。
+        let raw = format!(
+            "{MEMORY_HEADER}\n\n- 2026-12-20 导出失败先查日志 · from: owner\n- 2026-12-19 导出失败先查日志。 · from: tool\n- 2026-12-18 另一条 · from: owner\n"
+        );
+        std::fs::write(files.memory_path(), raw).unwrap();
+        let removed = files.consolidate_duplicates("2026-12-25").unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(files.read_memory().unwrap().len(), 2);
+
+        let replaced = files
+            .replace_memory_line("另一条", "改过的一条")
+            .unwrap()
+            .expect("replaced");
+        assert_eq!(replaced.source, "owner");
+        assert_eq!(replaced.at, "2026-12-18");
+        let texts: Vec<String> = files.read_memory().unwrap().into_iter().map(|l| l.text).collect();
+        assert!(texts.contains(&"改过的一条".to_string()));
+        assert!(!texts.contains(&"另一条".to_string()));
+    }
 }
