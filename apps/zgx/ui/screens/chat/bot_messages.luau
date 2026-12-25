@@ -2,6 +2,7 @@
 -- the model and the ledger. This list only changes what the transcript draws.
 
 local Bots = require("@account/bots")
+local BotTickets = require("@app/screens/chat/bot_tickets")
 
 local M = {}
 local made = 0
@@ -56,6 +57,11 @@ function M.for_session(source: any, chat_id: () -> string?): any
 			if shown then
 				table.insert(out, shown)
 			end
+		end
+		-- The ticket strip is the message stream's last row (the transcript
+		-- draws it as a `tickets` row), so it scrolls with the conversation.
+		if BotTickets.has_tickets(id) then
+			table.insert(out, { id = "bot-ticket-strip", role = "tickets", text = "" })
 		end
 		return out
 	end

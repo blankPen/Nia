@@ -163,6 +163,15 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 		on_click = function()
 			if ticket.workerChatId and ticket.workerChatId ~= "" then
 				open_worker(ticket)
+			elseif ticket.needNote and ticket.needNote ~= "" then
+				-- (No worker because it never got dispatched: say why it is
+				-- stuck instead of only noting the missing chat.)
+				toast.show {
+					title = ui.t("bots.issues.blocked_title", { id = code }):get(),
+					body = ticket.needNote,
+					tone = "danger",
+					duration = 8000,
+				}
 			else
 				toast.show { title = ui.t("bots.issues.no_worker"):get() }
 			end
