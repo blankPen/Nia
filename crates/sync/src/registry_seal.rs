@@ -285,6 +285,7 @@ mod tests {
             alias: "nia".into(),
             need_kind: None,
             worker_chat_id: Some("chat-worker".into()),
+            archived: false,
             updated_at: chrono::Utc::now(),
             device_id: None,
         };

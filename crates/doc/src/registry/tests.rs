@@ -4293,6 +4293,7 @@ fn bot_ticket_summaries_sync_with_the_bot_and_read_back_on_peers() {
         alias: "nia".into(),
         need_kind: None,
         worker_chat_id: Some("chat-worker".into()),
+        archived: false,
         updated_at: ts(3_000),
         device_id: None,
     };
