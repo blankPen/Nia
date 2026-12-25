@@ -187,7 +187,7 @@ mod tests {
         let (doc, snapshot) = whale();
         assert!(snapshot.len() > CHAT2_CHECKPOINT_SINGLE_MAX);
         let (url, heard) = fake_edge(false).await;
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let posted = post_chat2_checkpoint(&http, &url, "chat-1", "bearer", 42, b"\x01", "&atFloor=1", snapshot.clone(), None).await;
         assert_eq!(posted, Ok(()));
         let heard = lock(&heard).clone();
@@ -212,7 +212,7 @@ mod tests {
     #[tokio::test]
     async fn a_paired_device_posts_a_sealed_checkpoint() {
         let (url, heard) = fake_edge(false).await;
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let snapshot = vec![0x5Au8; 1024];
         let key = [7u8; 32];
         let source = nia_sync::cipher::StaticGroupKey(Some(key));
@@ -253,7 +253,7 @@ mod tests {
     #[tokio::test]
     async fn a_small_one_is_one_request_and_an_old_edge_refuses_parts() {
         let (url, heard) = fake_edge(true).await;
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let small = vec![7u8; 1024];
         assert_eq!(post_chat2_checkpoint(&http, &url, "c", "b", 3, b"\x01", "", small.clone(), None).await, Ok(()));
         assert_eq!(lock(&heard).clone(), vec![("/chat2/c/checkpoint?seqCovered=3".to_owned(), small)]);

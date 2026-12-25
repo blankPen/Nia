@@ -80,7 +80,6 @@ local function create()
 				reasoning = if slim_claude then "low" else nil,
 			},
 			maxConcurrentTickets = 5,
-			maxOpenTickets = 20,
 			access = "full-access",
 			sandbox = "workspace-write",
 		},

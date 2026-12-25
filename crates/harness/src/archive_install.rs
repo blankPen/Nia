@@ -311,8 +311,14 @@ async fn download(
             "download of the {display_name} ACP server ({url}) failed: {detail}"
         ))
     };
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
+    let builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30));
+    let builder = if crate::is_loopback_url(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    let client = builder
         .build()
         .map_err(|e| failed(e.to_string()))?;
     let response = client

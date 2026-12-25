@@ -273,11 +273,16 @@ impl Repos {
                     worktrees_root,
                     environment_override,
                 ),
-                http: reqwest::Client::builder()
-                    .timeout(GITHUB_AVATAR_TIMEOUT)
-                    .user_agent("Comet-Git-History")
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new()),
+                http: {
+                    let builder = reqwest::Client::builder()
+                        .timeout(GITHUB_AVATAR_TIMEOUT)
+                        .user_agent("Comet-Git-History");
+                    #[cfg(test)]
+                    let builder = builder.no_proxy();
+                    builder
+                        .build()
+                        .unwrap_or_else(|_| reqwest::Client::new())
+                },
                 github_avatars: std::sync::Mutex::new(HashMap::new()),
                 trunk_roots: std::sync::Mutex::new(HashMap::new()),
                 origins: std::sync::Mutex::new(origins),
@@ -666,14 +671,6 @@ impl Repos {
         self.git(&["fetch", "--all", "--quiet"], Some(repo_path))
             .await
             .map(drop)
-    }
-
-    /// The absolute Git `HEAD` file for event-driven external branch reconciliation.
-    pub async fn git_head_path(&self, path: &Path) -> Result<PathBuf, EngineError> {
-        let git_dir = self
-            .git(&["rev-parse", "--absolute-git-dir"], Some(path))
-            .await?;
-        Ok(PathBuf::from(git_dir).join("HEAD"))
     }
 
     /// Canonical identity shared by every chat operating in this exact worktree:

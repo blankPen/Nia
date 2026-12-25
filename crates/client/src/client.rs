@@ -425,19 +425,17 @@ impl ClientInner {
                 .is_some_and(|v| v >= QUEUED_ATTACHMENTS_MIN),
             mid_turn_steering,
             provider_switch: has(capability::PROVIDER_SWITCH_V1),
-            attachment_store: has(capability::ATTACHMENT_STORE_V1),
+            attachment_store: false,
         }
     }
 
     /// Mint `pending://` refs for picked images and keep their bytes local
-    /// (the echo renders them immediately; the escort pushes them, or with
-    /// `via_store` the held-send worker stores them at the edge).
+    /// (the echo renders them immediately; the escort pushes them to the host).
     pub(crate) fn stage_attachments(
         &self,
         chat_id: &str,
         device_id: &str,
         attachments: &[OutgoingAttachment],
-        via_store: bool,
     ) -> Result<Vec<String>> {
         if let Some(too_big) = attachments
             .iter()
@@ -461,8 +459,6 @@ impl ClientInner {
                         host_device_id: device_id.to_owned(),
                         name: name.clone(),
                         created_at_ms: now_ms(),
-                        message_id: None,
-                        via_store,
                     };
                     live.escorts
                         .stash(&meta, &attachment.data)
@@ -1345,11 +1341,6 @@ impl Client {
     /// the last cached list, else the static fallback. Cached in memory for
     /// capability gating (mid-turn steering).
     pub async fn list_harnesses(&self, device_id: &str) -> Vec<HarnessInfo> {
-        // A Cloud machine runs Claude Code and Codex, every one of them: said
-        // here, so a chat on one that's asleep never waits on dialling it.
-        if let Some(list) = catalog::harnesses_without_asking(device_id) {
-            return list;
-        }
         let list = match self.inner.backend() {
             Backend::Demo(demo) => {
                 crate::providers::with_demo_toggles(true, demo.list_harnesses(device_id).await)
@@ -1456,7 +1447,7 @@ impl Client {
             "environment": environment,
             "prefs": { "done": prefs.done, "input": prefs.input, "failed": prefs.failed },
         });
-        let response = crate::auth::http()
+        let response = crate::auth::http_for(&url)
             .post(url)
             .bearer_auth(token_value)
             .json(&body)
@@ -1483,7 +1474,7 @@ impl Client {
             &self.inner.config.device_id,
         );
         let token_value = self.inner.tokens.bearer().await?;
-        let response = crate::auth::http()
+        let response = crate::auth::http_for(&url)
             .delete(url)
             .bearer_auth(token_value)
             .send()

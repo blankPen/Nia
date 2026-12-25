@@ -928,22 +928,6 @@ impl SessionsEngine {
             .await
     }
 
-    /// Like [`Self::serve_mcp_endpoint`], with an explicit external MCP proxy
-    /// override.
-    pub async fn serve_mcp_endpoint_with_external(
-        &self,
-        service: Arc<dyn nia_rpc::RpcService>,
-        external: Option<Arc<dyn nia_mcp::http::ExternalMcpProxy>>,
-    ) -> std::io::Result<()> {
-        let pool = self
-            .inner
-            .mcp_servers
-            .get()
-            .map(crate::mcp_servers::McpServers::external_pool);
-        self.serve_mcp_endpoint_with_backends(service, external, pool)
-            .await
-    }
-
     /// Like [`Self::serve_mcp_endpoint`], with explicit gateway proxy and
     /// pooled external MCP backend overrides.
     pub async fn serve_mcp_endpoint_with_backends(
@@ -2860,13 +2844,6 @@ impl SessionsEngine {
     /// Whether the chat has a run on this device (one `inject_event` can reach).
     pub fn has_run(&self, chat_id: &str) -> bool {
         lock(&self.inner.runs).contains_key(chat_id)
-    }
-
-    /// Boot recovery means to bring this chat's killed turn back, and hasn't got
-    /// as far as a run holding the chat. (Not `revivals`: dispatch takes its entry
-    /// before the run is in place, and a row sent in that moment overtakes it.)
-    pub(crate) fn revival_pending(&self, chat_id: &str) -> bool {
-        lock(&self.inner.revivals_starting).contains(chat_id)
     }
 
     /// Fold an engine-made event (a `show_visual` page, a `show_image` image)
@@ -7320,6 +7297,20 @@ struct ParkedWait {
     grace: Option<tokio::time::Instant>,
 }
 
+/// How long a cancelled run may take to end its stream before the run loop
+/// synthesizes an interrupted `Done`. Tests use a short window: their fake
+/// harnesses keep the stream open until the run ends.
+fn interrupt_grace() -> std::time::Duration {
+    #[cfg(test)]
+    {
+        std::time::Duration::from_millis(25)
+    }
+    #[cfg(not(test))]
+    {
+        std::time::Duration::from_secs(3)
+    }
+}
+
 /// How long a wait outlives the work it waited on before the turn's end
 /// stands. The runtime normally starts its wake turn at once (Claude Code:
 /// 0.1 s after the roster drains, live-verified 2.1.319), so this only ever
@@ -8190,7 +8181,7 @@ async fn drive_run(
                     let _ = changed;
                     interrupted = true;
                     interrupt_deadline = Some(
-                        tokio::time::Instant::now() + std::time::Duration::from_secs(3),
+                        tokio::time::Instant::now() + interrupt_grace(),
                     );
                     continue;
                 }
@@ -12770,7 +12761,7 @@ mod tests {
         assert_eq!(child_grant.execution_key(), Some(key_b.as_str()));
 
         // Send a REAL HTTP CLI dispatch (`X-Nia-Cli: 1`) using subagent B's child grant.
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let call_body = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,

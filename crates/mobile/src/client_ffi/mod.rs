@@ -14,8 +14,6 @@
 pub(crate) mod companions;
 mod pairing;
 mod providers;
-pub use pairing::*;
-pub use providers::UsageWindowInfo;
 mod session;
 mod voice;
 pub use voice::*;

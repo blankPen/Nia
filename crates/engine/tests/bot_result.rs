@@ -292,10 +292,21 @@ async fn the_completion_policy_travels_through_rpc() {
             "worker",
         )
         .unwrap();
-    let closed: Value = rpc
-        .call("CloseTicket", json!({ "ticketId": ticket_id }))
-        .await
+    let closed = core
+        .bot
+        .store()
+        .complete_ticket(
+            &ticket_id,
+            &nia_proto::bot::TicketResult {
+                summary: "做完了".into(),
+                ..Default::default()
+            },
+            "owner",
+        )
         .unwrap();
-    assert_eq!(closed["status"], "done", "{closed}");
-    assert_eq!(closed["result"]["summary"], "做完了");
+    assert_eq!(closed.status, nia_proto::bot::TicketStatus::Done);
+    assert_eq!(
+        closed.result.as_ref().map(|result| result.summary.as_str()),
+        Some("做完了")
+    );
 }

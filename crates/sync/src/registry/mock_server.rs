@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-use nia_doc::registry::{digest_rows, digest_rows_public};
+use nia_doc::registry::digest_rows_public;
 use nia_doc::{RegistryRow, RowOp, apply_op_by};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -213,12 +213,6 @@ async fn serve(
                                 .values()
                                 .filter(|r| full || r.seq > cursor.unwrap_or(0))
                                 .collect();
-                            let digest = format!("{:016x}", digest_rows(state.rows.values()));
-                            // The digestV2 a plaintext-replica client compares
-                            // against: private values excluded (see
-                            // `nia_doc::registry::digest_rows_public`). The real
-                            // relay sends both; the mock must too, or the
-                            // reconciliation it exists to exercise never runs.
                             let digest_v2 =
                                 format!("{:016x}", digest_rows_public(state.rows.values()));
                             json!({
@@ -226,7 +220,6 @@ async fn serve(
                                 "seq": state.seq,
                                 "full": full,
                                 "gcFloor": state.gc_floor,
-                                "digest": digest,
                                 "digestV2": digest_v2,
                                 "rows": rows,
                                 "presence": state.presence,
@@ -322,17 +315,16 @@ async fn serve(
                         ));
                     }
                     Some("probe") => {
-                        let (seq, digest, digest_v2) = {
+                        let (seq, digest_v2) = {
                             let state = lock(&state);
                             (
                                 state.seq,
-                                format!("{:016x}", digest_rows(state.rows.values())),
                                 format!("{:016x}", digest_rows_public(state.rows.values())),
                             )
                         };
                         if sink
                             .send(WsMessage::Text(
-                                json!({"t":"probe-ok","seq":seq,"digest":digest,"digestV2":digest_v2})
+                                json!({"t":"probe-ok","seq":seq,"digestV2":digest_v2})
                                     .to_string(),
                             ))
                             .await

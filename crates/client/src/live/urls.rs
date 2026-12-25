@@ -40,14 +40,11 @@ pub(crate) fn registry_ws(edge: &str, group_id: &str, token: &str, device_id: &s
     )
 }
 
-/// `relay`: this client reads the registry over the relay's room. A beat without
-/// it gets the registry's stored rows instead.
 pub(crate) fn registry_rows(
     edge: &str,
     group_id: &str,
     device_id: &str,
     since: u64,
-    relay: bool,
 ) -> String {
     let mut url = format!(
         "{}/registry/{}/rows?device={}&beat=1",
@@ -57,9 +54,6 @@ pub(crate) fn registry_rows(
     );
     if since > 0 {
         url.push_str(&format!("&since={since}"));
-    }
-    if relay {
-        url.push_str("&relay=1");
     }
     url
 }
@@ -158,12 +152,12 @@ mod tests {
             "wss://e.sh/chat2/c1/ws?token=t%40o&device=ios-1"
         );
         assert_eq!(
-            registry_rows("https://e.sh", "o", "d", 0, false),
+            registry_rows("https://e.sh", "o", "d", 0),
             "https://e.sh/registry/o/rows?device=d&beat=1"
         );
         assert_eq!(
-            registry_rows("https://e.sh", "o", "d", 7, true),
-            "https://e.sh/registry/o/rows?device=d&beat=1&since=7&relay=1"
+            registry_rows("https://e.sh", "o", "d", 7),
+            "https://e.sh/registry/o/rows?device=d&beat=1&since=7"
         );
         assert_eq!(
             chat_rows("https://e.sh", "c", 3, "d"),

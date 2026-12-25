@@ -10,29 +10,6 @@ fn pairing_config(dir: &std::path::Path) -> AuthConfig {
     config
 }
 
-/// A relay that answers everything with `204 No Content`: enough for a device
-/// that only registers a match code.
-async fn stub_relay() -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
-            };
-            tokio::spawn(async move {
-                let mut buf = vec![0u8; 4096];
-                let _ = socket.read(&mut buf).await;
-                let _ = socket
-                    .write_all(b"HTTP/1.1 204 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-                    .await;
-            });
-        }
-    });
-    url
-}
-
 fn dev_config(dir: &std::path::Path) -> AuthConfig {
     let mut config = AuthConfig::new("http://127.0.0.1:1", dir);
     config.dev_user_id = "dev-w".into();
@@ -102,30 +79,6 @@ async fn leaving_the_group_keeps_the_identity_and_returns_to_local() {
     );
 }
 
-#[tokio::test]
-async fn a_first_code_proposes_the_group_a_legacy_installation_migrated_to() {
-    let dir = tempfile::tempdir().unwrap();
-    let legacy = dir.path().join("orgs/acme/user-1");
-    std::fs::create_dir_all(&legacy).unwrap();
-    std::fs::write(legacy.join("chats.sqlite3"), b"rows").unwrap();
-
-    let relay = stub_relay().await;
-    let mut config = pairing_config(dir.path());
-    config.edge_url = relay;
-    let auth = Auth::new(config);
-    let code = auth.pairing_new_code().await.expect("code");
-    let group = nia_engine::profile::legacy_group_id("acme");
-    assert_eq!(code.group_id, group);
-    assert!(
-        dir.path()
-            .join("groups")
-            .join(&group)
-            .join(auth.pairing().unwrap().device_id())
-            .join("chats.sqlite3")
-            .is_file(),
-        "the old tree moved under the group the code proposes"
-    );
-}
 
 #[tokio::test]
 async fn a_paired_engine_carries_the_group_key_to_its_payloads() {

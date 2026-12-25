@@ -92,19 +92,8 @@ export const validateOp = (op: Op): string | null => {
       return "invalid sidebar pin field";
     }
   }
-  if (op.kind === "cloudAgents") {
-    // (crates/doc/src/registry/cloud_agents.rs: an agent's choices on Cloud,
-    // each a boolean; `null` clears one.)
-    for (const [key, value] of Object.entries(op.set ?? {})) {
-      if (CLOUD_AGENT_FIELDS.has(key) && (typeof value === "boolean" || value === null)) continue;
-      return "invalid cloud agent field";
-    }
-  }
   return null;
 };
-
-/** The choices a `cloudAgents` row holds for its agent on Cloud. */
-const CLOUD_AGENT_FIELDS = new Set(["nativeSubagents", "codeMode", "niaMcpOnly"]);
 
 /** The device a row belongs to. `deviceId` is not sealed — the relay routes
  * rows by it — so it survives a tombstone and says who may claim the row
@@ -236,7 +225,7 @@ export const rowToSeedOp = (row: Row): Op => {
   };
 };
 
-// ── content digest (mirrors crates/doc/src/registry.rs `digest_rows`) ────────
+// ── content digest (mirrors crates/doc/src/registry.rs `digest_rows_public`) ─
 
 /** Whether a field of a kind is user content, not routing metadata.
  *
@@ -274,23 +263,14 @@ export function privateField(kind: string, field: string): boolean {
 
 /** FNV-1a over a canonical, length-prefixed encoding of the row table.
  *
- * The relay sends this on `state` and `probe-ok`; a client that computes a
- * different value for the same seq missed an update the cursor claimed to
- * cover, and answers by asking for a full hello. `seq` is deliberately
- * excluded (it names the batch, not the content). */
-export function digestRows(rows: Iterable<Row>): string {
-  return digestRowsWith(rows, false);
-}
-
-/** The digest a plaintext-replica client can agree on: private field values
- * are excluded (their names and clocks still count), so a client that stores
- * user content as plaintext and a relay that stores it sealed hash alike.
- * Sent as `digestV2`; an older client ignores it. */
+ * The relay sends this as `digestV2` on `state` and `probe-ok`; a client
+ * that computes a different value for the same seq missed an update the
+ * cursor claimed to cover, and answers by asking for a full hello. `seq` is
+ * deliberately excluded (it names the batch, not the content). Private field
+ * values are excluded (their names and clocks still count), so a client that
+ * stores user content as plaintext and a relay that stores it sealed hash
+ * alike. */
 export function digestRowsPublic(rows: Iterable<Row>): string {
-  return digestRowsWith(rows, true);
-}
-
-function digestRowsWith(rows: Iterable<Row>, skipPrivateValues: boolean): string {
   const OFFSET = 0xcbf29ce484222325n;
   const PRIME = 0x100000001b3n;
   const MASK = 0xffffffffffffffffn;
@@ -358,7 +338,7 @@ function digestRowsWith(rows: Iterable<Row>, skipPrivateValues: boolean): string
     feedU64(fields.length);
     for (const [key, value] of fields) {
       feedStr(key);
-      if (skipPrivateValues && privateField(row.kind, key)) {
+      if (privateField(row.kind, key)) {
         feed(encoder.encode("p"));
       } else {
         feedValue(value);

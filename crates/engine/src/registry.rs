@@ -126,10 +126,6 @@ struct HarnessPrefsFile {
     /// Harnesses the user turned "Only Nia's MCP servers" on for (off
     /// until they do).
     nia_mcp_only_on: Vec<HarnessId>,
-    /// The allow-list written back when enablement was a fixed default set.
-    /// Read once, folded into `disabled`, and never written again.
-    #[serde(skip_serializing)]
-    enabled: Option<Vec<HarnessId>>,
 }
 
 /// Per-device automatic session title preferences.
@@ -574,22 +570,6 @@ impl HarnessRegistry {
             .prefs_path
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(path);
-        self.migrate_legacy_prefs();
-    }
-
-    /// Fold a legacy allow-list into the opt-out shape: a registered harness
-    /// missing from it was a deliberate "no", so it stays off. Rewrites the
-    /// file once, which is what lets later installs auto-enable.
-    fn migrate_legacy_prefs(&self) {
-        let legacy = { self.prefs().enabled.take() };
-        let Some(legacy) = legacy else { return };
-        let registered: Vec<HarnessId> = self.order().iter().copied().collect();
-        let disabled: Vec<HarnessId> = registered
-            .into_iter()
-            .filter(|id| auto_enabled(*id) && !legacy.contains(id))
-            .collect();
-        self.prefs().disabled = disabled;
-        self.persist_prefs();
     }
 
     /// What this device offers: every harness whose CLI is FOUND, minus the
@@ -1702,7 +1682,13 @@ mod tests {
     /// nothing runnable behind a guard that thinks it is covered.
     #[test]
     fn detection_never_enables_the_mock() {
-        let registry = default_registry();
+        // Register the mock ourselves: a release build's default registry
+        // doesn't carry the rig at all, and this invariant must hold in both
+        // profiles (the release-profile suite caught it assuming debug).
+        let dir = tempfile::tempdir().unwrap();
+        let registry = HarnessRegistry::new();
+        registry.register(mock_harness());
+        registry.load_prefs(dir.path());
         let enabled = registry.enabled_set();
         assert!(!enabled.contains(&HarnessId::Mock), "{enabled:?}");
         let mock = registry
@@ -1712,36 +1698,6 @@ mod tests {
             .expect("mock slot");
         assert!(mock.installed);
         assert_eq!(mock.enabled, Some(false));
-    }
-
-    /// A prefs file from the fixed-default era is an allow-list: everything
-    /// registered and absent from it was a deliberate "no", so it converts to
-    /// opt-outs rather than silently re-enabling on the next launch.
-    #[test]
-    fn legacy_allow_list_migrates_to_opt_outs() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("harness-prefs.json"),
-            r#"{ "enabled": ["claude-code"] }"#,
-        )
-        .unwrap();
-        let registry = HarnessRegistry::new();
-        test_slot(&registry, HarnessId::ClaudeCode, true);
-        test_slot(&registry, HarnessId::Codex, true);
-        test_slot(&registry, HarnessId::Grok, true);
-        registry.load_prefs(dir.path());
-        assert_eq!(registry.enabled_set(), vec![HarnessId::ClaudeCode]);
-
-        // The rewritten file is the new shape, and the legacy key is gone.
-        let text = std::fs::read_to_string(dir.path().join("harness-prefs.json")).unwrap();
-        assert!(!text.contains("enabled"), "{text}");
-        assert!(text.contains("codex") && text.contains("grok"), "{text}");
-        // An agent registered after the migration is new, not a past "no".
-        test_slot(&registry, HarnessId::Cursor, true);
-        assert_eq!(
-            registry.enabled_set(),
-            vec![HarnessId::ClaudeCode, HarnessId::Cursor]
-        );
     }
 
     /// The fresh-machine shape (#128): no CLIs installed at all. Under

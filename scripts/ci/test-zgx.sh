@@ -13,7 +13,10 @@
 #                                    zgx CLI given or on PATH; fails on any FAIL
 #                                    not listed, and names listed ones that pass
 #                                    (the flaky ones among them may pass: that
-#                                    is not a fix, and is not named)
+#                                    is not a fix, and is not named). With no
+#                                    scenario filter the whole suite is split
+#                                    across temporary app copies and run in
+#                                    parallel (`NIA_ZGX_UI_JOBS`, capped at 8).
 #
 # `ui` takes the CLI and then, optionally, the scenarios to run (each one a
 # filter `zgx test ui` takes: what runs is the union of what they match). It
@@ -71,7 +74,50 @@ case "${1:-}" in
         fi
       done
     else
-      "$zgx" test ui 2>&1 | tee "$log" | grep -vE '^warning: Luau was built with its asserts' || status=$?
+      jobs="${NIA_ZGX_UI_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+      if [ "$jobs" -gt 8 ]; then jobs=8; fi
+      if [ "$jobs" -gt 1 ]; then
+        # `zgx test` runs test files one after another. Shard the full suite
+        # across temporary app copies so the CI wall time tracks the slowest
+        # shard instead of the sum of every render test.
+        tmp="$(mktemp -d "${TMPDIR:-/tmp}/zgx-ui-shards.XXXXXX")"
+        trap 'rm -rf "$tmp"' EXIT
+        ui="$root/apps/zgx/ui"
+        files=()
+        while IFS= read -r f; do files+=("$(basename "$f")"); done < <(ls -S "$ui"/tests/*.test.luau)
+        total="${#files[@]}"
+        if [ "$jobs" -gt "$total" ]; then jobs="$total"; fi
+        for ((i=0; i<jobs; i++)); do
+          mkdir -p "$tmp/$i"
+          cp -R "$ui/." "$tmp/$i/"
+          find "$tmp/$i/tests" -maxdepth 1 -name '*.test.luau' -delete
+        done
+        for ((idx=0; idx<total; idx++)); do
+          cp "$ui/tests/${files[$idx]}" "$tmp/$((idx % jobs))/tests/${files[$idx]}"
+        done
+        pids=()
+        for ((i=0; i<jobs; i++)); do
+          "$zgx" test "$tmp/$i" > "$tmp/$i.log" 2>&1 &
+          pids+=("$!")
+        done
+        broken=0
+        for ((i=0; i<jobs; i++)); do
+          shard_status=0
+          wait "${pids[$i]}" || shard_status=$?
+          if [ "$shard_status" -ne 0 ] && ! grep -qE '^FAIL ' "$tmp/$i.log"; then
+            echo "::error::zgx ui shard $i exited $shard_status with no test failures to show for it"
+            cat "$tmp/$i.log"
+            broken=1
+          fi
+          grep -vE '^warning: Luau was built with its asserts' "$tmp/$i.log" >> "$log" || true
+        done
+        cat "$log"
+        if [ "$broken" -ne 0 ]; then
+          exit 1
+        fi
+      else
+        "$zgx" test ui 2>&1 | tee "$log" | grep -vE '^warning: Luau was built with its asserts' || status=$?
+      fi
     fi
     # `FAIL <name> (<file>)`
     failed="$(sed -n 's/^FAIL \(.*\) ([^()]*)$/\1/p' "$log" | sort -u)"

@@ -22,9 +22,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::model::NewTicket;
 use crate::state::TransitionError;
 
-/// The ledger's file name under the profile store root.
-pub const LEDGER_FILE: &str = "bots.sqlite3";
-
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     /// (The driver's words, kept as text: which SQLite this crate uses is its
@@ -211,14 +208,14 @@ impl BotStore {
             let transaction = conn.transaction()?;
             transaction.execute(
                 "INSERT INTO bots (id, name, folder, harness, model, home_chat_id,
-                     max_concurrent_tickets, max_open_tickets, access, sandbox, paused,
+                     max_concurrent_tickets, access, sandbox, paused,
                      created_at, updated_at, avatar, context_rotate_percent, runtime_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(id) DO UPDATE SET
                      name=excluded.name, folder=excluded.folder, harness=excluded.harness,
                      model=excluded.model, home_chat_id=excluded.home_chat_id,
                      max_concurrent_tickets=excluded.max_concurrent_tickets,
-                     max_open_tickets=excluded.max_open_tickets, access=excluded.access,
+                     access=excluded.access,
                      sandbox=excluded.sandbox, paused=excluded.paused,
                      updated_at=excluded.updated_at, avatar=excluded.avatar,
                      context_rotate_percent=excluded.context_rotate_percent,
@@ -231,7 +228,6 @@ impl BotStore {
                     bot.model,
                     bot.home_chat_id,
                     bot.policy.max_concurrent_tickets,
-                    bot.policy.max_open_tickets,
                     enum_text(&bot.policy.access),
                     enum_text(&bot.policy.sandbox),
                     bot.paused as i64,
@@ -247,8 +243,8 @@ impl BotStore {
             for binding in &bot.projects {
                 transaction.execute(
                     "INSERT INTO project_bindings
-                        (bot_id, space_id, alias, base_branch, checkout, instructions, max_concurrent)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        (bot_id, space_id, alias, base_branch, checkout, instructions)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     params![
                         bot.id,
                         binding.space_id,
@@ -256,7 +252,6 @@ impl BotStore {
                         binding.base_branch,
                         enum_text(&binding.checkout),
                         binding.instructions,
-                        binding.max_concurrent,
                     ],
                 )?;
             }
@@ -329,16 +324,6 @@ impl BotStore {
             conn.execute(
                 "UPDATE bots SET home_chat_id = ?2, updated_at = ?3 WHERE id = ?1",
                 params![bot_id, chat_id, Utc::now().timestamp()],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn set_paused(&self, bot_id: &str, paused: bool) -> Result<()> {
-        self.with(|conn| {
-            conn.execute(
-                "UPDATE bots SET paused = ?2, updated_at = ?3 WHERE id = ?1",
-                params![bot_id, paused as i64, Utc::now().timestamp()],
             )?;
             Ok(())
         })
@@ -1704,10 +1689,6 @@ impl BotStore {
         })
     }
 
-    pub fn delete_channel_binding(&self, binding_id: &str) -> Result<bool> {
-        self.with(|conn| Ok(conn.execute("DELETE FROM channel_bindings WHERE id = ?1", [binding_id])? > 0))
-    }
-
     pub fn set_channel_binding_enabled(&self, binding_id: &str, enabled: bool) -> Result<bool> {
         self.with(|conn| Ok(conn.execute(
             "UPDATE channel_bindings SET enabled = ?2, updated_at = ?3 WHERE id = ?1",
@@ -1742,13 +1723,6 @@ impl BotStore {
         self.with(|conn| Ok(conn.query_row(
             "SELECT 1 FROM channel_bindings WHERE id = ?1 AND bot_id = ?2",
             params![binding_id, bot_id], |row| row.get::<_, i64>(0),
-        ).optional()?.is_some()))
-    }
-
-    pub fn memory_candidate_belongs_to_bot(&self, candidate_id: &str, bot_id: &str) -> Result<bool> {
-        self.with(|conn| Ok(conn.query_row(
-            "SELECT 1 FROM bot_memory_candidates WHERE id = ?1 AND bot_id = ?2",
-            params![candidate_id, bot_id], |row| row.get::<_, i64>(0),
         ).optional()?.is_some()))
     }
 
@@ -1973,19 +1947,6 @@ impl BotStore {
         })
     }
 
-    pub fn edit_memory_candidate(&self, candidate_id: &str, bot_id: &str, fact: &str, evidence: &[String]) -> Result<bool> {
-        let fact = fact.trim();
-        if fact.is_empty() || fact.chars().count() > 500 {
-            return Err(StoreError::Invalid("memory fact must be 1-500 characters".into()));
-        }
-        let evidence = serde_json::to_string(evidence)
-            .map_err(|error| StoreError::Invalid(error.to_string()))?;
-        self.with(|conn| Ok(conn.execute(
-            "UPDATE bot_memory_candidates SET fact = ?3, evidence = ?4, review = 'pending'
-             WHERE id = ?1 AND bot_id = ?2",
-            params![candidate_id, bot_id, fact, evidence],
-        )? > 0))
-    }
 }
 
 fn prepare(conn: &Connection) -> Result<()> {
@@ -2002,7 +1963,6 @@ fn prepare(conn: &Connection) -> Result<()> {
             model TEXT,
             home_chat_id TEXT,
             max_concurrent_tickets INTEGER NOT NULL DEFAULT 5,
-            max_open_tickets INTEGER NOT NULL DEFAULT 20,
             access TEXT NOT NULL DEFAULT 'full-access',
             sandbox TEXT NOT NULL DEFAULT 'workspace-write',
             paused INTEGER NOT NULL DEFAULT 0,
@@ -2019,7 +1979,6 @@ fn prepare(conn: &Connection) -> Result<()> {
             base_branch TEXT NOT NULL DEFAULT 'main',
             checkout TEXT NOT NULL DEFAULT 'worktree',
             instructions TEXT NOT NULL DEFAULT '',
-            max_concurrent INTEGER,
             PRIMARY KEY (bot_id, space_id)
         );
         CREATE TABLE IF NOT EXISTS tickets (
@@ -2043,7 +2002,6 @@ fn prepare(conn: &Connection) -> Result<()> {
             base_branch TEXT NOT NULL,
             checkout TEXT NOT NULL DEFAULT 'worktree',
             instructions TEXT NOT NULL DEFAULT '',
-            project_max_concurrent INTEGER,
             worker_chat_id TEXT,
             worktree_path TEXT,
             worktree_branch TEXT,
@@ -2386,7 +2344,6 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         policy: BotPolicy {
             runtime,
             max_concurrent_tickets: row.get("max_concurrent_tickets")?,
-            max_open_tickets: row.get("max_open_tickets")?,
             access: parse_enum::<AccessMode>(
                 &row.get::<_, String>("access")?,
                 AccessMode::FullAccess,
@@ -2411,7 +2368,7 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
 
 fn read_bindings(conn: &Connection, bot_id: &str) -> Result<Vec<ProjectBinding>> {
     let mut statement = conn.prepare(
-        "SELECT space_id, alias, base_branch, checkout, instructions, max_concurrent
+        "SELECT space_id, alias, base_branch, checkout, instructions
          FROM project_bindings WHERE bot_id = ?1 ORDER BY alias",
     )?;
     let rows = statement
@@ -2422,7 +2379,6 @@ fn read_bindings(conn: &Connection, bot_id: &str) -> Result<Vec<ProjectBinding>>
                 base_branch: row.get(2)?,
                 checkout: parse_enum::<CheckoutMode>(&row.get::<_, String>(3)?, CheckoutMode::Worktree),
                 instructions: row.get(4)?,
-                max_concurrent: row.get::<_, Option<i64>>(5)?.map(|cap| cap as u8),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -2491,9 +2447,6 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
                 CheckoutMode::Worktree,
             ),
             instructions: row.get("instructions")?,
-            max_concurrent: row
-                .get::<_, Option<i64>>("project_max_concurrent")?
-                .map(|cap| cap as u8),
         },
         worker_chat_id: row
             .get::<_, Option<String>>("worker_chat_id")?
@@ -2571,10 +2524,10 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
     conn.execute(
         "INSERT INTO tickets (id, number, bot_id, title, brief, done_means, request,
              status, need_kind, need_note, need_question, need_options,
-             space_id, alias, base_branch, checkout, instructions, project_max_concurrent,
+             space_id, alias, base_branch, checkout, instructions,
              attempt, created_at, updated_at, completion_policy, branch_slug)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', NULL, NULL, NULL, NULL,
-             ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14, ?15, ?16)",
+             ?8, ?9, ?10, ?11, ?12, 0, ?13, ?13, ?14, ?15)",
         params![
             id,
             number,
@@ -2588,7 +2541,6 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
             new.project.base_branch,
             enum_text(&new.project.checkout),
             new.project.instructions,
-            new.project.max_concurrent,
             now.timestamp(),
             new.completion_policy.as_str(),
             new.branch_slug,
@@ -2684,7 +2636,6 @@ mod tests {
                 base_branch: "main".into(),
                 checkout: CheckoutMode::Worktree,
                 instructions: "用 scripts/dev.sh".into(),
-                max_concurrent: None,
             }],
             paused: false,
             avatar: None,
@@ -2742,7 +2693,6 @@ mod tests {
                 base_branch: "main".into(),
                 checkout: CheckoutMode::Worktree,
                 instructions: String::new(),
-                max_concurrent: None,
             },
             requester: Some("owner".into()),
             completion_policy: TicketCompletionPolicy::WorkerReport,
@@ -2896,13 +2846,11 @@ mod tests {
             base_branch: "main".into(),
             checkout: CheckoutMode::Shared,
             instructions: String::new(),
-            max_concurrent: Some(1),
         });
         store.upsert_bot(&bot).unwrap();
         let read = store.bot("bot_1").unwrap().unwrap();
         assert_eq!(read.projects.len(), 1);
         assert_eq!(read.projects[0].alias, "relay");
-        assert_eq!(read.projects[0].max_concurrent, Some(1));
     }
 
     #[test]
@@ -3592,7 +3540,6 @@ mod tests {
                     base_branch TEXT NOT NULL,
                     checkout TEXT NOT NULL DEFAULT 'worktree',
                     instructions TEXT NOT NULL DEFAULT '',
-                    project_max_concurrent INTEGER,
                     worker_chat_id TEXT,
                     worktree_path TEXT,
                     worktree_branch TEXT,
@@ -3651,7 +3598,6 @@ mod tests {
                     base_branch TEXT NOT NULL,
                     checkout TEXT NOT NULL DEFAULT 'worktree',
                     instructions TEXT NOT NULL DEFAULT '',
-                    project_max_concurrent INTEGER,
                     worker_chat_id TEXT,
                     worktree_path TEXT,
                     worktree_branch TEXT,
@@ -3704,7 +3650,6 @@ mod tests {
                     model TEXT,
                     home_chat_id TEXT,
                     max_concurrent_tickets INTEGER NOT NULL DEFAULT 5,
-                    max_open_tickets INTEGER NOT NULL DEFAULT 20,
                     access TEXT NOT NULL DEFAULT 'full-access',
                     sandbox TEXT NOT NULL DEFAULT 'workspace-write',
                     paused INTEGER NOT NULL DEFAULT 0,

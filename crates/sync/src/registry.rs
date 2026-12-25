@@ -122,14 +122,9 @@ enum ServerFrame {
         full: bool,
         #[serde(rename = "gcFloor", default)]
         gc_floor: u64,
-        /// Whole-table digest (see [`nia_doc::registry::digest_rows`]). Absent
-        /// from older relays.
-        #[serde(default)]
-        digest: Option<String>,
         /// The digest a client whose local copy is plaintext can agree on:
         /// private field values excluded (see
-        /// [`nia_doc::registry::digest_rows_public`]). Absent from older
-        /// relays; a client then skips the comparison.
+        /// [`nia_doc::registry::digest_rows_public`]).
         #[serde(rename = "digestV2", default)]
         digest_v2: Option<String>,
         rows: Vec<RegistryRow>,
@@ -158,8 +153,6 @@ enum ServerFrame {
     #[serde(rename = "probe-ok")]
     ProbeOk {
         seq: u64,
-        #[serde(default)]
-        digest: Option<String>,
         #[serde(rename = "digestV2", default)]
         digest_v2: Option<String>,
     },
@@ -304,8 +297,6 @@ struct PullBody {
     #[serde(default)]
     gc_floor: u64,
     #[serde(default)]
-    digest: Option<String>,
-    #[serde(default)]
     digest_v2: Option<String>,
     rows: Vec<RegistryRow>,
     #[serde(default)]
@@ -317,7 +308,6 @@ struct Pull {
     seq: u64,
     full: bool,
     gc_floor: u64,
-    digest: Option<String>,
     digest_v2: Option<String>,
     rows: Vec<RegistryRow>,
     presence: HashMap<String, i64>,
@@ -336,7 +326,6 @@ fn parse_pull(body: &str, since: u64) -> Result<Pull, serde_json::Error> {
         seq: pull.seq,
         full,
         gc_floor: pull.gc_floor,
-        digest: pull.digest,
         digest_v2: pull.digest_v2,
         rows: pull.rows,
         presence: pull.presence,
@@ -410,15 +399,6 @@ impl RegistryClient {
     ) -> Result<Self, SyncError> {
         let connector = Arc::new(WsTextConnector { url: provider });
         Self::connect_with_transport(connector, doc, device_id, tuning, Some(transport)).await
-    }
-
-    pub(crate) async fn connect_with_tuned(
-        connector: Arc<dyn TextConnector>,
-        doc: Arc<Mutex<RegistryDoc>>,
-        device_id: &str,
-        tuning: RegistryTuning,
-    ) -> Result<Self, SyncError> {
-        Self::connect_with_transport(connector, doc, device_id, tuning, None).await
     }
 
     pub(crate) async fn connect_with_transport(
@@ -892,7 +872,6 @@ impl Actor {
             seq,
             full,
             gc_floor,
-            digest: _,
             digest_v2,
             rows,
             presence,
@@ -1299,7 +1278,7 @@ impl Actor {
                 lock(&self.presence).insert(device, (at, tokio::time::Instant::now()));
                 let _ = self.events.send(RegistryEvent::Presence);
             }
-            ServerFrame::ProbeOk { seq, digest: _, digest_v2 } => {
+            ServerFrame::ProbeOk { seq, digest_v2 } => {
                 self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
                 // probe-ok is the room's periodic "here is everything the
                 // delta stream should have produced" checkpoint. A seq the
@@ -1315,7 +1294,6 @@ impl Actor {
                 seq,
                 full,
                 gc_floor,
-                digest: _,
                 digest_v2,
                 rows,
                 presence,
@@ -1352,11 +1330,9 @@ impl Actor {
     /// hold rows this replica has not pushed yet.
     fn check_server_view(&self, seq: u64, digest: Option<&str>) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        // `digest` is the room's `digestV2` — the one that excludes private
-        // field values, because this replica keeps them as plaintext while
-        // the room keeps their sealed envelopes. A relay that does not send
-        // it (an older build) leaves nothing the two sides can agree on, so
-        // the comparison is skipped.
+        // `digest` is the room's `digestV2` — private field values excluded,
+        // because this replica keeps them as plaintext while the room keeps
+        // their sealed envelopes.
         let Some(expected) = digest.and_then(parse_digest) else {
             return true;
         };

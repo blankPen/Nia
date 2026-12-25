@@ -1780,8 +1780,7 @@
       "waiting_hint": "That group already had a key; a member hands it over.",
       "failed": "Pairing didn't work",
       "relay_unreachable": "Nia is running, but it can't reach the relay at {relay}. Check the address under Relay, then try again.",
-      "relay_answer_lost": "Nia reached the relay at {relay}, but its answer didn't come back. The change may already have gone through — check the device list in a moment before trying again.",
-      "try_later": "Try again in a moment."
+      "relay_answer_lost": "Nia reached the relay at {relay}, but its answer didn't come back. The change may already have gone through — check the device list in a moment before trying again."
     },
     "relay": {
       "title": "Relay",
@@ -2135,19 +2134,6 @@
         "plugins": "Plugins",
         "browser": "Browser"
       }
-    },
-    "store": {
-      "says": {
-        "not_found": "That's already gone.",
-        "invalid": "That doesn't look right.",
-        "too_large": "That picture is too large. Try a smaller one.",
-        "try_again": "Your account couldn't be deleted just now. Nothing was removed. Try again in a moment.",
-        "timed_out": "Signing in again took too long, so nothing was deleted. Try again."
-      },
-      "couldnt_save_name": "Couldn't save your name",
-      "couldnt_save_title": "Couldn't save your title",
-      "couldnt_change_photo": "Couldn't change your photo",
-      "couldnt_remove_photo": "Couldn't remove your photo"
     },
     "browser": {
       "title": "Browser",
@@ -2874,7 +2860,6 @@
   },
   "onboarding": {
     "skip_for_now": "Skip for now",
-    "not_now": "Not now",
     "appearance": {
       "title": "Make it yours",
       "body": "Pick a look. You can change it any time in Settings."
@@ -2888,7 +2873,6 @@
       "couldnt_add_some": "{n, plural, one {# project couldn't be added.} other {# projects couldn't be added.}}"
     },
     "done": {
-      "owner": "Owner",
       "synced": {
         "label": "Chats stay in step",
         "description": "Your chats and agents sync across all your devices."
@@ -2909,8 +2893,7 @@
       "none": "None are on this computer yet. Install one to continue.",
       "found": "{n, plural, one {Found # agent on this computer. Sign in to any you'd like to use.} other {Found # agents on this computer. Sign in to any you'd like to use.}}",
       "this_mac": "this computer"
-    },
-    "try_again": "Try again"
+    }
   },
   "intro": {
     "headline": {
@@ -4201,8 +4184,6 @@
       "automatic_hint": "Create tickets and dispatch workers for execution requests. Turn this off to keep chat and status queries only.",
       "concurrency": "Tickets at once",
       "concurrency_hint": "How many tickets it may run together. Each one gets its own worktree.",
-      "open_tickets": "Open tickets kept",
-      "open_tickets_hint": "How many tickets may sit open before it stops taking more.",
       "soul": "Soul",
       "soul_hint": "Its `SOUL.md`. The next turn reads it as it is here.",
       "memory": "Memory",

@@ -6176,10 +6176,12 @@ http.createServer((req, res) => {{
             };
             let mut second = first.clone();
             second.env.insert("NIA_CHAT_ID".into(), "second".into());
+            // Generous start budget: a node cold start on a loaded CI runner
+            // can take seconds, and the former 5 s made this test flaky.
             let mut a = Server::spawn(
                 &exe,
                 fixture.path().to_str(),
-                Duration::from_secs(5),
+                Duration::from_secs(30),
                 Some(&first),
             )
             .await
@@ -6187,7 +6189,7 @@ http.createServer((req, res) => {{
             let mut b = Server::spawn(
                 &exe,
                 fixture.path().to_str(),
-                Duration::from_secs(5),
+                Duration::from_secs(30),
                 Some(&second),
             )
             .await

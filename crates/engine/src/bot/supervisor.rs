@@ -204,6 +204,7 @@ fn delivery_events_from_status(
     }
 }
 
+#[cfg(test)]
 fn delivery_event_from_status(
     previous: Option<nia_bot::DeliveryRecord>,
     ticket_id: &str,

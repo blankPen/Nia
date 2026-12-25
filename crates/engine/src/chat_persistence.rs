@@ -18,9 +18,25 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 const DELTA_MIN_BUDGET: usize = 1024 * 1024;
 const DELTA_ROW_LIMIT: usize = 512;
 
-fn delta_budget(snapshot_bytes: usize) -> usize {
-    (snapshot_bytes / 4).max(DELTA_MIN_BUDGET)
+fn delta_budget(snapshot_bytes: usize, min: usize) -> usize {
+    (snapshot_bytes / 4).max(min)
 }
+
+/// The worker's clock and the smallest delta budget. Production uses the
+/// constants above; tests pass a smaller clock so they need not sleep in
+/// real seconds.
+#[derive(Clone, Copy)]
+struct Timings {
+    save_interval: Duration,
+    quiet_for_compaction: Duration,
+    delta_min_budget: usize,
+}
+
+const PRODUCTION_TIMINGS: Timings = Timings {
+    save_interval: SAVE_INTERVAL,
+    quiet_for_compaction: QUIET_FOR_COMPACTION,
+    delta_min_budget: DELTA_MIN_BUDGET,
+};
 
 /// Past the budget above, a persister with a worker keeps writing deltas
 /// and folds them in once the chat has been quiet this long: a whole save
@@ -57,6 +73,7 @@ pub(crate) struct ChatPersistence {
     /// Deltas already on disk when this persister started (left by a crash):
     /// a compaction folds them even if the chat never changes.
     inherited_deltas: AtomicBool,
+    timings: Timings,
     write: Mutex<()>,
     wake: Option<mpsc::Sender<()>>,
     /// Seeded from the store, then set by the first verified write: cursor
@@ -86,6 +103,37 @@ impl ChatPersistence {
         store: Arc<DocsStore>,
         chat_id: String,
         cursor: u64,
+    ) -> Arc<Self> {
+        Self::with_timings(doc, store, chat_id, cursor, PRODUCTION_TIMINGS)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test(
+        doc: &Arc<SessionDoc>,
+        store: Arc<DocsStore>,
+        chat_id: String,
+        cursor: u64,
+        timings: (Duration, Duration, usize),
+    ) -> Arc<Self> {
+        Self::with_timings(
+            doc,
+            store,
+            chat_id,
+            cursor,
+            Timings {
+                save_interval: timings.0,
+                quiet_for_compaction: timings.1,
+                delta_min_budget: timings.2,
+            },
+        )
+    }
+
+    fn with_timings(
+        doc: &Arc<SessionDoc>,
+        store: Arc<DocsStore>,
+        chat_id: String,
+        cursor: u64,
+        timings: Timings,
     ) -> Arc<Self> {
         let verified = store.snapshot_cursor_verified(&chat_id).unwrap_or(false);
         // The state a load just found on disk, when it still is the doc's
@@ -123,6 +171,7 @@ impl ChatPersistence {
                 rows: loaded.delta_rows,
             })),
             inherited_deltas: AtomicBool::new(inherited),
+            timings,
             compaction_due: AtomicBool::new(false),
             write: Mutex::new(()),
             wake: runtime.as_ref().map(|_| tx),
@@ -226,14 +275,14 @@ impl ChatPersistence {
 
     async fn run(weak: Weak<Self>, mut rx: mpsc::Receiver<()>) {
         loop {
-            let compaction_due = match weak.upgrade() {
-                Some(this) => this.compaction_due.load(Ordering::Acquire),
+            let (compaction_due, timings) = match weak.upgrade() {
+                Some(this) => (this.compaction_due.load(Ordering::Acquire), this.timings),
                 None => return,
             };
             if compaction_due {
                 tokio::select! {
                     message = rx.recv() => if message.is_none() { return; },
-                    _ = tokio::time::sleep(QUIET_FOR_COMPACTION) => {
+                    _ = tokio::time::sleep(timings.quiet_for_compaction) => {
                         // Quiet: fold the deltas in now, off the commit path's
                         // busiest moments.
                         let Some(this) = weak.upgrade() else { return };
@@ -253,7 +302,7 @@ impl ChatPersistence {
             } else if rx.recv().await.is_none() {
                 return;
             }
-            let deadline = tokio::time::Instant::now() + SAVE_INTERVAL;
+            let deadline = tokio::time::Instant::now() + timings.save_interval;
             loop {
                 let Some(this) = weak.upgrade() else { return };
                 let urgent = this.urgent.swap(false, Ordering::AcqRel);
@@ -350,7 +399,7 @@ impl ChatPersistence {
             if let Some(hook) = self.after_version.lock().unwrap().take() {
                 hook();
             }
-            let budget = delta_budget(self.snapshot_bytes.load(Ordering::Relaxed));
+            let budget = delta_budget(self.snapshot_bytes.load(Ordering::Relaxed), self.timings.delta_min_budget);
             // With a worker, past the budget the save stays a delta and the
             // worker folds them in at a quiet moment; the hard cap forces it.
             // Without one (offline tools), the budget saves whole at once.
@@ -1486,12 +1535,21 @@ mod tests {
         let doc = Arc::new(SessionDoc::init("stream").unwrap());
         let persistence = {
             let _guard = runtime.enter();
-            ChatPersistence::new(&doc, store.clone(), "stream".into(), 0)
+            // The same rules on a shorter clock: the debounce and quiet
+            // window are the only real-time waits, so shrink them. The delta
+            // budgets stay at production size (1 MiB / 4 MiB).
+            ChatPersistence::new_for_test(
+                &doc,
+                store.clone(),
+                "stream".into(),
+                0,
+                (Duration::from_millis(20), Duration::from_millis(40), DELTA_MIN_BUDGET),
+            )
         };
         let mut cursor = 0u64;
         let mut seed = 0x51_7cc1_b727_220a_95u64;
         let mut tick = |cursor: &mut u64| {
-            // ~32 KB of incompressible text per 100 ms tick: ~320 KB/s.
+            // ~32 KB of incompressible text per tick.
             let token: String = (0..2_000)
                 .map(|_| {
                     seed ^= seed << 13;
@@ -1505,29 +1563,39 @@ mod tests {
             doc.doc().commit();
             *cursor += 1;
             persistence.applied(*cursor, false);
-            std::thread::sleep(Duration::from_millis(100));
         };
         let whole = || persistence.writes.load(Ordering::Relaxed);
+        let wait_until = |what: &str, mut done: Box<dyn FnMut() -> bool + '_>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
         // The first save is whole.
         tick(&mut cursor);
-        std::thread::sleep(Duration::from_millis(1_300));
+        wait_until("the first whole save", Box::new(|| whole() >= 1));
         let first = whole();
         assert_eq!(first, 1);
-        // 1. Streaming past the 1 MiB budget, under the 4 MiB cap: no whole save.
-        for _ in 0..80 {
+        // 1. Streaming past the 1 MiB budget, under the 4 MiB cap: no whole
+        //    save while commits keep arriving.
+        wait_until("the deltas to pass their budget", Box::new(|| {
+            tick(&mut cursor);
+            persistence.compaction_due.load(Ordering::Acquire)
+        }));
+        for _ in 0..8 {
             tick(&mut cursor);
         }
-        assert!(persistence.compaction_due.load(Ordering::Acquire), "the fixture never passed the budget");
         assert_eq!(whole(), first, "a whole save landed while commits kept arriving");
         // 2. A pause: folded in within the quiet window.
-        std::thread::sleep(QUIET_FOR_COMPACTION + Duration::from_millis(1_500));
+        wait_until("the quiet compaction", Box::new(|| whole() > first));
         assert_eq!(whole(), first + 1, "the deltas weren't folded in when the chat went quiet");
         assert_eq!(store.snapshot_delta_stats("stream").unwrap(), (0, 0));
         // 3. Streaming far past the cap: it forces a whole save mid-stream.
-        for _ in 0..320 {
+        wait_until("the hard cap", Box::new(|| {
             tick(&mut cursor);
-        }
-        assert!(whole() >= first + 2, "the hard cap didn't force a whole save");
+            whole() >= first + 2
+        }));
         persistence.compact_sync();
         let (bytes, last, _) = store.load_snapshot_with_cursor("stream").unwrap().unwrap();
         let loaded = loro::LoroDoc::new();

@@ -99,7 +99,6 @@ impl From<CoreConfig> for zc::ClientConfig {
             device_name: c.device_name,
             platform: c.platform,
             app_version: c.app_version,
-            relay_layer: c.relay_layer,
         }
     }
 }
@@ -454,7 +453,7 @@ impl From<&zc::SessionRow> for SessionRow {
             device_id: r.device_id.clone(),
             device_name: r.device_name.clone(),
             device_online: r.device_online,
-            is_cloud: r.is_cloud,
+            is_cloud: false,
             harness: r.harness.clone(),
             harness_label: r.harness_label.clone(),
             model: r.model.clone(),
@@ -566,7 +565,7 @@ impl From<&zc::ProjectView> for ProjectView {
             device_id: p.device_id.clone(),
             device_name: p.device_name.clone(),
             device_online: p.device_online,
-            is_cloud: p.is_cloud,
+            is_cloud: false,
             github_repo: p.github_repo.clone(),
             git_detected: p.git_detected,
             created_at_ms: p.created_at_ms,

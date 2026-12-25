@@ -1327,7 +1327,7 @@ mod tests {
             }
         });
 
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let manager = OAuthFlowManager::new();
         let saved: Arc<Mutex<Option<OAuthCompletedTokens>>> = Arc::new(Mutex::new(None));
         let saved_clone = saved.clone();
@@ -1409,7 +1409,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "reads the built-in services' public metadata"]
     async fn live_built_in_services_are_discovered() {
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         for p in super::super::presets::default_presets() {
             if p.auth_kind != nia_proto::McpAuthKind::OAuth { continue; }
             match discover_oauth(&http, &p.url).await {

@@ -16,7 +16,6 @@
 pub(crate) mod delivery;
 pub(crate) mod direct;
 pub(crate) mod escort;
-pub(crate) mod held;
 pub(crate) mod path_gate;
 pub(crate) mod relay;
 pub(crate) mod room;
@@ -133,7 +132,6 @@ struct RegistryHttp {
     edge: String,
     org_id: String,
     device_id: String,
-    relay: bool,
 }
 
 fn http_err(err: reqwest::Error) -> SyncError {
@@ -143,10 +141,10 @@ fn http_err(err: reqwest::Error) -> SyncError {
 impl RegistryTransport for RegistryHttp {
     fn fetch(&self, since: u64) -> BoxFuture<'static, std::result::Result<String, SyncError>> {
         let bearer = self.bearer.clone();
-        let url = urls::registry_rows(&self.edge, &self.org_id, &self.device_id, since, self.relay);
+        let url = urls::registry_rows(&self.edge, &self.org_id, &self.device_id, since);
         Box::pin(async move {
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = crate::auth::http_for(&url)
                 .get(url)
                 .bearer_auth(token)
                 .send()
@@ -167,7 +165,7 @@ impl RegistryTransport for RegistryHttp {
         let url = urls::registry_push(&self.edge, &self.org_id, &self.device_id);
         Box::pin(async move {
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = crate::auth::http_for(&url)
                 .post(url)
                 .bearer_auth(token)
                 .header("content-type", "application/json")
@@ -210,7 +208,6 @@ pub(crate) struct LiveBackend {
     /// Direct peer connections (terminals), started with the backend.
     pub(crate) direct: std::sync::OnceLock<Option<nia_preview::viewer::ViewerPeers>>,
     pub(crate) escorts: escort::Escorts,
-    pub(crate) held: held::HeldSends,
     pub(crate) delivery_wake: Arc<Notify>,
     cancel: CancellationToken,
 }
@@ -241,7 +238,6 @@ impl LiveBackend {
             relay: relay::Relay::new(inner, &edge, bearer),
             direct: std::sync::OnceLock::new(),
             escorts: escort::Escorts::new(&inner.config.data_dir),
-            held: held::HeldSends::default(),
             delivery_wake: Arc::new(Notify::new()),
             edge,
             store,
@@ -282,7 +278,6 @@ impl LiveBackend {
         self.spawn_registry(inner);
         self.spawn_registry_saver(inner);
         self.escorts.respawn(inner);
-        self.held.resume(inner);
         delivery::start(inner, self.delivery_wake.clone(), self.cancel.clone());
     }
 
@@ -350,7 +345,7 @@ impl LiveBackend {
     pub(crate) fn probe_health(&self) {
         let url = urls::health(&self.edge);
         crate::runtime::shared().spawn(async move {
-            let ok = crate::auth::http()
+            let ok = crate::auth::http_for(&url)
                 .get(url)
                 .timeout(Duration::from_secs(3))
                 .send()
@@ -473,7 +468,6 @@ impl LiveBackend {
             edge: self.edge.clone(),
             org_id: inner.credentials.group_id().to_owned(),
             device_id: inner.config.device_id.clone(),
-            relay: inner.config.relay_layer,
         });
         let doc = inner.workspace.doc().clone();
         let device_id = inner.config.device_id.clone();

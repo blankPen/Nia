@@ -569,7 +569,6 @@ pub struct ChatClient {
     nudge: mpsc::Sender<()>,
     probe: mpsc::Sender<()>,
     redial: mpsc::Sender<()>,
-    presence_out: mpsc::Sender<(i64, Vec<u8>)>,
     flags: Arc<Flags>,
     task: Option<tokio::task::JoinHandle<()>>,
     offline_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
@@ -750,6 +749,7 @@ impl ChatClient {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn connect_with_transport(
         connector: Arc<dyn BinConnector>,
         sink: Arc<dyn ChatDocSink>,
@@ -799,6 +799,7 @@ impl ChatClient {
     /// [`Self::connect_with_transport`], with the group's key: every payload
     /// this client sends is sealed with it, and every payload it receives is
     /// opened with it.
+    #[cfg(test)]
     pub(crate) async fn connect_with_transport_and_key(
         connector: Arc<dyn BinConnector>,
         sink: Arc<dyn ChatDocSink>,
@@ -895,7 +896,6 @@ impl ChatClient {
         let (nudge_tx, nudge_rx) = mpsc::channel(1);
         let (probe_tx, probe_rx) = mpsc::channel(1);
         let (redial_tx, redial_rx) = mpsc::channel(1);
-        let (presence_tx, presence_rx) = mpsc::channel(4);
         let shared = Arc::new(Mutex::new(Shared {
             cursor: initial_cursor,
             pending: sink
@@ -926,7 +926,6 @@ impl ChatClient {
             nudge_rx,
             probe_rx,
             redial_rx,
-            presence_rx,
             flags: flags.clone(),
             resumed: false,
             cursor_amnesty_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -950,7 +949,6 @@ impl ChatClient {
             nudge: nudge_tx,
             probe: probe_tx,
             redial: redial_tx,
-            presence_out: presence_tx,
             flags,
             task: Some(task),
             offline_task,
@@ -970,19 +968,6 @@ impl ChatClient {
     /// The room's checkpoint is known not to be in this doc, and hasn't been read.
     pub fn checkpoint_deferred(&self) -> bool {
         lock(&self.shared).checkpoint_deferred
-    }
-
-    /// Stop waiting: read the checkpoint now, unless peers have since filled the doc
-    /// past it. A fresh session makes the read, as any causal repair does.
-    pub fn read_deferred_checkpoint(&self) {
-        let mut shared = lock(&self.shared);
-        if !std::mem::take(&mut shared.checkpoint_deferred) {
-            return;
-        }
-        shared.needs_checkpoint = true;
-        shared.causal_gap_generation = shared.causal_gap_generation.wrapping_add(1);
-        drop(shared);
-        self.redial();
     }
 
     /// Sockets don't work on this network, though HTTPS does.
@@ -1029,12 +1014,6 @@ impl ChatClient {
             }
         }
         let _ = self.nudge.try_send(());
-    }
-
-    /// Publish this device's presence beat with an opaque payload (cursor
-    /// positions etc. — relayed verbatim, never stored).
-    pub fn send_presence(&self, at: i64, payload: Vec<u8>) {
-        let _ = self.presence_out.try_send((at, payload));
     }
 
     /// Liveness hint: probe the room now (deadline-checked).
@@ -1189,7 +1168,6 @@ struct Actor {
     nudge_rx: mpsc::Receiver<()>,
     probe_rx: mpsc::Receiver<()>,
     redial_rx: mpsc::Receiver<()>,
-    presence_rx: mpsc::Receiver<(i64, Vec<u8>)>,
     flags: Arc<Flags>,
     /// Once-per-actor cursor amnesty (see run_session): a cursor above the
     /// room's checkpoint is re-verified by refetching the rows above it.
@@ -2021,18 +1999,6 @@ impl Actor {
                 _ = self.nudge_rx.recv() => {
                     if !self.push_pending(&mut pipe, &mut in_flight).await {
                         return SessionEnd::Reconnect;
-                    }
-                }
-                beat = self.presence_rx.recv() => {
-                    if let Some((at, payload)) = beat {
-                        let frame = wire::encode(
-                            frame_type::PRESENCE,
-                            &wire::PresenceOutHeader { at },
-                            &payload,
-                        );
-                        if pipe.tx.send(frame).await.is_err() {
-                            return SessionEnd::Reconnect;
-                        }
                     }
                 }
                 _ = self.probe_rx.recv() => {

@@ -14,8 +14,6 @@ use crate::{AccessMode, ChatConfig, HarnessId, ReasoningLevel, SandboxLevel};
 
 /// Default number of tickets a Bot may run at once.
 pub const DEFAULT_MAX_CONCURRENT_TICKETS: u8 = 5;
-/// Default number of unfinished tickets a Bot may hold.
-pub const DEFAULT_MAX_OPEN_TICKETS: u8 = 20;
 /// Default context-usage percentage at which the main chat offers to rotate.
 pub const DEFAULT_CONTEXT_ROTATE_PERCENT: u8 = 80;
 
@@ -241,9 +239,6 @@ pub struct ProjectBinding {
     /// Free-form notes about the project: how to test it, how it ships.
     #[serde(default)]
     pub instructions: String,
-    /// Per-project concurrency cap. `None` means the Bot's global cap.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_concurrent: Option<u8>,
 }
 
 /// Optional overrides. Old bots keep the full home agent and use its
@@ -283,8 +278,6 @@ pub struct BotPolicy {
     pub runtime: BotRuntime,
     #[serde(default = "default_max_concurrent_tickets")]
     pub max_concurrent_tickets: u8,
-    #[serde(default = "default_max_open_tickets")]
-    pub max_open_tickets: u8,
     #[serde(default)]
     pub access: AccessMode,
     #[serde(default = "default_sandbox")]
@@ -304,16 +297,11 @@ fn default_max_concurrent_tickets() -> u8 {
     DEFAULT_MAX_CONCURRENT_TICKETS
 }
 
-fn default_max_open_tickets() -> u8 {
-    DEFAULT_MAX_OPEN_TICKETS
-}
-
 impl Default for BotPolicy {
     fn default() -> Self {
         BotPolicy {
             runtime: BotRuntime::default(),
             max_concurrent_tickets: DEFAULT_MAX_CONCURRENT_TICKETS,
-            max_open_tickets: DEFAULT_MAX_OPEN_TICKETS,
             access: AccessMode::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
             context_rotate_percent: DEFAULT_CONTEXT_ROTATE_PERCENT,
@@ -640,7 +628,6 @@ mod tests {
                 base_branch: "main".into(),
                 checkout: CheckoutMode::Worktree,
                 instructions: String::new(),
-                max_concurrent: None,
             }],
             paused: false,
             avatar: None,

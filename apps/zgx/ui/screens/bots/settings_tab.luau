@@ -46,7 +46,6 @@ local worker_effort = ui.state("bots_tab_worker_effort", "default")
 local access = ui.state("bots_tab_access", "full-access")
 local sandbox = ui.state("bots_tab_sandbox", "workspace-write")
 local concurrency = ui.state("bots_tab_concurrency", 5)
-local open_tickets = ui.state("bots_tab_open", 20)
 local rotate_percent = ui.state("bots_tab_rotate_percent", 80)
 local paused = ui.state("bots_tab_paused", false)
 local automatic = ui.state("bots_tab_automatic", true)
@@ -127,7 +126,6 @@ local function policy(): any
 	return {
 		runtime = runtime:get(),
 		maxConcurrentTickets = concurrency:get(),
-		maxOpenTickets = open_tickets:get(),
 		access = access:get(),
 		sandbox = sandbox:get(),
 		contextRotatePercent = rotate_percent:get(),
@@ -190,7 +188,6 @@ function M.load(bot_id: string)
 			access:set(p.access or "full-access")
 			sandbox:set(p.sandbox or "workspace-write")
 			concurrency:set(p.maxConcurrentTickets or 5)
-			open_tickets:set(p.maxOpenTickets or 20)
 			rotate_percent:set(p.contextRotatePercent or 80)
 			paused:set(bot.paused == true)
 			automatic:set(bot.paused ~= true)
@@ -340,9 +337,6 @@ local function copy_binding(binding: any): any
 		checkout = binding.checkout or "worktree",
 		instructions = binding.instructions or "",
 	}
-	if binding.maxConcurrent ~= nil then
-		copy.maxConcurrent = binding.maxConcurrent
-	end
 	return copy
 end
 
@@ -1290,23 +1284,6 @@ local function item_rows(): Node
 				disabled = remote,
 				on_change = function(value: number)
 					concurrency:set(value)
-					save()
-				end,
-			},
-		},
-		ds.Settings.Row {
-			icon = "list",
-			label = ui.t("bots.settings.open_tickets"):get(),
-			truncate = true,
-			description = ui.t("bots.settings.open_tickets_hint"):get(),
-			control = ds.Select {
-				value = open_tickets,
-				options = counted(1, 40),
-				name = ui.t("bots.settings.open_tickets"):get(),
-				w = 90,
-				disabled = remote,
-				on_change = function(value: number)
-					open_tickets:set(value)
 					save()
 				end,
 			},

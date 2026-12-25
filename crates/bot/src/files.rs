@@ -33,9 +33,6 @@ use chrono::{DateTime, Utc};
 /// what makes the file useful; a paragraph belongs in `memory/<topic>.md`.
 pub const MAX_MEMORY_LINE_CHARS: usize = 500;
 
-/// How many topic files a Bot may have.
-pub const MAX_MEMORY_TOPICS: usize = 100;
-
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
     #[error("could not {action} {path}: {source}")]
@@ -438,25 +435,6 @@ impl BotFiles {
         Ok(true)
     }
 
-    /// The memory lines as they go into the prompt: the newest `limit` owner
-    /// facts, one per line.
-    pub fn memory_summary(&self, limit: usize) -> String {
-        let Ok(lines) = self.read_memory() else {
-            return String::new();
-        };
-        lines
-            .iter()
-            .take(limit)
-            .map(MemoryLine::to_markdown)
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    /// Read `memory/<topic>.md`, if it exists.
-    pub fn read_topic(&self, topic: &str) -> Result<String> {
-        std::fs::read_to_string(self.topic_path(topic)).map_err(io_error("read", &self.topic_path(topic)))
-    }
-
     /// Append to `memory/<topic>.md`, creating it with a heading if needed.
     ///
     /// A topic is where the detail lives; `MEMORY.md` only points at it. The
@@ -839,7 +817,7 @@ mod tests {
         files
             .remember_in_topic("Deploy Steps", &line("先跑 scripts/release.sh"))
             .unwrap();
-        let text = files.read_topic("deploy-steps").unwrap();
+        let text = std::fs::read_to_string(files.topic_path("Deploy Steps")).unwrap();
         assert_eq!(text.matches("release.sh").count(), 1);
         assert_eq!(files.read_memory().unwrap().len(), 1);
     }
@@ -902,14 +880,4 @@ mod tests {
         files.remove().unwrap();
     }
 
-    #[test]
-    fn the_memory_summary_is_capped() {
-        let (_dir, files) = scratch();
-        for index in 0..5 {
-            files.remember(line(&format!("fact {index}"))).unwrap();
-        }
-        let summary = files.memory_summary(3);
-        assert_eq!(summary.lines().count(), 3);
-        assert!(summary.contains("fact 4"));
-    }
 }

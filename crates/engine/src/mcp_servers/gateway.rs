@@ -79,7 +79,7 @@ pub struct McpGateway {
 
 impl McpGateway {
     pub fn new(servers: Arc<McpServers>) -> Self {
-        let http = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             // A server's credentials go to that server: a redirect off its
             // origin isn't followed with them (reqwest keeps custom headers,
             // an `X-Api-Key`, on one).
@@ -91,7 +91,10 @@ impl McpGateway {
                 if same && attempt.previous().len() <= 5 { attempt.follow() } else { attempt.stop() }
             }))
             .connect_timeout(Duration::from_secs(30))
-            .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("nia/", env!("CARGO_PKG_VERSION")));
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let http = builder
             .build()
             .map_err(|e| format!("failed to construct MCP gateway HTTP client: {e}"));
         Self { servers, http }
