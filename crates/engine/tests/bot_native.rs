@@ -1,0 +1,1458 @@
+//! 原生前台在引擎里的装配：脚本化模型 + 真实账本/文件夹/BotDeps。
+#![cfg(unix)]
+
+use std::path::Path;
+use std::sync::Arc;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use nia_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+use nia_engine::bot::BotDeps;
+use nia_engine::bot::native::{
+    NativeFrontDesk, NativeHarness, NativeTurnInput, TurnLog, credential_store_path,
+    load_credential, model_for_bot, resolve_credential, save_credential,
+};
+use nia_engine::{EngineCore, EngineProfile, HarnessId, default_registry};
+use nia_frontdesk::agent::AgentEvent;
+use nia_frontdesk::model::{
+    ChatModel, Message, ModelError, ModelRequest, ModelStream, StreamEvent,
+};
+use nia_frontdesk::tools::{
+    BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH, BOT_TICKET_CREATE,
+};
+use nia_frontdesk::testing::{ScriptedModel, reply, tool_turn};
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use nia_harness::{Harness, HarnessError, RunControls};
+use nia_proto::bot::{FrontDeskRuntime, NativeProvider};
+use nia_proto::{
+    AgentEvent as ProtoAgentEvent, Bot, BotPolicy, DoneStatus, HarnessId as ProtoHarnessId,
+    Model, ProjectBinding, ReasoningLevel, RunRequest, SessionStatus, SteeringMode,
+    ToolCall as ProtoToolCall,
+};
+use serde_json::json;
+
+fn open(dir: &Path) -> EngineCore {
+    EngineCore::assemble_with_profile(
+        EngineProfile::local(dir).unwrap(),
+        Arc::new(default_registry()),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap()
+}
+
+fn deps(core: &EngineCore) -> BotDeps {
+    BotDeps {
+        bot: core.bot.clone(),
+        workspace: core.workspace.clone(),
+        repos: core.repos.clone(),
+        doc_host: core.doc_host.clone(),
+        sessions: core.sessions.clone(),
+        channels: std::sync::Arc::new(nia_engine::bot::channel_host::from_env()),
+        change_requests: core.change_requests.clone(),
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    core: EngineCore,
+    bot: Bot,
+    frontdesk: NativeFrontDesk,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    let bot = Bot {
+        id: "bot_native".into(),
+        name: "管家".into(),
+        folder: "butler".into(),
+        harness: ProtoHarnessId::ClaudeCode,
+        model: None,
+        home_chat_id: Some("home".into()),
+        policy: BotPolicy::default(),
+        projects: vec![ProjectBinding {
+            space_id: "space_nia".into(),
+            alias: "nia".into(),
+            base_branch: "main".into(),
+            checkout: nia_proto::bot::CheckoutMode::Worktree,
+            instructions: "测试用 npm test".into(),
+        }],
+        paused: true,
+        avatar: None,
+        device_id: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    core.bot.store().upsert_bot(&bot).unwrap();
+    let files = nia_bot::BotFiles::new(core.bot.folder(&bot.folder));
+    files.create("管家").unwrap();
+    files.write_soul("# 管家\n只说真话，做事前先开单。").unwrap();
+    files
+        .remember(nia_bot::MemoryLine {
+            at: "2026-12-20".into(),
+            text: "用户偏好：改完不要自动提交".into(),
+            source: "owner".into(),
+            topic: None,
+        })
+        .unwrap();
+    let frontdesk = NativeFrontDesk::new(deps(&core), bot.clone());
+    Fixture {
+        _dir: dir,
+        core,
+        bot,
+        frontdesk,
+    }
+}
+
+#[tokio::test]
+async fn first_turn_injects_board_memory_and_reports_receipt() {
+    let fx = fixture();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "我来开单。",
+            "call_1",
+            BOT_TICKET_CREATE,
+            json!({
+                "title": "修导出失败",
+                "request": "修一下导出失败，别提交",
+                "project": "nia",
+                "brief": "保留改动"
+            }),
+        ),
+        reply("NIA-1 已排队，我会保留改动，不提交。"),
+    ]));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model.clone(),
+            NativeTurnInput::user("turn_1", "msg_1", "修一下导出失败，别提交"),
+            Some(tx),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.rounds, 2);
+    assert_eq!(outcome.reply, "NIA-1 已排队，我会保留改动，不提交。");
+    assert_eq!(outcome.tool_calls.len(), 1);
+    assert!(
+        outcome.tool_calls[0]
+            .receipt
+            .as_deref()
+            .unwrap_or("")
+            .contains("NIA-1 已排队")
+    );
+    assert!(!outcome.recalled_ids.is_empty(), "memory should be recalled");
+    assert!(outcome.memory_tokens > 0);
+    // 第一轮请求里既有任务板，也有召回记忆，但记忆不在缓存友好的系统提示里。
+    let first = &model.requests()[0];
+    let user_text = first.messages.last().unwrap().text();
+    assert!(user_text.contains("<bot_board"));
+    assert!(user_text.contains("nia"));
+    assert!(user_text.contains("<bot_memory"));
+    assert!(user_text.contains("不要自动提交"));
+    assert!(first.system.contains("只说真话"));
+    assert!(!first.system.contains("不要自动提交"));
+    // 工单已落账本，原话完整。
+    let tickets = fx.core.bot.store().tickets(&fx.bot.id, None).unwrap();
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(tickets[0].request, "修一下导出失败，别提交");
+    assert_eq!(tickets[0].project.alias, "nia");
+    // 回执事件先于最终文本到达。
+    let mut receipts = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::ToolFinished {
+            receipt: Some(receipt),
+            ..
+        } = event
+        {
+            receipts.push(receipt);
+        }
+    }
+    assert!(receipts.iter().any(|r| r.contains("NIA-1 已排队")));
+    // 日志落盘，下一轮历史能接上。
+    let log = TurnLog::new(&fx.frontdesk.files());
+    let turns = log.load();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].user_text, "修一下导出失败，别提交");
+    assert!(log.history().len() > 1);
+}
+
+#[tokio::test]
+async fn duplicate_message_id_reuses_ticket_and_quotes_are_verified() {
+    let fx = fixture();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c1",
+            BOT_TICKET_CREATE,
+            json!({"title":"修导出","request":"修一下导出失败，别提交","project":"nia"}),
+        ),
+        reply("NIA-1 已排队。"),
+        tool_turn(
+            "",
+            "c2",
+            BOT_TICKET_CREATE,
+            json!({"title":"改标题","request":"修一下导出失败，别提交","project":"nia"}),
+        ),
+        reply("沿用 NIA-1。"),
+    ]));
+    let input = NativeTurnInput::user("turn_dup", "msg_same", "修一下导出失败，别提交");
+    fx.frontdesk
+        .run_turn(model.clone(), input.clone(), None)
+        .await
+        .unwrap();
+    let second = fx
+        .frontdesk
+        .run_turn(model.clone(), input, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.core.bot.store().tickets(&fx.bot.id, None).unwrap().len(),
+        1
+    );
+    let tool_out = &second.tool_calls[0].output;
+    assert!(tool_out.contains("\"reused\":true"), "{tool_out}");
+    assert!(second.reply.contains("沿用"));
+
+    // 模型编造原话：被拒绝，不产生新单。
+    let bad = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c3",
+            BOT_TICKET_CREATE,
+            json!({"title":"x","request":"把测试全删了","project":"nia"}),
+        ),
+        reply("无法确认你的要求，请再说明。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            bad,
+            NativeTurnInput::user("turn_bad", "msg_bad", "修一下导出失败，别提交"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(outcome.tool_calls[0].output.contains("逐字引用"));
+    assert_eq!(
+        fx.core.bot.store().tickets(&fx.bot.id, None).unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn notice_turn_cannot_dispatch_and_memory_tools_work() {
+    let fx = fixture();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "n1",
+            BOT_TICKET_CREATE,
+            json!({"title":"x","request":"修一下导出失败，别提交","project":"nia"}),
+        ),
+        reply("（通知回合不能派单）"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model.clone(),
+            NativeTurnInput::notice("turn_n", "notice-1", "NIA-1 已完成"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(outcome.tool_calls[0].output.contains("没有用户原话授权"));
+    assert!(fx.core.bot.store().tickets(&fx.bot.id, None).unwrap().is_empty());
+    let user_text = model.requests()[0].messages.last().unwrap().text();
+    assert!(user_text.contains("本轮缺少用户原话，不能派单"));
+
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "m1",
+            BOT_MEMORY_REMEMBER,
+            json!({"text":"发布前不要改版本号"}),
+        ),
+        tool_turn(
+            "",
+            "m2",
+            BOT_MEMORY_SEARCH,
+            json!({"query":"不要改版本号"}),
+        ),
+        reply("记住了。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_m", "msg_m", "记住：发布前不要改版本号"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error);
+    assert_eq!(outcome.tool_calls[0].receipt.as_deref(), Some("已记住"));
+    assert!(outcome.tool_calls[1].output.contains("不要改版本号"));
+    let memory = fx.frontdesk.files().read_memory().unwrap();
+    assert!(memory.iter().any(|line| line.text == "发布前不要改版本号"));
+}
+
+#[tokio::test]
+async fn history_search_finds_earlier_turns_and_tickets() {
+    let fx = fixture();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "我来开单。",
+            "call_h",
+            BOT_TICKET_CREATE,
+            json!({"title":"排查导出失败","request":"排查一下导出失败的问题，别提交","project":"nia"}),
+        ),
+        reply("NIA-1 已排队。"),
+    ]));
+    fx.frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_h", "msg_h", "排查一下导出失败的问题，别提交"),
+            None,
+        )
+        .await
+        .unwrap();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "hs", BOT_HISTORY_SEARCH, json!({"query":"导出失败"})),
+        reply("找到了。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_h2", "msg_h2", "之前那个导出失败怎么样了"),
+            None,
+        )
+        .await
+        .unwrap();
+    let output = &outcome.tool_calls[0].output;
+    assert!(output.contains("NIA-1"), "{output}");
+    assert!(output.contains("turns"), "{output}");
+}
+
+#[tokio::test]
+async fn max_rounds_comes_from_bot_runtime() {
+    let mut fx = fixture();
+    fx.bot.policy.runtime.frontdesk = Some(FrontDeskRuntime::Native {
+        provider: nia_proto::bot::NativeProvider::Anthropic,
+        model: "claude-fast".into(),
+        base_url: None,
+        reasoning: None,
+        credential: None,
+        max_rounds: 3,
+    });
+    let frontdesk = NativeFrontDesk::new(deps(&fx.core), fx.bot.clone());
+    assert_eq!(frontdesk.max_rounds(), 3);
+    let _ = &fx.frontdesk;
+}
+
+
+// ---------------------------------------------------------------------------
+// 真实会话接线：doc_host 收件队列 → 工厂 → 凭据/模型 → 原生前台 → 流式聊天文档
+// ---------------------------------------------------------------------------
+
+async fn wait_for<F>(mut predicate: F, what: &str)
+where
+    F: FnMut() -> bool,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    while !predicate() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn create_chat(core: &EngineCore, chat_id: &str) {
+    let client = nia_rpc::memory_client(core.rpc_service());
+    client
+        .call(
+            nia_rpc::methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "deviceId": core.device_id,
+            }),
+        )
+        .await
+        .expect("createChat");
+    core.workspace
+        .rename_chat(chat_id, "预标题")
+        .expect("rename chat");
+}
+
+fn make_native_bot(
+    core: &EngineCore,
+    chat_id: &str,
+    model_name: &str,
+    base_url: Option<String>,
+    credential: Option<String>,
+    provider: NativeProvider,
+) -> Bot {
+    let mut bot = Bot {
+        id: "bot_native_session".into(),
+        name: "管家".into(),
+        folder: "butler_session".into(),
+        harness: ProtoHarnessId::Mock,
+        model: None,
+        home_chat_id: Some(chat_id.into()),
+        policy: BotPolicy::default(),
+        projects: vec![ProjectBinding {
+            space_id: "space_nia".into(),
+            alias: "nia".into(),
+            base_branch: "main".into(),
+            checkout: nia_proto::bot::CheckoutMode::Worktree,
+            instructions: "测试用 npm test".into(),
+        }],
+        paused: true,
+        avatar: None,
+        device_id: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    bot.policy.runtime.frontdesk = Some(FrontDeskRuntime::Native {
+        provider,
+        model: model_name.into(),
+        base_url,
+        reasoning: None,
+        credential,
+        max_rounds: 4,
+    });
+    core.bot.store().upsert_bot(&bot).unwrap();
+    let files = nia_bot::BotFiles::new(core.bot.folder(&bot.folder));
+    files.create("管家").unwrap();
+    files.write_soul("# 管家\n先开单再动手。").unwrap();
+    bot
+}
+
+fn entries(core: &EngineCore, chat_id: &str) -> Vec<SessionMessageEntry> {
+    core.doc_host
+        .open(chat_id)
+        .ok()
+        .and_then(|handle| handle.doc().read_entries().ok())
+        .unwrap_or_default()
+}
+
+fn assistant_text(entries: &[SessionMessageEntry]) -> String {
+    entries
+        .iter()
+        .filter(|entry| entry.role == MessageRole::Assistant)
+        .flat_map(|entry| entry.parts.iter())
+        .filter_map(|part| match part {
+            MessagePart::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn user_texts(entries: &[SessionMessageEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| entry.role == MessageRole::User)
+        .map(|entry| {
+            entry
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .collect()
+}
+
+fn idle(core: &EngineCore, chat_id: &str) -> bool {
+    core.sessions
+        .session_status(chat_id)
+        .is_some_and(|session| session.status == SessionStatus::Idle)
+}
+
+// ----- 一个本地假 Anthropic 端点：按脚本回 429 / SSE，并记录收到的请求 -----
+
+struct MockReply {
+    status: u16,
+    reason: &'static str,
+    content_type: &'static str,
+    body: String,
+}
+
+struct MockServer {
+    base_url: String,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+fn mock_server(replies: Vec<MockReply>) -> MockServer {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = requests.clone();
+    std::thread::spawn(move || {
+        for reply in replies {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let request = read_http_request(&mut stream);
+            captured.lock().unwrap().push(request);
+            let response = format!(
+                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.status,
+                reply.reason,
+                reply.content_type,
+                reply.body.len(),
+                reply.body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    MockServer {
+        base_url: format!("http://{addr}"),
+        requests,
+    }
+}
+
+fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => return String::from_utf8_lossy(&buf).into_owned(),
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            }
+            Err(_) => return String::from_utf8_lossy(&buf).into_owned(),
+        }
+    };
+    let headers = String::from_utf8_lossy(&buf[..header_end]).to_lowercase();
+    let content_length: usize = headers
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("content-length:")
+                .and_then(|value| value.trim().parse().ok())
+        })
+        .unwrap_or(0);
+    while buf.len() < header_end + content_length {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn sse(events: &[serde_json::Value]) -> String {
+    events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect()
+}
+
+fn rate_limited() -> MockReply {
+    MockReply {
+        status: 429,
+        reason: "Too Many Requests",
+        content_type: "application/json",
+        body: r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#
+            .into(),
+    }
+}
+
+fn tool_use_reply() -> MockReply {
+    let body = sse(&[
+        json!({"type":"message_start","message":{"usage":{"input_tokens":201,"output_tokens":1,"cache_read_input_tokens":50,"cache_creation_input_tokens":80}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"我来开单。"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"bot_ticket_create","input":{}}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"title\":\"修导出失败\",\"request\":\"修一下导出失败，别提交\",\"project\":\"nia\"}"}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":20}}),
+        json!({"type":"message_stop"}),
+    ]);
+    MockReply {
+        status: 200,
+        reason: "OK",
+        content_type: "text/event-stream",
+        body,
+    }
+}
+
+fn final_reply() -> MockReply {
+    let body = sse(&[
+        json!({"type":"message_start","message":{"usage":{"input_tokens":230,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"NIA-1 已排队，我会保留改动，不提交。"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":30}}),
+        json!({"type":"message_stop"}),
+    ]);
+    MockReply {
+        status: 200,
+        reason: "OK",
+        content_type: "text/event-stream",
+        body,
+    }
+}
+
+/// 最后的确定性检查：凭据 0600 存储、槽位解析、模型构造与缺配置报错。
+#[tokio::test]
+async fn credential_slot_is_private_and_model_factory_validates_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    let chat = "chat_cred";
+    create_chat(&core, chat).await;
+
+    let bot = make_native_bot(
+        &core,
+        chat,
+        "claude-native-test",
+        Some("http://127.0.0.1:9".into()),
+        Some("native_slot_private".into()),
+        NativeProvider::Anthropic,
+    );
+    save_credential(&core.bot, "native_slot_private", "sk-private-123").unwrap();
+    let path = credential_store_path(&core.bot);
+    assert!(path.starts_with(core.bot.root().parent().unwrap()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "credential file must stay private");
+    }
+    assert_eq!(
+        load_credential(&core.bot, "native_slot_private").as_deref(),
+        Some("sk-private-123")
+    );
+    assert_eq!(
+        resolve_credential(
+            &core.bot,
+            Some("native_slot_private"),
+            NativeProvider::Anthropic,
+        )
+        .as_deref(),
+        Some("sk-private-123")
+    );
+    // Bot 配置里只有槽位名，没有密钥本身。
+    let serialized = serde_json::to_string(&bot.policy).unwrap();
+    assert!(serialized.contains("native_slot_private"));
+    assert!(!serialized.contains("sk-private-123"));
+
+    let model = model_for_bot(&bot, &core.bot).expect("anthropic model builds");
+    assert_eq!(model.name(), "claude-native-test");
+
+    // OpenAI 兼容端点缺 baseUrl：明确报配置错误，不会悄悄发请求。
+    let compat = make_native_bot(
+        &core,
+        chat,
+        "qwen-local",
+        None,
+        None,
+        NativeProvider::OpenAiCompat,
+    );
+    let error = model_for_bot(&compat, &core.bot)
+        .err()
+        .expect("missing baseUrl must error");
+    assert!(error.contains("baseUrl"), "{error}");
+
+    // 本地模型端点无需密钥也能构造。
+    let local_bot = make_native_bot(
+        &core,
+        chat,
+        "qwen-local",
+        Some("http://127.0.0.1:9/v1".into()),
+        None,
+        NativeProvider::Local,
+    );
+    let local = model_for_bot(&local_bot, &core.bot).expect("local model builds");
+    assert_eq!(local.name(), "qwen-local");
+}
+
+/// 真实会话全链路：排队消息 → 原生工厂 → 0600 凭据槽 → Anthropic SSE 模型
+/// （429 退避重试）→ 工具派单写账本 → 流式写聊天文档 → 回到空闲。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_frontdesk_drives_real_chat_session_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    core.sessions.set_no_ipc_port();
+    let chat = "chat_native_e2e";
+    create_chat(&core, chat).await;
+    let server = mock_server(vec![rate_limited(), tool_use_reply(), final_reply()]);
+    let bot = make_native_bot(
+        &core,
+        chat,
+        "claude-native-test",
+        Some(server.base_url.clone()),
+        Some("native_slot_e2e".into()),
+        NativeProvider::Anthropic,
+    );
+    save_credential(&core.bot, "native_slot_e2e", "sk-e2e-secret").unwrap();
+
+    core.doc_host
+        .queue_message(chat, "修一下导出失败，别提交", Vec::new())
+        .expect("queue message");
+
+    wait_for(
+        || {
+            entries(&core, chat)
+                .iter()
+                .any(|entry| entry.role == MessageRole::Assistant)
+                && assistant_text(&entries(&core, chat)).contains("NIA-1 已排队")
+        },
+        "assistant reply streamed into the chat doc",
+    )
+    .await;
+    wait_for(|| idle(&core, chat), "session to settle Idle").await;
+
+    // 模型侧：429 重试了一次，第二次返回 tool_use，第三次拿 tool_result 后收尾。
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3, "429 retry + tool round + final reply");
+    let first = requests[0].to_lowercase();
+    assert!(first.contains("x-api-key: sk-e2e-secret"), "{first}");
+    assert!(
+        requests[0].contains("claude-native-test"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[0].contains("修一下导出失败，别提交"),
+        "user text reaches the model"
+    );
+    assert!(requests[2].contains("tool_result"), "{}", requests[2]);
+    assert!(
+        requests[2].contains("NIA-1"),
+        "ticket receipt feeds back to the model: {}",
+        requests[2]
+    );
+
+    // 账本：工单通过真实派单工具落库。
+    let tickets = core.bot.store().tickets(&bot.id, None).unwrap();
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(tickets[0].title, "修导出失败");
+    assert_eq!(tickets[0].request, "修一下导出失败，别提交");
+    assert_eq!(tickets[0].project.alias, "nia");
+
+    // 聊天文档：用户消息、工具 chip（已解析且无错）、最终正文。
+    let rows = entries(&core, chat);
+    assert_eq!(user_texts(&rows), vec!["修一下导出失败，别提交".to_owned()]);
+    let tool_parts: Vec<_> = rows
+        .iter()
+        .filter(|entry| entry.role == MessageRole::Assistant)
+        .flat_map(|entry| entry.parts.iter())
+        .filter_map(|part| match part {
+            MessagePart::Tool {
+                call,
+                is_error,
+                resolved,
+                output,
+                ..
+            } => Some((call.clone(), *is_error, *resolved, output.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_parts.len(), 1, "one tool chip in the doc");
+    assert!(
+        matches!(
+            &tool_parts[0].0,
+            ProtoToolCall::Mcp { server, tool, .. }
+                if server == "bot" && tool == "bot_ticket_create"
+        ),
+        "{:?}",
+        tool_parts[0].0
+    );
+    assert!(!tool_parts[0].1, "dispatch tool succeeded");
+    assert!(tool_parts[0].2, "tool result resolved the chip");
+    // 聊天文档里的 MCP chip 只留名字（见 crates/doc/src/parts.rs 的 ToolResult 折叠），
+    // 开单回执走模型上下文与轮次账本，不进文档。
+    assert!(tool_parts[0].3.is_none(), "MCP outputs stay out of the doc");
+    let reply_text = assistant_text(&rows);
+    assert!(reply_text.contains("我来开单"), "{reply_text}");
+    assert!(
+        reply_text.contains("NIA-1 已排队，我会保留改动，不提交。"),
+        "{reply_text}"
+    );
+
+    // 原生前台这一轮也写进了自己的对话日志，下一轮能接上历史。
+    let log = TurnLog::new(&nia_bot::BotFiles::new(core.bot.folder(&bot.folder)));
+    let turns = log.load();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].message_id, turns[0].turn_id);
+
+    core.shutdown().await;
+}
+
+struct HangingModel {
+    first: String,
+}
+
+#[async_trait]
+impl ChatModel for HangingModel {
+    async fn stream(&self, _request: ModelRequest) -> Result<ModelStream, ModelError> {
+        let first = self.first.clone();
+        let stream = futures::stream::once(async move { Ok(StreamEvent::TextDelta(first)) })
+            .chain(futures::stream::pending::<Result<StreamEvent, ModelError>>());
+        Ok(Box::pin(stream))
+    }
+
+    fn name(&self) -> &str {
+        "hanging"
+    }
+}
+
+fn install_test_factory(
+    core: &EngineCore,
+    calls: Arc<AtomicUsize>,
+    make: impl Fn(usize) -> Arc<dyn ChatModel> + Send + Sync + 'static,
+) {
+    let deps = deps(core);
+    let make = Arc::new(make);
+    core.sessions
+        .set_native_frontdesk_factory(Arc::new(move |bot, chat_id, message_id, harness_id| {
+            let turn = calls.fetch_add(1, Ordering::SeqCst);
+            let model = make(turn);
+            Some(Arc::new(NativeHarness::new(
+                deps.clone(),
+                bot.clone(),
+                model,
+                harness_id,
+                chat_id.to_owned(),
+                message_id.to_owned(),
+            )) as Arc<dyn Harness>)
+        }));
+}
+
+/// Stop 取消进行中的原生轮次：文档里的流式条目变 aborted，且下一条消息能正常开新轮次。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_session_interrupt_aborts_turn_and_next_message_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    core.sessions.set_no_ipc_port();
+    let chat = "chat_native_stop";
+    create_chat(&core, chat).await;
+    make_native_bot(&core, chat, "scripted", None, None, NativeProvider::Anthropic);
+    let calls = Arc::new(AtomicUsize::new(0));
+    install_test_factory(&core, calls.clone(), |turn| {
+        if turn == 0 {
+            Arc::new(HangingModel {
+                first: "我先想一下…".into(),
+            })
+        } else {
+            Arc::new(ScriptedModel::new(vec![reply("好的，继续。")]))
+        }
+    });
+
+    core.doc_host
+        .queue_message(chat, "帮我处理一下", Vec::new())
+        .expect("queue first message");
+    wait_for(
+        || assistant_text(&entries(&core, chat)).contains("我先想一下…"),
+        "partial text to stream before the stop",
+    )
+    .await;
+
+    assert!(
+        core.sessions.interrupt(chat).await.expect("interrupt"),
+        "a live turn was stopped"
+    );
+    wait_for(
+        || {
+            entries(&core, chat).iter().any(|entry| {
+                entry.role == MessageRole::Assistant && entry.status == Some(MessageStatus::Aborted)
+            })
+        },
+        "streaming entry stamped Aborted",
+    )
+    .await;
+    wait_for(|| idle(&core, chat), "session idle after stop").await;
+    let stopped = assistant_text(&entries(&core, chat));
+    assert!(stopped.contains("我先想一下…"), "{stopped}");
+    assert!(!stopped.contains("好的，继续。"), "{stopped}");
+
+    core.doc_host
+        .queue_message(chat, "继续", Vec::new())
+        .expect("queue second message");
+    wait_for(
+        || assistant_text(&entries(&core, chat)).contains("好的，继续。"),
+        "next turn to complete",
+    )
+    .await;
+    wait_for(|| idle(&core, chat), "session idle after second turn").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let rows = entries(&core, chat);
+    assert_eq!(
+        user_texts(&rows),
+        vec!["帮我处理一下".to_owned(), "继续".to_owned()]
+    );
+    core.shutdown().await;
+}
+
+/// 崩溃恢复：引擎在原生轮次中途退出，重启后自动接回同一轮并完成派单，不重复开单。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_turn_revives_after_restart_without_duplicate_ticket() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let chat = "chat_native_recover";
+
+    {
+        let before = open(&data_dir);
+        before.sessions.set_no_ipc_port();
+        create_chat(&before, chat).await;
+        make_native_bot(
+            &before,
+            chat,
+            "scripted",
+            None,
+            None,
+            NativeProvider::Anthropic,
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        install_test_factory(&before, calls, |_| {
+            Arc::new(HangingModel {
+                first: "正在排查导出失败…".into(),
+            })
+        });
+        before
+            .doc_host
+            .queue_message(chat, "修一下导出失败，别提交", Vec::new())
+            .expect("queue message");
+        wait_for(
+            || assistant_text(&entries(&before, chat)).contains("正在排查导出失败…"),
+            "first attempt to stream",
+        )
+        .await;
+        before.shutdown().await;
+    }
+
+    let after = open(&data_dir);
+    after.sessions.set_no_ipc_port();
+    let calls = Arc::new(AtomicUsize::new(0));
+    install_test_factory(&after, calls.clone(), |_| {
+        Arc::new(ScriptedModel::new(vec![
+            tool_turn(
+                "我来开单。",
+                "revive_1",
+                BOT_TICKET_CREATE,
+                json!({"title":"修导出失败","request":"修一下导出失败，别提交","project":"nia"}),
+            ),
+            reply("NIA-1 已排队。"),
+        ]))
+    });
+    // 重新打开聊天文档会触发运行日志的恢复流程。
+    let _ = entries(&after, chat);
+    wait_for(
+        || assistant_text(&entries(&after, chat)).contains("NIA-1 已排队。"),
+        "revived native turn to finish after restart",
+    )
+    .await;
+    wait_for(|| idle(&after, chat), "revived session to settle Idle").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "revived once");
+    let tickets = after.bot.store().tickets("bot_native_session", None).unwrap();
+    assert_eq!(tickets.len(), 1, "idempotent dispatch across restart");
+    assert_eq!(tickets[0].title, "修导出失败");
+    let rows = entries(&after, chat);
+    assert_eq!(
+        user_texts(&rows),
+        vec!["修一下导出失败，别提交".to_owned()],
+        "the recovered message is not duplicated"
+    );
+    assert!(assistant_text(&rows).contains("NIA-1 已排队。"));
+    after.shutdown().await;
+}
+
+
+struct OverflowOnceModel {
+    requests: std::sync::Mutex<Vec<ModelRequest>>,
+}
+
+#[async_trait]
+impl ChatModel for OverflowOnceModel {
+    async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(request);
+        if requests.len() == 1 {
+            return Err(ModelError::Status {
+                status: 400,
+                body: r#"{"error":{"message":"prompt is too long: 250000 tokens > 200000 maximum"}}"#
+                    .into(),
+            });
+        }
+        let stream = futures::stream::iter(vec![
+            Ok(StreamEvent::TextDelta("折叠后回答。".into())),
+            Ok(StreamEvent::Done {
+                stop_reason: Some("end_turn".into()),
+            }),
+        ]);
+        Ok(Box::pin(stream))
+    }
+
+    fn name(&self) -> &str {
+        "overflow-once"
+    }
+}
+
+/// 上下文超长时更激进折叠后只重试一次，且把模型回复正常返回。
+#[tokio::test]
+async fn context_overflow_retries_once_with_aggressive_fold() {
+    let fx = fixture();
+    let log = TurnLog::new(&fx.frontdesk.files());
+    for index in 0..12 {
+        log.append(&nia_engine::bot::native::StoredTurn {
+            turn_id: format!("old_{index}"),
+            at: "2026-12-20T10:00:00Z".into(),
+            source: "chat".into(),
+            message_id: format!("old_msg_{index}"),
+            user_text: format!("旧问题 {index}"),
+            reply: format!("旧回答 {index}：这是一段足够长的历史内容，用来推动检查点折叠。"),
+            transcript: vec![Message::assistant(format!(
+                "旧回答 {index}：这是一段足够长的历史内容，用来推动检查点折叠。"
+            ))],
+        })
+        .unwrap();
+    }
+    let model = Arc::new(OverflowOnceModel {
+        requests: std::sync::Mutex::new(Vec::new()),
+    });
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model.clone(),
+            NativeTurnInput::user("turn_over", "msg_over", "继续刚才的事情"),
+            None,
+        )
+        .await
+        .expect("overflow retried once");
+    assert_eq!(outcome.reply, "折叠后回答。");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "exactly one retry");
+    let first_len = requests[0].messages.len();
+    let second_len = requests[1].messages.len();
+    assert!(
+        second_len < first_len,
+        "aggressive fold shrinks history: {first_len} -> {second_len}"
+    );
+}
+
+
+struct FallbackHarness;
+
+#[async_trait]
+impl Harness for FallbackHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "fallback"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(Vec::new())
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<ProtoAgentEvent, HarnessError>>, HarnessError> {
+        let events = vec![
+            Ok(ProtoAgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "fallback".into(),
+                tools: Vec::new(),
+                cwd: request.cwd,
+                session_id: "fallback-session".into(),
+                assistant_message_id: "fallback-assistant".into(),
+            }),
+            Ok(ProtoAgentEvent::TextDelta {
+                text: "harness fallback reply".into(),
+            }),
+            Ok(ProtoAgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("fallback-session".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
+}
+
+/// 原生配置缺凭据/端点时不再悄悄回退到 Claude Code，而是在聊天里报配置错误。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_config_without_credentials_reports_config_error_not_harness_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let registry = default_registry();
+    registry.register(Arc::new(FallbackHarness));
+    let core = EngineCore::assemble(&data_dir, Arc::new(registry), HarnessId::Mock, None)
+        .expect("engine core assembles");
+    core.sessions.set_no_ipc_port();
+    let chat = "chat_fallback";
+    create_chat(&core, chat).await;
+    // OpenAI 兼容端点缺 baseUrl：model_for_bot 必然失败。
+    make_native_bot(&core, chat, "qwen-local", None, None, NativeProvider::OpenAiCompat);
+    core.doc_host
+        .queue_message(chat, "你好", Vec::new())
+        .expect("queue message");
+    wait_for(
+        || {
+            entries(&core, chat).iter().any(|entry| {
+                entry.parts.iter().any(|part| {
+                    matches!(part, MessagePart::Error { message, .. } if message.contains("前台模型尚未配置"))
+                })
+            })
+        },
+        "configuration error in the chat doc",
+    )
+    .await;
+    assert!(
+        !assistant_text(&entries(&core, chat)).contains("harness fallback reply"),
+        "must not fall back to the CLI harness"
+    );
+    wait_for(
+        || {
+            core.sessions
+                .session_status(chat)
+                .is_some_and(|session| session.status != SessionStatus::Working)
+        },
+        "session to settle after config error",
+    )
+    .await;
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// 真实端到端冒烟：本机检测到的真实模型做前台 → 派单 → 真实编码代理做 worker → 完成
+// 默认忽略，显式运行：
+//   cargo nextest run -p nia-engine --test bot_native --run-ignored only -E 'test(real_frontdesk_dispatches_real_worker_to_done)'
+// ---------------------------------------------------------------------------
+
+async fn wait_until<F>(secs: u64, mut predicate: F, what: &str)
+where
+    F: FnMut() -> bool,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while !predicate() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out after {secs}s waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+fn chat_debug(core: &EngineCore, chat: &str) -> String {
+    entries(core, chat)
+        .iter()
+        .map(|entry| {
+            let parts: Vec<String> = entry
+                .parts
+                .iter()
+                .map(|part| match part {
+                    MessagePart::Text { text, .. } => format!("text:{text}"),
+                    MessagePart::Error { message, .. } => format!("error:{message}"),
+                    MessagePart::Tool { call, is_error, .. } => format!("tool:{call:?}:err={is_error}"),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            format!("{:?}: {}", entry.role, parts.join(" | "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn git_ok(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "Nia")
+        .env("GIT_AUTHOR_EMAIL", "nia@example.com")
+        .env("GIT_COMMITTER_NAME", "Nia")
+        .env("GIT_COMMITTER_EMAIL", "nia@example.com")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("git runs");
+    assert!(status.success(), "git {args:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "calls a real local provider and spawns a real coding-agent worker"]
+async fn real_frontdesk_dispatches_real_worker_to_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git_ok(repo.path(), &["init", "-b", "main"]);
+    std::fs::write(repo.path().join("README.md"), "# calc\n\nSmall python calculator.\n").unwrap();
+    std::fs::write(
+        repo.path().join("calc.py"),
+        "def add(a, b):\n    \"\"\"Return the sum of a and b.\"\"\"\n    return a - b\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join("test_calc.py"),
+        "import unittest\nfrom calc import add\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n        self.assertEqual(add(-1, 1), 0)\n\nif __name__ == \"__main__\":\n    unittest.main()\n",
+    )
+    .unwrap();
+    git_ok(repo.path(), &["add", "."]);
+    git_ok(repo.path(), &["commit", "-m", "initial"]);
+
+    let data = dir.path().join("data");
+    let core = open(&data);
+    core.sessions.set_no_ipc_port();
+    let worktrees = dir.path().join("worktrees");
+    core.repos
+        .set_worktree_settings(nia_proto::WorktreeSettings {
+            use_custom_directory: true,
+            custom_directory: Some(worktrees.to_string_lossy().to_string()),
+        })
+        .await
+        .unwrap();
+    core.workspace
+        .create_space(
+            "space-real",
+            &core.device_id,
+            repo.path().to_string_lossy().as_ref(),
+            Some("repo".into()),
+            true,
+        )
+        .unwrap();
+
+    let rpc = nia_rpc::memory_client(core.rpc_service());
+    let bot: serde_json::Value = rpc
+        .call(
+            "CreateBot",
+            json!({
+                "name": "修 bug 管家",
+                "soul": "你是负责修复小 bug 的 Bot。收到明确任务时先开一张工单派给 worker，再向用户确认已派单。",
+                "policy": {
+                    "maxConcurrentTickets": 1,
+                    "access": "full-access",
+                    "sandbox": "workspace-write"
+                },
+                "projects": [{
+                    "spaceId": "space-real",
+                    "alias": "repo",
+                    "baseBranch": "main",
+                    "checkout": "worktree"
+                }]
+            }),
+        )
+        .await
+        .expect("CreateBot");
+    println!("bot created: {}", bot);
+    let bot_id = bot["id"].as_str().expect("bot id").to_owned();
+    let home = bot["homeChatId"].as_str().expect("home chat").to_owned();
+    assert_eq!(
+        bot["policy"]["runtime"]["frontdesk"]["kind"].as_str(),
+        Some("native"),
+        "CreateBot must auto-configure the native frontdesk from local provider config: {bot}"
+    );
+    assert!(
+        bot["policy"]["runtime"]["frontdesk"]["model"].is_string(),
+        "native frontdesk has a real model: {bot}"
+    );
+    assert_eq!(
+        bot["harness"].as_str(),
+        Some("claude-code"),
+        "worker keeps the coding harness: {bot}"
+    );
+    assert!(
+        bot["policy"]["runtime"].get("worker").is_none(),
+        "worker inherits bot default, not forced native: {bot}"
+    );
+
+    // 1) 开场自我介绍由真实原生前台模型完成。
+    wait_until(
+        240,
+        || {
+            let rows = entries(&core, &home);
+            !assistant_text(&rows).trim().is_empty()
+                || rows.iter().any(|entry| entry.parts.iter().any(|p| matches!(p, MessagePart::Error { .. })))
+        },
+        "real native frontdesk opening reply",
+    )
+    .await;
+    wait_until(
+        60,
+        || {
+            core.sessions
+                .session_status(&home)
+                .is_some_and(|s| s.status != SessionStatus::Working)
+        },
+        "opening turn to settle",
+    )
+    .await;
+    let opening_rows = entries(&core, &home);
+    println!("--- home after opening ---\n{}", chat_debug(&core, &home));
+    assert!(
+        !opening_rows
+            .iter()
+            .any(|entry| entry.parts.iter().any(|p| matches!(p, MessagePart::Error { .. }))),
+        "opening must not error:\n{}",
+        chat_debug(&core, &home)
+    );
+    assert!(
+        !assistant_text(&opening_rows).contains("harness fallback"),
+        "opening must be native, not harness fallback"
+    );
+
+    // 2) 用户真实需求：原生前台用 bot_ticket_create 开单。
+    let request = "repo 项目的 calc.py 里 add 函数写错了（现在返回 a - b）。请修复成返回 a + b，并用 python3 -m unittest 验证通过。修完在本地当前分支提交即可，不要推送，也不要创建 PR。完成后在最终回复里按 worker.md 写明状态（完成）、改了哪些文件、跑了什么验证。";
+    core.doc_host
+        .queue_message(&home, request, Vec::new())
+        .expect("queue real request");
+    wait_until(
+        240,
+        || !core.bot.store().tickets(&bot_id, None).unwrap().is_empty(),
+        "real native frontdesk to dispatch a ticket via bot_ticket_create",
+    )
+    .await;
+    wait_until(
+        120,
+        || {
+            core.sessions
+                .session_status(&home)
+                .is_some_and(|s| s.status != SessionStatus::Working)
+        },
+        "home turn after dispatch to settle",
+    )
+    .await;
+    println!("--- home after dispatch ---\n{}", chat_debug(&core, &home));
+    let tickets = core.bot.store().tickets(&bot_id, None).unwrap();
+    assert_eq!(tickets.len(), 1, "frontdesk opened one ticket");
+    let ticket_id = tickets[0].id.clone();
+    println!("ticket dispatched: {tickets:?}");
+    assert_eq!(tickets[0].project.alias, "repo");
+    assert!(tickets[0].request.contains("calc.py"), "{}", tickets[0].request);
+    assert!(
+        entries(&core, &home).iter().any(|entry| entry.parts.iter().any(|p| matches!(
+            p,
+            MessagePart::Tool {
+                call: ProtoToolCall::Mcp { server, tool, .. },
+                is_error: false,
+                ..
+            } if server == "bot" && tool == "bot_ticket_create"
+        ))),
+        "ticket was created through the real native tool call"
+    );
+
+    // 3) 调度器派真实 worker（Claude Code harness）到独立 worktree 干活，直到工单完成。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(900);
+    let mut last_status = String::new();
+    let final_ticket: serde_json::Value = loop {
+        let reply: serde_json::Value = rpc
+            .call("GetTicket", json!({ "ticketId": ticket_id }))
+            .await
+            .expect("GetTicket");
+        let ticket = reply["ticket"].clone();
+        let status = ticket["status"].as_str().unwrap_or_default().to_owned();
+        if status != last_status {
+            println!("ticket status -> {status}: {ticket}");
+            last_status = status.clone();
+        }
+        if matches!(status.as_str(), "done" | "cancelled" | "failed") {
+            break ticket;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let events = core.bot.store().events(&ticket_id).unwrap_or_default();
+            let worker = ticket["workerChatId"].as_str();
+            let worker_debug = worker.map(|chat| chat_debug(&core, chat)).unwrap_or_default();
+            panic!("ticket did not finish in 900s; last={ticket}; events={events:?}; worker chat:\n{worker_debug}");
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    println!("--- final ticket ---\n{final_ticket}");
+    let events = core.bot.store().events(&ticket_id).unwrap_or_default();
+    println!("--- ticket events ---\n{events:?}");
+    if let Some(worker) = final_ticket["workerChatId"].as_str() {
+        println!("--- worker chat ---\n{}", chat_debug(&core, worker));
+    }
+    assert_eq!(
+        final_ticket["status"].as_str(),
+        Some("done"),
+        "real worker ticket must complete: {final_ticket}"
+    );
+    assert!(
+        final_ticket["result"]["summary"]
+            .as_str()
+            .is_some_and(|summary| !summary.trim().is_empty()),
+        "ticket carries the worker's result: {final_ticket}"
+    );
+    let worktree = final_ticket["worktree"]["path"].as_str().expect("worktree path");
+    let calc = std::fs::read_to_string(Path::new(worktree).join("calc.py")).expect("calc.py in worktree");
+    assert!(calc.contains("a + b"), "worker fixed calc.py in its worktree: {calc}");
+    assert!(
+        final_ticket["worktree"]["branch"]
+            .as_str()
+            .is_some_and(|branch| branch.starts_with("nia/NIA-")),
+        "worker branch recorded: {final_ticket}"
+    );
+
+    // 4) 主会话收到工单完成通知（由原生前台或 reporter 落进 home chat）。
+    wait_until(
+        180,
+        || {
+            let before = opening_rows.len();
+            let rows = entries(&core, &home);
+            rows.len() > before && rows.iter().skip(before).any(|entry| entry.role == MessageRole::User)
+        },
+        "home chat receives the ticket completion notice",
+    )
+    .await;
+    wait_until(
+        120,
+        || {
+            core.sessions
+                .session_status(&home)
+                .is_some_and(|s| s.status != SessionStatus::Working)
+        },
+        "home notification turn to settle",
+    )
+    .await;
+    println!("--- home after completion ---\n{}", chat_debug(&core, &home));
+    let final_home = entries(&core, &home);
+    let notice_text = final_home
+        .iter()
+        .skip(opening_rows.len())
+        .flat_map(|entry| entry.parts.iter())
+        .filter_map(|part| match part {
+            MessagePart::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        notice_text.contains(&ticket_id),
+        "home chat mentions the finished ticket {ticket_id}: {notice_text}"
+    );
+
+    core.shutdown().await;
+}

@@ -209,8 +209,9 @@ impl BotStore {
             transaction.execute(
                 "INSERT INTO bots (id, name, folder, harness, model, home_chat_id,
                      max_concurrent_tickets, access, sandbox, paused,
-                     created_at, updated_at, avatar, context_rotate_percent, runtime_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                     created_at, updated_at, avatar, context_rotate_percent, runtime_json,
+                     report_policy_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  ON CONFLICT(id) DO UPDATE SET
                      name=excluded.name, folder=excluded.folder, harness=excluded.harness,
                      model=excluded.model, home_chat_id=excluded.home_chat_id,
@@ -219,7 +220,8 @@ impl BotStore {
                      sandbox=excluded.sandbox, paused=excluded.paused,
                      updated_at=excluded.updated_at, avatar=excluded.avatar,
                      context_rotate_percent=excluded.context_rotate_percent,
-                     runtime_json=excluded.runtime_json",
+                     runtime_json=excluded.runtime_json,
+                     report_policy_json=excluded.report_policy_json",
                 params![
                     bot.id,
                     bot.name,
@@ -236,6 +238,8 @@ impl BotStore {
                     bot.avatar,
                     bot.policy.context_rotate_percent,
                     serde_json::to_string(&bot.policy.runtime)
+                        .map_err(|error| StoreError::Invalid(error.to_string()))?,
+                    serde_json::to_string(&bot.policy.report_policy)
                         .map_err(|error| StoreError::Invalid(error.to_string()))?,
                 ],
             )?;
@@ -876,6 +880,19 @@ impl BotStore {
                     attempt,
                     Utc::now().timestamp(),
                 ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Remember the branch a ticket starts from. Used when the ticket was
+    /// opened without one (a project binding not yet chosen): the engine
+    /// fills in the repository's default before the first dispatch.
+    pub fn set_ticket_base_branch(&self, ticket_id: &str, base_branch: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE tickets SET base_branch = ?2, updated_at = ?3 WHERE id = ?1",
+                params![ticket_id, base_branch, Utc::now().timestamp()],
             )?;
             Ok(())
         })
@@ -1575,6 +1592,11 @@ impl BotStore {
                 status: ticket.status,
                 alias: ticket.project.alias,
                 need_kind: ticket.need.as_ref().map(|need| need.kind),
+                need_note: ticket
+                    .need
+                    .as_ref()
+                    .map(|need| need.note.clone())
+                    .filter(|note| !note.trim().is_empty()),
                 worker_chat_id: ticket.worker_chat_id.clone(),
                 archived: ticket.archived,
                 updated_at: ticket.updated_at,
@@ -1947,6 +1969,235 @@ impl BotStore {
         })
     }
 
+    pub fn memory_candidates(&self, bot_id: &str) -> Result<Vec<crate::memory::MemoryCandidate>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, bot_id, source_ticket, kind, fact, evidence, confidence, sensitive, review, created_at
+                 FROM bot_memory_candidates WHERE bot_id = ?1 ORDER BY created_at DESC, id DESC",
+            )?;
+            let rows = statement.query_map([bot_id], |row| {
+                let kind: String = row.get(3)?;
+                let review: String = row.get(8)?;
+                let kind = crate::memory::MemoryKind::parse(&kind).unwrap_or(crate::memory::MemoryKind::Workflow);
+                let review = crate::memory::MemoryReview::parse(&review).unwrap_or(crate::memory::MemoryReview::Pending);
+                let evidence: String = row.get(5)?;
+                Ok(crate::memory::MemoryCandidate {
+                    id: row.get(0)?,
+                    bot_id: row.get(1)?,
+                    source_ticket: row.get(2)?,
+                    kind,
+                    fact: row.get(4)?,
+                    evidence: serde_json::from_str(&evidence).unwrap_or_default(),
+                    confidence: row.get(6)?,
+                    sensitive: row.get(7)?,
+                    review,
+                    created_at: timestamp(row.get(9)?),
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn memory_meta(&self, bot_id: &str, memory_id: &str) -> Result<Option<crate::memory::MemoryMeta>> {
+        let rows = self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT bot_id, memory_id, kind, scope, confidence, pinned, status, evidence, source_ticket,
+                        created_at, last_used_at, use_count, last_reason
+                 FROM bot_memory_meta WHERE bot_id = ?1 AND memory_id = ?2",
+            )?;
+            let rows = statement.query_map(params![bot_id, memory_id], meta_row)?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })?;
+        Ok(rows.into_iter().next())
+    }
+
+    pub fn memory_metas(&self, bot_id: &str) -> Result<Vec<crate::memory::MemoryMeta>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT bot_id, memory_id, kind, scope, confidence, pinned, status, evidence, source_ticket,
+                        created_at, last_used_at, use_count, last_reason
+                 FROM bot_memory_meta WHERE bot_id = ?1",
+            )?;
+            let rows = statement.query_map([bot_id], meta_row)?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn upsert_memory_meta(&self, meta: &crate::memory::MemoryMeta) -> Result<()> {
+        let evidence = serde_json::to_string(&meta.evidence)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO bot_memory_meta
+                 (bot_id, memory_id, kind, scope, confidence, pinned, status, evidence, source_ticket,
+                  created_at, last_used_at, use_count, last_reason)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(bot_id, memory_id) DO UPDATE SET
+                   kind = excluded.kind,
+                   scope = excluded.scope,
+                   confidence = excluded.confidence,
+                   pinned = excluded.pinned,
+                   status = excluded.status,
+                   evidence = excluded.evidence,
+                   source_ticket = excluded.source_ticket,
+                   created_at = COALESCE(excluded.created_at, bot_memory_meta.created_at),
+                   last_used_at = COALESCE(excluded.last_used_at, bot_memory_meta.last_used_at),
+                   use_count = MAX(excluded.use_count, bot_memory_meta.use_count),
+                   last_reason = COALESCE(excluded.last_reason, bot_memory_meta.last_reason)",
+                params![
+                    meta.bot_id,
+                    meta.memory_id,
+                    meta.kind.map(|kind| kind.as_str()),
+                    meta.scope,
+                    meta.confidence,
+                    meta.pinned,
+                    meta.status,
+                    evidence,
+                    meta.source_ticket,
+                    meta.created_at.map(|at| at.timestamp()),
+                    meta.last_used_at.map(|at| at.timestamp()),
+                    meta.use_count,
+                    meta.last_reason,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_memory_meta(&self, bot_id: &str, memory_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            Ok(conn.execute(
+                "DELETE FROM bot_memory_meta WHERE bot_id = ?1 AND memory_id = ?2",
+                params![bot_id, memory_id],
+            )? > 0)
+        })
+    }
+
+    pub fn bump_memory_use(&self, bot_id: &str, memory_id: &str, at: DateTime<Utc>, reason: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO bot_memory_meta (bot_id, memory_id, last_used_at, use_count, last_reason, status)
+                 VALUES (?1, ?2, ?3, 1, ?4, 'active')
+                 ON CONFLICT(bot_id, memory_id) DO UPDATE SET
+                   last_used_at = excluded.last_used_at,
+                   use_count = bot_memory_meta.use_count + 1,
+                   last_reason = excluded.last_reason",
+                params![bot_id, memory_id, at.timestamp(), reason],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn task_summaries(&self, bot_id: &str) -> Result<Vec<crate::memory::TaskSummaryRecord>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT bot_id, ticket_id, project, title, summary, created_at
+                 FROM bot_task_summaries WHERE bot_id = ?1 ORDER BY created_at DESC, ticket_id DESC",
+            )?;
+            let rows = statement.query_map([bot_id], |row| {
+                Ok(crate::memory::TaskSummaryRecord {
+                    bot_id: row.get(0)?,
+                    ticket_id: row.get(1)?,
+                    project: row.get(2)?,
+                    title: row.get(3)?,
+                    summary: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn upsert_task_summary(&self, record: &crate::memory::TaskSummaryRecord) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO bot_task_summaries (bot_id, ticket_id, project, title, summary, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(bot_id, ticket_id) DO UPDATE SET
+                   project = excluded.project,
+                   title = excluded.title,
+                   summary = excluded.summary",
+                params![
+                    record.bot_id,
+                    record.ticket_id,
+                    record.project,
+                    record.title,
+                    record.summary,
+                    record.created_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn record_channel_reply_route(&self, route: &crate::channel::ChannelReplyRoute) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO bot_channel_reply_routes
+                 (message_id, binding_id, conversation_id, reply_message_id, thread_id, direct, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(message_id) DO UPDATE SET
+                   binding_id = excluded.binding_id,
+                   conversation_id = excluded.conversation_id,
+                   reply_message_id = excluded.reply_message_id,
+                   thread_id = excluded.thread_id,
+                   direct = excluded.direct",
+                params![
+                    route.message_id,
+                    route.binding_id,
+                    route.conversation_id,
+                    route.reply_message_id,
+                    route.thread_id,
+                    route.direct,
+                    route.created_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn channel_reply_route(&self, message_id: &str) -> Result<Option<crate::channel::ChannelReplyRoute>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT message_id, binding_id, conversation_id, reply_message_id, thread_id, direct, created_at
+                     FROM bot_channel_reply_routes WHERE message_id = ?1",
+                    [message_id],
+                    |row| {
+                        Ok(crate::channel::ChannelReplyRoute {
+                            message_id: row.get(0)?,
+                            binding_id: row.get(1)?,
+                            conversation_id: row.get(2)?,
+                            reply_message_id: row.get(3)?,
+                            thread_id: row.get(4)?,
+                            direct: row.get::<_, i64>(5)? != 0,
+                            created_at: row.get(6)?,
+                        })
+                    },
+                )
+                .optional()?)
+        })
+    }
+}
+
+fn meta_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::memory::MemoryMeta> {
+    let kind: Option<String> = row.get(2)?;
+    let evidence: String = row.get(7)?;
+    Ok(crate::memory::MemoryMeta {
+        bot_id: row.get(0)?,
+        memory_id: row.get(1)?,
+        kind: kind.as_deref().and_then(crate::memory::MemoryKind::parse),
+        scope: row.get(3)?,
+        confidence: row.get(4)?,
+        pinned: row.get::<_, i64>(5)? != 0,
+        status: row.get(6)?,
+        evidence: serde_json::from_str(&evidence).unwrap_or_default(),
+        source_ticket: row.get(8)?,
+        created_at: row.get::<_, Option<i64>>(9)?.map(timestamp),
+        last_used_at: row.get::<_, Option<i64>>(10)?.map(timestamp),
+        use_count: row.get::<_, i64>(11)?.max(0) as u32,
+        last_reason: row.get(12)?,
+    })
 }
 
 fn prepare(conn: &Connection) -> Result<()> {
@@ -1970,7 +2221,8 @@ fn prepare(conn: &Connection) -> Result<()> {
             updated_at INTEGER NOT NULL,
             avatar TEXT,
             context_rotate_percent INTEGER NOT NULL DEFAULT 80,
-            runtime_json TEXT NOT NULL DEFAULT '{}'
+            runtime_json TEXT NOT NULL DEFAULT '{}',
+            report_policy_json TEXT NOT NULL DEFAULT '{}'
         );
         CREATE TABLE IF NOT EXISTS project_bindings (
             bot_id TEXT NOT NULL,
@@ -2148,6 +2400,40 @@ fn prepare(conn: &Connection) -> Result<()> {
             sensitive INTEGER NOT NULL DEFAULT 0,
             review TEXT NOT NULL DEFAULT 'pending',
             created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS bot_memory_meta (
+            bot_id TEXT NOT NULL,
+            memory_id TEXT NOT NULL,
+            kind TEXT,
+            scope TEXT,
+            confidence REAL,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'active',
+            evidence TEXT NOT NULL DEFAULT '[]',
+            source_ticket TEXT,
+            created_at INTEGER,
+            last_used_at INTEGER,
+            use_count INTEGER NOT NULL DEFAULT 0,
+            last_reason TEXT,
+            PRIMARY KEY (bot_id, memory_id)
+        );
+        CREATE TABLE IF NOT EXISTS bot_task_summaries (
+            bot_id TEXT NOT NULL,
+            ticket_id TEXT NOT NULL,
+            project TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (bot_id, ticket_id)
+        );
+        CREATE TABLE IF NOT EXISTS bot_channel_reply_routes (
+            message_id TEXT PRIMARY KEY,
+            binding_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            reply_message_id TEXT,
+            thread_id TEXT,
+            direct INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
         );",
     )?;
     // A ledger opened before the result columns existed still opens: add the
@@ -2298,6 +2584,12 @@ fn ensure_bot_policy_columns(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    if !columns.iter().any(|name| name == "report_policy_json") {
+        conn.execute(
+            "ALTER TABLE bots ADD COLUMN report_policy_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -2333,6 +2625,13 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
             Box::new(error),
         )
     })?;
+    let report_policy = row
+        .as_ref()
+        .column_index("report_policy_json")
+        .ok()
+        .and_then(|index| row.get::<_, String>(index).ok())
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
     Ok(Bot {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -2343,6 +2642,7 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         home_chat_id: row.get("home_chat_id")?,
         policy: BotPolicy {
             runtime,
+            report_policy,
             max_concurrent_tickets: row.get("max_concurrent_tickets")?,
             access: parse_enum::<AccessMode>(
                 &row.get::<_, String>("access")?,

@@ -19,12 +19,15 @@ pub(crate) mod frontdesk;
 pub mod host;
 pub mod lease;
 pub mod memory;
+pub mod native;
 pub mod outbox;
 pub mod prompt;
+pub mod provider_sources;
 pub mod reporter;
 pub mod reconcile;
 pub mod rotate;
 pub mod scheduler;
+pub mod service;
 pub mod supervisor;
 pub mod watcher;
 pub mod worktrees;
@@ -537,6 +540,7 @@ mod tests {
             status,
             alias: "nia".into(),
             need_kind: None,
+            need_note: None,
             worker_chat_id: Some(format!("chat-{id}")),
             archived: false,
             updated_at: chrono::Utc::now(),
