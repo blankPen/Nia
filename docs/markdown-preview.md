@@ -6,7 +6,7 @@ By default, HTTP(S) links open a new Browser tab in the file's conversation, fro
 
 The document is presented in a centered responsive column capped at 900px for readable line lengths. Code, tables and media share that column; images and Mermaid diagrams are centered at their natural size when narrower. On small panels the column fills the available width with Nia's standard gutters.
 
-Task lists use the existing GPUI base checkbox with Nia theme colors and icons. Toggling a task changes only its marker in the current editor buffer, preserving formatting and the normal change event, autosave and editor undo/redo history. Source byte ranges distinguish duplicate and nested tasks. An outdated preview cannot edit a newer buffer, and checkboxes are disabled without an editable document. Chat retains its existing task rendering.
+Task lists use the design system's checkbox (`apps/zgx/ui/ds/checkbox.luau`) with Nia theme colors and icons. Toggling a task changes only its marker in the current editor buffer, preserving formatting and the normal change event, autosave and editor undo/redo history. Source byte ranges distinguish duplicate and nested tasks. An outdated preview cannot edit a newer buffer, and checkboxes are disabled without an editable document. Chat retains its existing task rendering.
 
 Hovering a Markdown block exposes the same add-comment button used in diffs. The shared inline draft and comment cards appear below the block across the full preview panel width, with their location, input, text and actions aligned to the centered reading column. Each card retains its original file and line reference. Comments use the existing file-review staging, removal and editor anchors; they join the composer without modifying the Markdown. A paragraph, list, table or fence is one comment target, cited at its first source line. Existing notes on inner lines appear below their containing block. Cancel or Escape dismisses the draft. Truncated and non-editable previews cannot start comments, and stale preview offsets are rejected.
 
@@ -20,13 +20,13 @@ Source fences use the same interaction model as chat code blocks: long lines hav
 
 ## Mermaid engine decision
 
-The embedded engine is `mermaid-rs-renderer` **0.3.1**, MIT licensed, with default CLI/PNG features disabled. Its interface is isolated in `markdown/mermaid.rs`. Generated SVG is consumed by GPUI's existing SVG renderer.
+The embedded engine is `mermaid-rs-renderer` **0.3.1**, MIT licensed, with default CLI/PNG features disabled. On the desktop it is wrapped by `apps/zgx/src/mermaid.rs` and called from `apps/zgx/ui/ds/mermaid.luau`; generated SVG is drawn by zgx's own SVG renderer (`ui.svg`).
 
 The six fixtures under `scripts/fixtures/markdown-preview/` were rendered with this version and compared visually against official Mermaid **11.12.0**, with `securityLevel: strict` and `htmlLabels: false`, in headless Chrome. Flowcharts with subgraphs, sequence alternatives, classes and cardinalities, state transitions, ER attributes and Gantt dates retained their content. The corpus includes Spanish labels, long labels and explicit colors. Tests also cover `<br/>` labels and malformed source.
 
 The native layout is not pixel-identical to Mermaid.js. Sequence actors use rectangular boxes in the evaluated output; edge routing, spacing, state-loop labels and default styling differ. This corpus establishes support for these examples, not full Mermaid syntax parity. Unsupported or invalid input remains accessible as source with a diagnostic. Browser rendering was used only for development comparison and is not a product dependency.
 
-The adapter uses Nia's resolved theme/font. SVG preparation loads the same bundled Geist and Geist Mono faces as the interface and uses bundled Geist as a fallback for unavailable families, including virtual system font names. This prevents unresolved fonts from silently removing labels during text-to-path conversion. Unit tests rasterize the corpus through `gpui::SvgRenderer` in light and dark themes with both bundled families, including the prepared image path used by Files, and check deterministic output. Separate regression tests verify that text produces visible pixels with Geist Mono and unavailable font names. To retain SVG and prepared PNG artifacts while running that test, set `NIA_MERMAID_ARTIFACTS` to a local output directory.
+The wrapper takes the theme's colours as `ui.theme.get` gives them, draws with this machine's fonts, and converts text to outlines because zgx's SVG drawing has no fonts. Rendering runs on its own thread, one diagram at a time (the engine cannot be cancelled part way), and keeps finished pictures (and the lightbox plate PNG) on disk keyed by a hash of source and style, so a diagram seen before answers at once. Failures are remembered for the run. `apps/zgx/ui/tests/mermaid.test.luau` covers fence rendering, the source toggle, caching and theme changes.
 
 ## Limits and lifecycle
 
@@ -52,29 +52,28 @@ A diagram swap remeasures only the rows painting it and uses the same layout sig
 
 ## Implementation validation
 
-The implementation was checked on Linux with the following commands:
+The desktop implementation lives in `apps/zgx/ui/ds/markdown.luau`,
+`apps/zgx/ui/ds/markdown_edit.luau` (Markdown source editing),
+`apps/zgx/ui/ds/file_viewer.luau` (Files Preview/Source surface),
+`apps/zgx/ui/ds/mermaid.luau` + `apps/zgx/src/mermaid.rs` (diagrams), and the
+zgx host for SVG rasterization and file reads.
 
-| Command | Result |
-| --- | --- |
-| `cargo test --release --locked -p nia-ui --lib -- --test-threads=1` | 762 passed |
-| `cargo test --release --locked -p nia-engine --lib` | 161 passed |
-| `cargo test --release --locked -p nia-proto -p nia-rpc` | 47 passed, 1 previously ignored |
-| `cargo test --release --locked -p nia-engine --test workspace_files` | 3 passed |
-| `cargo test --release --locked -p nia-engine --test device_routing workspace_file_surface_proxies_over_the_relay` | 1 passed |
-| `cargo check --locked -p nia` | Passed |
+Run the focused Luau suites with:
 
-The UI tests cover unsaved content without extra saves, independent selection surfaces, pointer opening and Escape dismissal of the lightbox, obsolete work, media limits and image invalidation. The relay test runs two engines through a test relay and checks remote image reads and checkout identity. The Mermaid corpus produces twenty-four SVG and PNG pairs across light/dark themes and Geist/Geist Mono. Prepared ER (light) and sequence (light/dark) PNGs with Geist Mono were inspected visually after fixing font resolution. Regression tests first reproduced zero visible text pixels with Geist Mono and an unavailable family, then passed after the fix.
+```sh
+scripts/dev.sh ui 'markdown'
+scripts/dev.sh ui 'mermaid'
+scripts/dev.sh ui 'file viewer'
+```
 
-Formatting checks pass for all changed Rust files, and `git diff --check` passes. Repository-wide `cargo fmt --all -- --check` reports existing differences in unrelated files; those files were left unchanged. Full native application review on Linux/macOS, HiDPI interaction and a physical remote connection remain manual acceptance checks.
+They cover unsaved content without extra saves, independent selection surfaces,
+pointer opening and Escape dismissal of the lightbox, obsolete work, media
+limits, image invalidation, streaming fences, source toggles, theme changes and
+the lightbox. The engine-side workspace image reads and checkout identity are
+covered by `cargo test -p nia-engine --test workspace_files --test device_routing`.
 
-### Browser link follow-up
-
-The file preview's session Browser routing was checked on Linux with `cargo test -p nia-ui -- --test-threads=1` (918 passed), `cargo build -p nia`, Rustfmt for changed modules, and `git diff --check`. New tests cover the preview-to-Files event, source-session ownership, complete destinations and clipboard content, rejected URLs, mail handling, preview suspension, and the Shell subscriptions for both Files and standalone file tabs. The first parallel suite run failed the existing `active_reply_text_selection_survives_streaming_and_completion` test; it passed in isolation and in the complete sequential run. This follow-up did not repeat native visual verification on Linux or macOS.
-
-### Mermaid in chat follow-up
-
-Chat Mermaid rendering was checked on Linux with `cargo test -p nia-ui --lib -- --test-threads=1` (1528 passed), `cargo check -p nia`, Rustfmt for changed modules and `git diff --check`. Cache unit tests cover single queueing per source, row tracking, dropping requests that scrolled away, theme invalidation of retained and in-flight results, eviction ordering that spares recently painted diagrams, and source toggles following their rows. Transcript tests stream a fence token by token and verify that the tail starts no render. They also verify that the following block renders it once, that the row height changes and the toggle restores the source, and that completion keeps the diagram and toggle. Other transcript tests check that a pinned overflowing stream stays at the bottom through the swap and further streaming. They also check that rendering a completed tail neither moves the own-turn prompt nor opens blank space below the runway, and that the diagram lightbox opens and releases its raster. In one parallel suite run, the existing `markdown_drag_tracks_each_table_column_and_wrapped_cell` and `rendered_truncation_resizes_and_selects_the_original_url` tests failed. Both passed in isolation and in the complete sequential run. Native visual verification on Linux or macOS was not performed.
-
-### Diagram style follow-up
-
-The Nia diagram style was checked with `cargo test -p nia-ui --lib -- --test-threads=1` (1531 passed), Rustfmt for changed modules and Clippy, which reports no new warnings in changed code. New unit tests cover the transparent canvas, rounded node corners, accent-tinted default decisions alongside an explicitly styled one that keeps its colors, themed Gantt gridlines, and diagram type detection past front matter and comments. The six-fixture corpus was rendered with `NIA_MERMAID_ARTIFACTS` in light, dark and Geist Mono variants. It was composited onto the fence body color at the chat column size and inspected visually. Native visual verification in the running application was not performed.
+The Mermaid corpus under `scripts/fixtures/markdown-preview/` is still the
+reference set for rendering checks; the six fixtures were compared against
+official Mermaid **11.12.0** when the engine wrapper was written. Native
+application review on Linux/macOS/HiDPI and a physical remote connection remain
+manual acceptance checks.

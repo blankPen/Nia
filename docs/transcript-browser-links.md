@@ -16,41 +16,22 @@ macOS uses its integrated WebKit browser. Linux uses WebKitGTK and requires the 
 
 ## Reproducible validation
 
-The fixture uses synthetic chat data, temporary app storage, and a local HTTP server. Its Markdown corpus includes short and long URLs, misleading labels, rejected destinations, Unicode, and tables:
-
-- [Fixture Markdown](../crates/ui/examples/browser-fixture/transcript-links.md)
-- [Native scenario](../crates/ui/examples/browser-fixture/transcript_links.rs)
-
-```sh
-cargo test -p nia-ui
-cargo build -p nia
-cargo build -p nia-ui --example browser-fixture --features browser-fixture
-NIA_TRANSCRIPT_LINK_FIXTURE_ONLY=1 \
-  BROWSER_FIXTURE_BINARY=target/debug/examples/browser-fixture \
-  scripts/test-linux-browser.sh /tmp/nia-transcript-links
-```
-
-If FFmpeg lacks `libx264`, add `BROWSER_FIXTURE_VIDEO_CODEC=mpeg4` to the runner environment.
-
-The Linux runner exercises X11 and nested Wayland with native pointer input. It captures hover disclosure, focus disclosure over a live Browser, the context menu, and successful navigation; it also checks complete clipboard content, independent tabs, and native visibility after closing. Unit and rendered tests cover external routing without launching the system browser, stale sessions, rejected destinations, keyboard navigation, selection drags, Unicode, resizing, tables, and streaming offset maps.
-
-On macOS, build the same example and run it with the release application's Info.plist:
+The desktop implementation lives in `apps/zgx/ui/screens/chat/chat_links.luau`,
+`file_links.luau`, `link_chips.luau`, `link_menu.luau` and
+`apps/zgx/ui/ds/transcript.luau`; the embedded browser is
+`apps/zgx/ui/screens/panel/browser.luau` over zgx-desktop's webview (WebKit on
+macOS/Linux, WebView2 on Windows).
 
 ```sh
-NIA_TRANSCRIPT_LINK_FIXTURE_ONLY=1 \
-  scripts/run-macos-browser-fixture.sh target/debug/examples/browser-fixture \
-  /tmp/nia-transcript-links-macos
+scripts/dev.sh ui 'markdown links'
+scripts/dev.sh ui 'links'
+scripts/dev.sh ui 'browser'
 ```
 
-Native runtime-failure validation can be run on Linux by placing an empty `libwebkit2gtk-4.1.so.0` in a temporary directory, setting `LD_LIBRARY_PATH` to that directory, and setting `NIA_LINK_FIXTURE_MISSING_RUNTIME=1` for the fixture. This simulates the dynamic loader's failure without changing installed packages. The main application must remain usable and expose the error and external-browser control.
-
-## Validation recorded for this change
-
-- `cargo test -p nia-ui`: 916 tests passed, plus doc tests.
-- `cargo build -p nia`: passed.
-- `cargo check -p nia`: passed.
-- Rustfmt checks passed for the modified library modules and the new native scenario; shell syntax and whitespace checks passed. The existing browser fixture's formatting was preserved.
-- Linux X11: native input, clipboard, navigation, tab ownership/close, and visual disclosure over WebKitGTK verified.
-- Linux Wayland: native pointer, clipboard, keyboard actions, navigation, and tab close assertions passed in nested Weston. Captures did not reliably reflect updated frames, including with software Vulkan and an explicit frame request; visual verification of Wayland overlays remains outstanding.
-- Missing WebKitGTK: the simulated loader failure passed on X11 and Wayland; X11 captures show the runtime error and the external-open control.
-- macOS: unavailable in this environment; the native scenario and runner are provided, but macOS visual verification remains outstanding.
+`markdown_links.test.luau`, `chat_links.test.luau` and
+`browser_in_place.test.luau` / `browser_settings.test.luau` /
+`browser_load_error.test.luau` cover link detection, file-path and line forms,
+opening web links in Nia or the system browser, the link context menu,
+clipboard content, rejected destinations, keyboard activation, selected-pane
+ownership and tab switching. Native pointer feel and platform webview rendering
+remain manual checks on macOS, Linux and Windows.

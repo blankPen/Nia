@@ -1,5 +1,9 @@
 # Loro Rust Ecosystem (as of 2026-07-19)
 
+> **Note (2026-12-25):** a snapshot of the July 2026 ecosystem. The workspace
+> now pins `loro = "1.17"` and `loro-protocol = "0.3"` in `Cargo.toml`; check
+> current crates.io documentation before relying on API details below.
+
 ## Versions
 - Rust crate `loro` = 1.13.7 (2026-07-15); npm `loro-crdt` = 1.13.7 — lockstep releases from one
   monorepo; SAME binary format, stabilized at 1.0 ("no breaking changes"). Rust <-> JS interop

@@ -62,7 +62,7 @@ Validation:
 cargo test -p nia-harness --features native-fixture
 cargo test -p nia-engine --lib --test misc --test acp_lifecycle --test message_queue --test e2e
 cargo test -p nia-harness --test pi_live -- --ignored --nocapture
-cargo check -p nia-ui --tests
+scripts/dev.sh zgx-check-test
 cargo build -p nia-mobile --features bindgen
 ```
 

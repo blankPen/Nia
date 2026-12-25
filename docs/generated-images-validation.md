@@ -26,10 +26,8 @@ cargo test -p nia-proto -p nia-doc
 cargo test -p nia-engine generated_image
 cargo test -p nia-engine --test e2e --test device_routing --test workspace_sync
 cargo test -p nia-harness codex
-cargo test -p nia-harness --test codex
-cargo test -p nia-ui transcript
-cargo test -p nia-ui attachments
-cd edge && npm test
+scripts/dev.sh ui 'reply images'
+scripts/dev.sh ui 'tool pictures'
 ```
 
 The engine fixture covers repeated completions, restart-style Loro export/import,
@@ -39,12 +37,14 @@ source replacement during copying, atomic cleanup and idempotent destinations.
 The two-device routing test reads the imported file locally and via the relay,
 and verifies that the original source cannot be read remotely.
 
-`crates/ui/tests/fixtures/generated-images.json` supplies loaded, loading and
-unavailable entries. Transcript tests cover their rows, copy/timestamps, owner
-and metadata corrections, cache reuse, retry scheduling, and clicking through to
-the lightbox with Escape restoring focus. The chunk-reader test verifies the
-RPC target, MIME validation and dimension limits. These are structural and
-interaction checks; they are not visual snapshot approval.
+On the desktop, `apps/zgx/ui/ds/reply_picture.luau` draws generated and reply
+images, and `apps/zgx/ui/reply_images_fixture.luau` /
+`apps/zgx/ui/tool_pictures_fixture.luau` supply loaded, loading and unavailable
+entries. `reply_images.test.luau`, `tool_pictures.test.luau` and
+`markdown_pictures.test.luau` cover their rows, owner and metadata corrections,
+cache reuse, retry scheduling, and clicking through to the lightbox with Escape
+restoring focus. These are structural and interaction checks; they are not
+visual snapshot approval.
 
 ## Optional real-provider smoke (consumes quota)
 
@@ -79,27 +79,13 @@ For the generated turn, inspect the profile journal/document for the uploads
 reference and absence of the original Codex path, inline `result`, data URLs or
 image Base64. Other user-authored content may legitimately contain those strings.
 
-## Implementation validation (2026-09-14)
+## Implementation validation
 
-- Proto/document, generated-image engine tests, e2e/device routing, Codex fake
-  integration, transcript and attachment tests pass. Edge's 54 unit/workerd
-  tests and TypeScript typecheck pass.
-- The workspace run passed 1,826 tests (21 intentionally ignored) with
-  `--skip online_runtime_shutdown_stops_edge_workers_and_retires_the_graph`.
-  The unfiltered run and an isolated retry failed that shutdown assertion;
-  the same failure was reproduced three times using a test binary built from
-  the original `1ab04195` checkout. No shutdown behavior was changed here.
-- `cargo fmt --all -- --check` reports pre-existing formatting differences in
-  10 files; each affected file also fails formatting in the original checkout.
-- Strict `cargo clippy --workspace --all-targets -- -D warnings` stops on
-  pre-existing `nia-theme` lints. A full run with `--cap-lints warn` completes
-  and preserves the existing warnings for review.
-
-The full workspace command used to continue past the confirmed baseline failure:
-
-```sh
-cargo test --workspace -- --skip online_runtime_shutdown_stops_edge_workers_and_retires_the_graph
-```
+The engine-side import and journal behavior is covered by the focused commands
+above. The desktop rendering and cache checks live in the zgx Luau suites
+listed under Automated checks. The original implementation was validated on the
+retired GPUI desktop and Cloudflare edge; those validation records no longer
+describe this tree, and the zgx suites above are the current evidence.
 
 ## iOS client
 
@@ -142,8 +128,8 @@ and dark appearances and a portrait image whose displayed height reaches the cap
 
 ## Desktop security regressions
 
-`cargo test --locked -p nia-ui --lib generated_image -- --test-threads=1`
-includes policy/alias/load-claim isolation, MIME corrections, actual format
-validation, static-frame downsampling, and a 100-image cache-history budget test.
-Existing transcript tests verify that generated history is not protected from
-eviction, while ordinary user attachment protection remains unchanged.
+The chunk reader (`ReadAttachmentChunk` / `ReadChatImageChunk`) rejects
+malformed targets, mismatched MIME types, oversized payloads and dimension
+limits in the engine tests above. The zgx tests cover the rendered rows, cache
+reuse and retry behavior; generated history is not shielded from eviction while
+ordinary user attachment protection remains unchanged.

@@ -9,13 +9,11 @@ Reasoning contributes another 853 bytes. The production transcript's part
 separators bring the combined short reply to 52,624 bytes.
 
 Use `NIA_REPLAY_REPEAT=10 NIA_REPLAY_DELAY_MS=8` for the synthetic long
-workload. See [the profiling report](../../docs/performance-resource-usage.md)
-for build settings, commands and measured results.
+workload.
 
 `runway-short-stream.jsonl` is a synthetic short reply in 24-character chunks.
-It keeps the own-send runway active through completion. Use a 400 ms replay
-delay for the [runway performance comparison](../../docs/performance-runway-scroll.md).
+Use a 400 ms replay delay to keep the own-send runway active through completion.
 
 `transcript-selection-stream.jsonl` is a synthetic short reply in six-character
 chunks. A 1200 ms replay delay leaves time to expand/collapse a long prompt and
-select live text. See the [native regression recordings](../../docs/transcript-selection-regressions.md).
+select live text.

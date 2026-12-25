@@ -1,5 +1,10 @@
 # Memory plan — bounded RSS without touching feel
 
+> **Historical note:** written 2026-08-03 for the retired GPUI desktop. It is
+> kept mainly as the rationale for the `mimalloc` pin in `Cargo.toml`; paths
+> such as `crates/ui` and GPUI framing no longer describe the tree. Current
+> desktop memory work is the zgx app (`apps/zgx`) and engine measurements.
+
 Written 2026-08-03 after a full-codebase audit plus empirical benchmarks (below).
 Problem: Activity Monitor shows Nia at 450–600MB on viewer-only laptops and
 >1GB after heavy use. Target: ~150–250MB steady-state, flat over a workday.

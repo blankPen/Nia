@@ -1,7 +1,9 @@
 # Nia 快捷键重构方案（t3code 式上下文快捷键）
 
 > 配套文档：`shortcuts-inventory.md`（现状全量清单）。
-> 状态：**草案**，等拍板。文中带 ❓ 的是需要人决定的地方。
+> 状态：**方案已落地（阶段 0/1）**，实现见 `apps/zgx/ui/screens/shell/keymap.luau` 与
+> `apps/zgx/ui/screens/settings/`（快捷键页）。文中带 ❓ 的条目是当时待拍板的取舍，
+> 现状与剩余问题见 `shortcuts-inventory.md` 顶部的状态说明。
 
 ---
 

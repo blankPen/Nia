@@ -1,5 +1,11 @@
 # Sync capacity calibration after the scheduler audit
 
+> **Status (2026-12-25):** the recommendation below still matches the engine's
+> current admission cap (`ACTIVE_SYNC_CAP = 28` in
+> `crates/engine/src/doc_host.rs`). Cloudflare edge/workerd and `nia-ui`
+> mentions in the historical validation notes refer to the retired GPUI/edge
+> stack; the transport is now `relay/`.
+
 Status: the working branch now applies **28 clients per profile and 32 process-wide chat sockets**, retaining four dials, eight HTTP requests and 50 ms dial spacing. The measurements below predate active-writer rotation and recommend a workload of **20 independent main agent chats plus eight additional viewed chats**. They do not measure 20 main agents plus arbitrary subagent trees.
 
 The target is for the whole desktop process, not 20 agents per profile. The client cap is not an agent-launch limiter: exceeding the recommended agent count can still exhaust resources before sync admission can protect the process.
@@ -51,4 +57,4 @@ A live subagent transcript requests its own client even when its panel is closed
 
 ## Baseline validation before rotation
 
-Before the rotation change, restoring the original 12/24/4/8 limits gave 423 passing selected tests with the normal parallel test runner: 275 engine unit tests (including 15 sync lifecycle cases), 55 engine integration tests, 65 sync tests, 15 RPC tests and 13 MCP tests. Five tests requiring external/private fixtures remained ignored. The engine integration set covers chat2 creation races, device routing, local profiles, queues, restart/resume, publication, transcript salvage and the 1,000-job regression under RLIMIT_NOFILE=256. `cargo check --locked -p nia-ui`, formatting checks on changed Rust files and `git diff --check` also passed. These are historical results for the measured baseline, not measurements of the new rotation policy.
+Before the rotation change, restoring the original 12/24/4/8 limits gave 423 passing selected tests with the normal parallel test runner: 275 engine unit tests (including 15 sync lifecycle cases), 55 engine integration tests, 65 sync tests, 15 RPC tests and 13 MCP tests. Five tests requiring external/private fixtures remained ignored. The engine integration set covers chat2 creation races, device routing, local profiles, queues, restart/resume, publication, transcript salvage and the 1,000-job regression under RLIMIT_NOFILE=256. `cargo check -p nia`, formatting checks on changed Rust files and `git diff --check` also passed. These are historical results for the measured baseline, not measurements of the new rotation policy.

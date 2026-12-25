@@ -12,8 +12,10 @@ and session-only cookies are not converted into persistent cookies.
 | Restart Nia | Reopens persistent data | Loses temporary data |
 | Switch Nia profile | Opens a separate store; returning recovers saved data | Opens a separate temporary store |
 
-Windows opens links in the default external browser. Its profile and cookie
-settings control persistence; Nia does not embed WebView2.
+On Windows the embedded browser uses WebView2 in the zgx window
+(`ui.webview`, enabled in zgx-desktop); WebView2's user-data folder provides
+the same per-profile persistence. Platforms where no embedded webview is
+available fall back to opening links in the default external browser.
 
 ## Identity and storage
 
@@ -69,62 +71,25 @@ not put unrelated accounts in the single default store.
 References: [WebKit profile APIs](https://webkit.org/blog/14423/building-profiles-with-new-webkit-api/),
 [WebKitGTK cookie persistence](https://webkitgtk.org/reference/webkit2gtk/stable/method.CookieManager.set_persistent_storage.html).
 
-## Validation
+## Current implementation and validation
 
-Run the browser unit and shell regression tests:
-
-```sh
-cargo test --locked -p nia-ui --lib browser --features browser-fixture -- --test-threads=1
-```
-
-The Linux startup regressions use Python 3 to gate a synthetic helper. They
-check that two windows remain responsive, the latest address wins, startup
-errors are delivered asynchronously, and closing a pending tab cancels its
-attachment. These tests do not need a display.
-
-On Linux, exercise the real helper lifecycle and shared process registry:
+The embedded browser on the desktop is zgx-desktop's webview (`ui.webview`),
+used by `apps/zgx/ui/screens/panel/browser.luau`; its settings, per-account
+cookie profile and history live in `apps/zgx/ui/screens/panel/browser_data.luau`
+and `apps/zgx/ui/screens/settings/browser.luau`. The per-platform website-data
+store is owned by the platform webview (WebKit on macOS/Linux, WebView2 on
+Windows) rather than by Nia's engine.
 
 ```sh
-xvfb-run -a cargo test --locked -p nia-ui --lib profile_contexts_share_a_live_helper -- --ignored --test-threads=1
+scripts/dev.sh ui 'browser'
+scripts/dev.sh ui 'browser settings'
 ```
 
-Build the existing native shell fixture:
-
-```sh
-cargo build --locked -p nia-ui --example browser-fixture --features browser-fixture
-```
-
-Then, in a logged-in macOS 14+ desktop session:
-
-```sh
-python3 scripts/test-browser-storage.py --fixture target/debug/examples/browser-fixture
-```
-
-Or on Linux with an X display (Xvfb is sufficient):
-
-```sh
-xvfb-run -a python3 scripts/test-browser-storage.py --fixture target/debug/examples/browser-fixture
-```
-
-The driver runs a loopback-only site and independent application launches with
-temporary profiles. It checks persistent and HttpOnly cookies, cookie expiry
-and deletion, localStorage, IndexedDB, closing/reopening the last tab, switching
-profiles with live pages, and returning to the first profile. macOS runs use
-the release Info.plist through the existing fixture bundle wrapper, and remove
-their named WebKit stores afterward.
-
-For a faster Linux storage check without building the UI:
-
-```sh
-cc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter \
-  crates/ui/src/browser/linux/helper.c -o /tmp/nia-webkit-storage \
-  $(pkg-config --cflags --libs webkit2gtk-4.1 json-glib-1.0)
-xvfb-run -a python3 scripts/test-browser-storage.py --helper /tmp/nia-webkit-storage
-```
-
-This additionally checks profile locking, independent concurrent profiles,
-invalid storage paths, and cookie file permissions. It does not exercise the
-Rust shell. UI CI runs the native fixture on Linux and macOS.
+The Luau suites cover tab/profile ownership, switching profiles with live
+pages, login persistence settings, download handling and webview load errors.
+A manual check should sign in on a loopback/local site, close all tabs, restart
+the app, revisit the site, switch profiles and return, on each desktop platform
+(macOS 14+, Linux with WebKitGTK, Windows with WebView2).
 
 The tests use synthetic tokens, not personal accounts. A manual GitHub/mail
 check should sign in, close all tabs, restart Nia, revisit the site, switch
