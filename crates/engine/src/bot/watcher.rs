@@ -470,9 +470,18 @@ fn apply_event(
                                     tracing::info!(target: "nia::bot", %ticket_id, reason, "watch: before-delivery blocked completion");
                                 }
                                 let failure = format!("before-delivery 检查失败：{reason}");
-                                let _ = crate::bot::dispatch::note_failure(deps, ticket_id, &failure);
+                                // Keep the worker session and worktree on the
+                                // ticket: the retry continues in this same
+                                // worker instead of starting a new one.
+                                let _ = crate::bot::dispatch::note_delivery_failure(
+                                    deps, ticket_id, &failure,
+                                );
                                 crate::bot::reporter::report_failure(deps, ticket_id, chat_id, &failure);
                                 let _ = store.end_dispatch(attempt_key, nia_bot::DISPATCH_FINISHED);
+                                let deps = deps.clone();
+                                tokio::spawn(async move {
+                                    crate::bot::scheduler::dispatch_queued(&deps).await;
+                                });
                                 return Watched::Finished;
                             }
                             // An open PR is a delivery workflow even when an
