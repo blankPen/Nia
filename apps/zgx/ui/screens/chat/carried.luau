@@ -92,7 +92,7 @@ function M.pack(chips: { any }, typed: string, text: string): Pack
 			local name = M.mention_name(item) or item.name
 			table.insert(p.attachments, { kind = if item.kind == "appshot" then "image" else item.kind, path = item.path, name = name, rel = item.rel, on_host = item.on_host })
 		elseif item.kind == "annotation" and item.quote then
-			table.insert(p.quotes, { text = item.quote, who = item.name, from = item.from })
+			table.insert(p.quotes, { text = item.quote, who = item.who or item.name, from = item.from })
 		elseif item.kind == "annotation" and item.annotation then
 			table.insert(p.picks, item)
 		elseif item.kind == "text" and item.text then
@@ -132,7 +132,7 @@ function M.label(item: any): string?
 	if item.kind == "comment" then
 		return Comments.place(item)
 	elseif item.kind == "annotation" and item.quote then
-		return Quote.where({ text = item.quote, who = item.name, from = item.from })
+		return Quote.where({ text = item.quote, who = item.who or item.name, from = item.from })
 	elseif item.kind == "annotation" and item.annotation then
 		return Annotation.label(item.annotation.index or item.index or 0)
 	elseif item.kind == "text" then
@@ -219,7 +219,7 @@ function M.shown(p: Pack): { any }
 	-- And each passage it carries, as a chip (as the host's copy shows
 	-- them: chat.rs `split_quotes`).
 	for _, q in p.quotes do
-		table.insert(out, { kind = "file", icon = "cursor", name = Quote.where(q), meta = Quote.excerpt(q.text) })
+		table.insert(out, { kind = "file", icon = "cursor", name = Quote.excerpt(q.text), meta = Quote.where(q) })
 	end
 	-- And each element picked on a page (chat.rs `split_annotations`).
 	for _, chip in Annotation.shown(p.picks) do

@@ -514,24 +514,12 @@ function M.lay(d: { text: string, atoms: { ComposerAtoms.AtomEntry }?, cargo: { 
 	M.focus:add(1)
 end
 
--- A passage of the transcript, quoted into the draft (its line marks it)
--- or carried as a chip.
-function M.mention(q: Quote.Quote)
-	local line = Quote.line(q)
-	local quotes = table.clone(M.quotes:peek())
-	quotes[line] = q.text
-	ui.batch(function()
-		M.quotes:set(quotes)
-		M.text:set(Quote.add(M.text:peek(), line))
-	end)
-	M.focus:add(1)
-end
-
+-- A passage of the transcript, quoted into the draft as a chip.
 function M.attach_quote(q: Quote.Quote, key: string?)
 	-- The same passage twice (attached again, or its menu and its bar both
 	-- taken) is one chip.
 	for _, item in M.peek_cargo(key) do
-		if item.kind == "annotation" and item.quote and Quote.same({ text = item.quote, who = item.name, from = item.from }, q) then
+		if item.kind == "annotation" and item.quote and Quote.same({ text = item.quote, who = item.who or item.name, from = item.from }, q) then
 			if key == nil then
 				M.focus:add(1)
 			end

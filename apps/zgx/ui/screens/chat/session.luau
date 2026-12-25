@@ -501,7 +501,6 @@ local function Session(id: Id?): Node
 						compact = function(): boolean
 							return prefs.compact_transcript:get()
 						end,
-						on_mention = shared.mention,
 						chat_of = shared.chat_of,
 						open_sender = function(chat: string, title: string)
 							local s = which()

@@ -4278,8 +4278,8 @@ fn split_block(words: &str, header: &str) -> (String, Vec<(String, String)>) {
     (head, pairs)
 }
 
-/// A passage's chip on the sent message (as the composer showed it): where
-/// it was said, its words on one line, cut at a word.
+/// A passage's chip on the sent message (as the composer showed it): its
+/// words on one line, cut at a word, over where it was said.
 fn quote_chip(place: &str, body: &str) -> Value {
     let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let excerpt = if line.chars().count() <= 72 {
@@ -4294,8 +4294,8 @@ fn quote_chip(place: &str, body: &str) -> Value {
     Value::record([
         ("kind", Value::from("file")),
         ("icon", Value::from("cursor")),
-        ("name", Value::from(place)),
-        ("meta", Value::from(excerpt.as_str())),
+        ("name", Value::from(excerpt.as_str())),
+        ("meta", Value::from(place)),
     ])
 }
 
@@ -8383,8 +8383,9 @@ mod tests {
                 _ => String::new(),
             })
             .collect();
-        assert_eq!(names, vec!["shot.png", "GPT-5.5, Sep 8, 1:43 PM", "You"]);
-        assert!(matches!(chips[1].field("meta"), Some(Value::Str(s)) if s.as_ref() == "Layout dominates. Paint is second."));
+        assert_eq!(names, vec!["shot.png", "Layout dominates. Paint is second.", "hi"]);
+        assert!(matches!(chips[1].field("meta"), Some(Value::Str(s)) if s.as_ref() == "GPT-5.5, Sep 8, 1:43 PM"));
+        assert!(matches!(chips[2].field("meta"), Some(Value::Str(s)) if s.as_ref() == "You"));
         // A prompt only quoting (no words of its own), and one quoting the
         // header mid-text, untouched.
         let (words, quotes) = split_quotes("Selected from this conversation:\n- You: hi");
