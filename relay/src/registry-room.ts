@@ -9,7 +9,7 @@
 //   identity fields it sends.
 
 import type { DatabaseSync } from "node:sqlite";
-import { applyOp, digestRows, digestRowsPublic, validateOp, type Op, type Row } from "./registry-core.ts";
+import { applyOp, digestRowsPublic, validateOp, type Op, type Row } from "./registry-core.ts";
 import type { WebSocket } from "./ws.ts";
 
 /** One push carries a transactionally-applied batch of ops. */
@@ -285,10 +285,8 @@ export class RegistryHub {
   /// Whole-table digest per group, valid for one `seq`. Probes are frequent
   /// (60 s) and the table can hold thousands of rows; hashing it again for
   /// every probe would grow with the user's session count for no new truth.
+  /// Private field values are excluded (see `digestRowsPublic`).
   private readonly digests = new Map<string, { seq: number; digest: string }>();
-  /** Same as `digests`, but with private field values excluded — the digest a
-   *  plaintext-replica client can agree on (see `digestRowsPublic`). */
-  private readonly publicDigests = new Map<string, { seq: number; digest: string }>();
 
   constructor(db: DatabaseSync) {
     this.db = db;
@@ -304,29 +302,19 @@ export class RegistryHub {
     return this.presence.get(groupId) ?? new Map();
   }
 
-  digest(groupId: string, store: RegistryStore): string {
-    const seq = store.seq();
-    const cached = this.digests.get(groupId);
-    if (cached?.seq === seq) return cached.digest;
-    const digest = digestRows(store.rowsSince(0));
-    this.digests.set(groupId, { seq, digest });
-    return digest;
-  }
-
   /** The digest computed without private field values; `digestV2`. */
   digestPublic(groupId: string, store: RegistryStore): string {
     const seq = store.seq();
-    const cached = this.publicDigests.get(groupId);
+    const cached = this.digests.get(groupId);
     if (cached?.seq === seq) return cached.digest;
     const digest = digestRowsPublic(store.rowsSince(0));
-    this.publicDigests.set(groupId, { seq, digest });
+    this.digests.set(groupId, { seq, digest });
     return digest;
   }
 
   /** The table moved: the next state/probe must hash it again. */
   invalidateDigest(groupId: string): void {
     this.digests.delete(groupId);
-    this.publicDigests.delete(groupId);
   }
 
   attach(groupId: string, socket: WebSocket): void {
@@ -409,7 +397,6 @@ export class RegistryHub {
         // The digest covers the WHOLE table, not the delta: it is the only
         // cheap way for a client to notice that its cursor and the room's
         // content disagree without shipping every row again.
-        const digest = this.digest(groupId, store);
         const digestV2 = this.digestPublic(groupId, store);
         const allRows = full ? store.rowsSince(0) : [];
         const rows = full ? allRows : store.rowsSince(cursor ?? 0);
@@ -419,7 +406,6 @@ export class RegistryHub {
             seq,
             full,
             gcFloor,
-            digest,
             digestV2,
             rows,
             presence: Object.fromEntries(this.presence.get(groupId) ?? new Map()),
@@ -471,7 +457,6 @@ export class RegistryHub {
           JSON.stringify({
             t: "probe-ok",
             seq: store.seq(),
-            digest: this.digest(groupId, store),
             digestV2: this.digestPublic(groupId, store),
           }),
         );

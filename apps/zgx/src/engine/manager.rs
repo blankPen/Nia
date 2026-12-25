@@ -543,7 +543,7 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     command
         .env("NIA_DATA_DIR", &config.data_dir)
         .env("NIA_IPC_PORT", config.port.to_string())
-        .env("NIA_EDGE_URL", &config.relay())
+        .env("NIA_RELAY_URL", &config.relay())
         // Device pairing (docs/plans/2026-12-02-device-pairing.md) is the
         // identity this app starts the engine in: setup pairs this device
         // with another's code. `NIA_ZGX_PAIRING=0` starts it on the dev

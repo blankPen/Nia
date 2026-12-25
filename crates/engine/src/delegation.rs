@@ -37,8 +37,6 @@ const RESULT_LIMIT: usize = 12_000;
 const KEEP_SETTLED: chrono::Duration = chrono::Duration::days(3);
 /// And no more of them than this per parent.
 const KEEP_PER_PARENT: usize = 100;
-/// A Cloud machine stays up for a child heard from this recently.
-const HOLDS_MACHINE: chrono::Duration = chrono::Duration::minutes(30);
 /// Between looks for what a child asks, while its transcript is behind.
 const QUESTION_RETRY: Duration = Duration::from_millis(500);
 /// A wake that can't be sent is given up on after this many tries.
@@ -412,17 +410,6 @@ impl Delegations {
             .collect()
     }
 
-    /// Parents a Cloud machine stays up for: their children were heard from
-    /// lately, so a wake may come.
-    pub fn parents_expecting(&self, now: DateTime<Utc>) -> usize {
-        lock(&self.inner.state)
-            .tasks
-            .iter()
-            .filter(|t| t.holds_parent() && now - t.updated_at < HOLDS_MACHINE)
-            .map(|t| t.parent_chat_id.as_str())
-            .collect::<HashSet<_>>()
-            .len()
-    }
 }
 
 /// Forget what's long told, and stopped turns nothing refers to.

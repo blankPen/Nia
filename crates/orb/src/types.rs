@@ -55,23 +55,6 @@ impl OrbState {
         OrbState::Recalling,
     ];
 
-    /// The original nine-state gallery.
-    ///
-    /// Kept at its original array type for source compatibility. New code
-    /// should iterate [`Self::ALL_STATES`].
-    #[deprecated(since = "0.2.0", note = "use OrbState::ALL_STATES")]
-    pub const ALL: [OrbState; 9] = [
-        OrbState::Working,
-        OrbState::Searching,
-        OrbState::Solving,
-        OrbState::Listening,
-        OrbState::Connecting,
-        OrbState::Weaving,
-        OrbState::Composing,
-        OrbState::Breathing,
-        OrbState::Shaping,
-    ];
-
     /// Human-readable status label (matches upstream aria defaults).
     pub fn label(self) -> &'static str {
         match self {

@@ -14,8 +14,6 @@ use crate::{AccessMode, ChatConfig, HarnessId, ReasoningLevel, SandboxLevel};
 
 /// Default number of tickets a Bot may run at once.
 pub const DEFAULT_MAX_CONCURRENT_TICKETS: u8 = 5;
-/// Default number of unfinished tickets a Bot may hold.
-pub const DEFAULT_MAX_OPEN_TICKETS: u8 = 20;
 /// Default context-usage percentage at which the main chat offers to rotate.
 pub const DEFAULT_CONTEXT_ROTATE_PERCENT: u8 = 80;
 
@@ -241,9 +239,6 @@ pub struct ProjectBinding {
     /// Free-form notes about the project: how to test it, how it ships.
     #[serde(default)]
     pub instructions: String,
-    /// Per-project concurrency cap. `None` means the Bot's global cap.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_concurrent: Option<u8>,
 }
 
 /// Optional overrides. Old bots keep the full home agent and use its
@@ -283,8 +278,6 @@ pub struct BotPolicy {
     pub runtime: BotRuntime,
     #[serde(default = "default_max_concurrent_tickets")]
     pub max_concurrent_tickets: u8,
-    #[serde(default = "default_max_open_tickets")]
-    pub max_open_tickets: u8,
     #[serde(default)]
     pub access: AccessMode,
     #[serde(default = "default_sandbox")]
@@ -304,16 +297,11 @@ fn default_max_concurrent_tickets() -> u8 {
     DEFAULT_MAX_CONCURRENT_TICKETS
 }
 
-fn default_max_open_tickets() -> u8 {
-    DEFAULT_MAX_OPEN_TICKETS
-}
-
 impl Default for BotPolicy {
     fn default() -> Self {
         BotPolicy {
             runtime: BotRuntime::default(),
             max_concurrent_tickets: DEFAULT_MAX_CONCURRENT_TICKETS,
-            max_open_tickets: DEFAULT_MAX_OPEN_TICKETS,
             access: AccessMode::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
             context_rotate_percent: DEFAULT_CONTEXT_ROTATE_PERCENT,
@@ -488,7 +476,7 @@ impl TicketResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ticket {
-    /// `tk-<number>`.
+    /// `NIA-<number>`.
     pub id: String,
     pub bot_id: String,
     pub number: u32,
@@ -496,8 +484,8 @@ pub struct Ticket {
     /// A semantic English kebab-case slug the Bot supplied when it opened the
     /// ticket, naming the work itself (`limit-bot-reply-length`). Empty when
     /// the Bot gave none; the worker's branch then falls back to a slug of the
-    /// title. The engine cleans it and prefixes `tk-<number>-`, so the Bot
-    /// should leave out the `tk-` prefix and any `nia/` namespace.
+    /// title. The engine cleans it and prefixes `NIA-<number>-`, so the Bot
+    /// should leave out the `NIA-` prefix and any `nia/` namespace.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch_slug: String,
     /// What to do, in the Bot's words.
@@ -534,6 +522,10 @@ pub struct Ticket {
     /// How much evidence closing needs, fixed when the ticket was opened.
     #[serde(default)]
     pub completion_policy: TicketCompletionPolicy,
+    /// Put away by a person: hidden from the open board and the sidebar,
+    /// still in the ledger. Archiving never changes the status.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// One entry of a ticket's audit trail. Who moved the ticket where, and when.
@@ -568,7 +560,15 @@ pub struct TicketSummary {
     /// under its Bot).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_chat_id: Option<String>,
+    /// Put away by a person (see [`Ticket::archived`]).
+    #[serde(default)]
+    pub archived: bool,
     pub updated_at: DateTime<Utc>,
+    /// Source device for a ticket synced from another device; `None` = this
+    /// device's own ledger. A synced ticket is read-only here: its ledger
+    /// and worker live on the device that owns the Bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 /// An item in the inbox: something waiting on a person.
@@ -628,7 +628,6 @@ mod tests {
                 base_branch: "main".into(),
                 checkout: CheckoutMode::Worktree,
                 instructions: String::new(),
-                max_concurrent: None,
             }],
             paused: false,
             avatar: None,

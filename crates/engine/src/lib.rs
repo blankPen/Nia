@@ -1,9 +1,7 @@
 //! nia-engine — the headless backend: sessions engine, doc host + command executor,
 //! run journal + crash recovery, and the IPC RPC server.
 //!
-//! Spec: ARCHITECTURE.md §5 and docs/research/feature-inventory.md §3. M2 surface:
-//! sessions + docs + commands + minimal IPC. Terminals, repos/diffs, uploads, auth,
-//! agent accounts, and the device-room host land in later milestones.
+//! Spec: ARCHITECTURE.md §5.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -59,7 +57,6 @@ pub mod harness_updates;
 pub(crate) mod home_index;
 mod http_error;
 pub mod instance_lock;
-pub mod legacy_import_grant;
 pub mod keep_running;
 pub mod heap;
 pub mod managed;
@@ -78,7 +75,6 @@ pub mod repos;
 pub mod rpc;
 pub mod run_journal;
 pub mod self_schedule;
-pub mod sign_in_catalog;
 pub mod sessions;
 pub mod session_search;
 pub mod source_control;
@@ -128,12 +124,10 @@ pub use titles::TitleGenerator;
 pub use uploads::{AttachmentChunk, Uploads};
 pub use workspace_files::WorkspaceFiles;
 pub use workspace_host::{
-    DEFAULT_ORG_ID, DEFAULT_USER_ID, WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig,
+    DEFAULT_ORG_ID, DEFAULT_USER_ID, WorkspaceHost, WorkspaceHostConfig,
 };
 pub use workspace_search::WorkspaceSearch;
 pub use nia_preview::Scope as PreviewScope;
-
-pub(crate) const LEGACY_UNKNOWN_DEVICE_NAME: &str = "unknown-device";
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -204,6 +198,8 @@ pub struct EngineCore {
     /// sole strong owner: the hook (stored inside `sessions`) only holds a
     /// `Weak` to it, so the `sessions -> hook -> BotDeps.sessions` cycle never
     /// forms and a shut-down engine's `DocHost` can retire.
+    /// Keeps the `Weak` rotate hook in `bot::rotate` alive for the engine's lifetime.
+    #[allow(dead_code)]
     bot_rotate_deps: std::sync::Arc<bot::BotDeps>,
     /// The engine-owned Bot reconcile loop — owned so shutdown can cancel and
     /// await it (it holds `doc_host` across its detached tick loop).
@@ -306,9 +302,7 @@ impl EngineCore {
         // to do the same. Only with the data dir's lock held.
         let agent_ledger = nia_harness::process::registry::attach(data_dir);
         nia_harness::process::registry::sweep_in_background(data_dir);
-        let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
         let device_id = device.id.clone();
-        let previous_device_id = device.previous.clone();
         // This device's harness enablement (Settings → Providers) rides the
         // engine data dir — per-device, like the CLI installs it gates.
         registry.load_prefs(data_dir);
@@ -348,11 +342,6 @@ impl EngineCore {
                 local_only: matches!(profile.scope(), WorkspaceScope::Local),
             },
         )?;
-        // The device's id changed (pairing took over from the legacy UUID):
-        // the rows the old id hosted are this device's own.
-        if let Some(previous) = previous_device_id.as_deref() {
-            workspace.rekey_device_rows(previous, &device_id)?;
-        }
         doc_host.set_workspace(workspace.clone());
         async_delegation.set_workspace(workspace.clone());
         doc_host.set_sessions(sessions.clone());
@@ -503,22 +492,7 @@ impl EngineCore {
             terminals::link::SERVICE_PREFIX,
             Arc::new(terminals::link::Service::new(terminals.clone())),
         );
-        let uploads = Uploads::from_root_with_fallback(
-            profile.uploads_root(),
-            legacy_uploads_root.as_deref(),
-        );
-        // A recorded local→synced import grants this account the local
-        // profile's uploads root read-only — transcripts imported earlier
-        // embed absolute paths under it (same shape as the legacy adoption).
-        if profile.scope() != WorkspaceScope::Local
-            && let Some(root) = legacy_import_grant::marker_grants_read_root(
-                data_dir,
-                profile.org_id(),
-                profile.user_id(),
-            )
-        {
-            uploads.add_read_only_root(&root);
-        }
+        let uploads = Uploads::from_root(profile.uploads_root());
         // Queued-attachment support: the doc host resolves `pending://` refs
         // against this store and pushes staged bytes to remote hosts.
         doc_host.set_uploads(uploads.clone());
@@ -1024,13 +998,7 @@ impl Engine {
         scope: WorkspaceScope,
     ) -> Result<Option<EngineProfile>, EngineError> {
         match scope {
-            WorkspaceScope::Local => {
-                // The store root does not move with the relay: whatever this
-                // device had under the old layout is brought into the stable
-                // workspace before it is opened (once; a copy).
-                Self::adopt_workspace(&config.data_dir);
-                EngineProfile::local(&config.data_dir).map(Some)
-            }
+            WorkspaceScope::Local => EngineProfile::local(&config.data_dir).map(Some),
             WorkspaceScope::Development => {
                 let dev_token_org = config
                     .edge_token
@@ -1068,14 +1036,6 @@ impl Engine {
                     let Some(org_id) = auth.pairing().and_then(|p| p.member_group_id()) else {
                         return Ok(None);
                     };
-                    // A paired device now reads the installation's one stable
-                    // workspace; the group id is only what the relay routes
-                    // on. Whatever an older build left under
-                    // `groups/<group>/<device>` (or `profiles/local`, or
-                    // `orgs/`) is adopted before the store is opened, richest
-                    // tree first — a relay that merged or renamed the group
-                    // can no longer point this device at an empty directory.
-                    Self::adopt_workspace(&config.data_dir);
                     return Ok(Some(EngineProfile::paired(
                         &config.data_dir,
                         &org_id,
@@ -1090,34 +1050,6 @@ impl Engine {
                     org_id,
                     &user.id,
                 )))
-            }
-        }
-    }
-
-    /// Bring an older layout's store into the installation's stable workspace.
-    ///
-    /// This runs before a store is opened, so a profile always points at
-    /// whichever tree actually holds this device's chats — `groups/<group>/
-    /// <device>` from a build that keyed the path by the relay's group id,
-    /// `profiles/local`, or an account tree under `orgs/`. The old tree is
-    /// copied, never moved, and left in place. One installation has one
-    /// store: pairing, unpairing, or the relay renaming/merging its group no
-    /// longer changes where the data lives.
-    fn adopt_workspace(data_dir: &Path) {
-        let device_id = match device_identity(data_dir) {
-            Ok(identity) => identity.id,
-            Err(error) => {
-                tracing::warn!(%error, "workspace: no device identity; skipping store adoption");
-                return;
-            }
-        };
-        match crate::profile::adopt_workspace_store(data_dir, &device_id) {
-            Ok(Some(from)) => {
-                tracing::info!(from = %from.display(), "workspace: adopted the store an older layout left behind");
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(%error, "workspace: could not adopt the older store");
             }
         }
     }
@@ -1897,20 +1829,16 @@ pub fn pairing_enabled() -> bool {
         .unwrap_or(true)
 }
 
-/// This installation's device identity: the id peers address this device by,
-/// plus the id it used before (when the identity changed).
+/// This installation's device identity: the id peers address this device by.
 ///
 /// In pairing mode the id IS the device's fingerprint — the relay knows
 /// devices by that id, the workspace's device rows carry it, and every
-/// peer-to-peer call is addressed by it. Installations that predate pairing
-/// minted a UUID instead; the fingerprint takes over and the old id is
-/// reported, so the rows it hosted can be re-keyed instead of orphaned.
+/// peer-to-peer call is addressed by it. Without pairing the installation's
+/// own id file names it.
 #[derive(Debug, Clone)]
 pub struct DeviceIdentity {
     /// The id this device is known by.
     pub id: String,
-    /// The id this device used before, when the identity changed.
-    pub previous: Option<String>,
 }
 
 /// This installation's device identity.
@@ -1927,29 +1855,13 @@ pub fn device_identity(data_dir: &Path) -> Result<DeviceIdentity, EngineError> {
     } else {
         None
     };
-    let stored = read_device_id(data_dir)?;
-    Ok(match pairing_id {
-        Some(id) => DeviceIdentity {
-            previous: stored.filter(|old| old != &id),
-            id,
-        },
-        // No pairing identity: the installation's own id file.
-        None => DeviceIdentity {
-            id: load_or_create_device_id(data_dir)?,
-            previous: None,
+    Ok(DeviceIdentity {
+        id: match pairing_id {
+            Some(id) => id,
+            // No pairing identity: the installation's own id file.
+            None => load_or_create_device_id(data_dir)?,
         },
     })
-}
-
-/// The device id file's content, when it holds one.
-fn read_device_id(data_dir: &Path) -> Result<Option<String>, EngineError> {
-    match std::fs::read_to_string(data_dir.join("device-id")) {
-        Ok(id) if !id.trim().is_empty() => Ok(Some(id.trim().to_string())),
-        // An empty file is a crash artefact: it holds no identity to keep.
-        Ok(_) => Ok(None),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.into()),
-    }
 }
 
 /// Stable per-installation device id, persisted at `{data_dir}/device-id`.

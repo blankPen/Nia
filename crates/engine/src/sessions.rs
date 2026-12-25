@@ -928,22 +928,6 @@ impl SessionsEngine {
             .await
     }
 
-    /// Like [`Self::serve_mcp_endpoint`], with an explicit external MCP proxy
-    /// override.
-    pub async fn serve_mcp_endpoint_with_external(
-        &self,
-        service: Arc<dyn nia_rpc::RpcService>,
-        external: Option<Arc<dyn nia_mcp::http::ExternalMcpProxy>>,
-    ) -> std::io::Result<()> {
-        let pool = self
-            .inner
-            .mcp_servers
-            .get()
-            .map(crate::mcp_servers::McpServers::external_pool);
-        self.serve_mcp_endpoint_with_backends(service, external, pool)
-            .await
-    }
-
     /// Like [`Self::serve_mcp_endpoint`], with explicit gateway proxy and
     /// pooled external MCP backend overrides.
     pub async fn serve_mcp_endpoint_with_backends(
@@ -1191,6 +1175,26 @@ impl SessionsEngine {
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.turn.background_live())
+    }
+
+    /// Whether the chat's turn ended into a [parked wait](ParkedWait) on
+    /// background work that will wake it: the completion is still held.
+    pub fn waiting_on_background(&self, chat_id: &str) -> bool {
+        lock(&self.inner.runtime_waits).contains_key(chat_id)
+    }
+
+    /// The chat's latest journal sequence, or 0 when it has no journal yet.
+    ///
+    /// Used as a baseline before queuing a continuation: anything the worker
+    /// journals after this point must be seen by the new watcher.
+    pub fn journal_seq(&self, chat_id: &str) -> u64 {
+        self.inner
+            .journal
+            .last_event(chat_id)
+            .ok()
+            .flatten()
+            .map(|(seq, _)| seq)
+            .unwrap_or(0)
     }
 
     /// The chat's agent says it waits on these background processes (or,
@@ -2840,13 +2844,6 @@ impl SessionsEngine {
     /// Whether the chat has a run on this device (one `inject_event` can reach).
     pub fn has_run(&self, chat_id: &str) -> bool {
         lock(&self.inner.runs).contains_key(chat_id)
-    }
-
-    /// Boot recovery means to bring this chat's killed turn back, and hasn't got
-    /// as far as a run holding the chat. (Not `revivals`: dispatch takes its entry
-    /// before the run is in place, and a row sent in that moment overtakes it.)
-    pub(crate) fn revival_pending(&self, chat_id: &str) -> bool {
-        lock(&self.inner.revivals_starting).contains(chat_id)
     }
 
     /// Fold an engine-made event (a `show_visual` page, a `show_image` image)

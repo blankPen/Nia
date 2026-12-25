@@ -12,21 +12,6 @@ use crate::{AccessMode, HarnessId, ReasoningLevel, SandboxLevel};
 /// existing pins remain visible, reorderable and removable without truncation.
 pub const MAX_SIDEBAR_PINS: usize = 200;
 
-/// Validate an optimistic projection without truncating concurrent overflow.
-pub fn validate_sidebar_pin_update(
-    current: &[String],
-    next: &[String],
-) -> Result<(), &'static str> {
-    let mut seen = std::collections::HashSet::new();
-    if next.iter().any(|id| id.is_empty() || !seen.insert(id)) {
-        return Err("Sidebar pins must be non-empty and unique");
-    }
-    if next.len() > MAX_SIDEBAR_PINS && next.iter().any(|id| !current.contains(id)) {
-        return Err("You can pin up to 200 sessions");
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidebarPreferences {
@@ -66,10 +51,6 @@ pub struct SidebarPreferencesState {
 }
 
 impl SidebarPreferencesState {
-    /// A cached initialized row remains editable offline. An unknown list does not.
-    pub fn can_edit(&self) -> bool {
-        self.synced || self.initialized
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1786,14 +1767,6 @@ pub struct ChangeRequestDetail {
 }
 
 impl ChangeRequestDetail {
-    pub fn activity_comments(&self) -> impl Iterator<Item = &ChangeRequestComment> {
-        self.comments.iter().chain(&self.reviews).chain(
-            self.review_threads
-                .iter()
-                .flatten()
-                .flat_map(|thread| &thread.comments),
-        )
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2265,36 +2238,13 @@ pub struct TransferProgress {
     pub total: u64,
 }
 
-/// A send waiting for its attachment bytes to reach the edge's store before it
-/// enters the chat (`WatchHeldSends`). It survives restarts, so a restarted
-/// interface can still show the message and what it's waiting on.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HeldSendStatus {
-    pub id: String,
-    pub chat_id: String,
-    /// The transcript message it becomes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
-    /// As the transcript would show it, attachment trailer included.
-    pub prompt: String,
-    /// It becomes a queue row, not a message going out now.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub queue_row: bool,
-    /// Epoch millis.
-    pub created_at: i64,
-    /// Why it stopped trying; it waits for the user's retry.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure: Option<String>,
-}
-
 /// A message on its way to a chat's agent and not yet taken (`WatchWaitingMessages`):
-/// in the chat's doc for its host to run, or held here while its files upload. A
-/// composer can say how old one is before it runs.
+/// in the chat's doc for its host to run. A composer can say how old one is
+/// before it runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitingMessage {
-    /// The command's id, or the outbox row's.
+    /// The command's id.
     pub id: String,
     pub chat_id: String,
     /// The transcript message it becomes.
@@ -2304,15 +2254,15 @@ pub struct WaitingMessage {
     pub prompt: String,
     /// The device that sent it.
     pub issued_by: String,
-    /// Epoch millis: when it went out to the chat (held: when it was sent).
+    /// Epoch millis: when it went out to the chat.
     pub sent_at: i64,
-    /// Epoch millis past which it won't run. Held sends have none yet.
+    /// Epoch millis past which it won't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
-    /// Still in this device's outbox, its files uploading.
+    /// Retained for wire compatibility; always false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
-    /// Why a held send stopped trying.
+    /// Retained for wire compatibility; always absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
 }

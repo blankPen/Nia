@@ -956,19 +956,6 @@ impl SessionDoc {
             + self.command_bytes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Entries this doc's [`Self::read_entries`] has read from the doc (not
-    /// its cache), all told.
-    pub fn entries_read(&self) -> usize {
-        self.entry_cache.lock().unwrap_or_else(|e| e.into_inner()).reads
-    }
-
-    /// Lets go of the entries [`Self::read_entries`] keeps: the next read
-    /// reads them all again. For a chat nobody is showing, whose reads are
-    /// rare, so its transcript isn't held twice for nothing.
-    pub fn drop_read_cache(&self) {
-        self.forget_cached_entries();
-    }
-
     /// Entries [`Self::read_entries`] keeps now.
     pub fn entries_cached(&self) -> usize {
         self.entry_cache.lock().unwrap_or_else(|e| e.into_inner()).items.len()

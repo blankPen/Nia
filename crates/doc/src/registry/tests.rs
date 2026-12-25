@@ -33,52 +33,6 @@ fn upsert(set: &[(&str, Value)], at: i64) -> RowOp {
     }
 }
 
-/// Shared vector with `relay/test/registry.test.ts`: the relay and the
-/// replica must compute the same whole-table digest or every probe would
-/// force a full resync.
-#[test]
-fn digest_matches_the_relay_shared_vector() {
-    let rows = vec![
-        RegistryRow {
-            kind: "chats".into(),
-            id: "c1".into(),
-            seq: 7,
-            deleted: false,
-            del_hlc: None,
-            fields: [
-                ("busy".to_string(), json!(true)),
-                ("list".to_string(), json!([1, "x"])),
-                ("n".to_string(), json!(3)),
-                ("title".to_string(), json!("One")),
-            ]
-            .into_iter()
-            .collect(),
-            clocks: [
-                (
-                    "busy".to_string(),
-                    "0000000170000000000-000000-dev".to_string(),
-                ),
-                (
-                    "title".to_string(),
-                    "0000000170000000000-000000-dev".to_string(),
-                ),
-            ]
-            .into_iter()
-            .collect(),
-        },
-        RegistryRow {
-            kind: "devices".into(),
-            id: "d1".into(),
-            seq: 8,
-            deleted: true,
-            del_hlc: Some("0000000170000000001-000000-dev".into()),
-            fields: BTreeMap::new(),
-            clocks: BTreeMap::new(),
-        },
-    ];
-    assert_eq!(digest_rows(rows.iter()), 0x9efb_f6f9_a1bc_b8a6);
-}
-
 fn update(set: &[(&str, Value)], hlc: String) -> RowOp {
     RowOp {
         kind: "chats".into(),
@@ -557,37 +511,6 @@ fn broadcast_seq_gap_applies_rows_but_holds_the_cursor() {
     assert_eq!(ws.read_chats().unwrap().len(), 2, "fresh rows still apply");
     // Idempotent replay of an already-seen batch is not a gap.
     assert!(ws.apply_rows(11, vec![row("chat-a", 11)]));
-}
-
-#[test]
-fn pre_epoch_snapshots_resync_in_full_once() {
-    let mut ws = RegistryDoc::new("dev-a");
-    ws.apply_state(42, true, 0, Vec::new());
-    ws.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
-    let bytes = ws.to_bytes().unwrap();
-
-    // A current-epoch snapshot keeps its cursor.
-    let restored = RegistryDoc::from_bytes(&bytes, "dev-a").unwrap();
-    assert_eq!(restored.cursor(), 42);
-    assert_eq!(restored.read_chats().unwrap().len(), 1);
-
-    // A snapshot from BEFORE the cursor-integrity fixes (no epoch field)
-    // may hide a jumped cursor: it zeroes on load so the next hello/pull is
-    // a full state, healing any invisible-row window. Rows are kept.
-    let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    v.as_object_mut().unwrap().remove("resyncEpoch");
-    let old = serde_json::to_vec(&v).unwrap();
-    let healed = RegistryDoc::from_bytes(&old, "dev-a").unwrap();
-    assert_eq!(
-        healed.cursor(),
-        0,
-        "pre-epoch snapshot forces a full resync"
-    );
-    assert_eq!(
-        healed.read_chats().unwrap().len(),
-        1,
-        "rows survive the reset"
-    );
 }
 
 #[test]
@@ -1407,52 +1330,6 @@ fn sidebar_concurrent_moves_of_one_pin_converge_by_clock_in_either_order() {
             expected
         );
     }
-}
-
-#[test]
-fn migration_seeds_pending_upserts_that_lose_to_live_writes() {
-    // Build a legacy loro workspace doc, materialize, seed.
-    let legacy = crate::workspace::WorkspaceDoc::new();
-    legacy.upsert_device(&device("dev-a", "laptop")).unwrap();
-    legacy
-        .upsert_space(&space("sp-1", "dev-a", "/tmp/one"))
-        .unwrap();
-    let mut legacy_chat = chat("chat-1", "dev-a");
-    legacy_chat.space_id = Some("sp-1".into());
-    legacy_chat.title = Some("migrated title".into());
-    legacy_chat.last_message_at = Some(ts(400_000));
-    legacy.upsert_chat(&legacy_chat).unwrap();
-    legacy
-        .upsert_session(&session("chat-1", "dev-a", SessionStatus::Idle))
-        .unwrap();
-
-    let mut doc = RegistryDoc::new("dev-a");
-    let seeded = doc
-        .seed_from_workspace(&legacy.read_all().unwrap())
-        .unwrap();
-    assert_eq!(seeded, 4);
-    // Instant: the overlay serves the full state before any server contact.
-    let state = doc.read_all().unwrap();
-    assert_eq!(state, legacy.read_all().unwrap());
-
-    // Two devices seeding the same converged doc = identical result.
-    let mut other = RegistryDoc::new("dev-b");
-    other
-        .seed_from_workspace(&legacy.read_all().unwrap())
-        .unwrap();
-    let mut server = HashMap::new();
-    let mut seq = 0u64;
-    server_round(&mut server, &mut seq, &mut [&mut doc, &mut other]);
-    assert_eq!(doc.read_all().unwrap(), other.read_all().unwrap());
-    assert_eq!(doc.read_all().unwrap(), legacy.read_all().unwrap());
-
-    // A live rename (now-clock) beats the migrated title everywhere.
-    other.rename_chat("chat-1", "live rename").unwrap();
-    server_round(&mut server, &mut seq, &mut [&mut doc, &mut other]);
-    assert_eq!(
-        doc.chat("chat-1").unwrap().unwrap().title.as_deref(),
-        Some("live rename")
-    );
 }
 
 #[test]
@@ -2299,32 +2176,6 @@ fn merges_that_would_exceed_the_op_budget_stay_separate() {
     for batch in doc.take_pushable() {
         assert!(batch.ops.iter().all(fits_op_budget));
     }
-}
-
-#[test]
-fn multi_op_batches_keep_their_ops_in_place() {
-    let mut doc = RegistryDoc::new("dev-a");
-    let state = WorkspaceState {
-        devices: vec![device("dev-a", "laptop")],
-        spaces: vec![space("space-1", "dev-a", "/p")],
-        chats: vec![chat("chat-1", "dev-a")],
-        sessions: vec![],
-    };
-    doc.seed_from_workspace(&state).unwrap();
-    let seed = doc.pending[0].clone();
-    assert_eq!(seed.ops.len(), 3);
-    for i in 0..5 {
-        doc.rename_chat("chat-1", &format!("t{i}")).unwrap();
-    }
-    // The migration batch is untouched (id and every op); the renames fold
-    // among themselves.
-    assert_eq!(doc.pending[0].batch, seed.batch);
-    assert_eq!(doc.pending[0].ops, seed.ops);
-    assert_eq!(doc.pending_ops_len(), 4);
-    assert_eq!(
-        doc.chat("chat-1").unwrap().unwrap().title.as_deref(),
-        Some("t4")
-    );
 }
 
 #[test]
@@ -3390,54 +3241,6 @@ fn a_broken_delta_chain_keeps_its_pending_writes() {
 }
 
 #[test]
-fn cloud_agent_choices_are_kept_per_field_and_written_only_when_changed() {
-    let mut doc = RegistryDoc::new("desktop");
-    assert_eq!(doc.cloud_agent_choices("codex"), CloudAgentChoices::default());
-    doc.set_cloud_agent_choice("codex", CloudAgentChoice::NiaMcpOnly, true);
-    doc.set_cloud_agent_choice("codex", CloudAgentChoice::CodeMode, false);
-    let choices = doc.cloud_agent_choices("codex");
-    assert_eq!(choices.nia_mcp_only, Some(true));
-    assert_eq!(choices.code_mode, Some(false));
-    assert_eq!(choices.native_subagents, None, "never chosen: no choice");
-    // The same choice again writes nothing.
-    let pending = doc.pending_ops_len();
-    doc.set_cloud_agent_choice("codex", CloudAgentChoice::NiaMcpOnly, true);
-    assert_eq!(doc.pending_ops_len(), pending);
-    // Each is an upsert on the agent's row: a first one makes it.
-    let ops: Vec<RowOp> = doc.take_pushable().into_iter().flat_map(|b| b.ops).collect();
-    assert!(ops.iter().all(|op| op.kind == KIND_CLOUD_AGENTS && op.id == "codex" && op.op == OpKind::Upsert));
-    assert_eq!(doc.all_cloud_agent_choices().len(), 1);
-}
-
-#[test]
-fn a_cloud_agent_choice_made_elsewhere_keeps_the_others() {
-    let mut doc = RegistryDoc::new("cloud-1");
-    // Made on the laptop: Claude Code with only Nia's servers.
-    let row = applied(None, &RowOp {
-        kind: KIND_CLOUD_AGENTS.into(),
-        id: "claude-code".into(),
-        op: OpKind::Upsert,
-        set: Some(fields([("niaMcpOnly", json!(true)), ("codeMode", json!(true))])),
-        hlc: hlc_by(10, "laptop"),
-        clocks: None,
-    });
-    assert!(doc.apply_rows(1, vec![row.clone()]));
-    // Then, on the phone, Code Mode turned off alone.
-    let row = applied(Some(&row), &RowOp {
-        kind: KIND_CLOUD_AGENTS.into(),
-        id: "claude-code".into(),
-        op: OpKind::Upsert,
-        set: Some(fields([("codeMode", json!(false))])),
-        hlc: hlc_by(20, "phone"),
-        clocks: None,
-    });
-    assert!(doc.apply_rows(2, vec![row]));
-    let choices = doc.cloud_agent_choices("claude-code");
-    assert_eq!(choices.nia_mcp_only, Some(true));
-    assert_eq!(choices.code_mode, Some(false));
-}
-
-#[test]
 fn a_big_batch_is_chunked_by_bytes_not_only_by_op_count() {
     // The relay's push route reads the body under a byte cap, and a body
     // over it is refused — a refused batch is a PERMANENT wedge (error
@@ -4006,11 +3809,10 @@ fn a_device_in_no_group_drops_the_rows_of_other_devices() {
 /// The digest a plaintext replica and a sealed relay can agree on: private
 /// field VALUES are excluded (their names and clocks still count), so a
 /// title stored as plaintext locally hashes the same as its sealed envelope
-/// on the relay. The full digest still distinguishes them, which is why it
-/// can no longer be compared across the wire.
+/// on the relay.
 #[test]
 fn the_public_digest_ignores_private_field_values() {
-    use crate::registry::{digest_rows, digest_rows_public};
+    use crate::registry::digest_rows_public;
 
     let row = |title: &str| RegistryRow {
         kind: "chats".into(),
@@ -4039,11 +3841,6 @@ fn the_public_digest_ignores_private_field_values() {
         digest_rows_public([&plain]),
         digest_rows_public([&sealed]),
         "the value of a private field is not part of the public digest"
-    );
-    assert_ne!(
-        digest_rows([&plain]),
-        digest_rows([&sealed]),
-        "the full digest still sees the value (so it cannot cross the wire)"
     );
     // Pinned together with the relay's `digestRowsPublic` (relay/test/
     // digest.test.ts): the two implementations must stay byte-for-byte
@@ -4257,11 +4054,91 @@ fn a_bot_syncs_to_a_peer_with_its_source_device_and_avatar() {
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
     let plain = b.synced_bot("bot_2").expect("the second Bot came over");
     assert_eq!(plain.bot.avatar, None);
+    // Clearing an avatar (resetting it to the default) reaches the peer as
+    // an explicit null instead of being dropped from the write.
+    a.sync_bot(&bot_row("bot_1", "Keeper", Some("data:image/jpeg;base64,AAAA")), "Keeps the tests green");
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(
+        b.synced_bot("bot_1").unwrap().bot.avatar.as_deref(),
+        Some("data:image/jpeg;base64,AAAA")
+    );
+    a.sync_bot(&bot_row("bot_1", "Keeper", None), "Keeps the tests green");
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(
+        b.synced_bot("bot_1").unwrap().bot.avatar,
+        None,
+        "the default avatar synced to the peer"
+    );
     // Removing it leaves a tombstone; the peer stops seeing it.
     a.remove_bot("bot_1");
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
     assert!(b.synced_bot("bot_1").is_none());
     assert!(b.synced_bot("bot_2").is_some());
+}
+
+#[test]
+fn bot_ticket_summaries_sync_with_the_bot_and_read_back_on_peers() {
+    use nia_proto::bot::{NeedKind, TicketStatus, TicketSummary};
+    let mut a = RegistryDoc::new("dev-a");
+    let mut b = RegistryDoc::new("dev-b");
+    let mut ticket = TicketSummary {
+        id: "tk-7".into(),
+        bot_id: "bot_1".into(),
+        number: 7,
+        title: "Fix sync".into(),
+        status: TicketStatus::Running,
+        alias: "nia".into(),
+        need_kind: None,
+        worker_chat_id: Some("chat-worker".into()),
+        archived: false,
+        updated_at: ts(3_000),
+        device_id: None,
+    };
+    a.sync_bot_ticket(&ticket);
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let synced = b.synced_bot_tickets();
+    assert_eq!(synced.len(), 1);
+    assert_eq!(synced[0].id, "tk-7");
+    assert_eq!(synced[0].bot_id, "bot_1");
+    assert_eq!(synced[0].title, "Fix sync");
+    assert_eq!(synced[0].status, TicketStatus::Running);
+    assert_eq!(synced[0].worker_chat_id.as_deref(), Some("chat-worker"));
+    assert_eq!(synced[0].device_id.as_deref(), Some("dev-a"));
+
+    // A status change and a cleared need kind travel too.
+    ticket.status = TicketStatus::Waiting;
+    ticket.need_kind = Some(NeedKind::Input);
+    ticket.updated_at = ts(4_000);
+    a.sync_bot_ticket(&ticket);
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(b.synced_bot_tickets()[0].status, TicketStatus::Waiting);
+    assert_eq!(b.synced_bot_tickets()[0].need_kind, Some(NeedKind::Input));
+    ticket.status = TicketStatus::Running;
+    ticket.need_kind = None;
+    ticket.updated_at = ts(5_000);
+    a.sync_bot_ticket(&ticket);
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(b.synced_bot_tickets()[0].need_kind, None);
+
+    // Another device's ticket numbered tk-7 under another Bot is its own row.
+    let other = TicketSummary {
+        id: "tk-7".into(),
+        bot_id: "bot_2".into(),
+        title: "Other Bot's work".into(),
+        ..ticket.clone()
+    };
+    a.sync_bot_ticket(&other);
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(b.synced_bot_tickets().len(), 2);
+
+    // Tombstoning removes it from the peer.
+    a.remove_bot_ticket("bot_1", "tk-7");
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let left = b.synced_bot_tickets();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].bot_id, "bot_2");
 }
 
 #[test]

@@ -34,11 +34,6 @@ pub(crate) enum Frame {
 pub(crate) struct ConversationResetFrame {
     #[serde(default)]
     pub trigger: Option<String>,
-    /// Kept for the wire shape; the next `init` carries the session id Nia
-    /// resumes, not this conversation id.
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub new_conversation_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -199,24 +194,6 @@ pub(crate) struct MessageFrame {
     /// `tool_use_result` on the live stream.)
     #[serde(default, rename = "toolUseResult", alias = "tool_use_result")]
     pub tool_use_result: Option<Value>,
-    /// A local slash command's synthetic assistant frame (`model:"<synthetic>"`)
-    /// carries where its output came from (`<local-command-stdout>…`).
-    #[serde(default)]
-    pub local_command_source: Option<String>,
-    /// Which local command and form produced a synthetic assistant frame.
-    #[serde(default)]
-    pub local_command_run: Option<LocalCommandRun>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[allow(dead_code)]
-pub(crate) struct LocalCommandRun {
-    #[serde(default)]
-    pub command: Option<String>,
-    #[serde(default)]
-    pub args: Option<String>,
-    #[serde(default)]
-    pub form: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -916,7 +893,6 @@ mod tests {
         match parse_frame(line).expect("parses") {
             Frame::ConversationReset(f) => {
                 assert_eq!(f.trigger.as_deref(), Some("clear"));
-                assert_eq!(f.new_conversation_id.as_deref(), Some("c2"));
             }
             other => panic!("unexpected frame: {other:?}"),
         }
@@ -928,11 +904,6 @@ mod tests {
         match parse_frame(assistant).expect("parses") {
             Frame::Assistant(f) => {
                 assert_eq!(f.message.model.as_deref(), Some("<synthetic>"));
-                assert_eq!(
-                    f.local_command_run.and_then(|r| r.command).as_deref(),
-                    Some("reload-skills")
-                );
-                assert!(f.local_command_source.is_some());
             }
             other => panic!("unexpected frame: {other:?}"),
         }

@@ -27,6 +27,7 @@ local FadeText = require("@self/fade_text")
 local Kbd = require("@self/kbd")
 local Menu = require("@self/menu")
 local glass_of = require("@self/glass")
+local motion = require("@self/motion")
 local control = require("@self/control")
 local locale = require("@self/locale")
 
@@ -136,7 +137,8 @@ end
 local function glass(props: { [any]: any }): { [any]: any }
 	props.p = 0
 	props.gap = 0
-	return glass_of.style(props, "menu")
+	glass_of.style(props, "menu")
+	return motion.pop_in(props)
 end
 
 -- An entry's words as strings, read as its level is built (it opens anew

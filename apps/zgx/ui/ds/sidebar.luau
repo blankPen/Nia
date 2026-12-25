@@ -1756,7 +1756,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	local function fly(title: string | () -> string, sessions: Sessions, by: Organize, open: State<boolean>, anchor: Node): Node
 		-- Where its list is scrolled: its own (each flyout keeps its place).
 		local offset = ui.use_state(0)
-		return ui.popover(Glass.style({
+		return ui.popover(motion.pop_in(Glass.style({
 			open = open,
 			anchor = anchor,
 			label = title,
@@ -1823,7 +1823,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					},
 				}
 			end,
-		}, "menu"))
+		}, "menu")))
 	end
 
 	-- Whether the session open is one of these.
@@ -3565,7 +3565,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				menu_open:set(true)
 			end,
 		}
-		local menu = ui.popover(Glass.style({
+		local menu = ui.popover(motion.pop_in(Glass.style({
 			open = menu_open,
 			anchor = dots,
 			placement = { side = "bottom", align = "end", offset = 4 },
@@ -3602,7 +3602,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					end, true),
 				}
 			end,
-		}, "menu"))
+		}, "menu")))
 		return ui.row {
 			class = "section-header",
 			w_full = true,
@@ -4943,7 +4943,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			view_open:set(true)
 		end,
 	}
-	local view_menu = ui.popover(Glass.style({
+	local view_menu = ui.popover(motion.pop_in(Glass.style({
 		open = view_open,
 		anchor = view_trigger,
 		label = locale.t("ds.sidebar.view.options"),
@@ -5257,7 +5257,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				},
 			}
 		end,
-	}, "menu"))
+	}, "menu")))
 
 	-- Dragging near the list's top or bottom scrolls it, as Nia's does:
 	-- within 48 of an edge, faster the nearer, up to 12 every 16 ms. Where

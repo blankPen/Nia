@@ -459,7 +459,6 @@ export function createRelay(options: RelayOptions = {}): Relay {
             seq,
             gcFloor,
             full,
-            digest: hub.digest(rowsGroup, store),
             digestV2: hub.digestPublic(rowsGroup, store),
             rows: store.rowsSince(cursor),
             presence: Object.fromEntries(hub.presenceOf(rowsGroup)),

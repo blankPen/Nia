@@ -36,7 +36,6 @@ pub use device_room::{
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
 
 /// RPC method names — single source of truth for both ends.
-/// Full surface: docs/research/feature-inventory.md §2.
 pub mod methods {
     pub const VOICE_CAPABILITIES_V2: &str = "VoiceCapabilitiesV2";
     pub const PREPARE_VOICE_V2: &str = "PrepareVoiceV2";
@@ -172,18 +171,10 @@ pub mod methods {
     /// list): current set first, then a fresh snapshot per landed chunk —
     /// the sending thumbnail's percent-ring feed. No params; IPC-only.
     pub const WATCH_TRANSFERS: &str = "WatchTransfers";
-    /// Sends waiting for their attachment bytes to reach the edge's store
-    /// (`nia_proto::HeldSendStatus` list): current set first, then every
-    /// change. No params; IPC-only.
-    pub const WATCH_HELD_SENDS: &str = "WatchHeldSends";
     /// One chat's messages not yet taken by its agent
     /// (`nia_proto::WaitingMessage` list), `{chatId}`: current set first, then
     /// every change. IPC-only.
     pub const WATCH_WAITING_MESSAGES: &str = "WatchWaitingMessages";
-    /// Remove a send from this device's outbox, failed or still uploading:
-    /// `{chatId, id}` (the id `WatchHeldSends` / `WatchWaitingMessages` give)
-    /// → `{removed}`. `false`: it already went out, or was already removed.
-    pub const REMOVE_HELD_SEND: &str = "RemoveHeldSend";
     pub const WATCH_CHATS: &str = "WatchChats";
     /// Bots on this device, as `BotSummary` rows: current list first, then
     /// every change. `{changes:true}` gets keyed diffs (`id`).
@@ -219,8 +210,9 @@ pub mod methods {
     pub const CANCEL_TICKET: &str = "CancelTicket";
     /// `{ticketId}` → `Ticket`. Puts a closed or stuck ticket back in `todo`.
     pub const RETRY_TICKET: &str = "RetryTicket";
-    /// `{ticketId}` → `Ticket`. Marks it done without a worker.
-    pub const CLOSE_TICKET: &str = "CloseTicket";
+    /// `{ticketId, archived}` → `Ticket`. Puts a ticket away in the archive
+    /// (or brings it back); no status changes.
+    pub const ARCHIVE_TICKET: &str = "ArchiveTicket";
     /// Tickets waiting on a person, across Bots: current list first, then
     /// every change.
     pub const WATCH_BOT_INBOX: &str = "WatchBotInbox";
@@ -237,10 +229,6 @@ pub mod methods {
     /// Built-in lark-cli readiness: `{state: "ready"|"downloading"|"failed",
     /// version, error?}`. Triggers a background download when missing.
     pub const GET_LARK_CLI_STATUS: &str = "GetLarkCliStatus";
-    pub const REVIEW_BOT_MEMORY: &str = "ReviewBotMemory";
-    pub const EDIT_BOT_MEMORY_CANDIDATE: &str = "EditBotMemoryCandidate";
-    pub const ACCEPT_BOT_MEMORY_CANDIDATE: &str = "AcceptBotMemoryCandidate";
-    pub const BOT_DELIVERY_EVENT: &str = "BotDeliveryEvent";
     /// Swap a Bot's home chat for a fresh one, on the person's click.
     pub const ROTATE_BOT_HOME_CHAT: &str = "RotateBotHomeChat";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
@@ -821,18 +809,12 @@ pub fn local_only(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::RESOLVE_MCP_REQUEST
-            // Channel bindings and memory approvals mutate this device's Bot
-            // ledger. Delivery observations are accepted only by the local
-            // engine/provider bridge, never by an agent or peer.
+            // Channel bindings mutate this device's Bot ledger.
             | methods::UPSERT_BOT_CHANNEL
             | methods::LIST_BOT_CHANNELS
             | methods::DELETE_BOT_CHANNEL
             | methods::TEST_BOT_CHANNEL
             | methods::GET_LARK_CLI_STATUS
-            | methods::REVIEW_BOT_MEMORY
-            | methods::EDIT_BOT_MEMORY_CANDIDATE
-            | methods::ACCEPT_BOT_MEMORY_CANDIDATE
-            | methods::BOT_DELIVERY_EVENT
     )
 }
 

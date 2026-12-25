@@ -112,8 +112,8 @@ local function mark(now: () -> Row): Node
 			end
 			return ui.div { absolute = true, left = 0, top = 0, w = GLYPH, h = GLYPH, items = "center", justify = "center", inside }
 		end, {
-			enter = motion.transition { opacity = { 0, 1 }, scale = { 0.7, 1 }, duration = motion.BASE, ease = "outCubic" },
-			exit = motion.transition { opacity = 0, scale = 0.7, duration = motion.FADE, ease = "outCubic" },
+			enter = motion.transition { opacity = { 0, 1 }, scale = { 0.85, 1 }, duration = motion.BASE, ease = motion.ENTER_FIRM },
+			exit = motion.transition { opacity = 0, scale = 0.85, duration = motion.FADE, ease = "in(2)" },
 		}),
 	}
 end

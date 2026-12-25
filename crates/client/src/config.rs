@@ -23,9 +23,6 @@ pub struct ClientConfig {
     pub platform: String,
     /// App version string (diagnostics only).
     pub app_version: String,
-    /// Read the account's registry over the relay's room (live beats) rather
-    /// than polling stored rows over HTTPS.
-    pub relay_layer: bool,
 }
 
 impl ClientConfig {
@@ -37,7 +34,6 @@ impl ClientConfig {
             device_name: "iPhone".into(),
             platform: "ios".into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
-            relay_layer: false,
         }
     }
 

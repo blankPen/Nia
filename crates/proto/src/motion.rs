@@ -10,11 +10,6 @@
 //! it from a frame delta or from wall-clock elapsed time and get identical
 //! output.
 
-/// Nia loader pulse period.
-pub const NIA_PULSE_MS: u64 = 2_400;
-/// Gradient matrix spinner wave period.
-pub const GRADIENT_SPIN_MS: u64 = 750;
-
 /// Cells in the nia wave loader.
 pub const NIA_CELLS: usize = 5;
 /// Side length of the gradient spinner matrix.
@@ -27,9 +22,6 @@ pub const PULSE_MIN_SCALE: f32 = 0.9;
 /// Per-cell stagger, as a fraction of the pulse period (0.15s of 2.4s).
 pub const PULSE_STAGGER: f32 = 0.15 / 2.4;
 
-/// Per-row tints of the gradient matrix spinner — nia's "sunrise" gradient
-/// sampled at each row: cool blue at the top, through amber, to pink.
-pub const GSPIN_ROW_TINTS: [u32; MATRIX_SIDE] = [0xB6D3EF, 0xEDB185, 0xF888A0];
 /// Opacity a gradient-spinner cell rests at between pulses.
 pub const GSPIN_DIM: f32 = 0.1;
 

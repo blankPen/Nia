@@ -445,9 +445,7 @@ impl HostedModels {
     /// lives on the deployment's own host (`NIA_HOSTED_MODELS_HOST`) and is off
     /// for every relay that does not name one.
     pub fn for_engine(data_dir: &Path) -> Arc<Self> {
-        let edge = nia_env::var("RELAY_URL")
-            .or_else(|| nia_env::var("EDGE_URL"))
-            .unwrap_or_else(|| DEFAULT_EDGE.into());
+        let edge = nia_env::var("RELAY_URL").unwrap_or_else(|| DEFAULT_EDGE.into());
         let url = list_url(&edge);
         if url.is_none() {
             tracing::info!(%edge, "Hosted model list off: edge is not HTTPS on a named host");

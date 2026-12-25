@@ -10,9 +10,8 @@
 //!
 //! Sealed values carry [`SEALED_FIELD_PREFIX_V2`] and hold JSON, so any value
 //! — a title, a chat's source context, a session's background tasks —
-//! survives the round trip exactly. Values without a marker — history, or rows
-//! written by an unpaired build — pass through unchanged, so old and new data
-//! coexist. The field name is sealed in with the value, so a sealed title
+//! survives the round trip exactly. Values without a marker pass through
+//! unchanged. The field name is sealed in with the value, so a sealed title
 //! cannot be replayed into `cwd`.
 
 use std::sync::Arc;
@@ -20,7 +19,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use serde_json::Value;
 
-use nia_doc::registry::{FieldCodec, SEALED_FIELD_PREFIX, SEALED_FIELD_PREFIX_V2};
+use nia_doc::registry::{FieldCodec, SEALED_FIELD_PREFIX_V2};
 
 use crate::cipher::{GroupKeySource, open, seal};
 
@@ -83,13 +82,8 @@ impl FieldCodec for GroupFieldCodec {
         let Some(text) = value.as_str() else {
             return value.clone();
         };
-        // The current envelope holds JSON; the older one holds text.
-        let (encoded, legacy) = match text.strip_prefix(SEALED_FIELD_PREFIX_V2) {
-            Some(encoded) => (encoded, false),
-            None => match text.strip_prefix(SEALED_FIELD_PREFIX) {
-                Some(encoded) => (encoded, true),
-                None => return value.clone(),
-            },
+        let Some(encoded) = text.strip_prefix(SEALED_FIELD_PREFIX_V2) else {
+            return value.clone();
         };
         // Sealed, but this device cannot open it yet (in a group without its
         // key): show nothing rather than an envelope. The value is not lost —
@@ -110,9 +104,6 @@ impl FieldCodec for GroupFieldCodec {
             return Value::Null;
         }
         let payload = &plain[split + 1..];
-        if legacy {
-            return Value::String(String::from_utf8_lossy(payload).into_owned());
-        }
         match serde_json::from_slice::<Value>(payload) {
             Ok(value) => value,
             Err(_) => Value::Null,
@@ -161,7 +152,7 @@ mod tests {
         let plain = json!("plain history");
         assert_eq!(c.seal("title", &plain), plain);
         assert_eq!(c.open("title", &plain), plain);
-        let sealed = json!(format!("{SEALED_FIELD_PREFIX}AAAA"));
+        let sealed = json!(format!("{SEALED_FIELD_PREFIX_V2}AAAA"));
         assert_eq!(c.open("title", &sealed), Value::Null);
     }
 
@@ -220,22 +211,6 @@ mod tests {
     }
 
     #[test]
-    fn an_older_text_envelope_still_opens_as_text() {
-        let c = codec(Some([7u8; 32]));
-        // `nseal1:` held the text of a string field, with no tag saying so.
-        let mut plain = Vec::new();
-        plain.extend_from_slice(b"title");
-        plain.push(0);
-        plain.extend_from_slice(b"Fix the relay");
-        let bytes = seal(&[7u8; 32], &plain).expect("seal");
-        let legacy = json!(format!(
-            "{SEALED_FIELD_PREFIX}{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ));
-        assert_eq!(c.open("title", &legacy), json!("Fix the relay"));
-    }
-
-    #[test]
     fn a_null_value_seals_to_an_envelope_and_reads_back_as_null() {
         let c = codec(Some([7u8; 32]));
         let null = Value::Null;
@@ -245,5 +220,106 @@ mod tests {
             "a null is still a value: {sealed:?}"
         );
         assert_eq!(c.open("title", &sealed), Value::Null);
+    }
+
+    #[test]
+    fn a_bot_avatar_and_ticket_summary_seal_and_fit_one_op() {
+        use nia_doc::registry::{apply_op, RegistryDoc, MAX_OP_BYTES};
+        use nia_proto::bot::{Bot, TicketSummary, TicketStatus};
+
+        let mut a = RegistryDoc::new("dev-a");
+        let mut b = RegistryDoc::new("dev-b");
+        let codec = Arc::new(codec(Some([7u8; 32])));
+        a.set_field_codec(codec.clone());
+        b.set_field_codec(codec);
+
+        // The largest avatar the picker allows: 8 KB of base64 under the key's
+        // AES-GCM envelope must still fit one registry op.
+        let avatar = format!("data:image/jpeg;base64,{}", "A".repeat(8 * 1024));
+        let mut bot = Bot {
+            id: "bot_1".into(),
+            name: "Keeper".into(),
+            folder: "keeper".into(),
+            harness: nia_proto::HarnessId::ClaudeCode,
+            model: None,
+            home_chat_id: Some("chat-home".into()),
+            policy: Default::default(),
+            projects: Vec::new(),
+            paused: false,
+            avatar: Some(avatar.clone()),
+            device_id: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let ticket = TicketSummary {
+            id: "tk-7".into(),
+            bot_id: "bot_1".into(),
+            number: 7,
+            title: "修复头像和工单同步".into(),
+            status: TicketStatus::Running,
+            alias: "nia".into(),
+            need_kind: None,
+            worker_chat_id: Some("chat-worker".into()),
+            archived: false,
+            updated_at: chrono::Utc::now(),
+            device_id: None,
+        };
+        a.sync_bot(&bot, "Keeps the tests green");
+        a.sync_bot_ticket(&ticket);
+
+        let ops: Vec<_> = a
+            .take_pushable()
+            .into_iter()
+            .flat_map(|batch| batch.ops)
+            .collect();
+        let sealed = a.seal_ops_for_wire(&ops);
+        for op in &sealed {
+            let bytes = serde_json::to_vec(op).expect("serialize op");
+            assert!(
+                bytes.len() <= MAX_OP_BYTES,
+                "sealed {} op is {} bytes, over the {} budget",
+                op.kind,
+                bytes.len(),
+                MAX_OP_BYTES
+            );
+            for field in ["avatar", "title"] {
+                if let Some(value) = op.set.as_ref().and_then(|set| set.get(field)) {
+                    let text = value.as_str().expect("sealed text");
+                    assert!(text.starts_with(SEALED_FIELD_PREFIX_V2));
+                    assert!(!text.contains("data:image/jpeg"));
+                    assert!(!text.contains("修复头像和工单同步"));
+                }
+            }
+        }
+        let rows: Vec<_> = sealed
+            .iter()
+            .filter_map(|op| apply_op(None, op).0)
+            .collect();
+        assert!(b.apply_rows(1, rows));
+        assert_eq!(
+            b.synced_bot("bot_1").unwrap().bot.avatar.as_deref(),
+            Some(avatar.as_str())
+        );
+        let synced = b.synced_bot_tickets();
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].title, "修复头像和工单同步");
+        assert_eq!(synced[0].status, TicketStatus::Running);
+
+        // Resetting the avatar to the default travels as a sealed null and
+        // clears the peer's copy.
+        bot.avatar = None;
+        a.sync_bot(&bot, "Keeps the tests green");
+        let ops: Vec<_> = a
+            .take_pushable()
+            .into_iter()
+            .flat_map(|batch| batch.ops)
+            .collect();
+        let sealed = a.seal_ops_for_wire(&ops);
+        let rows: Vec<_> = sealed
+            .iter()
+            .filter_map(|op| apply_op(None, op).0)
+            .collect();
+        assert!(b.apply_rows(2, rows));
+        assert_eq!(b.synced_bot("bot_1").unwrap().bot.avatar, None);
     }
 }

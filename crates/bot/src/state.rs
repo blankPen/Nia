@@ -45,20 +45,6 @@ pub enum TicketAction {
     Cancel,
 }
 
-impl TicketAction {
-    /// The audit-trail kind this action is recorded under.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            TicketAction::Dispatch => "dispatched",
-            TicketAction::Block(_) => "status",
-            TicketAction::Resume => "status",
-            TicketAction::Finish => "status",
-            TicketAction::Retry => "status",
-            TicketAction::Cancel => "status",
-        }
-    }
-}
-
 /// A transition the state machine refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransitionError {
@@ -165,12 +151,6 @@ pub fn unblock_need(attempt: u8, detail: &str) -> Need {
         wake_condition: "owner decision or supervisor patrol".into(),
         expires_at: None,
     }
-}
-
-/// Whether a ticket is waiting on a person (as opposed to waiting on the
-/// outside world).
-pub fn waits_on_a_person(need: &Need) -> bool {
-    matches!(need.kind, NeedKind::Input | NeedKind::Approval | NeedKind::Review)
 }
 
 #[cfg(test)]
@@ -286,14 +266,5 @@ mod tests {
         assert!(need.question.unwrap().contains("build keeps failing"));
         // The note is what the inbox shows, so it has to carry the reason.
         assert!(need.note.contains("build keeps failing"), "{:?}", need.note);
-    }
-
-    #[test]
-    fn only_some_needs_wait_on_a_person() {
-        assert!(waits_on_a_person(&need(NeedKind::Input)));
-        assert!(waits_on_a_person(&need(NeedKind::Approval)));
-        assert!(waits_on_a_person(&need(NeedKind::Review)));
-        assert!(!waits_on_a_person(&need(NeedKind::Unblock)));
-        assert!(!waits_on_a_person(&need(NeedKind::External)));
     }
 }

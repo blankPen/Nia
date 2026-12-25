@@ -108,16 +108,3 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
     }
     started
 }
-
-/// Whether a Bot has room for one more worker right now.
-pub fn has_room(deps: &BotDeps, bot: &nia_proto::Bot) -> bool {
-    if bot.paused {
-        return false;
-    }
-    let running = deps
-        .bot
-        .store()
-        .running_count(&bot.id)
-        .unwrap_or_default();
-    running < u32::from(bot.policy.max_concurrent_tickets)
-}

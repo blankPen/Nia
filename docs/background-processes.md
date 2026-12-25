@@ -57,42 +57,55 @@ never publish the field, so their chats show no tray at all.
 
 ## Behaviour
 
-`crates/ui/src/background_tray.rs`, mounted by the composer at the top of its
-tray stack: above the checklist and the queue, one step narrower than the tray
-below it.
+On the desktop the tray is part of the composer deck
+(`apps/zgx/ui/ds/composer_dock.luau`, mounted by
+`apps/zgx/ui/screens/chat/composer.luau`). The deck combines the queue, the
+plan (todo), running tasks and subagents, and alerts; each is a tab under the
+composer's shared glass frame.
 
-- **Collapsed** (the default): `Background · 3` and the commands, in the mono
-  face, joined with `·`. It is ambient state, so it never opens by itself.
-- **Expanded**: one row per process, oldest first: a still busy-tone dot, the
-  command (mono, truncated), the agent's description (faint), how long it has
-  run (`12m 34s`), and a Stop button.
-- **Output**: clicking a row opens the tail of its output beneath it (up to 200
-  lines, 8 visible, scrolling), following the end unless scrolled up. "Earlier
-  output not shown" marks a cut; "No output yet" an empty one.
+- **Folded** (the default): a pill shows what waits: for example
+  `Running 2 · npm run dev · 2m 14s`, or `Todo 3/7 · …` when only a plan is
+  present. Work waiting on the person (an alert) opens itself; ordinary
+  running work stays folded.
+- **Tabs**: when more than one kind waits, the header becomes tabs (queue,
+  todo, running tasks/subagents, alerts), each with its glyph, name and count.
+  Clicking the open tab (or the chevron) folds it; a tab whose work is done
+  folds itself.
+- **Running**: one row per background process and terminal task, plus the
+  chat's subagents and the child chats it started (a row opens the subagent;
+  a Stop button is shown where one can be stopped alone). A process row shows
+  its command (mono, truncated), how long it has run and Stop.
+- **Output**: clicking a process row opens the tail of its output beneath it,
+  following the end unless scrolled up. "Earlier output not shown" marks a
+  cut; "No output yet" an empty one.
 - **Stopping**: the row dims and reads `Stopping…` until the next session row
-  drops it. A failed request shows "Couldn't stop that process" under the list.
+  drops it. A failed stop is raised as an alert in the deck's alerts tab.
 - **State** (open flag, open row, stops in flight) is per chat, in memory for
-  the app run, like the todo tray's.
-- **Accessibility**: the header, rows and Stop are buttons with `aria_label`,
-  tab stops and a focus ring; Stop has a tooltip.
+  the app run.
+- **Accessibility**: headers, rows and Stop are buttons/tabs with
+  `aria_label`, tab stops and a focus ring; Stop has a tooltip.
 
 ## Performance
 
-A collapsed tray costs no frames: there is no animation (the dot is still),
-and its 1 s tick (clocks, plus re-reading the open output) runs only while it is
-expanded and stops when it collapses, empties or the chat changes. Session-row
-writes happen when the set changes, plus the heartbeat the live runtime already
-sends.
+A folded pill costs no frames: there is no animation, and its 1 s tick (clocks,
+plus re-reading the open output) runs only while the tray is expanded and stops
+when it folds, empties or the chat changes. Session-row writes happen when the
+set changes, plus the heartbeat the live runtime already sends.
 
 ## Testing
 
 ```sh
-cargo test --locked -p nia-harness background      # BackgroundWork, Claude roster joins
-cargo test --locked -p nia-harness --test claude background_shells
-cargo test --locked -p nia-harness --test codex background
-cargo test --locked -p nia-doc background_processes
-cargo test --locked -p nia-ui --lib background_tray -- --test-threads=1
+cargo test -p nia-harness background      # BackgroundWork, Claude roster joins
+cargo test -p nia-harness --test claude background_shells
+cargo test -p nia-harness --test codex background
+cargo test -p nia-doc background_processes
+scripts/dev.sh ui 'chat tasks'
+scripts/dev.sh ui 'composer deck'
 ```
+
+`chat_tasks.test.luau` and `composer_deck.test.luau` cover Stop success and
+failure, the tray surviving turn end, subagents and child chats in the Running
+/ Subagents tabs, and alerts.
 
 Live: `NIA_HARNESS=mock NIA_MOCK_BACKGROUND=1` fills the tray.
 

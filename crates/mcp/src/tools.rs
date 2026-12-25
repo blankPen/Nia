@@ -122,7 +122,7 @@ fn bot_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "One line, imperative: what the worker should do." },
-                    "branchSlug": { "type": "string", "description": "Optional semantic English kebab-case slug naming the work itself, 2–5 words (`limit-bot-reply-length`). Lowercase ASCII letters, digits and single hyphens only. Do not add the `tk-N` prefix (the engine adds it) or a `nia/` namespace. When omitted, the engine falls back to a slug of `title`." },
+                    "branchSlug": { "type": "string", "description": "Optional semantic English kebab-case slug naming the work itself, 2–5 words (`limit-bot-reply-length`). Lowercase ASCII letters, digits and single hyphens only. Do not add the `NIA-N` prefix (the engine adds it) or a `nia/` namespace. When omitted, the engine falls back to a slug of `title`." },
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
                     "request": { "type": "string", "description": "Quote the current user message verbatim, without board or channel metadata. The engine verifies the quote and passes the entire original to the worker." },
@@ -138,7 +138,7 @@ fn bot_tools() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "ticketId": { "type": "string", "description": "`tk-12`." },
+                    "ticketId": { "type": "string", "description": "`NIA-12`." },
                     "request": { "type": "string", "description": "Verbatim current user authorization. Cancellation requires the full message." },
                     "status": { "type": "string", "enum": ["todo", "running", "waiting", "done", "cancelled"] },
                     "note": { "type": "string", "description": "Required for `waiting`: what you need from the person, in one line." },
@@ -1588,6 +1588,19 @@ impl Tools {
     }
 
     async fn bot_ticket_list(&self, args: Value) -> anyhow::Result<Value> {
+        // The RPC keeps timestamps in UTC; the Bot reports them to a person,
+        // so hand it local RFC3339 with the offset instead of a `Z` stamp.
+        fn local_time(value: Option<&Value>) -> Value {
+            let Some(raw) = value.and_then(Value::as_str) else {
+                return value.cloned().unwrap_or(Value::Null);
+            };
+            match chrono::DateTime::parse_from_rfc3339(raw) {
+                Ok(at) => Value::String(nia_proto::local_time::local_rfc3339(
+                    at.with_timezone(&chrono::Utc),
+                )),
+                Err(_) => Value::String(raw.to_string()),
+            }
+        }
         let bot_id = self.bot_id()?;
         let tickets = self
             .bot_call(nia_rpc::methods::LIST_TICKETS, json!({ "botId": bot_id }))
@@ -1608,7 +1621,7 @@ impl Tools {
                     "title": row.get("title").cloned().unwrap_or_default(),
                     "status": row.get("status").cloned().unwrap_or_default(),
                     "project": row.get("alias").cloned().unwrap_or_default(),
-                    "updatedAt": row.get("updatedAt").cloned().unwrap_or_default(),
+                    "updatedAt": local_time(row.get("updatedAt")),
                 });
                 if let Some(kind) = row.get("needKind") {
                     short["needKind"] = kind.clone();
@@ -1629,8 +1642,39 @@ impl Tools {
             .get("ticketId")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("ticketId is required"))?;
-        self.bot_call(nia_rpc::methods::GET_TICKET, json!({ "ticketId": ticket_id }))
-            .await
+        let mut reply = self
+            .bot_call(nia_rpc::methods::GET_TICKET, json!({ "ticketId": ticket_id }))
+            .await?;
+        let local_time = |value: Option<&Value>| -> Value {
+            let Some(raw) = value.and_then(Value::as_str) else {
+                return value.cloned().unwrap_or(Value::Null);
+            };
+            match chrono::DateTime::parse_from_rfc3339(raw) {
+                Ok(at) => Value::String(nia_proto::local_time::local_rfc3339(
+                    at.with_timezone(&chrono::Utc),
+                )),
+                Err(_) => Value::String(raw.to_string()),
+            }
+        };
+        if let Some(ticket) = reply.get_mut("ticket").and_then(Value::as_object_mut) {
+            for key in ["createdAt", "updatedAt", "closedAt"] {
+                if ticket.contains_key(key) {
+                    let local = local_time(ticket.get(key));
+                    ticket.insert(key.to_string(), local);
+                }
+            }
+        }
+        if let Some(events) = reply.get_mut("events").and_then(Value::as_array_mut) {
+            for event in events {
+                if let Some(object) = event.as_object_mut() {
+                    if object.contains_key("at") {
+                        let local = local_time(object.get("at"));
+                        object.insert("at".to_string(), local);
+                    }
+                }
+            }
+        }
+        Ok(reply)
     }
 
     async fn bot_project_list(&self) -> anyhow::Result<Value> {
@@ -3598,7 +3642,7 @@ mod tests {
                         .unwrap()
                         .push((method.to_owned(), params.clone()));
                     RpcReply::Value(json!({
-                        "id": "tk-1",
+                        "id": "NIA-1",
                         "number": 1,
                         "status": "todo",
                         "reused": true,
@@ -4496,7 +4540,7 @@ mod tests {
     /// A worker chat: a top-level one, the way the engine opens it.
     fn worker_chat() -> Value {
         json!({
-            "id": "chat-worker-9", "deviceId": "dev-local", "title": "tk-1 · fix the relay",
+            "id": "chat-worker-9", "deviceId": "dev-local", "title": "NIA-1 · fix the relay",
             "archived": false, "spaceId": "space-1",
             "config": { "harness": "claude-code", "model": "opus", "sandbox": "workspace-write" },
             "createdAt": "2026-09-01T00:00:00Z"
@@ -4508,14 +4552,14 @@ mod tests {
         let world = Arc::new(World {
             extra_chats: vec![worker_chat()],
             bot_ticket: Some(json!({
-                "id": "tk-1", "status": "running", "workerChatId": "chat-worker-9"
+                "id": "NIA-1", "status": "running", "workerChatId": "chat-worker-9"
             })),
             ..Default::default()
         });
         let tools = bot_tools(&world);
 
         let sent = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "tk-1", "text": "先跑测试再改" }))
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "先跑测试再改" }))
             .await
             .unwrap();
         assert_eq!(sent["chatId"], "chat-worker-9");
@@ -4538,14 +4582,14 @@ mod tests {
         let world = Arc::new(World {
             extra_chats: vec![worker_chat()],
             bot_ticket: Some(json!({
-                "id": "tk-1", "status": "done", "workerChatId": "chat-worker-9"
+                "id": "NIA-1", "status": "done", "workerChatId": "chat-worker-9"
             })),
             ..Default::default()
         });
         let tools = bot_tools(&world);
 
         let refused = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "tk-1", "text": "再来一次" }))
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "再来一次" }))
             .await
             .unwrap_err();
         assert!(
@@ -4558,13 +4602,13 @@ mod tests {
     #[tokio::test]
     async fn a_bot_cannot_talk_to_a_ticket_without_a_worker() {
         let world = Arc::new(World {
-            bot_ticket: Some(json!({ "id": "tk-2", "status": "todo" })),
+            bot_ticket: Some(json!({ "id": "NIA-2", "status": "todo" })),
             ..Default::default()
         });
         let tools = bot_tools(&world);
 
         let refused = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "tk-2", "text": "开始吧" }))
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-2", "text": "开始吧" }))
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("no worker running"), "{refused}");
@@ -5781,7 +5825,7 @@ mod tests {
             .call(
                 BOT_TICKET_UPDATE,
                 json!({
-                    "ticketId": "tk-1", "request": "验收工单",
+                    "ticketId": "NIA-1", "request": "验收工单",
                     "status": "done",
                     "result": {
                         "summary": "改好了，测试通过",
@@ -5798,7 +5842,7 @@ mod tests {
             let writes = world.writes.lock().unwrap();
             let (method, params) = writes.last().unwrap();
             assert_eq!(method, methods::UPDATE_TICKET);
-            assert_eq!(params["ticketId"], "tk-1");
+            assert_eq!(params["ticketId"], "NIA-1");
             assert_eq!(params["request"], "验收工单");
             assert_eq!(params["status"], "done");
             assert_eq!(params["result"]["summary"], "改好了，测试通过");
@@ -5811,7 +5855,7 @@ mod tests {
         tools
             .call(
                 BOT_TICKET_UPDATE,
-                json!({ "ticketId": "tk-1", "request": "验收工单", "status": "done" }),
+                json!({ "ticketId": "NIA-1", "request": "验收工单", "status": "done" }),
             )
             .await
             .unwrap();
@@ -5865,7 +5909,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(receipt["reused"], true);
-        assert_eq!(receipt["ticketId"], "tk-1");
+        assert_eq!(receipt["ticketId"], "NIA-1");
         let writes = world.writes.lock().unwrap();
         assert_eq!(writes.len(), 1);
         assert!(writes[0].1.get("eventId").is_none());
@@ -5890,7 +5934,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(out["ticketId"], "tk-1", "{out}");
+        assert_eq!(out["ticketId"], "NIA-1", "{out}");
         let writes = world.writes.lock().unwrap();
         let (method, params) = writes.last().unwrap();
         assert_eq!(method, methods::CREATE_TICKET);

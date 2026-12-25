@@ -1,5 +1,9 @@
 # Mugen + Pretext: Techniques for a Rust/gpui Transcript Reimplementation
 
+> **Note (2026-12-25):** the GPUI desktop is retired; the streamed-text fade
+> constants from §2e were ported to `crates/veil` and are used by the zgx
+> transcript. The GPUI mapping notes are historical.
+
 (Report from exploration of nia's node_modules + app wiring. NOTE: "pretext" is NOT markdown —
 it's the text-measurement/line-break kernel. Markdown is @wingleeio/mugen-markdown.)
 

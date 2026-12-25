@@ -430,21 +430,6 @@ fn frontmost_application() -> Result<FrontmostApplication, CaptureError> {
     }
 }
 
-#[allow(dead_code)]
-pub(super) fn icon_for_bundle(bundle: &str) -> Option<Vec<u8>> {
-    autoreleasepool(|| unsafe {
-        let workspace: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
-        let bundle = CFString::new(bundle);
-        let url: *mut Object = msg_send![workspace, URLForApplicationWithBundleIdentifier: bundle.as_concrete_TypeRef()];
-        if url.is_null() {
-            return None;
-        }
-        let path: *mut Object = msg_send![url, path];
-        let icon: *mut Object = msg_send![workspace, iconForFile: path];
-        nsimage_png(icon)
-    })
-}
-
 unsafe fn nsimage_png(image: *mut Object) -> Option<Vec<u8>> {
     if image.is_null() {
         return None;

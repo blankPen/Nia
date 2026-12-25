@@ -62,11 +62,6 @@ fn checkpoint_fits(bytes: usize) -> bool {
 /// lock. Expiry fails closed into ReviewRequired rather than releasing.
 pub const QUEUE_EDIT_LEASE_MS: i64 = 60_000;
 
-/// A Cloud machine woken on the person's say-so takes a while to boot and read
-/// its chat: a waiting message whose clock runs out within this long goes
-/// again with a fresh one rather than expire on the way.
-const WAKE_BOOT_MARGIN_MS: i64 = 60 * 60 * 1000;
-
 /// Warm-doc LRU: how many unwatched, run-less docs stay fully open. Everything
 /// beyond this (and beyond [`nia_doc::DOC_LRU_BYTE_BUDGET`]) is evicted
 /// oldest-access-first. A real chat's doc is large (a long one 15-80 MB, 3-24M
@@ -399,21 +394,6 @@ struct DocHostInner {
     /// Shared client for sidecar blob PUT/GET (30s timeout, uploads.rs
     /// discipline — diff_sync's untimed client hung on dead links).
     http: reqwest::Client,
-    /// Chats with a worker draining their held sends (doc_host_attachments.rs).
-    held_active: Mutex<HashSet<String>>,
-    /// Releasing a held send and removing one exclude each other: a removed
-    /// send never goes out, and a send that went out reads as not removed.
-    held_gate: Mutex<()>,
-    /// Cuts a held send's backoff short on the user's retry.
-    held_kick: tokio::sync::Notify,
-    /// The outbox as the local interface shows it.
-    held_status: watch::Sender<Vec<nia_proto::HeldSendStatus>>,
-    /// A Cloud host's looks in the attachment store, by `pending://` ref.
-    store_looks: Mutex<HashMap<String, attachment_store::StoreLook>>,
-    /// When the store first said a ref's bytes weren't there, by ref. The
-    /// wait for missing bytes counts from this, not from the send: a relay
-    /// that was down for an hour must not make a message land expired.
-    store_absent_since: Mutex<HashMap<String, i64>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1540,12 +1520,6 @@ impl DocHost {
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
                 transfers: watch::channel(Vec::new()).0,
-                held_active: Mutex::new(HashSet::new()),
-                held_gate: Mutex::new(()),
-                held_kick: tokio::sync::Notify::new(),
-                held_status: watch::channel(Vec::new()).0,
-                store_looks: Mutex::new(HashMap::new()),
-                store_absent_since: Mutex::new(HashMap::new()),
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
@@ -1815,11 +1789,6 @@ impl DocHost {
     /// and the transfer-read jail.
     pub fn set_uploads(&self, uploads: crate::uploads::Uploads) {
         let _ = self.inner.uploads.set(uploads);
-        // Sends still held for their attachment bytes pick up where they were.
-        // Here because they read those bytes from this store.
-        if tokio::runtime::Handle::try_current().is_ok() {
-            self.resume_held_sends();
-        }
     }
 
     /// Wire the peer-link cache (engine assembly, edge runtimes only) — the
@@ -1834,24 +1803,6 @@ impl DocHost {
     pub fn boot_recovery_finished(&self) {
         self.inner.boot_recovery_finished.store(true, Ordering::Release);
         self.kick_drains();
-    }
-
-    /// A Cloud machine restarts on every wake, which nobody there asked for or
-    /// sees, so a message queued before a sleep or a kill was meant to go, and
-    /// frozen it would wait for a prompt that may never come. Not ahead of a turn
-    /// the kill cut off, though: boot recovery brings that back first, and a row
-    /// sent now would read to it as the chat having moved on.
-    fn thaw_recovered_queue(&self, handle: &ChatDocHandle, sessions: &SessionsEngine) {
-        if !handle.queue_frozen_by_recovery.load(Ordering::Acquire)
-            || !nia_proto::is_cloud_device(&self.inner.config.device_id, "")
-            || !self.inner.boot_recovery_finished.load(Ordering::Acquire)
-            || sessions.revival_pending(&handle.chat_id)
-        {
-            return;
-        }
-        if handle.queue_frozen_by_recovery.swap(false, Ordering::AcqRel) {
-            handle.queue_paused.store(false, Ordering::Release);
-        }
     }
 
     /// Re-evaluate every open chat's commands and queue NOW. Called after an
@@ -2347,7 +2298,6 @@ impl DocHost {
         // user submitted to this live engine. Keep that recovered work frozen
         // until an explicit prompt / Send now / Steer action thaws it. Rows
         // appended after the handle exists retain the normal automatic drain.
-        // A Cloud machine thaws it itself (`thaw_recovered_queue`).
         let recovered_queue_pending = !initial_queue.is_empty();
         let (queue_tx, _) = watch::channel(initial_queue);
 
@@ -4608,17 +4558,7 @@ impl DocHost {
             payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
-        // A chat hosted on Cloud: the bytes go to the edge's store in the
-        // background. The message is a local write like any other and enters
-        // the chat now, under the outbox's id; its host holds it there until
-        // the bytes are safe (`fetch_from_store`). A relay that is down must
-        // not keep a person's message out of their own chat.
-        let held = if is_message {
-            self.hold_if_needed(chat_id, &payload, &transfers)?
-        } else {
-            None
-        };
-        let id = held.clone().unwrap_or_else(new_id);
+        let id = new_id();
         let now = now_ms();
         let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
             turn_id: Some(m.id.clone()),
@@ -4630,7 +4570,7 @@ impl DocHost {
             issued_by: self.inner.config.device_id.clone(),
             issued_at: now,
             based_on,
-            expires_at: Some(now + self.command_ttl(chat_id)),
+            expires_at: Some(now + nia_doc::COMMAND_DEFAULT_TTL_MS),
             status: SessionCommandStatus::Pending,
             resolution: None,
         };
@@ -4641,15 +4581,10 @@ impl DocHost {
         if is_message {
             self.unarchive_on_send(chat_id);
         }
-        // A Cloud machine is billed for waking, and the outbox nudges it once
-        // the bytes are safe: with the bytes still on their way, neither the
-        // wake nor the peer delivery has anything to do yet.
-        if held.is_none() {
-            // The cold host must discover the command even after its room rows
-            // are ACKed. Persist that wake independently and recover it on restart.
-            self.nudge_remote_host(chat_id);
-            self.spawn_command_delivery(chat_id, entry, transfers);
-        }
+        // The cold host must discover the command even after its room rows
+        // are ACKed. Persist that wake independently and recover it on restart.
+        self.nudge_remote_host(chat_id);
+        self.spawn_command_delivery(chat_id, entry, transfers);
         Ok(id)
     }
 
@@ -4817,10 +4752,6 @@ impl DocHost {
             delivery_gate: None,
             config,
         };
-        if self.hold_row_if_needed(chat_id, &item, &transfers)? {
-            self.unarchive_on_send(chat_id);
-            return Ok(id);
-        }
         handle.doc.push_queued(&item)?;
         handle.publish_queue();
         self.spawn_row_transfers(chat_id, transfers);
@@ -5384,7 +5315,6 @@ impl DocHost {
         // lock next re-reads the queue and the status, so a drain that became
         // unnecessary while it waited simply finds nothing to do.
         let _drain = handle.drain_lock.lock().await;
-        self.thaw_recovered_queue(handle, &sessions);
         if handle.queue_paused.load(Ordering::Acquire) {
             return;
         }
@@ -5446,13 +5376,6 @@ impl DocHost {
             // the agent refs it cannot open.
             let missing = self.missing_row_attachments(&head);
             if !missing.is_empty() {
-                self.fetch_from_store(&handle.chat_id, &missing);
-                // Nothing on the way: the row fails, with a retry, rather than
-                // wait for bytes that aren't coming.
-                if self.row_bytes_lost(&head, &missing) && self.fail_queued_row(handle, &head) {
-                    self.forget_store_looks(&missing);
-                    continue;
-                }
                 tracing::info!(chat = %handle.chat_id, row = %head.id,
                     "queued row held: attachment bytes in transit");
                 self.arm_attachment_wait(handle);
@@ -5964,25 +5887,6 @@ impl DocHost {
         self.retry_delivery_within(chat_id, 0)
     }
 
-    /// The person woke a chat's Cloud machine (a size picked, a fresh
-    /// machine): what waited for it while it couldn't be woken goes now,
-    /// however long that was. A message's clock only runs once its machine can
-    /// take it, so one whose clock ran out while it waited — or would while
-    /// the machine boots — goes again with a fresh one, as a retry would send
-    /// it, and every other road is re-kicked as a retry does.
-    /// (A chat this device has no row for has nothing of ours waiting: its
-    /// doc isn't opened, which could mint it in the wrong room.)
-    pub fn restart_waiting_clocks(&self, chat_id: &str) -> Result<(), EngineError> {
-        let known = self
-            .workspace()
-            .and_then(|w| w.chat(chat_id).ok().flatten())
-            .is_some();
-        if !known {
-            return Ok(());
-        }
-        self.retry_delivery_within(chat_id, WAKE_BOOT_MARGIN_MS)
-    }
-
     /// [`Self::retry_delivery`], also re-issuing a pending attempt whose clock
     /// runs out within `ending_within` ms: it can't execute (or won't, by the
     /// time its host reads it), and re-sending it is what the caller asked.
@@ -5991,14 +5895,7 @@ impl DocHost {
         if let Some(chat2) = lock(&handle.chat2).as_ref() {
             chat2.redial();
         }
-        // A message still in the outbox isn't there for the host to find, and a
-        // woken machine bills: the send wakes it once its bytes are stored.
-        let held_messages = self.held_message_ids(chat_id);
-        if held_messages.is_empty() {
-            self.nudge_remote_host(chat_id);
-        }
-        self.retry_held_sends(chat_id)?;
-        let peer_transfers = self.peer_transfers_needed(chat_id);
+        self.nudge_remote_host(chat_id);
         let commands = handle.doc.read_commands()?;
         let ends_by = now_ms() + ending_within;
         let ending = |c: &SessionCommandEntry| {
@@ -6014,11 +5911,7 @@ impl DocHost {
             .cloned()
             .collect();
         for entry in pending {
-            let transfers = if peer_transfers {
-                command_transfers(&entry)
-            } else {
-                Vec::new()
-            };
+            let transfers = command_transfers(&entry);
             self.spawn_command_delivery(chat_id, entry, transfers);
         }
         // Dead attempts: a Run/Steer whose user message never landed and
@@ -6040,7 +5933,7 @@ impl DocHost {
             }) else {
                 continue;
             };
-            if message_landed(mid) || held_messages.iter().any(|held| held == mid) {
+            if message_landed(mid) {
                 continue;
             }
             let dead = match c.status {
@@ -6116,20 +6009,15 @@ impl DocHost {
                     turn_id: Some(m.id.clone()),
                     frontier: None,
                 }),
-                expires_at: Some(now + self.command_ttl(chat_id)),
+                expires_at: Some(now + nia_doc::COMMAND_DEFAULT_TTL_MS),
                 status: SessionCommandStatus::Pending,
                 resolution: None,
             };
             tracing::info!(chat = %chat_id, old = %old.id, new = %reissue.id,
                 "retry re-issues a dead send attempt");
             let transfers = command_transfers(&reissue);
-            // The retry is a local write too: it enters the chat now, under
-            // the outbox's id, and only its bytes wait.
-            let held = self.hold_reissue(chat_id, &reissue, &transfers)?;
             handle.doc.queue_command(&reissue)?;
-            if !held {
-                self.spawn_command_delivery(chat_id, reissue, transfers);
-            }
+            self.spawn_command_delivery(chat_id, reissue, transfers);
         }
         // Locally-hosted (or already-synced) commands: a drain pass is the
         // whole retry.
@@ -6156,7 +6044,6 @@ impl DocHost {
         // (retryably) rather than run without the images.
         let missing = self.missing_attachments(&entry);
         if !missing.is_empty() {
-            self.fetch_from_store(chat_id, &missing);
             return Err(EngineError::Other("attachments not landed yet".into()));
         }
         let sessions = self
@@ -6515,10 +6402,7 @@ impl DocHost {
             if matches!(disposition, CommandDisposition::Execute) {
                 let missing = self.missing_attachments(&entry);
                 if !missing.is_empty() {
-                    self.fetch_from_store(&handle.chat_id, &missing);
-                    if self.waited_for(&missing, entry.issued_at) < ATTACHMENT_WAIT_MAX_MS
-                        || self.bytes_on_their_way(&missing)
-                    {
+                    if now_ms().saturating_sub(entry.issued_at) < ATTACHMENT_WAIT_MAX_MS {
                         tracing::info!(chat = %handle.chat_id, command = %entry.id,
                             missing = missing.len(), "command deferred: attachment bytes in transit");
                         self.arm_attachment_wait(handle);
@@ -6539,7 +6423,6 @@ impl DocHost {
                     }
                     tracing::warn!(chat = %handle.chat_id, command = %entry.id,
                         "command rejected: attachments never arrived");
-                    self.forget_store_looks(&missing);
                     self.resolve_command(
                         handle,
                         &entry.id,
@@ -8851,4 +8734,4 @@ mod sync_lifecycle_tests;
 mod remote_delivery;
 
 #[path = "doc_host_attachments.rs"]
-mod attachment_store;
+mod attachments;

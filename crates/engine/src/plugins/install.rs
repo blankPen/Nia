@@ -58,7 +58,6 @@ pub mod reason {
     pub const TAMPERED: &str = "tampered";
     pub const BAD_SIGNATURE: &str = "bad_signature";
     pub const TOO_BIG: &str = "too_big";
-    pub const BAD_FILE: &str = "bad_file";
     /// `git` isn't installed (or can't be run) on the device.
     pub const GIT_MISSING: &str = "git_missing";
     pub const GIT_TIMEOUT: &str = "git_timeout";

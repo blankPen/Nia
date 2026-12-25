@@ -7,6 +7,7 @@
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local bots = require("@account/bots")
+local open_worker = require("@app/screens/bots/open_worker")
 
 local M = {}
 
@@ -27,12 +28,15 @@ end
 
 local function open_chat(item: bots.InboxItem)
 	bots.call("GetTicket", { ticketId = item.ticketId }):after(function(ticket: any)
-		local chat = ticket.workerChatId
-		if chat then
-			route.open_session(chat)
-		else
-			route.bots("board")
+		if ticket.workerChatId and open_worker.open({
+			botId = ticket.botId or item.botId,
+			number = ticket.number or item.number,
+			title = ticket.title or item.title,
+			workerChatId = ticket.workerChatId,
+		}) then
+			return
 		end
+		route.bots("board")
 	end, function()
 		route.bots("board")
 	end)
@@ -41,7 +45,7 @@ end
 local function row(item: bots.InboxItem): Node
 	local kind = kind_of(item.need.kind)
 	return ds.Settings.Row {
-		label = string.format("%s · tk-%d · %s", item.botName, item.number, item.title),
+		label = string.format("%s · %s · %s", item.botName, item.ticketId, item.title),
 		description = item.need.note,
 		badge = ds.Badge { kind, tone = if item.need.kind == "unblock" then "danger" else "accent" },
 		on_click = function()

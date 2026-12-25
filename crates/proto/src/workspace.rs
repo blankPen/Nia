@@ -45,12 +45,6 @@ pub mod capabilities {
     /// device can update it (`install`, `canApplyRemotely`, and why not).
     /// Older hosts don't say: a client can't tell without trying.
     pub const UPDATE_ABILITY_V1: &str = "update-ability-v1";
-    /// The host looks in the edge's attachment store for bytes a message names
-    /// (`/blob/{chatId}/attachments/{uploadId}`). A sender holds a message for
-    /// such a host until its bytes are stored; older hosts get them over the
-    /// peer link, as they always did.
-    pub const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
-
     /// The host manages Bots: their folders, their home chats and the ticket
     /// ledger (`ListBots`, `ListTickets`, …). Older hosts don't have it, so a
     /// client treats the Bot surfaces as absent rather than broken.
@@ -75,7 +69,6 @@ pub mod capabilities {
         BACKGROUND_TASKS_V1,
         ZGX_INTERFACE_V1,
         UPDATE_ABILITY_V1,
-        ATTACHMENT_STORE_V1,
         BOT_V1,
         crate::voice::remote::CAPABILITY,
     ];
