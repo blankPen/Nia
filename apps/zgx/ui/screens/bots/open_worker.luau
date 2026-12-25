@@ -40,7 +40,8 @@ function M.open(ticket: any): boolean
 			return true
 		end
 	end
-	local title = string.format("tk-%d · %s", ticket.number or 0, ticket.title or "")
+	local code = if ticket.id and ticket.id ~= "" then ticket.id else string.format("tk-%d", ticket.number or 0)
+	local title = string.format("%s · %s", code, ticket.title or "")
 	state.open(key, "worker", { chat = chat, title = title })
 	if shell_view and shell_view.set_files then
 		shell_view.set_files(true)

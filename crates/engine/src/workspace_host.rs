@@ -29,6 +29,7 @@ use tokio::sync::watch;
 
 use nia_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
 use nia_proto::projectless;
+use nia_proto::bot::TicketSummary;
 use nia_proto::{Chat, ChatConfig, Device, HarnessId, Session, SidebarPreferencesState, Space};
 use nia_sync::{DocsStore, RegistryClient, RegistryTuning};
 
@@ -212,6 +213,8 @@ struct WorkspaceHostInner {
     devices_tx: watch::Sender<Vec<Device>>,
     /// Bot rows synced through the registry (all devices).
     bots_tx: watch::Sender<Vec<nia_doc::SyncedBot>>,
+    /// Ticket summary rows synced through the registry (all devices).
+    bot_tickets_tx: watch::Sender<Vec<TicketSummary>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     spaces_tx: watch::Sender<Vec<Space>>,
     sidebar_preferences_tx: watch::Sender<SidebarPreferencesState>,
@@ -288,6 +291,7 @@ struct PublishedVersions {
     devices: u64,
     spaces: u64,
     bots: u64,
+    bot_tickets: u64,
 }
 
 /// The registry replica a store holds: its whole snapshot plus the row
@@ -438,6 +442,7 @@ impl WorkspaceHost {
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
         let (bots_tx, _) = watch::channel(doc.synced_bots());
+        let (bot_tickets_tx, _) = watch::channel(doc.synced_bot_tickets());
         let (sessions_tx, _) = watch::channel(state.sessions);
         let (spaces_tx, _) = watch::channel(state.spaces);
         let preferences = doc.sidebar_preferences();
@@ -464,6 +469,7 @@ impl WorkspaceHost {
                 chats_tx,
                 devices_tx,
                 bots_tx,
+                bot_tickets_tx,
                 sessions_tx,
                 spaces_tx,
                 sidebar_preferences_tx,
@@ -1486,6 +1492,28 @@ impl WorkspaceHost {
         self.inner.bots_tx.subscribe()
     }
 
+    /// Publish (or update) a local ticket summary in the synced registry.
+    pub fn sync_bot_ticket(&self, ticket: &TicketSummary) {
+        self.mutate(|doc| doc.sync_bot_ticket(ticket));
+    }
+
+    /// Tombstone a local ticket summary in the synced registry.
+    pub fn remove_synced_bot_ticket(&self, bot_id: &str, ticket_id: &str) {
+        self.mutate(|doc| doc.remove_bot_ticket(bot_id, ticket_id));
+    }
+
+    /// Every ticket summary currently in the synced registry (this device's
+    /// and peers').
+    pub fn read_synced_bot_tickets(&self) -> Vec<TicketSummary> {
+        self.read(|doc| doc.synced_bot_tickets())
+    }
+
+    /// Ticket summary rows synced through the registry (changes on any
+    /// device).
+    pub fn watch_synced_bot_tickets(&self) -> watch::Receiver<Vec<TicketSummary>> {
+        self.inner.bot_tickets_tx.subscribe()
+    }
+
     /// Backdate a chat's activity timestamps (epoch ms). Returns false when
     /// the chat doesn't exist.
     pub fn set_chat_activity(
@@ -1731,6 +1759,7 @@ impl WorkspaceHostInner {
             spaces: doc.kind_version(nia_doc::KIND_SPACES)
                 .wrapping_add(doc.kind_version(nia_doc::KIND_REPOSITORY_LOOKS)),
             bots: doc.kind_version(nia_doc::KIND_BOTS),
+            bot_tickets: doc.kind_version(nia_doc::KIND_BOT_TICKETS),
         };
         let last = *published;
         let changed = |pick: fn(&PublishedVersions) -> u64| last.is_none_or(|last| pick(&last) != pick(&now));
@@ -1739,6 +1768,7 @@ impl WorkspaceHostInner {
         let devices = (clock_tick || changed(|v| v.devices)).then(|| doc.read_devices());
         let spaces = changed(|v| v.spaces).then(|| doc.read_spaces());
         let bots = changed(|v| v.bots).then(|| doc.synced_bots());
+        let bot_tickets = changed(|v| v.bot_tickets).then(|| doc.synced_bot_tickets());
         // Pins reconcile against the chats as they read now: just read, or
         // (unchanged) as last published.
         let reconciled = match &chats {
@@ -1815,6 +1845,9 @@ impl WorkspaceHostInner {
         }
         if let Some(bots) = bots {
             publish_if_changed(&self.bots_tx, bots);
+        }
+        if let Some(bot_tickets) = bot_tickets {
+            publish_if_changed(&self.bot_tickets_tx, bot_tickets);
         }
         // A failed read retries every list on the next publish.
         *published = (!failed).then_some(now);

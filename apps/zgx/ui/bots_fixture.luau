@@ -56,7 +56,7 @@ bots.tickets_now:set({
 	state = "ready",
 	tickets = {
 		{
-			id = "tk-1",
+			id = "NIA-1",
 			botId = "bot_01",
 			number = 1,
 			title = "把登录超时改成 30 秒",
@@ -66,7 +66,7 @@ bots.tickets_now:set({
 			updatedAt = "2026-12-09T12:00:00Z",
 		},
 		{
-			id = "tk-2",
+			id = "NIA-2",
 			botId = "bot_01",
 			number = 2,
 			title = "补一条 relay 的单测",
@@ -77,7 +77,7 @@ bots.tickets_now:set({
 			updatedAt = "2026-12-09T12:01:00Z",
 		},
 		{
-			id = "tk-3",
+			id = "NIA-3",
 			botId = "bot_01",
 			number = 3,
 			title = "发版 3.2.0",
@@ -91,7 +91,7 @@ bots.inbox_now:set({
 	state = "ready",
 	items = {
 		{
-			ticketId = "tk-2",
+			ticketId = "NIA-2",
 			botId = "bot_01",
 			botName = "Repo keeper",
 			number = 2,

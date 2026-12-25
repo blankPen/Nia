@@ -106,7 +106,6 @@ local function matches(ticket: bots.TicketSummary, needle: string): boolean
 		ticket.title or "",
 		ticket.alias or "",
 		ticket.id or "",
-		`tk-{number}`,
 		number,
 	}, " "))
 	return string.find(haystack, needle, 1, true) ~= nil
@@ -144,10 +143,12 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 	local group = GROUP[if ticket.archived then "archived" else (ticket.status or "todo")] or GROUP.todo
 	local archived = ticket.archived == true
 	local action_label = if archived then ui.t("bots.issues.restore"):get() else ui.t("bots.issues.archive"):get()
-	local title = `tk-{ticket.number} · {ticket.title}`
+	local code = if ticket.id and ticket.id ~= "" then ticket.id else `tk-{ticket.number}`
+	local title = `{code} · {ticket.title}`
 	local shown = meta_of(ticket)
+	local remote = ticket.deviceId ~= nil and ticket.deviceId ~= ""
 	local held = function(): boolean
-		return hovered:get() == ticket.id
+		return not remote and hovered:get() == ticket.id
 	end
 	return ListRow {
 		id = `bots-issue-{ticket.id}`,
@@ -177,7 +178,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 			pl = ui.raw(52, "the issue ID sits under the group title"),
 			pr = "$space.2",
 			ui.text {
-				string.upper(`tk-{ticket.number}`),
+				string.upper(code),
 				w = id_w,
 				shrink = 0,
 				text_size = "$font.size.sm",
@@ -221,7 +222,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 					}
 				end, function(): Node
 					return ds.Avatar {
-						seed = ticket.workerChatId or ticket.id or `tk-{ticket.number}`,
+						seed = ticket.workerChatId or ticket.id or code,
 						size = 24,
 					}
 				end),
@@ -300,7 +301,8 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 		for _, ticket in bots.tickets:get() do
 			if ticket.botId == bot_id then
 				total += 1
-				id_chars = math.max(id_chars, string.len(string.upper(`tk-{ticket.number}`)))
+				local code = if ticket.id and ticket.id ~= "" then ticket.id else `tk-{ticket.number}`
+				id_chars = math.max(id_chars, string.len(string.upper(code)))
 				local key = if ticket.archived then "archived" else ticket.status
 				if not by[key] then
 					key = "todo"

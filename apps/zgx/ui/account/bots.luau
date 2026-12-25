@@ -11,7 +11,8 @@
 --   device; nil on the Bot's own device) and is read-only here.
 --   bots.tickets:get()  { state, tickets = { { id, botId, number, title,
 --                        status, alias, needKind?, workerChatId?, archived?,
---                        updatedAt } } }
+--                        updatedAt, deviceId? } } }
+--   A ticket from another device carries `deviceId` and is read-only here.
 --   bots.inbox:get()    { state, items = { { ticketId, botId, botName,
 --                        number, title, need, updatedAt } } }
 --   bots.call(method, params)  one of the engine's Bot methods, as a promise
@@ -56,6 +57,7 @@ export type TicketSummary = {
 	workerChatId: string?,
 	archived: boolean?,
 	updatedAt: string,
+	deviceId: string?,
 }
 
 export type InboxItem = {

@@ -44,6 +44,17 @@ impl RegistryDoc {
         };
         let mut set: BTreeMap<String, Value> = map.into_iter().collect();
         set.insert("soulSummary".to_string(), json!(soul_summary));
+        // Optional fields that are cleared (the avatar reset to the default,
+        // a model unset) must travel as an explicit null: `Bot` skips `None`
+        // when serialized, and a missing key is no write at all, so a peer
+        // would keep showing the old value forever.
+        for (key, value) in [
+            ("model", json!(&bot.model)),
+            ("homeChatId", json!(&bot.home_chat_id)),
+            ("avatar", json!(&bot.avatar)),
+        ] {
+            set.insert(key.to_string(), value);
+        }
         self.write(KIND_BOTS, &bot.id, OpKind::Upsert, set);
     }
 

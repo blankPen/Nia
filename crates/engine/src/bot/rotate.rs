@@ -186,16 +186,28 @@ fn ticket_ids_in(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut i = 0usize;
     while i + 3 < bytes.len() {
-        if bytes[i].eq_ignore_ascii_case(&b't')
+        let prefix = if bytes[i].eq_ignore_ascii_case(&b'n')
+            && bytes[i + 1].eq_ignore_ascii_case(&b'i')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'a')
+            && bytes[i + 3] == b'-'
+            && bytes.get(i + 4).is_some_and(u8::is_ascii_digit)
+        {
+            Some((i + 4, "NIA-"))
+        } else if bytes[i].eq_ignore_ascii_case(&b't')
             && bytes[i + 1].eq_ignore_ascii_case(&b'k')
             && bytes[i + 2] == b'-'
             && bytes[i + 3].is_ascii_digit()
         {
-            let mut j = i + 3;
+            Some((i + 3, "tk-"))
+        } else {
+            None
+        };
+        if let Some((digit_start, canonical)) = prefix {
+            let mut j = digit_start;
             while j < bytes.len() && bytes[j].is_ascii_digit() {
                 j += 1;
             }
-            let id = text[i..j].to_ascii_lowercase();
+            let id = format!("{canonical}{}", &text[digit_start..j]);
             if !out.contains(&id) {
                 out.push(id);
             }
@@ -596,7 +608,7 @@ mod tests {
     fn ticket(status: TicketStatus, need: Option<Need>) -> Ticket {
         let now = Utc::now();
         Ticket {
-            id: "tk-3".into(),
+            id: "NIA-3".into(),
             bot_id: "bot_1".into(),
             number: 3,
             title: "修登录".into(),
@@ -658,19 +670,19 @@ mod tests {
             "# 管家\n只做被要求的事。",
             &memory_head,
             &open,
-            "用户：帮我看一下 tk-9\n助手：已经交给 worker。",
+            "用户：帮我看一下 NIA-9\n助手：已经交给 worker。",
             Some("历史消息 100 条达到上限 100 条"),
         );
         assert!(packet.contains("[换脑]"), "{packet}");
         assert!(packet.contains("old-chat"), "{packet}");
         assert!(packet.contains("换脑原因：历史消息 100 条达到上限 100 条"), "{packet}");
         assert!(packet.contains("近期脉络（旧会话压缩摘要）"), "{packet}");
-        assert!(packet.contains("帮我看一下 tk-9"), "{packet}");
+        assert!(packet.contains("帮我看一下 NIA-9"), "{packet}");
         assert!(packet.contains("只做被要求的事"), "{packet}");
         assert!(packet.contains("fact 199"), "{packet}");
         assert!(!packet.contains("fact 200"), "only the first 200 lines");
-        assert!(packet.contains("tk-3 · 修登录 · 等你 · 需要人回答：用哪个仓库？"), "{packet}");
-        assert!(packet.contains("tk-3 · 修登录 · 进行中 · worker 正在处理"), "{packet}");
+        assert!(packet.contains("NIA-3 · 修登录 · 等你 · 需要人回答：用哪个仓库？"), "{packet}");
+        assert!(packet.contains("NIA-3 · 修登录 · 进行中 · worker 正在处理"), "{packet}");
         assert!(packet.contains(&files.root().display().to_string()), "{packet}");
     }
 
@@ -712,16 +724,16 @@ mod tests {
             entry(MessageRole::User, "最早的问题"),
             entry(MessageRole::Assistant, "很久以前的回答"),
             entry(MessageRole::User, "[换脑] 主会话交接 旧材料"),
-            entry(MessageRole::User, "帮我盯一下 tk-12"),
-            entry(MessageRole::Assistant, "已交给 worker，tk-12 在跑。"),
+            entry(MessageRole::User, "帮我盯一下 NIA-12"),
+            entry(MessageRole::Assistant, "已交给 worker，NIA-12 在跑。"),
         ];
         let digest = conversation_digest(&entries, 45);
-        assert!(digest.contains("用户：帮我盯一下 tk-12"), "{digest}");
+        assert!(digest.contains("用户：帮我盯一下 NIA-12"), "{digest}");
         assert!(digest.contains("助手：已交给 worker"), "{digest}");
         assert!(!digest.contains("旧材料"), "handover packets are not digested: {digest}");
         assert!(!digest.contains("最早的问题"), "over budget: {digest}");
         assert!(digest.contains("更早的 2 条消息已归档"), "{digest}");
-        assert!(digest.contains("涉及工单：tk-12"), "{digest}");
+        assert!(digest.contains("涉及工单：NIA-12"), "{digest}");
         // Newest line comes after older ones.
         assert!(digest.find("帮我盯一下").unwrap() < digest.find("已交给 worker").unwrap());
         // Empty history yields nothing to append.

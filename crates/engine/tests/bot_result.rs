@@ -136,7 +136,7 @@ async fn done_through_rpc_needs_a_result_and_keeps_it_across_a_restart() {
                 "result": {
                     "summary": "改好了，测试通过",
                     "changedFiles": ["crates/bot/src/store.rs"],
-                    "branch": "nia/tk-1-one",
+                    "branch": "nia/NIA-1-one",
                     "commands": ["cargo test -p nia-bot"],
                     "checks": ["cargo test -p nia-bot: passed"],
                     "commit": "abc123def",

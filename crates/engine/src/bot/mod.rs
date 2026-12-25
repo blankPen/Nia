@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use nia_bot::{BotStore, StoreError};
 use nia_doc::SyncedBot;
-use nia_proto::bot::{BotSummary, InboxItem, TicketSummary};
+use nia_proto::bot::{BotSummary, InboxItem, TicketStatus, TicketSummary};
 use tokio::sync::watch;
 
 use crate::EngineError;
@@ -64,6 +64,10 @@ pub struct BotHost {
     /// The last local list written to the registry, so `notify` doesn't
     /// re-write (and bump HLCs) when nothing about the Bots changed.
     mirrored: Arc<std::sync::Mutex<Option<String>>>,
+    /// Ticket summaries synced from other devices' ledgers.
+    remote_tickets: Arc<std::sync::Mutex<Vec<TicketSummary>>>,
+    /// The last local ticket list written to the registry.
+    mirrored_tickets: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl std::fmt::Debug for BotHost {
@@ -110,6 +114,8 @@ impl BotHost {
             workspace: Arc::new(std::sync::Mutex::new(None)),
             remote: Arc::new(std::sync::Mutex::new(Vec::new())),
             mirrored: Arc::new(std::sync::Mutex::new(None)),
+            remote_tickets: Arc::new(std::sync::Mutex::new(Vec::new())),
+            mirrored_tickets: Arc::new(std::sync::Mutex::new(None)),
         };
         host.notify();
         Ok(host)
@@ -120,25 +126,44 @@ impl BotHost {
     /// [`BotHost::watch_bots`] beside the local ones.
     pub fn attach_workspace(&self, workspace: crate::WorkspaceHost) {
         let initial = workspace.read_synced_bots();
+        let initial_tickets = workspace.read_synced_bot_tickets();
+        let mut rx_bots = workspace.watch_synced_bots();
+        let mut rx_tickets = workspace.watch_synced_bot_tickets();
         if let Ok(mut remote) = self.remote.lock() {
             *remote = initial;
+        }
+        if let Ok(mut remote) = self.remote_tickets.lock() {
+            *remote = initial_tickets;
         }
         if let Ok(mut slot) = self.workspace.lock() {
             *slot = Some(workspace.clone());
         }
         self.notify();
         let host = self.clone();
-        let mut rx = workspace.watch_synced_bots();
         tokio::spawn(async move {
             loop {
-                if rx.changed().await.is_err() {
-                    break;
+                tokio::select! {
+                    changed = rx_bots.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let rows = rx_bots.borrow_and_update().clone();
+                        if let Ok(mut remote) = host.remote.lock() {
+                            *remote = rows;
+                        }
+                        host.notify();
+                    }
+                    changed = rx_tickets.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let rows = rx_tickets.borrow_and_update().clone();
+                        if let Ok(mut remote) = host.remote_tickets.lock() {
+                            *remote = rows;
+                        }
+                        host.notify();
+                    }
                 }
-                let rows = rx.borrow_and_update().clone();
-                if let Ok(mut remote) = host.remote.lock() {
-                    *remote = rows;
-                }
-                host.notify();
             }
         });
     }
@@ -151,6 +176,45 @@ impl BotHost {
     /// A synced row for a Bot whose ledger is on another device.
     pub fn synced_bot(&self, bot_id: &str) -> Option<SyncedBot> {
         self.synced_bots().into_iter().find(|s| s.bot.id == bot_id)
+    }
+
+    /// Ticket summaries synced from other devices' ledgers.
+    pub fn synced_tickets(&self) -> Vec<TicketSummary> {
+        self.remote_tickets.lock().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    /// A Bot's tickets, local ledger first, then read-only rows synced from
+    /// the device that owns other Bots' ledgers.
+    pub fn ticket_summaries(&self, bot_id: Option<&str>) -> Result<Vec<TicketSummary>, StoreError> {
+        let local = self.store.ticket_summaries(bot_id)?;
+        let local_device = self.local_device_id();
+        let remote: Vec<TicketSummary> = self.synced_tickets();
+        let mut out = local;
+        let mut seen: std::collections::HashSet<(String, String)> = out
+            .iter()
+            .map(|ticket| (ticket.bot_id.clone(), ticket.id.clone()))
+            .collect();
+        for row in remote {
+            if row.device_id.as_deref() == Some(local_device.as_str()) {
+                continue;
+            }
+            if bot_id.is_some_and(|want| row.bot_id != want) {
+                continue;
+            }
+            if !seen.insert((row.bot_id.clone(), row.id.clone())) {
+                continue;
+            }
+            out.push(row);
+        }
+        Ok(out)
+    }
+
+    fn local_device_id(&self) -> String {
+        self.workspace
+            .lock()
+            .ok()
+            .and_then(|w| w.as_ref().map(|w| w.device_id().to_string()))
+            .unwrap_or_default()
     }
 
     /// Whether this device's ledger owns the Bot (as opposed to a synced
@@ -228,6 +292,53 @@ impl BotHost {
     /// Rebuild the watched lists from the ledger. Cheap enough to call after
     /// every write; an unreadable ledger keeps the last good lists.
     pub fn notify(&self) {
+        let workspace = self.workspace.lock().ok().and_then(|w| w.clone());
+        let local_device = workspace
+            .as_ref()
+            .map(|w| w.device_id().to_string())
+            .unwrap_or_default();
+        let local_tickets_result = self.store.ticket_summaries(None);
+        let remote_tickets: Vec<TicketSummary> = self.synced_tickets();
+        let all_tickets = merge_tickets(
+            local_tickets_result
+                .as_ref()
+                .map(|tickets| tickets.clone())
+                .unwrap_or_default(),
+            remote_tickets,
+            &local_device,
+        );
+        // Mirror the local ticket summaries into the registry (only when
+        // they changed: every write takes a fresh HLC and wakes sync).
+        if let (Ok(local_tickets), Some(workspace)) = (&local_tickets_result, &workspace) {
+            let fingerprint = serde_json::to_string(local_tickets).unwrap_or_default();
+            let changed = self
+                .mirrored_tickets
+                .lock()
+                .map(|last| last.as_deref() != Some(fingerprint.as_str()))
+                .unwrap_or(false);
+            if changed {
+                let known: std::collections::HashSet<String> = local_tickets
+                    .iter()
+                    .map(|ticket| nia_doc::bot_ticket_row_id(&ticket.bot_id, &ticket.id))
+                    .collect();
+                for ticket in local_tickets {
+                    workspace.sync_bot_ticket(ticket);
+                }
+                // Tombstone rows this device used to publish and no longer
+                // has; peers' rows are left alone.
+                for row in workspace.read_synced_bot_tickets() {
+                    if row.device_id.as_deref() == Some(local_device.as_str())
+                        && !known
+                            .contains(&nia_doc::bot_ticket_row_id(&row.bot_id, &row.id))
+                    {
+                        workspace.remove_synced_bot_ticket(&row.bot_id, &row.id);
+                    }
+                }
+                if let Ok(mut last) = self.mirrored_tickets.lock() {
+                    *last = Some(fingerprint);
+                }
+            }
+        }
         if let Ok(bots) = self.store.bots() {
             let mut local_ids = std::collections::HashSet::new();
             let mut payload = Vec::with_capacity(bots.len());
@@ -258,7 +369,6 @@ impl BotHost {
             }
             // Mirror the local list into the registry (only when it changed:
             // every write takes a fresh HLC and wakes sync).
-            let workspace = self.workspace.lock().ok().and_then(|w| w.clone());
             if let Some(workspace) = &workspace {
                 let fingerprint = serde_json::to_string(
                     &payload
@@ -312,15 +422,13 @@ impl BotHost {
                 }
             }
             // Peers' Bots beside the local ones (read-only; the ledger and
-            // workers stay on the device that owns them).
+            // workers stay on the device that owns them). Their running and
+            // queued counts come from the synced ticket summaries, so the
+            // list says the same thing on every device.
             let remote: Vec<SyncedBot> = self
                 .remote
                 .lock()
                 .map(|r| r.clone())
-                .unwrap_or_default();
-            let local_device = workspace
-                .as_ref()
-                .map(|w| w.device_id().to_string())
                 .unwrap_or_default();
             let mut seen: std::collections::HashSet<String> = local_ids.clone();
             for row in remote {
@@ -336,11 +444,19 @@ impl BotHost {
                     continue;
                 }
                 let bot = row.bot;
+                let running = all_tickets
+                    .iter()
+                    .filter(|ticket| ticket.bot_id == bot.id && ticket.status == TicketStatus::Running)
+                    .count();
+                let todo = all_tickets
+                    .iter()
+                    .filter(|ticket| ticket.bot_id == bot.id && ticket.status == TicketStatus::Todo)
+                    .count();
                 summaries.push(BotSummary {
                     soul_summary: row.soul_summary,
                     project_count: bot.projects.len(),
-                    running_tickets: 0,
-                    todo_tickets: 0,
+                    running_tickets: running,
+                    todo_tickets: todo,
                     home_chat_id: bot.home_chat_id.clone(),
                     avatar: bot.avatar.clone(),
                     device_id: bot.device_id.clone(),
@@ -359,13 +475,38 @@ impl BotHost {
             // list.)
             self.bots.send_replace(summaries);
         }
-        if let Ok(tickets) = self.store.ticket_summaries(None) {
-            self.tickets.send_replace(tickets);
+        if local_tickets_result.is_ok() || !all_tickets.is_empty() {
+            self.tickets.send_replace(all_tickets);
         }
         if let Ok(inbox) = self.store.inbox_items() {
             self.inbox.send_replace(inbox);
         }
     }
+}
+
+/// Local ticket summaries followed by peers' synced ones (read-only). A row
+/// this device published in an earlier session is skipped: the local ledger
+/// is the truth for this device's Bots.
+fn merge_tickets(
+    local: Vec<TicketSummary>,
+    remote: Vec<TicketSummary>,
+    local_device: &str,
+) -> Vec<TicketSummary> {
+    let mut seen: std::collections::HashSet<(String, String)> = local
+        .iter()
+        .map(|ticket| (ticket.bot_id.clone(), ticket.id.clone()))
+        .collect();
+    let mut out = local;
+    for row in remote {
+        if row.device_id.as_deref() == Some(local_device) {
+            continue;
+        }
+        if !seen.insert((row.bot_id.clone(), row.id.clone())) {
+            continue;
+        }
+        out.push(row);
+    }
+    out
 }
 
 impl From<StoreError> for EngineError {
@@ -385,6 +526,55 @@ mod tests {
         assert!(dir.path().join("bots.sqlite3").exists());
         assert!(host.root().is_dir());
         assert_eq!(host.folder("alpha"), host.root().join("alpha"));
+    }
+
+    fn summary(id: &str, bot_id: &str, status: TicketStatus, device: Option<&str>) -> TicketSummary {
+        TicketSummary {
+            id: id.into(),
+            bot_id: bot_id.into(),
+            number: 1,
+            title: "t".into(),
+            status,
+            alias: "nia".into(),
+            need_kind: None,
+            worker_chat_id: Some(format!("chat-{id}")),
+            updated_at: chrono::Utc::now(),
+            device_id: device.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn remote_tickets_join_the_watched_list_but_this_devices_rows_win() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let host = BotHost::open(dir.path()).expect("open bot host");
+        {
+            let mut remote = host.remote_tickets.lock().unwrap();
+            remote.push(summary("tk-1", "bot_remote", TicketStatus::Running, Some("dev-a")));
+        }
+        host.notify();
+        let watched = host.watch_tickets().borrow().clone();
+        assert_eq!(watched.len(), 1);
+        assert_eq!(watched[0].id, "tk-1");
+        assert_eq!(watched[0].bot_id, "bot_remote");
+        assert_eq!(watched[0].device_id.as_deref(), Some("dev-a"));
+        assert_eq!(host.ticket_summaries(Some("bot_remote")).unwrap().len(), 1);
+        assert_eq!(host.ticket_summaries(Some("bot_local")).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn merge_tickets_skips_this_devices_stale_and_duplicate_rows() {
+        let local = vec![summary("tk-1", "bot_local", TicketStatus::Running, None)];
+        let remote = vec![
+            // A row this device itself published earlier: the ledger is truth.
+            summary("tk-2", "bot_local", TicketStatus::Running, Some("self")),
+            // A duplicate under a local Bot's id is ignored.
+            summary("tk-1", "bot_local", TicketStatus::Done, Some("peer")),
+            // A peer's ticket under its own Bot is kept.
+            summary("tk-1", "bot_peer", TicketStatus::Running, Some("peer")),
+        ];
+        let merged = merge_tickets(local, remote, "self");
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[1].bot_id, "bot_peer");
     }
 
     #[test]

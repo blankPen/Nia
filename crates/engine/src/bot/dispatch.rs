@@ -189,7 +189,10 @@ pub async fn dispatch_ticket_for(
     store.attach_worker(&lease.attempt_key, &chat_id, lease::LEASE)?;
 
     let files = BotFiles::new(deps.bot.folder(&bot.folder));
-    let packet = crate::bot::prompt::dispatch_packet(&bot, &ticket, &files, &path);
+    // Bots created before `worker.md` existed get the template here, before
+    // the packet points the worker at it. A customized file is left alone.
+    let _ = files.write_bot_guide();
+    let packet = crate::bot::prompt::dispatch_packet(&bot, &ticket, &files, &path, &branch);
     // Queued before the status moves: a packet that never lands is a ticket
     // back in `todo`, not one that looks running with an empty chat.
     if let Err(error) = deps
@@ -373,7 +376,7 @@ fn give_up(
     let _ = note_failure(deps, ticket_id, reason);
 }
 
-/// The branch leaf for a ticket: `tk-12-login-timeout`.
+/// The branch leaf for a ticket: `NIA-12-login-timeout`.
 ///
 /// A semantic English slug the Bot supplied wins (`limit-bot-reply-length`);
 /// only when it gave none — or nothing ASCII survived cleaning — does the
@@ -381,15 +384,15 @@ fn give_up(
 fn worker_slug(ticket: &Ticket) -> String {
     let slug = nia_bot::branch_slug(&ticket.branch_slug);
     if !slug.is_empty() {
-        return format!("tk-{}-{}", ticket.number, slug);
+        return format!("NIA-{}-{}", ticket.number, slug);
     }
     let title = nia_bot::title_slug(&ticket.title);
     let title = title.trim_matches('-');
     if title.is_empty() {
-        format!("tk-{}", ticket.number)
+        format!("NIA-{}", ticket.number)
     } else {
         let short = title.chars().take(32).collect::<String>();
-        format!("tk-{}-{}", ticket.number, short.trim_end_matches('-'))
+        format!("NIA-{}-{}", ticket.number, short.trim_end_matches('-'))
     }
 }
 
@@ -498,11 +501,11 @@ mod tests {
 
     #[test]
     fn worker_slug_names_the_ticket_and_its_branch_is_readable() {
-        assert_eq!(worker_slug(&ticket(12, "Login timeout")), "tk-12-login-timeout");
-        assert_eq!(worker_slug(&ticket(3, "改登录超时")), "tk-3-gai-deng-lu-chao-shi");
+        assert_eq!(worker_slug(&ticket(12, "Login timeout")), "NIA-12-login-timeout");
+        assert_eq!(worker_slug(&ticket(3, "改登录超时")), "NIA-3-gai-deng-lu-chao-shi");
         // `title_slug` has no fallback: a title with nothing slug-worthy
         // in it leaves only the ticket number.
-        assert_eq!(worker_slug(&ticket(4, "!!!")), "tk-4");
+        assert_eq!(worker_slug(&ticket(4, "!!!")), "NIA-4");
     }
 
     #[test]
@@ -511,22 +514,22 @@ mod tests {
         named.branch_slug = "limit-bot-reply-length".into();
         // The English slug wins even though the title is Chinese, instead of
         // being transliterated to pinyin.
-        assert_eq!(worker_slug(&named), "tk-13-limit-bot-reply-length");
+        assert_eq!(worker_slug(&named), "NIA-13-limit-bot-reply-length");
 
         // Dirty input is cleaned: case, separators, stray symbols.
         let mut dirty = ticket(7, "anything");
         dirty.branch_slug = "  Limit_Bot / Reply!! ".into();
-        assert_eq!(worker_slug(&dirty), "tk-7-limit-bot-reply");
+        assert_eq!(worker_slug(&dirty), "NIA-7-limit-bot-reply");
 
         // A slug with nothing ASCII left falls back to the title, not to an
         // empty branch leaf.
         let mut lost = ticket(8, "Login timeout");
         lost.branch_slug = "中文".into();
-        assert_eq!(worker_slug(&lost), "tk-8-login-timeout");
+        assert_eq!(worker_slug(&lost), "NIA-8-login-timeout");
 
         // An empty slug is the old title behaviour.
         let mut empty = ticket(9, "改登录超时");
         empty.branch_slug = String::new();
-        assert_eq!(worker_slug(&empty), "tk-9-gai-deng-lu-chao-shi");
+        assert_eq!(worker_slug(&empty), "NIA-9-gai-deng-lu-chao-shi");
     }
 }

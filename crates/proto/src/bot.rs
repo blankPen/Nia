@@ -488,7 +488,7 @@ impl TicketResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ticket {
-    /// `tk-<number>`.
+    /// `NIA-<number>`.
     pub id: String,
     pub bot_id: String,
     pub number: u32,
@@ -496,8 +496,8 @@ pub struct Ticket {
     /// A semantic English kebab-case slug the Bot supplied when it opened the
     /// ticket, naming the work itself (`limit-bot-reply-length`). Empty when
     /// the Bot gave none; the worker's branch then falls back to a slug of the
-    /// title. The engine cleans it and prefixes `tk-<number>-`, so the Bot
-    /// should leave out the `tk-` prefix and any `nia/` namespace.
+    /// title. The engine cleans it and prefixes `NIA-<number>-`, so the Bot
+    /// should leave out the `NIA-` prefix and any `nia/` namespace.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch_slug: String,
     /// What to do, in the Bot's words.
@@ -576,6 +576,11 @@ pub struct TicketSummary {
     #[serde(default)]
     pub archived: bool,
     pub updated_at: DateTime<Utc>,
+    /// Source device for a ticket synced from another device; `None` = this
+    /// device's own ledger. A synced ticket is read-only here: its ledger
+    /// and worker live on the device that owns the Bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 /// An item in the inbox: something waiting on a person.
