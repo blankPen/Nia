@@ -40,7 +40,7 @@ pub fn accept_candidate(deps: &BotDeps, candidate: &nia_bot::MemoryCandidate, to
     let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
     let memory_fact = stored.fact.clone();
     let line = nia_bot::MemoryLine {
-        at: Utc::now().format("%Y-%m-%d").to_string(),
+        at: nia_proto::local_time::local_date(Utc::now()),
         text: memory_fact.clone(),
         source: stored.source_ticket.unwrap_or_else(|| "candidate".into()),
         topic: topic.map(str::to_owned),

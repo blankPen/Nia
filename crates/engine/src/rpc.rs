@@ -5411,7 +5411,7 @@ impl RpcService for EngineRpc {
                 let text = bot_str(&params, "text")?;
                 let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
                 let line = nia_bot::MemoryLine {
-                    at: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+                    at: nia_proto::local_time::local_date(chrono::Utc::now()),
                     text: text.clone(),
                     source: "tool".into(),
                     topic: None,
@@ -5568,7 +5568,7 @@ impl RpcService for EngineRpc {
                     let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
                     let archived = files.archive_memory_fact(
                         &candidate.fact,
-                        &chrono::Utc::now().format("%Y-%m-%d").to_string(),
+                        &nia_proto::local_time::local_date(chrono::Utc::now()),
                         "memory-review",
                     );
                     if archived.unwrap_or(false) {

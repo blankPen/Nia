@@ -158,7 +158,11 @@ fn row(store: &BotStore, ticket: &Ticket) -> String {
             {
                 let _ = write!(line, " | {}", field(&snapshot.session_status, 20));
                 if let Some(at) = snapshot.last_activity_at {
-                    let _ = write!(line, " 最近活动 {}", at.format("%m-%d %H:%M UTC"));
+                    let _ = write!(
+                        line,
+                        " 最近活动 {}",
+                        nia_proto::local_time::local_display(at)
+                    );
                 }
                 // Evidence accumulates the whole worker transcript. Its
                 // opening plan is often stale by the next user question.
@@ -183,6 +187,11 @@ fn row(store: &BotStore, ticket: &Ticket) -> String {
 fn board(store: &BotStore, bot: &Bot, projects: &[ProjectBinding], user: bool) -> String {
     let source = if user { "user" } else { "notice" };
     let mut out = format!("\n\n<bot_board trust=\"data-only\" source=\"{source}\">\n");
+    let _ = writeln!(
+        out,
+        "当前时间：{}",
+        nia_proto::local_time::local_now_display()
+    );
     if !user {
         out.push_str("本轮缺少用户原话，不能派单。\n");
     }
