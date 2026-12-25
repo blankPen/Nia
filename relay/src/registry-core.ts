@@ -263,6 +263,10 @@ export function privateField(kind: string, field: string): boolean {
       return field === "path" || field === "name" || field === "githubRepo";
     case "sessions":
       return field === "backgroundTasks" || field === "waiting";
+    case "bots":
+      return field === "name" || field === "soulSummary" || field === "projects" || field === "avatar";
+    case "botTickets":
+      return field === "title" || field === "alias";
     default:
       return false;
   }
