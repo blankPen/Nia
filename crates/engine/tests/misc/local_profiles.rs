@@ -234,8 +234,10 @@ async fn local_and_synced_profiles_remain_isolated_across_restarts() {
 }
 
 #[tokio::test]
-async fn synced_accounts_isolate_uploads_and_assign_the_legacy_cache_once() {
+async fn synced_accounts_isolate_uploads() {
     let dir = tempfile::tempdir().expect("tempdir");
+    // The historical device-global uploads cache is no longer read by synced
+    // accounts: legacy upload migration was removed with the old account tree.
     let legacy_root = dir.path().join("uploads");
     std::fs::create_dir(&legacy_root).expect("legacy uploads root");
     let legacy_upload = legacy_root.join("legacy.png");
@@ -245,13 +247,6 @@ async fn synced_accounts_isolate_uploads_and_assign_the_legacy_cache_once() {
     let first_upload = {
         let core = assemble(first_profile.clone());
         assert_eq!(core.uploads.dir(), first_profile.uploads_root());
-        assert_eq!(
-            core.uploads
-                .read_chunk(legacy_upload.to_str().unwrap(), 0, &[])
-                .expect("legacy owner can read the compatibility cache")
-                .data,
-            "bGVnYWN5"
-        );
         core.uploads
             .append("shared-upload", "YWNjb3VudC1h", Some(0))
             .expect("stage first account upload");
@@ -297,13 +292,11 @@ async fn synced_accounts_isolate_uploads_and_assign_the_legacy_cache_once() {
             .data,
         "YWNjb3VudC1h"
     );
-    assert_eq!(
-        core.uploads
-            .read_chunk(legacy_upload.to_str().unwrap(), 0, &[])
-            .expect("legacy ownership survives account switches")
-            .data,
-        "bGVnYWN5"
-    );
+    let error = core
+        .uploads
+        .read_chunk(legacy_upload.to_str().unwrap(), 0, &[])
+        .expect_err("the legacy uploads cache is no longer readable");
+    assert!(error.to_string().contains("outside the upload cache"));
     let error = core
         .uploads
         .read_chunk(&second_upload, 0, &[])
@@ -605,25 +598,3 @@ async fn a_local_leave_answers_at_once_while_the_relay_is_a_black_hole() {
     runtime.shutdown().await;
 }
 
-/// A relay that answers everything with `204 No Content`: enough for a device
-/// that only registers a match code.
-async fn stub_relay() -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
-            };
-            tokio::spawn(async move {
-                let mut buf = vec![0u8; 4096];
-                let _ = socket.read(&mut buf).await;
-                let _ = socket
-                    .write_all(b"HTTP/1.1 204 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-                    .await;
-            });
-        }
-    });
-    url
-}
