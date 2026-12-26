@@ -617,6 +617,12 @@ fn apply(
         };
         let _ = deps.bot.store().upsert_worker_snapshot(&evidence.snapshot(&ticket, chat_id, status));
     }
+    if matches!(
+        &event.event,
+        AgentEvent::SessionStarted { .. } | AgentEvent::ToolCall { .. } | AgentEvent::TextDelta { .. }
+    ) {
+        crate::bot::reporter::report_progress(deps, ticket_id, chat_id);
+    }
     deps.bot.notify();
     watched
 }

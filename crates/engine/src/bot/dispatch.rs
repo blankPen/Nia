@@ -44,7 +44,7 @@ pub async fn dispatch_ticket_for(
     event_id: &str,
 ) -> Result<DispatchOutcome, EngineError> {
     let store = deps.bot.store();
-    let ticket = store
+    let mut ticket = store
         .ticket(ticket_id)?
         .ok_or_else(|| EngineError::Other(format!("no such ticket: {ticket_id}")))?;
     let bot = store
@@ -62,6 +62,24 @@ pub async fn dispatch_ticket_for(
     else {
         return Ok(DispatchOutcome::Taken);
     };
+
+    // A ticket can be opened without a base branch: a project binding not
+    // chosen yet (for one picked from this device's spaces) leaves it empty,
+    // and empty means the repository's own default branch. Fill it and keep
+    // it on the ticket before git is asked anything, so the only failures
+    // left are a missing repository or a branch that really vanished.
+    if ticket.project.base_branch.trim().is_empty() {
+        match deps.repos.default_branch(Path::new(&space.path)).await {
+            Some(branch) if !branch.trim().is_empty() => {
+                if let Err(error) = store.set_ticket_base_branch(ticket_id, &branch) {
+                    give_up(deps, ticket_id, &lease, None, &error.to_string());
+                    return Err(EngineError::Other(error.to_string()));
+                }
+                ticket.project.base_branch = branch;
+            }
+            _ => {}
+        }
+    }
 
     let claimed_at = std::time::Instant::now();
     // A ticket requeued after a before-delivery failure still has its worker
@@ -414,9 +432,11 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
     // Out of attempts: the ticket stops retrying and waits on a person. It
     // needs a note — a waiting ticket without one is invisible, because the
     // inbox only lists the ones that carry a need.
+    let mut waiting_need = None;
     if status == TicketStatus::Waiting {
         let need = nia_bot::state::unblock_need(attempt, error);
-        store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need), "auto")?;
+        store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need.clone()), "auto")?;
+        waiting_need = Some(need);
     } else {
         store.set_ticket_status(ticket_id, status, None, "auto")?;
     }
@@ -429,6 +449,12 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
         data: serde_json::json!({ "dispatchFailed": error, "attempt": attempt }),
     })?;
     deps.bot.notify();
+    if let Some(need) = waiting_need {
+        // The ticket just stopped retrying and is now waiting on a person:
+        // tell the Bot's main chat (and bound channels) why, not only the
+        // ledger — otherwise the person sees "stuck" with no explanation.
+        crate::bot::reporter::report_blocked(deps, ticket_id, &need);
+    }
     Ok(())
 }
 
@@ -448,9 +474,11 @@ pub fn note_worker_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Resu
     let attempt = ticket.attempt.saturating_add(1);
     store.set_ticket_attempt(ticket_id, attempt)?;
     let status = nia_bot::state::after_failure(attempt);
+    let mut waiting_need = None;
     if status == TicketStatus::Waiting {
         let need = nia_bot::state::unblock_need(attempt, error);
-        store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need), "auto")?;
+        store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need.clone()), "auto")?;
+        waiting_need = Some(need);
     } else {
         store.set_ticket_status(ticket_id, status, None, "auto")?;
     }
@@ -467,6 +495,9 @@ pub fn note_worker_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Resu
         }),
     })?;
     deps.bot.notify();
+    if let Some(need) = waiting_need {
+        crate::bot::reporter::report_blocked(deps, ticket_id, &need);
+    }
     Ok(())
 }
 

@@ -4089,6 +4089,7 @@ fn bot_ticket_summaries_sync_with_the_bot_and_read_back_on_peers() {
         status: TicketStatus::Running,
         alias: "nia".into(),
         need_kind: None,
+        need_note: None,
         worker_chat_id: Some("chat-worker".into()),
         archived: false,
         updated_at: ts(3_000),

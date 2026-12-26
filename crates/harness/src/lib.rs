@@ -344,6 +344,14 @@ pub trait Harness: Send + Sync {
     fn authoritative_prompt_end(&self) -> bool {
         self.deterministic_turn_end()
     }
+
+    /// Whether this driver is Nia's own in-process native front desk:
+    /// it builds its own prompt/context and runs Bot tools in process, so
+    /// the engine must not wrap its prompt in the harness task board or
+    /// transform it as a CLI invocation.
+    fn is_native_frontdesk(&self) -> bool {
+        false
+    }
     /// Whether the runtime brings its agent back on its own when background
     /// work ends (a new turn, unprompted), so a turn that ends on that work
     /// isn't the agent's last: the driver declares it as the run goes

@@ -29,6 +29,7 @@ local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
 local BotMessages = require("@app/screens/chat/bot_messages")
+local BotTickets = require("@app/screens/chat/bot_tickets")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -38,7 +39,6 @@ end)
 -- The pictures sent with its messages: on another device, read from there.
 local sessions = require("@account/sessions")
 local Bots = require("@account/bots")
-local toast = require("@ds/toast")
 local sent_pictures = ReplyImages.for_attachments(function(): any
 	local s = store.session:get()
 	if not s or s.state == "missing" then
@@ -48,10 +48,6 @@ local sent_pictures = ReplyImages.for_attachments(function(): any
 end)
 
 export type Id = string | () -> string? | State<string?> | nil
-
--- Dismissed context warnings, per chat, for this app run.
-local rotate_dismissed = ui.shared("chat.rotate_dismissed", {} :: { [string]: boolean })
-local rotating = ui.shared("chat.rotate_busy", false)
 
 -- The Bot that owns the chat `chat_id`: the latest main chat via
 -- `homeChatId`, otherwise the Bot that owns an old main chat (`bot_id`).
@@ -68,36 +64,6 @@ local function row_bot_id(chat_id: string): string?
 		end
 	end
 	return nil
-end
-
--- The Bot's current main chat, when this chat is still the Bot's home chat
--- and its context has reached the configured threshold and the warning isn't
--- put away. Only the current main chat gets a prompt: ordinary chats and
--- already-archived old main chats don't. (The engine also rotates the main
--- chat automatically once it is idle past the budget.)
-local function context_full(s: any): any?
-	if not s or s.state == "missing" then
-		return nil
-	end
-	local bot = Bots.for_chat(s.id)
-	if not bot or Bots.is_remote(bot) or bot.homeChatId ~= s.id then
-		return nil
-	end
-	local fraction = s.context
-	if fraction == nil and s.context_tokens and s.context_window and s.context_window > 0 then
-		fraction = s.context_tokens / s.context_window
-	end
-	if fraction == nil then
-		return nil
-	end
-	local percent = bot.contextRotatePercent or 80
-	if fraction * 100 < percent then
-		return nil
-	end
-	if rotate_dismissed:get()[s.id] then
-		return nil
-	end
-	return { bot = bot, percent = percent, fraction = fraction }
 end
 
 -- An old main chat of a Bot (archived, or revived by a reply): it still
@@ -428,50 +394,6 @@ local function Session(id: Id?): Node
 							end,
 						},
 					} },
-					ds.Reveal { open = ui.computed(function(): boolean
-						return context_full(store.session:get()) ~= nil
-					end), ds.Banner {
-						edge = true,
-						tone = "warning",
-						title = ui.t("chat.session.rotate_title") :: any,
-						body = ui.t("chat.session.rotate_body") :: any,
-						action = {
-							label = ui.t("chat.session.rotate_action") :: any,
-							on_click = function()
-								local full = context_full(store.session:peek())
-								if not full or rotating:get() then
-									return
-								end
-								local from = store.session:peek()
-								if not from then
-									return
-								end
-								rotating:set(true)
-								Bots.call("RotateBotHomeChat", { botId = full.bot.id, fromChatId = from.id }):after(function(res: any)
-									rotating:set(false)
-									Bots.refresh()
-									if res and res.chatId then
-										route.open_session(res.chatId)
-									end
-								end, function(err: any)
-									rotating:set(false)
-									local message = if type(err) == "table" and err.message then err.message else ui.t("chat.session.rotate_failed"):get()
-									toast.show { title = message, tone = "danger" }
-								end)
-							end,
-						},
-						on_dismiss = function()
-							local s = store.session:peek()
-							if s then
-								local next = {}
-								for k, v in rotate_dismissed:get() do
-									next[k] = v
-								end
-								next[s.id] = true
-								rotate_dismissed:set(next)
-							end
-						end,
-					} },
 				},
 				ui.column {
 					w_full = true,
@@ -557,6 +479,11 @@ local function Session(id: Id?): Node
 						end),
 						-- ⌘F's find (screens/chat/find): its matches marked.
 						find = Find.marks(),
+						-- The Bot main chat's ticket strip, drawn as the last
+						-- row in the message stream (role "tickets").
+						tickets = function(): Node
+							return BotTickets.row(which)
+						end,
 					},
 					Find.Bar(),
 				},

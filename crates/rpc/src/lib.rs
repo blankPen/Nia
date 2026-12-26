@@ -225,6 +225,9 @@ pub mod methods {
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
     pub const BOT_MEMORY_REMEMBER: &str = "BotMemoryRemember";
+    /// `{botId, candidateId, review: "accepted"|"rejected"|"archived"}`：
+    /// 人工审核一条待确认记忆候选（accepted 会写入长期记忆）。
+    pub const REVIEW_BOT_MEMORY: &str = "ReviewBotMemory";
     pub const UPSERT_BOT_CHANNEL: &str = "UpsertBotChannel";
     pub const LIST_BOT_CHANNELS: &str = "ListBotChannels";
     pub const DELETE_BOT_CHANNEL: &str = "DeleteBotChannel";
@@ -234,6 +237,25 @@ pub mod methods {
     pub const GET_LARK_CLI_STATUS: &str = "GetLarkCliStatus";
     /// Swap a Bot's home chat for a fresh one, on the person's click.
     pub const ROTATE_BOT_HOME_CHAT: &str = "RotateBotHomeChat";
+    /// 本机已有的代理 API 配置（Claude Code / Codex / CCSwitch / Magpie）
+    /// → `{candidates: [{id, source, label, provider, model, baseUrl,
+    /// hasCredential, credentialHint}]}`，只回 hint 不回密钥。
+    pub const DETECT_FRONTDESK_PROVIDERS: &str = "DetectFrontDeskProviders";
+    /// `{botId, candidateId, model?, maxRounds?}`：把检测到的候选（含凭据）
+    /// 应用到 Bot 的原生前台配置；凭据只写入本机 0600 槽位。
+    pub const APPLY_FRONTDESK_PROVIDER: &str = "ApplyFrontDeskProvider";
+    /// `{name, secret}`：手动保存一个原生前台凭据槽位（只接受本人调用）。
+    pub const SAVE_FRONTDESK_CREDENTIAL: &str = "SaveFrontDeskCredential";
+    /// `{botId}`：原生前台用量与估算费用（轮次、token、延迟分位、总费用）。
+    pub const GET_FRONTDESK_USAGE: &str = "GetFrontDeskUsage";
+    /// `{botId}`：记忆条目、候选、任务摘要与统计。
+    pub const LIST_BOT_MEMORY: &str = "ListBotMemory";
+    /// `{botId, id, text?, kind?, scope?, pinned?}`：编辑记忆或切换置顶。
+    pub const EDIT_BOT_MEMORY: &str = "EditBotMemory";
+    /// `{botId, id}`：忘掉一条记忆（移入 archive）。
+    pub const DELETE_BOT_MEMORY: &str = "DeleteBotMemory";
+    /// `{botId}`：立即整理记忆（去重、归档低置信记忆、补任务摘要）。
+    pub const CONSOLIDATE_BOT_MEMORY: &str = "ConsolidateBotMemory";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -818,6 +840,15 @@ pub fn local_only(method: &str) -> bool {
             | methods::DELETE_BOT_CHANNEL
             | methods::TEST_BOT_CHANNEL
             | methods::GET_LARK_CLI_STATUS
+            | methods::DETECT_FRONTDESK_PROVIDERS
+            | methods::APPLY_FRONTDESK_PROVIDER
+            | methods::SAVE_FRONTDESK_CREDENTIAL
+            | methods::GET_FRONTDESK_USAGE
+            | methods::LIST_BOT_MEMORY
+            | methods::EDIT_BOT_MEMORY
+            | methods::DELETE_BOT_MEMORY
+            | methods::CONSOLIDATE_BOT_MEMORY
+            | methods::REVIEW_BOT_MEMORY
     )
 }
 

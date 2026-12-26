@@ -386,6 +386,13 @@ struct Revival {
     continuation: Option<String>,
 }
 
+/// Builds the in-process harness for a Bot home chat running the native
+/// front desk: `(bot, chat_id, user_message_id, requested_harness_id)`.
+/// Returning `None` falls back to the requested harness (e.g. no API key yet).
+pub type NativeFrontdeskFactory = Arc<
+    dyn Fn(&nia_proto::Bot, &str, &str, HarnessId) -> Option<Arc<dyn Harness>> + Send + Sync,
+>;
+
 struct Inner {
     voice: crate::voice::VoiceManager,
     device_id: String,
@@ -442,9 +449,10 @@ struct Inner {
     /// The Bots on this device (wired at assembly): a Bot's main chat carries
     /// its persona, which is read from the folder on every instruction build.
     bot_host: Mutex<Option<crate::bot::BotHost>>,
-    /// Called with the chat id whenever a turn settles to Idle/Errored; the
-    /// Bot assembly uses it to check whether a home chat should auto-rotate.
-    bot_turn_end_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+    /// Native front desk construction (wired at assembly): for a Bot whose
+    /// front desk runtime is `Native`, dispatch builds an in-process harness
+    /// around the configured model instead of spawning a CLI agent.
+    native_frontdesk: Mutex<Option<NativeFrontdeskFactory>>,
     /// chat_id → live run.
     runs: Mutex<HashMap<String, RunHandle>>,
     /// chat_id → broadcast hub (retained across runs so subscribers survive turns).
@@ -714,9 +722,9 @@ impl SessionsEngine {
         self.inner.attach_bot_host(host);
     }
 
-    /// Register the assembly's hook for turn-end checks on Bot home chats.
-    pub(crate) fn set_bot_turn_end_hook(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
-        *lock(&self.inner.bot_turn_end_hook) = Some(hook);
+    /// Install the native front desk harness factory (engine assembly).
+    pub fn set_native_frontdesk_factory(&self, factory: NativeFrontdeskFactory) {
+        *lock(&self.inner.native_frontdesk) = Some(factory);
     }
 
     /// The persona a Bot's main chat runs with: its soul and its memory, as
@@ -756,7 +764,7 @@ impl SessionsEngine {
                 registry,
                 doc_host: Mutex::new(None),
                 bot_host: Mutex::new(None),
-                bot_turn_end_hook: Mutex::new(None),
+                native_frontdesk: Mutex::new(None),
                 runs: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
@@ -1937,9 +1945,13 @@ impl SessionsEngine {
             return Ok(String::new());
         }
         tracing::debug!(target: "first_word", chat = %chat_id, "dispatch: fresh run");
-        let harness = self.inner.registry.resolve(harness_id)?;
+        let fallback_harness = self.inner.registry.resolve(harness_id)?;
         let handle = self.doc_handle(chat_id)?;
         let user_id = message_id.unwrap_or_else(new_id);
+        let harness = self
+            .inner
+            .native_harness_for(chat_id, &user_id, harness_id)
+            .unwrap_or(fallback_harness);
         let revival = {
             let mut revivals = lock(&self.inner.revivals);
             match revivals.get(chat_id) {
@@ -3259,6 +3271,17 @@ impl SessionsEngine {
         }
         // Lines still waiting to be written (`run_journal`'s batching).
         self.inner.journal.flush_all();
+        // The native front desk factory closes over `BotDeps`, which holds
+        // this `SessionsEngine` and the `DocHost`. Left installed, it is a
+        // reference cycle that keeps the whole engine graph alive after the
+        // runtime is dropped.
+        let factory = self
+            .inner
+            .native_frontdesk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(factory);
     }
 
     /// The engine is going down because its account signed out: the turns
@@ -3818,14 +3841,6 @@ impl Inner {
         {
             tracing::warn!(chat = %chat_id, %error, "couldn't wake a sleeping chat");
         }
-        // A settled turn is the safe point for an automatic Bot home-chat
-        // swap: the hook runs off-thread and re-checks the chat's state.
-        if status != was
-            && matches!(status, SessionStatus::Idle | SessionStatus::Errored)
-            && let Some(hook) = lock(&self.bot_turn_end_hook).clone()
-        {
-            hook(chat_id);
-        }
     }
 
     /// Publish what `chat_id`'s agent waits on after its turn ended (`None`:
@@ -4209,12 +4224,9 @@ impl Inner {
         harness_id: HarnessId,
         access: nia_proto::AccessMode,
     ) -> NiaToolsMode {
-        if harness_id == HarnessId::ClaudeCode
-            && self
-                .bot_for_chat(chat_id)
-                .is_some_and(|bot| bot.policy.runtime.slim_claude)
-        {
-            return NiaToolsMode::FrontDesk;
+        // Bot 主会话一律走原生前台，工具在进程内执行，不需要 MCP/CLI 工具桥。
+        if self.bot_for_chat(chat_id).is_some() {
+            return NiaToolsMode::None;
         }
         if let Some(endpoint) = lock(&self.mcp_endpoint).as_ref() {
             if legacy_mcp_enabled() {
@@ -4327,6 +4339,28 @@ impl Inner {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()?;
         host.store().bot_for_home_chat(chat_id).ok().flatten()
+    }
+
+    /// The native front desk harness for this Bot home chat, when the Bot is
+    /// configured for `Native` and the model is constructable.
+    fn native_harness_for(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        harness_id: HarnessId,
+    ) -> Option<Arc<dyn Harness>> {
+        let factory = self
+            .native_frontdesk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        let host = self
+            .bot_host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        let bot = host.store().bot_for_home_chat(chat_id).ok().flatten()?;
+        factory(&bot, chat_id, message_id, harness_id)
     }
 
     fn bot_persona(&self, chat_id: &str) -> Option<String> {
@@ -7695,11 +7729,14 @@ async fn drive_run(
                     listener(&chat_id, &request.cwd);
                 }
                 let mut wire_request = request;
-                if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
+                let native_frontdesk = harness.is_native_frontdesk();
+                if !native_frontdesk
+                    && !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode)
+                {
                     wire_request.prompt =
                         nia_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
                 }
-                if !resume_state.idle {
+                if !resume_state.idle && !native_frontdesk {
                     let bot_turn = inner.prepare_bot_turn(
                         resume_state.dispatched_at,
                         &chat_id,
@@ -11599,7 +11636,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bot_frontdesk_only_applies_to_the_claude_home_and_replaces_parked_modes() {
+    async fn bot_home_chats_use_native_frontdesk_tools_mode_and_workers_keep_their_own() {
         let dir = tempfile::tempdir().unwrap();
         let sessions = SessionsEngine::new(
             "host".into(),
@@ -11609,36 +11646,22 @@ mod tests {
         let host = crate::bot::BotHost::open(dir.path()).unwrap();
         sessions.set_bot_host(host.clone());
         sessions.set_ipc_port(27699);
-        let mut bot: nia_proto::Bot = serde_json::from_value(serde_json::json!({
+        let bot: nia_proto::Bot = serde_json::from_value(serde_json::json!({
             "id": "bot_1", "name": "Desk", "folder": "desk", "homeChatId": "home",
             "harness": "claude-code", "createdAt": chrono::Utc::now(), "updatedAt": chrono::Utc::now()
         })).unwrap();
         host.store().upsert_bot(&bot).unwrap();
         let build = |chat, harness| sessions.inner.build_nia_tools(chat, harness, &request(), true, true);
-        let old = build("home", HarnessId::ClaudeCode);
-        assert_eq!(old.mode, NiaToolsMode::LegacyMcp);
-        bot.policy.runtime.slim_claude = true;
-        host.store().upsert_bot(&bot).unwrap();
-        assert!(sessions.tools_mode_changed("home", HarnessId::ClaudeCode, &request(), old.mode));
-        let setup = build("home", HarnessId::ClaudeCode);
-        assert_eq!(setup.mode, NiaToolsMode::FrontDesk);
-        assert!(setup.disable_native_subagents);
-        assert!(!setup.include_managed_external_mcp && setup.run_file.is_none());
-        let server = setup.mcp.unwrap();
-        assert!(server.frontdesk());
-        assert!(!server.side_chats_only() && !server.waits_on_background());
-        assert_eq!(server.bot_id(), Some("bot_1"));
-        assert!(
-            setup
-                .system_instructions
-                .unwrap()
-                .contains("mcp__nia__bot_")
-        );
-        assert_ne!(build("worker", HarnessId::ClaudeCode).mode, setup.mode);
-        assert_ne!(build("home", HarnessId::Pi).mode, setup.mode);
-        bot.policy.runtime.slim_claude = false;
-        host.store().upsert_bot(&bot).unwrap();
-        assert!(sessions.tools_mode_changed("home", HarnessId::ClaudeCode, &request(), setup.mode));
+        // Every Bot main chat runs the in-process native frontdesk: no MCP or
+        // CLI tool bridge is installed for it, regardless of harness or slim flag.
+        for harness in [HarnessId::ClaudeCode, HarnessId::Pi, HarnessId::Codex] {
+            let home = build("home", harness);
+            assert_eq!(home.mode, NiaToolsMode::None);
+            assert!(home.mcp.is_none());
+        }
+        // A worker chat is not the home chat, so it keeps the ordinary bridge.
+        assert_ne!(build("worker", HarnessId::ClaudeCode).mode, NiaToolsMode::None);
+        assert_ne!(build("other", HarnessId::Pi).mode, NiaToolsMode::None);
     }
 
     /// What a turn revived on boot waits on before it dispatches: the port its

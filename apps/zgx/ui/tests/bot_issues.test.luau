@@ -166,3 +166,31 @@ test("deleting an issue removes it, and a peer's issue stays read-only", functio
 	expect(app:has('#bots-issue-tk-6 >> role:button "Archive issue"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+
+test("clicking a stuck issue with no worker says why it is stuck", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = {
+			ticket(7, "检视 nia 项目近期变动", "waiting", {
+				needKind = "unblock",
+				needNote = "It failed 3 times and needs a decision: 项目「nia」还没有设置基分支",
+			}),
+		},
+	} :: any)
+	app:frames(20)
+	app:click("#bots-issue-tk-7")
+	for _ = 1, 20 do
+		app:frames(1)
+		if app:has("role:alert") then
+			break
+		end
+	end
+	expect(app:has('role:alert >> ~"Issue tk-7 is stuck"')).to_be(true)
+	expect(app:has('role:alert >> ~"还没有设置基分支"')).to_be(true)
+	expect(app:has('role:alert >> ~"no worker chat"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)

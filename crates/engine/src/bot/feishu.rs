@@ -459,9 +459,23 @@ pub fn forward_to_bot(deps: &super::BotDeps, event: &InboundEvent) -> Result<(),
         "[Feishu 消息，用户 {}，事件 {}]{}\n",
         event.sender.id, event.event_id, defaults
     );
-    deps.doc_host
+    let message_id = deps.doc_host
         .queue_bot_inbound(&home, &header, event)
         .map_err(|error| ChannelError::Failed(format!("queue Bot message: {error}")))?;
+    // 记住这条入站消息的回复路由：原生前台答完后按原会话/线程回写渠道；
+    // `direct` 决定群聊场景不召回私人偏好。写失败不影响入站本身。
+    let route = nia_bot::ChannelReplyRoute {
+        message_id,
+        binding_id: event.binding_id.clone(),
+        conversation_id: event.reply_target.conversation_id.clone(),
+        reply_message_id: event.reply_target.message_id.clone(),
+        thread_id: event.reply_target.thread_id.clone(),
+        direct: event.direct,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    if let Err(error) = deps.bot.store().record_channel_reply_route(&route) {
+        tracing::warn!(target: "nia::bot", %error, "feishu: cannot record reply route");
+    }
     // Acknowledgement is sent through Outbox and keeps the original thread
     // reference.  The eventual Bot report can then be correlated by the
     // platform even when the user never opens the worker session.
