@@ -3271,6 +3271,17 @@ impl SessionsEngine {
         }
         // Lines still waiting to be written (`run_journal`'s batching).
         self.inner.journal.flush_all();
+        // The native front desk factory closes over `BotDeps`, which holds
+        // this `SessionsEngine` and the `DocHost`. Left installed, it is a
+        // reference cycle that keeps the whole engine graph alive after the
+        // runtime is dropped.
+        let factory = self
+            .inner
+            .native_frontdesk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(factory);
     }
 
     /// The engine is going down because its account signed out: the turns
