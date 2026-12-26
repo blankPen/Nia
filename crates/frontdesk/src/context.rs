@@ -1,6 +1,6 @@
 //! 四层上下文装配：稳定层 / 折叠层 / 近期层 / 尾注层，以及预算裁剪。
 
-use crate::model::{Block, Message, ModelRequest, Role, ToolSpec};
+use crate::model::{Block, InlineImage, Message, ModelRequest, Role, ToolSpec};
 
 /// 一个字符大约多少 token。中日韩字符按 1 token，其余按 4 字符 1 token，
 /// 不依赖具体 tokenizer；引擎会拿供应商返回的实际用量校准。
@@ -23,11 +23,17 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
+/// 一张内联图片的保守 token 估算。
+pub const IMAGE_TOKEN_ESTIMATE: u32 = 1600;
+
 pub fn estimate_message_tokens(message: &Message) -> u32 {
     let mut tokens = 4;
     for block in &message.content {
         tokens += match block {
             Block::Text(text) => estimate_tokens(text),
+            // 各家视觉模型对图片的计费上限在 1600 token 上下；按固定值估算，
+            // 避免把 base64 文本长度当成 token 数。
+            Block::Image(_) => IMAGE_TOKEN_ESTIMATE,
             Block::ToolUse { id, name, input } => {
                 estimate_tokens(id) + estimate_tokens(name) + 8 + estimate_tokens(&input.to_string())
             }
@@ -102,6 +108,9 @@ pub struct ContextLayers {
     pub recent: Vec<Message>,
     pub tail: String,
     pub user_text: String,
+    /// 本轮用户消息附带的图片：作为多模态 image 内容块拼进当前用户消息，
+    /// 只发给模型，不进持久历史。
+    pub images: Vec<InlineImage>,
     pub tools: Vec<ToolSpec>,
 }
 
@@ -188,7 +197,8 @@ pub fn assemble(layers: ContextLayers, budget: &ContextBudget) -> (ModelRequest,
     } else {
         estimate_tokens(&tail) + 8
     };
-    let user_tokens = estimate_tokens(&layers.user_text);
+    let user_tokens = estimate_tokens(&layers.user_text)
+        + layers.images.len() as u32 * IMAGE_TOKEN_ESTIMATE;
     let fixed = system_tokens + tools_tokens + tail_tokens + user_tokens + 16;
     let recent_cap = ((budget.input_budget().saturating_sub(fixed)) as f32
         * 1.0)
@@ -221,6 +231,7 @@ pub fn assemble(layers: ContextLayers, budget: &ContextBudget) -> (ModelRequest,
         )));
     }
     current.push(Block::Text(layers.user_text.clone()));
+    current.extend(layers.images.into_iter().map(Block::Image));
     let current = Message::blocks(Role::User, current);
     if let Some(last) = recent.last()
         && last.role == Role::User
@@ -371,6 +382,7 @@ mod tests {
                 tail: "tk-1 todo".into(),
                 user_text: "进展？".into(),
                 tools: vec![],
+                ..Default::default()
             },
             &ContextBudget::default(),
         );
@@ -380,6 +392,27 @@ mod tests {
         let last = request.messages.last().unwrap();
         assert!(last.text().contains("tk-1 todo"));
         assert!(last.text().contains("进展？"));
+    }
+
+    #[test]
+    fn images_ride_the_current_user_message_as_image_blocks() {
+        let image = InlineImage::new("image/png", "iVBORw0KGgo=");
+        let (request, stats) = assemble(
+            ContextLayers {
+                stable: "系统".into(),
+                tail: "tk-1 todo".into(),
+                user_text: "这个入口能删吗？".into(),
+                images: vec![image.clone()],
+                ..Default::default()
+            },
+            &ContextBudget::default(),
+        );
+        let last = request.messages.last().unwrap();
+        assert_eq!(last.role, Role::User);
+        assert_eq!(last.content.iter().filter(|b| b.image().is_some()).count(), 1);
+        assert!(last.content.iter().any(|b| b.image() == Some(&image)));
+        assert!(last.text().contains("这个入口能删吗？"));
+        assert!(stats.estimated_tokens >= IMAGE_TOKEN_ESTIMATE);
     }
 
     #[test]

@@ -109,6 +109,16 @@ fn to_anthropic_messages(messages: &[Message]) -> Vec<Value> {
                     blocks.push(json!({ "type": "text", "text": text }));
                 }
                 Block::Text(_) => {}
+                Block::Image(image) => {
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": image.media_type,
+                            "data": image.data,
+                        },
+                    }));
+                }
                 Block::ToolUse { id, name, input } => {
                     blocks.push(json!({
                         "type": "tool_use",
@@ -449,6 +459,32 @@ mod tests {
             max_tokens: 1024,
             temperature: None,
         }
+    }
+
+    #[test]
+    fn image_blocks_become_anthropic_base64_image_blocks() {
+        let model = AnthropicModel::new("key", "claude-sonnet");
+        let image = crate::model::InlineImage::new("image/png", "iVBORw0KGgo=");
+        let request = ModelRequest {
+            system: "你是前台。".into(),
+            messages: vec![Message::blocks(
+                Role::User,
+                vec![
+                    Block::Text("这个入口能删吗？".into()),
+                    Block::Image(image),
+                ],
+            )],
+            tools: vec![],
+            max_tokens: 512,
+            temperature: None,
+        };
+        let body = model.build_body(&request);
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["type"], "base64");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+        assert_eq!(content[1]["source"]["data"], "iVBORw0KGgo=");
     }
 
     #[test]

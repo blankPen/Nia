@@ -109,6 +109,7 @@ fn collect_tickets(messages: &[Message]) -> Vec<String> {
             let text = match block {
                 Block::Text(text) => text.as_str(),
                 Block::ToolResult { content, .. } => content.as_str(),
+                Block::Image(_) => continue,
                 Block::ToolUse { input, .. } => {
                     let raw = input.to_string();
                     extract_ticket_ids(&raw, &mut seen, &mut out);
@@ -292,6 +293,7 @@ pub fn enforce_anchors(request: &mut ModelRequest, anchors: &[String]) {
             for block in &message.content {
                 match block {
                     Block::Text(text) => present += occurrences(text, anchor),
+                    Block::Image(_) => {}
                     Block::ToolResult { content, .. } => present += occurrences(content, anchor),
                     Block::ToolUse { input, .. } => {
                         present += occurrences(&input.to_string(), anchor)
