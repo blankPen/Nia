@@ -5470,10 +5470,23 @@ impl RpcService for EngineRpc {
                     crate::bot::feishu::configure_lark_cli(app_id, app_secret).await
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                 }
-                if let Some(project) = binding.default_project.as_deref()
-                    && !bot.projects.iter().any(|candidate| candidate.alias == project || candidate.space_id == project) {
-                    return Err(RpcError::Failed("binding defaultProject is outside the Bot project allow-list".into()));
+                // 默认项目是给主会话的提示，可以指向 Bot 能选定的任意项目：
+                // 已绑定的旧项目，或本机工作区里可见的 space（与 ListBotProjects
+                // 和建工单时 pick_project 用的是同一个池子）。
+                binding.default_project = binding.default_project.take().and_then(|value| {
+                    let value = value.trim().to_owned();
+                    (!value.is_empty()).then_some(value)
+                });
+                if let Some(project) = binding.default_project.as_deref() {
+                    let pool = self.bot_project_pool(&bot)?;
+                    if !pool.iter().any(|candidate| candidate.alias == project || candidate.space_id == project) {
+                        return Err(RpcError::Failed(format!("binding defaultProject {project} is outside the Bot project allow-list")));
+                    }
                 }
+                binding.default_branch = binding.default_branch.take().and_then(|value| {
+                    let value = value.trim().to_owned();
+                    (!value.is_empty()).then_some(value)
+                });
                 deps.bot.store().upsert_channel_binding(&binding)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 if let Err(error) = deps.channels.start_binding(binding.clone()).await {
