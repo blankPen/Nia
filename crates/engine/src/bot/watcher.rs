@@ -727,6 +727,7 @@ fn apply_event(
                     // the ledger. Under `worker-report` the ticket may close
                     // with it; a stricter policy keeps the ticket open until
                     // its own threshold is met (a passing check, a person).
+                    let mut waiting_need = None;
                     if let Some(ticket) = store
                         .ticket(ticket_id)
                         .ok()
@@ -785,35 +786,14 @@ fn apply_event(
                                 });
                                 return Watched::Finished;
                             }
-                            // An open PR is a delivery workflow even when an
-                            // old ticket retained the permissive worker-report
-                            // policy. Keep it open for provider observations
-                            // instead of silently closing on the worker text.
-                            if has_pull_request
-                                && ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::WorkerReport
-                            {
-                                let _ = store.record_result(ticket_id, &outcome, "worker");
-                                crate::bot::reporter::report_result(deps, ticket_id, chat_id, result.as_deref());
-                                let _ = store.end_dispatch(attempt_key, nia_bot::DISPATCH_FINISHED);
-                                return Watched::Finished;
-                            }
-                            if let Err(error) =
-                                store.complete_ticket(ticket_id, &outcome, "worker")
-                            {
-                                // The policy wants more than the worker gave
-                                // (a check that passed, a person's word). Keep
-                                // the evidence so the Bot can still decide.
-                                if let Err(error) =
-                                    store.record_result(ticket_id, &outcome, "worker")
-                                {
-                                    tracing::warn!(target: "nia::bot", %ticket_id, %error, "watch: result");
-                                } else {
-                                    tracing::info!(target: "nia::bot", %ticket_id, %error, "watch: result recorded, ticket left open");
-                                }
-                            }
                         }
+                        waiting_need = settle_worker_result(store, &ticket, &outcome);
                     }
-                    crate::bot::reporter::report_result(deps, ticket_id, chat_id, result.as_deref());
+                    if let Some(need) = waiting_need.as_ref() {
+                        crate::bot::reporter::report_waiting(deps, ticket_id, chat_id, need);
+                    } else {
+                        crate::bot::reporter::report_result(deps, ticket_id, chat_id, result.as_deref());
+                    }
                     let _ = store.end_dispatch(attempt_key, nia_bot::DISPATCH_FINISHED);
                 }
                 DoneStatus::Errored => {
@@ -867,6 +847,75 @@ fn lease_is_alive(store: &nia_bot::BotStore, ticket_id: &str, attempt_key: &str)
         })
 }
 
+/// Settle the ticket after its worker reported a finished result: close it
+/// when its completion policy is satisfied, otherwise keep the evidence and
+/// hand the ticket to a person for review instead of leaving it `running`.
+/// Returns the review need when the ticket moved to waiting.
+fn settle_worker_result(
+    store: &nia_bot::BotStore,
+    ticket: &nia_proto::bot::Ticket,
+    outcome: &TicketResult,
+) -> Option<Need> {
+    if !outcome.is_empty() {
+        // An open, unmerged PR is a delivery workflow even when the ticket
+        // kept the permissive worker-report policy. Keep it open for provider
+        // observations instead of silently closing on the worker text.
+        let awaits_merge = outcome.pull_request.is_some()
+            && !outcome.merged
+            && matches!(
+                ticket.completion_policy,
+                nia_proto::bot::TicketCompletionPolicy::WorkerReport
+                    | nia_proto::bot::TicketCompletionPolicy::PullRequestMerged
+            );
+        if awaits_merge {
+            if let Err(error) = store.record_result(&ticket.id, outcome, "worker") {
+                tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "watch: review result");
+            }
+        } else if let Err(error) = store.complete_ticket(&ticket.id, outcome, "worker") {
+            // The policy wants more than the worker gave (a check that
+            // passed, a person's word). Keep the evidence so the Bot can
+            // still decide.
+            if let Err(error) = store.record_result(&ticket.id, outcome, "worker") {
+                tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "watch: result");
+            } else {
+                tracing::info!(target: "nia::bot", ticket = %ticket.id, %error, "watch: result recorded, ticket left open");
+            }
+        }
+    }
+    let updated = store.ticket(&ticket.id).ok().flatten()?;
+    if updated.status.is_closed() || updated.status == TicketStatus::Waiting {
+        return None;
+    }
+    let need = match updated
+        .result
+        .as_ref()
+        .and_then(|result| result.pull_request.as_deref())
+    {
+        Some(pull_request) => nia_bot::state::pr_review_need(
+            Some(pull_request),
+            updated.result.as_ref().is_some_and(|result| result.merged),
+        ),
+        None => nia_bot::state::review_need(review_wait_note(updated.completion_policy)),
+    };
+    match store.set_ticket_status(&updated.id, TicketStatus::Waiting, Some(need.clone()), "worker") {
+        Ok(_) => Some(need),
+        Err(error) => {
+            tracing::warn!(target: "nia::bot", ticket = %updated.id, %error, "watch: review wait");
+            None
+        }
+    }
+}
+
+fn review_wait_note(policy: nia_proto::bot::TicketCompletionPolicy) -> &'static str {
+    use nia_proto::bot::TicketCompletionPolicy as Policy;
+    match policy {
+        Policy::HumanReview => "等待人工审核 worker 的回报",
+        Policy::CommandPass => "等待检查通过后关闭",
+        Policy::PullRequestMerged | Policy::PullRequestCreated => "PR 已创建，等待审核合入",
+        Policy::WorkerReport => "worker 已回报完成，等待人工确认",
+    }
+}
+
 fn truncate(text: &str, max: usize) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() <= max {
@@ -895,6 +944,108 @@ mod tests {
             "completionPolicy": "worker-report",
         }))
         .expect("ticket")
+    }
+
+    fn running_ticket(
+        policy: nia_proto::bot::TicketCompletionPolicy,
+    ) -> (nia_bot::BotStore, nia_proto::bot::Ticket) {
+        use nia_bot::{Bot, BotPolicy, CheckoutMode, NewTicket, ProjectBinding};
+        use nia_proto::HarnessId;
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        let now = chrono::Utc::now();
+        let bot = Bot {
+            id: "bot_1".into(),
+            name: "Desk".into(),
+            folder: "desk".into(),
+            harness: HarnessId::Mock,
+            model: None,
+            home_chat_id: None,
+            policy: BotPolicy::default(),
+            projects: vec![ProjectBinding {
+                space_id: "space_1".into(),
+                alias: "nia".into(),
+                base_branch: "main".into(),
+                checkout: CheckoutMode::Worktree,
+                instructions: String::new(),
+            }],
+            paused: false,
+            avatar: None,
+            device_id: None,
+            created_at: now,
+            updated_at: now,
+        };
+        store.upsert_bot(&bot).unwrap();
+        let ticket = store
+            .create_ticket(&NewTicket {
+                bot_id: "bot_1".into(),
+                title: "fix".into(),
+                branch_slug: String::new(),
+                brief: "b".into(),
+                done_means: "tests pass".into(),
+                request: "r".into(),
+                project: bot.projects[0].clone(),
+                requester: None,
+                completion_policy: policy,
+            })
+            .unwrap();
+        let ticket = store
+            .set_ticket_status(&ticket.id, TicketStatus::Running, None, "bot")
+            .unwrap();
+        (store, ticket)
+    }
+
+    #[test]
+    fn a_worker_report_with_an_open_pr_waits_for_review_instead_of_running() {
+        let (store, ticket) = running_ticket(nia_proto::bot::TicketCompletionPolicy::WorkerReport);
+        let outcome = TicketResult {
+            summary: "改好了，PR 已创建".into(),
+            pull_request: Some("https://example/pr/7".into()),
+            ..Default::default()
+        };
+        let need = settle_worker_result(&store, &ticket, &outcome).expect("review need");
+        assert_eq!(need.kind, NeedKind::Review);
+        assert!(need.note.contains("https://example/pr/7"), "{}", need.note);
+        let updated = store.ticket(&ticket.id).unwrap().unwrap();
+        assert_eq!(updated.status, TicketStatus::Waiting);
+        assert_eq!(updated.need, Some(need));
+        assert_eq!(updated.result.as_ref().map(|result| result.summary.as_str()), Some("改好了，PR 已创建"));
+        assert_eq!(store.inbox_items().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_worker_report_closes_without_a_pr_and_with_a_merged_pr() {
+        let (store, ticket) = running_ticket(nia_proto::bot::TicketCompletionPolicy::WorkerReport);
+        let outcome = TicketResult {
+            summary: "改好了".into(),
+            ..Default::default()
+        };
+        assert!(settle_worker_result(&store, &ticket, &outcome).is_none());
+        assert_eq!(store.ticket(&ticket.id).unwrap().unwrap().status, TicketStatus::Done);
+
+        let (store, ticket) = running_ticket(nia_proto::bot::TicketCompletionPolicy::WorkerReport);
+        let outcome = TicketResult {
+            summary: "改好了，PR 已合并".into(),
+            pull_request: Some("https://example/pr/8".into()),
+            merged: true,
+            ..Default::default()
+        };
+        assert!(settle_worker_result(&store, &ticket, &outcome).is_none());
+        assert_eq!(store.ticket(&ticket.id).unwrap().unwrap().status, TicketStatus::Done);
+    }
+
+    #[test]
+    fn pull_request_merged_policy_waits_for_review_until_the_pr_merges() {
+        let (store, ticket) = running_ticket(nia_proto::bot::TicketCompletionPolicy::PullRequestMerged);
+        let outcome = TicketResult {
+            summary: "改好了".into(),
+            pull_request: Some("https://example/pr/9".into()),
+            ..Default::default()
+        };
+        let need = settle_worker_result(&store, &ticket, &outcome).expect("review need");
+        assert_eq!(need.kind, NeedKind::Review);
+        let updated = store.ticket(&ticket.id).unwrap().unwrap();
+        assert_eq!(updated.status, TicketStatus::Waiting);
+        assert_eq!(updated.result.as_ref().and_then(|result| result.pull_request.clone()), Some("https://example/pr/9".into()));
     }
 
     #[test]

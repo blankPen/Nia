@@ -222,6 +222,20 @@ test("the ticket strip scrolls with the message stream instead of fixing above t
 	expect(app:error()).to_be(nil)
 end)
 
+test("a ticket awaiting PR review says so in the strip", function()
+	local app = open()
+	local tickets = {
+		{ id = "tk-31", botId = "bot-main", number = 31, title = "PR 待审核", status = "waiting", needKind = "review", alias = "nia", workerChatId = "worker-31", updatedAt = "2026-12-26T10:00:00Z" },
+	}
+	app:set_state("bot_tickets", { state = "ready", tickets = tickets })
+	app:frames(40)
+	local tree = app:tree()
+	expect(tree).to_contain("tk-31 · PR 待审核")
+	expect(tree).to_contain("Awaiting review")
+	expect(tree).never.to_contain("Waiting for you")
+	expect(app:error()).to_be(nil)
+end)
+
 test("Bot tickets without a worker chat stay listed without opening", function()
 	local app = open()
 	local tickets = {

@@ -28,10 +28,14 @@ local archived_ids = ui.computed(function(): { [string]: boolean }
 	return ids
 end)
 
-local function ticket_state(status: string): (any, string, string)
+local function ticket_state(ticket: Bots.TicketSummary): (any, string, string)
+	local status = ticket.status
 	if status == "running" then
 		return "working", "working", "chat.session.bot_tickets.running_detail"
 	elseif status == "waiting" then
+		if ticket.needKind == "review" then
+			return "input", "input", "chat.session.bot_tickets.review_detail"
+		end
 		return "input", "input", "chat.session.bot_tickets.waiting_detail"
 	elseif status == "done" then
 		return "done", "done", "chat.session.bot_tickets.done_detail"
@@ -57,7 +61,7 @@ local function code_of(ticket: Bots.TicketSummary): string
 end
 
 local function ticket_row(ticket: Bots.TicketSummary): Delegation.Row
-	local state, icon, detail_key = ticket_state(ticket.status)
+	local state, icon, detail_key = ticket_state(ticket)
 	return {
 		id = ticket.id,
 		title = `{code_of(ticket)} · {ticket.title}`,
