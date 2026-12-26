@@ -17,6 +17,8 @@ use super::{BotDeps, scheduler};
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const QUIET_NUDGE_AFTER: ChronoDuration = ChronoDuration::minutes(30);
 const QUIET_NUDGE_COOLDOWN: ChronoDuration = ChronoDuration::minutes(30);
+/// 记忆整理的后台周期：去重、归档低置信记忆、补任务摘要。
+const MEMORY_CONSOLIDATE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 /// A cancellable handle to the engine-owned supervisor: cancel + await ends
 /// the loop and aborts its delivery watchers, so nothing keeps holding `deps`
@@ -70,13 +72,26 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
     restore_watchers(&deps);
     ensure_delivery_watchers(&deps, &mut delivery_watchers);
     scheduler::dispatch_queued(&deps).await;
-    // Safety net for auto-rotation missed by a turn-end hook.
-    super::rotate::auto_rotate_due(&deps).await;
     super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
     let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
+    // 启动时先整理一次，之后每 30 分钟一次；放到后台任务里不阻塞首轮调度。
+    let mut memory_ticker = tokio::time::interval(MEMORY_CONSOLIDATE_INTERVAL);
+    memory_ticker.tick().await; // 丢弃立刻到期的第一个 tick，由下面显式触发
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move {
+            super::memory::consolidate_all(&deps);
+        });
+    }
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
+            _ = memory_ticker.tick() => {
+                let deps = deps.clone();
+                tokio::spawn(async move {
+                    super::memory::consolidate_all(&deps);
+                });
+            }
             _ = ticker.tick() => {
                 // Re-read bindings so a channel added through the settings
                 // page becomes live without restarting the engine. Adapter
@@ -86,7 +101,6 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
                 scheduler::dispatch_queued(&deps).await;
                 monitor_workers(&deps, &mut nudged_at).await;
                 ensure_delivery_watchers(&deps, &mut delivery_watchers);
-                super::rotate::auto_rotate_due(&deps).await;
                 super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
             }
         }

@@ -1,5 +1,6 @@
--- New Bot, in one dialog: what it is called, who it is, which agent it
--- thinks with, and where it works (this Mac). Everything else has a default
+-- New Bot, in one dialog: what it is called, who it is, and where it works
+-- (this Mac). The main session always runs the built-in native frontdesk;
+-- its model API is detected locally and can be changed in settings. Everything else has a default
 -- and stays out of the way — five tickets at once, its own worktree per
 -- ticket — so the dialog is four fields and a button.
 --
@@ -15,18 +16,9 @@ local M = {}
 local open = ui.state("bots_wizard_open", false)
 local name = ui.state("bots_wizard_name", "")
 local soul = ui.state("bots_wizard_soul", "")
-local harness = ui.state("bots_wizard_harness", "claude-code")
-local slim = ui.state("bots_wizard_slim", true)
 local creating = ui.state("bots_wizard_creating", false)
 local failed = ui.state("bots_wizard_failed", "")
 local choosing = ui.state("bots_wizard_choosing", false)
-
-local HARNESSES = {
-	{ value = "claude-code", label = "Claude Code" },
-	{ value = "codex", label = "Codex" },
-	{ value = "cursor", label = "Cursor" },
-	{ value = "pi", label = "Pi" },
-}
 
 -- The starters a person may begin from. Each one is a line of persona; the
 -- rest is theirs to write.
@@ -53,8 +45,6 @@ function M.open()
 		if not resume then
 			name:set("")
 			soul:set("")
-			harness:set("claude-code")
-			slim:set(true)
 		end
 		resume = false
 		failed:set("")
@@ -69,16 +59,10 @@ local function create()
 	end
 	failed:set("")
 	creating:set(true)
-	local slim_claude = harness:get() == "claude-code" and slim:get()
 	bots.call("CreateBot", {
 		name = name:get(),
 		soul = soul:get(),
-		harness = harness:get(),
 		policy = {
-			runtime = {
-				slimClaude = slim_claude,
-				reasoning = if slim_claude then "low" else nil,
-			},
 			maxConcurrentTickets = 5,
 			access = "full-access",
 			sandbox = "workspace-write",
@@ -166,9 +150,9 @@ local function body(): Node
 				end)(),
 			},
 		},
-		-- (Two facts side by side: the computer it already runs on (fixed)
-		-- and the agent it thinks with (a choice). Both labels sit on one
-		-- line and both values on the next, in fields of one height.)
+		-- (Two fixed facts side by side: the computer it runs on and its
+		-- built-in frontdesk. Its model API comes from local detection and
+		-- can be changed in settings later.)
 		ui.row {
 			gap = "$space.3",
 			w_full = true,
@@ -200,24 +184,24 @@ local function body(): Node
 				grow = 1,
 				min_w = 0,
 				gap = "$nia.space.tight",
-				ds.Select {
-					value = harness,
-					options = HARNESSES,
-					label = ui.t("bots.wizard.agent_label"):get(),
-					w_full = true,
+				ui.text {
+					ui.t("bots.wizard.frontdesk_label"):get(),
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					weight = "$font.weight.medium",
+					color = "$text.secondary",
 				},
-			},
-		},
-		-- (A boolean in a form applied on Create is a checkbox, with its
-		-- line under it — not a switch, which would say it saved itself.)
-		ds.Reveal {
-			open = function(): boolean
-				return harness:get() == "claude-code"
-			end,
-			ds.Checkbox {
-				value = slim,
-				label = ui.t("bots.settings.slim"):get(),
-				description = ui.t("bots.settings.slim_new_hint"):get(),
+				ui.row {
+					w_full = true,
+					h = 32,
+					items = "center",
+					ui.text {
+						ui.t("bots.wizard.frontdesk_native"):get(),
+						text_size = "$font.size.md",
+						line_height = "$font.line.md",
+						color = "$text.primary",
+					},
+				},
 			},
 		},
 		ds.Reveal {

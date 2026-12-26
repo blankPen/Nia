@@ -25,6 +25,60 @@ pub(crate) fn feishu_id(binding: &str, sender: &str, header_len: usize) -> Strin
     format!("{FEISHU}{source:x}-{header_len}-{}", crate::new_id())
 }
 
+/// 一条进入主会话的消息从哪来：系统通知、本机用户消息，或带可信头部的渠道消息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MessageOrigin {
+    /// 无用户原话授权：worker 回报、系统通知、头部损坏的渠道消息。
+    Notice,
+    User {
+        source: String,
+        words: String,
+        /// 渠道消息的可信头部（默认项目/分支等），data-only。
+        note: Option<String>,
+    },
+}
+
+/// 只看消息 ID 前缀与可信头部长度，不信模型转述。`feishu_id` 里的头部长度
+/// 在入队时写入，排队/重启后仍能切出真正的用户原话。
+pub(crate) fn message_origin(chat_id: &str, id: &str, prompt: &str) -> MessageOrigin {
+    if id.starts_with(NOTICE) {
+        return MessageOrigin::Notice;
+    }
+    if let Some(meta) = id.strip_prefix(FEISHU) {
+        let Some((sender, rest)) = meta.split_once('-') else {
+            return MessageOrigin::Notice;
+        };
+        let Some((offset, _)) = rest.split_once('-') else {
+            return MessageOrigin::Notice;
+        };
+        let Some(offset) = offset.parse::<usize>().ok() else {
+            return MessageOrigin::Notice;
+        };
+        let Some(words) = prompt.get(offset..) else {
+            return MessageOrigin::Notice;
+        };
+        let words = words.trim();
+        if words.is_empty() {
+            return MessageOrigin::Notice;
+        }
+        let note = prompt.get(..offset).map(str::trim).filter(|note| !note.is_empty()).map(str::to_string);
+        return MessageOrigin::User {
+            source: format!("feishu-{sender}"),
+            words: words.to_string(),
+            note,
+        };
+    }
+    let words = prompt.trim();
+    if words.is_empty() {
+        return MessageOrigin::Notice;
+    }
+    MessageOrigin::User {
+        source: chat_id.to_owned(),
+        words: words.to_string(),
+        note: None,
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct BotTurn {
     pub source: String,
@@ -35,27 +89,15 @@ pub(crate) struct BotTurn {
 
 impl BotTurn {
     fn from_message(chat_id: &str, id: &str, prompt: &str) -> Option<Self> {
-        if id.starts_with(NOTICE) {
-            return None;
+        match message_origin(chat_id, id, prompt) {
+            MessageOrigin::Notice => None,
+            MessageOrigin::User { source, words, .. } => Some(Self {
+                source,
+                message_id: id.into(),
+                words,
+                dispatched_at: std::time::Instant::now(),
+            }),
         }
-        let (source, words) = if let Some(meta) = id.strip_prefix(FEISHU) {
-            let (sender, rest) = meta.split_once('-')?;
-            let (offset, _) = rest.split_once('-')?;
-            let words = prompt.get(offset.parse::<usize>().ok()?..)?;
-            (format!("feishu-{sender}"), words)
-        } else {
-            (chat_id.to_owned(), prompt)
-        };
-        let words = words.trim();
-        if words.is_empty() {
-            return None;
-        }
-        Some(Self {
-            source,
-            message_id: id.into(),
-            words: words.into(),
-            dispatched_at: std::time::Instant::now(),
-        })
     }
 
     pub fn elapsed_ms(&self) -> u64 {
@@ -183,7 +225,7 @@ fn row(store: &BotStore, ticket: &Ticket) -> String {
     line
 }
 
-fn board(store: &BotStore, bot: &Bot, projects: &[ProjectBinding], user: bool) -> String {
+pub(crate) fn board(store: &BotStore, bot: &Bot, projects: &[ProjectBinding], user: bool) -> String {
     let source = if user { "user" } else { "notice" };
     let mut out = format!("\n\n<bot_board trust=\"data-only\" source=\"{source}\">\n");
     let _ = writeln!(
