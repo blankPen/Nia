@@ -1,0 +1,505 @@
+[
+  {
+    "id": "BOT-01",
+    "owner": "Bot",
+    "entry": "Bot 主会话",
+    "action": "打开主会话面板",
+    "expected": "工单标签固定，显示分组",
+    "sources": [
+      "apps/zgx/ui/screens/bots/issues_tab.luau",
+      "apps/zgx/ui/tests/bot_issues.test.luau"
+    ],
+    "tests": [
+      "OLD-17a75a54736b2859"
+    ],
+    "evidence": "tab.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "BOT-02",
+    "owner": "Bot",
+    "entry": "Bot 主会话",
+    "action": "搜索并按状态筛选",
+    "expected": "仅展示匹配工单",
+    "sources": [
+      "apps/zgx/ui/screens/bots/issues_tab.luau",
+      "apps/zgx/ui/tests/bot_issues.test.luau"
+    ],
+    "tests": [
+      "OLD-f1437f86973b0a5c"
+    ],
+    "evidence": "issues.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "BOT-03",
+    "owner": "Bot",
+    "entry": "Bot 主会话",
+    "action": "点击工单",
+    "expected": "在面板标签打开工作会话，主页不变",
+    "sources": [
+      "apps/zgx/ui/screens/bots/issues_tab.luau",
+      "apps/zgx/ui/tests/bot_issues.test.luau"
+    ],
+    "tests": [
+      "OLD-75736c09bf82a22f"
+    ],
+    "evidence": "issues.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "BOT-04",
+    "owner": "Bot",
+    "entry": "Bot 主会话",
+    "action": "归档再恢复",
+    "expected": "移入归档组并能恢复",
+    "sources": [
+      "apps/zgx/ui/screens/bots/issues_tab.luau",
+      "apps/zgx/ui/tests/bot_issues.test.luau"
+    ],
+    "tests": [
+      "OLD-44eb48be9d1d7621"
+    ],
+    "evidence": "issues.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "BOT-05",
+    "owner": "Bot",
+    "entry": "Bot 主会话",
+    "action": "查看侧栏",
+    "expected": "工作会话不出现在左侧栏",
+    "sources": [
+      "apps/zgx/ui/screens/bots/issues_tab.luau",
+      "apps/zgx/ui/tests/bot_issues.test.luau"
+    ],
+    "tests": [
+      "OLD-6df9c6c094533809"
+    ],
+    "evidence": "worker.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "BOT-06",
+    "owner": "Bot",
+    "entry": "Bot 主会话",
+    "action": "删除本机工单，再检查对端工单",
+    "expected": "本机工单消失，对端只读",
+    "sources": [
+      "apps/zgx/ui/screens/bots/issues_tab.luau",
+      "apps/zgx/ui/tests/bot_issues.test.luau"
+    ],
+    "tests": [
+      "OLD-59abf5435e30b210"
+    ],
+    "evidence": "issues.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "QUOTE-01",
+    "owner": "会话",
+    "entry": "聊天引用",
+    "action": "附上摘录并发送",
+    "expected": "提示含作者与时间，已发消息展示摘录",
+    "sources": [
+      "apps/zgx/ui/ds/quote.luau",
+      "apps/zgx/ui/screens/chat/carried.luau",
+      "apps/zgx/ui/tests/chat_actions.test.luau"
+    ],
+    "tests": [
+      "OLD-8ebea04474f20037"
+    ],
+    "evidence": "quote.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "QUOTE-02",
+    "owner": "会话",
+    "entry": "聊天引用",
+    "action": "移除摘录后发送",
+    "expected": "提示不含摘录",
+    "sources": [
+      "apps/zgx/ui/ds/quote.luau",
+      "apps/zgx/ui/screens/chat/carried.luau",
+      "apps/zgx/ui/tests/chat_actions.test.luau"
+    ],
+    "tests": [
+      "OLD-f69afc2f931ea6f0"
+    ],
+    "evidence": "quote.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "MOVE-SIDE",
+    "owner": "动效",
+    "entry": "主窗口",
+    "action": "折叠展开侧栏",
+    "expected": "180ms，内容原位淡变",
+    "sources": [
+      "apps/zgx/ui/ds/motion.luau",
+      "apps/zgx/ui/screens/shell/page.luau",
+      "apps/zgx/src/route_motion_tests.rs"
+    ],
+    "tests": [
+      "OLD-5f8b2a4879bfbf2d"
+    ],
+    "evidence": "the_sidebar_s_content.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "MOVE-PANEL",
+    "owner": "动效",
+    "entry": "主窗口",
+    "action": "开关及扩缩面板",
+    "expected": "面板宽度过渡 280ms，内容原位淡变",
+    "sources": [
+      "apps/zgx/ui/ds/motion.luau",
+      "apps/zgx/ui/screens/shell/page.luau",
+      "apps/zgx/src/route_motion_tests.rs"
+    ],
+    "tests": [
+      "OLD-fecbc347a8b9aeeb"
+    ],
+    "evidence": "the_panel_s_content.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "MOVE-REDUCE",
+    "owner": "动效",
+    "entry": "主窗口",
+    "action": "偏好设置开启减弱动态",
+    "expected": "位移动画直接到终点",
+    "sources": [
+      "apps/zgx/ui/ds/motion.luau",
+      "apps/zgx/ui/screens/shell/page.luau",
+      "apps/zgx/ui/tests/settings_in_place.test.luau"
+    ],
+    "tests": [
+      "OLD-4118f22b645b2786"
+    ],
+    "evidence": "reduce.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "PERF-DRAFT",
+    "owner": "性能",
+    "entry": "输入框",
+    "action": "比较长短草稿键入",
+    "expected": "符合旧测试的重排开销上限",
+    "sources": [
+      "apps/zgx/src/route_motion_tests.rs",
+      "apps/zgx/ui/screens/chat/composer.luau"
+    ],
+    "tests": [
+      "OLD-2a418101c0f5e517"
+    ],
+    "evidence": "typing_in_a_long_draft.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "PERF-STREAM",
+    "owner": "性能",
+    "entry": "流式回复",
+    "action": "逐块追加富文本",
+    "expected": "按长度分桶，保留解析和帧耗时",
+    "sources": [
+      "apps/zgx/tests/streaming_cost.rs",
+      "apps/zgx/ui/chat_fixture.luau",
+      "apps/zgx/ui/markdown_stream_fixture.luau"
+    ],
+    "tests": [
+      "OLD-8a2fe10a57d2e5b0"
+    ],
+    "evidence": "stream.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "VIS-SHELL",
+    "owner": "视觉",
+    "entry": "shell_fixture",
+    "action": "深浅色各采两次",
+    "expected": "同色同视口逐像素比对，记录波动",
+    "sources": [
+      "apps/zgx/src/audit_shots.rs",
+      "apps/zgx/ui/shell_fixture.luau"
+    ],
+    "tests": [
+      "OLD-81f77abb2e16c62c"
+    ],
+    "evidence": "shots/{theme}-{run}/shell.png",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "VIS-CHAT",
+    "owner": "视觉",
+    "entry": "chat_fixture",
+    "action": "深浅色各采两次",
+    "expected": "同色同视口逐像素比对，记录波动",
+    "sources": [
+      "apps/zgx/src/audit_shots.rs",
+      "apps/zgx/ui/chat_fixture.luau"
+    ],
+    "tests": [
+      "OLD-81f77abb2e16c62c"
+    ],
+    "evidence": "shots/{theme}-{run}/chat.png",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "VIS-GALLERY-COMPOSER",
+    "owner": "视觉",
+    "entry": "gallery",
+    "action": "深浅色各采两次",
+    "expected": "同色同视口逐像素比对，记录波动",
+    "sources": [
+      "apps/zgx/src/audit_shots.rs",
+      "apps/zgx/ui/gallery.luau"
+    ],
+    "tests": [
+      "OLD-81f77abb2e16c62c"
+    ],
+    "evidence": "shots/{theme}-{run}/gallery-composer.png",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "MOVE-ROWS",
+    "owner": "动效",
+    "entry": "400 会话主窗口",
+    "action": "连续三次消息置顶",
+    "expected": "按 60 Hz 记录实际绘制帧，核对侧栏行移动",
+    "sources": [
+      "apps/zgx/src/slide_bench_tests.rs",
+      "apps/zgx/ui/shell_fixture.luau"
+    ],
+    "tests": [
+      "OLD-56e241b2c95efc9d"
+    ],
+    "evidence": "slide/frames.txt",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "LINK-COLD",
+    "owner": "桌面",
+    "entry": "应用未启动",
+    "action": "点击通知并打开本工作区会话链接",
+    "expected": "目标正确，跨工作区不误开。需另附原生激活记录",
+    "sources": [
+      "apps/zgx/src/links.rs",
+      "apps/zgx/src/main.rs",
+      "apps/zgx/ui/screens/shell/route.luau"
+    ],
+    "tests": [
+      "OLD-3a9c82ca42fada8c",
+      "OLD-ac3af531a6f42f17"
+    ],
+    "evidence": "system.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "LINK-ACTIVE",
+    "owner": "桌面",
+    "entry": "应用前台运行",
+    "action": "点击通知并打开本工作区会话链接",
+    "expected": "目标正确，跨工作区不误开。需另附原生激活记录",
+    "sources": [
+      "apps/zgx/src/links.rs",
+      "apps/zgx/src/main.rs",
+      "apps/zgx/ui/screens/shell/route.luau"
+    ],
+    "tests": [
+      "OLD-3a9c82ca42fada8c",
+      "OLD-ac3af531a6f42f17"
+    ],
+    "evidence": "system.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "LINK-BACKGROUND",
+    "owner": "桌面",
+    "entry": "应用后台运行",
+    "action": "点击通知并打开本工作区会话链接",
+    "expected": "目标正确，跨工作区不误开。需另附原生激活记录",
+    "sources": [
+      "apps/zgx/src/links.rs",
+      "apps/zgx/src/main.rs",
+      "apps/zgx/ui/screens/shell/route.luau"
+    ],
+    "tests": [
+      "OLD-3a9c82ca42fada8c",
+      "OLD-ac3af531a6f42f17"
+    ],
+    "evidence": "system.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "SAVE-KEYS",
+    "owner": "桌面",
+    "entry": "快捷键文件",
+    "action": "读写自定义规则并模拟缺失或损坏",
+    "expected": "规则原样回读，异常时保留默认键位",
+    "sources": [
+      "apps/zgx/src/keybindings.rs",
+      "apps/zgx/ui/screens/shell/keymap.luau"
+    ],
+    "tests": [
+      "OLD-2881ad258ad3d167",
+      "OLD-3c492f3b585f0a20",
+      "OLD-34842a1ddff13983",
+      "OLD-6d0890a2a3a539af",
+      "OLD-d2572a72b6b14493",
+      "OLD-0728d79bb904a099",
+      "OLD-422f4e026c7d845d",
+      "OLD-2079313c6a9a246b",
+      "OLD-5f90efbf94ba6477",
+      "OLD-6224fba7b6c1d7b2"
+    ],
+    "evidence": "system.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "SAVE-SPLIT",
+    "owner": "桌面",
+    "entry": "分屏",
+    "action": "热加载后重新启动",
+    "expected": "原分屏树保留",
+    "sources": [
+      "apps/zgx/src/split_tests.rs",
+      "apps/zgx/ui/screens/shell/split.luau"
+    ],
+    "tests": [
+      "OLD-3d754aa173979224"
+    ],
+    "evidence": "split.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "SAVE-DRAFT",
+    "owner": "会话",
+    "entry": "两条会话",
+    "action": "切换后再返回",
+    "expected": "草稿、模型及发送目标互不串用",
+    "sources": [
+      "apps/zgx/ui/screens/chat/drafts.luau",
+      "apps/zgx/ui/screens/chat/shared.luau",
+      "apps/zgx/ui/tests/chat_switch.test.luau"
+    ],
+    "tests": [
+      "OLD-7d00d8563f03e048"
+    ],
+    "evidence": "drafts.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  },
+  {
+    "id": "SAVE-WIDTH",
+    "owner": "桌面",
+    "entry": "宽窗口",
+    "action": "同时打开面板和侧栏",
+    "expected": "侧栏保留自身宽度",
+    "sources": [
+      "apps/zgx/ui/screens/shell/sidebar.luau",
+      "apps/zgx/ui/screens/shell/fit_policy.luau",
+      "apps/zgx/ui/tests/fit.test.luau"
+    ],
+    "tests": [
+      "OLD-bb6c6c80ee30f3b4"
+    ],
+    "evidence": "width.log",
+    "platforms": [
+      "macOS",
+      "Windows",
+      "Linux"
+    ]
+  }
+]

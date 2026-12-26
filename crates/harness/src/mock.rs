@@ -392,14 +392,15 @@ impl Harness for MockHarness {
             .unwrap_or(0);
         let delay = std::time::Duration::from_millis(delay_ms);
 
-        // Dev/testing knob: `NIA_MOCK_QUESTION=1` swaps in a run that asks
+        // `/question` or `NIA_MOCK_QUESTION=1` swaps in a run that asks
         // the user questions mid-stream via `controls.request_input` (the
         // engine mints the request id, emits `InputRequested`, and resolves it
         // from the `RespondInput` doc command) — the only data-side way to put
         // the QuestionPanel on screen.
-        let question_mode = std::env::var("NIA_MOCK_QUESTION")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
+        let question_mode = request.prompt.trim() == "/question"
+            || std::env::var("NIA_MOCK_QUESTION")
+                .ok()
+                .is_some_and(|v| !v.is_empty() && v != "0");
         if question_mode {
             let request_input = controls.request_input;
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
@@ -540,6 +541,35 @@ impl Harness for MockHarness {
         // when bare), for what a window spends while agents stream.
         if let Some(seconds) = stream_seconds(&request.prompt) {
             return Ok(stream_events(seconds));
+        }
+        // A transcript fixture for expanding a redacted journal result past
+        // its stored tail. Mock emits events without starting a command.
+        if request.prompt.trim() == "/tool-output" {
+            let id = "mock-preview-output";
+            let output = (1..=30).map(|line| format!("Fixture output line {line:02}\n")).collect();
+            let events = [
+                AgentEvent::ToolCall {
+                    id: id.into(),
+                    call: nia_proto::ToolCall::Exec { command: "printf 'fixture output\\n'".into() },
+                },
+                AgentEvent::ToolResult {
+                    id: id.into(),
+                    is_error: false,
+                    output: Some(output),
+                    diff: None,
+                    preview_paths: Vec::new(),
+                    image_payloads: Vec::new(),
+                    exit_code: Some(0),
+                },
+                AgentEvent::TextDelta { text: "Fixture command finished.".into() },
+                AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                },
+            ];
+            return Ok(futures::stream::iter(events.into_iter().map(Ok)).boxed());
         }
         if let Some(message) = scripted_error(&request.prompt) {
             let events = vec![

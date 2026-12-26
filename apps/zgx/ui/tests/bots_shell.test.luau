@@ -127,3 +127,59 @@ test("bots: the main chat title names Nia instead of the project", function()
 	expect(app:tree()).to_contain("Nia / Main chat")
 	expect(app:error()).to_be(nil)
 end)
+
+-- A Bot's main chat names itself on the card's head (its face and
+-- "Nia / Main chat"): the conversation starts under that line, as an
+-- ordinary chat's starts under the tab strip, so nothing is laid over the
+-- first words.
+local function rect(app: any, target: string): { x: number, y: number, w: number, h: number }
+	local first = string.match(app:tree(target), "[^\n]+") or ""
+	local x, y, w, h = string.match(first, " (%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")
+	if not x then
+		error(`no box for "{target}"`)
+	end
+	return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
+end
+
+local function rect_line(app: any, pattern: string): { x: number, y: number, w: number, h: number }
+	for line in app:tree():gmatch("[^\n]+") do
+		if line:find(pattern, 1, true) then
+			local x, y, w, h = line:match(" (%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")
+			if x then
+				return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
+			end
+		end
+	end
+	error(`no line "{pattern}"`)
+end
+
+test("bots: the main chat's head leaves its line above the conversation", function()
+	local app = open()
+	app:set_state("bots", { state = "ready", bots = { { id = "bot_1", name = "Keeper", homeChatId = "a1", avatar = "preset:orbit" } } } :: any)
+	app:set_state("fixture.chats", {
+		a1 = { session = { id = "a1", state = "ready", title = "Fix the build", device = "mac", cwd = "/work/atlas" } },
+	} :: any)
+	app:frames(30)
+	app:click('#shell-sidebar >> role:button "Keeper"')
+	app:frames(30)
+	local page = rect(app, "#shell-page")
+	local head = rect(app, "#session-header")
+	local title = rect(app, "#page-title")
+	local transcript = rect(app, "#transcript")
+	local said = rect_line(app, 'text "This is a1"')
+	expect(transcript.y >= head.y + head.h).to_be(true)
+	expect(said.y >= title.y + title.h).to_be(true)
+	expect(transcript.y + transcript.h <= page.y + page.h).to_be(true)
+	-- (An ordinary chat is as it was: its transcript starts at the card's top.)
+	app:set_state("fixture.chats", {
+		a1 = { session = { id = "a1", state = "ready", title = "Fix the build", device = "mac", cwd = "/work/atlas" } },
+		a2 = { session = { id = "a2", state = "ready", title = "Write the docs", device = "mac", cwd = "/work/atlas" } },
+	} :: any)
+	app:frames(30)
+	app:click('#shell-sidebar >> role:button "Write the docs"')
+	app:frames(30)
+	local plain = rect(app, "#transcript")
+	expect(plain.y <= page.y + 1).to_be(true)
+	expect(plain.y < transcript.y).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

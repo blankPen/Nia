@@ -1,0 +1,96 @@
+.transcript-markdown {
+  white-space: normal;
+}
+
+.transcript-markdown :is(p, blockquote, ul, ol, h1, h2, h3, h4, h5, h6, pre, hr, .markdown-table) {
+  margin-block: 0.75em;
+}
+
+.transcript-markdown :is(p, h1, h2, h3, h4, h5, h6) {
+  white-space: pre-line;
+}
+
+.transcript-markdown :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+
+.transcript-markdown li > p {
+  margin-block: 0.25em;
+}
+
+.transcript-markdown blockquote {
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--nia-prose-code-edge, var(--border));
+  color: var(--text-secondary);
+}
+
+.transcript-markdown :is(pre, .markdown-table) {
+  overflow-x: auto;
+}
+
+.markdown-code {
+  margin-block: 0.75em;
+  border: 1px solid var(--nia-prose-code-edge, var(--border));
+  border-radius: 10px;
+  background: var(--nia-prose-code-bg, var(--hover));
+}
+
+.markdown-code-toolbar {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  gap: 4px;
+  padding-inline: 12px 5px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.markdown-code-toolbar span {
+  flex: 1;
+}
+
+.markdown-code-toolbar button {
+  padding: 4px 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.markdown-code-toolbar button:hover, .markdown-code-toolbar button[aria-pressed='true'] {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.transcript-markdown .markdown-code pre {
+  margin: 0;
+  padding: 0 12px 10px;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.transcript-markdown .markdown-code pre[data-fit='true'] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.transcript-markdown :not(pre) > code {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--nia-prose-code-bg, var(--hover));
+}
+
+.transcript-markdown table {
+  border-collapse: collapse;
+}
+
+.transcript-markdown :is(th, td) {
+  padding: 5px 9px;
+  border: 1px solid var(--nia-prose-code-edge, var(--border));
+}
+
+.transcript-markdown hr {
+  border: 0;
+  border-block-start: 1px solid var(--nia-prose-code-edge, var(--border));
+}
