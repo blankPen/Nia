@@ -2930,6 +2930,7 @@
         "running": "{n, plural, one {# running} other {# running}}",
         "running_detail": "Worker is processing",
         "waiting_detail": "Waiting for you",
+        "review_detail": "Awaiting review",
         "todo_detail": "Waiting to start",
         "done_detail": "Completed",
         "cancelled_detail": "Cancelled",

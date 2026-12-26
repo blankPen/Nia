@@ -720,6 +720,76 @@ impl BotStore {
         })
     }
 
+    /// Replace the need on a ticket that is already waiting, without moving
+    /// it. Used when new delivery evidence changes what the ticket waits on
+    /// (for example a PR that was closed or merged while awaiting review).
+    pub fn update_waiting_need(
+        &self,
+        ticket_id: &str,
+        need: Need,
+        actor: &str,
+    ) -> Result<Ticket> {
+        self.with(|conn| {
+            let current = conn
+                .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .optional()?
+                .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))?;
+            if current.status != TicketStatus::Waiting {
+                return Err(StoreError::Invalid(format!(
+                    "can't update the need of a {} ticket: it is not waiting",
+                    current.status.as_str()
+                )));
+            }
+            if need.note.trim().is_empty() {
+                return Err(StoreError::Invalid(
+                    "waiting tickets require a non-empty reason".into(),
+                ));
+            }
+            let mut need = need;
+            if need.responsible.trim().is_empty() {
+                need.responsible = "owner".into();
+            }
+            if need.wake_condition.trim().is_empty() {
+                need.wake_condition = "supervisor patrol".into();
+            }
+            let now = Utc::now();
+            conn.execute(
+                "UPDATE tickets SET need_kind = ?2, need_note = ?3, need_question = ?4,
+                     need_options = ?5, need_responsible = ?6, need_wake_condition = ?7,
+                     need_expires_at = ?8, updated_at = ?9
+                 WHERE id = ?1",
+                params![
+                    ticket_id,
+                    need.kind.as_str(),
+                    need.note.clone(),
+                    need.question.clone(),
+                    serde_json::to_string(&need.options).unwrap_or_default(),
+                    need.responsible.clone(),
+                    need.wake_condition.clone(),
+                    need.expires_at.map(|at| at.timestamp()),
+                    now.timestamp(),
+                ],
+            )?;
+            insert_event(
+                conn,
+                &TicketEvent {
+                    id: 0,
+                    ticket_id: ticket_id.to_string(),
+                    at: now,
+                    kind: "status".into(),
+                    actor: actor.to_string(),
+                    data: serde_json::json!({
+                        "from": current.status.as_str(),
+                        "to": current.status.as_str(),
+                        "need": need,
+                    }),
+                },
+            )?;
+            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .map_err(StoreError::from)
+        })
+    }
+
     /// Put a ticket away (or bring it back). Archiving is the person's
     /// bookkeeping: it changes no status and stops no worker.
     pub fn set_ticket_archived(&self, ticket_id: &str, archived: bool) -> Result<Ticket> {
@@ -3252,6 +3322,59 @@ mod tests {
             .unwrap();
         assert_eq!(running.status, TicketStatus::Running);
         assert!(running.need.is_none());
+    }
+
+    #[test]
+    fn a_review_wait_is_in_the_inbox_and_closes_on_finish() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        store
+            .record_result(
+                "NIA-1",
+                &TicketResult {
+                    summary: "改好了，PR 已创建".into(),
+                    pull_request: Some("https://example/pr/1".into()),
+                    ..Default::default()
+                },
+                "worker",
+            )
+            .unwrap();
+        let need = crate::state::pr_review_need(Some("https://example/pr/1"), false);
+        let waiting = store
+            .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(need.clone()), "worker")
+            .unwrap();
+        assert_eq!(waiting.status, TicketStatus::Waiting);
+        assert_eq!(waiting.need.as_ref().map(|need| need.kind), Some(NeedKind::Review));
+        assert_eq!(store.inbox_items().unwrap().len(), 1);
+        // New delivery evidence can refresh the need without moving the ticket.
+        let closed_pr = crate::state::review_need("PR 已关闭但未合并");
+        let updated = store
+            .update_waiting_need("NIA-1", closed_pr.clone(), "delivery")
+            .unwrap();
+        assert_eq!(updated.status, TicketStatus::Waiting);
+        assert_eq!(updated.need, Some(closed_pr));
+        // The merge closes the ticket from waiting.
+        let done = store
+            .complete_ticket(
+                "NIA-1",
+                &TicketResult {
+                    summary: "改好了，PR 已合并".into(),
+                    pull_request: Some("https://example/pr/1".into()),
+                    merged: true,
+                    ..Default::default()
+                },
+                "delivery",
+            )
+            .unwrap();
+        assert_eq!(done.status, TicketStatus::Done);
+        assert!(done.need.is_none());
+        assert!(store.inbox_items().unwrap().is_empty());
+        // A running ticket cannot have its need silently rewritten.
+        assert!(store.update_waiting_need("NIA-1", need, "delivery").is_err());
     }
 
     #[test]

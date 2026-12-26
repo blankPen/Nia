@@ -129,6 +129,33 @@ pub fn after_failure(attempt: u8) -> TicketStatus {
     }
 }
 
+/// The need a ticket carries when its worker is done but the ticket is
+/// handed to a person for review instead of closing (an unmerged pull
+/// request, a required human acceptance, or another unmet gate).
+pub fn review_need(note: impl Into<String>) -> Need {
+    Need {
+        kind: NeedKind::Review,
+        note: note.into(),
+        question: None,
+        options: Vec::new(),
+        responsible: "owner".into(),
+        wake_condition: "PR 合并或人工确认后完成".into(),
+        expires_at: None,
+    }
+}
+
+/// The need a ticket carries when its worker reported a pull request that is
+/// not merged yet (or is merged but still needs a final check).
+pub fn pr_review_need(pull_request: Option<&str>, merged: bool) -> Need {
+    let url = pull_request.map(str::trim).filter(|url| !url.is_empty());
+    let note = match (url, merged) {
+        (Some(url), false) => format!("PR 已创建，等待审核合入：{url}"),
+        (Some(url), true) => format!("PR 已合并，等待收尾确认：{url}"),
+        (None, _) => "worker 已回报完成，等待人工确认".to_string(),
+    };
+    review_need(note)
+}
+
 /// The need a ticket carries when it runs out of attempts.
 ///
 /// The detail goes into the note as well as the question: the note is what
@@ -254,6 +281,28 @@ mod tests {
         assert_eq!(error.from, TicketStatus::Running);
         assert_eq!(error.action, "dispatch");
         assert!(error.reason.contains("already running"));
+    }
+
+    #[test]
+    fn a_reported_pull_request_waits_for_review_then_closes_on_merge() {
+        let need = pr_review_need(Some("https://github.com/example/repo/pull/7"), false);
+        assert_eq!(need.kind, NeedKind::Review);
+        assert!(need.note.contains("https://github.com/example/repo/pull/7"));
+        assert!(need.note.contains("待审核"), "{}", need.note);
+        assert_eq!(
+            transition(TicketStatus::Running, &TicketAction::Block(need)),
+            Ok(TicketStatus::Waiting)
+        );
+        assert_eq!(
+            transition(TicketStatus::Waiting, &TicketAction::Finish),
+            Ok(TicketStatus::Done)
+        );
+        let merged = pr_review_need(Some("https://github.com/example/repo/pull/7"), true);
+        assert_eq!(merged.kind, NeedKind::Review);
+        assert!(merged.note.contains("已合并"), "{}", merged.note);
+        let fallback = pr_review_need(None, false);
+        assert_eq!(fallback.kind, NeedKind::Review);
+        assert!(!fallback.note.trim().is_empty());
     }
 
     #[test]
