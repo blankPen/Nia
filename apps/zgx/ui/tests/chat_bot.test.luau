@@ -134,6 +134,42 @@ test("Bot main chat drops archived workers from the rows and counts until restor
 	expect(app:error()).to_be(nil)
 end)
 
+test("Bot main chat drops tickets archived in the Issues tab from the rows and counts until restored", function()
+	local app = open()
+	local original = app:state("bot_tickets")
+	local function set_archived(...: string)
+		local ids = { ... }
+		local tickets = {}
+		for _, ticket in original.tickets do
+			local copy = table.clone(ticket)
+			if table.find(ids, ticket.id) then
+				copy.archived = true
+			end
+			table.insert(tickets, copy)
+		end
+		app:set_state("bot_tickets", { state = "ready", tickets = tickets })
+		app:frames(40)
+	end
+
+	set_archived("NIA-26")
+	local tree = app:tree()
+	expect(tree).to_contain('button "2 tickets opened · 1 running"')
+	expect(tree).never.to_contain("NIA-26 ·")
+	expect(tree).to_contain("NIA-24 · 修复登录超时")
+	expect(tree).to_contain("NIA-25 · 补 relay 单测")
+
+	set_archived("NIA-24", "NIA-25", "NIA-26")
+	expect(app:tree()).never.to_contain("tickets opened")
+	expect(app:tree()).never.to_contain("Open NIA-")
+	expect(app:tree()).to_contain("我会在工单完成后汇总结果。")
+
+	app:set_state("bot_tickets", original)
+	app:frames(40)
+	expect(app:tree()).to_contain("3 tickets opened · 1 running")
+	expect(app:tree()).to_contain("NIA-26 · 整理发布说明")
+	expect(app:error()).to_be(nil)
+end)
+
 test("Bot main chat keeps working and waiting tickets ahead of recent completions", function()
 	local app = open()
 	local tickets = table.clone(app:state("bot_tickets").tickets)
