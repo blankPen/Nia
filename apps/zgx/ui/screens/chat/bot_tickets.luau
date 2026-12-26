@@ -71,9 +71,10 @@ local function ticket_row(ticket: Bots.TicketSummary): Delegation.Row
 end
 
 -- Whether this ticket counts toward the strip: the Bot's own, not cancelled,
--- and not a worker the person archived in the sidebar.
+-- not archived in the Issues tab, and not a worker the person archived in
+-- the sidebar.
 local function counted(ticket: Bots.TicketSummary, bot_id: string, archived: { [string]: boolean }): boolean
-	if ticket.botId ~= bot_id or ticket.status == "cancelled" then
+	if ticket.botId ~= bot_id or ticket.status == "cancelled" or ticket.archived == true then
 		return false
 	end
 	local chat = worker_chat(ticket)
