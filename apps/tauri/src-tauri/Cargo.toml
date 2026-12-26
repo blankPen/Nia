@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "nia-desktop"
+version = "4.0.1"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+nia-launch = { path = "../../../crates/launch" }
+nia-rpc = { path = "../../../crates/rpc" }
+nia-proto = { path = "../../../crates/proto" }
+nia-doc = { path = "../../../crates/doc" }
+nia-markdown = { path = "../../../crates/markdown" }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-clipboard-manager = "2"
+
+[dev-dependencies]
+nia-sync = { path = "../../../crates/sync" }
+
+[[test]]
+name = "window"
+harness = false

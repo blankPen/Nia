@@ -1,0 +1,83 @@
+.agent-input {
+  box-sizing: border-box;
+  padding: 10px 14px;
+  max-height: min(60dvh, 520px);
+  overflow: auto;
+  border: 1px solid var(--nia-field-edge);
+  border-radius: 12px;
+  background: var(--nia-field-bg);
+}
+
+.agent-input-heading, .agent-input-options button, .agent-input-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-input-heading {
+  color: var(--text-tertiary);
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+
+.agent-input h2 {
+  margin: 6px 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.agent-input p { margin: 6px 0; }
+.agent-input-hint { color: var(--text-tertiary); }
+.agent-input-close { margin-inline-start: auto; }
+
+.agent-input pre {
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--nia-prose-code-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-input button {
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.agent-input button:hover { background: var(--hover); }
+.agent-input button:disabled { opacity: 0.55; cursor: default; }
+.agent-input-options { display: grid; gap: 2px; }
+.agent-input-options button { text-align: start; }
+.agent-input-options button[aria-checked='true'] { border-color: var(--nia-composer-option-ring, var(--accent)); }
+
+.agent-input kbd {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--nia-secondary-bg);
+  color: var(--text-secondary);
+  font: inherit;
+}
+
+.agent-input textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin-block: 8px 2px;
+  min-height: 32px;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  resize: none;
+}
+
+.agent-input-actions { justify-content: flex-end; }
+.agent-input-actions .agent-input-primary { background: var(--nia-primary-bg); color: var(--nia-primary-text); }

@@ -1,0 +1,85 @@
+.tool-activity {
+  margin-block: 8px;
+  color: var(--text-secondary);
+  white-space: normal;
+}
+
+.activity-toggle, .activity-line, .tool-more {
+  font: inherit;
+  color: inherit;
+}
+
+.activity-toggle, button.activity-line {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  text-align: start;
+}
+
+.activity-toggle:hover, button.activity-line:hover { background: var(--hover); }
+
+.activity-chevron {
+  display: inline-block;
+  margin-inline-end: 7px;
+}
+
+.activity-toggle[aria-expanded='true'] .activity-chevron { transform: rotate(90deg); }
+
+.activity-rows {
+  margin: 4px 0 8px 12px;
+  padding: 0 0 0 12px;
+  border-inline-start: 1px solid var(--nia-field-edge);
+  list-style: none;
+}
+
+.activity-line {
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+  min-height: 30px;
+  align-items: center;
+  gap: 7px;
+  padding: 4px;
+}
+
+.tool-verb { color: var(--text-primary); }
+.tool-status, .tool-review { flex: none; font-size: 11px; }
+.tool-activity-row[data-status='failed'] .tool-status { color: var(--danger); }
+.tool-deletions { color: var(--nia-diff-removed); }
+.tool-additions { color: var(--nia-diff-added); }
+
+.tool-target {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tool-details {
+  padding-inline: 4px;
+  overflow-wrap: anywhere;
+}
+
+.tool-details p { margin-block: 4px; }
+
+.tool-details pre {
+  margin-block: 4px 8px;
+  padding: 8px 10px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--nia-prose-code-edge);
+  border-radius: 6px;
+  background: var(--nia-prose-code-bg);
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.tool-more {
+  margin-block: 2px 6px;
+  background: var(--hover);
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 8px;
+  cursor: pointer;
+}

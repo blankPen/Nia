@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Primary local Nia window",
+  "windows": ["main"],
+  "permissions": ["allow-engine-status", "allow-retry-engine", "allow-bot-snapshot", "allow-sessions-snapshot", "allow-watch-transcript", "allow-request-transcript-rows", "allow-read-transcript-tool-detail", "allow-respond-transcript-input", "allow-load-draft", "allow-save-draft", "allow-send-session-message", "allow-start-attachment-upload", "allow-append-attachment-upload", "allow-finish-attachment-upload", "allow-cancel-attachment-upload", "allow-begin-queue-edit", "allow-renew-queue-edit", "allow-finish-queue-edit", "allow-queue-operation", "allow-local-agents", "allow-create-local-session", "allow-unwatch-transcript", "allow-archive-ticket", "allow-delete-ticket", "clipboard-manager:allow-write-text"]
+}

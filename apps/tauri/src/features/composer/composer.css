@@ -1,0 +1,145 @@
+.session-composer {
+  flex: none;
+  width: min(calc(100% - 24px), 660px);
+  margin: auto auto 12px;
+}
+
+.composer-field {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--nia-field-edge);
+  border-radius: 12px;
+  background: var(--nia-field-bg);
+}
+
+.composer-field:focus-within { border-color: var(--nia-field-edge-focus); }
+
+.composer-field .composer-attach {
+  flex: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 18px;
+  min-width: 28px;
+  padding: 2px;
+}
+
+.draft-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  gap: 5px;
+  margin: 0 0 5px;
+  padding: 0;
+}
+
+.draft-attachments li, .attachment-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid var(--nia-field-edge);
+  border-radius: 6px;
+  background: var(--nia-secondary-bg);
+  color: var(--text-secondary);
+}
+
+.draft-attachment-name, .attachment-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.draft-attachments button {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.draft-attachments button:hover { background: var(--hover); }
+.draft-attachments progress { width: 42px; }
+
+.composer-field textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  max-height: 160px;
+  resize: none;
+  padding: 5px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  field-sizing: content;
+}
+
+.composer-field button {
+  color: var(--text-primary);
+  background: var(--accent);
+  border: 0;
+  border-radius: 8px;
+  font: inherit;
+  padding: 5px 9px;
+}
+
+.composer-field button:disabled { opacity: .45; }
+.session-composer [role='alert'] { color: var(--danger); }
+
+.waiting-messages {
+  flex: none;
+  max-height: 104px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  width: min(calc(100% - 24px), 660px);
+  box-sizing: border-box;
+  margin: 8px auto;
+  padding: 8px 8px 8px 26px;
+  border-radius: 8px;
+  background: var(--nia-sidebar-tint);
+}
+
+.new-chat-entry {
+  width: min(calc(100% - 24px), 660px);
+  margin: auto;
+}
+
+.new-chat-entry .session-composer { width: 100%; margin: 0; }
+
+.new-chat-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--text-secondary);
+}
+
+.new-chat-agent select {
+  font: inherit;
+  border: 1px solid var(--nia-field-edge);
+  border-radius: 6px;
+  background: var(--nia-field-bg);
+  color: var(--text-primary);
+  padding: 2px 6px;
+}
+
+.waiting-messages { list-style: none; padding: 4px; }
+.waiting-row { display: flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 4px; border-radius: 8px; }
+.waiting-row:hover { background: var(--hover); }
+.waiting-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.waiting-grip { flex: none; color: var(--text-tertiary); cursor: grab; }
+.waiting-row button {
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: var(--nia-field-control);
+  font: inherit;
+}
+.waiting-row button:disabled { opacity: .5; }
+.queue-error { font-size: 13px; color: var(--danger); }
