@@ -42,12 +42,12 @@ local status_pick = ui.state("bots_issues_status_pick", "")
 -- person) first, as Multica puts Awaiting Decision over the work underway;
 -- the archived pile last and folded until asked for.
 local GROUPS = {
-	{ key = "waiting", color = "$palette.orange.400" },
-	{ key = "running", color = "$palette.orange.400" },
-	{ key = "todo", color = "$text.tertiary" },
-	{ key = "done", color = "$success" },
-	{ key = "cancelled", color = "$text.tertiary" },
-	{ key = "archived", color = "$text.tertiary" },
+	{ key = "waiting" },
+	{ key = "running" },
+	{ key = "todo" },
+	{ key = "done" },
+	{ key = "cancelled" },
+	{ key = "archived" },
 }
 local GROUP = {}
 for _, g in GROUPS do
@@ -64,25 +64,35 @@ local FILTERS = {
 	{ value = "archived" },
 }
 
--- The status marks, drawn here (not from the UI set) so a ring, its pause
--- bars, dot or check read at 16 points the way the issue list's do.
-local GLYPH = {
-	waiting = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9v6M14.5 9v6"/></svg>',
-	running = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg>',
-	todo = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>',
-	done = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.2 12.3 2.5 2.5 5.1-5.4"/></svg>',
-	cancelled = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="m9.2 9.2 5.6 5.6m0-5.6-5.6 5.6"/></svg>',
-	archived = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16v3.5H4z"/><path d="M6 9v9a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9"/><path d="M10 12.5h4"/></svg>',
+-- The archived pile's mark, drawn here (not from the UI set) so the box
+-- reads at 16 points the way the issue list's do. Every status mark is
+-- ds.StatusIcon, the same glyph and hue the main chat's ticket rows use.
+local ARCHIVED_GLYPH = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16v3.5H4z"/><path d="M6 9v9a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9"/><path d="M10 12.5h4"/></svg>'
+
+-- Each group's status, as the main chat's ticket rows name it: running
+-- works, waiting asks for input, todo waits, done is checked, cancelled
+-- stops.
+local STATUS_KIND = {
+	running = "working",
+	waiting = "input",
+	todo = "waiting",
+	done = "done",
 }
 
-local function status_glyph(key: string, size: number, color: string): Node
+local function status_glyph(key: string, size: number): Node
+	local kind = STATUS_KIND[key]
+	if kind then
+		return ds.StatusIcon { kind = kind, size = size }
+	elseif key == "cancelled" then
+		return ui.div { shrink = 0, color = "$text.tertiary", ds.Icon { name = "close-circle", size = size } }
+	end
 	return ui.svg {
-		code = GLYPH[key] or GLYPH.todo,
+		code = ARCHIVED_GLYPH,
 		w = size,
 		h = size,
 		shrink = 0,
 		tint = "currentColor",
-		color = color,
+		color = "$text.tertiary",
 		aria_hidden = true,
 	}
 end
@@ -240,7 +250,7 @@ local function status_menu(ticket: bots.TicketSummary, group: any): Node
 					return menu.open:get()
 				end,
 				on_click = menu.toggle,
-				status_glyph(group.key, 16, group.color),
+				status_glyph(group.key, 16),
 			}
 		end,
 	}
@@ -278,7 +288,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 				border = 1,
 				border_color = "$border",
 				shadow = "$shadow.sm",
-				status_glyph(group.key, 16, group.color),
+				status_glyph(group.key, 16),
 				ds.FadeText {
 					title,
 					max_w = 260,
@@ -304,6 +314,15 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 		on_click = function()
 			if ticket.workerChatId and ticket.workerChatId ~= "" then
 				open_worker(ticket)
+			elseif ticket.needNote and ticket.needNote ~= "" then
+				-- (No worker because it never got dispatched: say why it is
+				-- stuck instead of only noting the missing chat.)
+				toast.show {
+					title = ui.t("bots.issues.blocked_title", { id = code }):get(),
+					body = ticket.needNote,
+					tone = "danger",
+					duration = 8000,
+				}
 			else
 				toast.show { title = ui.t("bots.issues.no_worker"):get() }
 			end
@@ -315,6 +334,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 		on_drag_end = on_drag_end,
 		ui.row {
 			w_full = true,
+			h_full = true,
 			items = "center",
 			gap = "$space.2",
 			-- (Lines up with the group's title: 8 bar pad + 12 chevron + 8 + 16
@@ -331,7 +351,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 			},
 			if draggable
 				then status_menu(ticket, group)
-				else status_glyph(group.key, 16, group.color),
+				else status_glyph(group.key, 16),
 			ds.FadeText {
 				ticket.title,
 				grow = 1,
@@ -417,7 +437,7 @@ local function group_head(group: any, count: number, new_issue: () -> (), lit: (
 			return nil
 		end,
 		ds.Icon { name = if open then "alt-arrow-down" else "alt-arrow-right", size = 12, color = "$text.tertiary" },
-		status_glyph(group.key, 16, group.color),
+		status_glyph(group.key, 16),
 		ui.text {
 			title,
 			text_size = "$font.size.md",
@@ -486,7 +506,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 				return aa > bb
 			end)
 			if #list > 0 or (carrying and TARGET[g.key]) then
-				table.insert(out, { key = g.key, color = g.color, items = list, id_w = id_w })
+				table.insert(out, { key = g.key, items = list, id_w = id_w })
 			end
 		end
 		return out

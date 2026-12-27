@@ -19,17 +19,27 @@ pub const MEMORY_IN_PROMPT_LINES: usize = 200;
 
 /// The block appended to the chat's system instructions.
 pub fn persona_block(bot: &Bot, files: &BotFiles) -> String {
-    render(bot, files, false)
+    render(bot, files, false, true)
 }
 
 pub fn frontdesk_prompt(bot: &Bot, files: &BotFiles) -> String {
-    render(bot, files, true)
+    render(bot, files, true, true)
 }
 
-fn render(bot: &Bot, files: &BotFiles, slim: bool) -> String {
+/// 原生前台的稳定层系统提示：只放人格与守则，不放 MEMORY.md 索引——长期
+/// 记忆由引擎每轮按相关度召回后放进尾注，既控制预算又不冲掉提示词缓存。
+pub fn native_system_prompt(bot: &Bot, files: &BotFiles) -> String {
+    render(bot, files, true, false)
+}
+
+fn render(bot: &Bot, files: &BotFiles, slim: bool, include_memory: bool) -> String {
     let soul = files.read_soul().unwrap_or_default();
     let soul = soul.trim();
-    let memory = files.read_memory().unwrap_or_default();
+    let memory = if include_memory {
+        files.read_memory().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let lines = memory
         .iter()
         .take(MEMORY_IN_PROMPT_LINES)
@@ -67,8 +77,10 @@ fn render(bot: &Bot, files: &BotFiles, slim: bool) -> String {
         out.push('\n');
         out.push_str("</bot_memory>\n");
     }
-    if slim {
+    if slim && include_memory {
         out.push_str("\n你只能使用 mcp__nia__bot_* 工具。需长期记住的事实用 bot_memory_remember 保存。没有文件、终端或子代理工具。");
+    } else if slim {
+        out.push_str("\n你只能使用 Nia 提供的 Bot 工具，没有文件、终端或子代理工具。长期记忆由引擎每轮按相关度注入 <bot_memory trust=\"data-only\">；需要细节时用 bot_memory_search，需长期记住的事实用 bot_memory_remember（可带 kind/scope/pinned）保存，过时或错误的记忆用 bot_memory_forget 忘掉。");
     } else {
         out.push_str(&format!(
             "\n<bot_workspace>\n你的文件夹在 `{}`，主会话的 cwd 就是它。\
@@ -87,7 +99,7 @@ fn render(bot: &Bot, files: &BotFiles, slim: bool) -> String {
     );
     if slim {
         out.push_str(
-            "你的工具只保留履职所需的最小集合：bot_ticket_*、bot_project_list 与 bot_memory_remember；不需要别的 MCP 或插件工具，也没有文件、终端或子代理工具。",
+            "你的工具只保留履职所需的最小集合：bot_ticket_*、bot_project_list、bot_memory_remember/search/forget 与 bot_history_search；不需要别的 MCP 或插件工具，也没有文件、终端或子代理工具。",
         );
     } else {
         out.push_str(
@@ -345,6 +357,29 @@ mod tests {
         let block = persona_block(&bot_at(), &files);
         assert!(block.contains("你是「管家」"), "{block}");
         assert!(!block.contains("<bot_memory>"), "{block}");
+    }
+
+    #[test]
+    fn native_system_prompt_keeps_soul_but_not_memory_index() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files = BotFiles::new(dir.path());
+        files.create("管家").expect("create");
+        files.write_soul("# 管家\n只说真话。").expect("soul");
+        files
+            .remember(MemoryLine {
+                at: "2026-12-20".into(),
+                text: "用户讨厌自动推送".into(),
+                source: "owner".into(),
+                topic: None,
+            })
+            .expect("remember");
+        let prompt = native_system_prompt(&bot_at(), &files);
+        assert!(prompt.contains("只说真话"));
+        assert!(!prompt.contains("用户讨厌自动推送"));
+        assert!(prompt.contains("每轮按相关度注入"));
+        assert!(prompt.contains("bot_memory_search"));
+        // 精简 harness 提示仍然带 MEMORY 索引，行为不变。
+        assert!(frontdesk_prompt(&bot_at(), &files).contains("用户讨厌自动推送"));
     }
 
     #[test]

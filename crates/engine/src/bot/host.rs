@@ -11,7 +11,7 @@ use nia_bot::{BotFiles, new_bot_id, unique_folder_slug};
 use nia_proto::{Bot, BotPolicy, HarnessId, ProjectBinding};
 
 use crate::EngineError;
-use crate::bot::BotDeps;
+use crate::bot::{BotDeps, BotHost};
 
 /// What the person filled into the wizard.
 #[derive(Debug, Clone)]
@@ -114,6 +114,28 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
     let mut bot = bot;
     bot.home_chat_id = Some(chat_id);
     Ok(bot)
+}
+
+/// 把本地旧 Bot 的主会话迁到原生前台：还没有原生配置的，套用本机检测到的
+/// 第一份 API 配置。已有配置（含手动选择的供应商）原样保留。
+pub fn migrate_frontdesk(host: &BotHost) {
+    let Ok(bots) = host.store().bots() else {
+        return;
+    };
+    let mut changed = 0usize;
+    for mut bot in bots {
+        if !crate::bot::native::auto_configure_from_local(host, &mut bot.policy.runtime) {
+            continue;
+        }
+        bot.updated_at = Utc::now();
+        if host.store().upsert_bot(&bot).is_ok() {
+            changed += 1;
+        }
+    }
+    if changed > 0 {
+        tracing::info!(target: "nia::bot", count = changed, "migrated Bots to native frontdesk");
+        host.notify();
+    }
 }
 
 /// Read a local image file and return it as a small `data:` URL suitable for

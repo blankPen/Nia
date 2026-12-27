@@ -454,3 +454,79 @@ async fn a_changed_base_branch_is_where_the_new_worktree_starts() {
         .expect("the dispatch packet");
     assert!(packet.contains("基分支 release"), "{packet}");
 }
+
+/// 保存渠道时填的默认项目只要在 Bot 能选的项目池里（已绑定的项目或本机可见的
+/// space，和 ListBotProjects 同一份），就不该被拒；不存在的项目仍然拒绝。
+#[tokio::test]
+async fn a_channel_default_project_may_name_any_visible_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    repo_with_branch(repo.path(), "main");
+
+    let core = open(dir.path());
+    spaces_and_worktrees(&core, repo.path(), dir.path()).await;
+    let person = memory_client(core.rpc_service());
+    let bot: Value = person
+        .call(
+            "CreateBot",
+            json!({
+                "name": "Channel keeper",
+                "soul": "x",
+                "harness": "mock",
+            }),
+        )
+        .await
+        .unwrap();
+    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    assert!(bot["projects"].as_array().unwrap().is_empty(), "{bot}");
+
+    let save = |default_project: Value| {
+        let person = &person;
+        let bot_id = bot_id.clone();
+        async move {
+            person
+                .call(
+                    "UpsertBotChannel",
+                    json!({
+                        "botId": bot_id,
+                        "id": "feishu-direct",
+                        "channel": "feishu",
+                        "tenantId": "",
+                        "conversationId": "",
+                        "appId": "",
+                        "mode": "mention",
+                        "enabled": true,
+                        "allowedUsers": [],
+                        "adminUsers": [],
+                        "defaultProject": default_project,
+                        "notifyProgress": true,
+                        "notifyDelivery": true,
+                    }),
+                )
+                .await
+        }
+    };
+
+    // 未绑定的 space 别名：ListBotProjects 看得到，也要能保存。
+    let saved = save(json!("repo")).await.unwrap();
+    assert_eq!(saved["binding"]["defaultProject"].as_str(), Some("repo"), "{saved}");
+
+    // space id 同样认。
+    let saved = save(json!("space-1")).await.unwrap();
+    assert_eq!(saved["binding"]["defaultProject"].as_str(), Some("space-1"), "{saved}");
+
+    // 池子里没有的项目仍要拒绝，并且不覆盖已保存的值。
+    let error = save(json!("no-such-project")).await.unwrap_err().to_string();
+    assert!(error.contains("outside the Bot project allow-list"), "{error}");
+
+    // 空白当作没填。
+    let saved = save(json!("  ")).await.unwrap();
+    assert!(saved["binding"]["defaultProject"].is_null(), "{saved}");
+
+    let rows: Value = person
+        .call("ListBotChannels", json!({ "botId": bot_id }))
+        .await
+        .unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows[0]["id"].as_str(), Some("feishu-direct"), "{rows}");
+}

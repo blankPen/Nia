@@ -251,3 +251,174 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
     });
     assert!(said, "the main chat heard nothing about the ticket");
 }
+
+
+fn deps(core: &EngineCore) -> nia_engine::bot::BotDeps {
+    nia_engine::bot::BotDeps {
+        bot: core.bot.clone(),
+        workspace: core.workspace.clone(),
+        repos: core.repos.clone(),
+        doc_host: core.doc_host.clone(),
+        sessions: core.sessions.clone(),
+        channels: std::sync::Arc::new(nia_engine::bot::channel_host::from_env()),
+        change_requests: core.change_requests.clone(),
+    }
+}
+
+/// A repository with one commit and a Bot whose project is on it, paused
+/// until the test dispatches by hand.
+async fn repo_bot(core: &EngineCore, dir: &std::path::Path, repo: &std::path::Path) -> String {
+    git(repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("README.md"), "the repo\n").unwrap();
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-m", "first"]);
+    let worktrees = dir.join("worktrees");
+    core.repos
+        .set_worktree_settings(nia_proto::WorktreeSettings {
+            use_custom_directory: true,
+            custom_directory: Some(worktrees.to_string_lossy().to_string()),
+        })
+        .await
+        .unwrap();
+    core.workspace
+        .create_space(
+            "space-1",
+            &core.device_id,
+            repo.to_string_lossy().as_ref(),
+            Some("repo".into()),
+            true,
+        )
+        .unwrap();
+    let person = memory_client(core.rpc_service());
+    let bot: Value = person
+        .call(
+            "CreateBot",
+            json!({
+                "name": "Repo keeper",
+                "soul": "Keeps the relay's tests green.",
+                "harness": "mock",
+                "projects": [{
+                    "spaceId": "space-1",
+                    "alias": "repo",
+                    "baseBranch": "main",
+                    "checkout": "worktree",
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    bot["id"].as_str().unwrap().to_owned()
+}
+
+fn ledger_ticket(core: &EngineCore, bot_id: &str, base_branch: &str) -> String {
+    core.bot
+        .store()
+        .create_ticket(&nia_bot::NewTicket {
+            bot_id: bot_id.to_string(),
+            title: "Keep the tests green".into(),
+            branch_slug: "force-green-suite".into(),
+            brief: "The test suite fails on a lost row.".into(),
+            done_means: "The suite passes.".into(),
+            request: "please".into(),
+            project: nia_proto::bot::ProjectBinding {
+                space_id: "space-1".into(),
+                alias: "repo".into(),
+                base_branch: base_branch.into(),
+                checkout: nia_proto::bot::CheckoutMode::Worktree,
+                instructions: String::new(),
+            },
+            requester: None,
+            completion_policy: Default::default(),
+        })
+        .unwrap()
+        .id
+}
+
+/// A ticket opened by the native front desk picks a project from the
+/// device's spaces; that binding has no base branch yet, and empty means the
+/// repository's own default. Dispatch fills it in instead of failing.
+#[tokio::test]
+async fn a_ticket_opened_without_a_base_branch_takes_the_repositorys_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    let bot_id = repo_bot(&core, dir.path(), repo.path()).await;
+    let ticket_id = ledger_ticket(&core, &bot_id, "");
+
+    let started = nia_engine::bot::scheduler::dispatch_queued(&deps(&core)).await;
+    assert_eq!(started, vec![ticket_id.clone()]);
+
+    let ticket = core.bot.store().ticket(&ticket_id).unwrap().unwrap();
+    assert_eq!(ticket.project.base_branch, "main");
+    assert!(ticket.worker_chat_id.is_some(), "no worker was started: {ticket:?}");
+    let worktree = ticket.worktree.as_ref().expect("a worktree");
+    assert!(worktree.branch.starts_with("nia/NIA-1-"), "{worktree:?}");
+    // The filled base branch is on the ledger row too, not only in memory.
+    assert_eq!(
+        core.bot.store().ticket(&ticket_id).unwrap().unwrap().project.base_branch,
+        "main"
+    );
+}
+
+/// A dispatch that fails every attempt stops at `waiting` after exactly the
+/// allowed attempts, says why on the summary, and tells the Bot's main chat.
+#[tokio::test]
+async fn a_ticket_that_cannot_be_dispatched_waits_and_tells_the_main_chat_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    let bot_id = repo_bot(&core, dir.path(), repo.path()).await;
+    let bot = core.bot.store().bot(&bot_id).unwrap().unwrap();
+    let home = bot.home_chat_id.clone().expect("a main chat");
+    let ticket_id = ledger_ticket(&core, &bot_id, "no-such-branch");
+
+    let deps = deps(&core);
+    for pass in 1..=3 {
+        let started = nia_engine::bot::scheduler::dispatch_queued(&deps).await;
+        assert!(started.is_empty(), "pass {pass} started {started:?}");
+    }
+
+    let ticket = core.bot.store().ticket(&ticket_id).unwrap().unwrap();
+    // Three attempts, counted once each (not twice by dispatch and scheduler).
+    assert_eq!(ticket.attempt, 3, "{ticket:?}");
+    assert_eq!(ticket.status, nia_proto::bot::TicketStatus::Waiting);
+    let need = ticket.need.as_ref().expect("a need for the inbox");
+    assert_eq!(need.kind, nia_proto::bot::NeedKind::Unblock);
+    assert!(need.note.contains("基分支"), "{}", need.note);
+    assert!(need.question.as_deref().unwrap_or_default().contains("no-such-branch"), "{need:?}");
+
+    // The board row carries the reason, so the Issues tab can show it.
+    let summary = core
+        .bot
+        .store()
+        .ticket_summaries(Some(&bot_id))
+        .unwrap()
+        .into_iter()
+        .find(|summary| summary.id == ticket_id)
+        .expect("the row");
+    assert_eq!(summary.need_note.as_deref(), Some(need.note.as_str()));
+
+    // The main chat was woken with the reason, not left with a silent "stuck".
+    // (The Bot's home session is not running in this test, so the notice is
+    // still sitting in the chat's queue.)
+    let handle = core.doc_host.open(&home).unwrap();
+    let mut heard = String::new();
+    for entry in handle.doc().read_entries_shared().unwrap() {
+        for part in &entry.parts {
+            if let nia_doc::parts::MessagePart::Text { text, .. } = part {
+                heard.push_str(text);
+                heard.push('\n');
+            }
+        }
+    }
+    for item in handle.doc().read_queue().unwrap_or_default() {
+        heard.push_str(&item.text);
+        heard.push('\n');
+    }
+    assert!(
+        heard.contains("[工单卡住]")
+            && heard.contains(&ticket_id)
+            && heard.contains("no-such-branch"),
+        "the main chat was not told why {ticket_id} is stuck: {heard}"
+    );
+}
