@@ -5561,6 +5561,64 @@ impl RpcService for EngineRpc {
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!({ "deleted": true }))
             }
+            methods::SET_TICKET_STATUS => {
+                let deps = self.bot_deps()?;
+                let store = deps.bot.store();
+                let ticket_id = bot_str(&params, "ticketId")?;
+                self.bot_scope_for_ticket(&ticket_id)?;
+                if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed(
+                        "only a person can change a ticket's status by hand".into(),
+                    ));
+                }
+                let raw = bot_str(&params, "status")?;
+                let status = nia_proto::bot::TicketStatus::from_str_lossy(&raw)
+                    .ok_or_else(|| RpcError::Failed(format!("unknown status: {raw}")))?;
+                let current = store
+                    .ticket(&ticket_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such ticket: {ticket_id}")))?;
+                if matches!(
+                    status,
+                    nia_proto::bot::TicketStatus::Running
+                        | nia_proto::bot::TicketStatus::Waiting
+                ) {
+                    return Err(RpcError::Failed(
+                        "running and waiting are a worker's states; a person moves a ticket among todo, done and cancelled".into(),
+                    ));
+                }
+                // A worker still holding the ticket is stopped before the
+                // person's word takes over: its late events must not drag
+                // the ticket back, and a queued one is dispatched fresh.
+                if current.status != status {
+                    if let Ok(Some(lease)) = store.live_dispatch(&ticket_id) {
+                        if let Some(chat) = current
+                            .worker_chat_id
+                            .as_deref()
+                            .filter(|chat| !chat.is_empty())
+                        {
+                            let _ = deps.sessions.interrupt(chat).await;
+                        }
+                        let _ = store.end_dispatch(&lease.attempt_key, nia_bot::DISPATCH_RELEASED);
+                    }
+                }
+                let ticket = store
+                    .set_ticket_status_by_hand(&ticket_id, status)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if status == nia_proto::bot::TicketStatus::Todo
+                    && current.status != nia_proto::bot::TicketStatus::Todo
+                {
+                    // A reopened ticket starts a fresh dispatch, not the old
+                    // worker (which the person just took the ticket from).
+                    let _ = store.set_ticket_dispatch(&ticket_id, "", None, 0);
+                    let deps_for_tick = deps.clone();
+                    tokio::spawn(async move {
+                        crate::bot::scheduler::dispatch_queued(&deps_for_tick).await;
+                    });
+                }
+                deps.bot.notify();
+                RpcReply::value(&serde_json::json!(ticket))
+            }
             methods::CANCEL_TICKET | methods::RETRY_TICKET => {
                 let deps = self.bot_deps()?;
                 let store = deps.bot.store();
