@@ -29,6 +29,17 @@ export type Props = {
 	provide: { [string]: any }?,
 	role: string?,
 	h: any?,
+	-- A row that can be dragged (where it lands is a drop target's to say):
+	-- the pointer's drag props pass straight through to the row's box.
+	on_drag: (() -> any)?,
+	drag_preview: ((any) -> Node)?,
+	drag_preview_anchor: { number }?,
+	drag_preview_offset: { number }?,
+	on_drag_end: ((any, boolean) -> ())?,
+	drop_when: ((any) -> boolean)?,
+	on_drag_over: ((any, any) -> ())?,
+	on_drag_leave: ((any) -> ())?,
+	on_drop: ((any, any) -> ())?,
 	[number]: Node,
 }
 
@@ -46,6 +57,15 @@ function M.ListRow(props: Props): Node
 		selected = props.selected or false,
 		on_click = on_click,
 		on_hover = props.on_hover,
+		on_drag = props.on_drag,
+		drag_preview = props.drag_preview,
+		drag_preview_anchor = props.drag_preview_anchor,
+		drag_preview_offset = props.drag_preview_offset,
+		on_drag_end = props.on_drag_end,
+		drop_when = props.drop_when,
+		on_drag_over = props.on_drag_over,
+		on_drag_leave = props.on_drag_leave,
+		on_drop = props.on_drop,
 		role = props.role or "button",
 		label = props.label,
 		focusable = on_click ~= nil,
