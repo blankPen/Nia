@@ -720,6 +720,81 @@ impl BotStore {
         })
     }
 
+    /// Move a ticket by hand: a person overriding its status from the UI.
+    ///
+    /// [`Self::set_ticket_status`] follows the worker state machine (closed
+    /// stays closed, `done` wants a result under the ticket's policy). A
+    /// person holds the ticket, so by hand it may go to `todo`, `done` or
+    /// `cancelled` — the states a person has the say over. `running` and
+    /// `waiting` belong to a worker (a dispatch claim and a worker's need),
+    /// so a hand cannot put a ticket there. `done` without a recorded result
+    /// writes a result saying a person marked it so, keeping the audit rule
+    /// that a done ticket always has one. `todo` clears `closed_at`; `done`
+    /// and `cancelled` set it; any move clears the need.
+    pub fn set_ticket_status_by_hand(
+        &self,
+        ticket_id: &str,
+        status: TicketStatus,
+    ) -> Result<Ticket> {
+        if !matches!(
+            status,
+            TicketStatus::Todo | TicketStatus::Done | TicketStatus::Cancelled
+        ) {
+            return Err(StoreError::Invalid(format!(
+                "{} is a worker's state; a person moves a ticket among todo, done and cancelled",
+                status.as_str()
+            )));
+        }
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            let current = transaction
+                .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .optional()?
+                .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))?;
+            if current.status == status {
+                return Ok(current);
+            }
+            let now = Utc::now();
+            let result = (status == TicketStatus::Done
+                && current.result.as_ref().is_none_or(TicketResult::is_empty))
+                .then(|| TicketResult {
+                    summary: "由用户手动标记为已完成".into(),
+                    ..Default::default()
+                });
+            if let Some(result) = &result {
+                write_result(&transaction, ticket_id, result)?;
+            }
+            let closed_at = status.is_closed().then_some(now.timestamp());
+            transaction.execute(
+                "UPDATE tickets SET status = ?2, need_kind = NULL, need_note = NULL,
+                     need_question = NULL, need_options = NULL,
+                     need_responsible = 'owner', need_wake_condition = 'supervisor patrol',
+                     need_expires_at = NULL, updated_at = ?3, closed_at = ?4
+                 WHERE id = ?1",
+                params![ticket_id, status.as_str(), now.timestamp(), closed_at],
+            )?;
+            insert_event(
+                &transaction,
+                &TicketEvent {
+                    id: 0,
+                    ticket_id: ticket_id.to_string(),
+                    at: now,
+                    kind: "status".into(),
+                    actor: "owner".into(),
+                    data: serde_json::json!({
+                        "from": current.status.as_str(),
+                        "to": status.as_str(),
+                        "manual": true,
+                        "result": result,
+                    }),
+                },
+            )?;
+            transaction.commit()?;
+            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .map_err(StoreError::from)
+        })
+    }
+
     /// Replace the need on a ticket that is already waiting, without moving
     /// it. Used when new delivery evidence changes what the ticket waits on
     /// (for example a PR that was closed or merged while awaiting review).
@@ -4217,6 +4292,83 @@ mod tests {
             .unwrap();
         assert_eq!(closed.status, TicketStatus::Done);
         assert_eq!(closed.result, Some(full_result()));
+    }
+
+    #[test]
+    fn a_person_moves_a_ticket_by_hand_without_the_worker_state_machine() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let mut new = ticket("one");
+        // Even a policy that wants a passing check yields to the person.
+        new.completion_policy = TicketCompletionPolicy::CommandPass;
+        store.create_ticket(&new).unwrap();
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        // `running` is a worker's state, never set by hand.
+        let refused = store
+            .set_ticket_status_by_hand("NIA-1", TicketStatus::Running)
+            .unwrap_err();
+        assert!(refused.to_string().contains("running"), "{refused}");
+
+        // Waiting -> cancelled by hand: closed, need cleared, audited.
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(Need {
+                kind: NeedKind::Input,
+                note: "which one?".into(),
+                ..Default::default()
+            }), "worker")
+            .unwrap();
+        let cancelled = store
+            .set_ticket_status_by_hand("NIA-1", TicketStatus::Cancelled)
+            .unwrap();
+        assert_eq!(cancelled.status, TicketStatus::Cancelled);
+        assert!(cancelled.need.is_none(), "{cancelled:?}");
+        assert!(cancelled.closed_at.is_some(), "{cancelled:?}");
+        let events = store.events("NIA-1").unwrap();
+        let last = events.last().expect("an event");
+        assert_eq!(last.actor, "owner");
+        assert_eq!(last.data["from"], "waiting");
+        assert_eq!(last.data["to"], "cancelled");
+        assert_eq!(last.data["manual"], true);
+
+        // A closed ticket reopens to todo, clearing closed_at.
+        let reopened = store
+            .set_ticket_status_by_hand("NIA-1", TicketStatus::Todo)
+            .unwrap();
+        assert_eq!(reopened.status, TicketStatus::Todo);
+        assert!(reopened.closed_at.is_none(), "{reopened:?}");
+
+        // Done by hand without a result writes one so the audit rule holds.
+        let done = store
+            .set_ticket_status_by_hand("NIA-1", TicketStatus::Done)
+            .unwrap();
+        assert_eq!(done.status, TicketStatus::Done);
+        let result = done.result.as_ref().expect("a result");
+        assert!(!result.summary.trim().is_empty(), "{done:?}");
+        assert!(done.closed_at.is_some(), "{done:?}");
+
+        // Done -> cancelled still moves; a terminal state is not a wall for
+        // a person. Running and waiting stay the worker's to set.
+        let cancelled = store
+            .set_ticket_status_by_hand("NIA-1", TicketStatus::Cancelled)
+            .unwrap();
+        assert_eq!(cancelled.status, TicketStatus::Cancelled);
+        for worker_state in [TicketStatus::Running, TicketStatus::Waiting] {
+            let refused = store
+                .set_ticket_status_by_hand("NIA-1", worker_state)
+                .unwrap_err();
+            assert!(refused.to_string().contains("worker's state"), "{refused}");
+        }
+        // The same status again is a no-op.
+        let before = store
+            .set_ticket_status_by_hand("NIA-1", TicketStatus::Todo)
+            .unwrap();
+        let same = store
+            .set_ticket_status_by_hand("NIA-1", TicketStatus::Todo)
+            .unwrap();
+        assert_eq!(same.updated_at, before.updated_at);
+        assert_eq!(same.status, TicketStatus::Todo);
     }
 
     #[test]

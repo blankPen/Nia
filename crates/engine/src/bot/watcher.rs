@@ -636,6 +636,21 @@ fn apply_event(
     evidence: &Evidence,
 ) -> Watched {
     let store = deps.bot.store();
+    // Only the dispatch still holding the ticket may move it: once its lease
+    // was released (a person moved the ticket on, or recovery took it),
+    // late events from its old worker — an interrupt's Done, a final
+    // result — are not the ticket's word any more.
+    let ours = store
+        .dispatch_by_key(attempt_key)
+        .ok()
+        .flatten()
+        .is_some_and(|lease| {
+            lease.state == nia_bot::DISPATCH_CLAIMED
+                || lease.state == nia_bot::DISPATCH_DISPATCHED
+        });
+    if !ours {
+        return Watched::Finished;
+    }
     // A ticket the person closed stays closed: a late question from a worker
     // that is still winding down must not drag it back into waiting.
     if store

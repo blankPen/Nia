@@ -210,6 +210,11 @@ pub mod methods {
     pub const CANCEL_TICKET: &str = "CancelTicket";
     /// `{ticketId}` → `Ticket`. Puts a closed or stuck ticket back in `todo`.
     pub const RETRY_TICKET: &str = "RetryTicket";
+    /// `{ticketId, status}` → `Ticket`. A person moves a ticket by hand among
+    /// `todo`, `done` and `cancelled` (`running` and `waiting` are a worker's
+    /// states and are refused). A live worker is interrupted; `todo` is
+    /// queued for dispatch again. Caller must not be an Agent.
+    pub const SET_TICKET_STATUS: &str = "SetTicketStatus";
     /// `{ticketId, archived}` → `Ticket`. Puts a ticket away in the archive
     /// (or brings it back); no status changes.
     pub const ARCHIVE_TICKET: &str = "ArchiveTicket";
