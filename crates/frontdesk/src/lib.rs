@@ -30,8 +30,8 @@ pub use metrics::{
 };
 pub use retry::RetryingModel;
 pub use model::{
-    Block, ChatModel, Message, ModelError, ModelRequest, ModelStream, Role, StreamEvent, ToolSpec,
-    Usage,
+    Block, ChatModel, InlineImage, Message, ModelError, ModelRequest, ModelStream, Role,
+    StreamEvent, ToolSpec, Usage,
 };
 pub use tools::{ToolCall, ToolRecord, bot_tools, verify_quote};
 pub use pricing::estimate_cost_usd;

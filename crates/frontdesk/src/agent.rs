@@ -12,7 +12,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::executor::{ToolContext, ToolExecutor};
 use crate::follow_through::{CORRECTION_PROMPT, promised_dispatch};
 use crate::model::{
-    Block, ChatModel, Message, ModelError, ModelRequest, Role, StreamEvent, Usage,
+    Block, ChatModel, InlineImage, Message, ModelError, ModelRequest, Role, StreamEvent, Usage,
 };
 use crate::tools::{ToolCall, ToolRecord, bot_tools};
 
@@ -47,6 +47,8 @@ pub struct TurnInput {
     pub tail: String,
     /// 当前用户原话（事件回合是事件文本）。
     pub user_text: String,
+    /// 随本轮用户消息内联给模型的图片。
+    pub images: Vec<InlineImage>,
 }
 
 impl TurnInput {
@@ -60,6 +62,7 @@ impl TurnInput {
             history: Vec::new(),
             tail: String::new(),
             user_text: user_text.into(),
+            images: Vec::new(),
         }
     }
 }
@@ -137,6 +140,7 @@ impl Agent {
             )));
         }
         current_blocks.push(Block::Text(input.user_text.clone()));
+        current_blocks.extend(input.images.iter().cloned().map(Block::Image));
         messages.push(Message::blocks(Role::User, current_blocks));
         let context = ToolContext {
             turn_id: input.turn_id.clone(),

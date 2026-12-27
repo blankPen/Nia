@@ -20,7 +20,7 @@ use nia_frontdesk::context::{
 use nia_frontdesk::executor::{ToolContext, ToolExecutor, ToolOutcome};
 use nia_frontdesk::history::{compact, enforce_anchors, extract_anchors};
 use nia_frontdesk::metrics::TurnMetrics;
-use nia_frontdesk::model::{ChatModel, Message};
+use nia_frontdesk::model::{ChatModel, InlineImage, Message};
 use nia_frontdesk::provider::{AnthropicModel, OpenAiCompatModel};
 use nia_frontdesk::retry::RetryingModel;
 use nia_frontdesk::tools::{
@@ -63,6 +63,8 @@ pub struct NativeTurnInput {
     pub shared: bool,
     /// 渠道消息的可信头部（默认项目/分支等），data-only。
     pub note: Option<String>,
+    /// 本轮用户消息附带的本地图片，转成模型可读的 image 内容块。
+    pub images: Vec<InlineImage>,
 }
 
 impl NativeTurnInput {
@@ -81,6 +83,7 @@ impl NativeTurnInput {
             extra_history: Vec::new(),
             shared: false,
             note: None,
+            images: Vec::new(),
         }
     }
 
@@ -96,6 +99,7 @@ impl NativeTurnInput {
             extra_history: Vec::new(),
             shared: false,
             note: None,
+            images: Vec::new(),
         }
     }
 }
@@ -691,6 +695,7 @@ impl NativeFrontDesk {
                 recent: compaction.kept,
                 tail: tail.clone(),
                 user_text: input.user_text.clone(),
+                images: input.images.clone(),
                 tools: nia_frontdesk::tools::bot_tools(),
             };
             let (mut request, stats) = assemble(layers, &ContextBudget::default());
@@ -1101,6 +1106,81 @@ impl ChatModel for UnconfiguredModel {
 }
 
 // ---------------------------------------------------------------------------
+// 附件图片加载：把本轮上传的本地图片读成模型可读的 image 内容块
+// ---------------------------------------------------------------------------
+
+/// 单张图片内联上限（与 Claude 驱动一致）；超过上限只保留文本里的路径引用。
+const MAX_INLINE_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+/// 一轮里所有内联图片的总上限。
+const MAX_INLINE_IMAGE_TOTAL_BYTES: u64 = 20 * 1024 * 1024;
+
+/// 媒体类型：扩展名优先，其次看文件头魔数（粘贴的截图可能命名随意）。
+/// 只认 Anthropic / OpenAI 视觉接口支持的四种类型；svg/heic/tiff 等不入内联。
+fn inline_image_media_type(path: &std::path::Path, bytes: &[u8]) -> Option<&'static str> {
+    let by_ext = match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        _ => None,
+    };
+    by_ext.or(match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    })
+}
+
+/// 把 `RunRequest::attachments` 里能内联的图片读成 base64 块，尽力而为：
+/// 路径不存在、超过上限、不是受支持的图片都跳过——路径引用已经写在用户
+/// 文本里，单个坏附件不能让整轮失败。非图片附件（文本等）保持原样，只走
+/// 文本路径引用。
+async fn load_attachment_images(paths: &[String]) -> Vec<InlineImage> {
+    use base64::Engine as _;
+    let mut images = Vec::new();
+    let mut inlined = 0u64;
+    for path in paths {
+        if crate::uploads::is_pending_ref(path) {
+            // 还没落地到本机的远端附件：路径引用留待后续，不当作本地文件读。
+            continue;
+        }
+        let path_ref = std::path::Path::new(path);
+        let bytes = match tokio::fs::read(path_ref).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::warn!(target: "nia::bot::native", %path, %error, "attachment unreadable; path ref only");
+                continue;
+            }
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let Some(media_type) = inline_image_media_type(path_ref, &bytes) else {
+            tracing::debug!(target: "nia::bot::native", %path, "attachment is not an inline image; path ref only");
+            continue;
+        };
+        let size = bytes.len() as u64;
+        if size > MAX_INLINE_IMAGE_BYTES || size > MAX_INLINE_IMAGE_TOTAL_BYTES - inlined {
+            tracing::debug!(target: "nia::bot::native", %path, "attachment over inline cap; path ref only");
+            continue;
+        }
+        inlined += size;
+        images.push(InlineImage::new(
+            media_type,
+            base64::engine::general_purpose::STANDARD.encode(&bytes),
+        ));
+    }
+    images
+}
+
+// ---------------------------------------------------------------------------
 // NativeHarness：把原生前台接进引擎的会话驱动（流式写文档、取消、恢复）
 // ---------------------------------------------------------------------------
 
@@ -1225,7 +1305,8 @@ impl Harness for NativeHarness {
         let chat_id = self.chat_id.clone();
         let turn_id = self.message_id.clone();
         let frontdesk = NativeFrontDesk::new(self.deps.clone(), self.bot.clone());
-        let input = self.turn_input(&request.prompt);
+        let mut input = self.turn_input(&request.prompt);
+        input.images = load_attachment_images(&request.attachments).await;
         let input_source = input.source.clone();
         let auto_deps = self.deps.clone();
         let auto_bot = self.bot.clone();
@@ -1485,5 +1566,59 @@ impl Harness for NativeHarness {
             rx.recv().await.map(|event| (Ok(event), rx))
         });
         Ok(stream.boxed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+
+    const PNG_HEADER: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+        b'D', b'R',
+    ];
+
+    #[tokio::test]
+    async fn loads_supported_images_and_keeps_path_refs_for_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        std::fs::write(&png, PNG_HEADER).unwrap();
+        // 无扩展名但魔数是 JPEG：按魔数识别。
+        let jpeg = dir.path().join("clip");
+        std::fs::write(&jpeg, [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).unwrap();
+        // 文本附件、SVG、缺失文件、pending 引用都跳过，保留路径文本。
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, "hello").unwrap();
+        let svg = dir.path().join("icon.svg");
+        std::fs::write(&svg, "<svg/>").unwrap();
+        let missing = dir.path().join("gone.png");
+        let paths = vec![
+            png.to_string_lossy().into_owned(),
+            jpeg.to_string_lossy().into_owned(),
+            notes.to_string_lossy().into_owned(),
+            svg.to_string_lossy().into_owned(),
+            missing.to_string_lossy().into_owned(),
+            "pending://up-1/remote.png".to_owned(),
+        ];
+        let images = load_attachment_images(&paths).await;
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].media_type, "image/png");
+        assert_eq!(
+            images[0].data,
+            base64::engine::general_purpose::STANDARD.encode(PNG_HEADER)
+        );
+        assert_eq!(images[1].media_type, "image/jpeg");
+    }
+
+    #[tokio::test]
+    async fn oversized_images_degrade_to_path_ref_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.png");
+        let mut bytes = PNG_HEADER.to_vec();
+        bytes.resize((MAX_INLINE_IMAGE_BYTES + 1) as usize, 0);
+        std::fs::write(&big, &bytes).unwrap();
+        let images = load_attachment_images(&[big.to_string_lossy().into_owned()]).await;
+        assert!(images.is_empty());
     }
 }

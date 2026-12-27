@@ -22,11 +22,31 @@ pub enum Role {
     Assistant,
 }
 
+/// 一张内联进用户消息的图片：base64 原文 + 媒体类型。只活在转发的
+/// 请求里，不写进轮次账本（`frontdesk.jsonl` 只存文本）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineImage {
+    pub media_type: String,
+    pub data: String,
+}
+
+impl InlineImage {
+    pub fn new(media_type: impl Into<String>, data: impl Into<String>) -> Self {
+        Self {
+            media_type: media_type.into(),
+            data: data.into(),
+        }
+    }
+}
+
 /// 消息里的一块内容。内部用统一的块表示，各家协议在 provider 层转换。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 pub enum Block {
     Text(String),
+    /// 模型可直接查看的图片（多模态 image 内容块）。
+    Image(InlineImage),
     ToolUse {
         id: String,
         name: String,
@@ -54,6 +74,13 @@ impl Block {
 
     pub fn is_tool_use(&self) -> bool {
         matches!(self, Block::ToolUse { .. })
+    }
+
+    pub fn image(&self) -> Option<&InlineImage> {
+        match self {
+            Block::Image(image) => Some(image),
+            _ => None,
+        }
     }
 }
 

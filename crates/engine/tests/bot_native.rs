@@ -600,6 +600,23 @@ fn tool_use_reply() -> MockReply {
     }
 }
 
+fn plain_reply(text: &str) -> MockReply {
+    let body = sse(&[
+        json!({"type":"message_start","message":{"usage":{"input_tokens":230,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":30}}),
+        json!({"type":"message_stop"}),
+    ]);
+    MockReply {
+        status: 200,
+        reason: "OK",
+        content_type: "text/event-stream",
+        body,
+    }
+}
+
 fn final_reply() -> MockReply {
     let body = sse(&[
         json!({"type":"message_start","message":{"usage":{"input_tokens":230,"output_tokens":1}}}),
@@ -799,6 +816,75 @@ async fn native_frontdesk_drives_real_chat_session_end_to_end() {
     let turns = log.load();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].message_id, turns[0].turn_id);
+
+    core.shutdown().await;
+}
+
+/// 用户带图片附件的主会话回合：上传落地后的本地路径进入请求，图片被转成
+/// Anthropic 的 base64 image 内容块随用户消息发出，而不是只剩文件名占位。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_frontdesk_inlines_uploaded_image_attachment_for_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    core.sessions.set_no_ipc_port();
+    let chat = "chat_native_image";
+    create_chat(&core, chat).await;
+    let server = mock_server(vec![plain_reply("看到了，是右上角的关闭按钮。")]);
+    make_native_bot(
+        &core,
+        chat,
+        "claude-native-test",
+        Some(server.base_url.clone()),
+        Some("native_slot_image".into()),
+        NativeProvider::Anthropic,
+    );
+    save_credential(&core.bot, "native_slot_image", "sk-image-secret").unwrap();
+
+    // 一张最小 PNG：魔数与扩展名都能识别为 image/png。
+    let image_path = dir.path().join("8c82272e-1798300634946.png");
+    let png: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+        b'D', b'R',
+    ];
+    std::fs::write(&image_path, png).unwrap();
+    let image_path = image_path.to_string_lossy().into_owned();
+
+    core.doc_host
+        .queue_message(chat, "这个入口能删吗？", vec![image_path.clone()])
+        .expect("queue image message");
+
+    wait_for(
+        || assistant_text(&entries(&core, chat)).contains("右上角的关闭按钮"),
+        "assistant reply streamed into the chat doc",
+    )
+    .await;
+    wait_for(|| idle(&core, chat), "session to settle Idle").await;
+
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "one model round");
+    let body = requests[0].to_lowercase();
+    assert!(body.contains("\"type\":\"image\""), "image block sent: {}", requests[0]);
+    assert!(
+        requests[0].contains("\"type\":\"base64\"")
+            && requests[0].contains("\"media_type\":\"image/png\""),
+        "anthropic base64 image source: {}",
+        requests[0]
+    );
+    // PNG 头 16 字节的 base64（iVBORw0KGgoAAAANSUhEUg）出现在 source.data 里。
+    assert!(
+        requests[0].contains("iVBORw0KGgoAAAANSUhEUg"),
+        "encoded image bytes ride the request: {}",
+        requests[0]
+    );
+    // 文本里的路径引用仍在，模型同时知道文件位置。
+    assert!(requests[0].contains(&image_path), "path ref stays in text");
+    assert!(requests[0].contains("这个入口能删吗？"));
+
+    // 聊天文档里用户看到的仍是原话 + 附件路径文本，不出现 base64。
+    let rows = entries(&core, chat);
+    let shown = user_texts(&rows).join("\n");
+    assert!(shown.contains("这个入口能删吗？"), "{shown}");
+    assert!(!shown.contains("iVBORw0KGgo"), "base64 never lands in the doc");
 
     core.shutdown().await;
 }

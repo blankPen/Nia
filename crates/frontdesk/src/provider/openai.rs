@@ -144,8 +144,30 @@ fn to_openai_messages(messages: &[Message]) -> Vec<Value> {
                     }
                 }
                 let text = message.text();
-                if !text.is_empty() {
-                    out.push(json!({ "role": "user", "content": text }));
+                let images: Vec<&crate::model::InlineImage> = message
+                    .content
+                    .iter()
+                    .filter_map(Block::image)
+                    .collect();
+                if images.is_empty() {
+                    if !text.is_empty() {
+                        out.push(json!({ "role": "user", "content": text }));
+                    }
+                } else {
+                    // 带图的消息用 content parts：文本 + data URL 形式的 image_url。
+                    let mut parts = Vec::new();
+                    if !text.is_empty() {
+                        parts.push(json!({ "type": "text", "text": text }));
+                    }
+                    for image in images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", image.media_type, image.data),
+                            },
+                        }));
+                    }
+                    out.push(json!({ "role": "user", "content": parts }));
                 }
             }
         }
@@ -423,6 +445,37 @@ mod tests {
             max_tokens: 512,
             temperature: Some(0.2),
         }
+    }
+
+    #[test]
+    fn user_images_become_image_url_content_parts() {
+        let model = OpenAiCompatModel::new("sk-test", "gpt-x", "https://api.openai.com/v1");
+        let image = crate::model::InlineImage::new("image/png", "iVBORw0KGgo=");
+        let request = ModelRequest {
+            system: String::new(),
+            messages: vec![Message::blocks(
+                Role::User,
+                vec![
+                    Block::Text("这个入口能删吗？".into()),
+                    Block::Image(image),
+                ],
+            )],
+            tools: vec![],
+            max_tokens: 512,
+            temperature: None,
+        };
+        let body = model.build_body(&request);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "user");
+        let parts = messages[0]["content"].as_array().unwrap();
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "这个入口能删吗？");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
     }
 
     #[test]
