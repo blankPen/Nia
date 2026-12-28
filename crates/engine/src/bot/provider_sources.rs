@@ -365,8 +365,11 @@ fn read_cc_switch(dir: &Path) -> Vec<Raw> {
             return Vec::new();
         }
     };
+    // 只收当前启用的 provider：历史 / 已停用（is_current = 0）的配置可能仍留着
+    // 已下架的模型名，自动挑选时不能拿它当候选。
     let mut statement = match conn.prepare(
-        "SELECT app_type, name, settings_config FROM providers ORDER BY is_current DESC, sort_index ASC",
+        "SELECT app_type, name, settings_config FROM providers \
+         WHERE COALESCE(is_current, 0) != 0 ORDER BY is_current DESC, sort_index ASC",
     ) {
         Ok(statement) => statement,
         Err(error) => {
@@ -462,6 +465,87 @@ fn read_cc_switch(dir: &Path) -> Vec<Raw> {
     out
 }
 
+/// Magpie 的 `providers.json` 里被标成 `off: true`（或同组全部成员都已停用）的
+/// 模型不能作为前台候选。模型名可能是 `provider/model`、`group/name` 或裸模型名。
+fn magpie_model_disabled(model: &str, providers: &Value) -> bool {
+    let list = providers.get("providers").and_then(Value::as_array);
+    let is_off = |provider: &str| -> Option<bool> {
+        let list = list?;
+        let entry = list
+            .iter()
+            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(provider))?;
+        Some(entry.get("off").and_then(Value::as_bool).unwrap_or(false))
+    };
+    if let Some((prefix, rest)) = model.split_once('/') {
+        if prefix == "group" {
+            let groups = providers.get("groups");
+            let group = groups.and_then(|groups| match groups {
+                Value::Array(items) => items
+                    .iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(rest)),
+                Value::Object(map) => map.get(rest),
+                _ => None,
+            });
+            if let Some(group) = group {
+                let disabled = group
+                    .get("off")
+                    .and_then(Value::as_array)
+                    .map(|off| {
+                        off.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<HashSet<_>>()
+                    })
+                    .unwrap_or_default();
+                let members: Vec<&str> = group
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .map(|members| {
+                        members
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter(|member| !disabled.contains(*member))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !members.is_empty() {
+                    return members.iter().all(|member| magpie_model_disabled(member, providers));
+                }
+            }
+            // 没有分组信息时，group/ 不是供应商 id，不能按未停用处理。
+            return false;
+        }
+        if let Some(off) = is_off(prefix) {
+            return off;
+        }
+        // 带命名空间的模型也可能直接等于某个 provider 的 models 条目。
+    }
+    let Some(list) = list else {
+        return false;
+    };
+    let mut matched = false;
+    let mut all_off = true;
+    for entry in list {
+        let owns = entry
+            .get("models")
+            .and_then(Value::as_array)
+            .is_some_and(|models| {
+                models.iter().any(|item| {
+                    item.as_str().or_else(|| item.get("id").and_then(Value::as_str))
+                        == Some(model)
+                })
+            });
+        if owns {
+            matched = true;
+            let off = entry.get("off").and_then(Value::as_bool).unwrap_or(false);
+            if !off {
+                all_off = false;
+            }
+        }
+    }
+    matched && all_off
+}
+
 fn read_magpie(dir: &Path, claude_layers: &[HashMap<String, String>]) -> Option<Raw> {
     let gateway = read_json(&dir.join("gateway.json"))?;
     let addr = gateway
@@ -485,6 +569,13 @@ fn read_magpie(dir: &Path, claude_layers: &[HashMap<String, String>]) -> Option<
         .filter(|model| !model.is_empty())
         .map(str::to_string)
         .or_else(|| claude_layers.iter().find_map(claude_model))?;
+    // 已停用（off: true）的供应商不能作为前台候选：它指向的模型不可用。
+    if let Some(providers) = read_json(&dir.join("providers.json"))
+        && magpie_model_disabled(&model, &providers)
+    {
+        tracing::debug!(target: "bot.providers", %model, "skip disabled magpie provider");
+        return None;
+    }
     // 本地网关的 token：优先复用 Claude 配置里指向同一网关的 token
     // （任意一层，例如 settings.json 与 settings.local.json 指向不同地址时），
     // 其次看环境变量。没有 token 也保留候选，UI 会提示补凭据。
@@ -595,6 +686,24 @@ env_key = "CODEX_TEST_UNUSED_ENV"
             ],
         )
         .unwrap();
+        // 已停用的旧 provider（is_current = 0）即使排在前面也不能成为候选。
+        conn.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                "p0",
+                "claude",
+                "Stale",
+                json!({"env": {
+                    "ANTHROPIC_BASE_URL": "https://stale.example/anthropic",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-stale-0000",
+                    "ANTHROPIC_MODEL": "deepseek-v4-flash[1M]"
+                }})
+                .to_string(),
+                0,
+                0
+            ],
+        )
+        .unwrap();
         drop(conn);
 
         let magpie = home.join(".config/magpie");
@@ -612,6 +721,8 @@ env_key = "CODEX_TEST_UNUSED_ENV"
         assert!(views.iter().any(|v| v.source == "claude-code" && v.provider == NativeProvider::Anthropic));
         assert!(views.iter().any(|v| v.source == "codex" && v.model == "gpt-5"));
         assert!(views.iter().any(|v| v.source == "cc-switch" && v.label.contains("MiniMax")));
+        assert!(!views.iter().any(|v| v.source == "cc-switch" && v.label.contains("Stale")));
+        assert!(candidates.iter().all(|c| c.model != "deepseek-v4-flash[1M]"));
         assert!(views.iter().any(|v| v.source == "magpie" && v.base_url.as_deref() == Some("http://127.0.0.1:3425")));
 
         let rendered = serde_json::to_string(&views).unwrap();
@@ -702,6 +813,63 @@ env_key = "CODEX_TEST_UNUSED_ENV"
         .unwrap();
         let locations = ProviderLocations { codex: Some(codex), ..Default::default() };
         assert!(detect_candidates(&locations).is_empty());
+    }
+
+    #[test]
+    fn skips_disabled_magpie_providers_and_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let magpie = home.join(".config/magpie");
+        fs::create_dir_all(&magpie).unwrap();
+        fs::write(magpie.join("gateway.json"), json!({"addr": "127.0.0.1:3425"}).to_string()).unwrap();
+        fs::write(
+            magpie.join("providers.json"),
+            json!({
+                "providers": [
+                    {"id": "kimi-code-cn", "off": true, "models": ["k3-256k"]},
+                    {"id": "volcengine", "models": ["deepseek-v4.1-flash"]}
+                ],
+                "groups": [
+                    {"id": "all-off", "members": ["kimi-code-cn/k3-256k"]},
+                    {"id": "mixed", "members": ["kimi-code-cn/k3-256k", "volcengine/deepseek-v4.1-flash"]}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let disabled = ["kimi-code-cn/k3-256k", "k3-256k", "group/all-off"];
+        for model in disabled {
+            fs::write(
+                magpie.join("applied.json"),
+                json!({"claude": {"fields": {"model": model}}}).to_string(),
+            )
+            .unwrap();
+            let candidates = detect_candidates(&ProviderLocations {
+                magpie: Some(magpie.clone()),
+                ..Default::default()
+            });
+            assert!(
+                candidates.iter().all(|c| c.source != "magpie"),
+                "{model} should be skipped"
+            );
+        }
+
+        for model in ["volcengine/deepseek-v4.1-flash", "group/mixed"] {
+            fs::write(
+                magpie.join("applied.json"),
+                json!({"claude": {"fields": {"model": model}}}).to_string(),
+            )
+            .unwrap();
+            let candidates = detect_candidates(&ProviderLocations {
+                magpie: Some(magpie.clone()),
+                ..Default::default()
+            });
+            assert!(
+                candidates.iter().any(|c| c.source == "magpie" && c.model == model),
+                "{model} should remain a candidate"
+            );
+        }
     }
 
     #[test]

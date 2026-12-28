@@ -19,6 +19,7 @@ pub(crate) mod frontdesk;
 pub mod host;
 pub mod lease;
 pub mod memory;
+pub mod model_sync;
 pub mod native;
 pub mod outbox;
 pub mod prompt;

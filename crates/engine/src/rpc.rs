@@ -3967,6 +3967,17 @@ impl RpcService for EngineRpc {
                 if let Some(plugins) = &self.plugins {
                     plugins.agents().observe_models(p.harness, &models);
                 }
+                // 模型目录刷新后，后台把原生前台的失效模型对齐到在线目录。
+                if let Ok(deps) = self.bot_deps() {
+                    tokio::spawn(async move {
+                        let changes = crate::bot::model_sync::reconcile_bots(&deps.bot).await;
+                        for change in &changes {
+                            if let Some(chat_id) = change.home_chat_id.as_deref() {
+                                let _ = deps.doc_host.queue_bot_notice(chat_id, &change.notice());
+                            }
+                        }
+                    });
+                }
                 RpcReply::value(&models)
             }
             methods::LIST_SKILLS => {
@@ -5771,6 +5782,78 @@ impl RpcService for EngineRpc {
                         .collect();
                 RpcReply::value(&serde_json::json!({ "candidates": candidates }))
             }
+            methods::LIST_FRONTDESK_MODELS => {
+                let host = self.bot_host()?;
+                let mut provider: Option<nia_proto::bot::NativeProvider> = params
+                    .get("provider")
+                    .filter(|value| !value.is_null())
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error| RpcError::Failed(format!("provider: {error}")))?;
+                let mut base_url = params
+                    .get("baseUrl")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                    .map(str::to_string);
+                let mut credential = params
+                    .get("credential")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|slot| !slot.is_empty())
+                    .map(str::to_string);
+                let mut configured = None;
+                if let Some(bot_id) = params.get("botId").and_then(serde_json::Value::as_str)
+                    && let Some(bot) = host
+                        .store()
+                        .bot(bot_id)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?
+                    && let Some(nia_proto::bot::FrontDeskRuntime::Native {
+                        provider: fd_provider,
+                        model,
+                        base_url: fd_base_url,
+                        credential: fd_credential,
+                        ..
+                    }) = bot.policy.runtime.frontdesk.as_ref()
+                {
+                    provider.get_or_insert(*fd_provider);
+                    if base_url.is_none() {
+                        base_url = fd_base_url.clone();
+                    }
+                    if credential.is_none() {
+                        credential = fd_credential.clone();
+                    }
+                    configured = Some(model.clone());
+                }
+                let Some(provider) = provider else {
+                    return Err(RpcError::Failed("provider is required".into()));
+                };
+                let secret = crate::bot::native::resolve_credential(
+                    &host,
+                    credential.as_deref(),
+                    provider,
+                );
+                let models = crate::bot::model_sync::fetch_online_models(
+                    provider,
+                    base_url.as_deref(),
+                    secret.as_deref(),
+                )
+                .await
+                .map_err(RpcError::Failed)?;
+                let stale = configured
+                    .as_deref()
+                    .is_some_and(|model| !crate::bot::model_sync::is_model_online(model, &models));
+                let suggestion = configured
+                    .as_deref()
+                    .and_then(|model| crate::bot::model_sync::reconciled_model(model, &models));
+                RpcReply::value(&serde_json::json!({
+                    "models": models,
+                    "configured": configured,
+                    "stale": stale,
+                    "suggestion": suggestion,
+                }))
+            }
             methods::APPLY_FRONTDESK_PROVIDER => {
                 if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
                     return Err(RpcError::Failed("only a person can change frontdesk provider".into()));
@@ -5789,13 +5872,41 @@ impl RpcService for EngineRpc {
                     .bot(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
-                let model = params
+                let requested_model = params
                     .get("model")
                     .and_then(serde_json::Value::as_str)
                     .map(str::trim)
                     .filter(|model| !model.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| candidate.model.clone());
+                let online = crate::bot::model_sync::fetch_online_models(
+                    candidate.provider,
+                    candidate.base_url.as_deref(),
+                    candidate.credential.as_deref(),
+                )
+                .await
+                .map_err(|error| {
+                    RpcError::Failed(format!("未探测到在线模型目录，未应用该供应商：{error}"))
+                })?;
+                if online.is_empty() {
+                    return Err(RpcError::Failed(
+                        "在线模型目录为空，未应用该供应商".into(),
+                    ));
+                }
+                let model = match crate::bot::model_sync::resolve_online_model(&requested_model, &online)
+                    .map_err(RpcError::Failed)?
+                {
+                    Some(replacement) => {
+                        tracing::warn!(
+                            target: "nia::bot::native",
+                            old = %requested_model,
+                            new = %replacement,
+                            "applied frontdesk candidate model missing from online catalog; using online model"
+                        );
+                        replacement
+                    }
+                    None => requested_model,
+                };
                 let (previous_rounds, previous_reasoning) = match bot.policy.runtime.frontdesk.as_ref() {
                     Some(nia_proto::bot::FrontDeskRuntime::Native { max_rounds, reasoning, .. }) => {
                         (*max_rounds, reasoning.clone())

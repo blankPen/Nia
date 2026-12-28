@@ -117,25 +117,27 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
 }
 
 /// 把本地旧 Bot 的主会话迁到原生前台：还没有原生配置的，套用本机检测到的
-/// 第一份 API 配置。已有配置（含手动选择的供应商）原样保留。
-pub fn migrate_frontdesk(host: &BotHost) {
-    let Ok(bots) = host.store().bots() else {
-        return;
-    };
+/// 第一份带可用在线模型的 API 配置；已有配置（含手动选择的供应商）原样保留，
+/// 但与在线模型目录对齐：模型已下架时按别名/版本映射或回退到可用模型并回写。
+/// 返回模型被自动替换的 Bot，调用方据此发系统提示。
+pub fn migrate_frontdesk(host: &BotHost) -> Vec<crate::bot::model_sync::ReconcileChange> {
     let mut changed = 0usize;
-    for mut bot in bots {
-        if !crate::bot::native::auto_configure_from_local(host, &mut bot.policy.runtime) {
-            continue;
-        }
-        bot.updated_at = Utc::now();
-        if host.store().upsert_bot(&bot).is_ok() {
-            changed += 1;
+    if let Ok(bots) = host.store().bots() {
+        for mut bot in bots {
+            if !crate::bot::native::auto_configure_from_local(host, &mut bot.policy.runtime) {
+                continue;
+            }
+            bot.updated_at = Utc::now();
+            if host.store().upsert_bot(&bot).is_ok() {
+                changed += 1;
+            }
         }
     }
     if changed > 0 {
         tracing::info!(target: "nia::bot", count = changed, "migrated Bots to native frontdesk");
         host.notify();
     }
+    crate::bot::model_sync::reconcile_bots_blocking(host)
 }
 
 /// Read a local image file and return it as a small `data:` URL suitable for
