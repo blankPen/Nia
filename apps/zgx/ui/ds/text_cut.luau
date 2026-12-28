@@ -230,14 +230,20 @@ function M.head(s: string, chars: number): string
 end
 
 -- Its ASCII letters upper-cased, everything else as it is: `string.upper`
--- works a byte at a time, and a title in Chinese has no case to change
--- (nor a byte to remap).
+-- and the `%l` class both go byte by byte through the C library's
+-- `toupper`/`islower`, which follow the process locale. Once the embedded
+-- terminal (Ghostty) initializes, the UI process runs under en_US.UTF-8,
+-- where a Chinese character's lead byte is taken for a Latin-1 letter and
+-- mapped (0xE5 of `对` becomes 0xC5, so `对话` shows as `ů` + U+FFFD +
+-- `话`). `[a-z]` matches raw bytes whatever the locale: only a–z change.
 function M.upper(s: string): string
-	return (string.gsub(s, "%l", string.upper))
+	return (string.gsub(s, "[a-z]", function(c: string): string
+		return string.char((string.byte(c) :: number) - 32)
+	end))
 end
 
--- Its first character upper-cased, the rest as it is (past any pieces of a
--- character a cut upstream left at its start).
+-- Its first character upper-cased when it is an ASCII letter, the rest as
+-- it is (past any pieces of a character a cut upstream left at its start).
 function M.capitalize(s: string): string
 	local at = 1
 	while at <= #s and not M.starts(s, at) do
