@@ -256,10 +256,12 @@ local function status_menu(ticket: bots.TicketSummary, group: any): Node
 	}
 end
 
-local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) -> ()): Node
+local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) -> (), bot_remote: boolean): Node
 	local group = GROUP[if ticket.archived then "archived" else (ticket.status or "todo")] or GROUP.todo
 	local archived = ticket.archived == true
-	local remote = ticket.deviceId ~= nil and ticket.deviceId ~= ""
+	-- (Read-only here when the ticket came from another device, or when its
+	-- Bot lives there: the ledger and worker are on that device.)
+	local remote = bots.is_remote_ticket(ticket) or bot_remote
 	local action_label = if archived then ui.t("bots.issues.restore"):get() else ui.t("bots.issues.archive"):get()
 	local code = if ticket.id and ticket.id ~= "" then ticket.id else `tk-{ticket.number}`
 	local title = `{code} · {ticket.title}`
@@ -470,6 +472,10 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 		-- (Read here so the groups follow a drag: while one is carried, the
 		-- empty target groups show up to be dropped on.)
 		local carrying = dragging:get() ~= ""
+		-- (Read the Bot list here too, so the rows follow it: a ticket of a
+		-- Bot that lives on another device is read-only even without a
+		-- deviceId on its own row.)
+		local bot_remote = bots.is_remote(bots.bot(bot_id))
 		local by: { [string]: { bots.TicketSummary } } = {}
 		for _, g in GROUPS do
 			by[g.key] = {}
@@ -506,7 +512,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 				return aa > bb
 			end)
 			if #list > 0 or (carrying and TARGET[g.key]) then
-				table.insert(out, { key = g.key, items = list, id_w = id_w })
+				table.insert(out, { key = g.key, items = list, id_w = id_w, bot_remote = bot_remote })
 			end
 		end
 		return out
@@ -679,7 +685,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 				ui.each(groups, function(group: any): Node
 					local rows: { Node } = {}
 					for _, ticket in group.items do
-						table.insert(rows, row(ticket, group.id_w, open_worker))
+						table.insert(rows, row(ticket, group.id_w, open_worker, group.bot_remote == true))
 					end
 					return ui.column {
 						id = `bots-issues-drop-{group.key}`,
