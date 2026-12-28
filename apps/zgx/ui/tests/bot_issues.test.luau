@@ -167,6 +167,28 @@ test("deleting an issue removes it, and a peer's issue stays read-only", functio
 	expect(app:error()).to_be(nil)
 end)
 
+test("a remote Bot's tickets stay read-only even without a deviceId on each row", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	-- (The Bot row says it lives on another device; its tickets may arrive
+	-- here without a deviceId of their own, and still carry no actions.)
+	app:set_state("bots", {
+		state = "ready",
+		bots = {
+			{ id = "bot-main", name = "Keeper", folder = "keeper", harness = "claude-code", soulSummary = "", homeChatId = "a1", projectCount = 1, runningTickets = 1, todoTickets = 1, paused = false, deviceId = "dev-other" },
+		},
+	} :: any)
+	app:frames(20)
+	for _, id in { "tk-1", "tk-2", "tk-3", "tk-4" } do
+		expect(app:has(`#bots-issue-{id}`)).to_be(true)
+		expect(app:has(`#bots-issue-{id} >> role:button "Delete issue"`)).to_be(false)
+		expect(app:has(`#bots-issue-{id} >> role:button "Archive issue"`)).to_be(false)
+		expect(app:has(`#bots-issue-{id} >> role:button "Change status"`)).to_be(false)
+	end
+	expect(app:error()).to_be(nil)
+end)
+
 local function status_of(app: any, ticket_id: string): string?
 	local now = app:state("bot_tickets") :: any
 	for _, ticket in (now and now.tickets) or {} do
