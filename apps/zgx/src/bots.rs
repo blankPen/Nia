@@ -65,6 +65,7 @@ const BOT_METHODS: &[&str] = &[
     "GetLarkCliStatus",
     "DetectFrontDeskProviders",
     "ApplyFrontDeskProvider",
+    "ListFrontDeskModels",
     "SaveFrontDeskCredential",
     "GetFrontDeskUsage",
     "ListBotMemory",

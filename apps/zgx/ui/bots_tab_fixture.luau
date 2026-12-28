@@ -237,6 +237,26 @@ bots.call = function(method: string, params: any?): any
 			end,
 		}
 	end
+	if method == "ListFrontDeskModels" then
+		local fd = (saved_native:get() or {}).frontdesk
+		local configured = (fd and fd.model) or "claude-sonnet-4-5"
+		local models = { "claude-sonnet-4-5", "claude-opus-4-1" }
+		local stale = true
+		local suggestion = ""
+		for _, model in models do
+			if model == configured then
+				stale = false
+			end
+		end
+		if stale then
+			suggestion = "claude-sonnet-4-5"
+		end
+		return {
+			after = function(_self: any, ok: (any) -> ())
+				ok({ models = models, configured = configured, stale = stale, suggestion = suggestion })
+			end,
+		}
+	end
 	if method == "ApplyFrontDeskProvider" and params and params.botId == "bot_01" then
 		local picked = nil
 		for _, candidate in provider_candidates do
