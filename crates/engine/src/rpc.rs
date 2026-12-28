@@ -5920,7 +5920,7 @@ impl RpcService for EngineRpc {
                 let task_summaries = deps
                     .bot
                     .store()
-                    .task_summaries(&bot.id)
+                    .memory_task_summaries(&bot.id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 let mut by_kind = serde_json::Map::new();
                 let mut pinned = 0usize;
