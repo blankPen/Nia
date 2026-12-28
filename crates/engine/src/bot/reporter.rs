@@ -8,6 +8,10 @@
 //! the worker conversation and in the channel delivery; the wake carries
 //! only the status, a short summary, and the `bot_ticket_get` pointer.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use nia_proto::bot::{Need, TicketResult, TicketStatus};
 
 use crate::bot::BotDeps;
@@ -16,6 +20,77 @@ use crate::bot::BotDeps;
 /// chat is told only the status and a sentence or two; the ticket keeps the
 /// complete result for `bot_ticket_get`.
 pub const MAX_REPORT_SUMMARY_CHARS: usize = 180;
+
+/// 同一 Issue 的进度/渠道通知的节流窗口（毫秒）。普通进度远多于完成/失败，
+/// 更长的窗口避免飞书等渠道被刷屏。
+const PROGRESS_WINDOW_MS: u64 = 15_000;
+
+fn recent_emits() -> &'static Mutex<HashMap<String, Instant>> {
+    static RECENT: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    RECENT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 合并/节流闸门：同一 key 在 `window_ms` 内只放行一次；`merge_window_ms`
+/// 为 0 表示不合并。抽成纯函数方便单测注入时间。
+fn merge_gate_at(
+    state: &mut HashMap<String, Instant>,
+    now: Instant,
+    key: &str,
+    window_ms: u64,
+) -> bool {
+    if window_ms == 0 {
+        return true;
+    }
+    if let Some(last) = state.get(key)
+        && now.saturating_duration_since(*last) < Duration::from_millis(window_ms)
+    {
+        return false;
+    }
+    if state.len() > 512 {
+        state.retain(|_, at| now.saturating_duration_since(*at) < Duration::from_secs(600));
+    }
+    state.insert(key.to_string(), now);
+    true
+}
+
+fn merge_gate(key: &str, window_ms: u64) -> bool {
+    let mut guard = recent_emits()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    merge_gate_at(&mut guard, Instant::now(), key, window_ms)
+}
+
+/// 开工与普通进度：默认只静默更新任务板/快照（由 watcher 负责），不唤醒
+/// 主会话模型；当策略关闭 `silent_progress` 时才按节流发事件回合。
+/// 渠道若开启 `notify_progress`，按较长窗口合并后投递一条简短进展。
+pub fn report_progress(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str) {
+    // 流式文本增量会高频触发；先做一次进程内轻量节流，避免每个 delta 都查库。
+    if !merge_gate(&format!("progress-tick:{}", ticket_id), 1000) {
+        return;
+    }
+    let store = deps.bot.store();
+    let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
+    let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
+    let policy = &bot.policy.report_policy;
+    let message = format!(
+        "[Issue 进展] {} · {}\nworker 会话 `{worker_chat_id}` 正在执行。\n进展与最终结论见 Issue：bot_ticket_get {}",
+        ticket.id, ticket.title, ticket.id
+    );
+    if !policy.silent_progress {
+        let window = policy.merge_window_ms.max(PROGRESS_WINDOW_MS);
+        if merge_gate(&format!("progress:{}", ticket.id), window)
+            && let Some(home_chat_id) = bot.home_chat_id.clone()
+            && let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message)
+        {
+            tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat for progress");
+        }
+    } else {
+        tracing::debug!(target: "bot.report", ticket = %ticket.id, "silent progress");
+    }
+    if merge_gate(&format!("channel-progress:{}", ticket.id), PROGRESS_WINDOW_MS) {
+        queue_channel_updates(deps, &ticket, &message, "ticket-progress");
+    }
+}
 
 /// Compress a worker result into at most two sentences and a short line.
 fn brief_summary(text: &str) -> String {
@@ -76,8 +151,17 @@ pub fn report_result(
         ticket.result.as_ref(),
         result,
     );
-    if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
-        tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat");
+    let policy = &bot.policy.report_policy;
+    if !merge_gate(&format!("done:{}", ticket.id), policy.merge_window_ms) {
+        tracing::debug!(target: "bot.report", ticket = %ticket.id, kind = "done", "duplicate result merged");
+        return;
+    }
+    if policy.wake_on_done {
+        if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
+            tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat");
+        }
+    } else {
+        tracing::debug!(target: "bot.report", ticket = %ticket.id, kind = "done", "wake disabled");
     }
     queue_channel_updates(deps, &ticket, &message, "ticket-update");
 }
@@ -89,13 +173,50 @@ pub fn report_waiting(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, nee
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
-        "[工单等待] {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\n请在 Bot 主会话中回答，或使用工单操作继续。",
+        "[Issue 等待] {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\n请在 Bot 主会话中回答，或使用 Issue 操作继续。",
         ticket.id, ticket.title, need.note.trim()
     );
-    if let Some(home_chat_id) = bot.home_chat_id {
-        if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
-            tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat for waiting state");
+    let policy = &bot.policy.report_policy;
+    // 等待是唯一会阻塞 worker 的状态：不参与合并，立即唤醒（除非策略关闭）。
+    if policy.wake_on_waiting {
+        if let Some(home_chat_id) = bot.home_chat_id {
+            if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
+                tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat for waiting state");
+            }
         }
+    } else {
+        tracing::debug!(target: "bot.report", ticket = %ticket.id, kind = "waiting", "wake disabled");
+    }
+    queue_channel_updates(deps, &ticket, &message, "ticket-waiting");
+}
+
+/// Tell the Bot main chat and every bound Channel that a ticket stopped
+/// retrying and is waiting on a person before any worker could run (a
+/// dispatch failure: missing base branch, worktree, chat or packet). The
+/// reason is the full question the need carries, not its 160-char summary.
+pub fn report_blocked(deps: &BotDeps, ticket_id: &str, need: &Need) {
+    let store = deps.bot.store();
+    let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
+    let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
+    let detail = need
+        .question
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| need.note.trim());
+    let message = format!(
+        "[Issue 卡住] {} · {}\nIssue 没能开工：{}\n已在 Issue 面板标记为等你决定。修正后可以让我重试这个 Issue。",
+        ticket.id, ticket.title, detail
+    );
+    let policy = &bot.policy.report_policy;
+    if policy.wake_on_waiting {
+        if let Some(home_chat_id) = bot.home_chat_id {
+            if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
+                tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat for blocked state");
+            }
+        }
+    } else {
+        tracing::debug!(target: "bot.report", ticket = %ticket.id, kind = "blocked", "wake disabled");
     }
     queue_channel_updates(deps, &ticket, &message, "ticket-waiting");
 }
@@ -105,11 +226,20 @@ pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, rea
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
-        "[工单失败] {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
+        "[Issue 失败] {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
         ticket.id, ticket.title, reason.trim()
     );
-    if let Some(home_chat_id) = bot.home_chat_id {
-        let _ = deps.doc_host.queue_bot_notice(&home_chat_id, &message);
+    let policy = &bot.policy.report_policy;
+    if !merge_gate(&format!("failure:{}", ticket.id), policy.merge_window_ms) {
+        tracing::debug!(target: "bot.report", ticket = %ticket.id, kind = "failure", "duplicate failure merged");
+        return;
+    }
+    if policy.wake_on_failure {
+        if let Some(home_chat_id) = bot.home_chat_id {
+            let _ = deps.doc_host.queue_bot_notice(&home_chat_id, &message);
+        }
+    } else {
+        tracing::debug!(target: "bot.report", ticket = %ticket.id, kind = "failure", "wake disabled");
     }
     queue_channel_updates(deps, &ticket, &message, "ticket-failure");
 }
@@ -212,7 +342,16 @@ fn compose_task_message(task: &nia_proto::bot::BotTask) -> String {
 }
 
 fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, message: &str, kind: &str) {
-    let store = deps.bot.store();
+    queue_channel_updates_to(deps.bot.store(), ticket, message, kind);
+}
+
+fn queue_channel_updates_to(store: &nia_bot::BotStore, ticket: &nia_proto::bot::Ticket, message: &str, kind: &str) {
+    // A delivery-failure notice is local diagnostics, never a Channel message:
+    // sending it through the Channel would create another failure notice for
+    // every attempt the broken Channel rejects.
+    if super::outbox::is_delivery_failure_notice(kind, message) {
+        return;
+    }
     // Channel notifications are durable and idempotent.  The desktop Bot
     // chat remains the source of truth, while every bound Channel receives
     // the same concise update through the Outbox.
@@ -220,11 +359,25 @@ fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, messag
         for binding in bindings.into_iter().filter(|binding| {
             if !binding.enabled { return false; }
             match kind {
-                "ticket-update" => binding.notify_progress,
+                "ticket-update" | "ticket-progress" => binding.notify_progress,
                 "ticket-waiting" => true,
                 _ => binding.notify_delivery,
             }
         }) {
+            // Direct bindings have no configured chat id; their target is the
+            // latest inbound DM conversation recorded on the reply route.
+            // Without one, skip instead of enqueueing an empty `--chat-id`
+            // that the Channel rejects and retries five times.
+            let Some(target) = store.channel_delivery_target(&binding).ok().flatten() else {
+                tracing::debug!(
+                    target: "nia::bot",
+                    ticket = %ticket.id,
+                    binding = %binding.id,
+                    kind,
+                    "reporter: no Channel delivery target yet; notification skipped"
+                );
+                continue;
+            };
             let content = if kind == "ticket-waiting" {
                 ticket.need.as_ref().filter(|need| !need.options.is_empty()).map(|need| nia_bot::OutboundContent {
                     markdown: None,
@@ -251,7 +404,7 @@ fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, messag
                 binding_id: binding.id.clone(),
                 channel: binding.channel,
                 target: nia_bot::ReplyTarget {
-                    conversation_id: binding.conversation_id,
+                    conversation_id: target,
                     message_id: None,
                     thread_id: None,
                 },
@@ -286,16 +439,40 @@ fn compose_message(
         .or_else(|| raw.map(str::trim).filter(|text| !text.is_empty()));
     let brief = match conclusion.map(brief_summary) {
         Some(brief) if !brief.is_empty() => brief,
-        _ => "worker 没有留下结论，去它的会话或工单里看".into(),
+        _ => "worker 没有留下结论，去它的会话或 Issue 里看".into(),
     };
     format!(
-        "[工单回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\n完整结论见工单：bot_ticket_get {ticket_id}"
+        "[Issue 回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\n完整结论见 Issue：bot_ticket_get {ticket_id}"
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_gate_suppresses_duplicates_inside_the_window() {
+        let mut state = HashMap::new();
+        let start = Instant::now();
+        assert!(merge_gate_at(&mut state, start, "done:tk-1", 800));
+        assert!(!merge_gate_at(&mut state, start + Duration::from_millis(200), "done:tk-1", 800));
+        assert!(merge_gate_at(&mut state, start + Duration::from_millis(900), "done:tk-1", 800));
+        // 不同 Issue 互不影响；窗口为 0 从不合并。
+        assert!(merge_gate_at(&mut state, start + Duration::from_millis(900), "done:tk-2", 0));
+        assert!(merge_gate_at(&mut state, start + Duration::from_millis(900), "done:tk-2", 0));
+    }
+
+    #[test]
+    fn report_policy_defaults_and_wire_names() {
+        let policy = nia_proto::bot::ReportPolicy::default();
+        assert!(policy.silent_progress && policy.wake_on_done && policy.wake_on_failure
+            && policy.wake_on_waiting && policy.merge_window_ms == 800);
+        let json = serde_json::to_value(&policy).unwrap();
+        assert_eq!(json["silentProgress"], true);
+        let parsed: nia_proto::bot::ReportPolicy = serde_json::from_value(serde_json::json!({"wakeOnDone": false})).unwrap();
+        assert!(!parsed.wake_on_done);
+        assert!(parsed.silent_progress);
+    }
 
     #[test]
     fn a_structured_result_is_condensed_to_status_and_a_brief() {
@@ -319,7 +496,7 @@ mod tests {
             Some(&result),
             None,
         );
-        assert!(message.contains("[工单回报] NIA-12 · 规范回报格式"), "{message}");
+        assert!(message.contains("[Issue 回报] NIA-12 · 规范回报格式"), "{message}");
         assert!(message.contains("worker 会话 `chat_worker_1` 已完成。"), "{message}");
         assert!(message.contains("简述：改完了，测试全部通过。"), "{message}");
         assert!(message.contains("bot_ticket_get NIA-12"), "{message}");
@@ -424,5 +601,118 @@ mod tests {
         let cut = brief_summary(&long);
         assert!(cut.chars().count() <= MAX_REPORT_SUMMARY_CHARS, "{cut}");
         assert!(cut.ends_with('…'), "{cut}");
+    }
+
+    fn channel_binding(id: &str, conversation_id: &str) -> nia_bot::ChannelBinding {
+        let now = chrono::Utc::now();
+        nia_bot::ChannelBinding {
+            id: id.into(),
+            bot_id: "bot-1".into(),
+            channel: nia_bot::ChannelKind::Feishu,
+            tenant_id: String::new(),
+            conversation_id: conversation_id.into(),
+            app_id: None,
+            app_secret: None,
+            credentials_configured: false,
+            mode: nia_bot::ChannelMode::Mention,
+            enabled: true,
+            allowed_users: Vec::new(),
+            admin_users: Vec::new(),
+            default_project: None,
+            default_branch: None,
+            notify_progress: true,
+            notify_delivery: true,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn ticket(store: &nia_bot::BotStore, bot_id: &str) -> nia_proto::bot::Ticket {
+        store
+            .create_ticket(&nia_bot::NewTicket {
+                bot_id: bot_id.into(),
+                title: "修通知目标".into(),
+                branch_slug: "fix-notify-target".into(),
+                brief: String::new(),
+                done_means: String::new(),
+                request: String::new(),
+                project: nia_proto::ProjectBinding {
+                    space_id: "space-1".into(),
+                    alias: "repo".into(),
+                    base_branch: "main".into(),
+                    checkout: Default::default(),
+                    instructions: String::new(),
+                },
+                requester: None,
+                completion_policy: Default::default(),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn notifications_use_the_configured_group_chat_id() {
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        store.upsert_channel_binding(&channel_binding("feishu-group", "oc_group")).unwrap();
+        let ticket = ticket(&store, "bot-1");
+        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress");
+        let due = store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].message.target.conversation_id, "oc_group");
+    }
+
+    #[test]
+    fn direct_binding_notifications_target_the_latest_inbound_dm_chat() {
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        store.upsert_channel_binding(&channel_binding("feishu-direct", "")).unwrap();
+        let ticket = ticket(&store, "bot-1");
+        store
+            .record_channel_reply_route(&nia_bot::ChannelReplyRoute {
+                message_id: "local-1".into(),
+                binding_id: "feishu-direct".into(),
+                conversation_id: "oc_dm_chat".into(),
+                reply_message_id: Some("om_1".into()),
+                thread_id: None,
+                direct: true,
+                created_at: "2026-12-28T01:00:00+00:00".into(),
+            })
+            .unwrap();
+        queue_channel_updates_to(&store, &ticket, "[Issue 等待] x", "ticket-waiting");
+        let due = store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].message.target.conversation_id, "oc_dm_chat");
+        assert!(due[0].message.target.thread_id.is_none());
+    }
+
+    #[test]
+    fn notifications_without_a_target_or_about_failures_are_not_enqueued() {
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        store.upsert_channel_binding(&channel_binding("feishu-direct", "")).unwrap();
+        let ticket = ticket(&store, "bot-1");
+        // Direct binding with no inbound DM yet: skip instead of sending an
+        // empty --chat-id that the Channel rejects.
+        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress");
+        assert!(store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap().is_empty());
+
+        // Even once a target exists, a failure notice (by kind or by prefix)
+        // is local diagnostics and must never be enqueued to the Channel.
+        store
+            .record_channel_reply_route(&nia_bot::ChannelReplyRoute {
+                message_id: "local-1".into(),
+                binding_id: "feishu-direct".into(),
+                conversation_id: "oc_dm_chat".into(),
+                reply_message_id: None,
+                thread_id: None,
+                direct: true,
+                created_at: "2026-12-28T01:00:00+00:00".into(),
+            })
+            .unwrap();
+        queue_channel_updates_to(
+            &store,
+            &ticket,
+            "[Channel 投递失败] ticket-progress 已重试 5 次仍未送达",
+            super::super::outbox::DELIVERY_FAILURE_KIND,
+        );
+        queue_channel_updates_to(&store, &ticket, "[Channel 投递失败] 又一条", "ticket-waiting");
+        assert!(store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap().is_empty());
     }
 }

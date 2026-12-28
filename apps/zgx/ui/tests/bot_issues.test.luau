@@ -35,10 +35,15 @@ local function open(): any
 		state = "ready",
 		tickets = {
 			ticket(1, "修复登录超时", "running", { workerChatId = "a2" }),
-			ticket(2, "补 relay 单测", "waiting", { alias = "relay", needKind = "input", workerChatId = "b1" }),
+			ticket(2, "补 relay 单测", "waiting", {
+				alias = "relay",
+				needKind = "input",
+				workerChatId = "b1",
+				pullRequest = "https://github.com/example/repo/pull/186",
+			}),
 			ticket(3, "整理发布说明", "todo", { workerChatId = "a3" }),
 			ticket(4, "发布 3.2.0", "done", { workerChatId = "z1" }),
-			ticket(5, "旧的归档工单", "done", { archived = true, workerChatId = "z1" }),
+			ticket(5, "旧的归档 Issue", "done", { archived = true, workerChatId = "z1" }),
 		},
 	} :: any)
 	app:frames(10)
@@ -102,7 +107,7 @@ test("clicking an issue opens its worker chat as a panel tab, keeping the main p
 	app:frames(30)
 	expect(app:state("shell_route_path")).to_be("/session/a1")
 	expect(app:has('#panel-strip >> role:tab "Issues"')).to_be(true)
-	expect(app:has('#panel-strip >> role:tab "tk-1 · 修复登录超时"')).to_be(true)
+	expect(app:has('#panel-strip >> role:tab "NIA-1 · 修复登录超时"')).to_be(true)
 	local sessions = app:state("panel_sessions") :: any
 	local tabs = sessions["chat:a1"].tabs or {}
 	local worker = false
@@ -157,12 +162,141 @@ test("deleting an issue removes it, and a peer's issue stays read-only", functio
 	app:set_state("bot_tickets", {
 		state = "ready",
 		tickets = {
-			ticket(6, "别的设备的工单", "running", { deviceId = "dev-other" }),
+			ticket(6, "别的设备的 Issue", "running", { deviceId = "dev-other" }),
 		},
 	} :: any)
 	app:frames(20)
 	expect(app:has("#bots-issue-tk-6")).to_be(true)
 	expect(app:has('#bots-issue-tk-6 >> role:button "Delete issue"')).to_be(false)
 	expect(app:has('#bots-issue-tk-6 >> role:button "Archive issue"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a remote Bot's tickets stay read-only even without a deviceId on each row", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	-- (The Bot row says it lives on another device; its tickets may arrive
+	-- here without a deviceId of their own, and still carry no actions.)
+	app:set_state("bots", {
+		state = "ready",
+		bots = {
+			{ id = "bot-main", name = "Keeper", folder = "keeper", harness = "claude-code", soulSummary = "", homeChatId = "a1", projectCount = 1, runningTickets = 1, todoTickets = 1, paused = false, deviceId = "dev-other" },
+		},
+	} :: any)
+	app:frames(20)
+	for _, id in { "tk-1", "tk-2", "tk-3", "tk-4" } do
+		expect(app:has(`#bots-issue-{id}`)).to_be(true)
+		expect(app:has(`#bots-issue-{id} >> role:button "Delete issue"`)).to_be(false)
+		expect(app:has(`#bots-issue-{id} >> role:button "Archive issue"`)).to_be(false)
+		expect(app:has(`#bots-issue-{id} >> role:button "Change status"`)).to_be(false)
+	end
+	expect(app:error()).to_be(nil)
+end)
+
+test("an issue row shows its pull request and clicking it opens the link without opening the worker", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	expect(app:has('#bots-issue-tk-2 >> role:button "PR #186"')).to_be(true)
+	expect(app:has('#bots-issue-tk-1 >> role:button "PR #186"')).to_be(false)
+	app:click('#bots-issue-pr-tk-2')
+	app:frames(20)
+	expect(app:state("links_last")).to_be("app:https://github.com/example/repo/pull/186")
+	-- (The row underneath didn't open its worker tab.)
+	local panel = ((app:state("panel_sessions") :: any)["chat:a1"] or {}).tabs or {}
+	for _, tab in panel do
+		expect(tab.kind).never.to_be("worker")
+	end
+	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:error()).to_be(nil)
+end)
+
+local function status_of(app: any, ticket_id: string): string?
+	local now = app:state("bot_tickets") :: any
+	for _, ticket in (now and now.tickets) or {} do
+		if ticket.id == ticket_id then
+			return ticket.status
+		end
+	end
+	return nil
+end
+
+test("a ticket's status mark opens a menu that moves it by hand", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:click("#bots-issue-status-tk-2")
+	app:frames(20)
+	expect(app:wait('role:option "Completed"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:has('role:option "Todo"')).to_be(true)
+	expect(app:has('role:option "Cancelled"')).to_be(true)
+	-- (Its own status, and the worker's states, are not offered.)
+	expect(app:has('role:option "Awaiting decision"')).to_be(false)
+	expect(app:has('role:option "In progress"')).to_be(false)
+	app:click('role:option "Completed"')
+	app:frames(30)
+	expect(status_of(app, "tk-2")).to_be("done")
+	-- (The emptied waiting group folds away; the row is still listed.)
+	expect(app:has("#bots-issues-group-waiting")).to_be(false)
+	expect(app:has("#bots-issue-tk-2")).to_be(true)
+	-- (The main page stays the Bot's chat: the mark is not the row's click.)
+	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("dragging a ticket onto another status group changes its status", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:drag("#bots-issue-tk-2", "#bots-issues-group-done")
+	app:frames(40)
+	expect(status_of(app, "tk-2")).to_be("done")
+	expect(app:has("#bots-issues-group-waiting")).to_be(false)
+	expect(app:has("#bots-issue-tk-2")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a local ticket's mark opens the menu, a peer's stays a plain mark", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	expect(app:has('#bots-issue-tk-2 >> role:button "Change status"')).to_be(true)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = {
+			ticket(6, "别的设备的 Issue", "waiting", { deviceId = "dev-other" }),
+		},
+	} :: any)
+	app:frames(20)
+	expect(app:has("#bots-issue-tk-6")).to_be(true)
+	expect(app:has('#bots-issue-tk-6 >> role:button "Change status"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("clicking a stuck issue with no worker says why it is stuck", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = {
+			ticket(7, "检视 nia 项目近期变动", "waiting", {
+				needKind = "unblock",
+				needNote = "It failed 3 times and needs a decision: 项目「nia」还没有设置基分支",
+			}),
+		},
+	} :: any)
+	app:frames(20)
+	app:click("#bots-issue-tk-7")
+	for _ = 1, 20 do
+		app:frames(1)
+		if app:has("role:alert") then
+			break
+		end
+	end
+	expect(app:has('role:alert >> ~"Issue NIA-7 is stuck"')).to_be(true)
+	expect(app:has('role:alert >> ~"还没有设置基分支"')).to_be(true)
+	expect(app:has('role:alert >> ~"no worker chat"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)

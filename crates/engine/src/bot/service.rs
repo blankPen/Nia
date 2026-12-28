@@ -1,0 +1,625 @@
+//! Bot 的业务操作层：原生前台工具、RPC 与 MCP 共用同一套 Issue/记忆/项目逻辑。
+//!
+//! 这里不碰 JSON 线与回执文案；调用方（NativeToolbox、RPC handler）负责把
+//! 结果/错误包装成各自的协议格式。授权与「原话校验」集中在这里，避免不同
+//! 入口出现两套规则。
+
+use nia_bot::{Bot, MemoryKind, NewTicket, ProjectBinding, Ticket, TicketEvent, TicketStatus};
+use nia_doc::SessionCommandPayload;
+use nia_proto::bot::{
+    Need, NeedKind, ProjectBinding as ProtoProjectBinding, TicketCompletionPolicy, TicketResult,
+};
+use nia_proto::{UserInputAnswer, UserInputQuestion};
+use serde::{Deserialize, Serialize};
+
+use super::BotDeps;
+use super::frontdesk::project_pool;
+use super::memory::{
+    self, MemoryEntryView, RememberParams, RememberResult,
+};
+
+const UNAUTHORIZED: &str = "本轮没有用户原话授权，不能执行这个操作。你只能根据 Issue 事实向用户汇报。";
+
+/// 谁在调用：本机主人（RPC/桌面端）或 Bot 主会话（带本轮用户原话）。
+#[derive(Debug, Clone, Default)]
+pub struct ServiceActor {
+    pub authorized: bool,
+    pub source: String,
+    pub message_id: String,
+    pub user_text: String,
+}
+
+impl ServiceActor {
+    /// 本机主人经 RPC/桌面端手动操作：不需要引用原话。
+    pub fn owner() -> Self {
+        Self {
+            authorized: true,
+            source: "owner".into(),
+            message_id: String::new(),
+            user_text: String::new(),
+        }
+    }
+
+    /// Bot 主会话里的操作：必须带本轮用户原话授权。
+    pub fn bot(
+        source: impl Into<String>,
+        message_id: impl Into<String>,
+        user_text: impl Into<String>,
+    ) -> Self {
+        Self {
+            authorized: true,
+            source: source.into(),
+            message_id: message_id.into(),
+            user_text: user_text.into(),
+        }
+    }
+
+    pub fn require_authorized(&self) -> Result<(), String> {
+        if !self.authorized {
+            return Err(UNAUTHORIZED.into());
+        }
+        Ok(())
+    }
+
+    fn verified_quote(&self, quote: Option<&str>) -> Result<(), String> {
+        self.require_authorized()?;
+        if self.source == "owner" && self.user_text.trim().is_empty() {
+            return Ok(());
+        }
+        let quote = quote.ok_or_else(|| "request 必须逐字引用本轮用户原话。".to_string())?;
+        nia_frontdesk::verify_quote(&self.user_text, quote)
+    }
+
+    fn is_owner(&self) -> bool {
+        self.source == "owner" && self.user_text.trim().is_empty()
+    }
+
+    /// 本轮是否带着用户原话：owner 和 notice/自动通知轮次都没有。
+    fn has_user_words(&self) -> bool {
+        self.authorized && !self.is_owner() && !self.user_text.trim().is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CreateTicketParams {
+    pub title: String,
+    /// 写进 Issue 的请求原文（主会话路径为整段用户原话）。
+    pub request: String,
+    /// 用于原话校验与去重的逐字引用；缺省时就是 `request`。
+    pub quote: Option<String>,
+    pub branch_slug: String,
+    pub brief: String,
+    pub done_means: String,
+    /// 项目别名或 spaceId；`project` 已给出时可省略。
+    pub project_wanted: Option<String>,
+    pub project: Option<ProtoProjectBinding>,
+    pub completion_policy: TicketCompletionPolicy,
+    pub requester: String,
+    pub event_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TicketReceipt {
+    pub ticket: Ticket,
+    pub reused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SteerReceipt {
+    pub ticket: Ticket,
+    pub chat_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnswerReceipt {
+    pub ticket: Ticket,
+    pub chat_id: String,
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySearchRow {
+    pub id: String,
+    pub text: String,
+    pub at: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    pub kind: String,
+    pub scope: String,
+    pub matched: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reason: Option<String>,
+}
+
+/// Bot 现在可用哪些项目（绑定 + 本机 Spaces）。
+pub fn projects(deps: &BotDeps, bot: &Bot) -> Vec<ProjectBinding> {
+    let ws = deps.workspace.clone();
+    match ws.read_spaces() {
+        Ok(spaces) => project_pool(bot, &spaces, ws.device_id()),
+        Err(_) => bot.projects.clone(),
+    }
+}
+
+pub fn pick_project(pool: &[ProjectBinding], wanted: &str) -> Result<ProjectBinding, String> {
+    pool.iter()
+        .find(|candidate| candidate.space_id == wanted || candidate.alias.eq_ignore_ascii_case(wanted))
+        .cloned()
+        .ok_or_else(|| {
+            let names: Vec<String> = pool
+                .iter()
+                .map(|candidate| format!("{} / {}", candidate.alias, candidate.space_id))
+                .collect();
+            format!("找不到项目「{wanted}」。可用项目：{}", names.join("、"))
+        })
+}
+
+pub fn ticket_of(deps: &BotDeps, bot: &Bot, ticket_id: &str) -> Result<Ticket, String> {
+    let store = deps.bot.store();
+    let ticket = store
+        .ticket(ticket_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("no such ticket: {ticket_id}"))?;
+    if ticket.bot_id != bot.id {
+        return Err("这个 Issue 不属于当前 Bot".into());
+    }
+    Ok(ticket)
+}
+
+/// 创建 Issue：校验授权与原话、解析项目、同一条消息幂等、入账后触发调度。
+pub fn create_ticket(
+    deps: &BotDeps,
+    bot: &Bot,
+    actor: &ServiceActor,
+    params: CreateTicketParams,
+) -> Result<TicketReceipt, String> {
+    actor.require_authorized()?;
+    let quote = params.quote.clone().unwrap_or_else(|| params.request.clone());
+    if !actor.is_owner() {
+        actor.verified_quote(Some(&quote))?;
+    }
+    let store = deps.bot.store();
+    // 重试快路径：同一段引用的请求重试只开一张单；同一条消息里
+    // 另一段引用是独立诉求，继续走下面开新单。
+    if !actor.message_id.trim().is_empty()
+        && let Ok(Some(existing)) =
+            store.ticket_for_turn(&bot.id, &actor.source, &actor.message_id, &quote)
+    {
+        return Ok(TicketReceipt { ticket: existing, reused: true });
+    }
+    let project = match params.project {
+        Some(project) => project,
+        None => {
+            let wanted = params
+                .project_wanted
+                .as_deref()
+                .map(str::trim)
+                .filter(|wanted| !wanted.is_empty())
+                .ok_or_else(|| "project is required（按任务板上的别名或 spaceId）".to_string())?;
+            let pool = projects(deps, bot);
+            pick_project(&pool, wanted)?
+        }
+    };
+    let new = NewTicket {
+        bot_id: bot.id.clone(),
+        title: params.title,
+        branch_slug: params.branch_slug,
+        brief: params.brief,
+        done_means: params.done_means,
+        request: params.request,
+        project,
+        requester: Some(params.requester),
+        completion_policy: params.completion_policy,
+    };
+    let receipt = if let Some(event_id) = params.event_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+        let ticket = store
+            .create_ticket_with_trigger(event_id, &new)
+            .map_err(|error| error.to_string())?;
+        TicketReceipt { ticket, reused: false }
+    } else if actor.message_id.trim().is_empty() {
+        let ticket = store.create_ticket(&new).map_err(|error| error.to_string())?;
+        TicketReceipt { ticket, reused: false }
+    } else {
+        let receipt = store
+            .create_ticket_for_turn(&actor.source, &actor.message_id, &quote, &new)
+            .map_err(|error| error.to_string())?;
+        TicketReceipt { ticket: receipt.ticket, reused: receipt.reused }
+    };
+    if !receipt.reused {
+        deps.bot.notify();
+        if !bot.paused {
+            let deps = deps.clone();
+            tokio::spawn(async move {
+                crate::bot::scheduler::dispatch_queued(&deps).await;
+            });
+        }
+    }
+    Ok(receipt)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateTicketParams {
+    pub title: Option<String>,
+    pub brief: Option<String>,
+    pub done_means: Option<String>,
+    /// 目标状态。`cancelled` 只能走 `cancel_ticket`。
+    pub status: Option<TicketStatus>,
+    /// 置为 waiting 时的等待说明。
+    pub note: Option<String>,
+    pub question: Option<String>,
+    pub options: Vec<String>,
+    pub kind: Option<NeedKind>,
+    /// 结果证据：随 done 一起写（同一事务），或单独回填。
+    pub result: Option<TicketResult>,
+}
+
+/// 更新 Issue：状态流转与结果回填是 Bot 自己的决定，不要求本轮用户原话；
+/// 给了 `request` 且本轮有用户原话时仍逐字核对。纯改文字沿用旧规则，
+/// 只允许待办的 Issue。
+pub fn update_ticket(
+    deps: &BotDeps,
+    bot: &Bot,
+    actor: &ServiceActor,
+    quote: Option<&str>,
+    ticket_id: &str,
+    params: UpdateTicketParams,
+) -> Result<Ticket, String> {
+    if let (Some(quote), true) = (quote, actor.has_user_words()) {
+        actor.verified_quote(Some(quote))?;
+    }
+    let ticket = ticket_of(deps, bot, ticket_id)?;
+    let store = deps.bot.store();
+    let text_change = params.title.is_some() || params.brief.is_some() || params.done_means.is_some();
+    let moves = params.status.is_some() || params.result.is_some();
+    if params.status == Some(TicketStatus::Cancelled) {
+        return Err("取消 Issue 请用 bot_ticket_cancel。".into());
+    }
+    if !moves {
+        if ticket.status != TicketStatus::Todo {
+            return Err(format!(
+                "{} 当前状态是 {}，只有待办的 Issue 可用 bot_ticket_update 补充；进行中的 Issue 请用 bot_ticket_steer",
+                ticket.id,
+                ticket.status.as_str()
+            ));
+        }
+        if !text_change {
+            return Err("至少提供 status / result / title / brief / doneMeans 之一".into());
+        }
+    }
+    let actor_name = "bot";
+    let mut updated = ticket;
+    if let Some(status) = params.status {
+        let result = params.result.clone();
+        if status == TicketStatus::Done && let Some(result) = result {
+            updated = store
+                .complete_ticket(&updated.id, &result, actor_name)
+                .map_err(|error| error.to_string())?;
+        } else {
+            let need = if status == TicketStatus::Waiting {
+                let note = params
+                    .note
+                    .clone()
+                    .unwrap_or_else(|| updated.need.as_ref().map(|need| need.note.clone()).unwrap_or_default());
+                Some(Need {
+                    kind: params.kind.unwrap_or_else(|| {
+                        updated.need.as_ref().map(|need| need.kind).unwrap_or(NeedKind::Input)
+                    }),
+                    note,
+                    question: params.question.clone(),
+                    options: params.options.clone(),
+                    responsible: "owner".into(),
+                    wake_condition: "supervisor patrol".into(),
+                    expires_at: None,
+                })
+            } else {
+                None
+            };
+            updated = store
+                .set_ticket_status(&updated.id, status, need, actor_name)
+                .map_err(|error| error.to_string())?;
+            if let Some(result) = result {
+                updated = store
+                    .record_result(&updated.id, &result, actor_name)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+    } else if let Some(result) = params.result.as_ref() {
+        updated = store
+            .record_result(&updated.id, result, actor_name)
+            .map_err(|error| error.to_string())?;
+    }
+    if text_change {
+        updated = store
+            .update_ticket_text(
+                &updated.id,
+                params.title.as_deref(),
+                params.brief.as_deref(),
+                params.done_means.as_deref(),
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    if params.status == Some(TicketStatus::Running)
+        && let Some(chat_id) = updated
+            .worker_chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|chat_id| !chat_id.is_empty())
+    {
+        // Reopening / resuming a ticket whose worker went idle: watch the
+        // worker again so the new turn's result lands on the ticket.
+        let baseline = deps.sessions.journal_seq(chat_id);
+        let _ = crate::bot::dispatch::resume_watching(deps, &updated.id, baseline);
+        if let Ok(Some(fresh)) = store.ticket(&updated.id) {
+            updated = fresh;
+        }
+    }
+    if params.status == Some(TicketStatus::Todo) && !bot.paused {
+        let deps = deps.clone();
+        tokio::spawn(async move {
+            crate::bot::scheduler::dispatch_queued(&deps).await;
+        });
+    }
+    deps.bot.notify();
+    Ok(updated)
+}
+
+pub fn cancel_ticket(
+    deps: &BotDeps,
+    bot: &Bot,
+    actor: &ServiceActor,
+    quote: Option<&str>,
+    ticket_id: &str,
+) -> Result<Ticket, String> {
+    actor.verified_quote(quote)?;
+    if !actor.is_owner() {
+        let quote = quote.unwrap_or("").trim();
+        if quote != actor.user_text.trim() {
+            return Err("取消 Issue 需要本轮用户完整原话，请勿截取片段。".into());
+        }
+    }
+    let ticket = ticket_of(deps, bot, ticket_id)?;
+    if ticket.status.is_closed() {
+        return Err(format!(
+            "{} 已经结束（{}），无需取消",
+            ticket.id,
+            ticket.status.as_str()
+        ));
+    }
+    let updated = deps
+        .bot
+        .store()
+        .set_ticket_status(&ticket.id, TicketStatus::Cancelled, None, "bot")
+        .map_err(|error| error.to_string())?;
+    deps.bot.notify();
+    Ok(updated)
+}
+
+pub fn steer_ticket(
+    deps: &BotDeps,
+    bot: &Bot,
+    actor: &ServiceActor,
+    quote: Option<&str>,
+    ticket_id: &str,
+) -> Result<SteerReceipt, String> {
+    let text = quote.unwrap_or("").trim().to_string();
+    if text.is_empty() {
+        return Err("text is empty".into());
+    }
+    // 本轮有用户原话时，传话内容必须逐字来自用户；无用户原话的轮次
+    // （巡检、worker 回报）允许 Bot 用自己的话补充 worker。
+    if actor.has_user_words() {
+        actor.verified_quote(Some(&text))?;
+    }
+    let ticket = ticket_of(deps, bot, ticket_id)?;
+    // Steering is allowed in any state: a waiting ticket (including one
+    // waiting for review), a finished one being reopened, even a queued one
+    // that already has a worker chat. Only a ticket that never started a
+    // worker has nowhere to send the message.
+    let chat_id = ticket
+        .worker_chat_id
+        .clone()
+        .filter(|chat| !chat.trim().is_empty())
+        .ok_or_else(|| "worker 尚未启动，请先用 bot_ticket_update 补充".to_string())?;
+    // Capture the worker's journal cursor before the steer lands so a watcher
+    // resumed afterwards still sees the new turn even if it starts at once.
+    let baseline = deps.sessions.journal_seq(&chat_id);
+    let message_id = uuid::Uuid::new_v4().to_string();
+    deps.doc_host
+        .queue_command(
+            &chat_id,
+            SessionCommandPayload::Steer {
+                prompt: text,
+                message_id: Some(message_id),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    // A ticket whose worker went idle has no live watcher: resume one, and
+    // put the ticket back to running so it is not stuck in waiting/closed.
+    let _ = crate::bot::dispatch::resume_watching(deps, &ticket.id, baseline);
+    let mut ticket = deps
+        .bot
+        .store()
+        .ticket(&ticket.id)
+        .map_err(|error| error.to_string())?
+        .unwrap_or(ticket);
+    if ticket.status != TicketStatus::Running {
+        ticket = deps
+            .bot
+            .store()
+            .set_ticket_status(&ticket.id, TicketStatus::Running, None, "bot")
+            .map_err(|error| error.to_string())?;
+    }
+    deps.bot.notify();
+    Ok(SteerReceipt { ticket, chat_id })
+}
+
+pub fn answer_ticket(
+    deps: &BotDeps,
+    bot: &Bot,
+    actor: &ServiceActor,
+    quote: Option<&str>,
+    ticket_id: &str,
+    answer: &str,
+) -> Result<AnswerReceipt, String> {
+    actor.verified_quote(quote)?;
+    let ticket = ticket_of(deps, bot, ticket_id)?;
+    let chat_id = ticket
+        .worker_chat_id
+        .clone()
+        .ok_or_else(|| "worker 尚未启动，没有可回答的问题".to_string())?;
+    let (request_id, questions): (String, Vec<UserInputQuestion>) = deps
+        .doc_host
+        .pending_question(&chat_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{} 上的 worker 现在没有在等待回答", ticket.id))?;
+    if nia_proto::is_approval(&questions) {
+        return Err(format!(
+            "{} 在等待审批，这是本人才能给的答复，不能由 Bot 代答",
+            ticket.id
+        ));
+    }
+    if questions.len() > 1 {
+        return Err(format!(
+            "{} 上的 worker 一次问了多个问题，请本人在 worker 对话里回答",
+            ticket.id
+        ));
+    }
+    let question = questions
+        .first()
+        .ok_or_else(|| "worker 没有提出任何问题".to_string())?;
+    if !question.options.is_empty()
+        && !question
+            .options
+            .iter()
+            .any(|option| option.eq_ignore_ascii_case(answer))
+    {
+        return Err(format!(
+            "这个问题只能从选项里回答：{}",
+            question.options.join(" / ")
+        ));
+    }
+    let question_id = question.id.clone();
+    deps.doc_host
+        .queue_command(
+            &chat_id,
+            SessionCommandPayload::RespondInput {
+                request_id: request_id.clone(),
+                answers: vec![UserInputAnswer {
+                    question_id,
+                    labels: vec![answer.to_string()],
+                }],
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(AnswerReceipt { ticket, chat_id, request_id })
+}
+
+pub fn list_tickets(
+    deps: &BotDeps,
+    bot: &Bot,
+    status: Option<TicketStatus>,
+) -> Result<Vec<Ticket>, String> {
+    deps.bot
+        .store()
+        .tickets(&bot.id, status)
+        .map_err(|error| error.to_string())
+}
+
+pub fn ticket_detail(deps: &BotDeps, bot: &Bot, ticket_id: &str) -> Result<(Ticket, Vec<TicketEvent>), String> {
+    let ticket = ticket_of(deps, bot, ticket_id)?;
+    let events = deps.bot.store().events(&ticket.id).map_err(|error| error.to_string())?;
+    Ok((ticket, events))
+}
+
+// ---------------------------------------------------------------------------
+// 记忆
+// ---------------------------------------------------------------------------
+
+pub fn remember(
+    deps: &BotDeps,
+    bot: &Bot,
+    actor: &ServiceActor,
+    params: RememberParams,
+) -> Result<RememberResult, String> {
+    actor.require_authorized()?;
+    memory::remember(deps, bot, params).map_err(|error| error.to_string())
+}
+
+pub fn forget_memory(
+    deps: &BotDeps,
+    bot: &Bot,
+    actor: &ServiceActor,
+    quote: Option<&str>,
+    needle: &str,
+) -> Result<MemoryEntryView, String> {
+    actor.verified_quote(quote)?;
+    let by = if actor.is_owner() { "owner" } else { "tool" };
+    memory::forget(deps, bot, needle, by)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "找不到这条记忆，请先用 bot_memory_search 确认 ID 或更完整的文本。".to_string())
+}
+
+pub fn search_memory(
+    deps: &BotDeps,
+    bot: &Bot,
+    query: &str,
+    limit: usize,
+    shared: bool,
+) -> Result<Vec<MemorySearchRow>, String> {
+    let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
+    let entries = memory::entries(deps, bot).map_err(|error| error.to_string())?;
+    let by_id: std::collections::HashMap<String, MemoryEntryView> = entries
+        .into_iter()
+        .map(|entry| (entry.id.clone(), entry))
+        .collect();
+    let mut meta = std::collections::HashMap::new();
+    for (id, entry) in &by_id {
+        meta.insert(
+            id.clone(),
+            nia_bot::RecallMeta {
+                kind: MemoryKind::parse(&entry.kind),
+                scope: Some(entry.scope.clone()),
+                pinned: entry.pinned,
+                confidence: entry.confidence,
+            },
+        );
+    }
+    let index = nia_bot::MemoryIndex::from_files(&files);
+    let hits = index.recall(
+        query,
+        &nia_bot::RecallOptions {
+            top_k: limit.clamp(1, 20),
+            meta,
+            shared,
+            ..Default::default()
+        },
+    );
+    Ok(hits
+        .into_iter()
+        .filter_map(|hit| {
+            let entry = by_id.get(&hit.id)?;
+            Some(MemorySearchRow {
+                id: hit.id,
+                text: hit.line.text,
+                at: hit.line.at,
+                source: hit.line.source,
+                topic: hit.line.topic,
+                kind: entry.kind.clone(),
+                scope: entry.scope.clone(),
+                matched: hit.matched_terms,
+                last_reason: entry.last_reason.clone(),
+            })
+        })
+        .collect())
+}
+
+/// 把内部记忆类型字符串解析成枚举（RPC/UI 传入）。
+pub fn parse_kind(value: Option<&str>) -> Result<Option<MemoryKind>, String> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(None),
+        Some(value) => MemoryKind::parse(value)
+            .map(Some)
+            .ok_or_else(|| format!("未知的记忆类型：{value}")),
+    }
+}

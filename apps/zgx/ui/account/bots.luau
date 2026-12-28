@@ -10,9 +10,10 @@
 --   A Bot shared from another device carries `deviceId` (its source
 --   device; nil on the Bot's own device) and is read-only here.
 --   bots.tickets:get()  { state, tickets = { { id, botId, number, title,
---                        status, alias, needKind?, workerChatId?, archived?,
---                        updatedAt, deviceId? } } }
---   A ticket from another device carries `deviceId` and is read-only here.
+--                        status, alias, needKind?, needNote?, pullRequest?,
+--                        workerChatId?, archived?, updatedAt, deviceId? } } }
+--   A ticket from another device carries `deviceId` (or belongs to a Bot
+--   that carries one) and is read-only here; see bots.is_remote_ticket.
 --   bots.inbox:get()    { state, items = { { ticketId, botId, botName,
 --                        number, title, need, updatedAt } } }
 --   bots.tasks_now:get() { state, tasks = { { id, botId, number, title,
@@ -58,6 +59,8 @@ export type TicketSummary = {
 	status: string,
 	alias: string,
 	needKind: string?,
+	needNote: string?,
+	pullRequest: string?,
 	workerChatId: string?,
 	archived: boolean?,
 	updatedAt: string,
@@ -122,6 +125,20 @@ function M.is_remote(bot: BotSummary?): boolean
 	return bot ~= nil and bot.deviceId ~= nil and bot.deviceId ~= ""
 end
 
+-- Whether a ticket is read-only here: it was synced from another device
+-- (the row carries that device's id), or its Bot lives on another device
+-- (every ticket in that ledger belongs there, even when a row reaches this
+-- device without a deviceId of its own).
+function M.is_remote_ticket(ticket: TicketSummary?): boolean
+	if ticket == nil then
+		return false
+	end
+	if ticket.deviceId ~= nil and ticket.deviceId ~= "" then
+		return true
+	end
+	return M.is_remote(M.bot(ticket.botId))
+end
+
 -- The name the person gave a device ("" for no device id). Known devices
 -- come from the sessions list; an unknown one still says it's elsewhere.
 function M.device_name(device_id: string?): string
@@ -139,14 +156,34 @@ function M.device_name(device_id: string?): string
 	return ui.t("shell.sidebar.unknown_device"):get()
 end
 
--- What a ticket's status is called in the screens.
+-- What a ticket's status is called in the screens. One canonical word per
+-- status, shared by every screen, the ticket strip and the Bot's replies:
+-- 待办 / 进行中 / 等你决定 / 已完成 / 已取消.
 M.STATUS = {
 	todo = "待办",
 	running = "进行中",
-	waiting = "等你",
-	done = "完成",
-	cancelled = "取消",
+	waiting = "等你决定",
+	done = "已完成",
+	cancelled = "已取消",
 }
+
+-- The name a ticket is shown by everywhere (issue rows, worker tabs, the
+-- ticket strip, Bot replies): always `NIA-<number>`, never `tk-<number>`.
+function M.code(ticket: { number: number?, id: string? }?): string
+	local number = if ticket then ticket.number else nil
+	if type(number) == "number" and number > 0 then
+		return string.format("NIA-%d", number)
+	end
+	local id = if ticket then ticket.id else nil
+	if type(id) == "string" and id ~= "" then
+		local found = string.match(id, "(%d+)$")
+		if found then
+			return "NIA-" .. found
+		end
+		return string.upper(id)
+	end
+	return "NIA-0"
+end
 
 -- The Bot whose main chat this is, if it is one's.
 function M.for_chat(chat_id: string): BotSummary?

@@ -17,8 +17,14 @@
 //!
 //! * `done` is the Bot's call. A worker finishing successfully does **not**
 //!   close the ticket; it hands the result to the Bot, which decides against
-//!   the ticket's `done_means`. A closed ticket stays closed, so work that is
-//!   not finished needs a new ticket.
+//!   the ticket's `done_means`. The Bot may also reopen a closed ticket
+//!   (`done`/`cancelled`) for more work — a finished ticket is not a dead end.
+//! * `waiting` is not a dead end either: a ticket waiting on a note, an
+//!   answer or a review may still be finished (`Finish` → `done`), resumed
+//!   (`Resume` → `running`) or steered with more requirements. The state
+//!   machine and the tool/RPC layer agree on this — see
+//!   `crates/bot/src/store.rs` and `crates/engine/src/rpc.rs`.
+//!   Completion still needs evidence meeting the ticket's `completionPolicy`.
 //! * A failure does not end a ticket. It queues it again (`attempt` grows)
 //!   until the attempt limit, and then waits for a person.
 
@@ -65,58 +71,25 @@ impl std::fmt::Display for TransitionError {
 
 impl std::error::Error for TransitionError {}
 
-/// Where a ticket goes next, or why it may not go there.
+/// Where a ticket goes next.
+///
+/// A Bot may move a ticket between any two states: a finished
+/// (`done`/`cancelled`) ticket can be reopened for more work, a queued ticket
+/// can be closed with evidence, and a waiting ticket can be resumed. The
+/// invariants that remain live in the store, not here — moving to `waiting`
+/// needs a note, moving to `done` needs a result that satisfies the ticket's
+/// completion policy.
 pub fn transition(
-    current: TicketStatus,
+    _current: TicketStatus,
     action: &TicketAction,
 ) -> Result<TicketStatus, TransitionError> {
-    let refuse = |reason: &str| TransitionError {
-        from: current,
-        action: action_name(action),
-        reason: reason.to_string(),
-    };
-    match (current, action) {
-        (TicketStatus::Todo, TicketAction::Dispatch) => Ok(TicketStatus::Running),
-        (TicketStatus::Todo, TicketAction::Cancel) => Ok(TicketStatus::Cancelled),
-        (TicketStatus::Running, TicketAction::Block(_)) => Ok(TicketStatus::Waiting),
-        (TicketStatus::Running, TicketAction::Finish) => Ok(TicketStatus::Done),
-        (TicketStatus::Running, TicketAction::Retry) => Ok(TicketStatus::Todo),
-        (TicketStatus::Running, TicketAction::Cancel) => Ok(TicketStatus::Cancelled),
-        (TicketStatus::Waiting, TicketAction::Resume) => Ok(TicketStatus::Running),
-        (TicketStatus::Waiting, TicketAction::Finish) => Ok(TicketStatus::Done),
-        (TicketStatus::Waiting, TicketAction::Retry) => Ok(TicketStatus::Todo),
-        (TicketStatus::Waiting, TicketAction::Cancel) => Ok(TicketStatus::Cancelled),
-        (TicketStatus::Done, _) | (TicketStatus::Cancelled, _) => Err(refuse(
-            "it is finished; a finished ticket stays finished",
-        )),
-        (TicketStatus::Todo, TicketAction::Block(_)) => {
-            Err(refuse("it has not been dispatched yet"))
-        }
-        (TicketStatus::Todo, TicketAction::Finish) => Err(refuse("it never ran")),
-        (TicketStatus::Todo, TicketAction::Resume) => Err(refuse("it is not waiting")),
-        (TicketStatus::Todo, TicketAction::Retry) => Err(refuse("it is already queued")),
-        (TicketStatus::Running, TicketAction::Dispatch) => {
-            Err(refuse("a worker is already running on it"))
-        }
-        (TicketStatus::Running, TicketAction::Resume) => Err(refuse("it is not waiting")),
-        (TicketStatus::Waiting, TicketAction::Dispatch) => {
-            Err(refuse("it has a worker; wait for it to finish"))
-        }
-        (TicketStatus::Waiting, TicketAction::Block(_)) => {
-            Err(refuse("it is already waiting on something"))
-        }
-    }
-}
-
-fn action_name(action: &TicketAction) -> &'static str {
-    match action {
-        TicketAction::Dispatch => "dispatch",
-        TicketAction::Block(_) => "block",
-        TicketAction::Resume => "resume",
-        TicketAction::Finish => "finish",
-        TicketAction::Retry => "retry",
-        TicketAction::Cancel => "cancel",
-    }
+    Ok(match action {
+        TicketAction::Dispatch | TicketAction::Resume => TicketStatus::Running,
+        TicketAction::Block(_) => TicketStatus::Waiting,
+        TicketAction::Finish => TicketStatus::Done,
+        TicketAction::Retry => TicketStatus::Todo,
+        TicketAction::Cancel => TicketStatus::Cancelled,
+    })
 }
 
 /// Where a failed ticket goes next: back onto the queue, or — once it has
@@ -127,6 +100,33 @@ pub fn after_failure(attempt: u8) -> TicketStatus {
     } else {
         TicketStatus::Todo
     }
+}
+
+/// The need a ticket carries when its worker is done but the ticket is
+/// handed to a person for review instead of closing (an unmerged pull
+/// request, a required human acceptance, or another unmet gate).
+pub fn review_need(note: impl Into<String>) -> Need {
+    Need {
+        kind: NeedKind::Review,
+        note: note.into(),
+        question: None,
+        options: Vec::new(),
+        responsible: "owner".into(),
+        wake_condition: "PR 合并或人工确认后完成".into(),
+        expires_at: None,
+    }
+}
+
+/// The need a ticket carries when its worker reported a pull request that is
+/// not merged yet (or is merged but still needs a final check).
+pub fn pr_review_need(pull_request: Option<&str>, merged: bool) -> Need {
+    let url = pull_request.map(str::trim).filter(|url| !url.is_empty());
+    let note = match (url, merged) {
+        (Some(url), false) => format!("PR 已创建，等待审核合入：{url}"),
+        (Some(url), true) => format!("PR 已合并，等待收尾确认：{url}"),
+        (None, _) => "worker 已回报完成，等待人工确认".to_string(),
+    };
+    review_need(note)
 }
 
 /// The need a ticket carries when it runs out of attempts.
@@ -216,44 +216,101 @@ mod tests {
     }
 
     #[test]
-    fn only_the_bot_finishes_a_ticket() {
-        assert_eq!(
-            transition(TicketStatus::Running, &TicketAction::Finish),
-            Ok(TicketStatus::Done)
-        );
-        assert_eq!(
-            transition(TicketStatus::Waiting, &TicketAction::Finish),
-            Ok(TicketStatus::Done)
-        );
-        // A ticket that never ran cannot be finished.
-        assert!(transition(TicketStatus::Todo, &TicketAction::Finish).is_err());
+    fn a_waiting_ticket_can_be_finished_as_done() {
+        // Waiting on anything — an input, an approval, a review, an unblock
+        // note — does not stop the Bot from closing the ticket as done.
+        for kind in [
+            NeedKind::Input,
+            NeedKind::Approval,
+            NeedKind::Review,
+            NeedKind::Unblock,
+        ] {
+            let blocked = TicketAction::Block(need(kind));
+            assert_eq!(
+                transition(TicketStatus::Running, &blocked),
+                Ok(TicketStatus::Waiting)
+            );
+            assert_eq!(
+                transition(TicketStatus::Waiting, &TicketAction::Finish),
+                Ok(TicketStatus::Done)
+            );
+        }
     }
 
     #[test]
-    fn anything_can_be_cancelled_but_a_finished_ticket_cannot() {
+    fn any_state_can_finish_or_cancel() {
         for status in [
             TicketStatus::Todo,
             TicketStatus::Running,
             TicketStatus::Waiting,
+            TicketStatus::Done,
+            TicketStatus::Cancelled,
         ] {
+            assert_eq!(
+                transition(status, &TicketAction::Finish),
+                Ok(TicketStatus::Done)
+            );
             assert_eq!(
                 transition(status, &TicketAction::Cancel),
                 Ok(TicketStatus::Cancelled)
             );
         }
+    }
+
+    #[test]
+    fn a_finished_ticket_can_be_reopened() {
         for status in [TicketStatus::Done, TicketStatus::Cancelled] {
-            assert!(transition(status, &TicketAction::Cancel).is_err());
-            assert!(transition(status, &TicketAction::Retry).is_err());
-            assert!(transition(status, &TicketAction::Dispatch).is_err());
+            assert_eq!(
+                transition(status, &TicketAction::Dispatch),
+                Ok(TicketStatus::Running)
+            );
+            assert_eq!(
+                transition(status, &TicketAction::Resume),
+                Ok(TicketStatus::Running)
+            );
+            assert_eq!(
+                transition(status, &TicketAction::Retry),
+                Ok(TicketStatus::Todo)
+            );
+            assert_eq!(
+                transition(status, &TicketAction::Block(need(NeedKind::Input))),
+                Ok(TicketStatus::Waiting)
+            );
         }
     }
 
     #[test]
-    fn illegal_transitions_are_refused_with_a_reason() {
-        let error = transition(TicketStatus::Running, &TicketAction::Dispatch).unwrap_err();
-        assert_eq!(error.from, TicketStatus::Running);
-        assert_eq!(error.action, "dispatch");
-        assert!(error.reason.contains("already running"));
+    fn every_action_lands_in_its_own_state() {
+        assert_eq!(
+            transition(TicketStatus::Running, &TicketAction::Dispatch),
+            Ok(TicketStatus::Running)
+        );
+        assert_eq!(
+            transition(TicketStatus::Todo, &TicketAction::Finish),
+            Ok(TicketStatus::Done)
+        );
+    }
+
+    #[test]
+    fn a_reported_pull_request_waits_for_review_then_closes_on_merge() {
+        let need = pr_review_need(Some("https://github.com/example/repo/pull/7"), false);
+        assert_eq!(need.kind, NeedKind::Review);
+        assert!(need.note.contains("https://github.com/example/repo/pull/7"));
+        assert!(need.note.contains("待审核"), "{}", need.note);
+        assert_eq!(
+            transition(TicketStatus::Running, &TicketAction::Block(need)),
+            Ok(TicketStatus::Waiting)
+        );
+        assert_eq!(
+            transition(TicketStatus::Waiting, &TicketAction::Finish),
+            Ok(TicketStatus::Done)
+        );
+        let merged = pr_review_need(Some("https://github.com/example/repo/pull/7"), true);
+        assert_eq!(merged.kind, NeedKind::Review);
+        assert!(merged.note.contains("已合并"), "{}", merged.note);
+        let fallback = pr_review_need(None, false);
+        assert_eq!(fallback.kind, NeedKind::Review);
+        assert!(!fallback.note.trim().is_empty());
     }
 
     #[test]

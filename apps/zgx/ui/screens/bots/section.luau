@@ -17,6 +17,10 @@ local face = require("@app/screens/bots/face")
 
 local M = {}
 
+-- (The chats of the split showing: each of their sidebar rows selected too,
+-- as the sidebar's own rows are.)
+local split_grouped = ui.shared("split.grouped", {} :: { string })
+
 -- (Open unless folded away: the way into a Bot is its card.)
 local folded = ui.persist("shell_bots_folded", false)
 
@@ -33,8 +37,22 @@ local function card(bot: bots.BotSummary): Node
 	end)
 	return ds.Surface {
 		kind = "plain",
+		depth = "flat",
 		w_full = true,
 		interactive = true,
+		-- (Its main chat open — or beside it in a split: the card lights as
+		-- an ordinary session's row does.)
+		selected = function(): boolean
+			local id = bot.homeChatId
+			if not id then
+				return false
+			end
+			if table.find(split_grouped:get(), id) then
+				return true
+			end
+			local s = route.session:get()
+			return s ~= nil and s.id == id
+		end,
 		on_click = function()
 			if bot.homeChatId then
 				route.open_session(bot.homeChatId)

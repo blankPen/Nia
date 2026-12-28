@@ -121,6 +121,21 @@ pub struct ReplyTarget {
     pub thread_id: Option<String>,
 }
 
+/// 一条入站渠道消息对应的回复路由：主会话的自然语言回复按它回写原会话/线程。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelReplyRoute {
+    pub message_id: String,
+    pub binding_id: String,
+    pub conversation_id: String,
+    #[serde(default)]
+    pub reply_message_id: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    pub direct: bool,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundEvent {
     pub event_id: String,

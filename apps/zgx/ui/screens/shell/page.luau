@@ -290,6 +290,12 @@ return function(props: Props): Node
 			},
 		}
 	)
+	-- The Bot whose main chat is open (nil for an ordinary chat): its title
+	-- stands on the card's head, so its pages leave that line to it.
+	local chat_bot = ui.computed(function(): any?
+		local s = route.session:get()
+		return if s then Bots.for_chat(s.id) else nil
+	end)
 	table.insert(pane, ui.column {
 		absolute = true,
 		left = 0,
@@ -298,7 +304,12 @@ return function(props: Props): Node
 		pointer_events = function(): any
 			return if grouped() then "none" else "auto"
 		end,
-		top = 0,
+		-- (A Bot's main chat names itself on the card's own head, over this:
+		-- its pages start under that line, as an ordinary chat's start under
+		-- the tab strip's title.)
+		top = function(): number
+			return ui.raw(if chat_bot:get() ~= nil then Dock.head() else 0, "room for a Bot main chat's title at the card's top")
+		end,
 		bottom = 0,
 		-- (Under a plugin's page, kept and unseen: it comes back as it was.)
 		opacity = function(): number
@@ -366,10 +377,6 @@ return function(props: Props): Node
 	end)
 	local has_chat = ui.computed(function(): boolean
 		return open_chat:get() ~= nil
-	end)
-	local chat_bot = ui.computed(function(): any?
-		local s = route.session:get()
-		return if s then Bots.for_chat(s.id) else nil
 	end)
 	local inset = (ui.theme.get("space.4") :: number?) or 16
 	-- (Collapsed, past the bar's controls by as much as Nia's title
