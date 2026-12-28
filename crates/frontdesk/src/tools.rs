@@ -64,17 +64,39 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_UPDATE,
-            "补充仍在排队的 Issue，或更新 Issue 状态。取消 Issue 必须用 bot_ticket_cancel。",
+            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。补充仍在排队的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。取消用 bot_ticket_cancel；审批、评审与已关闭的 Issue 规则不变。",
             json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string" },
+                    "status": { "type": "string", "enum": ["todo", "running", "waiting", "done"] },
+                    "note": { "type": "string", "description": "置为 waiting 时的等待说明" },
+                    "question": { "type": "string", "description": "需要人回答的完整问题（可选）" },
+                    "options": { "type": "array", "items": { "type": "string" }, "description": "可选答案" },
+                    "kind": { "type": "string", "enum": ["input", "approval", "review", "unblock"], "description": "等待原因，默认 input" },
                     "title": { "type": "string" },
                     "brief": { "type": "string" },
                     "doneMeans": { "type": "string" },
-                    "request": { "type": "string", "description": "本轮用户完整原话" }
+                    "request": { "type": "string", "description": "可选：本轮用户原文引用，给了且本轮有用户原话时核对" },
+                    "result": {
+                        "type": "object",
+                        "description": "结果证据：随 done 一起写入，或单独回填",
+                        "properties": {
+                            "summary": { "type": "string", "description": "做了什么、是否有效" },
+                            "changedFiles": { "type": "array", "items": { "type": "string" } },
+                            "worktree": { "type": "string" },
+                            "branch": { "type": "string" },
+                            "commands": { "type": "array", "items": { "type": "string" } },
+                            "checks": { "type": "array", "items": { "type": "string" } },
+                            "artifacts": { "type": "array", "items": { "type": "string" } },
+                            "commit": { "type": "string" },
+                            "pullRequest": { "type": "string" },
+                            "ciPassed": { "type": "boolean" },
+                            "merged": { "type": "boolean" }
+                        }
+                    }
                 },
-                "required": ["ticketId", "request"]
+                "required": ["ticketId"]
             }),
         ),
         spec(
@@ -96,15 +118,15 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_STEER,
-            "给正在执行的 Issue 追加要求。text 必须逐字引用本轮用户原话。",
+            "给正在执行的 Issue 补要求。有本轮用户原话时 text 必须逐字引用用户原话；无用户原话的轮次（worker 回报、巡检）可发 Bot 自己的话。审批、评审不能代为处理。",
             json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string" },
-                    "text": { "type": "string" },
-                    "request": { "type": "string", "description": "本轮用户完整原话" }
+                    "text": { "type": "string", "description": "用户的补充要求原文，或 Bot 自己的指令" },
+                    "request": { "type": "string", "description": "本轮用户完整原话（可选）" }
                 },
-                "required": ["ticketId", "text", "request"]
+                "required": ["ticketId", "text"]
             }),
         ),
         spec(

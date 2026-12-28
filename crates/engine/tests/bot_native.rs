@@ -22,7 +22,8 @@ use nia_frontdesk::model::{
     ChatModel, Message, ModelError, ModelRequest, ModelStream, StreamEvent,
 };
 use nia_frontdesk::tools::{
-    BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH, BOT_TICKET_CREATE,
+    BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH, BOT_TICKET_ANSWER,
+    BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_STEER, BOT_TICKET_UPDATE,
 };
 use nia_frontdesk::testing::{ScriptedModel, reply, tool_turn};
 use futures::StreamExt;
@@ -372,6 +373,203 @@ async fn notice_turn_cannot_dispatch_and_memory_tools_work() {
     assert!(outcome.tool_calls[1].output.contains("不要改版本号"));
     let memory = fx.frontdesk.files().read_memory().unwrap();
     assert!(memory.iter().any(|line| line.text == "发布前不要改版本号"));
+}
+
+async fn create_one_ticket(fx: &Fixture) {
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c_open",
+            BOT_TICKET_CREATE,
+            json!({"title":"修导出失败","request":"修一下导出失败，别提交","project":"nia"}),
+        ),
+        reply("NIA-1 已排队。"),
+    ]));
+    fx.frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_open", "msg_open", "修一下导出失败，别提交"),
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn notice_turn_moves_a_waiting_issue_to_done_with_result() {
+    let fx = fixture();
+    create_one_ticket(&fx).await;
+    let store = fx.core.bot.store();
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    let need = nia_proto::bot::Need {
+        kind: nia_proto::bot::NeedKind::Input,
+        note: "等人确认结果".into(),
+        ..Default::default()
+    };
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Waiting, Some(need), "worker")
+        .unwrap();
+
+    // 通知/回报轮次没有用户原话：Bot 仍可关闭 waiting 单并附结果证据。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "u_done",
+            BOT_TICKET_UPDATE,
+            json!({
+                "ticketId": "NIA-1",
+                "status": "done",
+                "result": { "summary": "核对结果后完成", "checks": ["cargo test -p nia-bot: passed"] }
+            }),
+        ),
+        reply("NIA-1 已完成。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::notice("turn_n1", "notice-1", "NIA-1 回报：已合并"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !outcome.tool_calls[0].is_error,
+        "{}",
+        outcome.tool_calls[0].output
+    );
+    let closed = store.ticket("NIA-1").unwrap().unwrap();
+    assert_eq!(closed.status, nia_proto::bot::TicketStatus::Done);
+    assert_eq!(closed.result.as_ref().unwrap().summary, "核对结果后完成");
+    assert!(closed.closed_at.is_some());
+
+}
+
+#[tokio::test]
+async fn notice_turn_update_keeps_closed_issues_and_quote_only_rules() {
+    let fx = fixture();
+    create_one_ticket(&fx).await;
+    let store = fx.core.bot.store();
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    let need = nia_proto::bot::Need {
+        kind: nia_proto::bot::NeedKind::Input,
+        note: "等人确认结果".into(),
+        ..Default::default()
+    };
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Waiting, Some(need.clone()), "worker")
+        .unwrap();
+
+    // 缺 result 的 done 仍被拒绝，工单还在 waiting。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "u1", BOT_TICKET_UPDATE, json!({"ticketId":"NIA-1","status":"done"})),
+        reply("缺证据。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("tn_a", "notice-a", "回报"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(
+        outcome.tool_calls[0].output.contains("needs a result"),
+        "{}",
+        outcome.tool_calls[0].output
+    );
+    assert_eq!(
+        store.ticket("NIA-1").unwrap().unwrap().status,
+        nia_proto::bot::TicketStatus::Waiting
+    );
+
+    // 无用户原话的轮次不能取消、不能代答。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c1", BOT_TICKET_CANCEL, json!({"ticketId":"NIA-1","request":"回报"})),
+        tool_turn("", "a1", BOT_TICKET_ANSWER, json!({"ticketId":"NIA-1","answer":"好","request":"回报"})),
+        reply("不能。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("tn_b", "notice-b", "回报"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(
+        outcome.tool_calls[0].output.contains("没有用户原话授权"),
+        "{}",
+        outcome.tool_calls[0].output
+    );
+    assert!(outcome.tool_calls[1].is_error);
+    assert_eq!(
+        store.ticket("NIA-1").unwrap().unwrap().status,
+        nia_proto::bot::TicketStatus::Waiting
+    );
+
+    // 关单后保持关闭。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "d1",
+            BOT_TICKET_UPDATE,
+            json!({"ticketId":"NIA-1","status":"done","result":{"summary":"确认完成"}}),
+        ),
+        tool_turn("", "d2", BOT_TICKET_UPDATE, json!({"ticketId":"NIA-1","status":"todo"})),
+        reply("已完成，不能重开。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("tn_c", "notice-c", "回报"), None)
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
+    assert!(outcome.tool_calls[1].is_error);
+    assert!(
+        outcome.tool_calls[1].output.contains("finished"),
+        "{}",
+        outcome.tool_calls[1].output
+    );
+    assert_eq!(
+        store.ticket("NIA-1").unwrap().unwrap().status,
+        nia_proto::bot::TicketStatus::Done
+    );
+}
+
+#[tokio::test]
+async fn notice_turn_steers_its_running_worker_without_user_words() {
+    let fx = fixture();
+    create_one_ticket(&fx).await;
+    create_chat(&fx.core, "chat-worker-9").await;
+    let store = fx.core.bot.store();
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    store
+        .set_ticket_dispatch("NIA-1", "chat-worker-9", None, 1)
+        .unwrap();
+
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s1",
+            BOT_TICKET_STEER,
+            json!({"ticketId":"NIA-1","text":"先跑测试再改"}),
+        ),
+        reply("已转告 worker。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::notice("tn_s", "notice-s", "worker 报告进度"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
+    assert!(outcome.tool_calls[0].output.contains("chat-worker-9"), "{}", outcome.tool_calls[0].output);
 }
 
 #[tokio::test]
