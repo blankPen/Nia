@@ -948,7 +948,7 @@ impl BotStore {
                      need_source = ?13, need_note = ?4,
                      need_question = ?5, need_options = ?6, need_responsible = ?7,
                      need_wake_condition = ?8, need_expires_at = ?9, updated_at = ?10,
-                     closed_at = COALESCE(?11, closed_at), paused = ?14, review_pending = 0
+                     closed_at = ?11, paused = ?14, review_pending = 0
                  WHERE id = ?1",
                 params![
                     ticket_id,
@@ -4787,7 +4787,7 @@ mod tests {
             )
             .unwrap();
         let error = store
-            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "worker")
             .expect_err("automation must not bypass a human approval");
         assert!(error.to_string().contains("approval"));
         let resumed = store
@@ -5771,6 +5771,7 @@ mod tests {
             .unwrap();
         let need = Need {
             kind: NeedKind::Input,
+            source: nia_proto::bot::NeedSource::Session,
             note: "等人确认结果".into(),
             question: None,
             options: Vec::new(),
@@ -5807,6 +5808,7 @@ mod tests {
             .unwrap();
         let waiting_again = Need {
             kind: NeedKind::Input,
+            source: nia_proto::bot::NeedSource::Session,
             note: "又不确定了".into(),
             question: None,
             options: Vec::new(),
@@ -5909,6 +5911,7 @@ mod tests {
             .unwrap();
         let need = Need {
             kind: NeedKind::Review,
+            source: nia_proto::bot::NeedSource::Session,
             note: "等人评审".into(),
             question: None,
             options: Vec::new(),
