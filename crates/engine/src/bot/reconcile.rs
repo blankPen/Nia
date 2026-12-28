@@ -85,38 +85,38 @@ pub fn apply_delivery_event(
         actor: "delivery".into(),
         data: serde_json::json!({ "eventId": &event.event_id, "kind": &event.kind, "summary": &event.summary, "pullRequest": &event.pull_request, "source": &event.source }),
     })?;
-    let delivery_complete = if ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::PullRequestCreated {
-        record.pull_request.is_some()
-    } else {
-        record.can_complete()
-    };
-    if (event.kind == "pr_merged"
-        && ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::PullRequestMerged
-        || event.kind == "pr_created"
-        && ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::PullRequestCreated)
-        && delivery_complete
-        && !ticket.status.is_closed()
-    {
-        let _ = deps.bot.store().complete_ticket(&ticket.id, &result, "delivery");
-    } else if !ticket.status.is_closed() {
-        let auto_retry = matches!(event.kind.as_str(), "ci_failed" | "review_changes_requested" | "conflict");
-        let active_dispatch = deps.bot.store().live_dispatch(&ticket.id)?.is_some();
-        if auto_retry && !active_dispatch && ticket.status != nia_proto::bot::TicketStatus::Todo {
-            let _ = crate::bot::dispatch::note_worker_failure(deps, &ticket.id, &event.summary);
-        } else if !active_dispatch
-            && ticket.status != nia_proto::bot::TicketStatus::Todo
-            && matches!(event.kind.as_str(), "pr_closed" | "ci_failed" | "review_changes_requested" | "conflict")
-            && ticket.status != nia_proto::bot::TicketStatus::Waiting
+    if !ticket.status.is_closed() {
+        let active_session =
+            crate::bot::binder::worker_is_active(deps, &ticket)
+                || deps.bot.store().live_dispatch(&ticket.id)?.is_some();
+        let auto_retry = matches!(
+            event.kind.as_str(),
+            "ci_failed" | "review_changes_requested" | "conflict"
+        );
+        let delivery_complete = if ticket.completion_policy
+            == nia_proto::bot::TicketCompletionPolicy::PullRequestCreated
         {
-            let kind = if event.kind == "pr_closed" {
-                nia_proto::bot::NeedKind::External
-            } else {
-                nia_proto::bot::NeedKind::Review
-            };
-            let need = nia_proto::bot::Need { kind,
-                note: event.summary.clone(), question: None, options: Vec::new(),
-                responsible: "owner".into(), wake_condition: "review decision or supervisor patrol".into(), expires_at: None };
-            let _ = deps.bot.store().set_ticket_status(&ticket.id, nia_proto::bot::TicketStatus::Waiting, Some(need), "delivery");
+            record.pull_request.is_some()
+        } else {
+            record.can_complete()
+        };
+        let closes = (event.kind == "pr_merged"
+            && ticket.completion_policy
+                == nia_proto::bot::TicketCompletionPolicy::PullRequestMerged
+            || event.kind == "pr_created"
+                && ticket.completion_policy
+                    == nia_proto::bot::TicketCompletionPolicy::PullRequestCreated)
+            && delivery_complete;
+        if auto_retry && !active_session && !closes {
+            // The delivery observation requests another round; fail the
+            // current attempt and let the scheduler continue in the same
+            // worker. A worker that is still executing is never disturbed.
+            let _ = crate::bot::dispatch::note_worker_failure(deps, &ticket.id, &event.summary);
+        } else {
+            // Delivery only updates evidence; the projection decides whether
+            // the ticket closes, stays running (a new worker round is in
+            // flight) or waits on a delivery gate (review / merge / CI).
+            crate::bot::binder::sync_live(deps, &ticket.id, "delivery", "delivery-event");
         }
     }
     deps.bot.notify();

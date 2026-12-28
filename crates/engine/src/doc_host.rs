@@ -4710,6 +4710,25 @@ impl DocHost {
         )
     }
 
+    /// Queue a heartbeat turn in the Bot's home chat. It carries its own
+    /// message id prefix (`bot-heartbeat-`), so it is never mistaken for a
+    /// user message and has no dispatch authority.
+    pub(crate) fn queue_bot_heartbeat(
+        &self,
+        chat_id: &str,
+        text: &str,
+    ) -> Result<String, EngineError> {
+        self.queue_row(
+            chat_id,
+            text,
+            Vec::new(),
+            true,
+            Vec::new(),
+            None,
+            crate::bot::frontdesk::heartbeat_id(),
+        )
+    }
+
     pub(crate) fn queue_bot_inbound(
         &self,
         chat_id: &str,

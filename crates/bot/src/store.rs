@@ -14,8 +14,9 @@ use std::sync::Mutex;
 use chrono::{DateTime, TimeZone, Utc};
 use nia_proto::agent::{AccessMode, HarnessId, SandboxLevel};
 use nia_proto::bot::{
-    Bot, BotPolicy, CheckoutMode, InboxItem, Need, NeedKind, ProjectBinding, Ticket,
-    TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef,
+    Bot, BotPolicy, CheckoutMode, ControlStage, HeartbeatPolicy, InboxItem, Need, NeedKind,
+    NeedSource, ProjectBinding, ReportPolicy, SuggestionAction, Ticket, TicketCompletionPolicy,
+    TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -209,8 +210,9 @@ impl BotStore {
             transaction.execute(
                 "INSERT INTO bots (id, name, folder, harness, model, home_chat_id,
                      max_concurrent_tickets, access, sandbox, paused,
-                     created_at, updated_at, avatar, context_rotate_percent, runtime_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                     created_at, updated_at, avatar, context_rotate_percent, runtime_json,
+                     report_json, heartbeat_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                  ON CONFLICT(id) DO UPDATE SET
                      name=excluded.name, folder=excluded.folder, harness=excluded.harness,
                      model=excluded.model, home_chat_id=excluded.home_chat_id,
@@ -219,7 +221,9 @@ impl BotStore {
                      sandbox=excluded.sandbox, paused=excluded.paused,
                      updated_at=excluded.updated_at, avatar=excluded.avatar,
                      context_rotate_percent=excluded.context_rotate_percent,
-                     runtime_json=excluded.runtime_json",
+                     runtime_json=excluded.runtime_json,
+                     report_json=excluded.report_json,
+                     heartbeat_json=excluded.heartbeat_json",
                 params![
                     bot.id,
                     bot.name,
@@ -236,6 +240,10 @@ impl BotStore {
                     bot.avatar,
                     bot.policy.context_rotate_percent,
                     serde_json::to_string(&bot.policy.runtime)
+                        .map_err(|error| StoreError::Invalid(error.to_string()))?,
+                    serde_json::to_string(&bot.policy.report)
+                        .map_err(|error| StoreError::Invalid(error.to_string()))?,
+                    serde_json::to_string(&bot.policy.heartbeat)
                         .map_err(|error| StoreError::Invalid(error.to_string()))?,
                 ],
             )?;
@@ -639,6 +647,7 @@ impl BotStore {
             let action = crate::state::TicketAction::Block(
                 need.clone().unwrap_or(Need {
                     kind: NeedKind::Input,
+                    source: NeedSource::Session,
                     note: String::new(),
                     question: None,
                     options: Vec::new(),
@@ -670,11 +679,18 @@ impl BotStore {
             } else {
                 None
             };
+            let control_stage = control_stage_for(status);
+            let paused = if matches!(status, TicketStatus::Todo | TicketStatus::Running) {
+                0
+            } else {
+                current.paused as i64
+            };
             conn.execute(
-                "UPDATE tickets SET status = ?2, need_kind = ?3, need_note = ?4,
+                "UPDATE tickets SET status = ?2, control_stage = ?12, need_kind = ?3,
+                     need_source = ?13, need_note = ?4,
                      need_question = ?5, need_options = ?6, need_responsible = ?7,
                      need_wake_condition = ?8, need_expires_at = ?9, updated_at = ?10,
-                     closed_at = COALESCE(?11, closed_at)
+                     closed_at = COALESCE(?11, closed_at), paused = ?14, review_pending = 0
                  WHERE id = ?1",
                 params![
                     ticket_id,
@@ -690,6 +706,9 @@ impl BotStore {
                     need.as_ref().and_then(|need| need.expires_at.map(|at| at.timestamp())),
                     now.timestamp(),
                     closed_at,
+                    control_stage.as_str(),
+                    need.as_ref().map(|need| need.source).unwrap_or(NeedSource::Session).as_str(),
+                    paused,
                 ],
             )?;
             insert_event(
@@ -785,6 +804,10 @@ impl BotStore {
         self.with(|conn| {
             let transaction = conn.transaction()?;
             write_result(&transaction, ticket_id, result)?;
+            transaction.execute(
+                "UPDATE tickets SET result_revision = result_revision + 1 WHERE id = ?1",
+                [ticket_id],
+            )?;
             insert_event(
                 &transaction,
                 &TicketEvent {
@@ -828,7 +851,9 @@ impl BotStore {
             write_result(&transaction, ticket_id, result)?;
             let now = Utc::now();
             transaction.execute(
-                "UPDATE tickets SET status = 'done', need_kind = NULL, need_note = NULL,
+                "UPDATE tickets SET status = 'done', control_stage = 'closed',
+                     result_revision = result_revision + 1, paused = 0, review_pending = 0,
+                     need_kind = NULL, need_note = NULL,
                      need_question = NULL, need_options = NULL, updated_at = ?2,
                      closed_at = COALESCE(closed_at, ?3)
                  WHERE id = ?1",
@@ -866,7 +891,9 @@ impl BotStore {
         self.with(|conn| {
             conn.execute(
                 "UPDATE tickets SET worker_chat_id = NULLIF(?2, ''), worktree_path = ?3,
-                     worktree_branch = ?4, attempt = ?5, updated_at = ?6
+                     worktree_branch = ?4, attempt = ?5, updated_at = ?6,
+                     last_seq = CASE WHEN COALESCE(worker_chat_id, '') = COALESCE(?2, '') THEN last_seq ELSE 0 END,
+                     control_stage = CASE WHEN status IN ('done','cancelled') THEN 'closed' ELSE 'open' END
                  WHERE id = ?1",
                 params![
                     ticket_id,
@@ -893,6 +920,423 @@ impl BotStore {
                 params![ticket_id, attempt, Utc::now().timestamp()],
             )?;
             Ok(())
+        })
+    }
+
+    /// Apply one derived projection to the ticket row (the single write
+    /// point for runtime state), optionally advancing the journal cursor.
+    ///
+    /// A closed ticket stays frozen: a late event can advance the cursor but
+    /// never reopens the status. `done` is validated against the completion
+    /// policy like every other close.
+    pub fn apply_projection(
+        &self,
+        ticket_id: &str,
+        projection: &crate::projection::TicketProjection,
+        last_seq: Option<u64>,
+        actor: &str,
+        trigger: &str,
+    ) -> Result<Ticket> {
+        self.with(|conn| {
+            let current = conn
+                .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .optional()?
+                .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))?;
+            let seq = last_seq
+                .map(|seq| seq.max(current.last_seq))
+                .unwrap_or(current.last_seq);
+            if current.status.is_closed() {
+                if seq != current.last_seq {
+                    conn.execute(
+                        "UPDATE tickets SET last_seq = ?2 WHERE id = ?1",
+                        params![ticket_id, seq as i64],
+                    )?;
+                    let mut updated = current;
+                    updated.last_seq = seq;
+                    return Ok(updated);
+                }
+                return Ok(current);
+            }
+            let status = projection.status;
+            if status == TicketStatus::Done {
+                crate::completion::check_completion(
+                    current.completion_policy,
+                    current.result.as_ref(),
+                    actor,
+                )
+                .map_err(StoreError::Invalid)?;
+            }
+            let stage = control_stage_for(status);
+            let mut need = if status == TicketStatus::Waiting {
+                projection
+                    .need
+                    .clone()
+                    .or_else(|| current.need.clone())
+            } else {
+                None
+            };
+            if status == TicketStatus::Waiting
+                && need.as_ref().is_none_or(|need| need.note.trim().is_empty())
+            {
+                if current
+                    .need
+                    .as_ref()
+                    .is_some_and(|need| !need.note.trim().is_empty())
+                {
+                    need = current.need.clone();
+                } else {
+                    return Err(StoreError::Invalid(
+                        "waiting tickets require a non-empty reason".into(),
+                    ));
+                }
+            }
+            if let Some(need) = need.as_mut() {
+                if need.responsible.trim().is_empty() {
+                    need.responsible = "owner".into();
+                }
+                if need.wake_condition.trim().is_empty() {
+                    need.wake_condition = "supervisor patrol".into();
+                }
+            }
+            let paused = projection.paused;
+            let review_pending = projection.review_pending;
+            let changed = current.status != status
+                || current.control_stage != stage
+                || current.need != need
+                || current.paused != paused
+                || current.review_pending != review_pending;
+            if !changed && seq == current.last_seq {
+                return Ok(current);
+            }
+            let now = Utc::now();
+            let transaction = conn.transaction()?;
+            let closed_at = if status.is_closed() {
+                Some(now.timestamp())
+            } else {
+                None
+            };
+            transaction.execute(
+                "UPDATE tickets SET status = ?2, control_stage = ?3,
+                     need_kind = ?4, need_source = ?5, need_note = ?6,
+                     need_question = ?7, need_options = ?8, need_responsible = ?9,
+                     need_wake_condition = ?10, need_expires_at = ?11,
+                     paused = ?12, last_seq = ?13, review_pending = ?17,
+                     updated_at = CASE WHEN ?14 THEN ?15 ELSE updated_at END,
+                     closed_at = COALESCE(?16, closed_at)
+                 WHERE id = ?1",
+                params![
+                    ticket_id,
+                    status.as_str(),
+                    stage.as_str(),
+                    need.as_ref().map(|need| need.kind.as_str()),
+                    need.as_ref()
+                        .map(|need| need.source.as_str())
+                        .unwrap_or("session"),
+                    need.as_ref().map(|need| need.note.clone()),
+                    need.as_ref().and_then(|need| need.question.clone()),
+                    need
+                        .as_ref()
+                        .map(|need| serde_json::to_string(&need.options).unwrap_or_default()),
+                    need
+                        .as_ref()
+                        .map(|need| need.responsible.clone())
+                        .unwrap_or_else(|| "owner".into()),
+                    need
+                        .as_ref()
+                        .map(|need| need.wake_condition.clone())
+                        .unwrap_or_else(|| "supervisor patrol".into()),
+                    need
+                        .as_ref()
+                        .and_then(|need| need.expires_at.map(|at| at.timestamp())),
+                    paused as i64,
+                    seq as i64,
+                    changed as i64,
+                    now.timestamp(),
+                    closed_at,
+                    review_pending as i64,
+                ],
+            )?;
+            if changed {
+                insert_event(
+                    &transaction,
+                    &TicketEvent {
+                        id: 0,
+                        ticket_id: ticket_id.to_string(),
+                        at: now,
+                        kind: "projection".into(),
+                        actor: actor.to_string(),
+                        data: serde_json::json!({
+                            "trigger": trigger,
+                            "from": current.status.as_str(),
+                            "to": status.as_str(),
+                            "fromStage": current.control_stage.as_str(),
+                            "toStage": stage.as_str(),
+                            "need": need,
+                            "paused": paused,
+                            "reviewPending": projection.review_pending,
+                            "seq": seq,
+                        }),
+                    },
+                )?;
+            }
+            transaction.commit()?;
+            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .map_err(StoreError::from)
+        })
+    }
+
+    /// Advance the applied journal cursor without touching display state.
+    pub fn set_ticket_seq(&self, ticket_id: &str, seq: u64) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE tickets SET last_seq = MAX(last_seq, ?2) WHERE id = ?1",
+                params![ticket_id, seq as i64],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Mark a report event as sent. Returns `true` the first time an event
+    /// key is claimed, `false` for a duplicate delivery.
+    pub fn claim_report(&self, ticket_id: &str, kind: &str, event_key: &str) -> Result<bool> {
+        self.with(|conn| {
+            let changed = conn.execute(
+                "INSERT OR IGNORE INTO bot_reports (ticket_id, kind, event_key, sent_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![ticket_id, kind, event_key, Utc::now().timestamp()],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// When this kind of report last went out for a ticket.
+    pub fn last_report_at(&self, ticket_id: &str, kind: &str) -> Result<Option<DateTime<Utc>>> {
+        self.with(|conn| {
+            let at: Option<i64> = conn.query_row(
+                "SELECT MAX(sent_at) FROM bot_reports WHERE ticket_id = ?1 AND kind = ?2",
+                params![ticket_id, kind],
+                |row| row.get(0),
+            )?;
+            Ok(at.map(timestamp))
+        })
+    }
+
+    // ---- heartbeat suggestions and runs ------------------------------------
+
+    /// Insert a heartbeat suggestion, enforcing the pending cap and dedupe
+    /// window. Returns `None` when capped or when the key was already seen.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_suggestion(
+        &self,
+        bot_id: &str,
+        ticket_id: Option<&str>,
+        title: &str,
+        reason: &str,
+        action: &SuggestionAction,
+        dedupe_key: &str,
+        expires_at: DateTime<Utc>,
+        max_pending: usize,
+        dedupe_since: DateTime<Utc>,
+    ) -> Result<Option<crate::model::StoredSuggestion>> {
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            let now = Utc::now();
+            if !dedupe_key.is_empty() {
+                let seen: i64 = transaction.query_row(
+                    "SELECT COUNT(*) FROM bot_suggestions
+                     WHERE bot_id = ?1 AND dedupe_key = ?2
+                       AND (status = 'pending' OR created_at >= ?3)",
+                    params![bot_id, dedupe_key, dedupe_since.timestamp()],
+                    |row| row.get(0),
+                )?;
+                if seen > 0 {
+                    return Ok(None);
+                }
+            }
+            let pending: i64 = transaction.query_row(
+                "SELECT COUNT(*) FROM bot_suggestions WHERE bot_id = ?1 AND status = 'pending'",
+                [bot_id],
+                |row| row.get(0),
+            )?;
+            if pending as usize >= max_pending {
+                return Ok(None);
+            }
+            let id = format!("sug_{}", uuid::Uuid::new_v4());
+            transaction.execute(
+                "INSERT INTO bot_suggestions (id, bot_id, ticket_id, title, reason,
+                     action_json, dedupe_key, status, created_at, expires_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?8)",
+                params![
+                    id,
+                    bot_id,
+                    ticket_id,
+                    title,
+                    reason,
+                    serde_json::to_string(action).unwrap_or_else(|_| "{}".into()),
+                    dedupe_key,
+                    now.timestamp(),
+                    expires_at.timestamp(),
+                ],
+            )?;
+            transaction.commit()?;
+            Ok(Some(crate::model::StoredSuggestion {
+                id,
+                bot_id: bot_id.to_string(),
+                ticket_id: ticket_id.map(str::to_owned),
+                title: title.to_string(),
+                reason: reason.to_string(),
+                action: action.clone(),
+                dedupe_key: dedupe_key.to_string(),
+                status: "pending".into(),
+                created_at: now,
+                expires_at,
+            }))
+        })
+    }
+
+    pub fn suggestions(&self, bot_id: &str) -> Result<Vec<crate::model::StoredSuggestion>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, bot_id, ticket_id, title, reason, action_json, dedupe_key,
+                        status, created_at, expires_at
+                 FROM bot_suggestions WHERE bot_id = ?1
+                 ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC",
+            )?;
+            let rows = statement
+                .query_map([bot_id], |row| {
+                    Ok(crate::model::StoredSuggestion {
+                        id: row.get(0)?,
+                        bot_id: row.get(1)?,
+                        ticket_id: row.get(2)?,
+                        title: row.get(3)?,
+                        reason: row.get(4)?,
+                        action: serde_json::from_str(&row.get::<_, String>(5)?)
+                            .unwrap_or(SuggestionAction::default()),
+                        dedupe_key: row.get(6)?,
+                        status: row.get(7)?,
+                        created_at: timestamp(row.get(8)?),
+                        expires_at: timestamp(row.get(9)?),
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    pub fn set_suggestion_status(&self, id: &str, status: &str) -> Result<bool> {
+        self.with(|conn| {
+            let changed = conn.execute(
+                "UPDATE bot_suggestions SET status = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, status, Utc::now().timestamp()],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    pub fn expire_suggestions(&self, now: DateTime<Utc>) -> Result<usize> {
+        self.with(|conn| {
+            let changed = conn.execute(
+                "UPDATE bot_suggestions SET status = 'expired', updated_at = ?2
+                 WHERE status = 'pending' AND expires_at <= ?1",
+                params![now.timestamp(), now.timestamp()],
+            )?;
+            Ok(changed)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_heartbeat_run(
+        &self,
+        bot_id: &str,
+        trigger: &str,
+        fingerprint: &str,
+        silent: bool,
+        summary: &str,
+        suggestions_json: &str,
+        sent: bool,
+        tokens: u32,
+        at: DateTime<Utc>,
+    ) -> Result<i64> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO bot_heartbeat_runs (bot_id, trigger, fingerprint, silent,
+                     summary, suggestions_json, sent, tokens, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    bot_id,
+                    trigger,
+                    fingerprint,
+                    silent as i64,
+                    summary,
+                    suggestions_json,
+                    sent as i64,
+                    tokens as i64,
+                    at.timestamp(),
+                ],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+    }
+
+    /// Finish a placeholder run with the submitted heartbeat result.
+    pub fn update_heartbeat_run(
+        &self,
+        id: i64,
+        silent: bool,
+        summary: &str,
+        suggestions_json: &str,
+        sent: bool,
+        tokens: u32,
+    ) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE bot_heartbeat_runs
+                 SET silent = ?2, summary = ?3, suggestions_json = ?4, sent = ?5, tokens = ?6
+                 WHERE id = ?1",
+                params![
+                    id,
+                    silent as i64,
+                    summary,
+                    suggestions_json,
+                    sent as i64,
+                    tokens as i64,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn heartbeat_runs_since(
+        &self,
+        bot_id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<crate::model::HeartbeatRun>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, bot_id, trigger, fingerprint, silent, summary,
+                        suggestions_json, sent, tokens, created_at
+                 FROM bot_heartbeat_runs WHERE bot_id = ?1 AND created_at >= ?2
+                 ORDER BY created_at ASC, id ASC",
+            )?;
+            let rows = statement
+                .query_map(params![bot_id, since.timestamp()], read_heartbeat_run)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    pub fn last_heartbeat_run(&self, bot_id: &str) -> Result<Option<crate::model::HeartbeatRun>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT id, bot_id, trigger, fingerprint, silent, summary,
+                        suggestions_json, sent, tokens, created_at
+                 FROM bot_heartbeat_runs WHERE bot_id = ?1
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
+                [bot_id],
+                read_heartbeat_run,
+            )
+            .optional()
+            .map_err(StoreError::from)
         })
     }
 
@@ -973,8 +1417,10 @@ impl BotStore {
             // The claim itself: only a ticket that is still queued may be
             // taken, and only one writer wins this row.
             let claimed = transaction.execute(
-                "UPDATE tickets SET status = 'running', updated_at = ?2
-                 WHERE id = ?1 AND status = 'todo'",
+                "UPDATE tickets SET status = 'running', control_stage = 'open',
+                     paused = 0, review_pending = 0, need_kind = NULL, need_note = NULL,
+                     need_question = NULL, need_options = NULL, updated_at = ?2
+                 WHERE id = ?1 AND status = 'todo' AND control_stage = 'queued'",
                 params![ticket_id, now.timestamp()],
             )?;
             if claimed == 0 {
@@ -1326,6 +1772,7 @@ impl BotStore {
                 Some(chat_id) => {
                     let need = Need {
                         kind: NeedKind::Unblock,
+                        source: NeedSource::Policy,
                         note: format!(
                             "引擎重启时 worker 会话 {chat_id} 可能还在运行；确认它停了再重试"
                         ),
@@ -1970,7 +2417,9 @@ fn prepare(conn: &Connection) -> Result<()> {
             updated_at INTEGER NOT NULL,
             avatar TEXT,
             context_rotate_percent INTEGER NOT NULL DEFAULT 80,
-            runtime_json TEXT NOT NULL DEFAULT '{}'
+            runtime_json TEXT NOT NULL DEFAULT '{}',
+            report_json TEXT NOT NULL DEFAULT '{}',
+            heartbeat_json TEXT NOT NULL DEFAULT '{}'
         );
         CREATE TABLE IF NOT EXISTS project_bindings (
             bot_id TEXT NOT NULL,
@@ -1990,7 +2439,13 @@ fn prepare(conn: &Connection) -> Result<()> {
             done_means TEXT NOT NULL DEFAULT '',
             request TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL CHECK (status IN ('todo','running','waiting','done','cancelled')),
+            control_stage TEXT NOT NULL DEFAULT 'queued',
+            last_seq INTEGER NOT NULL DEFAULT 0,
+            result_revision INTEGER NOT NULL DEFAULT 0,
+            paused INTEGER NOT NULL DEFAULT 0,
+            review_pending INTEGER NOT NULL DEFAULT 0,
             need_kind TEXT,
+            need_source TEXT NOT NULL DEFAULT 'session',
             need_note TEXT,
             need_question TEXT,
             need_options TEXT,
@@ -2148,7 +2603,42 @@ fn prepare(conn: &Connection) -> Result<()> {
             sensitive INTEGER NOT NULL DEFAULT 0,
             review TEXT NOT NULL DEFAULT 'pending',
             created_at INTEGER NOT NULL
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS bot_reports (
+            ticket_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            event_key TEXT NOT NULL,
+            sent_at INTEGER NOT NULL,
+            PRIMARY KEY (ticket_id, kind, event_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_reports_ticket ON bot_reports(ticket_id, kind, sent_at DESC);
+        CREATE TABLE IF NOT EXISTS bot_suggestions (
+            id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL,
+            ticket_id TEXT,
+            title TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            action_json TEXT NOT NULL DEFAULT '{}',
+            dedupe_key TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_suggestions_bot ON bot_suggestions(bot_id, status, created_at DESC);
+        CREATE TABLE IF NOT EXISTS bot_heartbeat_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            bot_id TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            fingerprint TEXT NOT NULL DEFAULT '',
+            silent INTEGER NOT NULL DEFAULT 0,
+            summary TEXT NOT NULL DEFAULT '',
+            suggestions_json TEXT NOT NULL DEFAULT '[]',
+            sent INTEGER NOT NULL DEFAULT 0,
+            tokens INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_heartbeat_runs_bot ON bot_heartbeat_runs(bot_id, created_at DESC);",
     )?;
     // A ledger opened before the result columns existed still opens: add the
     // columns it is missing so reads never trip over an absent column.
@@ -2160,6 +2650,88 @@ fn prepare(conn: &Connection) -> Result<()> {
     ensure_bot_policy_columns(conn)?;
     ensure_outbox_claim_columns(conn)?;
     ensure_channel_credential_columns(conn)?;
+    ensure_ticket_control_columns(conn)?;
+    ensure_bot_policy_extra_columns(conn)?;
+    Ok(())
+}
+
+/// Add the control-plane columns (`control_stage`, cursor, result revision,
+/// paused, need source) to a ledger created before them. Old rows are
+/// backfilled from their display status so a finished ticket stays frozen,
+/// a dispatched one stays bound to its worker, and a queued one stays queued.
+fn ensure_ticket_control_columns(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(tickets)")?;
+        statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    if !columns.iter().any(|name| name == "control_stage") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN control_stage TEXT NOT NULL DEFAULT 'queued'",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE tickets SET control_stage = CASE
+                 WHEN status IN ('done','cancelled') THEN 'closed'
+                 WHEN status IN ('running','waiting')
+                      OR (worker_chat_id IS NOT NULL AND worker_chat_id != '') THEN 'open'
+                 ELSE 'queued' END",
+            [],
+        )?;
+    }
+    if !columns.iter().any(|name| name == "last_seq") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN last_seq INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !columns.iter().any(|name| name == "result_revision") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN result_revision INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !columns.iter().any(|name| name == "paused") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !columns.iter().any(|name| name == "review_pending") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN review_pending INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !columns.iter().any(|name| name == "need_source") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN need_source TEXT NOT NULL DEFAULT 'session'",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn ensure_bot_policy_extra_columns(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(bots)")?;
+        statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    if !columns.iter().any(|name| name == "report_json") {
+        conn.execute(
+            "ALTER TABLE bots ADD COLUMN report_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        )?;
+    }
+    if !columns.iter().any(|name| name == "heartbeat_json") {
+        conn.execute(
+            "ALTER TABLE bots ADD COLUMN heartbeat_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -2333,6 +2905,20 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
             Box::new(error),
         )
     })?;
+    let report: ReportPolicy = row
+        .get::<_, Option<String>>("report_json")
+        .ok()
+        .flatten()
+        .filter(|text| !text.trim().is_empty() && text.trim() != "{}")
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let heartbeat: HeartbeatPolicy = row
+        .get::<_, Option<String>>("heartbeat_json")
+        .ok()
+        .flatten()
+        .filter(|text| !text.trim().is_empty() && text.trim() != "{}")
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
     Ok(Bot {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -2356,6 +2942,8 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
                 .get::<_, Option<i64>>("context_rotate_percent")?
                 .map(|value| value.clamp(1, 100) as u8)
                 .unwrap_or(nia_proto::bot::DEFAULT_CONTEXT_ROTATE_PERCENT),
+            report,
+            heartbeat,
         },
         projects: Vec::new(),
         paused: row.get::<_, i64>("paused")? != 0,
@@ -2389,6 +2977,12 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
     let need_kind: Option<String> = row.get("need_kind")?;
     let need = need_kind.map(|kind| Need {
         kind: NeedKind::from_str_lossy(&kind).unwrap_or(NeedKind::Input),
+        source: row
+            .get::<_, Option<String>>("need_source")
+            .ok()
+            .flatten()
+            .and_then(|source| NeedSource::from_str_lossy(&source))
+            .unwrap_or(NeedSource::Session),
         note: row.get::<_, Option<String>>("need_note").ok().flatten().unwrap_or_default(),
         question: row.get("need_question").ok().flatten(),
         options: row
@@ -2437,6 +3031,34 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
         request: row.get("request")?,
         status: TicketStatus::from_str_lossy(&row.get::<_, String>("status")?)
             .unwrap_or(TicketStatus::Todo),
+        control_stage: row
+            .get::<_, Option<String>>("control_stage")
+            .ok()
+            .flatten()
+            .and_then(|stage| ControlStage::from_str_lossy(&stage))
+            .unwrap_or_else(|| {
+                match TicketStatus::from_str_lossy(&row.get::<_, String>("status").unwrap_or_default())
+                    .unwrap_or(TicketStatus::Todo)
+                {
+                    TicketStatus::Todo => ControlStage::Queued,
+                    TicketStatus::Running | TicketStatus::Waiting => ControlStage::Open,
+                    TicketStatus::Done | TicketStatus::Cancelled => ControlStage::Closed,
+                }
+            }),
+        last_seq: row.get::<_, Option<i64>>("last_seq").ok().flatten().unwrap_or(0).max(0) as u64,
+        result_revision: row
+            .get::<_, Option<i64>>("result_revision")
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+            .max(0) as u64,
+        paused: row.get::<_, Option<i64>>("paused").ok().flatten().unwrap_or(0) != 0,
+        review_pending: row
+            .get::<_, Option<i64>>("review_pending")
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+            != 0,
         need,
         project: ProjectBinding {
             space_id: row.get("space_id")?,
@@ -2472,6 +3094,21 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
             .flatten()
             .unwrap_or(0)
             != 0,
+    })
+}
+
+fn read_heartbeat_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::model::HeartbeatRun> {
+    Ok(crate::model::HeartbeatRun {
+        id: row.get(0)?,
+        bot_id: row.get(1)?,
+        trigger: row.get(2)?,
+        fingerprint: row.get(3)?,
+        silent: row.get::<_, i64>(4)? != 0,
+        summary: row.get(5)?,
+        suggestions_json: row.get(6)?,
+        sent: row.get::<_, i64>(7)? != 0,
+        tokens: row.get::<_, i64>(8)?.max(0) as u32,
+        created_at: timestamp(row.get(9)?),
     })
 }
 
@@ -2523,10 +3160,10 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
     let id = crate::ids::ticket_id(number as u32);
     conn.execute(
         "INSERT INTO tickets (id, number, bot_id, title, brief, done_means, request,
-             status, need_kind, need_note, need_question, need_options,
+             status, control_stage, need_kind, need_note, need_question, need_options,
              space_id, alias, base_branch, checkout, instructions,
              attempt, created_at, updated_at, completion_policy, branch_slug)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', NULL, NULL, NULL, NULL,
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', 'queued', NULL, NULL, NULL, NULL,
              ?8, ?9, ?10, ?11, ?12, 0, ?13, ?13, ?14, ?15)",
         params![
             id,
@@ -2557,6 +3194,14 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
     insert_event(conn, &event)?;
     conn.query_row("SELECT * FROM tickets WHERE id = ?1", [&id], read_ticket_row)
         .map_err(StoreError::from)
+}
+
+fn control_stage_for(status: TicketStatus) -> ControlStage {
+    match status {
+        TicketStatus::Todo => ControlStage::Queued,
+        TicketStatus::Running | TicketStatus::Waiting => ControlStage::Open,
+        TicketStatus::Done | TicketStatus::Cancelled => ControlStage::Closed,
+    }
 }
 
 fn insert_event(conn: &Connection, event: &TicketEvent) -> Result<i64> {
@@ -2933,6 +3578,7 @@ mod tests {
             .unwrap();
         let need = Need {
             kind: NeedKind::Input,
+            source: NeedSource::Session,
             note: "要不要改 iOS？".into(),
             question: Some("要不要改 iOS？".into()),
             options: vec!["改".into(), "不改".into()],
@@ -2968,6 +3614,7 @@ mod tests {
                 TicketStatus::Waiting,
                 Some(Need {
                     kind: NeedKind::Approval,
+                    source: NeedSource::Session,
                     note: "请确认发布".into(),
                     question: Some("确认发布吗？".into()),
                     options: vec!["确认".into(), "取消".into()],
@@ -3095,6 +3742,7 @@ mod tests {
                 TicketStatus::Waiting,
                 Some(Need {
                     kind: NeedKind::Approval,
+                    source: NeedSource::Session,
                     note: "approve".into(),
                     question: None,
                     options: Vec::new(),
@@ -3897,6 +4545,7 @@ mod tests {
             changed_files: vec!["src/lib.rs".into()], commands: vec!["cargo test".into()],
             checks: Vec::new(), result: None, pull_request: None,
             worktree: Some("/tmp/worktree".into()), branch: Some("nia/NIA-1".into()),
+            review_pending: false,
         };
         store.upsert_worker_snapshot(&snapshot).unwrap();
         assert_eq!(store.worker_snapshot("NIA-1").unwrap(), Some(snapshot));
@@ -3918,5 +4567,146 @@ mod tests {
         assert!(store.ticket(&created.id).unwrap().is_none());
         assert!(store.events(&created.id).unwrap().is_empty());
         assert!(!store.delete_ticket(&created.id).unwrap());
+    }
+
+    #[test]
+    fn projection_is_the_single_writer_and_closed_tickets_freeze() {
+        use crate::projection::TicketProjection;
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let created = store.create_ticket(&ticket("project me")).unwrap();
+        assert_eq!(created.control_stage, nia_proto::bot::ControlStage::Queued);
+        // Waiting with a session need survives readback with its source.
+        let waiting = TicketProjection {
+            status: TicketStatus::Waiting,
+            control_stage: nia_proto::bot::ControlStage::Open,
+            need: Some(Need {
+                kind: crate::model::NeedKind::Input,
+                source: crate::model::NeedSource::Session,
+                note: "选 A 还是 B".into(),
+                question: None,
+                options: vec![],
+                responsible: String::new(),
+                wake_condition: String::new(),
+                expires_at: None,
+            }),
+            paused: false,
+            review_pending: false,
+        };
+        let row = store
+            .apply_projection(&created.id, &waiting, Some(7), "binder", "test")
+            .unwrap();
+        assert_eq!(row.status, TicketStatus::Waiting);
+        assert_eq!(row.control_stage, nia_proto::bot::ControlStage::Open);
+        assert_eq!(row.last_seq, 7);
+        assert_eq!(row.need.as_ref().unwrap().source, crate::model::NeedSource::Session);
+        // Re-applying the same projection is a no-op and adds no event.
+        let events_before = store.events(&created.id).unwrap().len();
+        let again = store
+            .apply_projection(&created.id, &waiting, Some(7), "binder", "test")
+            .unwrap();
+        assert_eq!(again.updated_at, row.updated_at);
+        assert_eq!(store.events(&created.id).unwrap().len(), events_before);
+        // Record a result: revision bumps, then done closes against policy.
+        store
+            .record_result(
+                &created.id,
+                &crate::model::TicketResult {
+                    summary: "done".into(),
+                    ..Default::default()
+                },
+                "worker",
+            )
+            .unwrap();
+        let done = TicketProjection {
+            status: TicketStatus::Done,
+            control_stage: nia_proto::bot::ControlStage::Closed,
+            need: None,
+            paused: false,
+            review_pending: false,
+        };
+        let closed = store
+            .apply_projection(&created.id, &done, None, "bot", "test")
+            .unwrap();
+        assert_eq!(closed.status, TicketStatus::Done);
+        assert_eq!(closed.result_revision, 1);
+        assert!(closed.closed_at.is_some());
+        // A late projection cannot reopen or change a closed ticket, only
+        // advance its journal cursor.
+        let late = store
+            .apply_projection(&created.id, &waiting, Some(12), "binder", "late")
+            .unwrap();
+        assert_eq!(late.status, TicketStatus::Done);
+        assert_eq!(late.control_stage, nia_proto::bot::ControlStage::Closed);
+        assert_eq!(late.last_seq, 12);
+    }
+
+    #[test]
+    fn suggestions_respect_cap_and_dedupe_window() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let now = Utc::now();
+        let expires = now + chrono::Duration::days(7);
+        let since = now - chrono::Duration::days(7);
+        let action = crate::model::SuggestionAction {
+            kind: "retry_ticket".into(),
+            ticket_id: Some("NIA-1".into()),
+            ..Default::default()
+        };
+        let first = store
+            .insert_suggestion("bot_1", Some("NIA-1"), "重试", "卡住了", &action, "k1", expires, 2, since)
+            .unwrap();
+        assert!(first.is_some());
+        // Same key inside the dedupe window is dropped.
+        assert!(store
+            .insert_suggestion("bot_1", Some("NIA-1"), "重试", "卡住了", &action, "k1", expires, 2, since)
+            .unwrap()
+            .is_none());
+        assert!(store
+            .insert_suggestion("bot_1", Some("NIA-1"), "第二", "原因", &action, "k2", expires, 2, since)
+            .unwrap()
+            .is_some());
+        // Capped at max_pending.
+        assert!(store
+            .insert_suggestion("bot_1", Some("NIA-1"), "第三", "原因", &action, "k3", expires, 2, since)
+            .unwrap()
+            .is_none());
+        // A dismissed key is still deduped inside the window...
+        let id = first.unwrap().id;
+        store.set_suggestion_status(&id, "dismissed").unwrap();
+        assert!(store
+            .insert_suggestion("bot_1", Some("NIA-1"), "又来了", "原因", &action, "k1", expires, 2, since)
+            .unwrap()
+            .is_none());
+        // ...and may be proposed again once the window has passed.
+        let after_window = now + chrono::Duration::seconds(1);
+        assert!(store
+            .insert_suggestion("bot_1", Some("NIA-1"), "又来了", "原因", &action, "k1", expires, 2, after_window)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn heartbeat_runs_feed_budgets_and_placeholder_is_finished() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let now = Utc::now();
+        let id = store
+            .record_heartbeat_run("bot_1", "auto", "fp1", true, "", "[]", false, 0, now)
+            .unwrap();
+        store
+            .update_heartbeat_run(id, false, "有进展", "[]", true, 120)
+            .unwrap();
+        let last = store.last_heartbeat_run("bot_1").unwrap().unwrap();
+        assert_eq!(last.id, id);
+        assert!(!last.silent);
+        assert_eq!(last.summary, "有进展");
+        assert!(last.sent);
+        assert_eq!(last.tokens, 120);
+        let runs = store
+            .heartbeat_runs_since("bot_1", now - chrono::Duration::hours(1))
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs.iter().map(|run| run.tokens).sum::<u32>(), 120);
     }
 }

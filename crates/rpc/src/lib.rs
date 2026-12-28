@@ -199,7 +199,8 @@ pub mod methods {
     pub const WATCH_TICKETS: &str = "WatchTickets";
     /// `{botId?}` → `TicketSummary` rows.
     pub const LIST_TICKETS: &str = "ListTickets";
-    /// `{ticketId}` → the whole `Ticket` plus its events.
+    /// `{ticketId}` → the whole `Ticket`, its derived `view` (`TicketView`)
+    /// plus its events.
     pub const GET_TICKET: &str = "GetTicket";
     /// `{botId, title, request, brief?, doneMeans?, spaceId?, alias?}` → the
     /// new `Ticket` (status `todo`).
@@ -208,8 +209,16 @@ pub mod methods {
     pub const UPDATE_TICKET: &str = "UpdateTicket";
     /// `{ticketId}` → `Ticket`. Stops the worker if it is running.
     pub const CANCEL_TICKET: &str = "CancelTicket";
-    /// `{ticketId}` → `Ticket`. Puts a closed or stuck ticket back in `todo`.
+    /// `{ticketId}` → `Ticket`. Puts a closed or stuck ticket back in `todo`
+    /// and clears a manual pause so the supervisor dispatches it again.
     pub const RETRY_TICKET: &str = "RetryTicket";
+    /// `{botId, silent, summary, suggestions}` → `{ok, silent, sent,
+    /// suggestions}`. Records a heartbeat turn's structured result (only a
+    /// Bot's own agent or the person may call it).
+    pub const HEARTBEAT_SUBMIT: &str = "HeartbeatSubmit";
+    /// `{botId}` → `{queued}`. Runs one heartbeat now, bypassing interval,
+    /// quiet hours and fingerprint (still recorded in history and budgets).
+    pub const TRIGGER_BOT_HEARTBEAT: &str = "TriggerBotHeartbeat";
     /// `{ticketId, archived}` → `Ticket`. Puts a ticket away in the archive
     /// (or brings it back); no status changes.
     pub const ARCHIVE_TICKET: &str = "ArchiveTicket";
@@ -961,6 +970,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::CREATE_TICKET
             | methods::UPDATE_TICKET
             | methods::BOT_MEMORY_REMEMBER
+            | methods::HEARTBEAT_SUBMIT
     )
 }
 

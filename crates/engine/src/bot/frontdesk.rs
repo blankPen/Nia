@@ -10,10 +10,17 @@ use nia_proto::{Bot, ProjectBinding, Space, Ticket, TicketStatus};
 use super::BotHost;
 
 const NOTICE: &str = "bot-notice-";
+const HEARTBEAT: &str = "bot-heartbeat-";
 const FEISHU: &str = "bot-feishu-";
 
 pub(crate) fn notice_id() -> String {
     format!("{NOTICE}{}", crate::new_id())
+}
+
+/// A heartbeat turn: engine-originated, never user words, so it cannot
+/// authorize dispatching or cancelling tickets.
+pub(crate) fn heartbeat_id() -> String {
+    format!("{HEARTBEAT}{}", crate::new_id())
 }
 
 /// Keep the trusted body offset outside the editable prompt, including
@@ -35,7 +42,7 @@ pub(crate) struct BotTurn {
 
 impl BotTurn {
     fn from_message(chat_id: &str, id: &str, prompt: &str) -> Option<Self> {
-        if id.starts_with(NOTICE) {
+        if id.starts_with(NOTICE) || id.starts_with(HEARTBEAT) {
             return None;
         }
         let (source, words) = if let Some(meta) = id.strip_prefix(FEISHU) {
@@ -149,6 +156,21 @@ fn row(store: &BotStore, ticket: &Ticket) -> String {
             )
         );
     }
+    if ticket.status != TicketStatus::Running {
+        if let Ok(Some(snapshot)) = store.worker_snapshot(&ticket.id) {
+            if snapshot.review_pending {
+                line.push_str(" | 旧审核待复审");
+            }
+            if let Some(at) = snapshot.last_activity_at {
+                let _ = write!(
+                    line,
+                    " | worker {} 最近活动 {}",
+                    field(&snapshot.session_status, 20),
+                    nia_proto::local_time::local_display(at)
+                );
+            }
+        }
+    }
     if ticket.status == TicketStatus::Running {
         let _ = write!(line, " | 第 {} 次", ticket.attempt);
         if let Some(chat) = &ticket.worker_chat_id {
@@ -260,11 +282,12 @@ impl BotHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nia_proto::{BotPolicy, HarnessId, Need, NeedKind, TicketCompletionPolicy};
+    use nia_proto::{BotPolicy, HarnessId, Need, NeedKind, NeedSource, TicketCompletionPolicy};
 
     #[test]
     fn notices_and_channel_headers_are_never_dispatch_words() {
         assert!(BotTurn::from_message("home", &notice_id(), "帮我发版").is_none());
+        assert!(BotTurn::from_message("home", &heartbeat_id(), "[心跳] 巡检").is_none());
         let header = "[Feishu 消息，用户 bob，事件 e1]\n默认项目：nia\n";
         let id = feishu_id("binding", "bob", header.len());
         let turn = BotTurn::from_message("home", &id, &format!("{header}请先排查，不要删除测试。"))
@@ -358,6 +381,7 @@ mod tests {
             pull_request: None,
             worktree: None,
             branch: None,
+            review_pending: false,
         };
         store.upsert_worker_snapshot(&snapshot).unwrap();
         let mut active = String::new();
@@ -370,6 +394,7 @@ mod tests {
                 TicketStatus::Waiting,
                 Some(Need {
                     kind: NeedKind::Approval,
+                    source: NeedSource::Session,
                     note: "等待权限".into(),
                     question: Some("是否允许？".into()),
                     options: vec![],

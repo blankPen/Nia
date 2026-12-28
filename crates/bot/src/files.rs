@@ -33,6 +33,10 @@ use chrono::{DateTime, Utc};
 /// what makes the file useful; a paragraph belongs in `memory/<topic>.md`.
 pub const MAX_MEMORY_LINE_CHARS: usize = 500;
 
+/// How much of `HEARTBEAT.md` is injected into a heartbeat turn. The file is
+/// user-edited data; a long one is truncated rather than blowing up the prompt.
+pub const MAX_HEARTBEAT_BYTES: usize = 8 * 1024;
+
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
     #[error("could not {action} {path}: {source}")]
@@ -194,6 +198,14 @@ pub fn bot_guide_template() -> String {
     include_str!("../templates/skills/bot-guide/SKILL.md").to_string()
 }
 
+/// The default `HEARTBEAT.md`: what a heartbeat turn should look at and the
+/// boundaries it must respect.
+///
+/// The body lives in `crates/bot/templates/HEARTBEAT.md`.
+pub fn heartbeat_template() -> String {
+    include_str!("../templates/HEARTBEAT.md").to_string()
+}
+
 /// One Bot's directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotFiles {
@@ -250,6 +262,56 @@ impl BotFiles {
         self.root.join("worker.md")
     }
 
+    /// The person-editable checklist injected into heartbeat turns.
+    pub fn heartbeat_path(&self) -> PathBuf {
+        self.root.join("HEARTBEAT.md")
+    }
+
+    /// Append-only heartbeat log (`home/heartbeats.jsonl`).
+    pub fn heartbeat_log_path(&self) -> PathBuf {
+        self.home_dir().join("heartbeats.jsonl")
+    }
+
+    /// Read `HEARTBEAT.md`, capped at [`MAX_HEARTBEAT_BYTES`] on a char
+    /// boundary. Missing or unreadable returns an empty string.
+    pub fn read_heartbeat(&self) -> String {
+        let Ok(bytes) = std::fs::read(self.heartbeat_path()) else {
+            return String::new();
+        };
+        let truncated = bytes.len() > MAX_HEARTBEAT_BYTES;
+        let slice = if truncated {
+            &bytes[..MAX_HEARTBEAT_BYTES]
+        } else {
+            bytes.as_slice()
+        };
+        let mut text = String::from_utf8_lossy(slice).into_owned();
+        if truncated {
+            while text.ends_with('\u{FFFD}') {
+                text.pop();
+            }
+            text.push_str("\n…（HEARTBEAT.md 过长，已截断）");
+        }
+        text
+    }
+
+    pub fn write_heartbeat(&self, text: &str) -> Result<()> {
+        self.write_atomic(&self.heartbeat_path(), text.as_bytes())
+    }
+
+    /// Append one JSON line to `home/heartbeats.jsonl`.
+    pub fn append_heartbeat_log(&self, entry: &serde_json::Value) -> Result<()> {
+        std::fs::create_dir_all(self.home_dir()).map_err(io_error("create", &self.home_dir()))?;
+        let path = self.heartbeat_log_path();
+        let mut line = serde_json::to_string(entry).unwrap_or_default();
+        line.push('\n');
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(io_error("write", &path))?;
+        file.write_all(line.as_bytes()).map_err(io_error("write", &path))
+    }
+
     /// The tool guide: the skill a Bot reads when it is about to open a
     /// ticket or look after a worker. It is written in two places because
     /// harnesses look for skills in different places — `.agents/skills` is
@@ -285,6 +347,7 @@ impl BotFiles {
             &self.memory_path(),
             format!("{MEMORY_HEADER}\n\n").as_bytes(),
         )?;
+        self.write_atomic(&self.heartbeat_path(), heartbeat_template().as_bytes())?;
         self.write_bot_guide()
     }
 
@@ -297,6 +360,7 @@ impl BotFiles {
         for path in [
             self.agent_guide_path(),
             self.worker_guide_path(),
+            self.heartbeat_path(),
             self.skill_path(),
             self.claude_skill_path(),
         ] {
@@ -322,6 +386,8 @@ impl BotFiles {
                 agent_guide_template()
             } else if path == self.worker_guide_path() {
                 worker_guide_template()
+            } else if path == self.heartbeat_path() {
+                heartbeat_template()
             } else {
                 bot_guide_template()
             };

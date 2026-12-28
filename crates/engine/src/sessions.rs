@@ -60,7 +60,12 @@ pub enum SteerOutcome {
     NotSteerable,
 }
 
-type PendingInputs = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<UserInputAnswer>>>>>;
+struct PendingInput {
+    answer: oneshot::Sender<Vec<UserInputAnswer>>,
+    questions: Vec<UserInputQuestion>,
+}
+
+type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
 
 /// A harness-native session id plus the cwd it was created under. Harness
 /// session stores are cwd-scoped (claude keys conversations by project
@@ -1187,6 +1192,30 @@ impl SessionsEngine {
     ///
     /// Used as a baseline before queuing a continuation: anything the worker
     /// journals after this point must be seen by the new watcher.
+    /// How many times the person explicitly stopped this chat (Stop /
+    /// interrupt). Engine nudges do not count, so a binder can tell a user
+    /// stop from an internal turn abort.
+    pub fn user_stop_count(&self, chat_id: &str) -> u64 {
+        self.inner.user_stop_count(chat_id)
+    }
+
+    /// Whether a queued user input is waiting to be taken by this chat's run.
+    pub fn queued_input(&self, chat_id: &str) -> bool {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .is_some_and(|handle| !lock(&handle.pending_inputs).is_empty())
+    }
+
+    /// The questions of the oldest live input request for this chat, if any.
+    pub fn pending_input_questions(&self, chat_id: &str) -> Option<Vec<UserInputQuestion>> {
+        lock(&self.inner.runs).get(chat_id).and_then(|handle| {
+            lock(&handle.pending_inputs)
+                .values()
+                .next()
+                .map(|entry| entry.questions.clone())
+        })
+    }
+
     pub fn journal_seq(&self, chat_id: &str) -> u64 {
         self.inner
             .journal
@@ -2018,7 +2047,13 @@ impl SessionsEngine {
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
-                lock(&pending).insert(request_id.clone(), answer_tx);
+                lock(&pending).insert(
+                    request_id.clone(),
+                    PendingInput {
+                        answer: answer_tx,
+                        questions: questions.clone(),
+                    },
+                );
                 let _ = engine_tx.send(AgentEvent::InputRequested {
                     request_id: request_id.clone(),
                     questions,
@@ -2463,6 +2498,48 @@ impl SessionsEngine {
         self.steer_at(chat_id, prompt, message_id, now_ms()).await
     }
 
+    /// An engine-originated steer (the bot supervisor's progress nudge): it
+    /// may stop an in-flight turn in place like a steer, but is never counted
+    /// as a person stopping the worker.
+    pub async fn engine_nudge(
+        &self,
+        chat_id: &str,
+        prompt: &str,
+    ) -> Result<SteerOutcome, EngineError> {
+        let from_another_chat = nia_proto::agent_messages::agent_message_sender(prompt).is_some();
+        if !from_another_chat
+            && self.steer_stops_tool(chat_id)
+            && self.stop_turn_keeping_runtime_as(chat_id, false).await
+        {
+            // same redelivery handling as steer_now
+            let earlier = lock(&self.inner.runs)
+                .get(chat_id)
+                .map(|h| std::mem::take(&mut *lock(&h.redeliver)))
+                .unwrap_or_default();
+            for steer in earlier {
+                let attachments = steer
+                    .request
+                    .as_ref()
+                    .map(|r| r.attachments.clone())
+                    .unwrap_or_default();
+                let outcome = self
+                    .steer_with(
+                        chat_id,
+                        &steer.prompt,
+                        attachments,
+                        Some(steer.message_id),
+                        now_ms(),
+                    )
+                    .await?;
+                if outcome != SteerOutcome::Accepted {
+                    tracing::warn!(chat = %chat_id, ?outcome, "an earlier steer didn't go again after the stop");
+                }
+            }
+        }
+        self.steer_with(chat_id, prompt, Vec::new(), None, now_ms())
+            .await
+    }
+
     pub(crate) async fn steer_at(
         &self,
         chat_id: &str,
@@ -2667,6 +2744,10 @@ impl SessionsEngine {
     /// to tearing the runtime down: false when the run can't stop in place
     /// or the stop doesn't settle, and the steer then waits its turn.
     async fn stop_turn_keeping_runtime(&self, chat_id: &str) -> bool {
+        self.stop_turn_keeping_runtime_as(chat_id, true).await
+    }
+
+    async fn stop_turn_keeping_runtime_as(&self, chat_id: &str, user_stop: bool) -> bool {
         use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         let target = lock(&self.inner.runs)
@@ -2688,7 +2769,7 @@ impl SessionsEngine {
             return false;
         }
         // The stopped turn is replaced, not crashed: never revived.
-        self.note_user_stop(chat_id);
+        self.note_stop(chat_id, user_stop);
         redeliver_on_stop.store(true, Release);
         turn.stop_turn();
         let deadline = tokio::time::Instant::now() + STOP_SETTLE;
@@ -2738,9 +2819,15 @@ impl SessionsEngine {
     /// ([`RunJournal::note_user_stop`]; cleared when the journal closes the
     /// turn, or the next turn starts).
     fn note_user_stop(&self, chat_id: &str) {
-        *lock(&self.inner.user_stops)
-            .entry(chat_id.to_string())
-            .or_default() += 1;
+        self.note_stop(chat_id, true);
+    }
+
+    fn note_stop(&self, chat_id: &str, user_stop: bool) {
+        if user_stop {
+            *lock(&self.inner.user_stops)
+                .entry(chat_id.to_string())
+                .or_default() += 1;
+        }
         let live = if let Some(run) = lock(&self.inner.runs).get(chat_id) {
             run.shutdown_cut
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -2780,7 +2867,7 @@ impl SessionsEngine {
             return Ok(false); // parked between turns: nothing to stop
         }
         // Unpark questions first: the stopped turn can never be answered.
-        let parked: Vec<_> = lock(&pending).drain().map(|(_, tx)| tx).collect();
+        let parked: Vec<_> = lock(&pending).drain().map(|(_, entry)| entry.answer).collect();
         for tx in parked {
             let _ = tx.send(Vec::new());
         }
@@ -2825,7 +2912,7 @@ impl SessionsEngine {
         // classified as an error instead of an interrupted turn.
         let _ = cancel.send(true);
         // Unpark questions before harness teardown, which can await them.
-        let parked: Vec<_> = lock(&pending).drain().map(|(_, tx)| tx).collect();
+        let parked: Vec<_> = lock(&pending).drain().map(|(_, entry)| entry.answer).collect();
         for tx in parked {
             let _ = tx.send(Vec::new());
         }
@@ -2871,10 +2958,10 @@ impl SessionsEngine {
         let Some((pending, engine_tx)) = target else {
             return Ok(false);
         };
-        let Some(resolver) = lock(&pending).remove(request_id) else {
+        let Some(entry) = lock(&pending).remove(request_id) else {
             return Ok(false);
         };
-        let _ = resolver.send(answers.clone());
+        let _ = entry.answer.send(answers.clone());
         let _ = engine_tx.send(AgentEvent::InputResolved {
             request_id: request_id.to_string(),
             answers: Some(answers),
@@ -9058,8 +9145,8 @@ async fn drive_run(
                         let resolver = lock(&inner.runs)
                             .get(&chat_id)
                             .and_then(|h| lock(&h.pending_inputs).remove(request_id));
-                        if let Some(tx) = resolver {
-                            let _ = tx.send(Vec::new());
+                        if let Some(entry) = resolver {
+                            let _ = entry.answer.send(Vec::new());
                         }
                         tracing::debug!(chat = %chat_id, "parked session: post-turn input request auto-declined");
                         continue;
@@ -9509,8 +9596,8 @@ async fn drive_run(
                     h.pending_inputs.clone()
                 });
             if let Some(pending) = pending {
-                for (_, tx) in lock(&pending).drain() {
-                    let _ = tx.send(Vec::new());
+                for (_, entry) in lock(&pending).drain() {
+                    let _ = entry.answer.send(Vec::new());
                 }
             }
             let message_status = match status {

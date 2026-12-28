@@ -102,14 +102,19 @@ async fn done_through_rpc_needs_a_result_and_keeps_it_across_a_restart() {
     assert!(ticket.get("result").is_none(), "{ticket}");
 
     // Put it in the worker's hands without a worker (the Bot is paused).
-    let running: Value = rpc
-        .call(
-            "UpdateTicket",
-            json!({ "ticketId": ticket_id, "status": "running" }),
+    // Running is derived state, so the RPC refuses to set it by hand; seed
+    // it through the ledger instead.
+    let running = core
+        .bot
+        .store()
+        .set_ticket_status(
+            &ticket_id,
+            nia_proto::bot::TicketStatus::Running,
+            None,
+            "owner",
         )
-        .await
         .unwrap();
-    assert_eq!(running["status"], "running");
+    assert_eq!(running.status, nia_proto::bot::TicketStatus::Running);
 
     // No result: done is refused, and the ticket does not move.
     let refused = rpc
@@ -120,11 +125,10 @@ async fn done_through_rpc_needs_a_result_and_keeps_it_across_a_restart() {
         .await;
     let error = refused.expect_err("done without a result must be refused");
     assert!(error.to_string().contains("needs a result"), "{error}");
-    let fetched: Value = rpc
-        .call("GetTicket", json!({ "ticketId": ticket_id }))
-        .await
-        .unwrap();
-    assert_eq!(fetched["ticket"]["status"], "running");
+    // The derived view has no worker session to follow, so it projects as
+    // queued; the ledger row itself was not moved by the refused call.
+    let stored = core.bot.store().ticket(&ticket_id).unwrap().unwrap();
+    assert_eq!(stored.status, nia_proto::bot::TicketStatus::Running);
 
     // With a result: done lands, with the result on the ticket.
     let done: Value = rpc
@@ -213,12 +217,15 @@ async fn the_completion_policy_travels_through_rpc() {
         .unwrap();
     let ticket_id = ticket["id"].as_str().unwrap().to_owned();
     assert_eq!(ticket["completionPolicy"], "command-pass", "{ticket}");
-    rpc.call(
-        "UpdateTicket",
-        json!({ "ticketId": ticket_id, "status": "running" }),
-    )
-    .await
-    .unwrap();
+    core.bot
+        .store()
+        .set_ticket_status(
+            &ticket_id,
+            nia_proto::bot::TicketStatus::Running,
+            None,
+            "owner",
+        )
+        .unwrap();
     let refused = rpc
         .call(
             "UpdateTicket",
@@ -261,12 +268,15 @@ async fn the_completion_policy_travels_through_rpc() {
         .await
         .unwrap();
     let ticket_id = ticket["id"].as_str().unwrap().to_owned();
-    rpc.call(
-        "UpdateTicket",
-        json!({ "ticketId": ticket_id, "status": "running" }),
-    )
-    .await
-    .unwrap();
+    core.bot
+        .store()
+        .set_ticket_status(
+            &ticket_id,
+            nia_proto::bot::TicketStatus::Running,
+            None,
+            "owner",
+        )
+        .unwrap();
     let refused = rpc
         .call(
             "UpdateTicket",
