@@ -122,22 +122,28 @@ pub(crate) fn pr_merged_locally(
     false
 }
 
+/// The repository to read Git history from: the ticket's worktree when it is
+/// still on disk, else the project space's checkout the worktree was cut from.
+/// Worktrees are cleaned once their dispatch is over, but the space checkout
+/// stays and shares the repository's branches and `origin/<base>` refs, so a
+/// cleaned worktree must not hide the merge commit from reconciliation.
+fn repo_root(worktree: Option<&str>, space: Option<&str>) -> Option<String> {
+    [worktree, space].into_iter().flatten().find_map(|path| {
+        let path = path.trim_end_matches('/');
+        (!path.is_empty() && Path::new(path).is_dir()).then(|| path.to_owned())
+    })
+}
+
 fn repo_root_for(deps: &BotDeps, ticket: &Ticket) -> Option<String> {
-    if let Some(worktree) = ticket.worktree.as_ref() {
-        let path = worktree.path.trim_end_matches('/');
-        if !path.is_empty() && Path::new(path).is_dir() {
-            return Some(path.to_owned());
-        }
-    }
-    if ticket.project.checkout == nia_proto::bot::CheckoutMode::Shared
-        && let Ok(Some(space)) = deps.workspace.space(&ticket.project.space_id)
-    {
-        let path = space.path.trim_end_matches('/');
-        if !path.is_empty() && Path::new(path).is_dir() {
-            return Some(path.to_owned());
-        }
-    }
-    None
+    let space = deps
+        .workspace
+        .space(&ticket.project.space_id)
+        .ok()
+        .flatten();
+    repo_root(
+        ticket.worktree.as_ref().map(|worktree| worktree.path.as_str()),
+        space.as_ref().map(|space| space.path.as_str()),
+    )
 }
 
 /// Whether the local repository proves `pull_request` was merged into the
@@ -631,6 +637,24 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn a_cleaned_worktree_falls_back_to_the_project_checkout() {
+        let space = tempfile::tempdir().unwrap();
+        let space_path = space.path().to_string_lossy().into_owned();
+        let gone = space.path().join("removed-worktree");
+        let gone_path = gone.to_string_lossy().into_owned();
+        assert_eq!(
+            repo_root(Some(&gone_path), Some(&space_path)).as_deref(),
+            Some(space_path.as_str())
+        );
+        // The worktree wins while it still exists.
+        assert_eq!(
+            repo_root(Some(&space_path), Some(&gone_path)).as_deref(),
+            Some(space_path.as_str())
+        );
+        assert_eq!(repo_root(Some(&gone_path), None), None);
     }
 
     #[test]
