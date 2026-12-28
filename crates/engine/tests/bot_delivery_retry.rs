@@ -349,6 +349,8 @@ async fn a_before_delivery_failure_continues_in_the_same_worker_and_closes() {
     assert!(prompts[0].starts_with("Issue："), "{}", prompts[0]);
     assert!(prompts[1].starts_with("[Issue 续作] "), "{}", prompts[1]);
     assert!(prompts[1].contains("missing changed files"), "{}", prompts[1]);
-    assert!(prompts[1].contains("不要新开会话、不要新开分支"), "{}", prompts[1]);
+    assert!(prompts[1].contains("下一步："), "{}", prompts[1]);
+    assert!(!prompts[1].contains("不要新开会话"), "{}", prompts[1]);
+    assert!(prompts[1].contains(&branch), "{}", prompts[1]);
     assert!(prompts[1].contains(&worktree_path), "{}", prompts[1]);
 }

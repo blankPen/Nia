@@ -235,42 +235,27 @@ pub fn task_packet(
 /// The worker's follow-up message after a failure that kept its session.
 ///
 /// This goes into the same worker chat, in the same worktree and on the same
-/// branch: the worker keeps its context and its edits, and is only told what
-/// went wrong (missing delivery evidence, an errored turn, a lost stream) and
-/// how to finish the same ticket.
+/// branch: the worker keeps its context and its edits, so the message only
+/// names where it is and what to do next. The standing rules (same session,
+/// only this worktree, no publishing, how to reply) live in `worker.md`,
+/// which the first packet already pointed the worker at; repeating them on
+/// every continuation made the follow-up read like a fresh dispatch.
 pub fn continuation_packet(ticket: &Ticket, reason: &str, cwd: &str) -> String {
     let branch = ticket
         .worktree
         .as_ref()
         .map(|worktree| worktree.branch.as_str())
         .unwrap_or(ticket.project.base_branch.as_str());
-    let mut out = String::new();
-    out.push_str(&format!("[Issue 续作] {} · {}\n", ticket.id, ticket.title));
-    out.push_str(&format!(
-        "[项目] {} · 分支 {} · 工作目录 `{}`\n",
-        ticket.project.alias, branch, cwd
-    ));
-    out.push_str(&format!(
-        "[原因] 上一轮没有完成交付：{}\n",
-        reason.trim()
-    ));
-    out.push_str(
-        "[要求] 这是同一个 worker 会话的续作：直接沿用已有上下文、worktree 和分支继续推进，\
-         不要新开会话、不要新开分支、不要换工作目录，也不要重做已经完成的部分。\n",
-    );
-    out.push_str(&format!(
-        "[补齐] 请针对上面的原因补齐缺失的部分后按原格式结束：{}\n",
-        delivery_hint(reason)
-    ));
-    out.push_str(
-        "[约束] 只改这个工作目录里的东西；不要动其它仓库、不要发布、不要改版本号。\
-         拿不准的时候停下来问，不要猜。\n",
-    );
-    out.push_str(
-        "[回报] 结束时的最终回复只写状态（完成 / 失败 / 需要人）加一两句简述；\
-         如果改了文件，说清改了哪些文件；如果创建了 PR，带上 PR 链接。\n",
-    );
-    out
+    let reason = reason.trim();
+    format!(
+        "[Issue 续作] {} · {}\n分支 {} · 工作目录 `{}`\n下一步：{}（上一轮未交付：{}）\n",
+        ticket.id,
+        ticket.title,
+        branch,
+        cwd,
+        delivery_hint(reason),
+        reason
+    )
 }
 
 /// What the worker should supply for one before-delivery failure reason.
@@ -541,9 +526,92 @@ mod tests {
         assert!(packet.contains("分支 nia/NIA-7-fix"), "{packet}");
         assert!(packet.contains("/tmp/wt/NIA-7"), "{packet}");
         assert!(packet.contains("missing changed files"), "{packet}");
-        assert!(packet.contains("不要新开会话、不要新开分支"), "{packet}");
+        assert!(packet.contains("下一步："), "{packet}");
         assert!(packet.contains("说清改了哪些文件"), "{packet}");
+        // The standing rules live in worker.md; the continuation is only the
+        // next step, not the four-part template repeated every round.
+        for boilerplate in [
+            "这是同一个 worker 会话的续作",
+            "不要新开会话",
+            "不要新开分支",
+            "不要换工作目录",
+            "[约束]",
+            "[回报]",
+            "[补齐]",
+        ] {
+            assert!(!packet.contains(boilerplate), "{boilerplate}: {packet}");
+        }
+        assert!(packet.lines().count() <= 3, "{packet}");
         let pr = continuation_packet(&ticket, "missing pull request", "/tmp/wt/NIA-7");
         assert!(pr.contains("带上 PR 链接"), "{pr}");
+        assert!(pr.starts_with("[Issue 续作] NIA-7 · 补齐交付"), "{pr}");
+    }
+
+    #[test]
+    fn first_dispatch_carries_the_rules_but_continuation_does_not_repeat_them() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files = BotFiles::new(dir.path());
+        files.create("管家").expect("create");
+        let ticket: Ticket = serde_json::from_value(serde_json::json!({
+            "id": "NIA-8",
+            "botId": "bot_test",
+            "number": 8,
+            "title": "继续修登录",
+            "status": "todo",
+            "project": { "spaceId": "s1", "alias": "nia", "baseBranch": "main" },
+            "worktree": { "path": "/tmp/wt/NIA-8", "branch": "nia/NIA-8-fix" },
+            "request": "修登录",
+            "createdAt": "2026-12-25T00:00:00Z",
+            "updatedAt": "2026-12-25T00:00:00Z",
+        }))
+        .expect("ticket");
+        let first = dispatch_packet(
+            &bot_at(),
+            &ticket,
+            &files,
+            "/tmp/wt/NIA-8",
+            "nia/NIA-8-fix",
+        );
+        // The first turn points at the workflow manual once, with full context.
+        assert!(first.contains("worker.md"), "{first}");
+        assert!(first.contains("[原话优先]"), "{first}");
+        assert!(first.contains("Issue：NIA-8"), "{first}");
+        let again = continuation_packet(&ticket, "missing worker summary", "/tmp/wt/NIA-8");
+        assert!(again.contains("分支 nia/NIA-8-fix"), "{again}");
+        assert!(again.contains("/tmp/wt/NIA-8"), "{again}");
+        assert!(again.contains("写清完成了什么"), "{again}");
+        assert!(!again.contains("worker.md"), "{again}");
+        assert!(!again.contains("[原话优先]"), "{again}");
+        assert!(again.len() < first.len() * 3 / 4, "first={first} continuation={again}");
+    }
+
+    #[test]
+    fn a_steer_interjection_is_the_users_words_not_a_continuation_packet() {
+        // bot_ticket_steer sends the verified user words through the ordinary
+        // agent message header; there is no packet template or worktree
+        // reminder, because the worker is live and already knows its context.
+        let words = "先把测试补上，别改别的";
+        let steer = nia_proto::agent_messages::agent_message("Nia (bot_1)", "bot_1", words);
+        let continuation = continuation_packet(
+            &serde_json::from_value(serde_json::json!({
+                "id": "NIA-9",
+                "botId": "bot_test",
+                "number": 9,
+                "title": "补测试",
+                "status": "todo",
+                "project": { "spaceId": "s1", "alias": "nia", "baseBranch": "main" },
+                "request": "补测试",
+                "createdAt": "2026-12-25T00:00:00Z",
+                "updatedAt": "2026-12-25T00:00:00Z",
+            }))
+            .expect("ticket"),
+            "missing acceptance evidence",
+            "/tmp/wt/NIA-9",
+        );
+        assert!(steer.ends_with(&format!("\n\n{words}")), "{steer}");
+        assert!(!steer.contains("[Issue 续作]"), "{steer}");
+        assert!(!steer.contains("下一步："), "{steer}");
+        assert!(continuation.contains("[Issue 续作]"), "{continuation}");
+        assert!(continuation.contains("下一步："), "{continuation}");
     }
 }
