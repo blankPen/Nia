@@ -68,6 +68,21 @@ test("a side chat's queue shows, and a row steers mid-turn", function()
 	expect(calls(app)).to_contain("queue:side-a:send:q1")
 end)
 
+test("a queued row that changes its chat's config offers Send now, and sends", function()
+	local app = open()
+	app:command("side_running")
+	app:command("side_queue_reconfigures")
+	app:frames(20)
+	app:click('.side-chat-tab >> role:button "Open Queued"')
+	app:frames(20)
+	app:hover(ROW)
+	app:frames(10)
+	expect(app:has('.side-chat-tab >> role:button "Steer"')).to_be(false)
+	app:click('.side-chat-tab >> role:button "Send now"')
+	app:frames(10)
+	expect(calls(app)).to_contain("queue:side-a:send:q1")
+end)
+
 -- A node's y in the tree, by its id (its first line), or nil.
 local function y_of_id(app: any, id: string): number?
 	return tonumber((app:tree("#" .. id):match("[^\n]+") or ""):match(" %-?%d+,(%-?%d+) "))
