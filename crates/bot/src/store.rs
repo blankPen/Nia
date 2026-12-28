@@ -70,6 +70,45 @@ pub const WORKTREE_PENDING_CLEANUP: &str = "pending_cleanup";
 /// A worktree that was cleaned.
 pub const WORKTREE_CLEANED: &str = "cleaned";
 
+/// The substance of one ask: title, brief and acceptance folded into a
+/// comparison key. A home turn's verbatim `request` is the same user message
+/// for every ticket that turn opens, so it cannot tell two distinct asks
+/// apart. Tickets in the same turn are the same ticket only when this key
+/// matches; a retry that sends the same ask still matches.
+pub fn ticket_intent(title: &str, brief: &str, done_means: &str) -> String {
+    fn fold(text: &str) -> String {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    }
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in [title, brief, done_means] {
+        hasher.update(fold(part).as_bytes());
+        hasher.update([0u8]);
+    }
+    let digest = hasher.finalize();
+    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+fn new_ticket_intent(new: &NewTicket) -> String {
+    ticket_intent(&new.title, &new.brief, &new.done_means)
+}
+
+fn ticket_row_intent(ticket: &Ticket) -> String {
+    ticket_intent(&ticket.title, &ticket.brief, &ticket.done_means)
+}
+
+/// The home-turn trigger context. `prefix` spans every trigger fired by one
+/// source; `legacy_event_id` is the bare `message_id` key rows written before
+/// tickets were scoped by intent.
+struct HomeTurn<'a> {
+    prefix: &'a str,
+    legacy_event_id: &'a str,
+    intent: String,
+}
+
 /// A retry receives the original receipt, even if its ticket has since closed.
 #[derive(Debug)]
 pub struct TicketReceipt {
@@ -371,18 +410,30 @@ impl BotStore {
 
     /// Fast path for a retried tool call. Recheck under the writer lock
     /// in open_once, since another request can race this read.
+    ///
+    /// Only the same ask (same intent) is a retry: one user message may
+    /// carry several distinct asks, and each opens its own ticket.
     pub fn ticket_for_turn(
         &self,
         bot_id: &str,
         source: &str,
         message_id: &str,
+        intent: &str,
     ) -> Result<Option<Ticket>> {
-        self.ticket_for_trigger(bot_id, &format!("home:{source}:{message_id}"))
+        let legacy = format!("home:{source}:{message_id}");
+        if let Some(ticket) = self.ticket_for_trigger(bot_id, &format!("{legacy}#{intent}"))? {
+            return Ok(Some(ticket));
+        }
+        Ok(self
+            .ticket_for_trigger(bot_id, &legacy)?
+            .filter(|ticket| ticket_row_intent(ticket) == intent))
     }
 
-    /// One authoritative home message opens at most one ticket. A second
-    /// message from the same source can also be an accidental double-send.
-    /// Record both triggers, so replay stays idempotent past the short window.
+    /// One authoritative home message opens one ticket per distinct ask. A
+    /// retry of the same ask (same title, brief and acceptance) returns the
+    /// original receipt; another ask quoted from the same message opens its
+    /// own ticket. A second message from the same source within the short
+    /// window is still treated as a double-send when the ask matches.
     pub fn create_ticket_for_turn(
         &self,
         source: &str,
@@ -390,15 +441,26 @@ impl BotStore {
         new: &NewTicket,
     ) -> Result<TicketReceipt> {
         let prefix = format!("home:{source}:");
-        self.open_once(&format!("{prefix}{message_id}"), new, Some(&prefix))
+        let legacy_event_id = format!("{prefix}{message_id}");
+        let intent = new_ticket_intent(new);
+        let event_id = format!("{legacy_event_id}#{intent}");
+        let home = HomeTurn {
+            prefix: &prefix,
+            legacy_event_id: &legacy_event_id,
+            intent,
+        };
+        self.open_once(&event_id, new, Some(&home))
     }
 
     fn open_once(
         &self,
         event_id: &str,
         new: &NewTicket,
-        home_prefix: Option<&str>,
+        home: Option<&HomeTurn>,
     ) -> Result<TicketReceipt> {
+        let intent = home
+            .map(|turn| turn.intent.clone())
+            .unwrap_or_else(|| new_ticket_intent(new));
         self.with(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let existing = tx
@@ -415,26 +477,52 @@ impl BotStore {
                     reused: true,
                 });
             }
+            if let Some(turn) = home {
+                // Rows recorded before triggers were intent-scoped carry the
+                // bare message id. Only the same ask is a retry of them.
+                let legacy = tx
+                    .query_row(
+                        "SELECT t.* FROM bot_triggers g JOIN tickets t ON t.id = g.ticket_id
+                     WHERE g.bot_id = ?1 AND g.event_id = ?2 AND t.bot_id = g.bot_id",
+                        params![new.bot_id, turn.legacy_event_id],
+                        read_ticket_row,
+                    )
+                    .optional()?;
+                if let Some(ticket) =
+                    legacy.filter(|ticket| ticket_row_intent(ticket) == intent)
+                {
+                    return Ok(TicketReceipt {
+                        ticket,
+                        reused: true,
+                    });
+                }
+            }
 
             let now = Utc::now().timestamp();
-            let duplicate = if let Some(prefix) = home_prefix {
-                tx.query_row(
+            let duplicate = if let Some(turn) = home {
+                let mut statement = tx.prepare(
                     "SELECT t.* FROM tickets t
                      WHERE t.bot_id = ?1 AND t.space_id = ?2 AND t.request = ?3
                        AND t.status IN ('todo','running','waiting') AND t.created_at >= ?4
                        AND EXISTS (SELECT 1 FROM bot_triggers g WHERE g.ticket_id = t.id
                                    AND g.bot_id = t.bot_id AND instr(g.event_id, ?5) = 1)
-                     ORDER BY t.number DESC LIMIT 1",
-                    params![
-                        new.bot_id,
-                        new.project.space_id,
-                        new.request,
-                        now - 30,
-                        prefix
-                    ],
-                    read_ticket_row,
-                )
-                .optional()?
+                     ORDER BY t.number DESC",
+                )?;
+                let candidates = statement
+                    .query_map(
+                        params![
+                            new.bot_id,
+                            new.project.space_id,
+                            new.request,
+                            now - 30,
+                            turn.prefix
+                        ],
+                        read_ticket_row,
+                    )?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                candidates
+                    .into_iter()
+                    .find(|ticket| ticket_row_intent(ticket) == intent)
             } else {
                 None
             };
@@ -2700,22 +2788,52 @@ mod tests {
     }
 
     #[test]
-    fn home_dispatch_reuses_whole_words_and_records_both_triggers() {
+    fn home_dispatch_separates_distinct_asks_and_reuses_retries() {
         let store = store();
+        // One user message ("please") can carry two distinct asks. The title,
+        // brief and acceptance tell them apart even though the quoted request
+        // text is the same for both.
         let first = store
             .create_ticket_for_turn("home", "1", &ticket("a"))
             .unwrap();
+        let mut second_ask = ticket("another title");
+        second_ask.brief = "a different brief".into();
         let second = store
-            .create_ticket_for_turn("home", "2", &ticket("another title"))
+            .create_ticket_for_turn("home", "1", &second_ask)
             .unwrap();
-        assert!(!first.reused && second.reused);
-        assert_eq!(first.ticket.id, second.ticket.id);
+        assert!(!first.reused && !second.reused);
+        assert_ne!(first.ticket.id, second.ticket.id);
+
+        // Retrying the same ask (even with folded whitespace/case) returns
+        // the original receipt.
+        let retry = store
+            .create_ticket_for_turn("home", "1", &second_ask)
+            .unwrap();
+        assert!(retry.reused);
+        assert_eq!(retry.ticket.id, second.ticket.id);
+        let mut reshaped = second_ask.clone();
+        reshaped.title = "  Another   TITLE ".into();
+        reshaped.done_means = " TESTS  pass".into();
+        let retry = store
+            .create_ticket_for_turn("home", "1", &reshaped)
+            .unwrap();
+        assert!(retry.reused);
+        assert_eq!(retry.ticket.id, second.ticket.id);
+
+        // A second message from the same source in the short window is still
+        // an accidental double-send when the ask matches.
+        let double = store
+            .create_ticket_for_turn("home", "2", &ticket("a"))
+            .unwrap();
+        assert!(double.reused);
+        assert_eq!(double.ticket.id, first.ticket.id);
+
         store
             .set_ticket_status(&first.ticket.id, TicketStatus::Cancelled, None, "owner")
             .unwrap();
         for id in ["1", "2"] {
             let replay = store
-                .create_ticket_for_turn("home", id, &ticket("replay"))
+                .create_ticket_for_turn("home", id, &ticket("a"))
                 .unwrap();
             assert!(replay.reused);
             assert_eq!(replay.ticket.status, TicketStatus::Cancelled);
@@ -2748,11 +2866,40 @@ mod tests {
                 .reused
         );
         assert_eq!(store.task_board("bot_2").unwrap().tickets.len(), 1);
-        assert_eq!(store.task_board("bot_1").unwrap().tickets.len(), 4);
+        assert_eq!(store.task_board("bot_1").unwrap().tickets.len(), 5);
     }
 
     #[test]
-    fn concurrent_retries_open_once_and_expired_words_can_be_dispatched_again() {
+    fn legacy_turn_trigger_reuses_only_the_same_ask() {
+        let store = store();
+        let first = store
+            .create_ticket_for_turn("home", "1", &ticket("a"))
+            .unwrap();
+        // Rewrite the trigger into the pre-intent shape: bare message id.
+        store
+            .with(|db| {
+                let intent = ticket_intent("a", "do it", "tests pass");
+                db.execute(
+                    "UPDATE bot_triggers SET event_id = ?1 WHERE event_id = ?2",
+                    params!["home:home:1", format!("home:home:1#{intent}")],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let replay = store
+            .create_ticket_for_turn("home", "1", &ticket("a"))
+            .unwrap();
+        assert!(replay.reused);
+        assert_eq!(replay.ticket.id, first.ticket.id);
+        let other = store
+            .create_ticket_for_turn("home", "1", &ticket("different ask"))
+            .unwrap();
+        assert!(!other.reused);
+        assert_ne!(other.ticket.id, first.ticket.id);
+    }
+
+    #[test]
+    fn concurrent_retries_open_once_and_replays_stay_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ledger");
         let first = BotStore::open(&path).unwrap();
@@ -2761,7 +2908,7 @@ mod tests {
         let send = |store: &BotStore, id| {
             gate.wait();
             store
-                .create_ticket_for_turn("home", id, &ticket(id))
+                .create_ticket_for_turn("home", id, &ticket("same ask"))
                 .unwrap()
         };
         let (a, b) = std::thread::scope(|scope| {
@@ -2782,7 +2929,7 @@ mod tests {
         let store = BotStore::open(&path).unwrap();
         assert!(
             store
-                .create_ticket_for_turn("home", "a", &ticket("retry"))
+                .create_ticket_for_turn("home", "a", &ticket("same ask"))
                 .unwrap()
                 .reused
         );

@@ -119,11 +119,52 @@ async fn a_bots_tools_are_for_its_own_agent() {
     let ticket_id = ticket["id"].as_str().expect("a ticket").to_owned();
     assert_eq!(ticket["request"], words);
     assert_eq!(ticket["reused"], false);
-    let mut retry = create(words);
+    let mut retry = json!({
+        "botId": id,
+        "title": "Keep the relay's tests green",
+        "brief": "The relay's test suite fails on a lost row.",
+        "doneMeans": "node --test passes.",
+        "request": words,
+    });
     retry["project"] = "wrong-repository".into();
     let replay: Value = agent.call("CreateTicket", retry).await.unwrap();
     assert_eq!(replay["id"], ticket_id);
+    assert_eq!(replay["request"], words);
     assert_eq!(replay["reused"], true);
+
+    // Two distinct asks quoted from the same user message each get their own
+    // ticket instead of the second one collapsing into the first.
+    let first_ask: Value = agent
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "Fix cargo lock contention",
+                "request": "relay's tests",
+                "brief": "Parallel workers block on the cargo target lock.",
+                "doneMeans": "Two workers verify at once.",
+            }),
+        )
+        .await
+        .unwrap();
+    let second_ask: Value = agent
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "Hide placeholder pull request links",
+                "request": "relay's tests",
+                "brief": "The result must not show the placeholder PR URL.",
+                "doneMeans": "No placeholder pull request in result.",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first_ask["reused"], false);
+    assert_eq!(second_ask["reused"], false);
+    assert_ne!(first_ask["id"], second_ask["id"]);
+    assert_eq!(first_ask["request"], words);
+    assert_eq!(second_ask["request"], words);
     let verified: Value = agent
         .call(
             "GetTicket",
