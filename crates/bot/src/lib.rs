@@ -21,14 +21,16 @@ pub mod files;
 pub mod ids;
 pub mod model;
 pub mod memory;
+pub mod memory_index;
 pub mod state;
 pub mod store;
 
-pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelUser,
+pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelReplyRoute, ChannelUser,
     InboundEvent, OutboxItem, OutboundCard, OutboundChoice, OutboundContent,
     OutboundMessage, ReplyTarget};
 pub use delivery::{DeliveryEvent, DeliveryRecord, DeliveryStage};
-pub use memory::{MemoryCandidate, MemoryKind, MemoryReview};
+pub use memory::{MemoryCandidate, MemoryKind, MemoryMeta, MemoryReview, TaskSummaryRecord};
+pub use memory_index::{IndexedMemory, MemoryIndex, RecalledMemory, RecallMeta, RecallOptions, estimate_tokens as estimate_memory_tokens, memory_id, render_recalled, tokenize};
 
 pub use completion::{check_completion, is_human_actor};
 pub use files::{
@@ -36,13 +38,13 @@ pub use files::{
     soul_template, worker_guide_template,
 };
 pub use ids::{
-    branch_slug, folder_slug, new_bot_id, new_ulid, ticket_id, title_slug, unique_folder_slug,
+    branch_slug, folder_slug, new_bot_id, new_ulid, task_id, ticket_id, title_slug, unique_folder_slug,
 };
 pub use model::{
-    Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,
-    ProjectBinding, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus,
-    TicketSummary, WorktreeRef, WorkerSnapshot, DEFAULT_MAX_CONCURRENT_TICKETS,
-    MAX_CONCURRENT_TICKETS_LIMIT,
+    Bot, BotPolicy, BotSummary, BotTask, BotTaskStatus, BotTaskSummary, CheckoutMode, InboxItem,
+    Need, NeedKind, NewBotTask, NewTicket, ProjectBinding, Ticket, TicketCompletionPolicy,
+    TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef, WorkerSnapshot,
+    DEFAULT_MAX_CONCURRENT_TICKETS, MAX_CONCURRENT_TICKETS_LIMIT,
 };
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
 pub use store::{

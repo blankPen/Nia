@@ -14,7 +14,7 @@ end
 test("bots: the groups run down one column", function()
 	local app = open_tab()
 	local tree = app:tree()
-	expect(tree).to_contain("Agent")
+	expect(tree).to_contain("Frontdesk & worker")
 	expect(tree).to_contain("Channels & notifications")
 	expect(tree).to_contain("Items")
 	expect(tree).to_contain("Soul & memory")
@@ -22,26 +22,23 @@ test("bots: the groups run down one column", function()
 	expect(tree).to_contain("Automatic execution")
 end)
 
-test("bots: the agent's own rows say what it thinks with", function()
+test("bots: the agent's own rows show the native frontdesk and ticket worker", function()
 	local app = open_tab()
 	local tree = app:tree()
-	expect(tree).to_contain("Claude Code")
-	expect(tree).to_contain("Same as the chat")
+	expect(tree).to_contain("Anthropic · claude-sonnet-4-5")
+	expect(tree).to_contain("Bot's default agent")
 	expect(tree).to_contain("This Mac")
 	expect(tree).to_contain("Automatic execution")
+	expect(app:has('text "Slim Claude Code"')).to_be(false)
+	expect(app:has('text "Switch-chat prompt at"')).to_be(false)
 end)
 
-test("bots: local chat and worker models save independently", function()
+test("bots: ticket worker models save without touching the frontdesk", function()
 	local app = open_tab()
-	app:click('role:button "Model settings"')
+	app:click('role:button "Worker settings"')
 	app:frames(10)
-	expect(app:tree()).to_contain("Slim Claude Code")
-	expect(app:state("bots_tab_slim")).to_be(false)
-	app:fill('role:textbox "Chat model"', "haiku")
-	app:click('role:button "Reasoning"')
-	app:frames(10)
-	app:click("#select-option-2")
-	app:frames(10)
+	expect(app:tree()).to_contain("Issue worker")
+	expect(app:has('text "Slim Claude Code"')).to_be(false)
 	app:click('role:button "Worker agent"')
 	app:frames(10)
 	app:click("#select-option-5")
@@ -50,12 +47,12 @@ test("bots: local chat and worker models save independently", function()
 	app:click('role:dialog >> role:button "Save"')
 	app:frames(10)
 	local saved = app:state("fixture_saved_runtime")
-	expect(saved.model).to_be("haiku")
-	expect(saved.policy.runtime.reasoning).to_be("low")
 	expect(saved.policy.runtime.worker.harness).to_be("pi")
 	expect(saved.policy.runtime.worker.model).to_be("provider/deep")
-	expect(saved.policy.runtime.slimClaude).to_be(false)
-	app:click('role:button "Model settings"')
+	expect(saved.policy.runtime.frontdesk.kind).to_be("native")
+	expect(saved.harness).to_be_nil()
+	expect(saved.model).to_be_nil()
+	app:click('role:button "Worker settings"')
 	app:frames(10)
 	expect(app:state("bots_tab_worker_model")).to_be("provider/deep")
 	app:click('role:button "Worker agent"')
@@ -71,7 +68,7 @@ end)
 test("bots: the ticket and memory rows are there", function()
 	local app = open_tab()
 	local tree = app:tree()
-	expect(tree).to_contain("Tickets at once")
+	expect(tree).to_contain("Issues at once")
 	expect(tree).to_contain("12 lines in 2 files")
 end)
 
@@ -96,6 +93,88 @@ test("bots: a channel can be configured from settings", function()
 	expect(saved[1].conversationId).to_be("oc_demo")
 	expect(saved[1].appId).to_be("cli_demo")
 	expect(saved[1].appSecret).to_be("secret_demo")
+end)
+
+test("bots: editing shows stored defaults and keeps the channel paused", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1600)
+	app:frames(30)
+	local stored = {
+		{
+			id = "feishu-direct",
+			botId = "bot_01",
+			channel = "feishu",
+			tenantId = "",
+			conversationId = "oc_team",
+			appId = "cli_saved",
+			credentialsConfigured = true,
+			mode = "all",
+			enabled = false,
+			allowedUsers = { "ou_1", "ou_2" },
+			adminUsers = { "ou_admin" },
+			defaultProject = "relay",
+			defaultBranch = "release",
+			notifyProgress = false,
+			notifyDelivery = true,
+		},
+	}
+	app:set_state("fixture_saved_channels", stored)
+	app:set_state("bots_tab_channels", stored)
+	app:frames(20)
+	expect(app:tree()).to_contain("Disabled")
+	app:click('role:button "Edit channel"')
+	app:frames(20)
+	expect(app:state("bots_tab_channel_project")).to_be("relay")
+	expect(app:state("bots_tab_channel_branch")).to_be("release")
+	expect(app:state("bots_tab_channel_users")).to_be("ou_1, ou_2")
+	expect(app:state("bots_tab_channel_admins")).to_be("ou_admin")
+	expect(app:state("bots_tab_channel_progress")).to_be(false)
+	expect(app:tree()).to_contain("Admin users")
+	app:click('role:dialog >> role:button "Save"')
+	app:frames(20)
+	local saved = app:state("fixture_saved_channels")
+	expect(saved[1].enabled).to_be(false)
+	expect(saved[1].defaultProject).to_be("relay")
+	expect(saved[1].defaultBranch).to_be("release")
+	expect(saved[1].adminUsers[1]).to_be("ou_admin")
+	expect(app:error()).to_be_nil()
+end)
+
+test("bots: a channel can be disabled, enabled, and deleted", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1600)
+	app:frames(30)
+	local stored = {
+		{
+			id = "feishu-direct",
+			botId = "bot_01",
+			channel = "feishu",
+			conversationId = "",
+			appId = "cli_saved",
+			credentialsConfigured = true,
+			mode = "mention",
+			enabled = true,
+			allowedUsers = {},
+			adminUsers = {},
+			notifyProgress = true,
+			notifyDelivery = true,
+		},
+	}
+	app:set_state("fixture_saved_channels", stored)
+	app:set_state("bots_tab_channels", stored)
+	app:frames(20)
+	app:click('role:button "Disable"')
+	app:frames(20)
+	expect(app:state("fixture_saved_channels")[1].enabled).to_be(false)
+	expect(app:tree()).to_contain("Disabled")
+	app:click('role:button "Enable"')
+	app:frames(20)
+	expect(app:state("fixture_saved_channels")[1].enabled).to_be(true)
+	app:click('role:button "Delete channel"')
+	app:frames(20)
+	expect(#app:state("fixture_saved_channels")).to_be(0)
+	expect(app:tree()).to_contain("No channels connected")
+	expect(app:error()).to_be_nil()
 end)
 
 test("bots: taking it away is at the bottom", function()
@@ -154,10 +233,10 @@ test("bots: at its least width the card and its rows hold", function()
 
 	-- (Each row's control is on its name's line — nothing folded under it.)
 	for _, row in ipairs {
-		{ 'button "Agent"', 'text "Agent"', 430 },
+		{ 'button "Configure"', 'text "Frontdesk"', 430 },
+		{ 'button "Worker settings"', 'text "Issue worker"', 480 },
 		{ 'button "Permission"', 'text "Permission"', 300 },
-		{ 'button "Tickets at once"', 'text "Tickets at once"', 500 },
-		{ 'button "Open tickets kept"', 'text "Open tickets kept"', 560 },
+		{ 'button "Issues at once"', 'text "Issues at once"', 500 },
 	} do
 		local control_x, control_y, control_w, _ = place(app, row[1], row[3])
 		local _, said_y, _, said_h = place(app, row[2], row[3])
@@ -187,8 +266,8 @@ test("bots: a row's line under its name keeps out of its control's way", functio
 	app:frames(30)
 
 	for _, row in ipairs {
-		{ 'button "Tickets at once"', "How many tickets it may run together", 500 },
-		{ 'button "Open tickets kept"', "How many tickets may sit open", 560 },
+		{ 'button "Issues at once"', "How many issues it may run together", 500 },
+		{ 'button "Configure"', "Anthropic · claude-sonnet-4-5", 430 },
 	} do
 		local control_x = place(app, row[1], row[3])
 		local said_x, _, said_w, said_h = place(app, row[2], row[3])
@@ -288,4 +367,77 @@ test("bots: a project's base branch can be typed by hand", function()
 	app:frames(30)
 	local saved = app:state("fixture_saved_projects")
 	expect(saved[1].baseBranch).to_be("release")
+end)
+
+test("bots: native frontdesk picks a locally detected provider", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1700)
+	app:frames(30)
+	app:click('role:button "Configure"')
+	app:frames(20)
+	expect(app:tree()).to_contain("Native frontdesk")
+	expect(app:tree()).to_contain("Claude Code (settings.json)")
+	expect(app:tree()).to_contain("key ••••1234")
+	expect(app:tree()).to_contain("Magpie gateway")
+	expect(app:tree()).to_contain("no key")
+	app:click('role:dialog >> role:button "Use"[1]')
+	app:frames(20)
+	local applied = app:state("fixture_saved_native")
+	expect(applied.candidateId).to_be("prov_aaaa1111")
+	expect(applied.frontdesk.kind).to_be("native")
+	expect(applied.frontdesk.provider).to_be("anthropic")
+	expect(applied.frontdesk.model).to_be("claude-sonnet-4-5")
+	expect(applied.frontdesk.credential).to_be("frontdesk-aaaa1111")
+	expect(app:tree()).to_contain("Anthropic · claude-sonnet-4-5")
+	expect(app:error()).to_be_nil()
+end)
+
+test("bots: native frontdesk usage and cost are shown", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1700)
+	app:frames(30)
+	app:click('role:button "View usage"')
+	app:frames(20)
+	local tree = app:tree()
+	expect(tree).to_contain("Usage & cost")
+	expect(tree).to_contain("claude-sonnet-4-5")
+	expect(tree).to_contain("P50 420ms · P95 760ms")
+	expect(tree).to_contain("Some models have no local price")
+	expect(app:error()).to_be_nil()
+end)
+
+test("bots: report policy controls are configurable", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1700)
+	app:frames(30)
+	app:click('role:button "Reports"')
+	app:frames(20)
+	local tree = app:tree()
+	expect(tree).to_contain("Silent progress")
+	expect(tree).to_contain("Wake when done")
+	expect(tree).to_contain("Merge window")
+	expect(app:error()).to_be_nil()
+end)
+
+test("bots: memory can be reviewed, consolidated, and forgotten", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1700)
+	app:frames(30)
+	app:click('role:button "Manage"')
+	app:frames(20)
+	local tree = app:tree()
+	expect(tree).to_contain("Run cargo test")
+	expect(tree).to_contain("Pending candidates")
+	expect(tree).to_contain("Fix tests")
+	expect(app:error()).to_be_nil()
+	app:click('role:dialog >> role:button "Accept"')
+	app:frames(20)
+	expect(app:error()).to_be_nil()
+	app:click('role:dialog >> role:button "Consolidate now"')
+	app:frames(20)
+	expect(app:tree()).to_contain("Archived 1 duplicates")
+	app:click('role:dialog >> role:button "Forget"[1]')
+	app:frames(20)
+	expect(#app:state("fixture_saved_memory")).to_be(1)
+	expect(app:error()).to_be_nil()
 end)

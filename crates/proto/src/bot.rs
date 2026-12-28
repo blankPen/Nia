@@ -243,6 +243,52 @@ pub struct ProjectBinding {
 
 /// Optional overrides. Old bots keep the full home agent and use its
 /// harness/model with the provider's default effort for new tickets.
+/// 原生前台的模型供应商。`OpenAiCompat` 覆盖 OpenRouter、DeepSeek 等
+/// OpenAI 兼容端点；`Local` 用于本地 Ollama / llama.cpp 等免 key 端点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NativeProvider {
+    Anthropic,
+    OpenAi,
+    OpenAiCompat,
+    Local,
+}
+
+fn default_native_rounds() -> u8 {
+    4
+}
+
+/// 驱动 Bot 主会话的运行时。缺省（`None`）走 `Harness`，旧 Bot 行为不变。
+///
+/// `Harness` 复用本机安装的编码代理（精简模式由 `slim_claude` 控制）；
+/// `Native` 由引擎内的轻量 Agent Loop 直接调用模型 API。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum FrontDeskRuntime {
+    /// 复用本地编码代理，可选精简前台模式。
+    Harness,
+    /// 原生前台：引擎自己跑 Agent Loop，直接调模型 API。
+    Native {
+        provider: NativeProvider,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<ReasoningLevel>,
+        /// 凭据槽位的名字，不是密钥本身；密钥存在本机 0600 存储里。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        #[serde(default = "default_native_rounds")]
+        max_rounds: u8,
+    },
+}
+
+impl FrontDeskRuntime {
+    pub fn is_native(&self) -> bool {
+        matches!(self, FrontDeskRuntime::Native { .. })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BotRuntime {
@@ -251,6 +297,9 @@ pub struct BotRuntime {
     pub reasoning: Option<ReasoningLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker: Option<BotWorkerConfig>,
+    /// 前台运行时；省略表示维持原行为（harness + slim_claude 开关）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontdesk: Option<FrontDeskRuntime>,
 }
 
 impl BotRuntime {
@@ -270,12 +319,50 @@ pub struct BotWorkerConfig {
     pub reasoning: Option<ReasoningLevel>,
 }
 
+/// Issue 事件如何回到主会话与渠道。开工/普通进度默认静默（只更新任务板与
+/// 快照，不唤醒模型）；完成、失败、等待各自由开关决定是否触发事件回合，
+/// 同一 Issue 在合并窗口内的重复同类事件只发一次。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReportPolicy {
+    /// 开工与普通进度只静默更新任务板，不唤醒前台模型。
+    pub silent_progress: bool,
+    /// Issue 完成时唤醒事件回合。
+    pub wake_on_done: bool,
+    /// Issue 失败时唤醒事件回合。
+    pub wake_on_failure: bool,
+    /// Issue 等待用户决策时唤醒事件回合。
+    pub wake_on_waiting: bool,
+    /// 同一 Issue 重复事件的合并/节流窗口（毫秒）。
+    pub merge_window_ms: u64,
+}
+
+impl ReportPolicy {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+impl Default for ReportPolicy {
+    fn default() -> Self {
+        Self {
+            silent_progress: true,
+            wake_on_done: true,
+            wake_on_failure: true,
+            wake_on_waiting: true,
+            merge_window_ms: 800,
+        }
+    }
+}
+
 /// A Bot's limits and permissions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotPolicy {
     #[serde(default, skip_serializing_if = "BotRuntime::is_default")]
     pub runtime: BotRuntime,
+    #[serde(default, skip_serializing_if = "ReportPolicy::is_default")]
+    pub report_policy: ReportPolicy,
     #[serde(default = "default_max_concurrent_tickets")]
     pub max_concurrent_tickets: u8,
     #[serde(default)]
@@ -301,6 +388,7 @@ impl Default for BotPolicy {
     fn default() -> Self {
         BotPolicy {
             runtime: BotRuntime::default(),
+            report_policy: ReportPolicy::default(),
             max_concurrent_tickets: DEFAULT_MAX_CONCURRENT_TICKETS,
             access: AccessMode::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
@@ -528,6 +616,101 @@ pub struct Ticket {
     pub archived: bool,
 }
 
+/// Where a background task is in its life.
+///
+/// A background task is not a ticket: it has no project board card, no
+/// worker lease and no completion policy. It is a single chat the Bot starts
+/// on its own and reports back when it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BotTaskStatus {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl BotTaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BotTaskStatus::Running => "running",
+            BotTaskStatus::Done => "done",
+            BotTaskStatus::Failed => "failed",
+            BotTaskStatus::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(BotTaskStatus::Running),
+            "done" => Some(BotTaskStatus::Done),
+            "failed" => Some(BotTaskStatus::Failed),
+            "cancelled" => Some(BotTaskStatus::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub fn is_running(self) -> bool {
+        self == BotTaskStatus::Running
+    }
+
+    pub fn is_closed(self) -> bool {
+        !self.is_running()
+    }
+}
+
+/// A Bot's background task (a subagent-like long task that is not a ticket).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTask {
+    /// `bg-<number>`.
+    pub id: String,
+    pub bot_id: String,
+    pub number: u32,
+    pub title: String,
+    /// The standalone instruction the background agent was given.
+    #[serde(default)]
+    pub prompt: String,
+    /// The person's original words that asked for it.
+    #[serde(default)]
+    pub request: String,
+    /// Project alias when the task was given a project folder to work in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub status: BotTaskStatus,
+    /// The chat the background agent runs in, so the person can open it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// The agent's final conclusion once it finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// The short form the background-tasks tab and the Bot board show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTaskSummary {
+    pub id: String,
+    pub bot_id: String,
+    pub number: u32,
+    pub title: String,
+    pub status: BotTaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// A short excerpt of the result (or the failure reason).
+    #[serde(default)]
+    pub result_summary: String,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// One entry of a ticket's audit trail. Who moved the ticket where, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -556,6 +739,14 @@ pub struct TicketSummary {
     pub alias: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub need_kind: Option<NeedKind>,
+    /// What a waiting ticket is waiting on, in the person's words. Present
+    /// even when there is no worker chat to open (a ticket that never got
+    /// dispatched still says why it is stuck).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need_note: Option<String>,
+    /// The pull request the ticket's worker opened, when one is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<String>,
     /// The worker chat running it, while one is (the sidebar groups it
     /// under its Bot).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -641,6 +832,56 @@ mod tests {
         assert_eq!(value["projects"][0]["baseBranch"], "main");
         assert_eq!(value["projects"][0]["checkout"], "worktree");
         assert_eq!(value["policy"]["maxConcurrentTickets"], 5);
+    }
+
+    #[test]
+    fn old_runtime_json_without_frontdesk_keeps_harness_default() {
+        let runtime: BotRuntime = serde_json::from_str("{\"slimClaude\":true}").unwrap();
+        assert!(runtime.slim_claude);
+        assert!(runtime.frontdesk.is_none());
+        let value = serde_json::to_value(&runtime).unwrap();
+        assert!(value.get("frontdesk").is_none());
+    }
+
+    #[test]
+    fn native_frontdesk_round_trips_and_uses_camel_case() {
+        let runtime = BotRuntime {
+            frontdesk: Some(FrontDeskRuntime::Native {
+                provider: NativeProvider::OpenAiCompat,
+                model: "gpt-fast".into(),
+                base_url: Some("https://example.test/v1".into()),
+                reasoning: Some(ReasoningLevel::Low),
+                credential: Some("frontdesk".into()),
+                max_rounds: 4,
+            }),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&runtime).unwrap();
+        assert_eq!(value["frontdesk"]["kind"], "native");
+        assert_eq!(value["frontdesk"]["provider"], "openAiCompat");
+        assert_eq!(value["frontdesk"]["model"], "gpt-fast");
+        assert_eq!(value["frontdesk"]["baseUrl"], "https://example.test/v1");
+        assert_eq!(value["frontdesk"]["maxRounds"], 4);
+        let back: BotRuntime = serde_json::from_value(value).unwrap();
+        assert_eq!(back, runtime);
+        assert!(back.frontdesk.as_ref().unwrap().is_native());
+
+        let harness: FrontDeskRuntime = serde_json::from_str("{\"kind\":\"harness\"}").unwrap();
+        assert!(!harness.is_native());
+    }
+
+    #[test]
+    fn native_frontdesk_defaults_max_rounds_to_four() {
+        let runtime: FrontDeskRuntime =
+            serde_json::from_str("{\"kind\":\"native\",\"provider\":\"anthropic\",\"model\":\"claude-fast\"}")
+                .unwrap();
+        match runtime {
+            FrontDeskRuntime::Native { max_rounds, base_url, .. } => {
+                assert_eq!(max_rounds, 4);
+                assert!(base_url.is_none());
+            }
+            _ => panic!("expected native"),
+        }
     }
 
     #[test]

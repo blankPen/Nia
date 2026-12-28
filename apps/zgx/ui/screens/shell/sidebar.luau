@@ -519,6 +519,11 @@ local function worker_chats(): { [string]: boolean }
 			ids[ticket.workerChatId] = true
 		end
 	end
+	for _, task in bots.tasks:get() do
+		if task.chatId and task.chatId ~= "" then
+			ids[task.chatId] = true
+		end
+	end
 	return ids
 end
 

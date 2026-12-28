@@ -200,7 +200,6 @@ pub struct EngineCore {
     /// forms and a shut-down engine's `DocHost` can retire.
     /// Keeps the `Weak` rotate hook in `bot::rotate` alive for the engine's lifetime.
     #[allow(dead_code)]
-    bot_rotate_deps: std::sync::Arc<bot::BotDeps>,
     /// The engine-owned Bot reconcile loop — owned so shutdown can cancel and
     /// await it (it holds `doc_host` across its detached tick loop).
     bot_supervisor: bot::supervisor::Supervisor,
@@ -432,6 +431,7 @@ impl EngineCore {
         // Bot rows travel through the synced registry so every device's Bots
         // module shows them side by side.
         bot.attach_workspace(workspace.clone());
+        bot::host::migrate_frontdesk(&bot);
         let bot_deps = bot::BotDeps {
             bot: bot.clone(),
             workspace: workspace.clone(),
@@ -441,8 +441,35 @@ impl EngineCore {
             channels: std::sync::Arc::new(bot::channel_host::from_env()),
             change_requests: change_requests.clone(),
         };
-        let rotate_deps = std::sync::Arc::new(bot_deps.clone());
-        let rotate_deps_weak = std::sync::Arc::downgrade(&rotate_deps);
+        // Native front desk is the only main-session runtime: every Bot home
+        // chat goes through this in-process harness. Worker chats still use the
+        // Bot's configured coding-agent harness.
+        let native_deps = bot_deps.clone();
+        sessions.set_native_frontdesk_factory(std::sync::Arc::new(
+            move |bot, chat_id, message_id, harness_id| {
+                let model: std::sync::Arc<dyn nia_frontdesk::model::ChatModel> =
+                    match bot::native::model_for_bot(bot, &native_deps.bot) {
+                        Ok(model) => model,
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "nia::bot::native",
+                                bot = %bot.id,
+                                error = %error,
+                                "native frontdesk model unavailable; reporting configuration error"
+                            );
+                            std::sync::Arc::new(bot::native::UnconfiguredModel::new(error))
+                        }
+                    };
+                Some(std::sync::Arc::new(bot::native::NativeHarness::new(
+                    native_deps.clone(),
+                    bot.clone(),
+                    model,
+                    harness_id,
+                    chat_id.to_owned(),
+                    message_id.to_owned(),
+                )) as std::sync::Arc<dyn nia_harness::Harness>)
+            },
+        ));
         let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
         // The optional Feishu webhook listener shares the supervisor's cancel
         // token, so shutdown ends both loops together.
@@ -450,37 +477,6 @@ impl EngineCore {
         // Sessions read a Bot's soul through this handle when they build a
         // chat's instructions.
         sessions.set_bot_host(bot.clone());
-        // When a Bot home chat's turn settles, swap it for a fresh one if its
-        // history crossed the auto-rotate budget (the supervisor also sweeps
-        // periodically as a safety net). Workers are separate chats, so they
-        // keep running untouched.
-        sessions.set_bot_turn_end_hook(std::sync::Arc::new(move |chat_id: &str| {
-            let Some(deps) = rotate_deps_weak.upgrade() else {
-                return;
-            };
-            let chat_id = chat_id.to_owned();
-            tokio::spawn(async move {
-                let Ok(Some(bot)) = deps.bot.store().bot_for_home_chat(&chat_id) else {
-                    return;
-                };
-                match crate::bot::rotate::maybe_auto_rotate(&deps, &bot.id) {
-                    Ok(Some(rotated)) => tracing::info!(
-                        target: "nia::bot",
-                        bot = %bot.id,
-                        from = %rotated.previous_chat_id,
-                        to = %rotated.chat_id,
-                        "auto-rotated Bot main chat"
-                    ),
-                    Ok(None) => {}
-                    Err(error) => tracing::debug!(
-                        target: "nia::bot",
-                        bot = %bot.id,
-                        %error,
-                        "auto-rotate check skipped"
-                    ),
-                }
-            });
-        }));
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = nia_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
@@ -562,7 +558,6 @@ impl EngineCore {
             remote_terminals: Default::default(),
             project_actions,
             bot,
-            bot_rotate_deps: rotate_deps,
             bot_supervisor,
             bot_feishu_webhook: std::sync::Mutex::new(bot_feishu_webhook),
             previews,

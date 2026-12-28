@@ -124,7 +124,7 @@ async fn a_bots_tools_are_for_its_own_agent() {
         "title": "Keep the relay's tests green",
         "brief": "The relay's test suite fails on a lost row.",
         "doneMeans": "node --test passes.",
-        "request": words,
+        "request": "relay's tests",
     });
     retry["project"] = "wrong-repository".into();
     let replay: Value = agent.call("CreateTicket", retry).await.unwrap();
@@ -132,8 +132,29 @@ async fn a_bots_tools_are_for_its_own_agent() {
     assert_eq!(replay["request"], words);
     assert_eq!(replay["reused"], true);
 
-    // Two distinct asks quoted from the same user message each get their own
-    // ticket instead of the second one collapsing into the first.
+    // A second quote from the same message is a separate request: it must
+    // open its own ticket instead of reusing the first one, while still
+    // storing the whole original message as the worker's request.
+    let second: Value = agent
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "Keep the no-push rule",
+                "request": "Do not push.",
+                "brief": "Second independent ask in the same message.",
+                "doneMeans": "The rule is documented.",
+            }),
+        )
+        .await
+        .unwrap();
+    let second_id = second["id"].as_str().expect("a second ticket").to_owned();
+    assert_ne!(second_id, ticket_id);
+    assert_eq!(second["reused"], false);
+    assert_eq!(second["request"], words);
+
+    // Two distinct asks that quote the same user words each get their own
+    // ticket too, instead of the second one collapsing into the first.
     let first_ask: Value = agent
         .call(
             "CreateTicket",
@@ -251,6 +272,125 @@ async fn a_bots_tools_are_for_its_own_agent() {
             .any(|t| t["id"].as_str() == Some(ticket_id.as_str())),
         "{listed}"
     );
+
+    // A quote that does not match the live turn is still refused.
+    assert!(
+        agent
+            .call(
+                "UpdateTicket",
+                json!({ "ticketId": ticket_id, "status": "done", "request": "编的原话" })
+            )
+            .await
+            .is_err()
+    );
+
+    // Let the turn finish: a patrol / worker-report notice turn has no user
+    // words at all now.
+    drop(turn);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while core
+            .sessions
+            .session_status(&home)
+            .is_some_and(|session| session.status != nia_proto::SessionStatus::Idle)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the home turn settled");
+    let store = core.bot.store();
+    store
+        .set_ticket_status(&ticket_id, nia_bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    let need = nia_proto::bot::Need {
+        kind: nia_proto::bot::NeedKind::Input,
+        note: "等确认结果".into(),
+        question: None,
+        options: Vec::new(),
+        responsible: "owner".into(),
+        wake_condition: "supervisor patrol".into(),
+        expires_at: None,
+    };
+    store
+        .set_ticket_status(&ticket_id, nia_bot::TicketStatus::Waiting, Some(need), "worker")
+        .unwrap();
+
+    // No user words this turn: GetTicket hands back the ticket alone.
+    let unquoted: Value = agent
+        .call(
+            "GetTicket",
+            json!({ "ticketId": ticket_id, "userQuote": "随便什么" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unquoted["ticket"]["status"], "waiting");
+    assert!(unquoted.get("verifiedRequest").is_none(), "{unquoted}");
+
+    // Cancelling without user words is still refused.
+    assert!(
+        agent
+            .call(
+                "UpdateTicket",
+                json!({ "ticketId": ticket_id, "status": "cancelled" })
+            )
+            .await
+            .is_err()
+    );
+
+    // The Bot closes the waiting ticket without a quote — but done still
+    // needs its result evidence.
+    let missing = agent
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "status": "done" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("needs a result"), "{missing}");
+    let closed: Value = agent
+        .call(
+            "UpdateTicket",
+            json!({
+                "ticketId": ticket_id,
+                "status": "done",
+                "result": {
+                    "summary": "waiting 单核对证据后完成",
+                    "changedFiles": ["crates/bot/src/state.rs"],
+                    "checks": ["cargo test -p nia-bot: passed"],
+                },
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed["status"], "done", "{closed}");
+    assert_eq!(closed["result"]["summary"], "waiting 单核对证据后完成");
+    let read = store.ticket(&ticket_id).unwrap().unwrap();
+    assert_eq!(read.status, nia_bot::TicketStatus::Done);
+    assert!(read.closed_at.is_some());
+
+    // A finished ticket can be reopened: done → running resumes the worker,
+    // and done → cancelled still needs the user's full words on a live turn.
+    let _turn = bot_turn::user_turn(&core, &home, "重新做一下").await;
+    let reopened = agent
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "status": "running", "request": "重新做一下" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reopened["status"], "running", "{reopened}");
+    let read = store.ticket(&ticket_id).unwrap().unwrap();
+    assert_eq!(read.status, nia_bot::TicketStatus::Running);
+    assert!(read.closed_at.is_none(), "{read:?}");
+    let cancelled = agent
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "status": "cancelled", "request": "重新做一下" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
 
     // (Another chat's agent: none of that Bot is reachable.)
     let other = memory_client(agent_service(

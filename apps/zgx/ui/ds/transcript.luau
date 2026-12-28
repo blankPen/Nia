@@ -74,7 +74,9 @@ export type Message = {
 	-- ("wake": Nia's, not a person's: its subagents came to something, and
 	-- the agent goes on. Nothing of it shows but the working line while its
 	-- turn starts, as a native subagent's return shows nothing.)
-	role: "user" | "assistant" | "switch" | "wake",
+	-- ("tickets": the caller's own last row, e.g. a Bot main chat's ticket
+	-- strip; `props.tickets` draws it, so it scrolls with the conversation.)
+	role: "user" | "assistant" | "switch" | "wake" | "tickets",
 	text: string,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
@@ -211,6 +213,10 @@ export type Props = {
 	-- What a link is drawn as: one of the chat's files or its agent's
 	-- skills, as a chip (ds/markdown `link_chip`).
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	-- Whether bare issue references in replies (`NIA-42`) are links of
+	-- their own (ds/markdown `issue_ref`), asked as a row is built so a
+	-- route change is seen.
+	issue_ref: (() -> boolean)?,
 	-- A find over the conversation (screens/chat/find): its matches marked
 	-- in every message, the current one's message scrolled to and its block
 	-- into view. `current().row` is its message's place in `messages`.
@@ -218,6 +224,9 @@ export type Props = {
 	-- A subagent's spawn (an agent row naming its doc): what opens it (a
 	-- lane of its own). Without it, the row opens its call as any does.
 	on_open_subagent: ((sub: { ref: string, title: string?, status: string? }) -> ())?,
+	-- What a synthetic `tickets` row draws (the Bot main chat's ticket strip,
+	-- the last row of its message list).
+	tickets: (() -> Node)?,
 }
 export type Anchor = { id: string, dy: number }
 export type TranscriptFind = {
@@ -279,6 +288,7 @@ local ROW_ESTIMATE: any = {
 	cases = {
 		user = { height = 64, text = { field = "text", size = 15, line = 24, most = 520 } },
 		wake = { height = 0 },
+		tickets = { height = 116 },
 		assistant = {
 			height = 40,
 			has = {
@@ -762,6 +772,7 @@ type View = {
 	shown_pictures: ReplyPicture.Pictures?,
 	open: ((target: string) -> ())?,
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
+	issue_ref: boolean?,
 	open_subagent: ((sub: any) -> ())?,
 	-- A chat work was handed to: as it's listed now, and what opens it.
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -1016,6 +1027,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			open = if view then view.open else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
+			issue_ref = if view then view.issue_ref else nil,
 			find = if view and view.find then view.find(`{m.id}:{b.id}`) else nil,
 			group = `reply:{m.id}`,
 		}
@@ -1364,6 +1376,7 @@ local function reply(
 			open = if view then view.open else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
+			issue_ref = if view then view.issue_ref else nil,
 			find = if view and view.find then view.find(`{m.id}:r`) else nil,
 			group = `reply:{m.id}`,
 			track = track(m.id),
@@ -1559,8 +1572,17 @@ local function Transcript(props: Props): Node
 	-- message into the script on each word a reply writes.)
 	local writing = ui.computed(function(): boolean
 		local n = messages:len()
-		local last = if n > 0 then messages:at(n) else nil
-		return last ~= nil and last.streaming == true
+		while n > 0 do
+			local last = messages:at(n)
+			if last == nil then
+				return false
+			end
+			if last.role ~= "tickets" then
+				return last.streaming == true
+			end
+			n -= 1
+		end
+		return false
 	end)
 	local count = ui.computed(function(): number
 		return messages:len()
@@ -2702,6 +2724,15 @@ local function Transcript(props: Props): Node
 
 	local function row(m: Message, index: State<number>, state: State<Message>): Node
 		local mine = m.role == "user"
+		-- A caller's own row at the end of the message stream (the Bot main
+		-- chat's ticket strip, role "tickets"): drawn by `props.tickets`.
+		local function tickets_row(): Node
+			local draw = props.tickets
+			if draw then
+				return draw()
+			end
+			return ui.column { w_full = true }
+		end
 		-- The runway: the room under the newest prompt (and any provider-switch
 		-- seam directly above it) that lets the turn start at the view's top
 		-- while its reply is written under it. A prompt sent alone holds the
@@ -2728,6 +2759,11 @@ local function Transcript(props: Props): Node
 					return 0
 				end
 				return math.max(0, (list.height or 0) - switch_height_above(i))
+			end
+			-- Only a reply takes the runway under a prompt; a wake seam or
+			-- the ticket strip after it must not grow to fill the view.
+			if m.role ~= "assistant" then
+				return 0
 			end
 			if i < 2 then
 				return 0
@@ -2864,6 +2900,7 @@ local function Transcript(props: Props): Node
 						provide = { message = m.id },
 						waiting_line(state, nil, props.turn_state),
 					}
+					elseif m.role == "tickets" then tickets_row()
 					elseif mine then ui.column {
 						hook = "chat.message.prompt",
 						-- What it is, for a plugin's selector (and the
@@ -2889,7 +2926,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, issue_ref = if props.issue_ref then props.issue_ref() else nil, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end

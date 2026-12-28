@@ -31,6 +31,11 @@ pub fn ticket_id(number: u32) -> String {
     format!("NIA-{number}")
 }
 
+/// A background task id for a running number: `bg-3`.
+pub fn task_id(number: u32) -> String {
+    format!("bg-{number}")
+}
+
 /// The slug a Bot's folder takes, before collision handling.
 ///
 /// NFKD first, so `café` folds to `cafe`; Han characters transliterate to
