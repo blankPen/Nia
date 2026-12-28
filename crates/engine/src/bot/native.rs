@@ -324,8 +324,12 @@ impl NativeToolbox {
             .ok_or_else(|| ToolOutcome::error("title is required"))?;
         let params = service::CreateTicketParams {
             title: title.to_string(),
-            request: request.to_string(),
-            quote: None,
+            // The Bot may quote only the words that name the request; the
+            // ticket still carries the full turn including the local
+            // attachment paths, so the worker can open the files. `quote`
+            // stays the fragment for verbatim verification and idempotency.
+            request: crate::doc_host::carry_turn_attachments(request, &ctx.user_text),
+            quote: Some(request.to_string()),
             branch_slug: arg_str(args, "branchSlug").unwrap_or_default().to_string(),
             brief: arg_str(args, "brief").unwrap_or_default().to_string(),
             done_means: arg_str(args, "doneMeans").unwrap_or_default().to_string(),
@@ -1864,5 +1868,17 @@ mod tests {
         std::fs::write(&big, &bytes).unwrap();
         let images = load_attachment_images(&[big.to_string_lossy().into_owned()]).await;
         assert!(images.is_empty());
+    }
+
+    #[test]
+    fn carry_turn_attachments_appends_missing_paths_once() {
+        let turn = "看下这张图\n\nAttached images (local files — open them to view):\n- /tmp/a.png\n- /tmp/b.png";
+        let carried = crate::doc_host::carry_turn_attachments("看下这张图", turn);
+        assert!(carried.starts_with("看下这张图"));
+        assert!(carried.contains("- /tmp/a.png") && carried.contains("- /tmp/b.png"));
+        // Bot 已把完整原话（含 trailer）抄进 request 时不重复追加。
+        assert_eq!(crate::doc_host::carry_turn_attachments(turn, turn), turn);
+        // 无附件时原样返回。
+        assert_eq!(crate::doc_host::carry_turn_attachments("你好", "你好"), "你好");
     }
 }

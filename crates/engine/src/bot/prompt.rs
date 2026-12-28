@@ -189,8 +189,15 @@ pub fn dispatch_packet(
         "[原话优先] 标题、目标与验收是主会话的整理。只改工作目录里的东西，遵守权限约束，\
          按下方完整请求核对范围、条件和禁止事项。整理内容与原话冲突时，停下提问。\n",
     );
-    out.push_str(&format!("\n[请求]\n{}\n", ticket.request.trim()));
+    out.push_str(&format!("\n[请求]\n{}", ticket.request.trim()));
     out
+}
+
+/// 工单请求里携带的本地附件路径（当前用户回合的图片/文件）。派发 worker
+/// 时同时写进队列行的 attachments，让 worker harness 能内联图片，而不是只
+/// 看到文本路径。
+pub fn ticket_attachments(ticket: &Ticket) -> Vec<String> {
+    crate::uploads::attachment_lines_in(&ticket.request)
 }
 
 /// The background task's first message: it is a subagent of the Bot, not a
@@ -487,6 +494,38 @@ mod tests {
         // The detailed workflow lives in worker.md, not in every packet.
         assert!(!packet.contains("和 Bot 交互"), "{packet}");
         assert!(files.worker_guide_path().is_file());
+    }
+
+    #[test]
+    fn the_dispatch_packet_hands_attachment_paths_to_the_worker() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files = BotFiles::new(dir.path());
+        files.create("管家").expect("create");
+        let ticket: Ticket = serde_json::from_value(serde_json::json!({
+            "id": "NIA-15",
+            "botId": "bot_test",
+            "number": 15,
+            "title": "按图修界面",
+            "request": "看下截图\n\nAttached images (local files — open them to view):\n- /tmp/up/abc.png",
+            "status": "todo",
+            "project": {
+                "spaceId": "space_1",
+                "alias": "nia",
+                "baseBranch": "main",
+                "checkout": "worktree"
+            },
+            "createdAt": "2026-12-21T00:00:00Z",
+            "updatedAt": "2026-12-21T00:00:00Z"
+        }))
+        .expect("ticket");
+        let packet = dispatch_packet(&bot_at(), &ticket, &files, "/tmp/wt", "nia/NIA-15");
+        assert!(packet.contains("/tmp/up/abc.png"), "{packet}");
+        // 结尾正好是 doc_host 的附件 trailer，队列展开时不会追加第二份。
+        assert!(
+            packet.ends_with("\n\nAttached images (local files — open them to view):\n- /tmp/up/abc.png"),
+            "{packet}"
+        );
+        assert_eq!(ticket_attachments(&ticket), vec!["/tmp/up/abc.png".to_string()]);
     }
 
     #[test]

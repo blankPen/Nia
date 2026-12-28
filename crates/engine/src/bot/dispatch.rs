@@ -200,7 +200,12 @@ pub async fn dispatch_ticket_for(
     // back in `todo`, not one that looks running with an empty chat.
     if let Err(error) = deps
         .doc_host
-        .queue_message_with_behavior(&chat_id, &packet, Vec::new(), false)
+        .queue_message_with_behavior(
+            &chat_id,
+            &packet,
+            crate::bot::prompt::ticket_attachments(&ticket),
+            false,
+        )
     {
         let _ = deps
             .workspace
@@ -366,7 +371,12 @@ fn continue_worker(
     // in this same worker.
     if let Err(error) = deps
         .doc_host
-        .queue_message_with_behavior(chat_id, &packet, Vec::new(), false)
+        .queue_message_with_behavior(
+            chat_id,
+            &packet,
+            crate::bot::prompt::ticket_attachments(ticket),
+            false,
+        )
     {
         give_up_keeping_worker(deps, ticket_id, lease, &error.to_string());
         return Err(error);

@@ -584,6 +584,97 @@ async fn waiting_ticket_accepts_steer_from_a_user_turn_and_resumes() {
 }
 
 #[tokio::test]
+async fn ticket_and_steer_carry_user_turn_attachment_paths() {
+    let fx = fixture();
+    // 主会话用户消息带图片附件：doc_host 会把本地路径拼成 trailer。
+    let image = "/tmp/nia-uploads/abc12345-shot.png";
+    let words = format!(
+        "看下这张图，把右上角按钮删掉\n\nAttached images (local files — open them to view):\n- {image}"
+    );
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c_attach",
+            BOT_TICKET_CREATE,
+            json!({
+                "title": "按图删按钮",
+                "request": "看下这张图，把右上角按钮删掉",
+                "project": "nia"
+            }),
+        ),
+        reply("NIA-1 已排队。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_attach", "msg_attach", words),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
+    let ticket = fx.core.bot.store().ticket("NIA-1").unwrap().unwrap();
+    assert!(ticket.request.starts_with("看下这张图，把右上角按钮删掉"), "{}", ticket.request);
+    assert!(
+        ticket.request.contains("Attached images (local files — open them to view):"),
+        "ticket carries the attachment trailer: {}",
+        ticket.request
+    );
+    assert!(ticket.request.contains(image), "ticket carries the local path: {}", ticket.request);
+    // Worker 收到的派发文本和附件列表都能解析出同一个本地文件。
+    let packet = nia_engine::bot::prompt::dispatch_packet(
+        &fx.bot,
+        &ticket,
+        &nia_bot::BotFiles::new(fx.core.bot.folder(&fx.bot.folder)),
+        "/tmp/wt",
+        "nia/NIA-1",
+    );
+    assert!(packet.contains(image), "{packet}");
+    assert_eq!(
+        nia_engine::bot::prompt::ticket_attachments(&ticket),
+        vec![image.to_string()]
+    );
+
+    // worker 跑起来后，用户带新图 steer：worker 收到的指令同样带新图路径。
+    create_chat(&fx.core, "chat-worker-attach").await;
+    let store = fx.core.bot.store();
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    store
+        .set_ticket_dispatch("NIA-1", "chat-worker-attach", None, 1)
+        .unwrap();
+    let new_image = "/tmp/nia-uploads/def67890-marked.png";
+    let steer_words = format!(
+        "换成这张标注图再改\n\nAttached images (local files — open them to view):\n- {new_image}"
+    );
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s_attach",
+            BOT_TICKET_STEER,
+            json!({"ticketId":"NIA-1","text":"换成这张标注图再改"}),
+        ),
+        reply("已转告 worker。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_steer_attach", "msg_steer_attach", steer_words),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
+    let waiting = fx.core.doc_host.waiting_messages("chat-worker-attach").unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].prompt.contains("换成这张标注图再改"), "{}", waiting[0].prompt);
+    assert!(waiting[0].prompt.contains(new_image), "{}", waiting[0].prompt);
+}
+
+#[tokio::test]
 async fn notice_turn_steers_its_running_worker_without_user_words() {
     let fx = fixture();
     create_one_ticket(&fx).await;
