@@ -415,9 +415,13 @@ pub fn steer_ticket(
     }
     // 本轮有用户原话时，传话内容必须逐字来自用户；无用户原话的轮次
     // （巡检、worker 回报）允许 Bot 用自己的话补充 worker。
-    if actor.has_user_words() {
+    // 附言里带上本轮用户消息的附件路径，否则带图 steer 到 worker 只剩文字。
+    let text = if actor.has_user_words() {
         actor.verified_quote(Some(&text))?;
-    }
+        crate::doc_host::carry_turn_attachments(&text, &actor.user_text)
+    } else {
+        text
+    };
     let ticket = ticket_of(deps, bot, ticket_id)?;
     // Steering is allowed in any state: a waiting ticket (including one
     // waiting for review), a finished one being reopened, even a queued one

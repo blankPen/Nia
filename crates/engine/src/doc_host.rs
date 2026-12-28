@@ -593,13 +593,28 @@ fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
     format!("{body}{trailer}")
 }
 
-fn attachment_trailer(attachments: &[String]) -> String {
+pub(crate) fn attachment_trailer(attachments: &[String]) -> String {
     let refs = attachments
         .iter()
         .map(|path| format!("- {path}"))
         .collect::<Vec<_>>()
         .join("\n");
     format!("\n\n{ATTACHMENT_PROMPT_HEADER}\n{refs}")
+}
+
+/// Carry the current user turn's local attachment paths into text that leaves
+/// the Bot home chat (a ticket request or a worker steer). Paths already
+/// present in `text` are not repeated, so a Bot that quoted the full message
+/// gets the same result as one that quoted only a fragment.
+pub(crate) fn carry_turn_attachments(text: &str, turn_text: &str) -> String {
+    let paths: Vec<String> = crate::uploads::attachment_lines_in(turn_text)
+        .into_iter()
+        .filter(|path| !text.contains(path))
+        .collect();
+    if paths.is_empty() {
+        return text.to_string();
+    }
+    format!("{}{}", text.trim_end(), attachment_trailer(&paths))
 }
 
 /// Recover the person's words without the local upload paths or a generated
