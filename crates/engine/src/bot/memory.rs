@@ -545,7 +545,7 @@ pub fn edit(
     Ok(after.into_iter().find(|entry| entry.id == new_id))
 }
 
-/// 定期整理：去重归档、低置信长期未用归档、把已完成工单压成任务摘要。
+/// 定期整理：去重归档、低置信长期未用归档、把已完成 Issue 压成任务摘要。
 pub fn consolidate(deps: &BotDeps, bot: &Bot) -> Result<ConsolidateReport, EngineError> {
     let files = BotFiles::new(deps.bot.folder(&bot.folder));
     let now = Utc::now();
@@ -600,7 +600,7 @@ pub fn consolidate(deps: &BotDeps, bot: &Bot) -> Result<ConsolidateReport, Engin
             });
         }
     }
-    // 3. 已完成工单的任务摘要（只存账本，不自动注入）
+    // 3. 已完成 Issue 的任务摘要（只存账本，不自动注入）
     let existing: HashSet<String> = deps
         .bot
         .store()

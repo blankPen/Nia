@@ -16,7 +16,7 @@ pub struct TurnMetrics {
     pub first_token_ms: Option<u64>,
     /// 第一段可见正文距收到输入。
     pub first_text_ms: Option<u64>,
-    /// 第一张工单/工具回执距收到输入。
+    /// 第一个 Issue/工具回执距收到输入。
     pub first_receipt_ms: Option<u64>,
     pub total_ms: u64,
     pub rounds: u8,

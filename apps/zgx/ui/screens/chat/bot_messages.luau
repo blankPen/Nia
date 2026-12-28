@@ -8,7 +8,7 @@ local M = {}
 local made = 0
 
 local function is_report(text: string?): boolean
-	return text ~= nil and string.match(text, "^%s*%[工单回报%]") ~= nil
+	return text ~= nil and string.match(text, "^%s*%[Issue 回报%]") ~= nil
 end
 
 local function copy_without_worker_parts(message: any): any?

@@ -156,7 +156,7 @@ impl MemoryMeta {
     }
 }
 
-/// 一个完成工单的短摘要。只用于整理与回查，不会在每轮自动注入。
+/// 一个完成 Issue 的短摘要。只用于整理与回查，不会在每轮自动注入。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSummaryRecord {

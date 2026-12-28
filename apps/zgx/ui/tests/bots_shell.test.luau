@@ -27,7 +27,7 @@ end
 
 test("bots: the tickets' row opens the board, where the chats were", function()
 	local app = open()
-	app:click('#shell-sidebar >> "Tickets"')
+	app:click('#shell-sidebar >> "Issues"')
 	app:frames(20)
 	expect(app:state("shell_route_path")).to_be("/bots/board")
 	-- (The page is there, in the chats' place: the chats themselves are put

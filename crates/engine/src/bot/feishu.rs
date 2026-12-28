@@ -521,13 +521,13 @@ mod tests {
             "chat_type": "p2p",
             "sender_id": "ou-user",
             "sender_type": "user",
-            "content": "帮我开一个工单",
+            "content": "帮我开一个 Issue",
             "message_type": "text"
         });
         let event = parse_message_event("binding-1", &payload).expect("flat event");
         assert_eq!(event.event_id, "evt-flat");
         assert_eq!(event.reply_target.conversation_id, "oc-flat");
-        assert_eq!(event.text, "帮我开一个工单");
+        assert_eq!(event.text, "帮我开一个 Issue");
         assert!(event.direct);
     }
 

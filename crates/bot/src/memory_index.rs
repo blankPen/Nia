@@ -280,7 +280,7 @@ impl MemoryIndex {
                 score = score.max(0.3);
                 reasons.push("pinned".into());
             }
-            // 来源加权：用户明确要求记下的 > 工具记下的 > 工单自动沉淀。
+            // 来源加权：用户明确要求记下的 > 工具记下的 > Issue 自动沉淀。
             let source = doc.entry.line.source.as_str();
             if source == "owner" || source == "user" {
                 score *= 1.25;

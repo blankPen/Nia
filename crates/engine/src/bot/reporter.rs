@@ -21,7 +21,7 @@ use crate::bot::BotDeps;
 /// complete result for `bot_ticket_get`.
 pub const MAX_REPORT_SUMMARY_CHARS: usize = 180;
 
-/// 同一工单的进度/渠道通知的节流窗口（毫秒）。普通进度远多于完成/失败，
+/// 同一 Issue 的进度/渠道通知的节流窗口（毫秒）。普通进度远多于完成/失败，
 /// 更长的窗口避免飞书等渠道被刷屏。
 const PROGRESS_WINDOW_MS: u64 = 15_000;
 
@@ -73,7 +73,7 @@ pub fn report_progress(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str) {
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let policy = &bot.policy.report_policy;
     let message = format!(
-        "[工单进展] {} · {}\nworker 会话 `{worker_chat_id}` 正在执行。\n进展与最终结论见工单：bot_ticket_get {}",
+        "[Issue 进展] {} · {}\nworker 会话 `{worker_chat_id}` 正在执行。\n进展与最终结论见 Issue：bot_ticket_get {}",
         ticket.id, ticket.title, ticket.id
     );
     if !policy.silent_progress {
@@ -173,7 +173,7 @@ pub fn report_waiting(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, nee
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
-        "[工单等待] {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\n请在 Bot 主会话中回答，或使用工单操作继续。",
+        "[Issue 等待] {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\n请在 Bot 主会话中回答，或使用 Issue 操作继续。",
         ticket.id, ticket.title, need.note.trim()
     );
     let policy = &bot.policy.report_policy;
@@ -205,7 +205,7 @@ pub fn report_blocked(deps: &BotDeps, ticket_id: &str, need: &Need) {
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| need.note.trim());
     let message = format!(
-        "[工单卡住] {} · {}\n工单没能开工：{}\n已在工单面板标记为等你决定。修正后可以让我重试这张工单。",
+        "[Issue 卡住] {} · {}\nIssue 没能开工：{}\n已在 Issue 面板标记为等你决定。修正后可以让我重试这个 Issue。",
         ticket.id, ticket.title, detail
     );
     let policy = &bot.policy.report_policy;
@@ -226,7 +226,7 @@ pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, rea
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
-        "[工单失败] {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
+        "[Issue 失败] {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
         ticket.id, ticket.title, reason.trim()
     );
     let policy = &bot.policy.report_policy;
@@ -319,10 +319,10 @@ fn compose_message(
         .or_else(|| raw.map(str::trim).filter(|text| !text.is_empty()));
     let brief = match conclusion.map(brief_summary) {
         Some(brief) if !brief.is_empty() => brief,
-        _ => "worker 没有留下结论，去它的会话或工单里看".into(),
+        _ => "worker 没有留下结论，去它的会话或 Issue 里看".into(),
     };
     format!(
-        "[工单回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\n完整结论见工单：bot_ticket_get {ticket_id}"
+        "[Issue 回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\n完整结论见 Issue：bot_ticket_get {ticket_id}"
     )
 }
 
@@ -337,7 +337,7 @@ mod tests {
         assert!(merge_gate_at(&mut state, start, "done:tk-1", 800));
         assert!(!merge_gate_at(&mut state, start + Duration::from_millis(200), "done:tk-1", 800));
         assert!(merge_gate_at(&mut state, start + Duration::from_millis(900), "done:tk-1", 800));
-        // 不同工单互不影响；窗口为 0 从不合并。
+        // 不同 Issue 互不影响；窗口为 0 从不合并。
         assert!(merge_gate_at(&mut state, start + Duration::from_millis(900), "done:tk-2", 0));
         assert!(merge_gate_at(&mut state, start + Duration::from_millis(900), "done:tk-2", 0));
     }
@@ -376,7 +376,7 @@ mod tests {
             Some(&result),
             None,
         );
-        assert!(message.contains("[工单回报] NIA-12 · 规范回报格式"), "{message}");
+        assert!(message.contains("[Issue 回报] NIA-12 · 规范回报格式"), "{message}");
         assert!(message.contains("worker 会话 `chat_worker_1` 已完成。"), "{message}");
         assert!(message.contains("简述：改完了，测试全部通过。"), "{message}");
         assert!(message.contains("bot_ticket_get NIA-12"), "{message}");

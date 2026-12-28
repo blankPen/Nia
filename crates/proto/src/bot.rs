@@ -319,21 +319,21 @@ pub struct BotWorkerConfig {
     pub reasoning: Option<ReasoningLevel>,
 }
 
-/// 工单事件如何回到主会话与渠道。开工/普通进度默认静默（只更新任务板与
+/// Issue 事件如何回到主会话与渠道。开工/普通进度默认静默（只更新任务板与
 /// 快照，不唤醒模型）；完成、失败、等待各自由开关决定是否触发事件回合，
-/// 同一工单在合并窗口内的重复同类事件只发一次。
+/// 同一 Issue 在合并窗口内的重复同类事件只发一次。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReportPolicy {
     /// 开工与普通进度只静默更新任务板，不唤醒前台模型。
     pub silent_progress: bool,
-    /// 工单完成时唤醒事件回合。
+    /// Issue 完成时唤醒事件回合。
     pub wake_on_done: bool,
-    /// 工单失败时唤醒事件回合。
+    /// Issue 失败时唤醒事件回合。
     pub wake_on_failure: bool,
-    /// 工单等待用户决策时唤醒事件回合。
+    /// Issue 等待用户决策时唤醒事件回合。
     pub wake_on_waiting: bool,
-    /// 同一工单重复事件的合并/节流窗口（毫秒）。
+    /// 同一 Issue 重复事件的合并/节流窗口（毫秒）。
     pub merge_window_ms: u64,
 }
 

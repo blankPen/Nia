@@ -2,21 +2,23 @@
 //! 在循环内部补一次纠偏，而不是让用户误以为任务已经启动。
 
 /// 纠偏提示。只在模型第一次空承诺时追加一次。
-pub const CORRECTION_PROMPT: &str = "[系统纠偏] 你刚才的回复表示已经创建工单或开始处理任务，但这一轮没有调用任何工具。\
-如果用户确实要求执行，请现在调用 bot_ticket_create 开单（request 逐字引用用户原话）；\
-如果只需要回答问题，请直接说明，不要编造工单号或进度。";
+pub const CORRECTION_PROMPT: &str = "[系统纠偏] 你刚才的回复表示已经创建 Issue 或开始处理任务，但这一轮没有调用任何工具。\
+如果用户确实要求执行，请现在调用 bot_ticket_create 新建 Issue（request 逐字引用用户原话）；\
+如果只需要回答问题，请直接说明，不要编造 Issue 编号或进度。";
 
 const PROMISE_PHRASES: &[&str] = &[
     "已开单",
+    "已开 issue",
+    "已经开 issue",
     "已经开单",
     "帮你开单",
     "给你开单",
     "我开了",
-    "开了个工单",
-    "开了工单",
-    "创建了工单",
-    "已创建工单",
-    "已经创建工单",
+    "开了个 issue",
+    "开了 issue",
+    "创建了 issue",
+    "已创建 issue",
+    "已经创建 issue",
     "已排队",
     "已经排队",
     "已派给",
@@ -34,6 +36,9 @@ const PROMISE_PHRASES: &[&str] = &[
     "opened a ticket",
     "created a ticket",
     "filed a ticket",
+    "opened an issue",
+    "created an issue",
+    "filed an issue",
     "i've queued",
     "i have queued",
     "已经交给",
@@ -59,7 +64,7 @@ mod tests {
     #[test]
     fn detects_promises_in_chinese_and_english() {
         assert!(promised_dispatch("tk-8 已排队，我会保留改动，不提交。"));
-        assert!(promised_dispatch("已创建工单，worker 马上开始。"));
+        assert!(promised_dispatch("已创建 Issue，worker 马上开始。"));
         assert!(promised_dispatch("I've opened a ticket for that."));
         assert!(promised_dispatch("已交给后台处理，稍后回报。"));
     }

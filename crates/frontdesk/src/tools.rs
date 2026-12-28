@@ -48,7 +48,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
     vec![
         spec(
             BOT_TICKET_CREATE,
-            "把用户明确要求的执行任务开成后台工单。request 必须逐字引用本轮用户原话（完整原文，保留所有限制和否定）。",
+            "把用户明确要求的执行任务开成后台 Issue。request 必须逐字引用本轮用户原话（完整原文，保留所有限制和否定）。",
             json!({
                 "type": "object",
                 "properties": {
@@ -64,7 +64,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_UPDATE,
-            "补充仍在排队的工单，或更新工单状态。取消工单必须用 bot_ticket_cancel。",
+            "补充仍在排队的 Issue，或更新 Issue 状态。取消 Issue 必须用 bot_ticket_cancel。",
             json!({
                 "type": "object",
                 "properties": {
@@ -79,7 +79,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_LIST,
-            "列出当前 Bot 的工单（可按状态过滤）。任务板信息不够时再用。",
+            "列出当前 Bot 的 Issue（可按状态过滤）。任务板信息不够时再用。",
             json!({
                 "type": "object",
                 "properties": { "status": { "type": "string" } }
@@ -87,7 +87,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_GET,
-            "查看单张工单的完整详情、证据与工人结果。",
+            "查看单个 Issue 的完整详情、证据与工人结果。",
             json!({
                 "type": "object",
                 "properties": { "ticketId": { "type": "string" } },
@@ -96,7 +96,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_STEER,
-            "给正在执行的工单追加要求。text 必须逐字引用本轮用户原话。",
+            "给正在执行的 Issue 追加要求。text 必须逐字引用本轮用户原话。",
             json!({
                 "type": "object",
                 "properties": {
@@ -122,7 +122,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_CANCEL,
-            "取消一张工单。request 必须逐字引用本轮用户要求停止的完整原话，且目标唯一。",
+            "取消一个 Issue。request 必须逐字引用本轮用户要求停止的完整原话，且目标唯一。",
             json!({
                 "type": "object",
                 "properties": {
@@ -183,7 +183,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_HISTORY_SEARCH,
-            "查找较早的对话片段或工单结果，返回可回查的引用。",
+            "查找较早的对话片段或 Issue 结果，返回可回查的引用。",
             json!({
                 "type": "object",
                 "properties": {

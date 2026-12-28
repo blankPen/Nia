@@ -1,4 +1,4 @@
-//! Bot 的业务操作层：原生前台工具、RPC 与 MCP 共用同一套工单/记忆/项目逻辑。
+//! Bot 的业务操作层：原生前台工具、RPC 与 MCP 共用同一套 Issue/记忆/项目逻辑。
 //!
 //! 这里不碰 JSON 线与回执文案；调用方（NativeToolbox、RPC handler）负责把
 //! 结果/错误包装成各自的协议格式。授权与「原话校验」集中在这里，避免不同
@@ -18,7 +18,7 @@ use super::memory::{
     self, MemoryEntryView, RememberParams, RememberResult,
 };
 
-const UNAUTHORIZED: &str = "本轮没有用户原话授权，不能执行这个操作。你只能根据工单事实向用户汇报。";
+const UNAUTHORIZED: &str = "本轮没有用户原话授权，不能执行这个操作。你只能根据 Issue 事实向用户汇报。";
 
 /// 谁在调用：本机主人（RPC/桌面端）或 Bot 主会话（带本轮用户原话）。
 #[derive(Debug, Clone, Default)]
@@ -154,12 +154,12 @@ pub fn ticket_of(deps: &BotDeps, bot: &Bot, ticket_id: &str) -> Result<Ticket, S
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("no such ticket: {ticket_id}"))?;
     if ticket.bot_id != bot.id {
-        return Err("这张工单不属于当前 Bot".into());
+        return Err("这个 Issue 不属于当前 Bot".into());
     }
     Ok(ticket)
 }
 
-/// 创建工单：校验授权与原话、解析项目、同一条消息幂等、入账后触发调度。
+/// 创建 Issue：校验授权与原话、解析项目、同一条消息幂等、入账后触发调度。
 pub fn create_ticket(
     deps: &BotDeps,
     bot: &Bot,
@@ -241,7 +241,7 @@ pub fn update_ticket(
     let ticket = ticket_of(deps, bot, ticket_id)?;
     if ticket.status != TicketStatus::Todo {
         return Err(format!(
-            "{} 当前状态是 {}，只有仍在排队的工单可用 bot_ticket_update 补充；执行中的工单请用 bot_ticket_steer",
+            "{} 当前状态是 {}，只有仍在排队的 Issue 可用 bot_ticket_update 补充；执行中的 Issue 请用 bot_ticket_steer",
             ticket.id,
             ticket.status.as_str()
         ));
@@ -266,7 +266,7 @@ pub fn cancel_ticket(
     if !actor.is_owner() {
         let quote = quote.unwrap_or("").trim();
         if quote != actor.user_text.trim() {
-            return Err("取消工单需要本轮用户完整原话，请勿截取片段。".into());
+            return Err("取消 Issue 需要本轮用户完整原话，请勿截取片段。".into());
         }
     }
     let ticket = ticket_of(deps, bot, ticket_id)?;
@@ -298,7 +298,7 @@ pub fn steer_ticket(
     let ticket = ticket_of(deps, bot, ticket_id)?;
     if ticket.status != TicketStatus::Running {
         return Err(format!(
-            "{} 当前状态是 {}；只有正在执行的工单可以 steer{}",
+            "{} 当前状态是 {}；只有正在执行的 Issue 可以 steer{}",
             ticket.id,
             ticket.status.as_str(),
             if ticket.status == TicketStatus::Waiting {

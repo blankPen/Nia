@@ -158,7 +158,7 @@ async fn first_turn_injects_board_memory_and_reports_receipt() {
     assert!(user_text.contains("不要自动提交"));
     assert!(first.system.contains("只说真话"));
     assert!(!first.system.contains("不要自动提交"));
-    // 工单已落账本，原话完整。
+    // Issue 已落账本，原话完整。
     let tickets = fx.core.bot.store().tickets(&fx.bot.id, None).unwrap();
     assert_eq!(tickets.len(), 1);
     assert_eq!(tickets[0].request, "修一下导出失败，别提交");
@@ -764,7 +764,7 @@ async fn native_frontdesk_drives_real_chat_session_end_to_end() {
         requests[2]
     );
 
-    // 账本：工单通过真实派单工具落库。
+    // 账本：Issue 通过真实派单工具落库。
     let tickets = core.bot.store().tickets(&bot.id, None).unwrap();
     assert_eq!(tickets.len(), 1);
     assert_eq!(tickets[0].title, "修导出失败");
@@ -1337,7 +1337,7 @@ async fn real_frontdesk_dispatches_real_worker_to_done() {
             "CreateBot",
             json!({
                 "name": "修 bug 管家",
-                "soul": "你是负责修复小 bug 的 Bot。收到明确任务时先开一张工单派给 worker，再向用户确认已派单。",
+                "soul": "你是负责修复小 bug 的 Bot。收到明确任务时先开一个 Issue 派给 worker，再向用户确认已派单。",
                 "policy": {
                     "maxConcurrentTickets": 1,
                     "access": "full-access",
@@ -1450,7 +1450,7 @@ async fn real_frontdesk_dispatches_real_worker_to_done() {
         "ticket was created through the real native tool call"
     );
 
-    // 3) 调度器派真实 worker（Claude Code harness）到独立 worktree 干活，直到工单完成。
+    // 3) 调度器派真实 worker（Claude Code harness）到独立 worktree 干活，直到 Issue 完成。
     let deadline = tokio::time::Instant::now() + Duration::from_secs(900);
     let mut last_status = String::new();
     let final_ticket: serde_json::Value = loop {
@@ -1502,7 +1502,7 @@ async fn real_frontdesk_dispatches_real_worker_to_done() {
         "worker branch recorded: {final_ticket}"
     );
 
-    // 4) 主会话收到工单完成通知（由原生前台或 reporter 落进 home chat）。
+    // 4) 主会话收到 Issue 完成通知（由原生前台或 reporter 落进 home chat）。
     wait_until(
         180,
         || {

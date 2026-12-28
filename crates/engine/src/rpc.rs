@@ -5329,7 +5329,7 @@ impl RpcService for EngineRpc {
                         && request.trim() != turn.words
                     {
                         return Err(RpcError::Failed(
-                            "取消工单需要本轮用户完整原话，请勿截取片段。".into(),
+                            "取消 Issue 需要本轮用户完整原话，请勿截取片段。".into(),
                         ));
                     }
                 }
@@ -5472,7 +5472,7 @@ impl RpcService for EngineRpc {
                 }
                 // 默认项目是给主会话的提示，可以指向 Bot 能选定的任意项目：
                 // 已绑定的旧项目，或本机工作区里可见的 space（与 ListBotProjects
-                // 和建工单时 pick_project 用的是同一个池子）。
+                // 和建 Issue 时 pick_project 用的是同一个池子）。
                 binding.default_project = binding.default_project.take().and_then(|value| {
                     let value = value.trim().to_owned();
                     (!value.is_empty()).then_some(value)

@@ -245,7 +245,7 @@ async fn monitor_workers(
         if nudged_at.get(&chat_id).is_some_and(|at| now.signed_duration_since(*at) < QUIET_NUDGE_COOLDOWN) {
             continue;
         }
-        let prompt = "请汇报当前工单进展、最近完成的步骤、下一步计划和是否遇到阻塞。不要停止正在运行的测试或编译。";
+        let prompt = "请汇报当前 Issue 进展、最近完成的步骤、下一步计划和是否遇到阻塞。不要停止正在运行的测试或编译。";
         match deps.sessions.steer(&chat_id, prompt, None).await {
             Ok(_) => {
                 nudged_at.insert(chat_id, now);

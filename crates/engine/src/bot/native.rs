@@ -1,7 +1,7 @@
-//! 原生前台在引擎里的装配：把前台循环、Bot 文件夹、工单账本和记忆索引接起来。
+//! 原生前台在引擎里的装配：把前台循环、Bot 文件夹、Issue 账本和记忆索引接起来。
 //!
 //! 这一层不依赖外部编码代理：直接调 [`ChatModel`]，工具在进程内调用
-//! [`NativeToolbox`]（创建/查询/更新/取消工单、steer/answer worker、读写
+//! [`NativeToolbox`]（创建/查询/更新/取消 Issue、steer/answer worker、读写
 //! 记忆、回查历史），回执立刻通过事件通道流给引擎。对话原文按轮写入
 //! `home/frontdesk.jsonl`，下一轮据此重建上下文并在超长时折叠。
 
@@ -247,7 +247,7 @@ fn ticket_json(ticket: &nia_proto::bot::Ticket, reused: bool) -> Value {
 
 fn receipt_for(ticket: &nia_proto::bot::Ticket, reused: bool) -> String {
     if reused {
-        format!("{} {}（沿用已有工单）", ticket.id, status_label(ticket.status))
+        format!("{} {}（沿用已有 Issue）", ticket.id, status_label(ticket.status))
     } else {
         format!("{} {} · {}", ticket.id, status_label(ticket.status), ticket.title)
     }
@@ -271,7 +271,7 @@ impl NativeToolbox {
     fn allow(&self, ctx: &ToolContext) -> Result<(), ToolOutcome> {
         if !ctx.authorized || ctx.user_text.trim().is_empty() {
             return Err(ToolOutcome::error(
-                "本轮没有用户原话授权，不能执行这个操作。你只能根据工单事实向用户汇报。",
+                "本轮没有用户原话授权，不能执行这个操作。你只能根据 Issue 事实向用户汇报。",
             ));
         }
         Ok(())
@@ -1414,7 +1414,7 @@ impl Harness for NativeHarness {
                                     chat = %chat_for_log,
                                     ticket = %ticket,
                                     turn = %turn_for_log,
-                                    reused = text.contains("沿用已有工单"),
+                                    reused = text.contains("沿用已有 Issue"),
                                     elapsed_ms = ms,
                                     "bot.ticket_receipt"
                                 );

@@ -216,12 +216,12 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
             nia_doc::parts::MessagePart::Text { text, .. } => Some(text.clone()),
             _ => None,
         }))
-        .find(|text| text.contains("工单："))
+        .find(|text| text.contains("Issue："))
         .expect("the dispatch packet");
     assert!(packet.contains("Keep the tests green"), "{packet}");
     assert!(packet.contains("The suite passes."), "{packet}");
     assert!(packet.contains(&path), "{packet}");
-    assert!(packet.starts_with("工单：NIA-1 · Keep the tests green\n"), "{packet}");
+    assert!(packet.starts_with("Issue：NIA-1 · Keep the tests green\n"), "{packet}");
     assert!(packet.contains("目标："), "{packet}");
     assert!(packet.contains("worker.md` 的工作流程完成下述任务"), "{packet}");
     assert!(packet.contains("nia/NIA-1-force-green-suite"), "{packet}");
@@ -416,7 +416,7 @@ async fn a_ticket_that_cannot_be_dispatched_waits_and_tells_the_main_chat_why() 
         heard.push('\n');
     }
     assert!(
-        heard.contains("[工单卡住]")
+        heard.contains("[Issue 卡住]")
             && heard.contains(&ticket_id)
             && heard.contains("no-such-branch"),
         "the main chat was not told why {ticket_id} is stuck: {heard}"

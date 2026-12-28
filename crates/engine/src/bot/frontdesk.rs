@@ -258,7 +258,7 @@ pub(crate) fn board(store: &BotStore, bot: &Bot, projects: &[ProjectBinding], us
                 let _ = writeln!(out, "{}", row(store, &ticket));
             }
         }
-        Err(_) => out.push_str("工单状态不可用，按需查 bot_ticket_list。\n"),
+        Err(_) => out.push_str("Issue 状态不可用，按需查 bot_ticket_list。\n"),
     }
     out.push_str("</bot_board>");
     out

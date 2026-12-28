@@ -183,7 +183,7 @@ pub fn checkpoint(
     }
     let tickets = collect_tickets(folded);
     if !tickets.is_empty() {
-        summary.push_str("涉及的工单：");
+        summary.push_str("涉及的 Issue：");
         summary.push_str(&tickets.join("、"));
         summary.push('\n');
     }
@@ -335,7 +335,7 @@ mod tests {
     fn conversation(turns: usize) -> Vec<Message> {
         let mut out = Vec::new();
         out.push(Message::user("记住：改完不要提交，也不要发布"));
-        out.push(Message::assistant("好的，工单 tk-7 已记录"));
+        out.push(Message::assistant("好的，Issue tk-7 已记录"));
         for n in 0..turns {
             out.push(Message::user(format!("第 {n} 轮问题 {}", "细节".repeat(20))));
             out.push(Message::assistant(format!("第 {n} 轮回执 {}", "回答".repeat(20))));

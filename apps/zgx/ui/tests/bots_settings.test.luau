@@ -37,7 +37,7 @@ test("bots: ticket worker models save without touching the frontdesk", function(
 	local app = open_tab()
 	app:click('role:button "Worker settings"')
 	app:frames(10)
-	expect(app:tree()).to_contain("Ticket worker")
+	expect(app:tree()).to_contain("Issue worker")
 	expect(app:has('text "Slim Claude Code"')).to_be(false)
 	app:click('role:button "Worker agent"')
 	app:frames(10)
@@ -68,7 +68,7 @@ end)
 test("bots: the ticket and memory rows are there", function()
 	local app = open_tab()
 	local tree = app:tree()
-	expect(tree).to_contain("Tickets at once")
+	expect(tree).to_contain("Issues at once")
 	expect(tree).to_contain("12 lines in 2 files")
 end)
 
@@ -152,9 +152,9 @@ test("bots: at its least width the card and its rows hold", function()
 	-- (Each row's control is on its name's line — nothing folded under it.)
 	for _, row in ipairs {
 		{ 'button "Configure"', 'text "Frontdesk"', 430 },
-		{ 'button "Worker settings"', 'text "Ticket worker"', 480 },
+		{ 'button "Worker settings"', 'text "Issue worker"', 480 },
 		{ 'button "Permission"', 'text "Permission"', 300 },
-		{ 'button "Tickets at once"', 'text "Tickets at once"', 500 },
+		{ 'button "Issues at once"', 'text "Issues at once"', 500 },
 	} do
 		local control_x, control_y, control_w, _ = place(app, row[1], row[3])
 		local _, said_y, _, said_h = place(app, row[2], row[3])
@@ -184,7 +184,7 @@ test("bots: a row's line under its name keeps out of its control's way", functio
 	app:frames(30)
 
 	for _, row in ipairs {
-		{ 'button "Tickets at once"', "How many tickets it may run together", 500 },
+		{ 'button "Issues at once"', "How many issues it may run together", 500 },
 		{ 'button "Configure"', "Anthropic · claude-sonnet-4-5", 430 },
 	} do
 		local control_x = place(app, row[1], row[3])
