@@ -137,9 +137,7 @@ pub fn conversation_digest(entries: &[SessionMessageEntry], budget: usize) -> St
         if flat.starts_with("[换脑]") {
             continue;
         }
-        let label = if flat.starts_with("[Issue 回报]")
-            || flat.starts_with("[Issue 等待]")
-            || flat.starts_with("[Issue 失败]")
+        let label = if nia_proto::bot::is_ticket_notice(&flat)
             || flat.starts_with("[Channel ")
         {
             "通知"

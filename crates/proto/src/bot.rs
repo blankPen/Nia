@@ -94,6 +94,88 @@ impl TicketStatus {
     }
 }
 
+/// Head prefixes of the hidden ticket status notices the engine queues into a
+/// Bot's home chat. They wake the Bot to look at a ticket; the chat UI draws
+/// them as a ticket marker, never as a person's message.
+pub const TICKET_NOTICE_RECEIPT: &str = "[Issue 回报]";
+pub const TICKET_NOTICE_PROGRESS: &str = "[Issue 进展]";
+pub const TICKET_NOTICE_WAITING: &str = "[Issue 等待]";
+pub const TICKET_NOTICE_BLOCKED: &str = "[Issue 卡住]";
+pub const TICKET_NOTICE_FAILURE: &str = "[Issue 失败]";
+
+/// What a hidden ticket notice is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketNoticeKind {
+    /// A worker finished or reported and left a receipt for the Bot to read.
+    Receipt,
+    /// A worker is still running and made progress.
+    Progress,
+    /// The ticket is waiting on the Bot or a person.
+    Waiting,
+    /// A ticket could not start and waits on a person before any worker ran.
+    Blocked,
+    /// A worker failed and the Bot needs to look at the ticket.
+    Failure,
+}
+
+impl TicketNoticeKind {
+    pub fn prefix(self) -> &'static str {
+        match self {
+            TicketNoticeKind::Receipt => TICKET_NOTICE_RECEIPT,
+            TicketNoticeKind::Progress => TICKET_NOTICE_PROGRESS,
+            TicketNoticeKind::Waiting => TICKET_NOTICE_WAITING,
+            TicketNoticeKind::Blocked => TICKET_NOTICE_BLOCKED,
+            TicketNoticeKind::Failure => TICKET_NOTICE_FAILURE,
+        }
+    }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        let text = text.trim_start();
+        [
+            TicketNoticeKind::Receipt,
+            TicketNoticeKind::Progress,
+            TicketNoticeKind::Waiting,
+            TicketNoticeKind::Blocked,
+            TicketNoticeKind::Failure,
+        ]
+        .into_iter()
+        .find(|kind| text.starts_with(kind.prefix()))
+    }
+}
+
+/// The first line of a ticket notice, as the chat UI reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketNoticeHead<'a> {
+    pub kind: TicketNoticeKind,
+    pub ticket_id: &'a str,
+    pub title: &'a str,
+}
+
+/// Read a ticket notice's head (`[Issue 回报] NIA-24 · 标题`). `None` for any
+/// ordinary message.
+pub fn ticket_notice_head(text: &str) -> Option<TicketNoticeHead<'_>> {
+    let kind = TicketNoticeKind::from_text(text)?;
+    let rest = text.trim_start().strip_prefix(kind.prefix())?.trim_start();
+    let line = rest.lines().next().unwrap_or("").trim();
+    let (ticket_id, title) = match line.split_once(" · ") {
+        Some((id, title)) => (id.trim(), title.trim()),
+        None => (line, ""),
+    };
+    if ticket_id.is_empty() {
+        return None;
+    }
+    Some(TicketNoticeHead {
+        kind,
+        ticket_id,
+        title,
+    })
+}
+
+/// Whether `text` is a hidden ticket notice rather than a person's message.
+pub fn is_ticket_notice(text: &str) -> bool {
+    TicketNoticeKind::from_text(text).is_some()
+}
+
 /// How much evidence the Bot must have before a ticket may close as done.
 /// Fixed when the ticket is opened, and read off the ledger forever.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -909,6 +991,29 @@ mod tests {
             );
         }
         assert_eq!(TicketCompletionPolicy::from_str_lossy("nonsense"), None);
+    }
+
+    #[test]
+    fn ticket_notices_parse_their_head() {
+        let head = ticket_notice_head("[Issue 回报] NIA-24 · 修复 · 登录\n详情").unwrap();
+        assert_eq!(head.kind, TicketNoticeKind::Receipt);
+        assert_eq!(head.ticket_id, "NIA-24");
+        assert_eq!(head.title, "修复 · 登录");
+        for (prefix, kind) in [
+            (TICKET_NOTICE_RECEIPT, TicketNoticeKind::Receipt),
+            (TICKET_NOTICE_PROGRESS, TicketNoticeKind::Progress),
+            (TICKET_NOTICE_WAITING, TicketNoticeKind::Waiting),
+            (TICKET_NOTICE_BLOCKED, TicketNoticeKind::Blocked),
+            (TICKET_NOTICE_FAILURE, TicketNoticeKind::Failure),
+        ] {
+            let sample = format!("{prefix} NIA-49 · 等口径");
+            assert!(is_ticket_notice(&sample));
+            assert_eq!(ticket_notice_head(&sample).unwrap().kind, kind);
+        }
+        assert!(is_ticket_notice("  [Issue 失败] NIA-3 · 失败"));
+        assert!(!is_ticket_notice("你好，[Issue 回报] NIA-1"));
+        assert_eq!(ticket_notice_head("普通用户消息"), None);
+        assert_eq!(ticket_notice_head("[Issue 回报] "), None);
     }
 
     #[test]

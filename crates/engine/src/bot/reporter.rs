@@ -12,7 +12,10 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use nia_proto::bot::{Need, TicketResult, TicketStatus};
+use nia_proto::bot::{
+    Need, TICKET_NOTICE_BLOCKED, TICKET_NOTICE_FAILURE, TICKET_NOTICE_PROGRESS,
+    TICKET_NOTICE_RECEIPT, TICKET_NOTICE_WAITING, TicketResult, TicketStatus,
+};
 
 use crate::bot::BotDeps;
 
@@ -73,7 +76,7 @@ pub fn report_progress(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str) {
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let policy = &bot.policy.report_policy;
     let message = format!(
-        "[Issue 进展] {} · {}\nworker 会话 `{worker_chat_id}` 正在执行。\n进展与最终结论见 Issue：bot_ticket_get {}",
+        "{TICKET_NOTICE_PROGRESS} {} · {}\nworker 会话 `{worker_chat_id}` 正在执行。\n进展与最终结论见 Issue：bot_ticket_get {}",
         ticket.id, ticket.title, ticket.id
     );
     if !policy.silent_progress {
@@ -173,8 +176,8 @@ pub fn report_waiting(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, nee
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
-        "[Issue 等待] {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\n请在 Bot 主会话中回答，或使用 Issue 操作继续。",
-        ticket.id, ticket.title, need.note.trim()
+        "{TICKET_NOTICE_WAITING} {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\nIssue 状态变化，请主动查看 Issue：bot_ticket_get {}。\n请在 Bot 主会话中回答，或使用 Issue 操作继续。",
+        ticket.id, ticket.title, need.note.trim(), ticket.id
     );
     let policy = &bot.policy.report_policy;
     // 等待是唯一会阻塞 worker 的状态：不参与合并，立即唤醒（除非策略关闭）。
@@ -205,8 +208,8 @@ pub fn report_blocked(deps: &BotDeps, ticket_id: &str, need: &Need) {
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| need.note.trim());
     let message = format!(
-        "[Issue 卡住] {} · {}\nIssue 没能开工：{}\n已在 Issue 面板标记为等你决定。修正后可以让我重试这个 Issue。",
-        ticket.id, ticket.title, detail
+        "{TICKET_NOTICE_BLOCKED} {} · {}\nIssue 没能开工：{}\n已在 Issue 面板标记为等你决定。修正后可以让我重试这个 Issue。\nIssue 状态变化，请主动查看 Issue：bot_ticket_get {}。",
+        ticket.id, ticket.title, detail, ticket.id
     );
     let policy = &bot.policy.report_policy;
     if policy.wake_on_waiting {
@@ -226,8 +229,8 @@ pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, rea
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
-        "[Issue 失败] {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
-        ticket.id, ticket.title, reason.trim()
+        "{TICKET_NOTICE_FAILURE} {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nIssue 状态变化，请主动查看 Issue：bot_ticket_get {}。\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
+        ticket.id, ticket.title, reason.trim(), ticket.id
     );
     let policy = &bot.policy.report_policy;
     if !merge_gate(&format!("failure:{}", ticket.id), policy.merge_window_ms) {
@@ -442,7 +445,7 @@ fn compose_message(
         _ => "worker 没有留下结论，去它的会话或 Issue 里看".into(),
     };
     format!(
-        "[Issue 回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\n完整结论见 Issue：bot_ticket_get {ticket_id}"
+        "{TICKET_NOTICE_RECEIPT} {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\nIssue 有新的回执，请主动查看：bot_ticket_get {ticket_id}"
     )
 }
 
@@ -590,6 +593,26 @@ mod tests {
         let message = compose_task_message(&failed);
         assert!(message.contains("后台任务失败。"), "{message}");
         assert!(message.contains("需要人：没有登录态"), "{message}");
+    }
+
+    #[test]
+    fn ticket_notices_are_marked_as_status_reminders() {
+        let result = compose_message("NIA-12", "标题", true, "chat_worker_1", None, Some("done"));
+        let head = nia_proto::bot::ticket_notice_head(&result).unwrap();
+        assert_eq!(head.kind, nia_proto::bot::TicketNoticeKind::Receipt);
+        assert_eq!(head.ticket_id, "NIA-12");
+        assert_eq!(head.title, "标题");
+        assert!(result.contains("请主动查看：bot_ticket_get NIA-12"), "{result}");
+        for (prefix, kind) in [
+            (TICKET_NOTICE_RECEIPT, nia_proto::bot::TicketNoticeKind::Receipt),
+            (TICKET_NOTICE_PROGRESS, nia_proto::bot::TicketNoticeKind::Progress),
+            (TICKET_NOTICE_WAITING, nia_proto::bot::TicketNoticeKind::Waiting),
+            (TICKET_NOTICE_BLOCKED, nia_proto::bot::TicketNoticeKind::Blocked),
+            (TICKET_NOTICE_FAILURE, nia_proto::bot::TicketNoticeKind::Failure),
+        ] {
+            let sample = format!("{prefix} NIA-9 · 标题\n请主动查看 Issue：bot_ticket_get NIA-9");
+            assert_eq!(nia_proto::bot::ticket_notice_head(&sample).unwrap().kind, kind);
+        }
     }
 
     #[test]
