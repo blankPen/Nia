@@ -4086,6 +4086,7 @@
       "status_failed": "Couldn't change the status",
       "drop_here": "Drop here to mark as {status}",
       "no_worker": "This issue has no worker chat yet",
+      "not_found": "Issue {id} not found",
       "blocked_title": "Issue {id} is stuck",
       "worker_tab": "Worker",
       "group_waiting": "Awaiting decision",

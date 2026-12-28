@@ -42,6 +42,12 @@ return function(open: (target: string, external: boolean?, viewer: boolean?) -> 
 				end,
 			}
 		end
+		local issue = string.match(target, "^nia%-issue:(.+)$")
+		if issue then
+			return Links.other(issue, function()
+				open(target)
+			end)
+		end
 		if Links.web(target) then
 			return nil
 		end

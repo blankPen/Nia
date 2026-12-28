@@ -30,6 +30,7 @@ local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
 local BotMessages = require("@app/screens/chat/bot_messages")
 local BotTickets = require("@app/screens/chat/bot_tickets")
+local open_worker = require("@app/screens/bots/open_worker")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -155,6 +156,11 @@ local function Session(id: Id?): Node
 		local chat = string.match(target, "^nia%-chat:([%w%-_]+)$")
 		if chat then
 			route.open_session(chat)
+			return
+		end
+		local issue = string.match(target, "^nia%-issue:(.+)$")
+		if issue then
+			open_worker.open_ref(issue)
 			return
 		end
 		local terminal = string.match(target, "^nia%-terminal:([%w%-_]+)$")
@@ -470,6 +476,11 @@ local function Session(id: Id?): Node
 							end
 						end,
 						open_link = open_link,
+						-- (The Bot main chat's replies name their tickets bare:
+						-- `NIA-42` opens that issue's worker, like a PR link.)
+						issue_ref = function(): boolean
+							return Bots.for_chat(which() or "") ~= nil
+						end,
 						-- Their context menus (screens/chat/link_menu).
 						link_chip = LinkChips(function(): any
 							return store.session:peek()

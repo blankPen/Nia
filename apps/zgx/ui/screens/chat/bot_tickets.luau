@@ -54,10 +54,7 @@ local function worker_chat(ticket: Bots.TicketSummary): string?
 end
 
 local function code_of(ticket: Bots.TicketSummary): string
-	if ticket.id and ticket.id ~= "" then
-		return ticket.id
-	end
-	return string.format("tk-%d", ticket.number)
+	return Bots.code(ticket)
 end
 
 local function ticket_row(ticket: Bots.TicketSummary): Delegation.Row

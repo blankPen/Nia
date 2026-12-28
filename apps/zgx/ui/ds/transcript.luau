@@ -213,6 +213,10 @@ export type Props = {
 	-- What a link is drawn as: one of the chat's files or its agent's
 	-- skills, as a chip (ds/markdown `link_chip`).
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	-- Whether bare issue references in replies (`NIA-42`) are links of
+	-- their own (ds/markdown `issue_ref`), asked as a row is built so a
+	-- route change is seen.
+	issue_ref: (() -> boolean)?,
 	-- A find over the conversation (screens/chat/find): its matches marked
 	-- in every message, the current one's message scrolled to and its block
 	-- into view. `current().row` is its message's place in `messages`.
@@ -768,6 +772,7 @@ type View = {
 	shown_pictures: ReplyPicture.Pictures?,
 	open: ((target: string) -> ())?,
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
+	issue_ref: boolean?,
 	open_subagent: ((sub: any) -> ())?,
 	-- A chat work was handed to: as it's listed now, and what opens it.
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -1022,6 +1027,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			open = if view then view.open else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
+			issue_ref = if view then view.issue_ref else nil,
 			find = if view and view.find then view.find(`{m.id}:{b.id}`) else nil,
 			group = `reply:{m.id}`,
 		}
@@ -1370,6 +1376,7 @@ local function reply(
 			open = if view then view.open else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
+			issue_ref = if view then view.issue_ref else nil,
 			find = if view and view.find then view.find(`{m.id}:r`) else nil,
 			group = `reply:{m.id}`,
 			track = track(m.id),
@@ -2919,7 +2926,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, issue_ref = if props.issue_ref then props.issue_ref() else nil, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end

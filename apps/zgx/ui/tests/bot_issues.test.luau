@@ -35,7 +35,12 @@ local function open(): any
 		state = "ready",
 		tickets = {
 			ticket(1, "修复登录超时", "running", { workerChatId = "a2" }),
-			ticket(2, "补 relay 单测", "waiting", { alias = "relay", needKind = "input", workerChatId = "b1" }),
+			ticket(2, "补 relay 单测", "waiting", {
+				alias = "relay",
+				needKind = "input",
+				workerChatId = "b1",
+				pullRequest = "https://github.com/example/repo/pull/186",
+			}),
 			ticket(3, "整理发布说明", "todo", { workerChatId = "a3" }),
 			ticket(4, "发布 3.2.0", "done", { workerChatId = "z1" }),
 			ticket(5, "旧的归档 Issue", "done", { archived = true, workerChatId = "z1" }),
@@ -102,7 +107,7 @@ test("clicking an issue opens its worker chat as a panel tab, keeping the main p
 	app:frames(30)
 	expect(app:state("shell_route_path")).to_be("/session/a1")
 	expect(app:has('#panel-strip >> role:tab "Issues"')).to_be(true)
-	expect(app:has('#panel-strip >> role:tab "tk-1 · 修复登录超时"')).to_be(true)
+	expect(app:has('#panel-strip >> role:tab "NIA-1 · 修复登录超时"')).to_be(true)
 	local sessions = app:state("panel_sessions") :: any
 	local tabs = sessions["chat:a1"].tabs or {}
 	local worker = false
@@ -189,6 +194,24 @@ test("a remote Bot's tickets stay read-only even without a deviceId on each row"
 	expect(app:error()).to_be(nil)
 end)
 
+test("an issue row shows its pull request and clicking it opens the link without opening the worker", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	expect(app:has('#bots-issue-tk-2 >> role:button "PR #186"')).to_be(true)
+	expect(app:has('#bots-issue-tk-1 >> role:button "PR #186"')).to_be(false)
+	app:click('#bots-issue-pr-tk-2')
+	app:frames(20)
+	expect(app:state("links_last")).to_be("app:https://github.com/example/repo/pull/186")
+	-- (The row underneath didn't open its worker tab.)
+	local panel = ((app:state("panel_sessions") :: any)["chat:a1"] or {}).tabs or {}
+	for _, tab in panel do
+		expect(tab.kind).never.to_be("worker")
+	end
+	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:error()).to_be(nil)
+end)
+
 local function status_of(app: any, ticket_id: string): string?
 	local now = app:state("bot_tickets") :: any
 	for _, ticket in (now and now.tickets) or {} do
@@ -272,7 +295,7 @@ test("clicking a stuck issue with no worker says why it is stuck", function()
 			break
 		end
 	end
-	expect(app:has('role:alert >> ~"Issue tk-7 is stuck"')).to_be(true)
+	expect(app:has('role:alert >> ~"Issue NIA-7 is stuck"')).to_be(true)
 	expect(app:has('role:alert >> ~"还没有设置基分支"')).to_be(true)
 	expect(app:has('role:alert >> ~"no worker chat"')).to_be(false)
 	expect(app:error()).to_be(nil)
