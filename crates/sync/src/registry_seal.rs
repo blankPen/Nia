@@ -255,10 +255,11 @@ mod tests {
             id: "tk-7".into(),
             bot_id: "bot_1".into(),
             number: 7,
-            title: "修复头像和工单同步".into(),
+            title: "修复头像和 Issue 同步".into(),
             status: TicketStatus::Running,
             alias: "nia".into(),
             need_kind: None,
+            need_note: None,
             worker_chat_id: Some("chat-worker".into()),
             archived: false,
             updated_at: chrono::Utc::now(),
@@ -287,7 +288,7 @@ mod tests {
                     let text = value.as_str().expect("sealed text");
                     assert!(text.starts_with(SEALED_FIELD_PREFIX_V2));
                     assert!(!text.contains("data:image/jpeg"));
-                    assert!(!text.contains("修复头像和工单同步"));
+                    assert!(!text.contains("修复头像和 Issue 同步"));
                 }
             }
         }
@@ -302,7 +303,7 @@ mod tests {
         );
         let synced = b.synced_bot_tickets();
         assert_eq!(synced.len(), 1);
-        assert_eq!(synced[0].title, "修复头像和工单同步");
+        assert_eq!(synced[0].title, "修复头像和 Issue 同步");
         assert_eq!(synced[0].status, TicketStatus::Running);
 
         // Resetting the avatar to the default travels as a sealed null and

@@ -12,7 +12,8 @@
 --   bots.tickets:get()  { state, tickets = { { id, botId, number, title,
 --                        status, alias, needKind?, workerChatId?, archived?,
 --                        updatedAt, deviceId? } } }
---   A ticket from another device carries `deviceId` and is read-only here.
+--   A ticket from another device carries `deviceId` (or belongs to a Bot
+--   that carries one) and is read-only here; see bots.is_remote_ticket.
 --   bots.inbox:get()    { state, items = { { ticketId, botId, botName,
 --                        number, title, need, updatedAt } } }
 --   bots.call(method, params)  one of the engine's Bot methods, as a promise
@@ -54,6 +55,7 @@ export type TicketSummary = {
 	status: string,
 	alias: string,
 	needKind: string?,
+	needNote: string?,
 	workerChatId: string?,
 	archived: boolean?,
 	updatedAt: string,
@@ -100,6 +102,20 @@ end
 -- ledger and folder live there).
 function M.is_remote(bot: BotSummary?): boolean
 	return bot ~= nil and bot.deviceId ~= nil and bot.deviceId ~= ""
+end
+
+-- Whether a ticket is read-only here: it was synced from another device
+-- (the row carries that device's id), or its Bot lives on another device
+-- (every ticket in that ledger belongs there, even when a row reaches this
+-- device without a deviceId of its own).
+function M.is_remote_ticket(ticket: TicketSummary?): boolean
+	if ticket == nil then
+		return false
+	end
+	if ticket.deviceId ~= nil and ticket.deviceId ~= "" then
+		return true
+	end
+	return M.is_remote(M.bot(ticket.botId))
 end
 
 -- The name the person gave a device ("" for no device id). Known devices

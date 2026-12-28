@@ -450,10 +450,10 @@ ui.command {
 					{ id = "bot-tools-1", kind = "tools", tools = { { id = "bot-tool-1", kind = "exec", verb = "bot_ticket_create", target = "NIA-24" } } },
 				},
 			},
-			{ id = "bot-report", role = "user", text = "[工单回报]\nNIA-24 已开始处理。" },
+			{ id = "bot-report", role = "user", text = "[Issue 回报]\nNIA-24 已开始处理。" },
 			{ id = "bot-tools-only", role = "assistant", text = "", model = "Opus", blocks = { { id = "bot-tools-2", kind = "tools", tools = { { id = "bot-tool-2", kind = "read_chat", verb = "read_chat", target = "worker-24" }, { id = "bot-tool-3", kind = "send_message", verb = "send_message", target = "worker-24" } } } } },
 			{ id = "bot-wake", role = "wake", text = "" },
-			{ id = "bot-a2", role = "assistant", text = "我会在工单完成后汇总结果。", model = "Opus" },
+			{ id = "bot-a2", role = "assistant", text = "我会在 Issue 完成后汇总结果。", model = "Opus" },
 		}
 		bots.now:set({
 			state = "ready",

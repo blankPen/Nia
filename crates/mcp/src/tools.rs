@@ -1941,7 +1941,7 @@ impl Tools {
             && !matches!(name, NIA_DISCOVER | NIA_CALL)
             && !is_bot_home_tool(name)
         {
-            return Err("主会话只保留工单、会话查询、记忆与看图工具；复杂任务请交给 worker。".into());
+            return Err("主会话只保留 Issue、会话查询、记忆与看图工具；复杂任务请交给 worker。".into());
         }
         match name {
             mcp_servers::MCP_CALL => {
@@ -1988,7 +1988,7 @@ impl Tools {
             && !is_bot_home_tool(name)
         {
             return Err(
-                "主会话只保留工单、会话查询、记忆与看图工具；读代码、改代码、跑测试和排查分析请交给 worker。"
+                "主会话只保留 Issue、会话查询、记忆与看图工具；读代码、改代码、跑测试和排查分析请交给 worker。"
                     .into(),
             );
         }
@@ -5825,7 +5825,7 @@ mod tests {
             .call(
                 BOT_TICKET_UPDATE,
                 json!({
-                    "ticketId": "NIA-1", "request": "验收工单",
+                    "ticketId": "NIA-1", "request": "验收 Issue",
                     "status": "done",
                     "result": {
                         "summary": "改好了，测试通过",
@@ -5843,7 +5843,7 @@ mod tests {
             let (method, params) = writes.last().unwrap();
             assert_eq!(method, methods::UPDATE_TICKET);
             assert_eq!(params["ticketId"], "NIA-1");
-            assert_eq!(params["request"], "验收工单");
+            assert_eq!(params["request"], "验收 Issue");
             assert_eq!(params["status"], "done");
             assert_eq!(params["result"]["summary"], "改好了，测试通过");
             assert_eq!(params["result"]["changedFiles"][0], "crates/bot/src/store.rs");
@@ -5855,7 +5855,7 @@ mod tests {
         tools
             .call(
                 BOT_TICKET_UPDATE,
-                json!({ "ticketId": "NIA-1", "request": "验收工单", "status": "done" }),
+                json!({ "ticketId": "NIA-1", "request": "验收 Issue", "status": "done" }),
             )
             .await
             .unwrap();

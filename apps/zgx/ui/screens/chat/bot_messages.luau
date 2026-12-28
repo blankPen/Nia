@@ -2,12 +2,13 @@
 -- the model and the ledger. This list only changes what the transcript draws.
 
 local Bots = require("@account/bots")
+local BotTickets = require("@app/screens/chat/bot_tickets")
 
 local M = {}
 local made = 0
 
 local function is_report(text: string?): boolean
-	return text ~= nil and string.match(text, "^%s*%[工单回报%]") ~= nil
+	return text ~= nil and string.match(text, "^%s*%[Issue 回报%]") ~= nil
 end
 
 local function copy_without_worker_parts(message: any): any?
@@ -56,6 +57,11 @@ function M.for_session(source: any, chat_id: () -> string?): any
 			if shown then
 				table.insert(out, shown)
 			end
+		end
+		-- The ticket strip is the message stream's last row (the transcript
+		-- draws it as a `tickets` row), so it scrolls with the conversation.
+		if BotTickets.has_tickets(id) then
+			table.insert(out, { id = "bot-ticket-strip", role = "tickets", text = "" })
 		end
 		return out
 	end
