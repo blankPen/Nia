@@ -186,6 +186,9 @@ fn delivery_events_from_status(
         }
         None => Vec::new(),
         Some(change) => {
+            if nia_proto::bot::real_pull_request_url(&change.url).is_none() {
+                return Vec::new();
+            }
             if change.state == nia_proto::ChangeRequestState::Merged {
                 vec![make_event("pr_merged", "PR 已合并", Some(change.url.clone()), Some(change.provider.clone()))]
             } else if change.state == nia_proto::ChangeRequestState::Closed {
@@ -286,7 +289,7 @@ mod tests {
     fn pr(signals: Option<ChangeRequestSignals>, state: ChangeRequestState) -> ChangeRequestSummary {
         ChangeRequestSummary {
             provider: "github".into(), number: 7, title: "Bot work".into(),
-            url: "https://github.com/example/repo/pull/7".into(), state,
+            url: "https://github.com/blankPen/Nia/pull/7".into(), state,
             base_ref: "main".into(), head_ref: "nia/NIA-1".into(), signals,
         }
     }
@@ -309,7 +312,7 @@ mod tests {
     fn a_closed_provider_request_is_reported_when_previous_delivery_exists() {
         let previous = nia_bot::DeliveryRecord {
             ticket_id: "NIA-1".into(), stage: nia_bot::DeliveryStage::Delivery,
-            pull_request: Some("https://github.com/example/repo/pull/7".into()),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/7".into()),
             ci_passed: false, review_pending: false, merged: false, updated_at: Utc::now(),
         };
         let event = delivery_event_from_status(Some(previous), "NIA-1", &status(None)).expect("closed event");

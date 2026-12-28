@@ -203,6 +203,49 @@ local function meta_of(ticket: bots.TicketSummary): string
 	return ""
 end
 
+-- Placeholder links such as `https://github.com/example/repo/pull/7` (or
+-- example hosts) are not a real pull request and never render as a PR chip.
+local function placeholder_host(host: string): boolean
+	if host == "localhost" or host == "127.0.0.1" or host == "0.0.0.0" then
+		return true
+	end
+	for _, suffix in ipairs({ ".invalid", ".test", ".example", ".localhost" }) do
+		if #host > #suffix and string.sub(host, #host - #suffix + 1) == suffix then
+			return true
+		end
+	end
+	for _, bad in ipairs({ "example.com", "example.org", "example.net", "example.invalid" }) do
+		if host == bad then
+			return true
+		end
+	end
+	return false
+end
+
+local function placeholder_repo(owner: string, repo: string): boolean
+	for _, bad in ipairs({
+		"example",
+		"example-org",
+		"owner",
+		"placeholder",
+		"your-name",
+		"your-org",
+		"your-username",
+		"yourname",
+		"username",
+	}) do
+		if owner == bad then
+			return true
+		end
+	end
+	for _, bad in ipairs({ "example", "your-repo", "your_repo", "placeholder", "repository" }) do
+		if repo == bad then
+			return true
+		end
+	end
+	return false
+end
+
 -- A ticket's pull request link and its short name ("PR #186").
 local function pr_of(ticket: bots.TicketSummary): (string?, string?)
 	local url = ticket.pullRequest
@@ -210,13 +253,54 @@ local function pr_of(ticket: bots.TicketSummary): (string?, string?)
 		return nil, nil
 	end
 	url = string.match(url, "^%s*(.-)%s*$") or ""
-	if url == "" or not string.match(url, "^https?://") then
+	local rest = string.match(url, "^[Hh][Tt][Tt][Pp][Ss]?://(.+)$")
+	if not rest then
 		return nil, nil
 	end
-	local n = string.match(url, "/pull/(%d+)")
-		or string.match(url, "/merge_requests/(%d+)")
-		or string.match(url, "/pull%-requests/(%d+)")
-	return url, if n then `PR #{n}` else "PR"
+	local authority, path = string.match(rest, "^([^/?#]*)(.*)$")
+	if not authority or authority == "" or string.find(authority, "@", 1, true) then
+		return nil, nil
+	end
+	local host = string.lower((string.gsub(authority, ":%d+$", "")))
+	host = (string.gsub(host, "%.$", ""))
+	if not string.find(host, ".", 1, true) or placeholder_host(host) then
+		return nil, nil
+	end
+	local parts: { string } = {}
+	for part in string.gmatch(string.match(path or "", "^[^?#]*") or "", "[^/]+") do
+		table.insert(parts, part)
+	end
+	local marker: number? = nil
+	local number: string? = nil
+	for index = 1, #parts - 1 do
+		local next_part = parts[index + 1]
+		if
+			(
+				parts[index] == "pull"
+				or parts[index] == "merge_requests"
+				or parts[index] == "pull-requests"
+			)
+			and string.match(next_part, "^%d+$")
+			and tonumber(next_part)
+			and tonumber(next_part) > 0
+		then
+			marker = index
+			number = next_part
+			break
+		end
+	end
+	if not marker or not number then
+		return nil, nil
+	end
+	local repo_index = if parts[marker - 1] == "-" then marker - 2 else marker - 1
+	local owner_index = repo_index - 1
+	if owner_index < 1 then
+		return nil, nil
+	end
+	if placeholder_repo(string.lower(parts[owner_index]), string.lower(parts[repo_index])) then
+		return nil, nil
+	end
+	return url, `PR #{number}`
 end
 
 -- The PR a ticket's worker opened, as a link that goes where a PR link in

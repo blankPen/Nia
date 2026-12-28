@@ -542,7 +542,128 @@ pub struct TicketResult {
     pub merged: bool,
 }
 
+/// The trimmed pull request URL when it is a real pull-request link: an
+/// `http(s)` URL whose path names a numeric PR (`/pull/<n>`,
+/// `/-/merge_requests/<n>`, `/pull-requests/<n>`) under a real host and
+/// repository. Placeholder links — `https://github.com/example/repo/pull/7`,
+/// reserved `example.*`/`.invalid` hosts, or URLs without owner/repo — return
+/// `None` so they never surface on a ticket or count as delivery evidence.
+pub fn real_pull_request_url(raw: &str) -> Option<String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() || !host.contains('.') {
+        return None;
+    }
+    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0") {
+        return None;
+    }
+    const RESERVED_SUFFIXES: [&str; 4] = [".invalid", ".test", ".example", ".localhost"];
+    if RESERVED_SUFFIXES.iter().any(|suffix| host.ends_with(suffix)) {
+        return None;
+    }
+    const RESERVED_HOSTS: [&str; 4] = [
+        "example.com",
+        "example.org",
+        "example.net",
+        "example.invalid",
+    ];
+    if RESERVED_HOSTS.contains(&host.as_str()) {
+        return None;
+    }
+    let path = &rest[authority.len()..];
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let mut marker = None;
+    for index in 0..parts.len().saturating_sub(1) {
+        let number = parts[index + 1];
+        if matches!(parts[index], "pull" | "merge_requests" | "pull-requests")
+            && !number.is_empty()
+            && number.chars().all(|ch| ch.is_ascii_digit())
+            && number.parse::<u64>().is_ok_and(|number| number > 0)
+        {
+            marker = Some(index);
+            break;
+        }
+    }
+    let marker = marker?;
+    // GitHub/Bitbucket: /<owner>/<repo>/pull/<n>; GitLab:
+    // /<group>/<project>/-/merge_requests/<n>.
+    let repo_index = if marker > 0 && parts[marker - 1] == "-" {
+        marker.checked_sub(2)?
+    } else {
+        marker.checked_sub(1)?
+    };
+    let owner_index = repo_index.checked_sub(1)?;
+    let owner = parts[owner_index].to_ascii_lowercase();
+    let repo = parts[repo_index].to_ascii_lowercase();
+    const PLACEHOLDER_OWNERS: [&str; 9] = [
+        "example",
+        "example-org",
+        "owner",
+        "placeholder",
+        "your-name",
+        "your-org",
+        "your-username",
+        "yourname",
+        "username",
+    ];
+    const PLACEHOLDER_REPOS: [&str; 5] = [
+        "example",
+        "your-repo",
+        "your_repo",
+        "placeholder",
+        "repository",
+    ];
+    if PLACEHOLDER_OWNERS.contains(&owner.as_str())
+        || PLACEHOLDER_REPOS.contains(&repo.as_str())
+        || (repo == "repo" && PLACEHOLDER_OWNERS.contains(&owner.as_str()))
+    {
+        return None;
+    }
+    Some(url.to_owned())
+}
+
 impl TicketResult {
+    /// Drop placeholder pull request links and never let one carry `merged`
+    /// or `ciPassed` as evidence.
+    pub fn sanitized(&self) -> Self {
+        let mut out = self.clone();
+        if let Some(raw) = out.pull_request.as_deref() {
+            match real_pull_request_url(raw) {
+                Some(url) => out.pull_request = Some(url),
+                None => {
+                    out.pull_request = None;
+                    out.merged = false;
+                    out.ci_passed = false;
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the result names a real pull request link.
+    pub fn has_real_pull_request(&self) -> bool {
+        self.pull_request
+            .as_deref()
+            .is_some_and(|url| real_pull_request_url(url).is_some())
+    }
+
     /// True when there is nothing to audit: no summary, no files, no commands,
     /// no checks, no artifacts, no commit, no pull request.
     pub fn is_empty(&self) -> bool {
@@ -829,5 +950,68 @@ mod tests {
             ..TicketResult::default()
         }
         .is_empty());
+    }
+
+    #[test]
+    fn placeholder_pull_request_links_are_not_real() {
+        for placeholder in [
+            "https://github.com/example/repo/pull/7",
+            "https://EXAMPLE.com/owner/repo/pull/7",
+            "https://example.com/a/b/pull/7",
+            "https://example.invalid/nia/pull/1",
+            "https://example/pr/1",
+            "https://github.com/your-org/your-repo/pull/7",
+            "https://github.com/owner/repo/pull/7",
+            "https://github.com/example/repo/pull/abc",
+            "https://github.com/example/repo/pull/0",
+            "https://github.com/example/repo/issues/7",
+            "https://github.com/example/repo/pull/7",
+            "git@github.com:blankPen/Nia.git",
+            "  ",
+        ] {
+            assert_eq!(real_pull_request_url(placeholder), None, "{placeholder}");
+        }
+        for real in [
+            "https://github.com/blankPen/Nia/pull/190",
+            "  https://github.com/blankPen/Nia/pull/191  ",
+            "https://gitlab.com/group/proj/-/merge_requests/42",
+            "https://bitbucket.org/team/app/pull-requests/12",
+            "http://github.com/a/b/pull/3",
+        ] {
+            let got = real_pull_request_url(real).expect(real);
+            assert_eq!(got, real.trim());
+        }
+    }
+
+    #[test]
+    fn sanitized_result_drops_placeholder_pr_and_its_flags() {
+        let placeholder = TicketResult {
+            summary: "done".into(),
+            pull_request: Some("https://github.com/example/repo/pull/7".into()),
+            merged: true,
+            ci_passed: true,
+            ..TicketResult::default()
+        }
+        .sanitized();
+        assert_eq!(placeholder.pull_request, None);
+        assert!(!placeholder.merged);
+        assert!(!placeholder.ci_passed);
+        assert!(!placeholder.has_real_pull_request());
+
+        let real = TicketResult {
+            summary: "done".into(),
+            pull_request: Some(" https://github.com/blankPen/Nia/pull/190 ".into()),
+            merged: true,
+            ci_passed: true,
+            ..TicketResult::default()
+        }
+        .sanitized();
+        assert_eq!(
+            real.pull_request.as_deref(),
+            Some("https://github.com/blankPen/Nia/pull/190")
+        );
+        assert!(real.merged);
+        assert!(real.ci_passed);
+        assert!(real.has_real_pull_request());
     }
 }

@@ -39,7 +39,11 @@ local function open(): any
 				alias = "relay",
 				needKind = "input",
 				workerChatId = "b1",
-				pullRequest = "https://github.com/example/repo/pull/186",
+				pullRequest = "https://github.com/blankPen/Nia/pull/186",
+			}),
+			ticket(7, "占位 PR 链接不该显示", "done", {
+				workerChatId = "z1",
+				pullRequest = "https://github.com/example/repo/pull/7",
 			}),
 			ticket(3, "整理发布说明", "todo", { workerChatId = "a3" }),
 			ticket(4, "发布 3.2.0", "done", { workerChatId = "z1" }),
@@ -202,13 +206,24 @@ test("an issue row shows its pull request and clicking it opens the link without
 	expect(app:has('#bots-issue-tk-1 >> role:button "PR #186"')).to_be(false)
 	app:click('#bots-issue-pr-tk-2')
 	app:frames(20)
-	expect(app:state("links_last")).to_be("app:https://github.com/example/repo/pull/186")
+	expect(app:state("links_last")).to_be("app:https://github.com/blankPen/Nia/pull/186")
 	-- (The row underneath didn't open its worker tab.)
 	local panel = ((app:state("panel_sessions") :: any)["chat:a1"] or {}).tabs or {}
 	for _, tab in panel do
 		expect(tab.kind).never.to_be("worker")
 	end
 	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a placeholder pull request link is never shown on an issue row", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	expect(app:has("#bots-issue-tk-7")).to_be(true)
+	expect(app:has("#bots-issue-pr-tk-7")).to_be(false)
+	expect(app:has('#bots-issue-tk-7 >> "PR #7"')).to_be(false)
+	expect(app:has('#bots-issue-tk-7 >> "PR"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
