@@ -458,6 +458,9 @@ struct Inner {
     /// front desk runtime is `Native`, dispatch builds an in-process harness
     /// around the configured model instead of spawning a CLI agent.
     native_frontdesk: Mutex<Option<NativeFrontdeskFactory>>,
+    /// Called with the chat id whenever a turn settles to Idle/Errored; the
+    /// Bot assembly uses it to send Channel replies through the Outbox.
+    bot_turn_end_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     /// chat_id → live run.
     runs: Mutex<HashMap<String, RunHandle>>,
     /// chat_id → broadcast hub (retained across runs so subscribers survive turns).
@@ -732,6 +735,11 @@ impl SessionsEngine {
         *lock(&self.inner.native_frontdesk) = Some(factory);
     }
 
+    /// Register the assembly's hook for turn-end checks (Channel replies).
+    pub(crate) fn set_bot_turn_end_hook(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
+        *lock(&self.inner.bot_turn_end_hook) = Some(hook);
+    }
+
     /// The persona a Bot's main chat runs with: its soul and its memory, as
     /// they are right now. `None` for an ordinary chat.
     pub fn bot_persona(&self, chat_id: &str) -> Option<String> {
@@ -770,6 +778,7 @@ impl SessionsEngine {
                 doc_host: Mutex::new(None),
                 bot_host: Mutex::new(None),
                 native_frontdesk: Mutex::new(None),
+                bot_turn_end_hook: Mutex::new(None),
                 runs: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
@@ -3940,6 +3949,14 @@ impl Inner {
         {
             tracing::warn!(chat = %chat_id, %error, "couldn't wake a sleeping chat");
         }
+        // A settled turn is the safe point for Channel replies: the hook runs
+        // off-thread and re-checks the chat's state.
+        if status != was
+            && matches!(status, SessionStatus::Idle | SessionStatus::Errored)
+            && let Some(hook) = lock(&self.bot_turn_end_hook).clone()
+        {
+            hook(chat_id);
+        }
     }
 
     /// Publish what `chat_id`'s agent waits on after its turn ended (`None`:
@@ -4437,7 +4454,7 @@ impl Inner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()?;
-        host.store().bot_for_home_chat(chat_id).ok().flatten()
+        host.store().bot_for_chat(chat_id).ok().flatten()
     }
 
     /// The native front desk harness for this Bot home chat, when the Bot is
@@ -4458,7 +4475,7 @@ impl Inner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()?;
-        let bot = host.store().bot_for_home_chat(chat_id).ok().flatten()?;
+        let bot = host.store().bot_for_chat(chat_id).ok().flatten()?;
         factory(&bot, chat_id, message_id, harness_id)
     }
 
@@ -4472,7 +4489,7 @@ impl Inner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()?;
-        let bot = host.store().bot_for_home_chat(chat_id).ok().flatten()?;
+        let bot = host.store().bot_for_chat(chat_id).ok().flatten()?;
         let files = nia_bot::BotFiles::new(host.folder(&bot.folder));
         if slim {
             return Some(crate::bot::prompt::frontdesk_prompt(&bot, &files));

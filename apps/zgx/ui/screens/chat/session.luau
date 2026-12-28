@@ -81,6 +81,11 @@ local function old_home(s: any): any?
 	if not bot or not bot.homeChatId or bot.homeChatId == s.id then
 		return nil
 	end
+	-- A dedicated Channel session also carries bot_id; it is a separate
+	-- window, not an archived old main chat.
+	if bot.channelChatId == s.id then
+		return nil
+	end
 	return bot
 end
 

@@ -167,6 +167,39 @@ pub fn ticket_of(deps: &BotDeps, bot: &Bot, ticket_id: &str) -> Result<Ticket, S
     Ok(ticket)
 }
 
+/// A ticket opened from a Feishu message (Channel session or topic) binds
+/// that topic to its worker so later topic messages reach the worker chat
+/// directly and reports answer in the same topic. Other turns have no
+/// `channel_turns` row and bind nothing.
+fn bind_channel_topic(
+    store: &nia_bot::BotStore,
+    bot_id: &str,
+    actor: &ServiceActor,
+    ticket_id: &str,
+) -> Result<(), String> {
+    if actor.message_id.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(origin) = store
+        .channel_turn(&actor.message_id)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(());
+    };
+    store
+        .bind_topic(
+            &origin.binding_id,
+            bot_id,
+            &origin.conversation_id,
+            origin.topic_id.as_deref(),
+            origin.thread_id.as_deref(),
+            &origin.external_message_id,
+            ticket_id,
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 /// 创建 Issue：校验授权与原话、解析项目、同一条消息幂等、入账后触发调度。
 pub fn create_ticket(
     deps: &BotDeps,
@@ -192,6 +225,7 @@ pub fn create_ticket(
             &intent,
         )
     {
+        bind_channel_topic(store, &bot.id, actor, &existing.id)?;
         return Ok(TicketReceipt { ticket: existing, reused: true });
     }
     let project = match params.project {
@@ -232,6 +266,7 @@ pub fn create_ticket(
             .map_err(|error| error.to_string())?;
         TicketReceipt { ticket: receipt.ticket, reused: receipt.reused }
     };
+    bind_channel_topic(store, &bot.id, actor, &receipt.ticket.id)?;
     if !receipt.reused {
         deps.bot.notify();
         if !bot.paused {

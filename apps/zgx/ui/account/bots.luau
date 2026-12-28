@@ -40,6 +40,9 @@ export type BotSummary = {
 	model: string?,
 	soulSummary: string,
 	homeChatId: string?,
+	-- Dedicated Feishu/Channel session: same Bot memory, separate history
+	-- from the main chat.
+	channelChatId: string?,
 	projectCount: number,
 	runningTickets: number,
 	todoTickets: number,
@@ -166,6 +169,17 @@ M.STATUS = {
 	done = "已完成",
 	cancelled = "已取消",
 }
+
+-- Whether this chat is a Bot's dedicated Channel session (not its main
+-- chat, not an archived old main chat).
+function M.is_channel_chat(chat_id: string): boolean
+	for _, bot in M.bots:get() do
+		if bot.channelChatId == chat_id then
+			return true
+		end
+	end
+	return false
+end
 
 -- The name a ticket is shown by everywhere (issue rows, worker tabs, the
 -- ticket strip, Bot replies): always `NIA-<number>`, never `tk-<number>`.

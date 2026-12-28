@@ -746,6 +746,10 @@ pub struct BotSummary {
     /// Its main chat, where talking to the Bot happens (none: not made yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_chat_id: Option<String>,
+    /// Dedicated Channel conversation (Feishu etc.), separate history from
+    /// the main chat but the same folder/memory. None until created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_chat_id: Option<String>,
     pub project_count: usize,
     pub running_tickets: usize,
     pub todo_tickets: usize,

@@ -342,6 +342,28 @@ impl BotStore {
         })
     }
 
+    /// The Bot that owns this chat: either its main chat or its dedicated
+    /// Channel session. Channel sessions share the Bot's memory and process
+    /// without mixing their history into the main chat.
+    pub fn bot_for_chat(&self, chat_id: &str) -> Result<Option<Bot>> {
+        let id: Option<String> = self.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT id FROM bots WHERE home_chat_id = ?1
+                     UNION ALL
+                     SELECT bot_id FROM channel_sessions WHERE chat_id = ?1
+                     LIMIT 1",
+                    [chat_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })?;
+        match id {
+            Some(id) => self.bot(&id),
+            None => Ok(None),
+        }
+    }
+
     pub fn bots(&self) -> Result<Vec<Bot>> {
         self.with(|conn| {
             let mut statement = conn.prepare("SELECT * FROM bots ORDER BY created_at, id")?;
@@ -362,6 +384,14 @@ impl BotStore {
         self.with(|conn| {
             let transaction = conn.transaction()?;
             transaction.execute("DELETE FROM project_bindings WHERE bot_id = ?1", [bot_id])?;
+            transaction.execute(
+                "DELETE FROM topic_aliases WHERE topic_binding_id IN
+                   (SELECT id FROM topic_bindings WHERE bot_id = ?1)",
+                [bot_id],
+            )?;
+            transaction.execute("DELETE FROM topic_bindings WHERE bot_id = ?1", [bot_id])?;
+            transaction.execute("DELETE FROM channel_turns WHERE bot_id = ?1", [bot_id])?;
+            transaction.execute("DELETE FROM channel_sessions WHERE bot_id = ?1", [bot_id])?;
             let removed = transaction.execute("DELETE FROM bots WHERE id = ?1", [bot_id])?;
             transaction.commit()?;
             Ok(removed > 0)
@@ -1190,6 +1220,12 @@ impl BotStore {
                     [ticket_id],
                 )?;
             }
+            transaction.execute(
+                "DELETE FROM topic_aliases WHERE topic_binding_id IN
+                   (SELECT id FROM topic_bindings WHERE ticket_id = ?1)",
+                [ticket_id],
+            )?;
+            transaction.execute("DELETE FROM topic_bindings WHERE ticket_id = ?1", [ticket_id])?;
             let removed = transaction.execute("DELETE FROM tickets WHERE id = ?1", [ticket_id])?;
             transaction.commit()?;
             Ok(removed > 0)
@@ -2724,6 +2760,251 @@ impl BotStore {
         ).optional()?))
     }
 
+    // ---- Channel sessions, turns and topic bindings ---------------------
+
+    pub fn channel_session_for_bot(&self, bot_id: &str) -> Result<Option<crate::channel::ChannelSession>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT chat_id, bot_id, channel, created_at, updated_at
+                     FROM channel_sessions WHERE bot_id = ?1",
+                    [bot_id],
+                    read_channel_session_row,
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn channel_session(&self, chat_id: &str) -> Result<Option<crate::channel::ChannelSession>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT chat_id, bot_id, channel, created_at, updated_at
+                     FROM channel_sessions WHERE chat_id = ?1",
+                    [chat_id],
+                    read_channel_session_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Register a Bot's dedicated Channel session. Idempotent per Bot: the
+    /// first chat wins so a retry can never split one Bot's Channel history.
+    pub fn insert_channel_session(
+        &self,
+        bot_id: &str,
+        channel: crate::channel::ChannelKind,
+        chat_id: &str,
+    ) -> Result<crate::channel::ChannelSession> {
+        let now = Utc::now().timestamp();
+        self.with(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO channel_sessions (chat_id, bot_id, channel, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![chat_id, bot_id, channel.as_str(), now],
+            )?;
+            Ok(conn.query_row(
+                "SELECT chat_id, bot_id, channel, created_at, updated_at
+                 FROM channel_sessions WHERE bot_id = ?1",
+                [bot_id],
+                read_channel_session_row,
+            )?)
+        })
+    }
+
+    pub fn record_channel_turn(&self, turn: &crate::channel::ChannelTurn) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO channel_turns
+                 (queued_id, chat_id, bot_id, binding_id, conversation_id, thread_id,
+                  topic_id, external_message_id, sender_id, created_at, replied_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    turn.queued_id,
+                    turn.chat_id,
+                    turn.bot_id,
+                    turn.binding_id,
+                    turn.conversation_id,
+                    turn.thread_id,
+                    turn.topic_id,
+                    turn.external_message_id,
+                    turn.sender_id,
+                    turn.created_at.timestamp(),
+                    turn.replied_at.map(|at| at.timestamp()),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn channel_turn(&self, queued_id: &str) -> Result<Option<crate::channel::ChannelTurn>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT queued_id, chat_id, bot_id, binding_id, conversation_id,
+                            thread_id, topic_id, external_message_id, sender_id,
+                            created_at, replied_at
+                     FROM channel_turns WHERE queued_id = ?1",
+                    [queued_id],
+                    read_channel_turn_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// The newest Channel message recorded for a binding. Used to recover a
+    /// delivery conversation for direct bindings (which have no fixed group
+    /// chat id) when the reporter sends a ticket notice.
+    pub fn last_channel_turn_for_binding(&self, binding_id: &str) -> Result<Option<crate::channel::ChannelTurn>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT queued_id, chat_id, bot_id, binding_id, conversation_id,
+                            thread_id, topic_id, external_message_id, sender_id,
+                            created_at, replied_at
+                     FROM channel_turns WHERE binding_id = ?1
+                     ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    [binding_id],
+                    read_channel_turn_row,
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn mark_channel_turn_replied(&self, queued_id: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE channel_turns SET replied_at = ?2
+                 WHERE queued_id = ?1 AND replied_at IS NULL",
+                params![queued_id, Utc::now().timestamp()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Bind one Feishu topic to a ticket once. Every topic key (thread id,
+    /// root id, origin message id) resolves to the same row; repeated calls
+    /// for the same ticket are idempotent.
+    pub fn bind_topic(
+        &self,
+        binding_id: &str,
+        bot_id: &str,
+        conversation_id: &str,
+        topic_id: Option<&str>,
+        root_id: Option<&str>,
+        origin_message_id: &str,
+        ticket_id: &str,
+    ) -> Result<crate::channel::TopicBinding> {
+        let now = Utc::now().timestamp();
+        let keys: Vec<&str> = [topic_id, root_id, Some(origin_message_id)]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .collect();
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            let existing: Option<String> = transaction
+                .query_row(
+                    "SELECT id FROM topic_bindings WHERE ticket_id = ?1",
+                    [ticket_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let id = match existing {
+                Some(id) => id,
+                None => {
+                    let id = format!("tb_{}", uuid::Uuid::new_v4());
+                    transaction.execute(
+                        "INSERT INTO topic_bindings
+                         (id, bot_id, binding_id, conversation_id, topic_id, root_id,
+                          origin_message_id, ticket_id, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                        params![
+                            id,
+                            bot_id,
+                            binding_id,
+                            conversation_id,
+                            topic_id,
+                            root_id,
+                            origin_message_id,
+                            ticket_id,
+                            now,
+                        ],
+                    )?;
+                    id
+                }
+            };
+            for key in keys {
+                // A topic whose previous ticket closed can be rebound to the
+                // new ticket opened from it; the newest binding owns the alias.
+                transaction.execute(
+                    "INSERT INTO topic_aliases
+                     (binding_id, conversation_id, alias, topic_binding_id, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(binding_id, conversation_id, alias)
+                     DO UPDATE SET topic_binding_id = excluded.topic_binding_id,
+                                   created_at = excluded.created_at",
+                    params![binding_id, conversation_id, key, id, now],
+                )?;
+            }
+            transaction.commit()?;
+            Ok(conn.query_row(
+                "SELECT id, bot_id, binding_id, conversation_id, topic_id, root_id,
+                        origin_message_id, ticket_id, created_at, updated_at
+                 FROM topic_bindings WHERE id = ?1",
+                [id],
+                read_topic_binding_row,
+            )?)
+        })
+    }
+
+    pub fn topic_binding_for_ticket(&self, ticket_id: &str) -> Result<Option<crate::channel::TopicBinding>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT id, bot_id, binding_id, conversation_id, topic_id, root_id,
+                            origin_message_id, ticket_id, created_at, updated_at
+                     FROM topic_bindings WHERE ticket_id = ?1",
+                    [ticket_id],
+                    read_topic_binding_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Resolve a Feishu topic by any of its keys, in caller priority order
+    /// (topic id, root message, message id). Aliases are scoped to one
+    /// binding + conversation so two chats can never collide.
+    pub fn topic_binding_for_keys(
+        &self,
+        binding_id: &str,
+        conversation_id: &str,
+        keys: &[Option<&str>],
+    ) -> Result<Option<crate::channel::TopicBinding>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT t.id, t.bot_id, t.binding_id, t.conversation_id, t.topic_id,
+                        t.root_id, t.origin_message_id, t.ticket_id, t.created_at, t.updated_at
+                 FROM topic_aliases a JOIN topic_bindings t ON t.id = a.topic_binding_id
+                 WHERE a.binding_id = ?1 AND a.conversation_id = ?2 AND a.alias = ?3",
+            )?;
+            for key in keys.iter().flatten() {
+                let key = key.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                if let Some(binding) = statement
+                    .query_row(params![binding_id, conversation_id, key], read_topic_binding_row)
+                    .optional()?
+                {
+                    return Ok(Some(binding));
+                }
+            }
+            Ok(None)
+        })
+    }
+
     pub fn channel_binding(&self, binding_id: &str) -> Result<Option<crate::channel::ChannelBinding>> {
         self.with(|conn| {
             let mut statement = conn.prepare("SELECT id, bot_id, channel, tenant_id, conversation_id, app_id, app_secret, credentials_configured, mode, enabled, allowed_users, admin_users, default_project, default_branch, notify_progress, notify_delivery, created_at, updated_at FROM channel_bindings WHERE id = ?1")?;
@@ -2789,12 +3070,64 @@ impl BotStore {
     }
 
     /// Check binding admission without touching the LLM or creating a ticket.
+    ///
+    /// In addition to the binding's normal rules, an explicitly allow-listed
+    /// user may continue a Feishu topic that is already bound to a live
+    /// ticket without repeating @Bot (router-agent's allowUnaddressed rule).
     pub fn admits_inbound_event(&self, event: &crate::channel::InboundEvent) -> Result<bool> {
-        Ok(self.channel_binding(&event.binding_id)?.is_some_and(|binding| {
-            (binding.conversation_id.is_empty() || binding.conversation_id == event.reply_target.conversation_id)
-                && event.tenant_id.as_deref().is_none_or(|tenant| tenant == binding.tenant_id)
-                && binding.admits(event)
-        }))
+        let Some(binding) = self.channel_binding(&event.binding_id)? else {
+            return Ok(false);
+        };
+        if !(binding.conversation_id.is_empty()
+            || binding.conversation_id == event.reply_target.conversation_id)
+            || !event
+                .tenant_id
+                .as_deref()
+                .is_none_or(|tenant| tenant == binding.tenant_id)
+        {
+            return Ok(false);
+        }
+        if binding.admits(event) {
+            return Ok(true);
+        }
+        // Only the mention requirement is relaxed, and only for an active
+        // bound topic whose participants are already trusted by this binding.
+        if binding.mode != crate::channel::ChannelMode::Mention
+            || event.direct
+            || !binding.enabled
+        {
+            return Ok(false);
+        }
+        let trusted = binding.admin_users.iter().any(|id| id == &event.sender.id)
+            || binding.allowed_users.iter().any(|id| id == &event.sender.id);
+        if !trusted {
+            return Ok(false);
+        }
+        let keys = [
+            event.reply_target.topic_id.as_deref(),
+            event.reply_target.thread_id.as_deref(),
+            event.reply_target.message_id.as_deref(),
+        ];
+        self.with(|conn| {
+            for key in keys.into_iter().flatten().map(str::trim).filter(|key| !key.is_empty()) {
+                let live: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM topic_aliases a
+                         JOIN topic_bindings t ON t.id = a.topic_binding_id
+                         JOIN tickets k ON k.id = t.ticket_id
+                         WHERE a.binding_id = ?1 AND a.conversation_id = ?2 AND a.alias = ?3
+                           AND k.status NOT IN ('done','cancelled')
+                         LIMIT 1",
+                        params![event.binding_id, event.reply_target.conversation_id, key],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if live.is_some() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
     }
 
     pub fn memory_candidate(&self, candidate_id: &str) -> Result<Option<crate::memory::MemoryCandidate>> {
@@ -3409,6 +3742,51 @@ fn prepare(conn: &Connection) -> Result<()> {
             state TEXT NOT NULL DEFAULT 'received',
             error TEXT
         );
+        CREATE TABLE IF NOT EXISTS channel_sessions (
+            chat_id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL UNIQUE,
+            channel TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS channel_turns (
+            queued_id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL,
+            bot_id TEXT NOT NULL,
+            binding_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            thread_id TEXT,
+            topic_id TEXT,
+            external_message_id TEXT NOT NULL,
+            sender_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            replied_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_channel_turns_chat
+            ON channel_turns(chat_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS topic_bindings (
+            id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL,
+            binding_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            topic_id TEXT,
+            root_id TEXT,
+            origin_message_id TEXT NOT NULL,
+            ticket_id TEXT NOT NULL UNIQUE,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_topic_bindings_bot ON topic_bindings(bot_id);
+        CREATE TABLE IF NOT EXISTS topic_aliases (
+            binding_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            alias TEXT NOT NULL,
+            topic_binding_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (binding_id, conversation_id, alias)
+        );
+        CREATE INDEX IF NOT EXISTS idx_topic_aliases_binding
+            ON topic_aliases(topic_binding_id);
         CREATE TABLE IF NOT EXISTS bot_outbox (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             binding_id TEXT NOT NULL,
@@ -4213,6 +4591,59 @@ fn sanitize_delivery(mut record: crate::delivery::DeliveryRecord) -> crate::deli
         record.ci_passed = false;
     }
     record
+}
+
+fn channel_kind(raw: &str) -> rusqlite::Result<crate::channel::ChannelKind> {
+    match raw {
+        "feishu" => Ok(crate::channel::ChannelKind::Feishu),
+        other => Err(rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            format!("unknown channel: {other}").into(),
+        )),
+    }
+}
+
+fn read_channel_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::channel::ChannelSession> {
+    let channel: String = row.get(2)?;
+    Ok(crate::channel::ChannelSession {
+        chat_id: row.get(0)?,
+        bot_id: row.get(1)?,
+        channel: channel_kind(&channel)?,
+        created_at: timestamp(row.get(3)?),
+        updated_at: timestamp(row.get(4)?),
+    })
+}
+
+fn read_channel_turn_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::channel::ChannelTurn> {
+    Ok(crate::channel::ChannelTurn {
+        queued_id: row.get(0)?,
+        chat_id: row.get(1)?,
+        bot_id: row.get(2)?,
+        binding_id: row.get(3)?,
+        conversation_id: row.get(4)?,
+        thread_id: row.get(5)?,
+        topic_id: row.get(6)?,
+        external_message_id: row.get(7)?,
+        sender_id: row.get(8)?,
+        created_at: timestamp(row.get(9)?),
+        replied_at: row.get::<_, Option<i64>>(10)?.map(timestamp),
+    })
+}
+
+fn read_topic_binding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::channel::TopicBinding> {
+    Ok(crate::channel::TopicBinding {
+        id: row.get(0)?,
+        bot_id: row.get(1)?,
+        binding_id: row.get(2)?,
+        conversation_id: row.get(3)?,
+        topic_id: row.get(4)?,
+        root_id: row.get(5)?,
+        origin_message_id: row.get(6)?,
+        ticket_id: row.get(7)?,
+        created_at: timestamp(row.get(8)?),
+        updated_at: timestamp(row.get(9)?),
+    })
 }
 
 fn timestamp(seconds: i64) -> DateTime<Utc> {
@@ -5970,6 +6401,7 @@ mod tests {
                 conversation_id: "chat".into(),
                 message_id: Some("message".into()),
                 thread_id: None,
+                topic_id: None,
             },
             text: "do it".into(),
             attachments: Vec::new(),
@@ -5990,6 +6422,7 @@ mod tests {
                 conversation_id: "chat".into(),
                 message_id: None,
                 thread_id: None,
+                topic_id: None,
             },
             text: "hello".into(),
             attachments: Vec::new(),
@@ -6007,7 +6440,7 @@ mod tests {
         assert!(store.due_outbox(now + chrono::Duration::minutes(3), 10).unwrap().is_empty());
         let terminal = crate::channel::OutboundMessage {
             binding_id: "binding-1".into(), channel: crate::channel::ChannelKind::Feishu,
-            target: crate::channel::ReplyTarget { conversation_id: "chat".into(), message_id: None, thread_id: None },
+            target: crate::channel::ReplyTarget { conversation_id: "chat".into(), message_id: None, thread_id: None, topic_id: None },
             text: "terminal".into(), attachments: Vec::new(), content: None, kind: "failure".into(), idempotency_key: "msg-terminal".into(),
         };
         store.enqueue_outbox(&terminal).unwrap();
@@ -6120,6 +6553,270 @@ mod tests {
         assert!(store.ticket(&created.id).unwrap().is_none());
         assert!(store.events(&created.id).unwrap().is_empty());
         assert!(!store.delete_ticket(&created.id).unwrap());
+    }
+
+    #[test]
+    fn channel_session_is_separate_from_home_but_resolves_the_same_bot() {
+        let store = store();
+        let mut b = bot("bot_1", "Desk");
+        b.home_chat_id = Some("home-chat".into());
+        store.upsert_bot(&b).unwrap();
+        assert!(store.channel_session_for_bot("bot_1").unwrap().is_none());
+        assert_eq!(
+            store.bot_for_home_chat("home-chat").unwrap().unwrap().id,
+            "bot_1"
+        );
+        assert!(store.bot_for_chat("home-chat").unwrap().is_some());
+
+        let session = store
+            .insert_channel_session("bot_1", crate::channel::ChannelKind::Feishu, "channel-chat")
+            .unwrap();
+        assert_eq!(session.chat_id, "channel-chat");
+        // Idempotent per Bot: a retry with another chat id keeps the first.
+        let again = store
+            .insert_channel_session("bot_1", crate::channel::ChannelKind::Feishu, "other")
+            .unwrap();
+        assert_eq!(again.chat_id, "channel-chat");
+        assert_eq!(
+            store.bot_for_chat("channel-chat").unwrap().unwrap().id,
+            "bot_1"
+        );
+        // home lookup stays strict so auto-rotate only touches the main chat.
+        assert!(store.bot_for_home_chat("channel-chat").unwrap().is_none());
+        assert_eq!(
+            store.channel_session("channel-chat").unwrap().unwrap().bot_id,
+            "bot_1"
+        );
+    }
+
+    #[test]
+    fn channel_turn_roundtrips_and_marks_replied_once() {
+        let store = store();
+        let now = Utc::now();
+        let turn = crate::channel::ChannelTurn {
+            queued_id: "bot-feishu-abc-10-msg".into(),
+            chat_id: "channel-chat".into(),
+            bot_id: "bot_1".into(),
+            binding_id: "binding".into(),
+            conversation_id: "oc_1".into(),
+            thread_id: Some("om_root".into()),
+            topic_id: Some("omt_1".into()),
+            external_message_id: "om_1".into(),
+            sender_id: "ou_1".into(),
+            created_at: now,
+            replied_at: None,
+        };
+        store.record_channel_turn(&turn).unwrap();
+        let read = store.channel_turn(&turn.queued_id).unwrap().unwrap();
+        assert_eq!(read.queued_id, turn.queued_id);
+        assert_eq!(read.chat_id, turn.chat_id);
+        assert_eq!(read.binding_id, turn.binding_id);
+        assert_eq!(read.conversation_id, turn.conversation_id);
+        assert_eq!(read.thread_id, turn.thread_id);
+        assert_eq!(read.topic_id, turn.topic_id);
+        assert_eq!(read.external_message_id, turn.external_message_id);
+        assert_eq!(read.sender_id, turn.sender_id);
+        assert_eq!(read.created_at.timestamp(), turn.created_at.timestamp());
+        assert_eq!(
+            store
+                .last_channel_turn_for_binding("binding")
+                .unwrap()
+                .unwrap()
+                .queued_id,
+            turn.queued_id
+        );
+        store.mark_channel_turn_replied(&turn.queued_id).unwrap();
+        let replied = store.channel_turn(&turn.queued_id).unwrap().unwrap();
+        assert!(replied.replied_at.is_some());
+    }
+
+    #[test]
+    fn topic_aliases_resolve_by_priority_and_are_idempotent() {
+        let store = store();
+        let first = store.create_ticket(&ticket("first")).unwrap();
+        let second = store.create_ticket(&ticket("second")).unwrap();
+        let bound = store
+            .bind_topic(
+                "binding",
+                "bot_1",
+                "oc_1",
+                Some("omt_a"),
+                Some("om_root_a"),
+                "om_msg_a",
+                &first.id,
+            )
+            .unwrap();
+        let repeat = store
+            .bind_topic(
+                "binding",
+                "bot_1",
+                "oc_1",
+                Some("omt_a"),
+                Some("om_root_a"),
+                "om_msg_a",
+                &first.id,
+            )
+            .unwrap();
+        assert_eq!(repeat.id, bound.id);
+        store
+            .bind_topic(
+                "binding",
+                "bot_1",
+                "oc_1",
+                Some("omt_b"),
+                Some("om_root_b"),
+                "om_msg_b",
+                &second.id,
+            )
+            .unwrap();
+        for key in ["omt_a", "om_root_a", "om_msg_a"] {
+            let found = store
+                .topic_binding_for_keys("binding", "oc_1", &[Some(key)])
+                .unwrap()
+                .unwrap();
+            assert_eq!(found.ticket_id, first.id);
+        }
+        // Priority order: the topic id key wins over the root key.
+        let found = store
+            .topic_binding_for_keys(
+                "binding",
+                "oc_1",
+                &[Some("omt_a"), Some("om_root_b")],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.ticket_id, first.id);
+        // Aliases are scoped to binding + conversation.
+        assert!(
+            store
+                .topic_binding_for_keys("other-binding", "oc_1", &[Some("omt_a")])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .topic_binding_for_keys("binding", "oc_2", &[Some("omt_a")])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store.topic_binding_for_ticket(&first.id).unwrap().unwrap().id,
+            bound.id
+        );
+    }
+
+    #[test]
+    fn allowlisted_user_can_continue_a_live_topic_without_mention() {
+        let store = store();
+        let now = Utc::now();
+        store
+            .upsert_channel_binding(&crate::channel::ChannelBinding {
+                id: "binding".into(),
+                bot_id: "bot_1".into(),
+                channel: crate::channel::ChannelKind::Feishu,
+                tenant_id: "tenant".into(),
+                conversation_id: "oc_1".into(),
+                app_id: None,
+                app_secret: None,
+                credentials_configured: false,
+                mode: crate::channel::ChannelMode::Mention,
+                enabled: true,
+                allowed_users: vec!["ou_admin".into()],
+                admin_users: vec!["ou_admin".into()],
+                default_project: None,
+                default_branch: None,
+                notify_progress: true,
+                notify_delivery: true,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+        let created = store.create_ticket(&ticket("topic")).unwrap();
+        store
+            .bind_topic(
+                "binding",
+                "bot_1",
+                "oc_1",
+                Some("omt_1"),
+                Some("om_root"),
+                "om_msg",
+                &created.id,
+            )
+            .unwrap();
+        let event = |sender: &str| crate::channel::InboundEvent {
+            event_id: "evt".into(),
+            binding_id: "binding".into(),
+            channel: crate::channel::ChannelKind::Feishu,
+            tenant_id: Some("tenant".into()),
+            sender: crate::channel::ChannelUser {
+                id: sender.into(),
+                display_name: None,
+            },
+            reply_target: crate::channel::ReplyTarget {
+                conversation_id: "oc_1".into(),
+                message_id: Some("om_followup".into()),
+                thread_id: Some("om_root".into()),
+                topic_id: Some("omt_1".into()),
+            },
+            text: "继续".into(),
+            attachments: Vec::new(),
+            direct: false,
+            mentioned: false,
+            received_at: now,
+        };
+        assert!(store.admits_inbound_event(&event("ou_admin")).unwrap());
+        assert!(!store.admits_inbound_event(&event("ou_stranger")).unwrap());
+        // A non-topic message still needs a mention under Mention mode.
+        let mut plain = event("ou_admin");
+        plain.reply_target.thread_id = None;
+        plain.reply_target.topic_id = None;
+        plain.reply_target.message_id = Some("om_other".into());
+        assert!(!store.admits_inbound_event(&plain).unwrap());
+        store
+            .set_ticket_status(&created.id, TicketStatus::Cancelled, None, "owner")
+            .unwrap();
+        assert!(!store.admits_inbound_event(&event("ou_admin")).unwrap());
+    }
+
+    #[test]
+    fn a_pre_channel_session_ledger_gains_the_new_tables_on_open() {
+        let path = std::env::temp_dir().join(format!(
+            "nia-bot-old-channel-session-ledger-{}.sqlite3",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE bots (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    folder TEXT NOT NULL UNIQUE,
+                    harness TEXT NOT NULL,
+                    model TEXT,
+                    home_chat_id TEXT,
+                    max_concurrent_tickets INTEGER NOT NULL DEFAULT 5,
+                    access TEXT NOT NULL DEFAULT 'full-access',
+                    sandbox TEXT NOT NULL DEFAULT 'workspace-write',
+                    paused INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO bots (id, name, folder, harness, created_at, updated_at)
+                VALUES ('bot_1', 'Old timer', 'old-timer', 'claude-code', 0, 0);",
+            )
+            .unwrap();
+        }
+        let store = BotStore::open(&path).unwrap();
+        assert!(store.channel_session_for_bot("bot_1").unwrap().is_none());
+        store
+            .insert_channel_session("bot_1", crate::channel::ChannelKind::Feishu, "channel-chat")
+            .unwrap();
+        assert_eq!(
+            store.channel_session("channel-chat").unwrap().unwrap().bot_id,
+            "bot_1"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -6263,6 +6960,7 @@ mod tests {
         assert_eq!(runs.iter().map(|run| run.tokens).sum::<u32>(), 120);
     }
 
+    #[test]
     fn channel_delivery_target_uses_group_chat_or_latest_direct_conversation() {
         let store = BotStore::open_in_memory().unwrap();
         let now = Utc::now();

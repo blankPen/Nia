@@ -4491,6 +4491,7 @@
     "panel_tab": "设置",
     "menu": {
       "settings": "Bot 设置…",
+      "channel": "渠道会话",
       "pause": "暂停 bot",
       "resume": "恢复 bot",
       "copy_path": "复制路径",

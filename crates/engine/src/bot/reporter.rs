@@ -297,6 +297,7 @@ fn queue_task_channel_updates(
                     conversation_id: binding.conversation_id,
                     message_id: None,
                     thread_id: None,
+                    topic_id: None,
                 },
                 text: message.to_owned(),
                 attachments: Vec::new(),
@@ -323,12 +324,14 @@ fn compose_task_message(task: &nia_proto::bot::BotTask) -> String {
         nia_proto::bot::BotTaskStatus::Cancelled => "已取消",
         nia_proto::bot::BotTaskStatus::Running => "仍在运行",
     };
-    let conclusion = task
-        .result
-        .as_deref()
-        .or(task.error.as_deref())
-        .map(str::trim)
-        .filter(|text| !text.is_empty());
+    let conclusion = match task.status {
+        nia_proto::bot::BotTaskStatus::Failed | nia_proto::bot::BotTaskStatus::Cancelled => {
+            task.error.as_deref().or(task.result.as_deref())
+        }
+        _ => task.result.as_deref().or(task.error.as_deref()),
+    }
+    .map(str::trim)
+    .filter(|text| !text.is_empty());
     let brief = match conclusion.map(brief_summary) {
         Some(brief) if !brief.is_empty() => brief,
         _ => "后台任务没有留下结论，去它的会话里看".into(),
@@ -372,20 +375,63 @@ fn queue_channel_updates_to(
     if super::outbox::is_delivery_failure_notice(kind, message) {
         return;
     }
+    let allowed = |binding: &nia_bot::ChannelBinding| {
+        if !binding.enabled {
+            return false;
+        }
+        match kind {
+            "ticket-update" | "ticket-progress" => {
+                binding.notify_progress && report.is_none_or(|r| r.notify_progress)
+            }
+            "ticket-waiting" => true,
+            _ => binding.notify_delivery && report.is_none_or(|r| r.notify_delivery),
+        }
+    };
+    // A ticket opened from a Feishu topic answers in that topic only: its
+    // worker is bound one-to-one to the topic, so other bindings of the Bot
+    // do not get a copy.
+    if let Ok(Some(topic)) = store.topic_binding_for_ticket(&ticket.id) {
+        let Some(binding) = store.channel_binding(&topic.binding_id).ok().flatten() else {
+            return;
+        };
+        if !allowed(&binding) {
+            return;
+        }
+        let thread_id = topic
+            .root_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| topic.origin_message_id.clone());
+        let outbound = nia_bot::OutboundMessage {
+            binding_id: binding.id.clone(),
+            channel: binding.channel,
+            target: nia_bot::ReplyTarget {
+                conversation_id: topic.conversation_id.clone(),
+                message_id: Some(topic.origin_message_id.clone()),
+                thread_id: Some(thread_id),
+                topic_id: topic.topic_id.clone(),
+            },
+            text: message.to_owned(),
+            attachments: Vec::new(),
+            content: waiting_content(ticket, message, kind),
+            kind: kind.into(),
+            idempotency_key: format!(
+                "{kind}:{}:{}:{}:topic",
+                binding.id,
+                ticket.id,
+                ticket.updated_at.timestamp()
+            ),
+        };
+        if let Err(error) = store.enqueue_outbox(&outbound) {
+            tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "reporter: cannot enqueue topic update");
+        }
+        return;
+    }
     // Channel notifications are durable and idempotent.  The desktop Bot
     // chat remains the source of truth, while every bound Channel receives
     // the same concise update through the Outbox.
     if let Ok(bindings) = store.channel_bindings(&ticket.bot_id) {
-        for binding in bindings.into_iter().filter(|binding| {
-            if !binding.enabled { return false; }
-            match kind {
-                "ticket-update" | "ticket-progress" => {
-                    binding.notify_progress && report.is_none_or(|r| r.notify_progress)
-                }
-                "ticket-waiting" => true,
-                _ => binding.notify_delivery && report.is_none_or(|r| r.notify_delivery),
-            }
-        }) {
+        for binding in bindings.into_iter().filter(|binding| allowed(binding)) {
             // Direct bindings have no configured chat id; their target is the
             // latest inbound DM conversation recorded on the reply route.
             // Without one, skip instead of enqueueing an empty `--chat-id`
@@ -400,28 +446,6 @@ fn queue_channel_updates_to(
                 );
                 continue;
             };
-            let content = if kind == "ticket-waiting" {
-                ticket.need.as_ref().filter(|need| !need.options.is_empty()).map(|need| nia_bot::OutboundContent {
-                    markdown: None,
-                    card: Some(nia_bot::OutboundCard {
-                        title: format!("{} · {}", ticket.id, ticket.title),
-                        body: message.to_owned(),
-                        choices: need.options.iter().enumerate().map(|(index, option)| nia_bot::OutboundChoice {
-                            id: format!("{}-{index}", ticket.id),
-                            label: option.clone(),
-                            value: serde_json::json!({
-                                "action": "answer",
-                                "ticketId": ticket.id,
-                                "version": ticket.updated_at.timestamp(),
-                                "answer": option,
-                                "idempotencyKey": format!("answer:{}:{}:{}", ticket.id, ticket.updated_at.timestamp(), index),
-                            }),
-                        }).collect(),
-                    }),
-                })
-            } else {
-                None
-            };
             let outbound = nia_bot::OutboundMessage {
                 binding_id: binding.id.clone(),
                 channel: binding.channel,
@@ -429,10 +453,11 @@ fn queue_channel_updates_to(
                     conversation_id: target,
                     message_id: None,
                     thread_id: None,
+                    topic_id: None,
                 },
                 text: message.to_owned(),
                 attachments: Vec::new(),
-                content,
+                content: waiting_content(ticket, message, kind),
                 kind: kind.into(),
                 idempotency_key: format!("{kind}:{}:{}:{}", binding.id, ticket.id, ticket.updated_at.timestamp()),
             };
@@ -441,6 +466,43 @@ fn queue_channel_updates_to(
             }
         }
     }
+}
+
+fn waiting_content(
+    ticket: &nia_proto::bot::Ticket,
+    message: &str,
+    kind: &str,
+) -> Option<nia_bot::OutboundContent> {
+    if kind != "ticket-waiting" {
+        return None;
+    }
+    ticket
+        .need
+        .as_ref()
+        .filter(|need| !need.options.is_empty())
+        .map(|need| nia_bot::OutboundContent {
+            markdown: None,
+            card: Some(nia_bot::OutboundCard {
+                title: format!("{} · {}", ticket.id, ticket.title),
+                body: message.to_owned(),
+                choices: need
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(index, option)| nia_bot::OutboundChoice {
+                        id: format!("{}-{index}", ticket.id),
+                        label: option.clone(),
+                        value: serde_json::json!({
+                            "action": "answer",
+                            "ticketId": ticket.id,
+                            "version": ticket.updated_at.timestamp(),
+                            "answer": option,
+                            "idempotencyKey": format!("answer:{}:{}:{}", ticket.id, ticket.updated_at.timestamp(), index),
+                        }),
+                    })
+                    .collect(),
+            }),
+        })
 }
 
 /// The deterministic report event kinds of phase 2.

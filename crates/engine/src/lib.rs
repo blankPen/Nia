@@ -489,6 +489,7 @@ impl EngineCore {
                 )) as std::sync::Arc<dyn nia_harness::Harness>)
             },
         ));
+        let channel_turn_deps = bot_deps.clone();
         let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
         // The optional Feishu webhook listener shares the supervisor's cancel
         // token, so shutdown ends both loops together.
@@ -496,6 +497,18 @@ impl EngineCore {
         // Sessions read a Bot's soul through this handle when they build a
         // chat's instructions.
         sessions.set_bot_host(bot.clone());
+        // Channel messages answer through the Outbox when their turn settles:
+        // Channel-session and topic-bound worker chats send replies back to
+        // their original Feishu conversation/topic.
+        sessions.set_bot_turn_end_hook(std::sync::Arc::new(move |chat_id: &str| {
+            let deps = channel_turn_deps.clone();
+            let chat_id = chat_id.to_owned();
+            tokio::spawn(async move {
+                if let Err(error) = crate::bot::channel::on_turn_end(&deps, &chat_id).await {
+                    tracing::debug!(target: "nia::bot", %chat_id, %error, "Channel reply skipped");
+                }
+            });
+        }));
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = nia_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
