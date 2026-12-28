@@ -236,6 +236,9 @@ pub mod methods {
     pub const UPSERT_BOT_CHANNEL: &str = "UpsertBotChannel";
     pub const LIST_BOT_CHANNELS: &str = "ListBotChannels";
     pub const DELETE_BOT_CHANNEL: &str = "DeleteBotChannel";
+    /// `{botId, bindingId, enabled}` → `{enabled, updated}`. Pause or resume
+    /// a configured Channel without removing its stored settings.
+    pub const SET_BOT_CHANNEL_ENABLED: &str = "SetBotChannelEnabled";
     pub const TEST_BOT_CHANNEL: &str = "TestBotChannel";
     /// Built-in lark-cli readiness: `{state: "ready"|"downloading"|"failed",
     /// version, error?}`. Triggers a background download when missing.
@@ -843,6 +846,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::UPSERT_BOT_CHANNEL
             | methods::LIST_BOT_CHANNELS
             | methods::DELETE_BOT_CHANNEL
+            | methods::SET_BOT_CHANNEL_ENABLED
             | methods::TEST_BOT_CHANNEL
             | methods::GET_LARK_CLI_STATUS
             | methods::DETECT_FRONTDESK_PROVIDERS
