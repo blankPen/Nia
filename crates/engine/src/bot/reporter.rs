@@ -861,7 +861,7 @@ mod tests {
         let store = nia_bot::BotStore::open_in_memory().unwrap();
         store.upsert_channel_binding(&channel_binding("feishu-group", "oc_group")).unwrap();
         let ticket = ticket(&store, "bot-1");
-        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress");
+        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress", None);
         let due = store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].message.target.conversation_id, "oc_group");
@@ -883,7 +883,7 @@ mod tests {
                 created_at: "2026-12-28T01:00:00+00:00".into(),
             })
             .unwrap();
-        queue_channel_updates_to(&store, &ticket, "[Issue 等待] x", "ticket-waiting");
+        queue_channel_updates_to(&store, &ticket, "[Issue 等待] x", "ticket-waiting", None);
         let due = store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].message.target.conversation_id, "oc_dm_chat");
@@ -897,7 +897,7 @@ mod tests {
         let ticket = ticket(&store, "bot-1");
         // Direct binding with no inbound DM yet: skip instead of sending an
         // empty --chat-id that the Channel rejects.
-        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress");
+        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress", None);
         assert!(store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap().is_empty());
 
         // Even once a target exists, a failure notice (by kind or by prefix)
@@ -918,8 +918,9 @@ mod tests {
             &ticket,
             "[Channel 投递失败] ticket-progress 已重试 5 次仍未送达",
             super::super::outbox::DELIVERY_FAILURE_KIND,
+            None,
         );
-        queue_channel_updates_to(&store, &ticket, "[Channel 投递失败] 又一条", "ticket-waiting");
+        queue_channel_updates_to(&store, &ticket, "[Channel 投递失败] 又一条", "ticket-waiting", None);
         assert!(store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap().is_empty());
     }
 }

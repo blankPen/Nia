@@ -1097,6 +1097,7 @@ fn settle_worker_result(
     ticket: &nia_proto::bot::Ticket,
     outcome: &TicketResult,
 ) -> Option<Need> {
+    use nia_proto::bot::TicketStatus;
     if !outcome.is_empty() {
         // An open, unmerged PR is a delivery workflow even when the ticket
         // kept the permissive worker-report policy. Keep it open for provider
