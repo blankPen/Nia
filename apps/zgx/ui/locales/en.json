@@ -4297,6 +4297,20 @@
       "channel_save_failed": "Channel could not be saved"
     },
     "tickets_row": "Tickets",
+    "tasks": {
+      "tab": "Tasks",
+      "heading": "Background tasks",
+      "refresh": "Refresh",
+      "empty_title": "No background tasks yet",
+      "empty_body": "Ask the Bot in its main chat to research or watch something in the background; it shows up here and opens into its own chat with the full run and result.",
+      "cancel": "Cancel task",
+      "cancel_failed": "Couldn't cancel the task",
+      "no_chat": "This background task has no chat",
+      "status_running": "Running",
+      "status_done": "Done",
+      "status_failed": "Failed",
+      "status_cancelled": "Cancelled"
+    },
     "panel_tab": "Settings",
     "menu": {
       "settings": "Bot settings…",
