@@ -344,23 +344,61 @@ impl NativeToolbox {
     }
 
     fn ticket_update(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
-        self.allow(ctx)?;
         let ticket_id = arg_str(args, "ticketId")
             .ok_or_else(|| ToolOutcome::error("ticketId is required"))?;
+        let status = match arg_str(args, "status") {
+            Some(raw) => Some(TicketStatus::from_str_lossy(raw).ok_or_else(|| {
+                ToolOutcome::error(format!("unknown status: {raw}"))
+            })?),
+            None => None,
+        };
+        let result = match args.get("result").filter(|value| !value.is_null()) {
+            Some(value) => Some(
+                serde_json::from_value::<nia_proto::bot::TicketResult>(value.clone())
+                    .map_err(|error| ToolOutcome::error(format!("result: {error}")))?,
+            ),
+            None => None,
+        };
+        let kind = match arg_str(args, "kind") {
+            Some(raw) => Some(nia_proto::bot::NeedKind::from_str_lossy(raw).ok_or_else(|| {
+                ToolOutcome::error(format!("unknown need kind: {raw}"))
+            })?),
+            None => None,
+        };
+        let options = args
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let params = service::UpdateTicketParams {
+            title: arg_str(args, "title").map(str::to_string),
+            brief: arg_str(args, "brief").map(str::to_string),
+            done_means: arg_str(args, "doneMeans").map(str::to_string),
+            status,
+            note: arg_str(args, "note").map(str::to_string),
+            question: arg_str(args, "question").map(str::to_string),
+            options,
+            kind,
+            result,
+        };
         let updated = service::update_ticket(
             &self.deps,
             &self.bot,
             &self.actor(ctx),
             arg_str(args, "request"),
             ticket_id,
-            arg_str(args, "title"),
-            arg_str(args, "brief"),
-            arg_str(args, "doneMeans"),
+            params,
         )
         .map_err(ToolOutcome::error)?;
         Ok(
             ToolOutcome::ok(ticket_json(&updated, false).to_string())
-                .with_receipt(format!("{} 已更新", updated.id)),
+                .with_receipt(format!("{} 已更新为 {}", updated.id, status_label(updated.status))),
         )
     }
 
@@ -411,7 +449,6 @@ impl NativeToolbox {
     }
 
     fn ticket_steer(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
-        self.allow(ctx)?;
         let ticket_id = arg_str(args, "ticketId")
             .ok_or_else(|| ToolOutcome::error("ticketId is required"))?;
         let receipt = service::steer_ticket(

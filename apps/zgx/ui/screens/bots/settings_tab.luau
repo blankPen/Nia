@@ -78,6 +78,7 @@ local channel_users = ui.state("bots_tab_channel_users", "")
 local channel_admins = ui.state("bots_tab_channel_admins", "")
 local channel_progress = ui.state("bots_tab_channel_progress", true)
 local channel_delivery = ui.state("bots_tab_channel_delivery", true)
+local channel_enabled = ui.state("bots_tab_channel_enabled", true)
 local channel_busy = ui.state("bots_tab_channel_busy", false)
 local channel_cli_status = ui.state("bots_tab_channel_cli_status", "checking")
 local channel_cli_version = ui.state("bots_tab_channel_cli_version", "")
@@ -828,6 +829,16 @@ local function test_channel(binding: any?, include_form: boolean?): ()
 	end)
 end
 
+local function set_channel_enabled(binding: any, enabled: boolean)
+	bots.call("SetBotChannelEnabled", { botId = id:get(), bindingId = binding.id, enabled = enabled }):after(function()
+		bots.call("ListBotChannels", { botId = id:get() }):after(function(rows: any)
+			channels:set(rows or {})
+		end)
+	end, function()
+		toast.show { title = ui.t("bots.settings.channel_toggle_failed"):get(), tone = "danger" }
+	end)
+end
+
 local function channel_cell(binding: any): Node
 	return ds.Settings.Row {
 		icon = "chat-round-line",
@@ -835,12 +846,24 @@ local function channel_cell(binding: any): Node
 		description = function(): string
 			local target = binding.conversationId or ""
 			local mode = binding.mode or "mention"
-			return `{target} · {mode}`
+			local text = `{target} · {mode}`
+			if binding.enabled == false then
+				text = text .. ` · {ui.t("bots.settings.channel_disabled"):get()}`
+			end
+			return text
 		end,
 		truncate = true,
 		control = ui.row {
 			items = "center",
 			gap = "$space.1",
+			ds.Button {
+				(if binding.enabled == false then ui.t("bots.settings.channel_enable"):get() else ui.t("bots.settings.channel_disable"):get()),
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					set_channel_enabled(binding, binding.enabled == false)
+				end,
+			},
 			ds.Button {
 				ui.t("bots.settings.channel_test"):get(),
 				tone = "ghost",
@@ -870,6 +893,7 @@ local function channel_cell(binding: any): Node
 					channel_admins:set(table.concat(binding.adminUsers or {}, ", "))
 					channel_progress:set(binding.notifyProgress ~= false)
 					channel_delivery:set(binding.notifyDelivery ~= false)
+					channel_enabled:set(binding.enabled ~= false)
 					channel_editor:set(true)
 					refresh_cli_status()
 				end,
@@ -914,7 +938,7 @@ local function save_channel()
 		appId = channel_app_id:peek(),
 		appSecret = if channel_app_secret:peek() == "" then nil else channel_app_secret:peek(),
 		mode = channel_mode:get(),
-		enabled = true,
+		enabled = channel_enabled:peek(),
 		allowedUsers = csv_values(channel_users:peek()),
 		adminUsers = csv_values(channel_admins:peek()),
 		defaultProject = if channel_project:peek() == "" then nil else channel_project:peek(),
@@ -1045,6 +1069,7 @@ local function channel_dialog(): Node
 					ds.TextField { value = channel_branch, label = ui.t("bots.settings.channel_branch"):get(), placeholder = ui.t("bots.settings.channel_branch_placeholder"):get(), grow = 1, min_w = 0 },
 				},
 				ds.TextField { value = channel_users, label = ui.t("bots.settings.channel_users"):get(), placeholder = ui.t("bots.settings.channel_users_placeholder"):get(), w_full = true },
+				ds.TextField { value = channel_admins, label = ui.t("bots.settings.channel_admins"):get(), placeholder = ui.t("bots.settings.channel_admins_placeholder"):get(), w_full = true },
 				ds.Checkbox {
 					value = channel_progress,
 					label = ui.t("bots.settings.channel_progress"):get(),
@@ -1058,7 +1083,12 @@ local function channel_dialog(): Node
 			},
 		},
 		confirm = {
-			label = ui.t("bots.settings.channel_save"):get(),
+			label = function(): string
+				if channel_id:peek() ~= "" then
+					return ui.t("bots.settings.save"):get()
+				end
+				return ui.t("bots.settings.channel_save"):get()
+			end,
 			busy = channel_busy,
 			on_click = save_channel,
 		},
@@ -1097,6 +1127,9 @@ local function channel_rows(): Node
 					channel_branch:set("")
 					channel_users:set("")
 					channel_admins:set("")
+					channel_progress:set(true)
+					channel_delivery:set(true)
+					channel_enabled:set(true)
 					channel_editor:set(true)
 					refresh_cli_status()
 				end,

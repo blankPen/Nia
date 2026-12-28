@@ -7,7 +7,7 @@
 use nia_bot::{Bot, MemoryKind, NewTicket, ProjectBinding, Ticket, TicketEvent, TicketStatus};
 use nia_doc::SessionCommandPayload;
 use nia_proto::bot::{
-    ProjectBinding as ProtoProjectBinding, TicketCompletionPolicy,
+    Need, NeedKind, ProjectBinding as ProtoProjectBinding, TicketCompletionPolicy, TicketResult,
 };
 use nia_proto::{UserInputAnswer, UserInputQuestion};
 use serde::{Deserialize, Serialize};
@@ -72,6 +72,11 @@ impl ServiceActor {
 
     fn is_owner(&self) -> bool {
         self.source == "owner" && self.user_text.trim().is_empty()
+    }
+
+    /// 本轮是否带着用户原话：owner 和 notice/自动通知轮次都没有。
+    fn has_user_words(&self) -> bool {
+        self.authorized && !self.is_owner() && !self.user_text.trim().is_empty()
     }
 }
 
@@ -233,32 +238,109 @@ pub fn create_ticket(
     Ok(receipt)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct UpdateTicketParams {
+    pub title: Option<String>,
+    pub brief: Option<String>,
+    pub done_means: Option<String>,
+    /// 目标状态。`cancelled` 只能走 `cancel_ticket`。
+    pub status: Option<TicketStatus>,
+    /// 置为 waiting 时的等待说明。
+    pub note: Option<String>,
+    pub question: Option<String>,
+    pub options: Vec<String>,
+    pub kind: Option<NeedKind>,
+    /// 结果证据：随 done 一起写（同一事务），或单独回填。
+    pub result: Option<TicketResult>,
+}
+
+/// 更新 Issue：状态流转与结果回填是 Bot 自己的决定，不要求本轮用户原话；
+/// 给了 `request` 且本轮有用户原话时仍逐字核对。纯改文字沿用旧规则，
+/// 只允许待办的 Issue。
 pub fn update_ticket(
     deps: &BotDeps,
     bot: &Bot,
     actor: &ServiceActor,
     quote: Option<&str>,
     ticket_id: &str,
-    title: Option<&str>,
-    brief: Option<&str>,
-    done_means: Option<&str>,
+    params: UpdateTicketParams,
 ) -> Result<Ticket, String> {
-    actor.verified_quote(quote)?;
+    if let (Some(quote), true) = (quote, actor.has_user_words()) {
+        actor.verified_quote(Some(quote))?;
+    }
     let ticket = ticket_of(deps, bot, ticket_id)?;
-    if ticket.status != TicketStatus::Todo {
-        return Err(format!(
-            "{} 当前状态是 {}，只有待办的 Issue 可用 bot_ticket_update 补充；进行中的 Issue 请用 bot_ticket_steer",
-            ticket.id,
-            ticket.status.as_str()
-        ));
+    let store = deps.bot.store();
+    let text_change = params.title.is_some() || params.brief.is_some() || params.done_means.is_some();
+    let moves = params.status.is_some() || params.result.is_some();
+    if params.status == Some(TicketStatus::Cancelled) {
+        return Err("取消 Issue 请用 bot_ticket_cancel。".into());
     }
-    if title.is_none() && brief.is_none() && done_means.is_none() {
-        return Err("至少提供 title / brief / doneMeans 之一".into());
+    if !moves {
+        if ticket.status != TicketStatus::Todo {
+            return Err(format!(
+                "{} 当前状态是 {}，只有待办的 Issue 可用 bot_ticket_update 补充；进行中的 Issue 请用 bot_ticket_steer",
+                ticket.id,
+                ticket.status.as_str()
+            ));
+        }
+        if !text_change {
+            return Err("至少提供 status / result / title / brief / doneMeans 之一".into());
+        }
     }
-    deps.bot
-        .store()
-        .update_ticket_text(&ticket.id, title, brief, done_means)
-        .map_err(|error| error.to_string())
+    let actor_name = "bot";
+    let mut updated = ticket;
+    if let Some(status) = params.status {
+        let result = params.result.clone();
+        if status == TicketStatus::Done && let Some(result) = result {
+            updated = store
+                .complete_ticket(&updated.id, &result, actor_name)
+                .map_err(|error| error.to_string())?;
+        } else {
+            let need = if status == TicketStatus::Waiting {
+                let note = params
+                    .note
+                    .clone()
+                    .unwrap_or_else(|| updated.need.as_ref().map(|need| need.note.clone()).unwrap_or_default());
+                Some(Need {
+                    kind: params.kind.unwrap_or_else(|| {
+                        updated.need.as_ref().map(|need| need.kind).unwrap_or(NeedKind::Input)
+                    }),
+                    note,
+                    question: params.question.clone(),
+                    options: params.options.clone(),
+                    responsible: "owner".into(),
+                    wake_condition: "supervisor patrol".into(),
+                    expires_at: None,
+                })
+            } else {
+                None
+            };
+            updated = store
+                .set_ticket_status(&updated.id, status, need, actor_name)
+                .map_err(|error| error.to_string())?;
+            if let Some(result) = result {
+                updated = store
+                    .record_result(&updated.id, &result, actor_name)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+    } else if let Some(result) = params.result.as_ref() {
+        updated = store
+            .record_result(&updated.id, result, actor_name)
+            .map_err(|error| error.to_string())?;
+    }
+    if text_change {
+        updated = store
+            .update_ticket_text(
+                &updated.id,
+                params.title.as_deref(),
+                params.brief.as_deref(),
+                params.done_means.as_deref(),
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    deps.bot.notify();
+    Ok(updated)
 }
 
 pub fn cancel_ticket(
@@ -299,12 +381,19 @@ pub fn steer_ticket(
     quote: Option<&str>,
     ticket_id: &str,
 ) -> Result<SteerReceipt, String> {
-    actor.verified_quote(quote)?;
-    let text = quote.unwrap_or("").to_string();
+    let text = quote.unwrap_or("").trim().to_string();
+    if text.is_empty() {
+        return Err("text is empty".into());
+    }
+    // 本轮有用户原话时，传话内容必须逐字来自用户；无用户原话的轮次
+    // （巡检、worker 回报）允许 Bot 用自己的话补充 worker。
+    if actor.has_user_words() {
+        actor.verified_quote(Some(&text))?;
+    }
     let ticket = ticket_of(deps, bot, ticket_id)?;
     if ticket.status != TicketStatus::Running {
         return Err(format!(
-            "{} 当前状态是 {}；只有进行中的 Issue 可以 steer{}",
+            "{} 当前状态是 {}；只有正在执行的 Issue 可以 steer{}",
             ticket.id,
             ticket.status.as_str(),
             if ticket.status == TicketStatus::Waiting {
