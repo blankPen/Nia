@@ -64,7 +64,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_UPDATE,
-            "补充仍在排队的 Issue，或更新 Issue 状态。取消 Issue 必须用 bot_ticket_cancel。",
+            "补充待办的 Issue，或更新 Issue 状态。取消 Issue 必须用 bot_ticket_cancel。",
             json!({
                 "type": "object",
                 "properties": {

@@ -328,9 +328,8 @@ pub fn ticket_line(ticket: &Ticket) -> String {
     } else {
         match ticket.status {
             TicketStatus::Waiting => line.push_str(" · 需要人处理"),
-            TicketStatus::Todo => line.push_str(" · 等待调度"),
             TicketStatus::Running => line.push_str(" · worker 正在处理"),
-            TicketStatus::Done | TicketStatus::Cancelled => {}
+            TicketStatus::Todo | TicketStatus::Done | TicketStatus::Cancelled => {}
         }
     }
     line
@@ -340,9 +339,9 @@ fn status_label(status: TicketStatus) -> &'static str {
     match status {
         TicketStatus::Todo => "待办",
         TicketStatus::Running => "进行中",
-        TicketStatus::Waiting => "等你",
-        TicketStatus::Done => "完成",
-        TicketStatus::Cancelled => "取消",
+        TicketStatus::Waiting => "等你决定",
+        TicketStatus::Done => "已完成",
+        TicketStatus::Cancelled => "已取消",
     }
 }
 
@@ -680,7 +679,7 @@ mod tests {
         assert!(packet.contains("只做被要求的事"), "{packet}");
         assert!(packet.contains("fact 199"), "{packet}");
         assert!(!packet.contains("fact 200"), "only the first 200 lines");
-        assert!(packet.contains("NIA-3 · 修登录 · 等你 · 需要人回答：用哪个仓库？"), "{packet}");
+        assert!(packet.contains("NIA-3 · 修登录 · 等你决定 · 需要人回答：用哪个仓库？"), "{packet}");
         assert!(packet.contains("NIA-3 · 修登录 · 进行中 · worker 正在处理"), "{packet}");
         assert!(packet.contains(&files.root().display().to_string()), "{packet}");
     }

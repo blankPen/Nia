@@ -145,7 +145,7 @@ async fn first_turn_injects_board_memory_and_reports_receipt() {
             .receipt
             .as_deref()
             .unwrap_or("")
-            .contains("NIA-1 已排队")
+            .contains("NIA-1 待办")
     );
     assert!(!outcome.recalled_ids.is_empty(), "memory should be recalled");
     assert!(outcome.memory_tokens > 0);
@@ -174,7 +174,7 @@ async fn first_turn_injects_board_memory_and_reports_receipt() {
             receipts.push(receipt);
         }
     }
-    assert!(receipts.iter().any(|r| r.contains("NIA-1 已排队")));
+    assert!(receipts.iter().any(|r| r.contains("NIA-1 待办")));
     // 日志落盘，下一轮历史能接上。
     let log = TurnLog::new(&fx.frontdesk.files());
     let turns = log.load();

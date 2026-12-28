@@ -247,7 +247,7 @@ pub fn update_ticket(
     let ticket = ticket_of(deps, bot, ticket_id)?;
     if ticket.status != TicketStatus::Todo {
         return Err(format!(
-            "{} 当前状态是 {}，只有仍在排队的 Issue 可用 bot_ticket_update 补充；执行中的 Issue 请用 bot_ticket_steer",
+            "{} 当前状态是 {}，只有待办的 Issue 可用 bot_ticket_update 补充；进行中的 Issue 请用 bot_ticket_steer",
             ticket.id,
             ticket.status.as_str()
         ));
@@ -304,7 +304,7 @@ pub fn steer_ticket(
     let ticket = ticket_of(deps, bot, ticket_id)?;
     if ticket.status != TicketStatus::Running {
         return Err(format!(
-            "{} 当前状态是 {}；只有正在执行的 Issue 可以 steer{}",
+            "{} 当前状态是 {}；只有进行中的 Issue 可以 steer{}",
             ticket.id,
             ticket.status.as_str(),
             if ticket.status == TicketStatus::Waiting {
