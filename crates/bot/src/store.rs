@@ -376,28 +376,37 @@ impl BotStore {
         bot_id: &str,
         source: &str,
         message_id: &str,
+        quote: &str,
     ) -> Result<Option<Ticket>> {
-        self.ticket_for_trigger(bot_id, &format!("home:{source}:{message_id}"))
+        self.ticket_for_trigger(bot_id, &home_event_id(source, message_id, quote))
     }
 
-    /// One authoritative home message opens at most one ticket. A second
-    /// message from the same source can also be an accidental double-send.
-    /// Record both triggers, so replay stays idempotent past the short window.
+    /// One authoritative request from a home message opens at most one ticket.
+    /// A message with several independent requests opens one ticket per quoted
+    /// request; a second message with the same whole words within the short
+    /// window is an accidental double-send. Record every trigger, so replay
+    /// stays idempotent past the window.
     pub fn create_ticket_for_turn(
         &self,
         source: &str,
         message_id: &str,
+        quote: &str,
         new: &NewTicket,
     ) -> Result<TicketReceipt> {
         let prefix = format!("home:{source}:");
-        self.open_once(&format!("{prefix}{message_id}"), new, Some(&prefix))
+        let message = format!("{prefix}{message_id}");
+        self.open_once(
+            &home_event_id(source, message_id, quote),
+            new,
+            Some((&prefix, &message)),
+        )
     }
 
     fn open_once(
         &self,
         event_id: &str,
         new: &NewTicket,
-        home_prefix: Option<&str>,
+        home: Option<(&str, &str)>,
     ) -> Result<TicketReceipt> {
         self.with(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -417,20 +426,27 @@ impl BotStore {
             }
 
             let now = Utc::now().timestamp();
-            let duplicate = if let Some(prefix) = home_prefix {
+            let duplicate = if let Some((prefix, message)) = home {
+                // Only another delivery may deduplicate against the short
+                // window; tickets already opened from this same message are
+                // separate requests and must not swallow the next one.
+                let own_events = format!("{message}:");
                 tx.query_row(
                     "SELECT t.* FROM tickets t
                      WHERE t.bot_id = ?1 AND t.space_id = ?2 AND t.request = ?3
                        AND t.status IN ('todo','running','waiting') AND t.created_at >= ?4
                        AND EXISTS (SELECT 1 FROM bot_triggers g WHERE g.ticket_id = t.id
-                                   AND g.bot_id = t.bot_id AND instr(g.event_id, ?5) = 1)
+                                   AND g.bot_id = t.bot_id AND instr(g.event_id, ?5) = 1
+                                   AND g.event_id != ?6 AND instr(g.event_id, ?7) != 1)
                      ORDER BY t.number DESC LIMIT 1",
                     params![
                         new.bot_id,
                         new.project.space_id,
                         new.request,
                         now - 30,
-                        prefix
+                        prefix,
+                        message,
+                        own_events
                     ],
                     read_ticket_row,
                 )
@@ -2510,6 +2526,16 @@ fn lease_delta(lease: std::time::Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(lease).unwrap_or_else(|_| chrono::TimeDelta::seconds(90))
 }
 
+/// One quoted request inside a home message is the dispatch identity: a retry
+/// repeats the quote and finds its ticket, while another quote from the same
+/// message is an independent request. Never key only on the message id — one
+/// message can carry several separate asks.
+fn home_event_id(source: &str, message_id: &str, quote: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(quote.trim().as_bytes());
+    format!("home:{source}:{message_id}:{digest:x}")
+}
+
 /// Insert one ticket row (`todo`) and its `created` event, inside the
 /// caller's transaction, and read it back on the same connection.
 fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
@@ -2703,10 +2729,10 @@ mod tests {
     fn home_dispatch_reuses_whole_words_and_records_both_triggers() {
         let store = store();
         let first = store
-            .create_ticket_for_turn("home", "1", &ticket("a"))
+            .create_ticket_for_turn("home", "1", "please", &ticket("a"))
             .unwrap();
         let second = store
-            .create_ticket_for_turn("home", "2", &ticket("another title"))
+            .create_ticket_for_turn("home", "2", "please", &ticket("another title"))
             .unwrap();
         assert!(!first.reused && second.reused);
         assert_eq!(first.ticket.id, second.ticket.id);
@@ -2715,20 +2741,20 @@ mod tests {
             .unwrap();
         for id in ["1", "2"] {
             let replay = store
-                .create_ticket_for_turn("home", id, &ticket("replay"))
+                .create_ticket_for_turn("home", id, "please", &ticket("replay"))
                 .unwrap();
             assert!(replay.reused);
             assert_eq!(replay.ticket.status, TicketStatus::Cancelled);
         }
         assert!(
             !store
-                .create_ticket_for_turn("home", "3", &ticket("new"))
+                .create_ticket_for_turn("home", "3", "please", &ticket("new"))
                 .unwrap()
                 .reused
         );
         assert!(
             !store
-                .create_ticket_for_turn("other-sender", "3", &ticket("new"))
+                .create_ticket_for_turn("other-sender", "3", "please", &ticket("new"))
                 .unwrap()
                 .reused
         );
@@ -2736,19 +2762,58 @@ mod tests {
         other.project.space_id = "another-project".into();
         assert!(
             !store
-                .create_ticket_for_turn("home", "4", &other)
+                .create_ticket_for_turn("home", "4", "please", &other)
                 .unwrap()
                 .reused
         );
         other.bot_id = "bot_2".into();
         assert!(
             !store
-                .create_ticket_for_turn("home", "4", &other)
+                .create_ticket_for_turn("home", "4", "please", &other)
                 .unwrap()
                 .reused
         );
         assert_eq!(store.task_board("bot_2").unwrap().tickets.len(), 1);
         assert_eq!(store.task_board("bot_1").unwrap().tickets.len(), 4);
+    }
+
+    #[test]
+    fn one_message_opens_each_quoted_request_and_reuses_the_same_quote() {
+        let store = store();
+        let mut first = ticket("修复工单状态");
+        first.request = "1、工单卡在待审核；2、工单改名叫 issues".into();
+        let first = store
+            .create_ticket_for_turn("home", "m", "1、工单卡在待审核", &first)
+            .unwrap();
+        let mut second = ticket("工单改名 issues");
+        second.request = "1、工单卡在待审核；2、工单改名叫 issues".into();
+        let second = store
+            .create_ticket_for_turn("home", "m", "2、工单改名叫 issues", &second)
+            .unwrap();
+        assert!(!first.reused && !second.reused);
+        assert_ne!(first.ticket.id, second.ticket.id);
+
+        // The same quote again is a retried tool call, not a new ask.
+        let mut retry = ticket("换了标题也还是同一段原话");
+        retry.request = first.ticket.request.clone();
+        retry.project.space_id = "another-project".into();
+        let replay = store
+            .create_ticket_for_turn("home", "m", " 1、工单卡在待审核 ", &retry)
+            .unwrap();
+        assert!(replay.reused);
+        assert_eq!(replay.ticket.id, first.ticket.id);
+
+        // Whole-message quote is just another quote: a second distinct one
+        // still opens its own ticket instead of being folded into the first.
+        let mut whole = ticket("另一个诉求");
+        whole.request = first.ticket.request.clone();
+        let third = store
+            .create_ticket_for_turn("home", "m", "1、工单卡在待审核；2、工单改名叫 issues", &whole)
+            .unwrap();
+        assert!(!third.reused);
+        assert_ne!(third.ticket.id, first.ticket.id);
+        assert_ne!(third.ticket.id, second.ticket.id);
+        assert_eq!(store.tickets("bot_1", None).unwrap().len(), 3);
     }
 
     #[test]
@@ -2761,7 +2826,7 @@ mod tests {
         let send = |store: &BotStore, id| {
             gate.wait();
             store
-                .create_ticket_for_turn("home", id, &ticket(id))
+                .create_ticket_for_turn("home", id, "please", &ticket(id))
                 .unwrap()
         };
         let (a, b) = std::thread::scope(|scope| {
@@ -2782,13 +2847,13 @@ mod tests {
         let store = BotStore::open(&path).unwrap();
         assert!(
             store
-                .create_ticket_for_turn("home", "a", &ticket("retry"))
+                .create_ticket_for_turn("home", "a", "please", &ticket("retry"))
                 .unwrap()
                 .reused
         );
         assert!(
             !store
-                .create_ticket_for_turn("home", "c", &ticket("later"))
+                .create_ticket_for_turn("home", "c", "please", &ticket("later"))
                 .unwrap()
                 .reused
         );
