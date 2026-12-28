@@ -2646,7 +2646,10 @@ impl BotStore {
         })
     }
 
-    pub fn task_summaries(&self, bot_id: &str) -> Result<Vec<crate::memory::TaskSummaryRecord>> {
+    pub fn memory_task_summaries(
+        &self,
+        bot_id: &str,
+    ) -> Result<Vec<crate::memory::TaskSummaryRecord>> {
         self.with(|conn| {
             let mut statement = conn.prepare(
                 "SELECT bot_id, ticket_id, project, title, summary, created_at

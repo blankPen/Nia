@@ -431,7 +431,12 @@ impl EngineCore {
         // Bot rows travel through the synced registry so every device's Bots
         // module shows them side by side.
         bot.attach_workspace(workspace.clone());
-        bot::host::migrate_frontdesk(&bot);
+        let migrated = bot::host::migrate_frontdesk(&bot);
+        for change in &migrated {
+            if let Some(chat_id) = change.home_chat_id.as_deref() {
+                let _ = doc_host.queue_bot_notice(chat_id, &change.notice());
+            }
+        }
         let bot_deps = bot::BotDeps {
             bot: bot.clone(),
             workspace: workspace.clone(),
@@ -447,8 +452,22 @@ impl EngineCore {
         let native_deps = bot_deps.clone();
         sessions.set_native_frontdesk_factory(std::sync::Arc::new(
             move |bot, chat_id, message_id, harness_id| {
+                let doc_host = native_deps.doc_host.clone();
+                let home_chat_id = bot.home_chat_id.clone();
+                let on_change = std::sync::Arc::new(move |old: &str, new: &str| {
+                    if let Some(chat_id) = home_chat_id.as_deref() {
+                        let notice = format!(
+                            "原生前台模型 `{old}` 已不在在线模型目录中，已自动切换为 `{new}`。"
+                        );
+                        let _ = doc_host.queue_bot_notice(chat_id, &notice);
+                    }
+                });
                 let model: std::sync::Arc<dyn nia_frontdesk::model::ChatModel> =
-                    match bot::native::model_for_bot(bot, &native_deps.bot) {
+                    match bot::native::model_for_bot_with_callback(
+                        bot,
+                        &native_deps.bot,
+                        Some(on_change),
+                    ) {
                         Ok(model) => model,
                         Err(error) => {
                             tracing::warn!(

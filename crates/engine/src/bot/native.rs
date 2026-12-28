@@ -985,7 +985,16 @@ pub fn resolve_credential(
 }
 
 /// 按 Bot 的 `FrontDeskRuntime::Native` 配置构造模型（带 429/5xx 退避重试）。
+/// 外面再包一层在线目录对齐全：请求前校验、模型失效时自动切换重试并回写。
 pub fn model_for_bot(bot: &Bot, host: &BotHost) -> Result<Arc<dyn ChatModel>, String> {
+    model_for_bot_with_callback(bot, host, None)
+}
+
+pub fn model_for_bot_with_callback(
+    bot: &Bot,
+    host: &BotHost,
+    on_change: Option<Arc<dyn Fn(&str, &str) + Send + Sync>>,
+) -> Result<Arc<dyn ChatModel>, String> {
     let Some(FrontDeskRuntime::Native {
         provider,
         model,
@@ -994,18 +1003,78 @@ pub fn model_for_bot(bot: &Bot, host: &BotHost) -> Result<Arc<dyn ChatModel>, St
         ..
     }) = bot.policy.runtime.frontdesk.as_ref()
     else {
-        return Err("Bot 没有配置原生前台".into());
+        return Err(
+            "Bot 没有配置原生前台：本机未探测到带可用在线模型的供应商配置，请在 Bot 设置 → 前台运行时中手动配置，或检查本机代理配置"
+                .into(),
+        );
     };
     let model = model.trim();
     if model.is_empty() {
         return Err("原生前台缺少模型名".into());
     }
+    let provider = *provider;
     let base_url = base_url
         .as_deref()
         .map(str::trim)
-        .filter(|url| !url.is_empty());
-    let key = resolve_credential(host, credential.as_deref(), *provider);
-    let model: Arc<dyn ChatModel> = match provider {
+        .filter(|url| !url.is_empty())
+        .map(str::to_string);
+    let key = resolve_credential(host, credential.as_deref(), provider);
+    let inner = build_provider_model(provider, model, base_url.as_deref(), key.clone())?;
+    let inner = Arc::new(RetryingModel::new(inner)) as Arc<dyn ChatModel>;
+    let provider_for_rebuild = provider;
+    let base_url_for_rebuild = base_url.clone();
+    let key_for_rebuild = key.clone();
+    let rebuild: Arc<dyn Fn(&str) -> Result<Arc<dyn ChatModel>, String> + Send + Sync> =
+        Arc::new(move |new_model: &str| {
+            let raw = build_provider_model(
+                provider_for_rebuild,
+                new_model,
+                base_url_for_rebuild.as_deref(),
+                key_for_rebuild.clone(),
+            )?;
+            Ok(Arc::new(RetryingModel::new(raw)) as Arc<dyn ChatModel>)
+        });
+    let host_for_persist = host.clone();
+    let bot_id = bot.id.clone();
+    let persist: Arc<dyn Fn(&str, &str) + Send + Sync> = Arc::new(move |old: &str, new: &str| {
+        let store = host_for_persist.store();
+        if let Ok(Some(mut latest)) = store.bot(&bot_id)
+            && let Some(FrontDeskRuntime::Native { model, .. }) =
+                latest.policy.runtime.frontdesk.as_mut()
+        {
+            if model == new {
+                return;
+            }
+            *model = new.to_string();
+            latest.updated_at = chrono::Utc::now();
+            if store.upsert_bot(&latest).is_ok() {
+                host_for_persist.notify();
+            }
+        }
+        if let Some(callback) = &on_change {
+            callback(old, new);
+        }
+    });
+    let model = crate::bot::model_sync::SelfHealingModel::new(
+        inner,
+        model.to_string(),
+        provider,
+        base_url.clone(),
+        key,
+        Arc::new(crate::bot::model_sync::HttpCatalogFetcher),
+        rebuild,
+        persist,
+    );
+    Ok(Arc::new(model) as Arc<dyn ChatModel>)
+}
+
+fn build_provider_model(
+    provider: NativeProvider,
+    model: &str,
+    base_url: Option<&str>,
+    key: Option<String>,
+) -> Result<Arc<dyn ChatModel>, String> {
+    let model = match provider {
         NativeProvider::Anthropic => {
             let key = key.ok_or_else(|| {
                 "缺少 Anthropic API key：请在凭据槽保存，或设置 ANTHROPIC_API_KEY".to_string()
@@ -1014,7 +1083,7 @@ pub fn model_for_bot(bot: &Bot, host: &BotHost) -> Result<Arc<dyn ChatModel>, St
             if let Some(url) = base_url {
                 client = client.with_base_url(url);
             }
-            Arc::new(client)
+            Arc::new(client) as Arc<dyn ChatModel>
         }
         NativeProvider::OpenAi => {
             let key = key.ok_or_else(|| {
@@ -1038,7 +1107,7 @@ pub fn model_for_bot(bot: &Bot, host: &BotHost) -> Result<Arc<dyn ChatModel>, St
             }
         }
     };
-    Ok(Arc::new(RetryingModel::new(model)))
+    Ok(model)
 }
 
 /// 本机回环端点是否连不上。只探测回环地址（无 DNS、250ms 超时），
@@ -1073,29 +1142,109 @@ fn base_url_unreachable(base_url: Option<&str>) -> bool {
     true
 }
 
-/// 按检测顺序挑第一个可达的候选；所有候选都不可达时退回第一个。
-fn pick_candidate(
+/// 候选顺序：可达的排前面（只探测回环地址，外部端点视为可达）。
+fn ordered_candidates(
     candidates: Vec<crate::bot::provider_sources::ProviderCandidate>,
-) -> Option<crate::bot::provider_sources::ProviderCandidate> {
-    if candidates.len() <= 1 {
-        return candidates.into_iter().next();
-    }
-    let fallback = candidates.first().cloned();
-    candidates
+) -> Vec<crate::bot::provider_sources::ProviderCandidate> {
+    let (mut reachable, unreachable): (Vec<_>, Vec<_>) = candidates
         .into_iter()
-        .find(|candidate| !base_url_unreachable(candidate.base_url.as_deref()))
-        .or(fallback)
+        .partition(|candidate| !base_url_unreachable(candidate.base_url.as_deref()));
+    reachable.extend(unreachable);
+    reachable
+}
+
+/// 从候选里挑出真正有在线模型可用的那个：
+/// - 优先当前模型就在在线目录里的候选；
+/// - 否则选第一个能把失效模型映射/回退到在线模型的候选；
+/// - 在线目录为空或查询失败（探测不到在线模型）的候选不选。
+pub(crate) fn select_online_candidate(
+    candidates: Vec<crate::bot::provider_sources::ProviderCandidate>,
+    mut fetch: impl FnMut(&crate::bot::provider_sources::ProviderCandidate) -> Result<Vec<String>, String>,
+) -> Option<(crate::bot::provider_sources::ProviderCandidate, String)> {
+    use crate::bot::model_sync::{reconciled_model, resolve_online_model};
+    let mut fallback = None;
+    for candidate in ordered_candidates(candidates) {
+        let online = match fetch(&candidate) {
+            Ok(online) => online,
+            Err(error) => {
+                tracing::debug!(
+                    target: "nia::bot::native",
+                    source = %candidate.source,
+                    model = %candidate.model,
+                    %error,
+                    "frontdesk candidate online catalog unavailable"
+                );
+                continue;
+            }
+        };
+        if online.is_empty() {
+            continue;
+        }
+        let configured = candidate.model.clone();
+        if online.iter().any(|item| item == &configured) {
+            return Some((candidate, configured));
+        }
+        let replacement = resolve_online_model(&configured, &online)
+            .ok()
+            .flatten()
+            .or_else(|| reconciled_model(&configured, &online));
+        if let Some(replacement) = replacement {
+            if replacement == configured {
+                return Some((candidate, configured));
+            }
+            if fallback.is_none() {
+                fallback = Some((candidate, replacement));
+            }
+        }
+    }
+    fallback
 }
 
 /// 把本机检测到的第一份可用 API 配置套到还没有原生前台的 Bot 上。
 /// 新建 Bot 与老 Bot 迁移共用；已经配置原生前台时原样保留。
+/// 只用在线模型目录确认过的候选：模型已下架时自动映射到在线版本，探测不到在线
+/// 模型时不写入失效配置，返回 false 并记录明确提示。
 pub fn auto_configure_from_local(host: &BotHost, runtime: &mut nia_proto::bot::BotRuntime) -> bool {
     if runtime.frontdesk.as_ref().is_some_and(|fd| fd.is_native()) {
         return false;
     }
-    let Some(candidate) =
-        pick_candidate(crate::bot::provider_sources::detect_provider_candidates())
-    else {
+    let candidates = ordered_candidates(crate::bot::provider_sources::detect_provider_candidates());
+    let candidate_count = candidates.len();
+    // 并行探测各候选的在线模型目录：外部端点超时互不叠加，启动/建 Bot 不被拖慢。
+    let probed: Vec<Result<Vec<String>, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = candidates
+            .iter()
+            .map(|candidate| {
+                let provider = candidate.provider;
+                let base_url = candidate.base_url.clone();
+                let credential = candidate.credential.clone();
+                scope.spawn(move || {
+                    crate::bot::model_sync::fetch_online_models_blocking(
+                        provider,
+                        base_url.as_deref(),
+                        credential.as_deref(),
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err("在线模型目录线程异常退出".into()))
+            })
+            .collect()
+    });
+    let mut probed = probed.into_iter();
+    let Some((candidate, model)) = select_online_candidate(candidates, |_| {
+        probed.next().unwrap_or_else(|| Err("缺少在线模型目录结果".into()))
+    }) else {
+        tracing::warn!(
+            target: "nia::bot::native",
+            candidates = candidate_count,
+            "未探测到在线模型（候选为空或在线目录不可用），未写入原生前台配置"
+        );
         return false;
     };
     let credential = match candidate.credential.as_deref() {
@@ -1111,7 +1260,7 @@ pub fn auto_configure_from_local(host: &BotHost, runtime: &mut nia_proto::bot::B
     runtime.slim_claude = false;
     runtime.frontdesk = Some(FrontDeskRuntime::Native {
         provider: candidate.provider,
-        model: candidate.model,
+        model,
         base_url: candidate.base_url,
         reasoning: None,
         credential,
@@ -1653,6 +1802,57 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(PNG_HEADER)
         );
         assert_eq!(images[1].media_type, "image/jpeg");
+    }
+
+    fn candidate(source: &str, model: &str) -> crate::bot::provider_sources::ProviderCandidate {
+        crate::bot::provider_sources::ProviderCandidate {
+            id: format!("prov_{source}"),
+            source: source.into(),
+            label: format!("{source} · {model}"),
+            provider: NativeProvider::Anthropic,
+            model: model.into(),
+            base_url: Some("https://gw.example/anthropic".into()),
+            credential: Some(format!("sk-{source}")),
+        }
+    }
+
+    #[test]
+    fn selects_online_model_candidate_and_skips_unverified_ones() {
+        let online = vec![
+            "deepseek-v4.1-flash".to_string(),
+            "deepseek-v4.1-flash[1M]".to_string(),
+        ];
+        // 旧 CCSwitch 候选的模型已下架，只能映射；后面官方配置的模型精确在线，应优先选它。
+        let picked = select_online_candidate(
+            vec![
+                candidate("cc-switch", "deepseek-v4-flash[1M]"),
+                candidate("claude-code", "deepseek-v4.1-flash"),
+            ],
+            |_| Ok(online.clone()),
+        )
+        .expect("a candidate");
+        assert_eq!(picked.0.source, "claude-code");
+        assert_eq!(picked.1, "deepseek-v4.1-flash");
+
+        // 只有旧模型候选时：映射到在线版本，不写入下架模型。
+        let picked = select_online_candidate(
+            vec![candidate("cc-switch", "deepseek-v4-flash[1M]")],
+            |_| Ok(online.clone()),
+        )
+        .expect("mapped candidate");
+        assert_eq!(picked.1, "deepseek-v4.1-flash[1M]");
+
+        // 在线目录为空或探测失败：不选任何候选（不写入失效配置）。
+        assert!(select_online_candidate(
+            vec![candidate("cc-switch", "deepseek-v4-flash[1M]")],
+            |_| Ok(Vec::new()),
+        )
+        .is_none());
+        assert!(select_online_candidate(
+            vec![candidate("cc-switch", "deepseek-v4-flash[1M]")],
+            |_| Err("offline".into()),
+        )
+        .is_none());
     }
 
     #[tokio::test]

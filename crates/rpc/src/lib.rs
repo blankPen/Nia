@@ -264,6 +264,9 @@ pub mod methods {
     /// `{botId, candidateId, model?, maxRounds?}`：把检测到的候选（含凭据）
     /// 应用到 Bot 的原生前台配置；凭据只写入本机 0600 槽位。
     pub const APPLY_FRONTDESK_PROVIDER: &str = "ApplyFrontDeskProvider";
+    /// `{botId?, provider?, baseUrl?, credential?}`：查询原生前台当前配置对应
+    /// 供应商的在线模型目录，附带当前模型是否失效与建议替换项。
+    pub const LIST_FRONTDESK_MODELS: &str = "ListFrontDeskModels";
     /// `{name, secret}`：手动保存一个原生前台凭据槽位（只接受本人调用）。
     pub const SAVE_FRONTDESK_CREDENTIAL: &str = "SaveFrontDeskCredential";
     /// `{botId}`：原生前台用量与估算费用（轮次、token、延迟分位、总费用）。

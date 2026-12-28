@@ -604,7 +604,7 @@ pub fn consolidate(deps: &BotDeps, bot: &Bot) -> Result<ConsolidateReport, Engin
     let existing: HashSet<String> = deps
         .bot
         .store()
-        .task_summaries(&bot.id)
+        .memory_task_summaries(&bot.id)
         .unwrap_or_default()
         .into_iter()
         .map(|record| format!("{}:{}", record.ticket_id, record.summary))

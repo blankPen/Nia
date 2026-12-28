@@ -101,6 +101,10 @@ local provider_scanning = ui.state("bots_tab_provider_scanning", false)
 local provider_candidates = ui.state("bots_tab_provider_candidates", {})
 local provider_error = ui.state("bots_tab_provider_error", "")
 local provider_scanned = ui.state("bots_tab_provider_scanned", false)
+local native_models = ui.state("bots_tab_native_models", {})
+local native_models_loading = ui.state("bots_tab_native_models_loading", false)
+local native_models_stale = ui.state("bots_tab_native_models_stale", false)
+local native_models_suggestion = ui.state("bots_tab_native_models_suggestion", "")
 
 local usage_dialog = ui.state("bots_tab_usage_dialog", false)
 local usage = ui.state("bots_tab_usage", {} :: any)
@@ -1218,6 +1222,74 @@ local function usage_ms_text(value: any): string
 	return string.format("%dms", math.floor(n + 0.5))
 end
 
+local function load_native_models()
+	if native_models_loading:get() then
+		return
+	end
+	local provider = native_provider:get()
+	local base_url = trim_text(native_base_url:peek())
+	local credential = trim_text(native_credential:peek())
+	if provider == "" then
+		return
+	end
+	native_models_loading:set(true)
+	local bot_id = id:get()
+	local ok, call = pcall(function()
+		return bots.call("ListFrontDeskModels", {
+			botId = bot_id,
+			provider = provider,
+			baseUrl = base_url,
+			credential = credential,
+		})
+	end)
+	if not ok then
+		native_models_loading:set(false)
+		native_models:set({})
+		native_models_stale:set(false)
+		native_models_suggestion:set("")
+		return
+	end
+	call:after(function(result: any)
+		native_models_loading:set(false)
+		result = result or {}
+		local models = result.models or {}
+		native_models:set(models)
+		local current = trim_text(native_model:get())
+		local stale = result.stale == true
+		if current == "" then
+			stale = false
+		end
+		native_models_stale:set(stale)
+		native_models_suggestion:set(tostring(result.suggestion or ""))
+	end, function()
+		native_models_loading:set(false)
+		native_models:set({})
+		native_models_stale:set(false)
+		native_models_suggestion:set("")
+	end)
+end
+
+local function model_options(): { { value: string, label: string } }
+	local out = {}
+	local current = trim_text(native_model:get())
+	local models = native_models:get()
+	local found = false
+	for _, model in models do
+		local id_value = tostring(model)
+		if id_value == current then
+			found = true
+		end
+		table.insert(out, { value = id_value, label = id_value })
+	end
+	if current ~= "" and not found then
+		table.insert(out, 1, {
+			value = current,
+			label = ui.t("bots.settings.frontdesk_model_unavailable", { model = current }):get(),
+		})
+	end
+	return out
+end
+
 local function scan_providers()
 	provider_scanning:set(true)
 	provider_error:set("")
@@ -1244,8 +1316,12 @@ end
 local function open_frontdesk()
 	provider_error:set("")
 	provider_candidates:set({})
+	native_models:set({})
+	native_models_stale:set(false)
+	native_models_suggestion:set("")
 	frontdesk_dialog:set(true)
 	scan_providers()
+	load_native_models()
 end
 
 local function apply_native_runtime(fd: any)
@@ -1281,6 +1357,9 @@ local function apply_candidate(candidate: any)
 		local bot = result and result.bot
 		local fd = bot and bot.policy and bot.policy.runtime and bot.policy.runtime.frontdesk
 		apply_native_runtime(fd)
+		native_models:set({})
+		native_models_stale:set(false)
+		native_models_suggestion:set("")
 		frontdesk_dialog:set(false)
 		toast.show { title = ui.t("bots.settings.frontdesk_applied"):get(), tone = "positive" }
 		bots.refresh()
@@ -1483,11 +1562,67 @@ local function frontdesk_dialog_view(): Node
 					label = ui.t("bots.settings.frontdesk_provider"):get(),
 					w_full = true,
 				},
-				ds.TextField {
+				ui.show(function(): boolean
+					return #native_models:get() > 0
+				end, ds.Select {
+					value = native_model,
+					options = model_options(),
+					label = ui.t("bots.settings.frontdesk_model"):get(),
+					w_full = true,
+				}),
+				ui.show(function(): boolean
+					return #native_models:get() == 0
+				end, ds.TextField {
 					value = native_model,
 					label = ui.t("bots.settings.frontdesk_model"):get(),
 					placeholder = ui.t("bots.settings.model_default"):get(),
 					w_full = true,
+				}),
+				ui.show(function(): boolean
+					return native_models_loading:get()
+				end, ds.Text { ui.t("bots.settings.frontdesk_models_loading"):get(), style = "caption", tone = "secondary" }),
+				ui.show(function(): boolean
+					return native_models_stale:get()
+				end, ui.column {
+					w_full = true,
+					gap = "$space.1",
+					ds.Text {
+						function(): string
+							return ui.t("bots.settings.frontdesk_model_stale", { model = native_model:get() }):get()
+						end,
+						style = "caption",
+						tone = "danger",
+					},
+					ui.show(function(): boolean
+						return native_models_suggestion:get() ~= ""
+					end, ds.Button {
+						function(): string
+							return ui.t("bots.settings.frontdesk_model_use", { model = native_models_suggestion:get() }):get()
+						end,
+						tone = "primary",
+						size = "sm",
+						on_click = function()
+							local suggestion = native_models_suggestion:get()
+							if suggestion ~= "" then
+								native_model:set(suggestion)
+								native_models_stale:set(false)
+							end
+						end,
+					}),
+				}),
+				ui.row {
+					w_full = true,
+					items = "end",
+					gap = "$space.2",
+					ds.Button {
+						ui.t("bots.settings.frontdesk_models_refresh"):get(),
+						tone = "secondary",
+						size = "sm",
+						disabled = native_models_loading,
+						on_click = function()
+							load_native_models()
+						end,
+					},
 				},
 				ds.TextField {
 					value = native_base_url,
