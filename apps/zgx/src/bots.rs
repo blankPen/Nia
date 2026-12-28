@@ -54,6 +54,7 @@ const BOT_METHODS: &[&str] = &[
     "ListBotChannels",
     "UpsertBotChannel",
     "DeleteBotChannel",
+    "SetBotChannelEnabled",
     "TestBotChannel",
     "GetLarkCliStatus",
     "DetectFrontDeskProviders",

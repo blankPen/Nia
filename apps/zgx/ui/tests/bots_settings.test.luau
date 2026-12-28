@@ -95,6 +95,88 @@ test("bots: a channel can be configured from settings", function()
 	expect(saved[1].appSecret).to_be("secret_demo")
 end)
 
+test("bots: editing shows stored defaults and keeps the channel paused", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1600)
+	app:frames(30)
+	local stored = {
+		{
+			id = "feishu-direct",
+			botId = "bot_01",
+			channel = "feishu",
+			tenantId = "",
+			conversationId = "oc_team",
+			appId = "cli_saved",
+			credentialsConfigured = true,
+			mode = "all",
+			enabled = false,
+			allowedUsers = { "ou_1", "ou_2" },
+			adminUsers = { "ou_admin" },
+			defaultProject = "relay",
+			defaultBranch = "release",
+			notifyProgress = false,
+			notifyDelivery = true,
+		},
+	}
+	app:set_state("fixture_saved_channels", stored)
+	app:set_state("bots_tab_channels", stored)
+	app:frames(20)
+	expect(app:tree()).to_contain("Disabled")
+	app:click('role:button "Edit channel"')
+	app:frames(20)
+	expect(app:state("bots_tab_channel_project")).to_be("relay")
+	expect(app:state("bots_tab_channel_branch")).to_be("release")
+	expect(app:state("bots_tab_channel_users")).to_be("ou_1, ou_2")
+	expect(app:state("bots_tab_channel_admins")).to_be("ou_admin")
+	expect(app:state("bots_tab_channel_progress")).to_be(false)
+	expect(app:tree()).to_contain("Admin users")
+	app:click('role:dialog >> role:button "Save"')
+	app:frames(20)
+	local saved = app:state("fixture_saved_channels")
+	expect(saved[1].enabled).to_be(false)
+	expect(saved[1].defaultProject).to_be("relay")
+	expect(saved[1].defaultBranch).to_be("release")
+	expect(saved[1].adminUsers[1]).to_be("ou_admin")
+	expect(app:error()).to_be_nil()
+end)
+
+test("bots: a channel can be disabled, enabled, and deleted", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1600)
+	app:frames(30)
+	local stored = {
+		{
+			id = "feishu-direct",
+			botId = "bot_01",
+			channel = "feishu",
+			conversationId = "",
+			appId = "cli_saved",
+			credentialsConfigured = true,
+			mode = "mention",
+			enabled = true,
+			allowedUsers = {},
+			adminUsers = {},
+			notifyProgress = true,
+			notifyDelivery = true,
+		},
+	}
+	app:set_state("fixture_saved_channels", stored)
+	app:set_state("bots_tab_channels", stored)
+	app:frames(20)
+	app:click('role:button "Disable"')
+	app:frames(20)
+	expect(app:state("fixture_saved_channels")[1].enabled).to_be(false)
+	expect(app:tree()).to_contain("Disabled")
+	app:click('role:button "Enable"')
+	app:frames(20)
+	expect(app:state("fixture_saved_channels")[1].enabled).to_be(true)
+	app:click('role:button "Delete channel"')
+	app:frames(20)
+	expect(#app:state("fixture_saved_channels")).to_be(0)
+	expect(app:tree()).to_contain("No channels connected")
+	expect(app:error()).to_be_nil()
+end)
+
 test("bots: taking it away is at the bottom", function()
 	local app = open_tab()
 	local tree = app:tree()

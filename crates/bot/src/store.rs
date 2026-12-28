@@ -1879,6 +1879,26 @@ impl BotStore {
         )? > 0))
     }
 
+    /// Delete a Channel binding and drop the messages / events still tied to
+    /// it. Removing the row alone would leave the outbox retrying delivery
+    /// for a conversation that no longer exists.
+    pub fn delete_channel_binding(&self, binding_id: &str, bot_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM bot_outbox WHERE binding_id = ?1 AND delivered_at IS NULL",
+                [binding_id],
+            )?;
+            tx.execute("DELETE FROM inbound_events WHERE binding_id = ?1", [binding_id])?;
+            let deleted = tx.execute(
+                "DELETE FROM channel_bindings WHERE id = ?1 AND bot_id = ?2",
+                params![binding_id, bot_id],
+            )? > 0;
+            tx.commit()?;
+            Ok(deleted)
+        })
+    }
+
     pub fn bot_id_for_channel_binding(&self, binding_id: &str) -> Result<Option<String>> {
         self.with(|conn| Ok(conn.query_row(
             "SELECT bot_id FROM channel_bindings WHERE id = ?1 AND enabled = 1",

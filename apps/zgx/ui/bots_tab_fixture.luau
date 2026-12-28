@@ -180,12 +180,55 @@ bots.call = function(method: string, params: any?): any
 		}
 	end
 	if method == "UpsertBotChannel" and params and params.botId == "bot_01" then
-		saved_channels:set({ params })
+		local rows = {}
+		local found = false
+		for _, row in saved_channels:get() do
+			if row.id == params.id then
+				local merged = {}
+				for key, value in row do
+					merged[key] = value
+				end
+				for key, value in params do
+					if value ~= nil then
+						merged[key] = value
+					end
+				end
+				table.insert(rows, merged)
+				found = true
+			else
+				table.insert(rows, row)
+			end
+		end
+		if not found then
+			table.insert(rows, params)
+		end
+		saved_channels:set(rows)
 		return { after = function(_self: any, ok: (any) -> ()) ok({}) end }
 	end
 	if method == "DeleteBotChannel" and params and params.botId == "bot_01" then
-		saved_channels:set({})
-		return { after = function(_self: any, ok: (any) -> ()) ok({}) end }
+		local rows = {}
+		for _, row in saved_channels:get() do
+			if row.id ~= params.bindingId then
+				table.insert(rows, row)
+			end
+		end
+		saved_channels:set(rows)
+		return { after = function(_self: any, ok: (any) -> ()) ok({ deleted = true }) end }
+	end
+	if method == "SetBotChannelEnabled" and params and params.botId == "bot_01" then
+		local rows = {}
+		for _, row in saved_channels:get() do
+			local copy = {}
+			for key, value in row do
+				copy[key] = value
+			end
+			if copy.id == params.bindingId then
+				copy.enabled = params.enabled
+			end
+			table.insert(rows, copy)
+		end
+		saved_channels:set(rows)
+		return { after = function(_self: any, ok: (any) -> ()) ok({ enabled = params.enabled, updated = true }) end }
 	end
 	if method == "DetectFrontDeskProviders" then
 		return {

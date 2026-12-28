@@ -5599,14 +5599,40 @@ impl RpcService for EngineRpc {
                 }
                 let previous = deps.bot.store().channel_binding(&binding_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
-                let disabled = deps.bot.store().set_channel_binding_enabled(&binding_id, false)
+                let deleted = deps.bot.store().delete_channel_binding(&binding_id, &bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 if let Some(binding) = previous {
                     if let Err(error) = deps.channels.stop_binding(&binding).await {
                         tracing::debug!(target: "nia::bot", binding = %binding.id, %error, "channel stop failed");
                     }
                 }
-                RpcReply::value(&serde_json::json!({ "disabled": disabled }))
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+            }
+            methods::SET_BOT_CHANNEL_ENABLED => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let binding_id = bot_str(&params, "bindingId")?;
+                if !deps.bot.store().binding_belongs_to_bot(&binding_id, &bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))? {
+                    return Err(RpcError::Failed("channel binding does not belong to Bot".into()));
+                }
+                let enabled = params.get("enabled").and_then(serde_json::Value::as_bool)
+                    .ok_or_else(|| RpcError::Failed("enabled boolean is required".into()))?;
+                let updated = deps.bot.store().set_channel_binding_enabled(&binding_id, enabled)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if let Some(binding) = deps.bot.store().channel_binding(&binding_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))? {
+                    if enabled {
+                        crate::bot::feishu::spawn_lark_cli_install();
+                        if let Err(error) = deps.channels.start_binding(binding.clone()).await {
+                            tracing::warn!(target: "nia::bot", binding = %binding.id, %error, "channel start failed");
+                        }
+                    } else if let Err(error) = deps.channels.stop_binding(&binding).await {
+                        tracing::debug!(target: "nia::bot", binding = %binding.id, %error, "channel stop failed");
+                    }
+                }
+                RpcReply::value(&serde_json::json!({ "enabled": enabled, "updated": updated }))
             }
             methods::DETECT_FRONTDESK_PROVIDERS => {
                 if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
