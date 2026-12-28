@@ -125,7 +125,7 @@ fn bot_tools() -> Vec<ToolDef> {
                     "branchSlug": { "type": "string", "description": "Optional semantic English kebab-case slug naming the work itself, 2–5 words (`limit-bot-reply-length`). Lowercase ASCII letters, digits and single hyphens only. Do not add the `NIA-N` prefix (the engine adds it) or a `nia/` namespace. When omitted, the engine falls back to a slug of `title`." },
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
-                    "request": { "type": "string", "description": "Quote the current user message verbatim, without board or channel metadata. The engine verifies the quote and passes the entire original to the worker." },
+                    "request": { "type": "string", "description": "Quote verbatim the part of the current user message that states this request, without board or channel metadata. The engine verifies the quote and passes the entire original to the worker. When one message carries several independent requests, open one ticket per request and quote the matching passage for each; retrying the same request repeats the same quote." },
                     "project": { "type": "string", "description": "Project alias or spaceId from bot_board or bot_project_list. Omit only for a single project." },
                     "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review", "pull-request-created", "pull-request-merged"], "description": "What evidence closing as `done` needs. Code changes should explicitly use `pull-request-merged` by default, or `command-pass` when no PR is required. `worker-report` remains for backwards-compatible non-code work. `command-pass` requires a passing check. `human-review` requires a person. `pull-request-created` requires a PR. `pull-request-merged` requires a merged PR with passing CI." }
                 },
@@ -1948,7 +1948,7 @@ impl Tools {
             && !matches!(name, NIA_DISCOVER | NIA_CALL)
             && !is_bot_home_tool(name)
         {
-            return Err("主会话只保留工单、会话查询、记忆与看图工具；复杂任务请交给 worker。".into());
+            return Err("主会话只保留 Issue、会话查询、记忆与看图工具；复杂任务请交给 worker。".into());
         }
         match name {
             mcp_servers::MCP_CALL => {
@@ -1995,7 +1995,7 @@ impl Tools {
             && !is_bot_home_tool(name)
         {
             return Err(
-                "主会话只保留工单、会话查询、记忆与看图工具；读代码、改代码、跑测试和排查分析请交给 worker。"
+                "主会话只保留 Issue、会话查询、记忆与看图工具；读代码、改代码、跑测试和排查分析请交给 worker。"
                     .into(),
             );
         }
@@ -5836,7 +5836,7 @@ mod tests {
             .call(
                 BOT_TICKET_UPDATE,
                 json!({
-                    "ticketId": "NIA-1", "request": "验收工单",
+                    "ticketId": "NIA-1", "request": "验收 Issue",
                     "status": "done",
                     "result": {
                         "summary": "改好了，测试通过",
@@ -5854,7 +5854,7 @@ mod tests {
             let (method, params) = writes.last().unwrap();
             assert_eq!(method, methods::UPDATE_TICKET);
             assert_eq!(params["ticketId"], "NIA-1");
-            assert_eq!(params["request"], "验收工单");
+            assert_eq!(params["request"], "验收 Issue");
             assert_eq!(params["status"], "done");
             assert_eq!(params["result"]["summary"], "改好了，测试通过");
             assert_eq!(params["result"]["changedFiles"][0], "crates/bot/src/store.rs");
@@ -5866,7 +5866,7 @@ mod tests {
         tools
             .call(
                 BOT_TICKET_UPDATE,
-                json!({ "ticketId": "NIA-1", "request": "验收工单", "status": "done" }),
+                json!({ "ticketId": "NIA-1", "request": "验收 Issue", "status": "done" }),
             )
             .await
             .unwrap();

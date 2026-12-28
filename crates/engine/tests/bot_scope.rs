@@ -119,11 +119,31 @@ async fn a_bots_tools_are_for_its_own_agent() {
     let ticket_id = ticket["id"].as_str().expect("a ticket").to_owned();
     assert_eq!(ticket["request"], words);
     assert_eq!(ticket["reused"], false);
-    let mut retry = create(words);
+    let mut retry = create("relay's tests");
     retry["project"] = "wrong-repository".into();
     let replay: Value = agent.call("CreateTicket", retry).await.unwrap();
     assert_eq!(replay["id"], ticket_id);
     assert_eq!(replay["reused"], true);
+    // A second quote from the same message is a separate request: it must
+    // open its own ticket instead of reusing the first one, while still
+    // storing the whole original message as the worker's request.
+    let second: Value = agent
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "Keep the no-push rule",
+                "request": "Do not push.",
+                "brief": "Second independent ask in the same message.",
+                "doneMeans": "The rule is documented.",
+            }),
+        )
+        .await
+        .unwrap();
+    let second_id = second["id"].as_str().expect("a second ticket").to_owned();
+    assert_ne!(second_id, ticket_id);
+    assert_eq!(second["reused"], false);
+    assert_eq!(second["request"], words);
     let verified: Value = agent
         .call(
             "GetTicket",

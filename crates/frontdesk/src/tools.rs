@@ -1,0 +1,266 @@
+//! 前台工具定义、调用记录与原话校验。
+
+use serde_json::{Value, json};
+
+use crate::model::ToolSpec;
+
+pub const BOT_TICKET_CREATE: &str = "bot_ticket_create";
+pub const BOT_TICKET_UPDATE: &str = "bot_ticket_update";
+pub const BOT_TICKET_LIST: &str = "bot_ticket_list";
+pub const BOT_TICKET_GET: &str = "bot_ticket_get";
+pub const BOT_TICKET_STEER: &str = "bot_ticket_steer";
+pub const BOT_TICKET_ANSWER: &str = "bot_ticket_answer";
+pub const BOT_TICKET_CANCEL: &str = "bot_ticket_cancel";
+pub const BOT_PROJECT_LIST: &str = "bot_project_list";
+pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
+pub const BOT_MEMORY_SEARCH: &str = "bot_memory_search";
+pub const BOT_MEMORY_FORGET: &str = "bot_memory_forget";
+pub const BOT_HISTORY_SEARCH: &str = "bot_history_search";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+}
+
+/// 一次工具调用的完整记录，写进轮次账本。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolRecord {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+    pub output: String,
+    pub is_error: bool,
+    pub receipt: Option<String>,
+}
+
+fn spec(name: &str, description: &str, input_schema: Value) -> ToolSpec {
+    ToolSpec {
+        name: name.to_string(),
+        description: description.to_string(),
+        input_schema,
+    }
+}
+
+/// 原生前台可用的最小工具集。没有 shell、文件、子代理或外部 MCP。
+pub fn bot_tools() -> Vec<ToolSpec> {
+    vec![
+        spec(
+            BOT_TICKET_CREATE,
+            "把用户明确要求的执行任务开成后台 Issue。request 必须逐字引用本轮用户原话（完整原文，保留所有限制和否定）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "简短标题" },
+                    "request": { "type": "string", "description": "本轮用户完整原话，逐字复制" },
+                    "project": { "type": "string", "description": "项目别名或 spaceId" },
+                    "brief": { "type": "string", "description": "背景与拆解（不含新要求）" },
+                    "doneMeans": { "type": "string", "description": "可检查的验收条件" },
+                    "branchSlug": { "type": "string", "description": "简短的英文 kebab-case 分支名" }
+                },
+                "required": ["title", "request", "project"]
+            }),
+        ),
+        spec(
+            BOT_TICKET_UPDATE,
+            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。补充仍在排队的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。取消用 bot_ticket_cancel；审批、评审与已关闭的 Issue 规则不变。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "status": { "type": "string", "enum": ["todo", "running", "waiting", "done"] },
+                    "note": { "type": "string", "description": "置为 waiting 时的等待说明" },
+                    "question": { "type": "string", "description": "需要人回答的完整问题（可选）" },
+                    "options": { "type": "array", "items": { "type": "string" }, "description": "可选答案" },
+                    "kind": { "type": "string", "enum": ["input", "approval", "review", "unblock"], "description": "等待原因，默认 input" },
+                    "title": { "type": "string" },
+                    "brief": { "type": "string" },
+                    "doneMeans": { "type": "string" },
+                    "request": { "type": "string", "description": "可选：本轮用户原文引用，给了且本轮有用户原话时核对" },
+                    "result": {
+                        "type": "object",
+                        "description": "结果证据：随 done 一起写入，或单独回填",
+                        "properties": {
+                            "summary": { "type": "string", "description": "做了什么、是否有效" },
+                            "changedFiles": { "type": "array", "items": { "type": "string" } },
+                            "worktree": { "type": "string" },
+                            "branch": { "type": "string" },
+                            "commands": { "type": "array", "items": { "type": "string" } },
+                            "checks": { "type": "array", "items": { "type": "string" } },
+                            "artifacts": { "type": "array", "items": { "type": "string" } },
+                            "commit": { "type": "string" },
+                            "pullRequest": { "type": "string" },
+                            "ciPassed": { "type": "boolean" },
+                            "merged": { "type": "boolean" }
+                        }
+                    }
+                },
+                "required": ["ticketId"]
+            }),
+        ),
+        spec(
+            BOT_TICKET_LIST,
+            "列出当前 Bot 的 Issue（可按状态过滤）。任务板信息不够时再用。",
+            json!({
+                "type": "object",
+                "properties": { "status": { "type": "string" } }
+            }),
+        ),
+        spec(
+            BOT_TICKET_GET,
+            "查看单个 Issue 的完整详情、证据与工人结果。",
+            json!({
+                "type": "object",
+                "properties": { "ticketId": { "type": "string" } },
+                "required": ["ticketId"]
+            }),
+        ),
+        spec(
+            BOT_TICKET_STEER,
+            "给正在执行的 Issue 补要求。有本轮用户原话时 text 必须逐字引用用户原话；无用户原话的轮次（worker 回报、巡检）可发 Bot 自己的话。审批、评审不能代为处理。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "text": { "type": "string", "description": "用户的补充要求原文，或 Bot 自己的指令" },
+                    "request": { "type": "string", "description": "本轮用户完整原话（可选）" }
+                },
+                "required": ["ticketId", "text"]
+            }),
+        ),
+        spec(
+            BOT_TICKET_ANSWER,
+            "回答 worker 提出的普通问题（审批与评审由本人处理）。answer 必须来自用户本轮明确回答。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "answer": { "type": "string" },
+                    "request": { "type": "string", "description": "本轮用户完整原话" }
+                },
+                "required": ["ticketId", "answer", "request"]
+            }),
+        ),
+        spec(
+            BOT_TICKET_CANCEL,
+            "取消一个 Issue。request 必须逐字引用本轮用户要求停止的完整原话，且目标唯一。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "request": { "type": "string", "description": "本轮用户完整原话" }
+                },
+                "required": ["ticketId", "request"]
+            }),
+        ),
+        spec(
+            BOT_PROJECT_LIST,
+            "列出这个 Bot 可用的项目和 spaceId。",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        spec(
+            BOT_MEMORY_REMEMBER,
+            "记住用户明确要求长期记住的事实、偏好或项目规则。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "要记住的一句话事实" },
+                    "topic": { "type": "string", "description": "可选的主题文件" },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["preference", "project-rule", "verification", "failure-pattern", "architecture", "workflow"],
+                        "description": "记忆类型；用户偏好用 preference，项目规则用 project-rule"
+                    },
+                    "scope": { "type": "string", "description": "global、private 或 project:<项目别名>" },
+                    "pinned": { "type": "boolean", "description": "置顶后每轮都会带在上下文里" }
+                },
+                "required": ["text"]
+            }),
+        ),
+        spec(
+            BOT_MEMORY_SEARCH,
+            "按关键词查找长期记忆的完整条目。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+                },
+                "required": ["query"]
+            }),
+        ),
+        spec(
+            BOT_MEMORY_FORGET,
+            "忘掉用户明确要求删除的一条长期记忆。id 与 query 二选一（优先 id）；request 必须逐字引用本轮用户原话。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "记忆 ID（如 mem_1a2b3c4d）" },
+                    "query": { "type": "string", "description": "没有 ID 时用来定位唯一一条记忆的文本" },
+                    "request": { "type": "string", "description": "本轮用户要求忘掉的完整原话，逐字复制" }
+                },
+                "required": ["request"]
+            }),
+        ),
+        spec(
+            BOT_HISTORY_SEARCH,
+            "查找较早的对话片段或 Issue 结果，返回可回查的引用。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" }
+                },
+                "required": ["query"]
+            }),
+        ),
+    ]
+}
+
+/// 原话校验：`quote` 必须逐字出现在本轮用户原话里；短于 4 个字符时
+/// 必须是整句，避免模型只摘一个词就授权派单。
+pub fn verify_quote(user_text: &str, quote: &str) -> Result<(), String> {
+    let quote = quote.trim();
+    if quote.is_empty() {
+        return Err("request 必须逐字引用本轮用户原话。".into());
+    }
+    if !user_text.contains(quote) {
+        return Err(
+            "request 必须逐字引用本轮用户原话。请复制完整原文，把你的理解写进 brief，无法确认时先询问用户。"
+                .into(),
+        );
+    }
+    if quote != user_text.trim() && quote.chars().count() < 4 {
+        return Err(
+            "request 必须逐字引用本轮用户原话。请复制完整原文，把你的理解写进 brief，无法确认时先询问用户。"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_catalog_has_no_general_purpose_tools() {
+        let names: Vec<String> = bot_tools().into_iter().map(|tool| tool.name).collect();
+        assert!(names.iter().any(|name| name == BOT_TICKET_CREATE));
+        assert!(names.iter().any(|name| name == BOT_MEMORY_SEARCH));
+        for forbidden in ["bash", "shell", "write_file", "read_file", "subagent"] {
+            assert!(!names.iter().any(|name| name == forbidden));
+        }
+    }
+
+    #[test]
+    fn quote_must_be_verbatim_and_long_enough() {
+        let words = "请排查失败原因，不要删除测试";
+        assert!(verify_quote(words, words).is_ok());
+        assert!(verify_quote(words, "请排查失败原因，不要删除测试").is_ok());
+        assert!(verify_quote(words, "排查").is_err());
+        assert!(verify_quote(words, "不要删除测试").is_ok());
+        assert!(verify_quote(words, "不要删除测试，然后提交").is_err());
+        assert!(verify_quote(words, "").is_err());
+    }
+}

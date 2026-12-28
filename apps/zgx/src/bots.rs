@@ -46,6 +46,7 @@ const BOT_METHODS: &[&str] = &[
     "UpdateTicket",
     "CancelTicket",
     "RetryTicket",
+    "SetTicketStatus",
     "ArchiveTicket",
     "DeleteTicket",
     "ListBotInbox",
@@ -55,6 +56,15 @@ const BOT_METHODS: &[&str] = &[
     "DeleteBotChannel",
     "TestBotChannel",
     "GetLarkCliStatus",
+    "DetectFrontDeskProviders",
+    "ApplyFrontDeskProvider",
+    "SaveFrontDeskCredential",
+    "GetFrontDeskUsage",
+    "ListBotMemory",
+    "EditBotMemory",
+    "DeleteBotMemory",
+    "ConsolidateBotMemory",
+    "ReviewBotMemory",
 ];
 
 struct Bots {

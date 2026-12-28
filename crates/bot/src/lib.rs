@@ -21,14 +21,16 @@ pub mod files;
 pub mod ids;
 pub mod model;
 pub mod memory;
+pub mod memory_index;
 pub mod state;
 pub mod store;
 
-pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelUser,
+pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelReplyRoute, ChannelUser,
     InboundEvent, OutboxItem, OutboundCard, OutboundChoice, OutboundContent,
     OutboundMessage, ReplyTarget};
 pub use delivery::{DeliveryEvent, DeliveryRecord, DeliveryStage};
-pub use memory::{MemoryCandidate, MemoryKind, MemoryReview};
+pub use memory::{MemoryCandidate, MemoryKind, MemoryMeta, MemoryReview, TaskSummaryRecord};
+pub use memory_index::{IndexedMemory, MemoryIndex, RecalledMemory, RecallMeta, RecallOptions, estimate_tokens as estimate_memory_tokens, memory_id, render_recalled, tokenize};
 
 pub use completion::{check_completion, is_human_actor};
 pub use files::{

@@ -7,9 +7,9 @@ const examples = [
   { href: '?scenario=VIS-ACTIVITY#/session/activity', label: '工具活动' },
   { href: '?scenario=VIS-INPUT#/session/input', label: '代理提问和审批' },
   { href: '?scenario=VIS-SHELL', label: '会话侧栏' },
-  { href: '?scenario=BOT-02&lang=zh-Hans', label: '工单示例' },
+  { href: '?scenario=BOT-02&lang=zh-Hans', label: 'Issues 示例' },
   { href: '?scenario=BOT-04&lang=zh-Hans', label: '归档和恢复' },
-  { href: '?scenario=BOT-06&lang=zh-Hans', label: '删除与只读工单' },
+  { href: '?scenario=BOT-06&lang=zh-Hans', label: '删除与只读 Issues' },
   { href: '?scenario=DEV-STREAM&clock=paused', label: '流式回放' },
 ]
 
