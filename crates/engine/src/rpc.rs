@@ -5425,6 +5425,31 @@ impl RpcService for EngineRpc {
                         .update_ticket_text(&ticket_id, title, brief, done_means)
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                 }
+                if requested_status == Some("running") {
+                    // Reopening a finished ticket or resuming a waiting one:
+                    // its worker chat is idle, so take a lease and watch it
+                    // again; the Bot's next steer lands on this watcher.
+                    if let Some(chat_id) = ticket
+                        .worker_chat_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|chat_id| !chat_id.is_empty())
+                    {
+                        let baseline = deps.sessions.journal_seq(chat_id);
+                        let _ = crate::bot::dispatch::resume_watching(&deps, &ticket_id, baseline);
+                        if let Ok(Some(fresh)) = store.ticket(&ticket_id) {
+                            ticket = fresh;
+                        }
+                    }
+                }
+                if requested_status == Some("todo") {
+                    // Reopened back into the queue: let the supervisor's
+                    // scheduler claim and dispatch it again.
+                    let deps_for_tick = deps.clone();
+                    tokio::spawn(async move {
+                        crate::bot::scheduler::dispatch_queued(&deps_for_tick).await;
+                    });
+                }
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!(ticket))
             }

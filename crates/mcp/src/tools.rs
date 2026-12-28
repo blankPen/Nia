@@ -134,7 +134,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_UPDATE,
-            description: "Update an existing ticket: move its status, record its result, or edit its text. Status changes and result backfill are the Bot's own call and need no user quote, including on turns without user words (patrol, worker report). When you pass request it must be the current turn's user words verbatim. Supplement queued work in brief, use bot_ticket_steer for an active worker. Leave dispatch to the supervisor. Cancellation requires the entire current user message and an unambiguous target. A waiting ticket needs a note. Closing needs evidence meeting completionPolicy. Approval and review still belong to the person, and closed tickets stay closed.",
+            description: "Update an existing ticket: move its status, record its result, or edit its text. Status changes and result backfill are the Bot's own call and need no user quote, including on turns without user words (patrol, worker report). Any status may move to any other, including reopening done/cancelled tickets (running resumes the worker, todo re-queues it for the supervisor). When you pass request it must be the current turn's user words verbatim. Supplement queued work in brief; use bot_ticket_steer to send requirements to a worker in any state. Cancellation requires the entire current user message and an unambiguous target. A waiting ticket needs a note. Closing needs evidence meeting completionPolicy. Approval and review answers still belong to the person.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -164,7 +164,7 @@ fn bot_tools() -> Vec<ToolDef> {
                         }
                     }
                 },
-                "required": ["ticketId", "request"]
+                "required": ["ticketId"]
             }),
         },
         ToolDef {
@@ -205,7 +205,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_STEER,
-            description: "Send a correction to the existing worker. On a turn with user words, quote the user's correction in text and the worker receives the full user message; on a turn without user words (patrol, worker report) the Bot's own text is sent as-is. Do not send approvals or create another ticket on failure.",
+            description: "Send a requirement to the ticket's worker. Works in any ticket state (running, waiting, done, cancelled): a waiting or finished ticket resumes to running and is watched again. On a turn with user words, quote the user's correction in text and the worker receives the full user message; on a turn without user words (patrol, worker report) the Bot's own text is sent as-is. Do not send approvals or create another ticket on failure.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1732,7 +1732,25 @@ impl Tools {
         if text.is_empty() {
             anyhow::bail!("text is empty");
         }
-        let (ticket, chat_id, text) = self.bot_worker_chat(&ticket_id, &text, true).await?;
+        let (mut ticket, chat_id, text) = self.bot_worker_chat(&ticket_id, &text, true).await?;
+        // Steering any state is allowed: a waiting or finished ticket is put
+        // back to running (and its idle worker watched again) before the
+        // message lands. Running tickets skip the extra write.
+        let status = ticket.get("status").and_then(Value::as_str).unwrap_or("");
+        if status != "running" {
+            let updated = self
+                .bot_call(
+                    nia_rpc::methods::UPDATE_TICKET,
+                    json!({ "ticketId": ticket_id, "status": "running" }),
+                )
+                .await?;
+            if let Some(fields) = ticket.as_object_mut() {
+                fields.insert(
+                    "status".to_string(),
+                    updated.get("status").cloned().unwrap_or_else(|| json!("running")),
+                );
+            }
+        }
         // The worker is another agent, and this is its Bot talking to it:
         // the same chat the Bot would reach with `send_message`, minus the
         // reach check that a top-level worker's chat would fail.
@@ -1855,16 +1873,22 @@ impl Tools {
         };
         let ticket = reply.get("ticket").cloned().unwrap_or(reply);
         let status = ticket.get("status").and_then(Value::as_str).unwrap_or("");
-        if matches!(
-            ticket.pointer("/need/kind").and_then(Value::as_str),
-            Some("approval" | "review")
-        ) {
-            anyhow::bail!("ticket {ticket_id} needs human approval or review");
-        }
-        if matches!(status, "done" | "cancelled") {
-            anyhow::bail!(
-                "ticket {ticket_id} is {status}; only open a new one on a fresh user request"
-            );
+        // Steering goes to any ticket that has a worker, in any state
+        // (including waiting for approval/review and finished tickets being
+        // reopened). Answering a worker's question still belongs to a live,
+        // open ticket and never to a human approval/review.
+        if !allow_unquoted {
+            if matches!(
+                ticket.pointer("/need/kind").and_then(Value::as_str),
+                Some("approval" | "review")
+            ) {
+                anyhow::bail!("ticket {ticket_id} needs human approval or review");
+            }
+            if matches!(status, "done" | "cancelled") {
+                anyhow::bail!(
+                    "ticket {ticket_id} is {status}; only open a new one on a fresh user request"
+                );
+            }
         }
         let chat_id = ticket
             .get("workerChatId")
@@ -4589,7 +4613,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_bot_cannot_talk_to_a_finished_tickets_worker() {
+    async fn a_bot_steers_any_ticket_state_and_reopens_it() {
+        // Steer works on a finished ticket and puts it back to running.
         let world = Arc::new(World {
             extra_chats: vec![worker_chat()],
             bot_ticket: Some(json!({
@@ -4598,16 +4623,47 @@ mod tests {
             ..Default::default()
         });
         let tools = bot_tools(&world);
-
-        let refused = tools
+        let sent = tools
             .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "再来一次" }))
             .await
-            .unwrap_err();
-        assert!(
-            refused.to_string().contains("open a new one"),
-            "{refused}"
-        );
-        assert!(!world.writes.lock().unwrap().iter().any(|(m, _)| m == methods::QUEUE_COMMAND));
+            .unwrap();
+        assert_eq!(sent["status"], "running", "{sent}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes
+                .iter()
+                .find(|(m, _)| m == methods::UPDATE_TICKET)
+                .expect("the ticket was reopened");
+            assert_eq!(params["status"], "running", "{params}");
+            assert!(params.get("request").is_none(), "{params}");
+            assert!(writes.iter().any(|(m, _)| m == methods::QUEUE_COMMAND));
+        }
+
+        // A waiting ticket needing review is no longer blocked from steering.
+        let world = Arc::new(World {
+            extra_chats: vec![worker_chat()],
+            bot_ticket: Some(json!({
+                "id": "NIA-1", "status": "waiting", "workerChatId": "chat-worker-9",
+                "need": { "kind": "review", "note": "PR 已创建，等待审核合入" }
+            })),
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+        let sent = tools
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "审核通过，继续合并" }))
+            .await
+            .unwrap();
+        assert_eq!(sent["status"], "running", "{sent}");
+        let writes = world.writes.lock().unwrap();
+        assert!(writes.iter().any(|(m, _)| m == methods::UPDATE_TICKET));
+        let command = writes
+            .iter()
+            .find(|(m, _)| m == methods::QUEUE_COMMAND)
+            .expect("the worker was sent something");
+        let prompt = command.1["command"]["request"]["prompt"]
+            .as_str()
+            .expect("a prompt for the worker");
+        assert!(prompt.contains("审核通过，继续合并"), "{prompt}");
     }
 
     #[tokio::test]

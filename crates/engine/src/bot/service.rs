@@ -339,6 +339,27 @@ pub fn update_ticket(
             )
             .map_err(|error| error.to_string())?;
     }
+    if params.status == Some(TicketStatus::Running)
+        && let Some(chat_id) = updated
+            .worker_chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|chat_id| !chat_id.is_empty())
+    {
+        // Reopening / resuming a ticket whose worker went idle: watch the
+        // worker again so the new turn's result lands on the ticket.
+        let baseline = deps.sessions.journal_seq(chat_id);
+        let _ = crate::bot::dispatch::resume_watching(deps, &updated.id, baseline);
+        if let Ok(Some(fresh)) = store.ticket(&updated.id) {
+            updated = fresh;
+        }
+    }
+    if params.status == Some(TicketStatus::Todo) && !bot.paused {
+        let deps = deps.clone();
+        tokio::spawn(async move {
+            crate::bot::scheduler::dispatch_queued(&deps).await;
+        });
+    }
     deps.bot.notify();
     Ok(updated)
 }
@@ -391,33 +412,18 @@ pub fn steer_ticket(
         actor.verified_quote(Some(&text))?;
     }
     let ticket = ticket_of(deps, bot, ticket_id)?;
-    if ticket.status != TicketStatus::Running {
-        return Err(format!(
-            "{} 当前状态是 {}；只有正在执行的 Issue 可以 steer{}",
-            ticket.id,
-            ticket.status.as_str(),
-            if ticket.status == TicketStatus::Waiting {
-                "（等待提问请用 bot_ticket_answer）"
-            } else {
-                ""
-            }
-        ));
-    }
-    if let Some(need) = &ticket.need
-        && matches!(
-            need.kind,
-            nia_proto::bot::NeedKind::Approval | nia_proto::bot::NeedKind::Review
-        )
-    {
-        return Err(format!(
-            "{} 需要本人审批或评审，不能由 Bot 代为处理",
-            ticket.id
-        ));
-    }
+    // Steering is allowed in any state: a waiting ticket (including one
+    // waiting for review), a finished one being reopened, even a queued one
+    // that already has a worker chat. Only a ticket that never started a
+    // worker has nowhere to send the message.
     let chat_id = ticket
         .worker_chat_id
         .clone()
+        .filter(|chat| !chat.trim().is_empty())
         .ok_or_else(|| "worker 尚未启动，请先用 bot_ticket_update 补充".to_string())?;
+    // Capture the worker's journal cursor before the steer lands so a watcher
+    // resumed afterwards still sees the new turn even if it starts at once.
+    let baseline = deps.sessions.journal_seq(&chat_id);
     let message_id = uuid::Uuid::new_v4().to_string();
     deps.doc_host
         .queue_command(
@@ -428,6 +434,23 @@ pub fn steer_ticket(
             },
         )
         .map_err(|error| error.to_string())?;
+    // A ticket whose worker went idle has no live watcher: resume one, and
+    // put the ticket back to running so it is not stuck in waiting/closed.
+    let _ = crate::bot::dispatch::resume_watching(deps, &ticket.id, baseline);
+    let mut ticket = deps
+        .bot
+        .store()
+        .ticket(&ticket.id)
+        .map_err(|error| error.to_string())?
+        .unwrap_or(ticket);
+    if ticket.status != TicketStatus::Running {
+        ticket = deps
+            .bot
+            .store()
+            .set_ticket_status(&ticket.id, TicketStatus::Running, None, "bot")
+            .map_err(|error| error.to_string())?;
+    }
+    deps.bot.notify();
     Ok(SteerReceipt { ticket, chat_id })
 }
 

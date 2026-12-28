@@ -236,6 +236,65 @@ pub async fn dispatch_ticket_for(
     Ok(DispatchOutcome::Started(ticket))
 }
 
+/// Watch a ticket's existing worker again from `baseline` onwards.
+///
+/// Steering or reopening a ticket whose worker went idle (waiting for review,
+/// finished) starts a new turn in the same worker chat. This takes a fresh
+/// lease on that chat and spawns a watcher so the turn's questions, result
+/// and completion land on the ticket again. A ticket whose lease is already
+/// live keeps its existing watcher; nothing is changed for it.
+pub fn resume_watching(
+    deps: &BotDeps,
+    ticket_id: &str,
+    baseline: u64,
+) -> Result<Option<String>, EngineError> {
+    let store = deps.bot.store();
+    let Some(ticket) = store.ticket(ticket_id)? else {
+        return Ok(None);
+    };
+    let Some(chat_id) = ticket
+        .worker_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|chat_id| !chat_id.is_empty())
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    if deps.workspace.chat(&chat_id).ok().flatten().is_none() {
+        return Ok(None);
+    }
+    let event_id = crate::bot::lease::new_event_id("resume");
+    let Some(lease) =
+        store.resume_dispatch(ticket_id, &event_id, deps.bot.owner(), lease::LEASE)?
+    else {
+        return Ok(None);
+    };
+    store.append_event(&nia_proto::bot::TicketEvent {
+        id: 0,
+        ticket_id: ticket_id.to_string(),
+        at: chrono::Utc::now(),
+        kind: "dispatched".into(),
+        actor: "bot".into(),
+        data: serde_json::json!({
+            "chatId": chat_id,
+            "attemptKey": lease.attempt_key,
+            "eventId": event_id,
+            "resumed": true,
+        }),
+    })?;
+    crate::bot::watcher::spawn(
+        deps.clone(),
+        ticket_id.to_string(),
+        chat_id.clone(),
+        lease.attempt_key.clone(),
+        None,
+        Some(baseline),
+    );
+    deps.bot.notify();
+    Ok(Some(chat_id))
+}
+
 /// The worker session a requeued ticket can still be continued in.
 ///
 /// Only a ticket that kept its `worker_chat_id` (currently: a before-delivery

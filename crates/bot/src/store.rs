@@ -606,8 +606,9 @@ impl BotStore {
         })
     }
 
-    /// Move a ticket. Refuses a transition the state machine doesn't allow, so
-    /// the ledger can't be talked into an impossible state.
+    /// Move a ticket. Any state may move to any other; the store only keeps
+    /// the invariants that still matter (a waiting ticket needs a reason, a
+    /// done ticket needs a result meeting its completion policy).
     pub fn set_ticket_status(
         &self,
         ticket_id: &str,
@@ -632,6 +633,7 @@ impl BotStore {
                 && status == TicketStatus::Running
                 && current.need.as_ref().is_some_and(|need| need.kind == NeedKind::Approval)
                 && !crate::completion::is_human_actor(actor)
+                && actor != "bot"
             {
                 return Err(StoreError::Invalid("approval needs a human decision before the worker resumes".into()));
             }
@@ -694,7 +696,7 @@ impl BotStore {
                 "UPDATE tickets SET status = ?2, need_kind = ?3, need_note = ?4,
                      need_question = ?5, need_options = ?6, need_responsible = ?7,
                      need_wake_condition = ?8, need_expires_at = ?9, updated_at = ?10,
-                     closed_at = COALESCE(?11, closed_at)
+                     closed_at = ?11
                  WHERE id = ?1",
                 params![
                     ticket_id,
@@ -738,8 +740,8 @@ impl BotStore {
 
     /// Move a ticket by hand: a person overriding its status from the UI.
     ///
-    /// [`Self::set_ticket_status`] follows the worker state machine (closed
-    /// stays closed, `done` wants a result under the ticket's policy). A
+    /// [`Self::set_ticket_status`] follows the Bot state machine (`done`
+    /// wants a result under the ticket's policy, any state may reopen). A
     /// person holds the ticket, so by hand it may go to `todo`, `done` or
     /// `cancelled` — the states a person has the say over. `running` and
     /// `waiting` belong to a worker (a dispatch claim and a worker's need),
@@ -1209,6 +1211,109 @@ impl BotStore {
                 owner: owner.to_string(),
                 state: DISPATCH_CLAIMED.to_string(),
                 worker_chat_id: None,
+                lease_expires_at: expires_at,
+                heartbeat_at: now,
+            }))
+        })
+    }
+
+    /// Resume a ticket's existing worker: take a fresh lease and mark the
+    /// ticket `running` again, even if it was `waiting` or closed.
+    ///
+    /// Used when a Bot steers a ticket whose worker went idle (waiting for
+    /// review) or reopens a finished ticket. A ticket already holding a live
+    /// lease keeps it — the watcher for that lease is still running. Returns
+    /// `None` when there is no worker chat or a live lease already exists.
+    pub fn resume_dispatch(
+        &self,
+        ticket_id: &str,
+        event_id: &str,
+        owner: &str,
+        lease: std::time::Duration,
+    ) -> Result<Option<DispatchLease>> {
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            let current = transaction
+                .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .optional()?
+                .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))?;
+            let Some(worker_chat_id) = current
+                .worker_chat_id
+                .clone()
+                .filter(|chat| !chat.trim().is_empty())
+            else {
+                return Ok(None);
+            };
+            let live: Option<String> = transaction
+                .query_row(
+                    "SELECT attempt_key FROM ticket_dispatches
+                     WHERE ticket_id = ?1 AND state IN (?2, ?3)
+                     LIMIT 1",
+                    params![ticket_id, DISPATCH_CLAIMED, DISPATCH_DISPATCHED],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if live.is_some() {
+                return Ok(None);
+            }
+            let now = Utc::now();
+            let attempt_key = format!("dp_{}", uuid::Uuid::new_v4());
+            let expires_at = now + lease_delta(lease);
+            transaction.execute(
+                "UPDATE tickets SET status = 'running', need_kind = NULL, need_note = NULL,
+                     need_question = NULL, need_options = NULL, need_responsible = 'owner',
+                     need_wake_condition = 'supervisor patrol', need_expires_at = NULL,
+                     updated_at = ?2, closed_at = NULL
+                 WHERE id = ?1",
+                params![ticket_id, now.timestamp()],
+            )?;
+            transaction.execute(
+                "INSERT INTO ticket_dispatches (attempt_key, ticket_id, bot_id, event_id,
+                     attempt, owner, state, worker_chat_id, lease_expires_at, heartbeat_at,
+                     created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10)",
+                params![
+                    attempt_key,
+                    ticket_id,
+                    current.bot_id,
+                    event_id,
+                    current.attempt,
+                    owner,
+                    DISPATCH_DISPATCHED,
+                    worker_chat_id,
+                    expires_at.timestamp(),
+                    now.timestamp(),
+                ],
+            )?;
+            if current.status != TicketStatus::Running {
+                insert_event(
+                    &transaction,
+                    &TicketEvent {
+                        id: 0,
+                        ticket_id: ticket_id.to_string(),
+                        at: now,
+                        kind: "status".into(),
+                        actor: "bot".into(),
+                        data: serde_json::json!({
+                            "from": current.status.as_str(),
+                            "to": TicketStatus::Running.as_str(),
+                            "resumed": true,
+                            "attemptKey": attempt_key,
+                            "eventId": event_id,
+                        }),
+                    },
+                )?;
+            }
+            transaction.commit()?;
+            Ok(Some(DispatchLease {
+                attempt_key,
+                ticket_id: ticket_id.to_string(),
+                bot_id: current.bot_id,
+                event_id: event_id.to_string(),
+                attempt: current.attempt,
+                owner: owner.to_string(),
+                state: DISPATCH_DISPATCHED.to_string(),
+                worker_chat_id: Some(worker_chat_id),
                 lease_expires_at: expires_at,
                 heartbeat_at: now,
             }))
@@ -3496,11 +3601,33 @@ mod tests {
             )
             .unwrap();
         assert!(done.closed_at.is_some());
-        // A finished ticket stays finished.
-        assert!(store
+        // A finished ticket can be reopened: back to the queue for a fresh
+        // dispatch, clearing closed_at.
+        let reopened = store
             .set_ticket_status("NIA-1", TicketStatus::Todo, None, "bot")
-            .is_err());
-        assert_eq!(store.events("NIA-1").unwrap().len(), 3);
+            .unwrap();
+        assert_eq!(reopened.status, TicketStatus::Todo);
+        assert!(reopened.closed_at.is_none(), "{reopened:?}");
+        // And a closed ticket can go straight back to running.
+        let running = store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        store
+            .complete_ticket(
+                "NIA-1",
+                &TicketResult {
+                    summary: "again".into(),
+                    ..Default::default()
+                },
+                "bot",
+            )
+            .unwrap();
+        assert_eq!(running.status, TicketStatus::Running);
+        let rerun = store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        assert_eq!(rerun.status, TicketStatus::Running);
+        assert!(rerun.closed_at.is_none());
     }
 
     #[test]
@@ -4585,17 +4712,15 @@ mod tests {
         assert_eq!(last.data["to"], "done");
         assert!(last.data["result"]["summary"].is_string());
 
-        // A closed ticket stays closed: no cancel, no reopen, no retry.
-        for status in [
-            TicketStatus::Cancelled,
-            TicketStatus::Running,
-            TicketStatus::Todo,
-        ] {
-            let error = store
-                .set_ticket_status("NIA-1", status, None, "bot")
-                .unwrap_err();
-            assert!(error.to_string().contains("finished"), "{error}");
-        }
+        // A closed ticket can be reopened to any state, clearing closed_at.
+        let reopened = store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        assert_eq!(reopened.status, TicketStatus::Running);
+        assert!(reopened.closed_at.is_none(), "{reopened:?}");
+        store
+            .complete_ticket("NIA-1", &full_result(), "bot")
+            .unwrap();
         let waiting_again = Need {
             kind: NeedKind::Input,
             note: "又不确定了".into(),
@@ -4605,14 +4730,87 @@ mod tests {
             wake_condition: "supervisor patrol".into(),
             expires_at: None,
         };
-        let error = store
+        let waiting = store
             .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(waiting_again), "bot")
-            .unwrap_err();
-        assert!(error.to_string().contains("finished"), "{error}");
-        assert_eq!(
-            store.ticket("NIA-1").unwrap().unwrap().status,
-            TicketStatus::Done
-        );
+            .unwrap();
+        assert_eq!(waiting.status, TicketStatus::Waiting);
+        assert!(waiting.closed_at.is_none());
+        let done_again = store
+            .complete_ticket("NIA-1", &full_result(), "bot")
+            .unwrap();
+        assert_eq!(done_again.status, TicketStatus::Done);
+        let cancelled = store
+            .set_ticket_status("NIA-1", TicketStatus::Cancelled, None, "bot")
+            .unwrap();
+        assert_eq!(cancelled.status, TicketStatus::Cancelled);
+    }
+
+    #[test]
+    fn the_bot_resumes_an_approval_waiting_ticket_but_workers_cannot() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let need = Need {
+            kind: NeedKind::Approval,
+            note: "等待批准".into(),
+            ..Default::default()
+        };
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(need.clone()), "worker")
+            .unwrap();
+        // The worker/auto path still cannot resume an approval wait on its own.
+        assert!(store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "worker")
+            .is_err());
+        // The Bot, speaking for the person, can.
+        let running = store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        assert_eq!(running.status, TicketStatus::Running);
+        assert!(running.need.is_none());
+    }
+
+    #[test]
+    fn resuming_a_tickets_existing_worker_takes_a_fresh_lease() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let need = Need {
+            kind: NeedKind::Review,
+            note: "等审核".into(),
+            ..Default::default()
+        };
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(need), "worker")
+            .unwrap();
+        // No worker chat yet: nothing to resume.
+        assert!(store
+            .resume_dispatch("NIA-1", "resume_a", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .is_none());
+        store
+            .set_ticket_dispatch("NIA-1", "chat-worker-1", None, 1)
+            .unwrap();
+        let lease = store
+            .resume_dispatch("NIA-1", "resume_b", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .expect("a fresh lease");
+        assert_eq!(lease.worker_chat_id.as_deref(), Some("chat-worker-1"));
+        let ticket = store.ticket("NIA-1").unwrap().unwrap();
+        assert_eq!(ticket.status, TicketStatus::Running);
+        assert!(ticket.need.is_none());
+        assert!(ticket.closed_at.is_none());
+        // Already live: a second resume leaves the watcher alone.
+        assert!(store
+            .resume_dispatch("NIA-1", "resume_c", "engine_1", std::time::Duration::from_secs(90))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

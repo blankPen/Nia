@@ -64,7 +64,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_UPDATE,
-            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。补充待办的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。取消用 bot_ticket_cancel；审批、评审与已关闭的 Issue 规则不变。",
+            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。任意状态可流转到任意状态，包括把已完成/已取消的 Issue 重新设为 running（继续观察 worker）或 todo（重新排队派单）。补充待办的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。取消用 bot_ticket_cancel。",
             json!({
                 "type": "object",
                 "properties": {
@@ -118,7 +118,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_STEER,
-            "给正在执行的 Issue 补要求。有本轮用户原话时 text 必须逐字引用用户原话；无用户原话的轮次（worker 回报、巡检）可发 Bot 自己的话。审批、评审不能代为处理。",
+            "给任意状态的 Issue 的 worker 追加要求（running、waiting、done、cancelled 都可以）：waiting 单不再被拦截，等待审核或已结束的 Issue 会恢复为 running 并重新监听 worker。有本轮用户原话时 text 必须逐字引用用户原话；无用户原话的轮次（worker 回报、巡检）可发 Bot 自己的话。",
             json!({
                 "type": "object",
                 "properties": {
