@@ -5306,7 +5306,7 @@ impl RpcService for EngineRpc {
                         && request.trim() != turn.words
                     {
                         return Err(RpcError::Failed(
-                            "取消工单需要本轮用户完整原话，请勿截取片段。".into(),
+                            "取消 Issue 需要本轮用户完整原话，请勿截取片段。".into(),
                         ));
                     }
                 }

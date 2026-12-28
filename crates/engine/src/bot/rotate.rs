@@ -137,9 +137,9 @@ pub fn conversation_digest(entries: &[SessionMessageEntry], budget: usize) -> St
         if flat.starts_with("[换脑]") {
             continue;
         }
-        let label = if flat.starts_with("[工单回报]")
-            || flat.starts_with("[工单等待]")
-            || flat.starts_with("[工单失败]")
+        let label = if flat.starts_with("[Issue 回报]")
+            || flat.starts_with("[Issue 等待]")
+            || flat.starts_with("[Issue 失败]")
             || flat.starts_with("[Channel ")
         {
             "通知"
@@ -176,7 +176,7 @@ pub fn conversation_digest(entries: &[SessionMessageEntry], budget: usize) -> St
     out.push_str(&picked.join("\n"));
     let tickets = ticket_ids_in(&out);
     if !tickets.is_empty() {
-        out.push_str(&format!("\n涉及工单：{}", tickets.join("、")));
+        out.push_str(&format!("\n涉及 Issue：{}", tickets.join("、")));
     }
     out
 }
@@ -257,12 +257,12 @@ pub fn handover_packet(
         out.push_str(&format!("换脑原因：{reason}。\n"));
     }
     out.push_str(&format!(
-        "下面是交接材料：SOUL.md 全文、MEMORY.md 前 {} 行、旧会话的压缩摘要、未结工单一句话清单。\n\n",
+        "下面是交接材料：SOUL.md 全文、MEMORY.md 前 {} 行、旧会话的压缩摘要、未结 Issue 一句话清单。\n\n",
         crate::bot::prompt::MEMORY_IN_PROMPT_LINES
     ));
     out.push_str(&format!(
         "说明：你的文件夹仍是 `{}`，SOUL.md、MEMORY.md 与 memory/ 都没变；在跑的 worker 不受影响，\
-         工单回报与新开的单都落在本会话；旧会话就算被回话复活，也不会再把主会话指回去。\n\n",
+         Issue 回报与新开的 Issue 都落在本会话；旧会话就算被回话复活，也不会再把主会话指回去。\n\n",
         files.root().display()
     ));
 
@@ -291,9 +291,9 @@ pub fn handover_packet(
         out.push('\n');
     }
 
-    out.push_str("\n## 未结工单\n");
+    out.push_str("\n## 未结 Issue\n");
     if open.is_empty() {
-        out.push_str("（没有未结工单）\n");
+        out.push_str("（没有未结 Issue）\n");
     } else {
         for ticket in open {
             out.push_str(&format!("- {}\n", ticket_line(ticket)));
@@ -731,7 +731,7 @@ mod tests {
         assert!(!digest.contains("旧材料"), "handover packets are not digested: {digest}");
         assert!(!digest.contains("最早的问题"), "over budget: {digest}");
         assert!(digest.contains("更早的 2 条消息已归档"), "{digest}");
-        assert!(digest.contains("涉及工单：NIA-12"), "{digest}");
+        assert!(digest.contains("涉及 Issue：NIA-12"), "{digest}");
         // Newest line comes after older ones.
         assert!(digest.find("帮我盯一下").unwrap() < digest.find("已交给 worker").unwrap());
         // Empty history yields nothing to append.

@@ -1309,7 +1309,7 @@ impl BotStore {
                             attempt,
                         }
                     } else {
-                        let need = crate::state::unblock_need(attempt, "引擎重启时工单正在派发");
+                        let need = crate::state::unblock_need(attempt, "引擎重启时 Issue 正在派发");
                         self.set_ticket_status(
                             &lease.ticket_id,
                             TicketStatus::Waiting,

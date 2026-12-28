@@ -38,7 +38,7 @@ local function open(): any
 			ticket(2, "补 relay 单测", "waiting", { alias = "relay", needKind = "input", workerChatId = "b1" }),
 			ticket(3, "整理发布说明", "todo", { workerChatId = "a3" }),
 			ticket(4, "发布 3.2.0", "done", { workerChatId = "z1" }),
-			ticket(5, "旧的归档工单", "done", { archived = true, workerChatId = "z1" }),
+			ticket(5, "旧的归档 Issue", "done", { archived = true, workerChatId = "z1" }),
 		},
 	} :: any)
 	app:frames(10)
@@ -157,7 +157,7 @@ test("deleting an issue removes it, and a peer's issue stays read-only", functio
 	app:set_state("bot_tickets", {
 		state = "ready",
 		tickets = {
-			ticket(6, "别的设备的工单", "running", { deviceId = "dev-other" }),
+			ticket(6, "别的设备的 Issue", "running", { deviceId = "dev-other" }),
 		},
 	} :: any)
 	app:frames(20)

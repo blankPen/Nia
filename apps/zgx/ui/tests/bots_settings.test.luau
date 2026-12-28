@@ -71,7 +71,7 @@ end)
 test("bots: the ticket and memory rows are there", function()
 	local app = open_tab()
 	local tree = app:tree()
-	expect(tree).to_contain("Tickets at once")
+	expect(tree).to_contain("Issues at once")
 	expect(tree).to_contain("12 lines in 2 files")
 end)
 
@@ -156,8 +156,8 @@ test("bots: at its least width the card and its rows hold", function()
 	for _, row in ipairs {
 		{ 'button "Agent"', 'text "Agent"', 430 },
 		{ 'button "Permission"', 'text "Permission"', 300 },
-		{ 'button "Tickets at once"', 'text "Tickets at once"', 500 },
-		{ 'button "Open tickets kept"', 'text "Open tickets kept"', 560 },
+		{ 'button "Issues at once"', 'text "Issues at once"', 500 },
+		{ 'button "Open issues kept"', 'text "Open issues kept"', 560 },
 	} do
 		local control_x, control_y, control_w, _ = place(app, row[1], row[3])
 		local _, said_y, _, said_h = place(app, row[2], row[3])
@@ -187,8 +187,8 @@ test("bots: a row's line under its name keeps out of its control's way", functio
 	app:frames(30)
 
 	for _, row in ipairs {
-		{ 'button "Tickets at once"', "How many tickets it may run together", 500 },
-		{ 'button "Open tickets kept"', "How many tickets may sit open", 560 },
+		{ 'button "Issues at once"', "How many issues it may run together", 500 },
+		{ 'button "Open issues kept"', "How many issues may sit open", 560 },
 	} do
 		local control_x = place(app, row[1], row[3])
 		local said_x, _, said_w, said_h = place(app, row[2], row[3])

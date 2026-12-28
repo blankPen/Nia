@@ -450,7 +450,7 @@ async fn a_changed_base_branch_is_where_the_new_worktree_starts() {
             nia_doc::parts::MessagePart::Text { text, .. } => Some(text.clone()),
             _ => None,
         }))
-        .find(|text| text.contains("工单："))
+        .find(|text| text.contains("Issue："))
         .expect("the dispatch packet");
     assert!(packet.contains("基分支 release"), "{packet}");
 }

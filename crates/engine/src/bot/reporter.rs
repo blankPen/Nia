@@ -89,7 +89,7 @@ pub fn report_waiting(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, nee
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
-        "[工单等待] {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\n请在 Bot 主会话中回答，或使用工单操作继续。",
+        "[Issue 等待] {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\n请在 Bot 主会话中回答，或使用 Issue 操作继续。",
         ticket.id, ticket.title, need.note.trim()
     );
     if let Some(home_chat_id) = bot.home_chat_id {
@@ -105,7 +105,7 @@ pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, rea
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
-        "[工单失败] {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
+        "[Issue 失败] {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
         ticket.id, ticket.title, reason.trim()
     );
     if let Some(home_chat_id) = bot.home_chat_id {
@@ -189,10 +189,10 @@ fn compose_message(
         .or_else(|| raw.map(str::trim).filter(|text| !text.is_empty()));
     let brief = match conclusion.map(brief_summary) {
         Some(brief) if !brief.is_empty() => brief,
-        _ => "worker 没有留下结论，去它的会话或工单里看".into(),
+        _ => "worker 没有留下结论，去它的会话或 Issue 里看".into(),
     };
     format!(
-        "[工单回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\n完整结论见工单：bot_ticket_get {ticket_id}"
+        "[Issue 回报] {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\n完整结论见 Issue：bot_ticket_get {ticket_id}"
     )
 }
 
@@ -222,7 +222,7 @@ mod tests {
             Some(&result),
             None,
         );
-        assert!(message.contains("[工单回报] NIA-12 · 规范回报格式"), "{message}");
+        assert!(message.contains("[Issue 回报] NIA-12 · 规范回报格式"), "{message}");
         assert!(message.contains("worker 会话 `chat_worker_1` 已完成。"), "{message}");
         assert!(message.contains("简述：改完了，测试全部通过。"), "{message}");
         assert!(message.contains("bot_ticket_get NIA-12"), "{message}");
