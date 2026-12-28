@@ -508,7 +508,7 @@ async fn notice_turn_update_keeps_closed_issues_and_quote_only_rules() {
         nia_proto::bot::TicketStatus::Waiting
     );
 
-    // 关单后保持关闭。
+    // 关单后 Bot 仍可重新打开：done → running 重新接任务。
     let model = Arc::new(ScriptedModel::new(vec![
         tool_turn(
             "",
@@ -516,8 +516,8 @@ async fn notice_turn_update_keeps_closed_issues_and_quote_only_rules() {
             BOT_TICKET_UPDATE,
             json!({"ticketId":"NIA-1","status":"done","result":{"summary":"确认完成"}}),
         ),
-        tool_turn("", "d2", BOT_TICKET_UPDATE, json!({"ticketId":"NIA-1","status":"todo"})),
-        reply("已完成，不能重开。"),
+        tool_turn("", "d2", BOT_TICKET_UPDATE, json!({"ticketId":"NIA-1","status":"running"})),
+        reply("已完成，且可重开为进行中。"),
     ]));
     let outcome = fx
         .frontdesk
@@ -525,16 +525,62 @@ async fn notice_turn_update_keeps_closed_issues_and_quote_only_rules() {
         .await
         .unwrap();
     assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
-    assert!(outcome.tool_calls[1].is_error);
-    assert!(
-        outcome.tool_calls[1].output.contains("finished"),
-        "{}",
-        outcome.tool_calls[1].output
-    );
+    assert!(!outcome.tool_calls[1].is_error, "{}", outcome.tool_calls[1].output);
     assert_eq!(
         store.ticket("NIA-1").unwrap().unwrap().status,
-        nia_proto::bot::TicketStatus::Done
+        nia_proto::bot::TicketStatus::Running
     );
+}
+
+#[tokio::test]
+async fn waiting_ticket_accepts_steer_from_a_user_turn_and_resumes() {
+    let fx = fixture();
+    create_one_ticket(&fx).await;
+    create_chat(&fx.core, "chat-worker-10").await;
+    let store = fx.core.bot.store();
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    store
+        .set_ticket_dispatch("NIA-1", "chat-worker-10", None, 1)
+        .unwrap();
+    let need = nia_proto::bot::Need {
+        kind: nia_proto::bot::NeedKind::Review,
+        note: "PR 已创建，等待审核合入".into(),
+        ..Default::default()
+    };
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Waiting, Some(need), "worker")
+        .unwrap();
+
+    let words = "审核通过，继续合并";
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s_wait",
+            BOT_TICKET_STEER,
+            json!({"ticketId":"NIA-1","text": words}),
+        ),
+        reply("已转告 worker 继续。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_steer_wait", "msg_steer_wait", words),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
+    assert!(
+        outcome.tool_calls[0].output.contains("chat-worker-10"),
+        "{}",
+        outcome.tool_calls[0].output
+    );
+    let resumed = store.ticket("NIA-1").unwrap().unwrap();
+    assert_eq!(resumed.status, nia_proto::bot::TicketStatus::Running);
+    assert!(resumed.need.is_none(), "{resumed:?}");
 }
 
 #[tokio::test]

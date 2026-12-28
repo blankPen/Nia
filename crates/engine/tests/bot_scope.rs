@@ -327,21 +327,28 @@ async fn a_bots_tools_are_for_its_own_agent() {
     assert_eq!(read.status, nia_bot::TicketStatus::Done);
     assert!(read.closed_at.is_some());
 
-    // A finished ticket stays finished: even with the user's full words on a
-    // live turn, the Bot cannot cancel it.
-    let _turn = bot_turn::user_turn(&core, &home, "取消它").await;
-    let refused = agent
+    // A finished ticket can be reopened: done → running resumes the worker,
+    // and done → cancelled still needs the user's full words on a live turn.
+    let _turn = bot_turn::user_turn(&core, &home, "重新做一下").await;
+    let reopened = agent
         .call(
             "UpdateTicket",
-            json!({ "ticketId": ticket_id, "status": "cancelled", "request": "取消它" }),
+            json!({ "ticketId": ticket_id, "status": "running", "request": "重新做一下" }),
         )
         .await
-        .unwrap_err();
-    assert!(refused.to_string().contains("finished"), "{refused}");
-    assert_eq!(
-        store.ticket(&ticket_id).unwrap().unwrap().status,
-        nia_bot::TicketStatus::Done
-    );
+        .unwrap();
+    assert_eq!(reopened["status"], "running", "{reopened}");
+    let read = store.ticket(&ticket_id).unwrap().unwrap();
+    assert_eq!(read.status, nia_bot::TicketStatus::Running);
+    assert!(read.closed_at.is_none(), "{read:?}");
+    let cancelled = agent
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "status": "cancelled", "request": "重新做一下" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
 
     // (Another chat's agent: none of that Bot is reachable.)
     let other = memory_client(agent_service(
