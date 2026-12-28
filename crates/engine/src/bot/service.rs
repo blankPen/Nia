@@ -78,7 +78,10 @@ impl ServiceActor {
 #[derive(Debug, Clone, Default)]
 pub struct CreateTicketParams {
     pub title: String,
+    /// 写进 Issue 的请求原文（主会话路径为整段用户原话）。
     pub request: String,
+    /// 用于原话校验与去重的逐字引用；缺省时就是 `request`。
+    pub quote: Option<String>,
     pub branch_slug: String,
     pub brief: String,
     pub done_means: String,
@@ -167,13 +170,16 @@ pub fn create_ticket(
     params: CreateTicketParams,
 ) -> Result<TicketReceipt, String> {
     actor.require_authorized()?;
+    let quote = params.quote.clone().unwrap_or_else(|| params.request.clone());
     if !actor.is_owner() {
-        actor.verified_quote(Some(&params.request))?;
+        actor.verified_quote(Some(&quote))?;
     }
     let store = deps.bot.store();
-    // 重试快路径：同一条消息只开一张单。
+    // 重试快路径：同一段引用的请求重试只开一张单；同一条消息里
+    // 另一段引用是独立诉求，继续走下面开新单。
     if !actor.message_id.trim().is_empty()
-        && let Ok(Some(existing)) = store.ticket_for_turn(&bot.id, &actor.source, &actor.message_id)
+        && let Ok(Some(existing)) =
+            store.ticket_for_turn(&bot.id, &actor.source, &actor.message_id, &quote)
     {
         return Ok(TicketReceipt { ticket: existing, reused: true });
     }
@@ -211,7 +217,7 @@ pub fn create_ticket(
         TicketReceipt { ticket, reused: false }
     } else {
         let receipt = store
-            .create_ticket_for_turn(&actor.source, &actor.message_id, &new)
+            .create_ticket_for_turn(&actor.source, &actor.message_id, &quote, &new)
             .map_err(|error| error.to_string())?;
         TicketReceipt { ticket: receipt.ticket, reused: receipt.reused }
     };

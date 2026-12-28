@@ -5169,11 +5169,19 @@ impl RpcService for EngineRpc {
                 // quote an older message, injected history or a worker report.
                 let home_turn =
                     if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
-                        let turn = self.verified_turn(&chat, &bot_str(&params, "request")?)?;
-                        // A retry owes the original receipt even when the repo
-                        // went away or the model supplied a different project.
+                        let request = bot_str(&params, "request")?;
+                        let turn = self.verified_turn(&chat, &request)?;
+                        // A retry of the same quote owes the original receipt
+                        // even when the repo went away or the model supplied a
+                        // different project. Another quote from the same
+                        // message is a separate request and opens its own.
                         if let Some(ticket) = store
-                            .ticket_for_turn(&bot.id, &turn.source, &turn.message_id)
+                            .ticket_for_turn(
+                                &bot.id,
+                                &turn.source,
+                                &turn.message_id,
+                                &request,
+                            )
                             .map_err(|error| RpcError::Failed(error.to_string()))?
                         {
                             let mut reply = serde_json::json!(ticket);
@@ -5181,7 +5189,7 @@ impl RpcService for EngineRpc {
                             reply["reused"] = true.into();
                             return RpcReply::value(&reply);
                         }
-                        Some((chat, turn))
+                        Some((chat, turn, request))
                     } else {
                         None
                     };
@@ -5252,7 +5260,7 @@ impl RpcService for EngineRpc {
                         .map(str::to_owned),
                     completion_policy,
                 };
-                let receipt = if let Some((chat, turn)) = home_turn {
+                let receipt = if let Some((chat, turn, quote)) = home_turn {
                     // The branch check yielded. A new message, cancellation
                     // or Done while it ran invalidates this authorization.
                     if !deps
@@ -5272,6 +5280,7 @@ impl RpcService for EngineRpc {
                     let params = crate::bot::service::CreateTicketParams {
                         title: new.title,
                         request: turn.words.clone(),
+                        quote: Some(quote),
                         branch_slug: new.branch_slug,
                         brief: new.brief,
                         done_means: new.done_means,
@@ -5297,6 +5306,7 @@ impl RpcService for EngineRpc {
                     let params = crate::bot::service::CreateTicketParams {
                         title: new.title,
                         request: new.request,
+                        quote: None,
                         branch_slug: new.branch_slug,
                         brief: new.brief,
                         done_means: new.done_means,

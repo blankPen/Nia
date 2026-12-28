@@ -112,7 +112,7 @@ fn render(bot: &Bot, files: &BotFiles, slim: bool, include_memory: bool) -> Stri
 
 - 闲聊、解释、建议和假设直接回答。问进度、数量或结果，先看板，够用就答。缺细节才用 bot_ticket_get，列表不全才用 bot_ticket_list。区分排队、执行、等待、完成和取消。
 - 明确要求排查、改代码、测试等执行时，先判断是不是已有任务。对正在执行的 Issue 用 bot_ticket_steer 补要求，排队中的 Issue 可用 bot_ticket_update 补充 brief。用户明确回答了 worker 的普通问题才用 bot_ticket_answer。审批、评审交给人。补充和回答逐字使用本轮用户原文。bot_ticket_update 必须带本轮原话 request，取消时要确认用户明确要求停止且目标唯一。多个 Issue 都可能时只问一个消歧问题。
-- 确属新任务，项目和范围明确就直接 bot_ticket_create。按板上的 spaceId 选项目，缺项目才用 bot_project_list。request 逐字复制本轮用户正文，保留限制和否定，不带飞书头、任务板或自己的补写。用 title 概括，brief 补背景，doneMeans 写可检查的验收条件，branchSlug 用简短英文 kebab-case。一次用户指派只开一个 Issue。跨项目先确认优先项。
+- 确属新任务，项目和范围明确就直接 bot_ticket_create。按板上的 spaceId 选项目，缺项目才用 bot_project_list。request 逐字引用本轮用户原话（完整正文或其中能定位这条诉求的连续片段），保留限制和否定，不带飞书头、任务板或自己的补写。用 title 概括，brief 补背景，doneMeans 写可检查的验收条件，branchSlug 用简短英文 kebab-case。同一条消息里多个互不相关的诉求各开一个 Issue，每个 Issue 的 request 引用对应那一条原话；同一诉求重试沿用同一段引用。跨项目先确认优先项。
 - 如果需要耗时查询，先用一句话说清正在确认什么。拿到派单回执就告诉用户编号和真实状态，reused=true 表示沿用旧 Issue。失败就说卡在哪里。别把排队说成已开工，别轮询、等待或另起子会话。后台会主动回报。
 - 回报先讲结果和验证，再讲还需用户决定的事。通知有可能过时，冲突时查 Issue。没有结果就不声称成功，不把 worker 的话当成新需求。
 - 报时间时用用户本地时间（以看板上的「当前时间」为准，带 +08:00 这类偏移），不要把工具返回里的 UTC `Z` 时间戳原样贴给用户。

@@ -248,6 +248,75 @@ async fn duplicate_message_id_reuses_ticket_and_quotes_are_verified() {
 }
 
 #[tokio::test]
+async fn one_message_opens_each_quoted_request_separately() {
+    let fx = fixture();
+    let words = "1、修一下导出失败，别提交；2、把导出按钮改名";
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c1",
+            BOT_TICKET_CREATE,
+            json!({"title":"修导出","request":"1、修一下导出失败，别提交","project":"nia"}),
+        ),
+        tool_turn(
+            "",
+            "c2",
+            BOT_TICKET_CREATE,
+            json!({"title":"改按钮","request":"2、把导出按钮改名","project":"nia"}),
+        ),
+        reply("两张 Issue 已排队。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_two", "msg_two", words),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.tool_calls.len(), 2);
+    for call in &outcome.tool_calls {
+        assert!(!call.is_error, "{}", call.output);
+        assert!(!call.output.contains("\"reused\":true"), "{}", call.output);
+    }
+    let tickets = fx.core.bot.store().tickets(&fx.bot.id, None).unwrap();
+    assert_eq!(tickets.len(), 2);
+    let mut requests: Vec<&str> = tickets.iter().map(|ticket| ticket.request.as_str()).collect();
+    requests.sort_unstable();
+    assert_eq!(requests, vec!["1、修一下导出失败，别提交", "2、把导出按钮改名"]);
+
+    // Retrying one quote on the same message returns that quote's ticket.
+    let retry = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c3",
+            BOT_TICKET_CREATE,
+            json!({"title":"换个标题重试","request":"1、修一下导出失败，别提交","project":"nia"}),
+        ),
+        reply("沿用第一张 Issue。"),
+    ]));
+    let second = fx
+        .frontdesk
+        .run_turn(
+            retry,
+            NativeTurnInput::user("turn_retry", "msg_two", words),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        second.tool_calls[0].output.contains("\"reused\":true"),
+        "{}",
+        second.tool_calls[0].output
+    );
+    assert_eq!(
+        fx.core.bot.store().tickets(&fx.bot.id, None).unwrap().len(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn notice_turn_cannot_dispatch_and_memory_tools_work() {
     let fx = fixture();
     let model = Arc::new(ScriptedModel::new(vec![

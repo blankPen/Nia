@@ -325,6 +325,7 @@ impl NativeToolbox {
         let params = service::CreateTicketParams {
             title: title.to_string(),
             request: request.to_string(),
+            quote: None,
             branch_slug: arg_str(args, "branchSlug").unwrap_or_default().to_string(),
             brief: arg_str(args, "brief").unwrap_or_default().to_string(),
             done_means: arg_str(args, "doneMeans").unwrap_or_default().to_string(),
