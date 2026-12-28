@@ -541,6 +541,7 @@ mod tests {
             alias: "nia".into(),
             need_kind: None,
             need_note: None,
+            pull_request: None,
             worker_chat_id: Some(format!("chat-{id}")),
             archived: false,
             updated_at: chrono::Utc::now(),

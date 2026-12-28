@@ -649,6 +649,9 @@ pub struct TicketSummary {
     /// dispatched still says why it is stuck).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub need_note: Option<String>,
+    /// The pull request the ticket's worker opened, when one is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<String>,
     /// The worker chat running it, while one is (the sidebar groups it
     /// under its Bot).
     #[serde(default, skip_serializing_if = "Option::is_none")]
