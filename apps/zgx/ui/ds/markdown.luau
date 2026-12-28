@@ -118,6 +118,10 @@ export type Props = {
 	-- files (`file`: the chip a prompt's mention is), or one of its agent's
 	-- skills (`skill`, its name: the chip a picked skill is). Nil: a link.
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	-- Whether a bare issue reference (`NIA-42`) in the words is a link of
+	-- its own, as `nia-issue:NIA-42`: the Bot main chat sets it so the
+	-- tickets its replies name open like a PR link does. Off elsewhere.
+	issue_ref: boolean?,
 	-- What the message carries, by name (a sent prompt's: its files,
 	-- pictures, quotes, chats…): an "(attachment: <name>)" in its words
 	-- naming one of them is drawn as that one's chip. (Only a prompt's:
@@ -476,6 +480,7 @@ type Ctx = {
 	open: ((target: string, external: boolean?) -> ())?,
 	link_menu: ((target: string) -> { Links.Entry }?)?,
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	issue_ref: boolean?,
 	attached: { [string]: { kind: string, icon: string? } }?,
 	task: ((k: number, done: boolean) -> ())?,
 	tasks: { [any]: number },
@@ -828,6 +833,77 @@ local function autolinked(list: { MarkdownRun }): { MarkdownRun }
 	return out or list
 end
 
+-- A bare issue reference in a run's words (`NIA-42`, any case): a link
+-- of its own to the Bot's ticket, only where the page asks for it
+-- (`issue_ref`, the Bot main chat). A reference inside a larger word, path
+-- or link is left alone.
+local ISSUE_REF = "[Nn][Ii][Aa]%-%d+"
+local function ref_char(c: string?): boolean
+	return c ~= nil and string.find(c, "[%w_%-/%.]") ~= nil
+end
+local function issue_linked(list: { MarkdownRun }, ctx: Ctx?): { MarkdownRun }
+	if not (ctx and ctx.issue_ref) then
+		return list
+	end
+	local out: { MarkdownRun }? = nil
+	for i, r in list do
+		local pieces: { MarkdownRun }? = nil
+		if
+			not r.a
+			and not r.c
+			and not r.img
+			and not (r :: any).attached
+			and type(r.x) == "string"
+			and string.find(r.x, "[Nn][Ii][Aa]%-")
+		then
+			pieces = {}
+			local at, copied = 1, 1
+			while true do
+				local s, e = string.find(r.x, ISSUE_REF, at)
+				if not s then
+					break
+				end
+				local before = if s > 1 then string.sub(r.x, s - 1, s - 1) else nil
+				local after = if (e :: number) < #r.x then string.sub(r.x, (e :: number) + 1, (e :: number) + 1) else nil
+				if not ref_char(before) and not ref_char(after) then
+					if s > copied then
+						local before_run = table.clone(r)
+						before_run.x = string.sub(r.x, copied, s - 1)
+						table.insert(pieces, before_run)
+					end
+					local found = string.sub(r.x, s, e :: number)
+					local link = table.clone(r)
+					link.x = found
+					link.a = "nia-issue:" .. string.upper(found)
+					table.insert(pieces, link)
+					copied = (e :: number) + 1
+					at = copied
+				else
+					at = s + 1
+				end
+			end
+			if #pieces == 0 then
+				pieces = nil
+			elseif copied <= #r.x then
+				local rest = table.clone(r)
+				rest.x = string.sub(r.x, copied)
+				table.insert(pieces, rest)
+			end
+		end
+		if pieces and not out then
+			out = table.move(list, 1, i - 1, 1, {})
+		end
+		if out then
+			if pieces then
+				table.move(pieces, 1, #pieces, #out + 1, out)
+			else
+				table.insert(out, r)
+			end
+		end
+	end
+	return out or list
+end
+
 -- A web address alone as inline code (`https://…`, `mailto:…`): a link of
 -- its own, its code wash kept.
 local function codelinked(list: { MarkdownRun }): { MarkdownRun }
@@ -993,7 +1069,7 @@ local PENDING_LINK = "zgx:pending-link"
 -- A paragraph's runs as one paragraph of spans; `style` sets the
 -- paragraph's own (a heading's size, a quote's ink).
 local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?): Node
-	list = path_linked(attached_runs(codelinked(autolinked(list)), ctx), ctx)
+	list = path_linked(attached_runs(codelinked(issue_linked(autolinked(list), ctx)), ctx), ctx)
 	local size, line = size_of(ctx)
 	local props: { [any]: any } = {
 		wrap = true,
@@ -1124,7 +1200,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		-- (What the page says a link is: one of the chat's files, or one of
 		-- its agent's skills.)
 		local pending = r.a == PENDING_LINK
-		local chip = if r.a and not pending and ctx and ctx.link_chip and not opens(r.a) then ctx.link_chip(r.a) else nil
+		local chip = if r.a and not pending and ctx and ctx.link_chip and not opens(r.a) and not string.match(r.a, "^nia%-issue:") then ctx.link_chip(r.a) else nil
 		local named = (r :: any).attached
 		if named and ctx and ctx.attached and ctx.attached[named] then
 			attachment_chip(span, named, ctx.attached[named])
@@ -1145,15 +1221,17 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			invocation_chip(span, "$" .. chip.skill)
 		elseif r.a then
 			local file = (r :: any).f == true or (chip ~= nil and chip.file == true)
-			if opens(r.a) then
+			if opens(r.a) or string.match(r.a, "^nia%-issue:") then
 				-- (A web link: the accent's ink with its site's mark before its
-				-- words; underlined as the pointer comes over it. Inline code
-				-- keeps its wash.)
+				-- words; underlined as the pointer comes over it. An issue
+				-- reference: the same accent link, without a site mark.)
 				span.color = "$accent"
 				span.underline = nil
 				span.underline_offset = nil
 				span.hover = { underline = true, color = "$accent" }
-				span.icon = link_icon(r.a)
+				if opens(r.a) then
+					span.icon = link_icon(r.a)
+				end
 			else
 				-- (Its ink the accent with "Accent colour throughout", as the
 				-- shipping app's; else the text's own.)
@@ -2387,8 +2465,8 @@ end
 return function(props: Props): Node
 	local text = props.text
 	local opts: MarkdownOptions = { key = props.key, breaks = props.breaks }
-	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.issue_ref or props.attached or props.task or props.pictures or props.small
+		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, issue_ref = props.issue_ref, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
 	-- A text that grows: what a ```mermaid fence reads to know whether
 	-- it's still being written (ds/mermaid).

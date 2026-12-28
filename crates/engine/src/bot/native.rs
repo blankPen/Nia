@@ -226,9 +226,9 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 
 fn status_label(status: TicketStatus) -> &'static str {
     match status {
-        TicketStatus::Todo => "已排队",
-        TicketStatus::Running => "执行中",
-        TicketStatus::Waiting => "等待你处理",
+        TicketStatus::Todo => "待办",
+        TicketStatus::Running => "进行中",
+        TicketStatus::Waiting => "等你决定",
         TicketStatus::Done => "已完成",
         TicketStatus::Cancelled => "已取消",
     }
@@ -398,7 +398,7 @@ impl NativeToolbox {
         .map_err(ToolOutcome::error)?;
         Ok(
             ToolOutcome::ok(ticket_json(&updated, false).to_string())
-                .with_receipt(format!("{} 已更新为 {}", updated.id, updated.status.as_str())),
+                .with_receipt(format!("{} 已更新为 {}", updated.id, status_label(updated.status))),
         )
     }
 

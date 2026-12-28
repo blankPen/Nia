@@ -1743,25 +1743,49 @@ impl BotStore {
             Some(bot_id) => self.tickets(bot_id, None)?,
             None => self.all_tickets()?,
         };
+        let deliveries: std::collections::HashMap<String, String> = self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT ticket_id, pull_request FROM bot_delivery WHERE pull_request IS NOT NULL AND pull_request <> ''",
+            )?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+            let mut map = std::collections::HashMap::new();
+            for row in rows {
+                let (id, url) = row?;
+                map.insert(id, url);
+            }
+            Ok(map)
+        })?;
         Ok(tickets
             .into_iter()
-            .map(|ticket| TicketSummary {
-                id: ticket.id,
-                bot_id: ticket.bot_id,
-                number: ticket.number,
-                title: ticket.title,
-                status: ticket.status,
-                alias: ticket.project.alias,
-                need_kind: ticket.need.as_ref().map(|need| need.kind),
-                need_note: ticket
-                    .need
+            .map(|ticket| {
+                let pull_request = ticket
+                    .result
                     .as_ref()
-                    .map(|need| need.note.clone())
-                    .filter(|note| !note.trim().is_empty()),
-                worker_chat_id: ticket.worker_chat_id.clone(),
-                archived: ticket.archived,
-                updated_at: ticket.updated_at,
-                device_id: None,
+                    .and_then(|result| result.pull_request.as_deref())
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| deliveries.get(&ticket.id).cloned());
+                TicketSummary {
+                    id: ticket.id,
+                    bot_id: ticket.bot_id,
+                    number: ticket.number,
+                    title: ticket.title,
+                    status: ticket.status,
+                    alias: ticket.project.alias,
+                    need_kind: ticket.need.as_ref().map(|need| need.kind),
+                    need_note: ticket
+                        .need
+                        .as_ref()
+                        .map(|need| need.note.clone())
+                        .filter(|note| !note.trim().is_empty()),
+                    pull_request,
+                    worker_chat_id: ticket.worker_chat_id.clone(),
+                    archived: ticket.archived,
+                    updated_at: ticket.updated_at,
+                    device_id: None,
+                }
             })
             .collect())
     }
@@ -3661,6 +3685,50 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.ticket("NIA-1").unwrap().unwrap().worker_chat_id, None);
+    }
+
+    #[test]
+    fn ticket_summaries_carry_the_pull_request_link() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store.create_ticket(&ticket("two")).unwrap();
+        assert_eq!(store.ticket_summaries(None).unwrap()[0].pull_request, None);
+
+        store
+            .record_result(
+                "NIA-1",
+                &TicketResult {
+                    summary: "opened a PR".into(),
+                    pull_request: Some("https://github.com/example/repo/pull/7".into()),
+                    ..Default::default()
+                },
+                "worker",
+            )
+            .unwrap();
+        store
+            .upsert_delivery(&crate::delivery::DeliveryRecord {
+                ticket_id: "NIA-2".into(),
+                stage: crate::delivery::DeliveryStage::Delivery,
+                pull_request: Some("https://github.com/example/repo/pull/8".into()),
+                ci_passed: false,
+                review_pending: false,
+                merged: false,
+                updated_at: Utc::now(),
+            })
+            .unwrap();
+
+        let rows = store.ticket_summaries(Some("bot_1")).unwrap();
+        let by_id: std::collections::HashMap<_, _> =
+            rows.into_iter().map(|row| (row.id.clone(), row)).collect();
+        assert_eq!(
+            by_id["NIA-1"].pull_request.as_deref(),
+            Some("https://github.com/example/repo/pull/7")
+        );
+        assert_eq!(
+            by_id["NIA-2"].pull_request.as_deref(),
+            Some("https://github.com/example/repo/pull/8")
+        );
     }
 
     #[test]

@@ -1771,7 +1771,7 @@ M.Panel = ui.component(function(props: Props): Node
 						return
 					end
 				end
-				local title = string.format("tk-%d · %s", ticket.number or 0, ticket.title or "")
+				local title = string.format("%s · %s", Bots.code(ticket), ticket.title or "")
 				state.open(k, "worker", { chat = chat, title = title })
 				if set_files then
 					set_files(true)

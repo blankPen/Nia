@@ -4090,6 +4090,7 @@ fn bot_ticket_summaries_sync_with_the_bot_and_read_back_on_peers() {
         alias: "nia".into(),
         need_kind: None,
         need_note: None,
+        pull_request: Some("https://github.com/example/repo/pull/9".into()),
         worker_chat_id: Some("chat-worker".into()),
         archived: false,
         updated_at: ts(3_000),
@@ -4105,6 +4106,10 @@ fn bot_ticket_summaries_sync_with_the_bot_and_read_back_on_peers() {
     assert_eq!(synced[0].bot_id, "bot_1");
     assert_eq!(synced[0].title, "Fix sync");
     assert_eq!(synced[0].status, TicketStatus::Running);
+    assert_eq!(
+        synced[0].pull_request.as_deref(),
+        Some("https://github.com/example/repo/pull/9")
+    );
     assert_eq!(synced[0].worker_chat_id.as_deref(), Some("chat-worker"));
     assert!(!synced[0].archived);
     assert_eq!(synced[0].device_id.as_deref(), Some("dev-a"));

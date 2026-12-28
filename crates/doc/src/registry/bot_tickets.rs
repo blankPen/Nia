@@ -33,6 +33,7 @@ impl RegistryDoc {
         set.insert("status".into(), json!(ticket.status));
         set.insert("alias".into(), json!(ticket.alias));
         set.insert("needKind".into(), json!(ticket.need_kind));
+        set.insert("pullRequest".into(), json!(ticket.pull_request));
         set.insert("workerChatId".into(), json!(ticket.worker_chat_id));
         set.insert("archived".into(), json!(ticket.archived));
         set.insert("updatedAt".into(), json!(ticket.updated_at));

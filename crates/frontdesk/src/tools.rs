@@ -64,7 +64,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_UPDATE,
-            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。补充仍在排队的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。取消用 bot_ticket_cancel；审批、评审与已关闭的 Issue 规则不变。",
+            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。补充待办的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。取消用 bot_ticket_cancel；审批、评审与已关闭的 Issue 规则不变。",
             json!({
                 "type": "object",
                 "properties": {

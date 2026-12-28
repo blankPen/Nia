@@ -19,6 +19,7 @@
 
 local ds = require("@ds")
 local Icon = require("@ds/icon")
+local Links = require("@ds/links")
 local toast = require("@ds/toast")
 local bots = require("@account/bots")
 local route = require("@app/screens/shell/route")
@@ -186,20 +187,70 @@ local function delete(ticket: bots.TicketSummary)
 	end)
 end
 
--- What sits before a row's actions: why a waiting issue is waiting, the
--- alias on something underway, or the state an archived issue had.
--- (Multica's "Working" / "Paused" column, in Nia's words.)
+-- What sits before a row's actions: the canonical status of a waiting
+-- issue (what it waits for is in its need), the alias on something
+-- underway, or the state an archived issue had.
 local function meta_of(ticket: bots.TicketSummary): string
 	if ticket.archived == true then
 		return if ticket.status and ticket.status ~= "" then status_name(ticket.status) else ""
 	end
-	if ticket.status == "waiting" and ticket.needKind and ticket.needKind ~= "" then
-		return ui.t("bots.issues.need_" .. ticket.needKind):get()
+	if ticket.status == "waiting" then
+		return status_name("waiting")
 	end
 	if ticket.status == "running" then
 		return ticket.alias or ""
 	end
 	return ""
+end
+
+-- A ticket's pull request link and its short name ("PR #186").
+local function pr_of(ticket: bots.TicketSummary): (string?, string?)
+	local url = ticket.pullRequest
+	if type(url) ~= "string" then
+		return nil, nil
+	end
+	url = string.match(url, "^%s*(.-)%s*$") or ""
+	if url == "" or not string.match(url, "^https?://") then
+		return nil, nil
+	end
+	local n = string.match(url, "/pull/(%d+)")
+		or string.match(url, "/merge_requests/(%d+)")
+		or string.match(url, "/pull%-requests/(%d+)")
+	return url, if n then `PR #{n}` else "PR"
+end
+
+-- The PR a ticket's worker opened, as a link that goes where a PR link in
+-- the chat goes (the app's browser tab when Nia takes links, else the
+-- system's browser). Clicking it never opens the worker row underneath.
+local function pr_chip(ticket: bots.TicketSummary, url: string, label: string): Node
+	return ui.button {
+		id = `bots-issue-pr-{ticket.id}`,
+		class = "bot-issue-pr",
+		label = label,
+		h = 22,
+		shrink = 0,
+		items = "center",
+		gap = "$space.1",
+		px = "$space.1",
+		rounded = "$radius.sm",
+		bg = "$nia.tone.accent.wash",
+		hover = { opacity = 0.85 },
+		active = { bg = "$pressed" },
+		cursor = "pointer",
+		focus = { outline = 2, outline_color = "$accent" },
+		tooltip = url,
+		on_click = function()
+			Links.open(url)
+		end,
+		ds.Icon { name = "pull-request", size = 11, color = "$nia.tone.accent.ink" },
+		ui.text {
+			label,
+			text_size = "$font.size.xs",
+			weight = "$font.weight.medium",
+			color = "$nia.tone.accent.ink",
+			tabular = true,
+		},
+	}
 end
 
 -- A local ticket's status mark, as the button that opens the status menu:
@@ -264,9 +315,10 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 	-- Bot lives there: the ledger and worker are on that device.)
 	local remote = bots.is_remote_ticket(ticket) or bot_remote
 	local action_label = if archived then ui.t("bots.issues.restore"):get() else ui.t("bots.issues.archive"):get()
-	local code = if ticket.id and ticket.id ~= "" then ticket.id else `tk-{ticket.number}`
+	local code = bots.code(ticket)
 	local title = `{code} · {ticket.title}`
 	local shown = meta_of(ticket)
+	local pr_url, pr_label = pr_of(ticket)
 	-- A local, unarchived row is carried by the pointer to a status group;
 	-- archived and peer rows stay put (read-only for status).
 	local draggable = not archived and not remote
@@ -363,6 +415,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 				weight = "$font.weight.medium",
 				color = if archived then "$text.secondary" else "$text.primary",
 			},
+			if pr_url and pr_label then pr_chip(ticket, pr_url, pr_label) else nil,
 			if shown ~= ""
 				then ui.text {
 					shown,
@@ -486,7 +539,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 		for _, ticket in bots.tickets:get() do
 			if ticket.botId == bot_id then
 				total += 1
-				local code = if ticket.id and ticket.id ~= "" then ticket.id else `tk-{ticket.number}`
+				local code = bots.code(ticket)
 				id_chars = math.max(id_chars, string.len(string.upper(code)))
 				local key = if ticket.archived then "archived" else ticket.status
 				if not by[key] then

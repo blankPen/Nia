@@ -256,7 +256,7 @@ pub struct UpdateTicketParams {
 
 /// 更新 Issue：状态流转与结果回填是 Bot 自己的决定，不要求本轮用户原话；
 /// 给了 `request` 且本轮有用户原话时仍逐字核对。纯改文字沿用旧规则，
-/// 只允许仍在排队的 Issue。
+/// 只允许待办的 Issue。
 pub fn update_ticket(
     deps: &BotDeps,
     bot: &Bot,
@@ -278,7 +278,7 @@ pub fn update_ticket(
     if !moves {
         if ticket.status != TicketStatus::Todo {
             return Err(format!(
-                "{} 当前状态是 {}，只有仍在排队的 Issue 可用 bot_ticket_update 补充；执行中的 Issue 请用 bot_ticket_steer",
+                "{} 当前状态是 {}，只有待办的 Issue 可用 bot_ticket_update 补充；进行中的 Issue 请用 bot_ticket_steer",
                 ticket.id,
                 ticket.status.as_str()
             ));
