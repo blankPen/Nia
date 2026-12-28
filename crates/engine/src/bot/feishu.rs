@@ -360,7 +360,7 @@ pub fn parse_message_event(binding_id: &str, payload: &serde_json::Value) -> Res
     let attachments = payload.pointer("/event/message/content").and_then(serde_json::Value::as_str)
         .and_then(|content| serde_json::from_str::<serde_json::Value>(content).ok())
         .into_iter()
-        .flat_map(|content| ["image_key", "file_key", "file_name"].into_iter().filter_map(move |key| {
+        .flat_map(|content| ["image_key", "file_key"].into_iter().filter_map(move |key| {
             content.get(key).and_then(serde_json::Value::as_str).map(|id| AttachmentRef {
                 id: id.to_owned(), name: content.get("file_name").and_then(serde_json::Value::as_str).map(str::to_owned),
                 mime_type: None, size: None,
@@ -606,8 +606,24 @@ mod tests {
             }}
         });
         let event = parse_message_event("binding", &payload).expect("file event");
+        assert_eq!(event.attachments.len(), 1, "file_name is a label, not a second attachment");
         assert_eq!(event.attachments[0].id, "file-1");
         assert_eq!(event.attachments[0].name.as_deref(), Some("notes.txt"));
+    }
+
+    #[test]
+    fn parses_image_message_into_a_single_attachment_reference() {
+        let payload = serde_json::json!({
+            "header": {"event_id": "evt-img", "tenant_key": "tenant"},
+            "event": {"sender": {"sender_id": {"open_id": "ou_1"}}, "message": {
+                "message_id": "om-img", "chat_id": "oc-img", "chat_type": "p2p",
+                "content": "{\"image_key\":\"img-1\"}"
+            }}
+        });
+        let event = parse_message_event("binding", &payload).expect("image event");
+        assert_eq!(event.attachments.len(), 1);
+        assert_eq!(event.attachments[0].id, "img-1");
+        assert!(event.attachments[0].name.is_none());
     }
 
     fn outbound(conversation_id: &str, thread_id: Option<&str>) -> OutboundMessage {
