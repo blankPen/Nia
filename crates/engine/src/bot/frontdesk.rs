@@ -16,6 +16,12 @@ pub(crate) fn notice_id() -> String {
     format!("{NOTICE}{}", crate::new_id())
 }
 
+/// Whether `id` is a local system notice (worker reports, delivery-failure
+/// warnings). Notices are never routed back to a Channel.
+pub(crate) fn is_notice_id(id: &str) -> bool {
+    id.starts_with(NOTICE)
+}
+
 /// Keep the trusted body offset outside the editable prompt, including
 /// across queue drains and engine restarts. Never parse names or defaults
 /// from a model's quote to decide which part came from the user.

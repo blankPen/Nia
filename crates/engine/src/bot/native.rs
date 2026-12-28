@@ -816,6 +816,12 @@ pub fn deliver_channel_reply(deps: &BotDeps, message_id: &str, reply: &str) {
     if reply.is_empty() {
         return;
     }
+    // System notices (including `[Channel 投递失败]` warnings) stay local. A
+    // reply to one must never go back out through a Channel, or a broken
+    // Channel would keep waking the Bot and producing another failure notice.
+    if super::frontdesk::is_notice_id(message_id) {
+        return;
+    }
     let store = deps.bot.store();
     let Ok(Some(route)) = store.channel_reply_route(message_id) else {
         return;
