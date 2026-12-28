@@ -728,6 +728,11 @@
     },
     "transcript": {
       "copy_message": "拷贝消息",
+      "ticket_receipt": "Issue 回执",
+      "ticket_progress": "Issue 进展",
+      "ticket_waiting": "Issue 等待",
+      "ticket_blocked": "Issue 卡住",
+      "ticket_failure": "Issue 失败",
       "switched": "已从 {from} 切换到 {to}",
       "message_from": "消息来自",
       "not_delivered": "未送达——重新发送",

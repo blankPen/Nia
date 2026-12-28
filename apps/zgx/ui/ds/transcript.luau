@@ -58,6 +58,7 @@ local status = require("@self/status")
 local Working = require("@self/working")
 local Mark = require("@self/mark")
 local glass = require("@self/glass")
+local Badge = require("@self/badge").Badge
 local control = require("@self/control")
 local Quote = require("@self/quote")
 local SelectionMenu = require("@self/selection_menu")
@@ -76,7 +77,9 @@ export type Message = {
 	-- turn starts, as a native subagent's return shows nothing.)
 	-- ("tickets": the caller's own last row, e.g. a Bot main chat's ticket
 	-- strip; `props.tickets` draws it, so it scrolls with the conversation.)
-	role: "user" | "assistant" | "switch" | "wake" | "tickets",
+	-- ("ticket": a hidden issue receipt/status reminder from the engine,
+	-- drawn as its own marker, never as the person's bubble.)
+	role: "user" | "assistant" | "switch" | "wake" | "tickets" | "ticket",
 	text: string,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
@@ -120,6 +123,8 @@ export type Message = {
 	to_mark: Mark.Name?,
 	-- A person's that another chat sent: which, and its title when it was sent.
 	sender: { chat: string, title: string }?,
+	-- A ticket notice marker's ticket: which ticket and what happened.
+	ticket: { kind: string, id: string, title: string, detail: string? }?,
 }
 
 export type Props = {
@@ -289,6 +294,7 @@ local ROW_ESTIMATE: any = {
 		user = { height = 64, text = { field = "text", size = 15, line = 24, most = 520 } },
 		wake = { height = 0 },
 		tickets = { height = 116 },
+		ticket = { height = 40 },
 		assistant = {
 			height = 40,
 			has = {
@@ -474,6 +480,68 @@ local function seam(m: Message): Node
 				Icon { name = "arrow-right", size = 12 },
 			},
 			switch_side(m.to, m.to_mark),
+		},
+	}
+end
+
+-- A hidden ticket notice: the engine's status reminder to the Bot, drawn as a
+-- compact marker of its own so the person-to-Bot conversation stays clean.
+local function ticket_notice(m: Message, max_w: number): Node
+	local t = m.ticket or {}
+	local kind = t.kind or "receipt"
+	local tone = if kind == "waiting" or kind == "blocked"
+		then "warning"
+		elseif kind == "failure" then "danger"
+		elseif kind == "progress" then "neutral"
+		else "info"
+	local key = if kind == "waiting"
+		then "ds.transcript.ticket_waiting"
+		elseif kind == "blocked" then "ds.transcript.ticket_blocked"
+		elseif kind == "failure" then "ds.transcript.ticket_failure"
+		elseif kind == "progress" then "ds.transcript.ticket_progress"
+		else "ds.transcript.ticket_receipt"
+	local heading = t.id or ""
+	if t.title and t.title ~= "" then
+		heading = if heading ~= "" then `{heading} · {t.title}` else t.title
+	end
+	return ui.row {
+		role = "group",
+		label = locale.t(key),
+		w_full = true,
+		justify = "center",
+		ui.row {
+			class = "message message-ticket",
+			provide = { message = m.id },
+			items = "center",
+			gap = "$space.2",
+			py = "$space.1",
+			px = "$space.2",
+			max_w = max_w,
+			rounded = "$radius.full",
+			bg = `$nia.tone.{tone}.wash`,
+			border = 1,
+			border_color = `$nia.tone.{tone}.edge`,
+			selectable = false,
+			Badge { locale.t(key), tone = tone, size = "sm" },
+			ui.text {
+				heading,
+				literal = true,
+				truncate = true,
+				min_w = 0,
+				text_size = "$font.size.sm",
+				color = "$text.secondary",
+			},
+			if t.detail and t.detail ~= "" then
+				ui.text {
+					t.detail,
+					literal = true,
+					truncate = true,
+					min_w = 0,
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+				}
+			else
+				nil,
 		},
 	}
 end
@@ -2895,6 +2963,7 @@ local function Transcript(props: Props): Node
 						end
 					end,
 				if m.role == "switch" then seam(m)
+					elseif m.role == "ticket" then ticket_notice(m, measure())
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
 						provide = { message = m.id },
