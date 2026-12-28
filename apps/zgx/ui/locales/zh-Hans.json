@@ -4439,6 +4439,20 @@
       "memory_last_used_plain": "上次召回 {at}"
     },
     "tickets_row": "Issues",
+    "tasks": {
+      "tab": "后台任务",
+      "heading": "后台任务",
+      "refresh": "刷新",
+      "empty_title": "还没有后台任务",
+      "empty_body": "在主会话里让 Bot 在后台调研或盯一件事，它会出现在这里；点进去可以看过程和结果。",
+      "cancel": "取消任务",
+      "cancel_failed": "取消失败",
+      "no_chat": "这个后台任务没有会话",
+      "status_running": "进行中",
+      "status_done": "已完成",
+      "status_failed": "失败",
+      "status_cancelled": "已取消"
+    },
     "panel_tab": "设置",
     "menu": {
       "settings": "Bot 设置…",

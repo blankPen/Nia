@@ -266,6 +266,28 @@ pub(crate) fn board(store: &BotStore, bot: &Bot, projects: &[ProjectBinding], us
         }
         Err(_) => out.push_str("Issue 状态不可用，按需查 bot_ticket_list。\n"),
     }
+    // Background tasks are not tickets; only mention them once there are any,
+    // so the board stays the same size for Bots that never use them.
+    if let Ok(tasks) = store.task_summaries(Some(bot.id.as_str()))
+        && !tasks.is_empty()
+    {
+        let running = tasks.iter().filter(|task| task.status.is_running()).count();
+        let _ = writeln!(
+            out,
+            "后台任务 {} 个（运行中 {}；详情用 bot_task_list / bot_task_get）",
+            tasks.len(),
+            running
+        );
+        for task in tasks.iter().take(5) {
+            let _ = writeln!(
+                out,
+                "{} {} {}",
+                task.id,
+                task.status.as_str(),
+                field(&task.title, 60)
+            );
+        }
+    }
     out.push_str("</bot_board>");
     out
 }

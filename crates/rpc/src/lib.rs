@@ -226,6 +226,18 @@ pub mod methods {
     pub const WATCH_BOT_INBOX: &str = "WatchBotInbox";
     /// One snapshot of the inbox.
     pub const LIST_BOT_INBOX: &str = "ListBotInbox";
+    /// A Bot's background tasks (subagent-like long work, not tickets):
+    /// `{botId?}` → `BotTaskSummary` rows, current list first then changes.
+    pub const WATCH_BOT_TASKS: &str = "WatchBotTasks";
+    /// `{botId?}` → `BotTaskSummary` rows.
+    pub const LIST_BOT_TASKS: &str = "ListBotTasks";
+    /// `{taskId}` → the whole `BotTask`.
+    pub const GET_BOT_TASK: &str = "GetBotTask";
+    /// `{title, instructions, request, project?}` → the new `BotTask`
+    /// (status `running`). Does not create a ticket.
+    pub const CREATE_BOT_TASK: &str = "CreateBotTask";
+    /// `{taskId}` → `BotTask`. Stops the background chat if it is running.
+    pub const CANCEL_BOT_TASK: &str = "CancelBotTask";
     /// `{botId, text, topic?}` → `{stored}`. Writes one line into `MEMORY.md`
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
@@ -1000,6 +1012,10 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::GET_TICKET
             | methods::CREATE_TICKET
             | methods::UPDATE_TICKET
+            | methods::LIST_BOT_TASKS
+            | methods::GET_BOT_TASK
+            | methods::CREATE_BOT_TASK
+            | methods::CANCEL_BOT_TASK
             | methods::BOT_MEMORY_REMEMBER
     )
 }

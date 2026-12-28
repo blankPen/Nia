@@ -57,6 +57,10 @@ pub const BOT_PROJECT_LIST: &str = "bot_project_list";
 pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
 pub const BOT_TICKET_STEER: &str = "bot_ticket_steer";
 pub const BOT_TICKET_ANSWER: &str = "bot_ticket_answer";
+pub const BOT_TASK_START: &str = "bot_task_start";
+pub const BOT_TASK_LIST: &str = "bot_task_list";
+pub const BOT_TASK_GET: &str = "bot_task_get";
+pub const BOT_TASK_CANCEL: &str = "bot_task_cancel";
 
 /// The minimal toolkit a Bot's home chat keeps. It only converses, splits
 /// work, dispatches, checks progress and reports; reading code, editing,
@@ -70,6 +74,10 @@ pub fn bot_home_tools() -> &'static [&'static str] {
         BOT_TICKET_GET,
         BOT_TICKET_STEER,
         BOT_TICKET_ANSWER,
+        BOT_TASK_START,
+        BOT_TASK_LIST,
+        BOT_TASK_GET,
+        BOT_TASK_CANCEL,
         BOT_PROJECT_LIST,
         BOT_MEMORY_REMEMBER,
         "get_chat",
@@ -108,6 +116,10 @@ fn is_bot_tool(name: &str) -> bool {
             | BOT_MEMORY_REMEMBER
             | BOT_TICKET_STEER
             | BOT_TICKET_ANSWER
+            | BOT_TASK_START
+            | BOT_TASK_LIST
+            | BOT_TASK_GET
+            | BOT_TASK_CANCEL
     )
 }
 
@@ -225,6 +237,48 @@ fn bot_tools() -> Vec<ToolDef> {
                     "answer": { "type": "string", "description": "Quote the user’s current answer verbatim. For a choice, ask the user to reply with the exact option." }
                 },
                 "required": ["ticketId", "answer"]
+            }),
+        },
+        ToolDef {
+            name: BOT_TASK_START,
+            description: "Start a background task for long non-ticket work (research, monitoring, checking something over time, compiling a list). It runs in its own chat like a subagent and does NOT create a ticket. Return the receipt right away and tell the person briefly that you are on it; never wait or poll. When it finishes, a [后台任务回报] notice arrives with a short summary and bot_task_get has the full result.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "One short line saying what the task is about." },
+                    "instructions": { "type": "string", "description": "Self-contained instructions for the background agent: goal, scope, what to deliver. Its final reply is the result; ask it to write `需要人：` when a human decision is required." },
+                    "request": { "type": "string", "description": "Quote the current user message verbatim; the engine verifies it." },
+                    "project": { "type": "string", "description": "Optional project alias or spaceId from bot_board when the task should work in that project's folder. Omit to use the Bot's own folder." }
+                },
+                "required": ["title", "instructions", "request"]
+            }),
+        },
+        ToolDef {
+            name: BOT_TASK_LIST,
+            description: "This Bot's background tasks, newest first: id, title, status (running/done/failed/cancelled), project, chatId and a short result excerpt. Use when the person asks about background task progress.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["running", "done", "failed", "cancelled"], "description": "Only tasks in this state." }
+                }
+            }),
+        },
+        ToolDef {
+            name: BOT_TASK_GET,
+            description: "One background task in full: what it was asked (prompt and the person's words), status, the chatId to open, and the complete result or failure reason.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "taskId": { "type": "string", "description": "`bg-1`." } },
+                "required": ["taskId"]
+            }),
+        },
+        ToolDef {
+            name: BOT_TASK_CANCEL,
+            description: "Stop a running background task the person explicitly asked to stop. Its chat is interrupted and the task becomes cancelled.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "taskId": { "type": "string", "description": "`bg-1`." } },
+                "required": ["taskId"]
             }),
         },
     ]
@@ -1495,6 +1549,10 @@ impl Tools {
             // future is already at the edge of the test harness's stack.
             BOT_TICKET_STEER => Box::pin(self.bot_ticket_steer(args)).await,
             BOT_TICKET_ANSWER => Box::pin(self.bot_ticket_answer(args)).await,
+            BOT_TASK_START => Box::pin(self.bot_task_start(args)).await,
+            BOT_TASK_LIST => self.bot_task_list(args).await,
+            BOT_TASK_GET => self.bot_task_get(args).await,
+            BOT_TASK_CANCEL => self.bot_task_cancel(args).await,
             other => anyhow::bail!("unknown tool: {other}"),
         }
     }
@@ -1674,6 +1732,119 @@ impl Tools {
             }
         }
         Ok(reply)
+    }
+
+    async fn bot_task_start(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let title = args
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("title is required"))?;
+        let instructions = args
+            .get("instructions")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("instructions are required: what should the background agent do?"))?;
+        let request = args
+            .get("request")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("request is required: quote what the person asked for"))?;
+        let mut params = json!({
+            "botId": bot_id,
+            "title": title,
+            "instructions": instructions,
+            "request": request,
+        });
+        if let Some(project) = args
+            .get("project")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|project| !project.is_empty())
+        {
+            params["project"] = json!(project);
+        }
+        let task = self.bot_call(nia_rpc::methods::CREATE_BOT_TASK, params).await?;
+        Ok(json!({
+            "taskId": task.get("id").cloned().unwrap_or_default(),
+            "title": task.get("title").cloned().unwrap_or_default(),
+            "status": task.get("status").cloned().unwrap_or_default(),
+            "project": task.get("project").cloned().unwrap_or(Value::Null),
+            "chatId": task.get("chatId").cloned().unwrap_or(Value::Null),
+        }))
+    }
+
+    async fn bot_task_list(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let tasks = self
+            .bot_call(nia_rpc::methods::LIST_BOT_TASKS, json!({ "botId": bot_id }))
+            .await?;
+        let wanted = args.get("status").and_then(Value::as_str);
+        let local_time = |value: Option<&Value>| -> Value {
+            let Some(raw) = value.and_then(Value::as_str) else {
+                return value.cloned().unwrap_or(Value::Null);
+            };
+            match chrono::DateTime::parse_from_rfc3339(raw) {
+                Ok(at) => Value::String(nia_proto::local_time::local_rfc3339(
+                    at.with_timezone(&chrono::Utc),
+                )),
+                Err(_) => Value::String(raw.to_string()),
+            }
+        };
+        let rows: Vec<Value> = tasks
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| match wanted {
+                None => true,
+                Some(status) => row.get("status").and_then(Value::as_str) == Some(status),
+            })
+            .map(|row| {
+                json!({
+                    "taskId": row.get("id").cloned().unwrap_or_default(),
+                    "title": row.get("title").cloned().unwrap_or_default(),
+                    "status": row.get("status").cloned().unwrap_or_default(),
+                    "project": row.get("project").cloned().unwrap_or(Value::Null),
+                    "chatId": row.get("chatId").cloned().unwrap_or(Value::Null),
+                    "resultSummary": row.get("resultSummary").cloned().unwrap_or_default(),
+                    "updatedAt": local_time(row.get("updatedAt")),
+                })
+            })
+            .collect();
+        Ok(json!({ "tasks": rows }))
+    }
+
+    async fn bot_task_get(&self, args: Value) -> anyhow::Result<Value> {
+        let task_id = args
+            .get("taskId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("taskId is required"))?;
+        let task = self
+            .bot_call(nia_rpc::methods::GET_BOT_TASK, json!({ "taskId": task_id }))
+            .await?;
+        Ok(task)
+    }
+
+    async fn bot_task_cancel(&self, args: Value) -> anyhow::Result<Value> {
+        let task_id = args
+            .get("taskId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("taskId is required"))?;
+        let task = self
+            .bot_call(
+                nia_rpc::methods::CANCEL_BOT_TASK,
+                json!({ "taskId": task_id }),
+            )
+            .await?;
+        Ok(json!({
+            "taskId": task.get("id").cloned().unwrap_or_default(),
+            "status": task.get("status").cloned().unwrap_or_default(),
+        }))
     }
 
     async fn bot_project_list(&self) -> anyhow::Result<Value> {
@@ -2055,6 +2226,7 @@ impl Tools {
             // test harness's thread stack.
             BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
             | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_TICKET_STEER | BOT_TICKET_ANSWER
+            | BOT_TASK_START | BOT_TASK_LIST | BOT_TASK_GET | BOT_TASK_CANCEL
                 if self.is_bot() =>
             {
                 return Box::pin(self.bot_tool(name, args))

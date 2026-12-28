@@ -29,6 +29,7 @@ pub mod rotate;
 pub mod scheduler;
 pub mod service;
 pub mod supervisor;
+pub mod tasks;
 pub mod watcher;
 pub mod worktrees;
 
@@ -37,7 +38,7 @@ use std::sync::Arc;
 
 use nia_bot::{BotStore, StoreError};
 use nia_doc::SyncedBot;
-use nia_proto::bot::{BotSummary, InboxItem, TicketStatus, TicketSummary};
+use nia_proto::bot::{BotSummary, BotTaskSummary, InboxItem, TicketStatus, TicketSummary};
 use tokio::sync::watch;
 
 use crate::EngineError;
@@ -58,6 +59,7 @@ pub struct BotHost {
     /// whole list next time, so a lost send only costs a refresh.
     bots: watch::Sender<Vec<BotSummary>>,
     tickets: watch::Sender<Vec<TicketSummary>>,
+    tasks: watch::Sender<Vec<BotTaskSummary>>,
     inbox: watch::Sender<Vec<InboxItem>>,
     /// Set once the engine is assembled: the registry mirror for this
     /// device's Bots and the source of peers' Bots.
@@ -104,6 +106,7 @@ impl BotHost {
         std::fs::create_dir_all(&root)?;
         let (bots, _) = watch::channel(Vec::new());
         let (tickets, _) = watch::channel(Vec::new());
+        let (tasks, _) = watch::channel(Vec::new());
         let (inbox, _) = watch::channel(Vec::new());
         let avatar_dir = store_root.join("bot-avatars");
         let host = Self {
@@ -113,6 +116,7 @@ impl BotHost {
             owner,
             bots,
             tickets,
+            tasks,
             inbox,
             workspace: Arc::new(std::sync::Mutex::new(None)),
             remote: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -285,6 +289,11 @@ impl BotHost {
     /// Every ticket as a summary row (board and "all tickets" view).
     pub fn watch_tickets(&self) -> watch::Receiver<Vec<TicketSummary>> {
         self.tickets.subscribe()
+    }
+
+    /// Background tasks as short rows (the Bot's task tab and board).
+    pub fn watch_tasks(&self) -> watch::Receiver<Vec<BotTaskSummary>> {
+        self.tasks.subscribe()
     }
 
     /// Tickets waiting on a person, across Bots.
@@ -480,6 +489,9 @@ impl BotHost {
         }
         if local_tickets_result.is_ok() || !all_tickets.is_empty() {
             self.tickets.send_replace(all_tickets);
+        }
+        if let Ok(tasks) = self.store.task_summaries(None) {
+            self.tasks.send_replace(tasks);
         }
         if let Ok(inbox) = self.store.inbox_items() {
             self.inbox.send_replace(inbox);

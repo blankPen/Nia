@@ -16,6 +16,10 @@
 --   that carries one) and is read-only here; see bots.is_remote_ticket.
 --   bots.inbox:get()    { state, items = { { ticketId, botId, botName,
 --                        number, title, need, updatedAt } } }
+--   bots.tasks_now:get() { state, tasks = { { id, botId, number, title,
+--                        status, project?, chatId?, resultSummary,
+--                        updatedAt } } }  (background tasks; status:
+--                        "running" | "done" | "failed" | "cancelled")
 --   bots.call(method, params)  one of the engine's Bot methods, as a promise
 --                        (`:after(ok, err)`; `err.message` an outcome word
 --                        or the engine's own words)
@@ -73,9 +77,22 @@ export type InboxItem = {
 	updatedAt: string,
 }
 
+export type BotTaskSummary = {
+	id: string,
+	botId: string,
+	number: number,
+	title: string,
+	status: string,
+	project: string?,
+	chatId: string?,
+	resultSummary: string,
+	updatedAt: string,
+}
+
 M.now = ui.shared("bots", { state = "loading", bots = {} } :: { state: string, bots: { BotSummary } })
 M.tickets_now = ui.shared("bot_tickets", { state = "loading", tickets = {} } :: { state: string, tickets: { TicketSummary } })
 M.inbox_now = ui.shared("bot_inbox", { state = "loading", items = {} } :: { state: string, items: { InboxItem } })
+M.tasks_now = ui.shared("bot_tasks", { state = "loading", tasks = {} } :: { state: string, tasks: { BotTaskSummary } })
 
 M.bots = ui.computed(function(): { BotSummary }
 	return M.now:get().bots or {}
@@ -85,6 +102,9 @@ M.tickets = ui.computed(function(): { TicketSummary }
 end)
 M.inbox = ui.computed(function(): { InboxItem }
 	return M.inbox_now:get().items or {}
+end)
+M.tasks = ui.computed(function(): { BotTaskSummary }
+	return M.tasks_now:get().tasks or {}
 end)
 M.state = ui.computed(function(): string
 	return M.now:get().state
