@@ -330,7 +330,7 @@ pub fn parse_message_event(binding_id: &str, payload: &serde_json::Value) -> Res
             event_id: event_id.into(), binding_id: binding_id.into(), channel: ChannelKind::Feishu,
             tenant_id,
             sender: ChannelUser { id: sender_id.into(), display_name: None },
-            reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id, thread_id: None },
+            reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id, thread_id: None, topic_id: None },
             text, attachments: Vec::new(), direct: false, mentioned: true, received_at: chrono::Utc::now(),
         });
     }
@@ -374,13 +374,23 @@ pub fn parse_message_event(binding_id: &str, payload: &serde_json::Value) -> Res
         .or_else(|| payload.pointer("/event/message/mentions").and_then(serde_json::Value::as_array))
         .is_some_and(|mentions| !mentions.is_empty())
         || text.contains("@Bot") || text.contains("@bot");
+    // Feishu topics expose `thread_id` (omt_...) plus the root message
+    // (`root_id`, om_...). Replying into a topic must address the root
+    // message, because lark-cli's --message-id only accepts om_ ids.
+    let topic_id = payload.get("thread_id").and_then(serde_json::Value::as_str)
+        .or_else(|| payload.pointer("/event/message/thread_id").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let thread_id = payload.get("root_id").and_then(serde_json::Value::as_str)
         .or_else(|| payload.pointer("/event/message/root_id").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         .map(str::to_owned);
     Ok(InboundEvent { event_id: event_id.into(), binding_id: binding_id.into(), channel: ChannelKind::Feishu,
         tenant_id,
         sender: ChannelUser { id: sender_id.into(), display_name: None },
-        reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id: Some(message_id.into()), thread_id },
+        reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id: Some(message_id.into()), thread_id, topic_id },
         text, attachments, direct, mentioned, received_at: chrono::Utc::now() })
 }
 
@@ -436,62 +446,11 @@ pub fn ingest_message(
     Ok(Some(event))
 }
 
-/// Forward a claimed Feishu message into the Bot home chat. The Bot remains
-/// responsible for admission, planning and ticket creation.
+/// Route a claimed Feishu message through the independent Channel path:
+/// topic-bound workers receive it directly, everything else goes to the
+/// Bot's dedicated Channel session. The main home chat is never written.
 pub fn forward_to_bot(deps: &super::BotDeps, event: &InboundEvent) -> Result<(), ChannelError> {
-    let binding = deps.bot.store().channel_binding(&event.binding_id)
-        .map_err(|error| ChannelError::Failed(format!("read Feishu binding: {error}")))?
-        .ok_or_else(|| ChannelError::Failed("binding is missing".into()))?;
-    let bot_id = deps.bot.store().bot_id_for_channel_binding(&event.binding_id)
-        .map_err(|error| ChannelError::Failed(format!("find bound Bot: {error}")))?
-        .ok_or_else(|| ChannelError::Failed("binding is disabled or missing".into()))?;
-    let bot = deps.bot.store().bot(&bot_id)
-        .map_err(|error| ChannelError::Failed(format!("read Bot: {error}")))?
-        .ok_or_else(|| ChannelError::Failed("bound Bot missing".into()))?;
-    let home = bot.home_chat_id.ok_or_else(|| ChannelError::Failed("Bot home chat missing".into()))?;
-    let defaults = match (binding.default_project.as_deref(), binding.default_branch.as_deref()) {
-        (Some(project), Some(branch)) => format!("\n默认项目：{project}\n默认分支：{branch}"),
-        (Some(project), None) => format!("\n默认项目：{project}"),
-        (None, Some(branch)) => format!("\n默认分支：{branch}"),
-        (None, None) => String::new(),
-    };
-    let header = format!(
-        "[Feishu 消息，用户 {}，事件 {}]{}\n",
-        event.sender.id, event.event_id, defaults
-    );
-    let message_id = deps.doc_host
-        .queue_bot_inbound(&home, &header, event)
-        .map_err(|error| ChannelError::Failed(format!("queue Bot message: {error}")))?;
-    // 记住这条入站消息的回复路由：原生前台答完后按原会话/线程回写渠道；
-    // `direct` 决定群聊场景不召回私人偏好。写失败不影响入站本身。
-    let route = nia_bot::ChannelReplyRoute {
-        message_id,
-        binding_id: event.binding_id.clone(),
-        conversation_id: event.reply_target.conversation_id.clone(),
-        reply_message_id: event.reply_target.message_id.clone(),
-        thread_id: event.reply_target.thread_id.clone(),
-        direct: event.direct,
-        created_at: chrono::Utc::now().to_rfc3339(),
-    };
-    if let Err(error) = deps.bot.store().record_channel_reply_route(&route) {
-        tracing::warn!(target: "nia::bot", %error, "feishu: cannot record reply route");
-    }
-    // Acknowledgement is sent through Outbox and keeps the original thread
-    // reference.  The eventual Bot report can then be correlated by the
-    // platform even when the user never opens the worker session.
-    let ack = OutboundMessage {
-        binding_id: event.binding_id.clone(),
-        channel: ChannelKind::Feishu,
-        target: event.reply_target.clone(),
-        text: "消息已送达 Bot 主会话。".into(),
-        attachments: Vec::new(),
-        content: None,
-        kind: "inbound-ack".into(),
-        idempotency_key: format!("feishu-ack:{}", event.event_id),
-    };
-    deps.bot.store().enqueue_outbox(&ack)
-        .map(|_| ())
-        .map_err(|error| ChannelError::Failed(format!("queue Feishu acknowledgement: {error}")))
+    super::channel::route_inbound(deps, event).map(|_| ())
 }
 
 #[cfg(test)]
@@ -634,6 +593,7 @@ mod tests {
                 conversation_id: conversation_id.into(),
                 message_id: None,
                 thread_id: thread_id.map(str::to_owned),
+                topic_id: None,
             },
             text: "hi".into(),
             attachments: Vec::new(),

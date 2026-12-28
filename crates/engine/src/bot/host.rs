@@ -99,6 +99,11 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
     // that haven't seen the Bot row yet) keeps it out of the dynamic list.
     let _ = deps.workspace.set_chat_bot(&chat_id, Some(&bot.id));
     store.set_home_chat(&bot.id, &chat_id)?;
+    // Every Bot also gets a dedicated Channel session: same folder/memory,
+    // separate history from the main chat above.
+    if let Err(error) = crate::bot::channel::ensure_channel_session(deps, &bot) {
+        tracing::warn!(target: "nia::bot", bot = %bot.id, %error, "Channel session not created yet");
+    }
 
     // The first turn: the soul arrives as the chat's own instructions on
     // every run (T7); this message is what makes the Bot introduce itself
@@ -194,6 +199,9 @@ pub fn delete_bot(deps: &BotDeps, bot_id: &str) -> Result<(), EngineError> {
     let folder = deps.bot.folder(&bot.folder);
     if let Some(home) = bot.home_chat_id.as_deref() {
         let _ = deps.workspace.set_chat_archived(home, true);
+    }
+    if let Ok(Some(session)) = deps.bot.store().channel_session_for_bot(bot_id) {
+        let _ = deps.workspace.set_chat_archived(&session.chat_id, true);
     }
     BotFiles::new(&folder)
         .remove()

@@ -119,6 +119,11 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
 async fn start_enabled_channels(deps: &BotDeps) {
     if let Ok(bindings) = deps.bot.store().all_channel_bindings() {
         for binding in bindings.into_iter().filter(|binding| binding.enabled) {
+            if let Ok(Some(bot)) = deps.bot.store().bot(&binding.bot_id)
+                && let Err(error) = super::channel::ensure_channel_session(deps, &bot)
+            {
+                tracing::warn!(target: "nia::bot", bot = %bot.id, %error, "Channel session unavailable");
+            }
             if let Err(error) = deps.channels.start_binding(binding).await {
                 tracing::warn!(target: "nia::bot", %error, "channel startup failed");
             }

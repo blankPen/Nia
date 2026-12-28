@@ -13,6 +13,7 @@
 
 pub mod binder;
 pub mod dispatch;
+pub mod channel;
 pub mod channel_host;
 pub mod feishu;
 pub mod feishu_webhook;
@@ -364,12 +365,19 @@ impl BotHost {
                 let soul_summary =
                     nia_bot::BotFiles::new(self.folder(&bot.folder)).soul_summary();
                 payload.push((bot.clone(), soul_summary.clone()));
+                let channel_chat_id = self
+                    .store()
+                    .channel_session_for_bot(&bot.id)
+                    .ok()
+                    .flatten()
+                    .map(|session| session.chat_id);
                 summaries.push(BotSummary {
                     soul_summary,
                     project_count: bot.projects.len(),
                     running_tickets: running as usize,
                     todo_tickets: todo as usize,
                     home_chat_id: bot.home_chat_id.clone(),
+                    channel_chat_id,
                     avatar: bot.avatar.clone(),
                     device_id: None,
                     avatar_file: self.avatar_file(&bot.id, bot.avatar.as_deref()),
@@ -473,6 +481,7 @@ impl BotHost {
                     running_tickets: running,
                     todo_tickets: todo,
                     home_chat_id: bot.home_chat_id.clone(),
+                    channel_chat_id: None,
                     avatar: bot.avatar.clone(),
                     device_id: bot.device_id.clone(),
                     avatar_file: self.avatar_file(&bot.id, bot.avatar.as_deref()),

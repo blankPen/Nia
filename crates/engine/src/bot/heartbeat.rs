@@ -428,6 +428,7 @@ pub fn submit(
                         conversation_id: binding.conversation_id,
                         message_id: None,
                         thread_id: None,
+                        topic_id: None,
                     },
                     text: message.clone(),
                     attachments: Vec::new(),

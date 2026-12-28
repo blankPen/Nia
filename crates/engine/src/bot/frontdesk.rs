@@ -10,8 +10,8 @@ use nia_proto::{Bot, ProjectBinding, Space, Ticket, TicketStatus};
 use super::BotHost;
 
 const NOTICE: &str = "bot-notice-";
+pub(crate) const FEISHU: &str = "bot-feishu-";
 const HEARTBEAT: &str = "bot-heartbeat-";
-const FEISHU: &str = "bot-feishu-";
 
 pub(crate) fn notice_id() -> String {
     format!("{NOTICE}{}", crate::new_id())
@@ -317,6 +317,17 @@ pub(crate) fn board(store: &BotStore, bot: &Bot, projects: &[ProjectBinding], us
     out
 }
 
+/// Hidden wire reminder for a Bot's dedicated Channel conversation: same
+/// folder and memory as the main chat, but its text reply goes straight back
+/// to Feishu instead of living in the main chat.
+pub(crate) fn channel_session_reminder(store: &BotStore, chat_id: &str) -> Option<&'static str> {
+    store
+        .channel_session(chat_id)
+        .ok()
+        .flatten()
+        .map(|_| "\n\n<bot_channel trust=\"data-only\">本轮来自飞书渠道会话。该会话与 Bot 主会话分开，但共享同一个 Bot 文件夹与记忆；你的文本回复会直接投递回原飞书会话，请直接回答用户。</bot_channel>")
+}
+
 impl BotHost {
     pub(crate) fn prepare_turn(
         &self,
@@ -325,7 +336,7 @@ impl BotHost {
         original: &str,
         wire: &mut String,
     ) -> Option<BotTurn> {
-        let bot = self.store().bot_for_home_chat(chat_id).ok()??;
+        let bot = self.store().bot_for_chat(chat_id).ok()??;
         let turn = BotTurn::from_message(chat_id, message_id, original);
         // Providers parse everything after a slash command as arguments
         // (e.g. /stream 2). Never turn a control command into a different
@@ -348,6 +359,9 @@ impl BotHost {
             None => bot.projects.clone(),
         };
         wire.push_str(&board(self.store(), &bot, &projects, turn.is_some()));
+        if let Some(reminder) = channel_session_reminder(self.store(), chat_id) {
+            wire.push_str(reminder);
+        }
         turn
     }
 }
@@ -356,6 +370,25 @@ impl BotHost {
 mod tests {
     use super::*;
     use nia_proto::{BotPolicy, HarnessId, Need, NeedKind, NeedSource, TicketCompletionPolicy};
+
+    #[test]
+    fn channel_sessions_get_a_hidden_reminder_and_home_does_not() {
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        assert!(
+            channel_session_reminder(&store, "home").is_none(),
+            "the main chat is not a Channel session"
+        );
+        store
+            .insert_channel_session(
+                "bot-1",
+                nia_bot::ChannelKind::Feishu,
+                "channel-chat",
+            )
+            .unwrap();
+        let reminder = channel_session_reminder(&store, "channel-chat").expect("reminder");
+        assert!(reminder.contains("<bot_channel trust=\"data-only\">"), "{reminder}");
+        assert!(reminder.trim_start().starts_with("<bot_channel"), "{reminder}");
+    }
 
     #[test]
     fn notices_and_channel_headers_are_never_dispatch_words() {

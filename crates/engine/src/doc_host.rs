@@ -4767,19 +4767,42 @@ impl DocHost {
         )
     }
 
-    pub(crate) fn queue_bot_inbound(
+    /// Queue a Feishu inbound message under an id chosen by the caller, so
+    /// the Channel turn row (and its reply target) can be committed before
+    /// the session runner may finish the turn.
+    pub(crate) fn queue_bot_inbound_with_id(
         &self,
         chat_id: &str,
         header: &str,
         event: &nia_bot::InboundEvent,
+        id: String,
     ) -> Result<String, EngineError> {
-        let id =
-            crate::bot::frontdesk::feishu_id(&event.binding_id, &event.sender.id, header.len());
         self.queue_row(
             chat_id,
             &format!("{header}{}", event.text),
             Vec::new(),
             false,
+            Vec::new(),
+            None,
+            id,
+        )
+    }
+
+    /// Queue a plain user message under a caller-chosen id (used when the
+    /// Channel router records the outbound target before nudging the run).
+    pub fn queue_message_with_id(
+        &self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        hold_for_turn_end: bool,
+        id: String,
+    ) -> Result<String, EngineError> {
+        self.queue_row(
+            chat_id,
+            text,
+            attachments,
+            hold_for_turn_end,
             Vec::new(),
             None,
             id,

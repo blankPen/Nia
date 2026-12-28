@@ -1257,7 +1257,7 @@ impl EngineRpc {
         self.bot_host()
             .ok()?
             .store()
-            .bot_for_home_chat(&chat)
+            .bot_for_chat(&chat)
             .ok()?
     }
 
@@ -5793,6 +5793,9 @@ impl RpcService for EngineRpc {
                 });
                 deps.bot.store().upsert_channel_binding(&binding)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if let Err(error) = crate::bot::channel::ensure_channel_session(&deps, &bot) {
+                    tracing::warn!(target: "nia::bot", bot = %bot.id, %error, "Channel session unavailable");
+                }
                 if let Err(error) = deps.channels.start_binding(binding.clone()).await {
                     tracing::warn!(target: "nia::bot", binding = %binding.id, %error, "channel startup failed");
                 }
