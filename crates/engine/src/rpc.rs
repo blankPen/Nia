@@ -5143,10 +5143,20 @@ impl RpcService for EngineRpc {
                 if let Some(quote) = params.get("userQuote").and_then(serde_json::Value::as_str)
                     && let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller()
                 {
-                    let turn = self.verified_turn(&chat, quote)?;
-                    return RpcReply::value(&serde_json::json!({
-                        "ticket": ticket, "verifiedRequest": turn.words,
-                    }));
+                    // With a live user turn the quote is verified and the
+                    // whole original goes back. A turn without user words
+                    // (patrol, worker report, opening notice) has nothing to
+                    // verify against: hand back the ticket alone. Steering
+                    // then goes ahead with the Bot's own words; answering
+                    // still requires a verified quote at the tool layer.
+                    if let Some(turn) = self.sessions.bot_turn(&chat) {
+                        turn.verify(quote)
+                            .map_err(|error| RpcError::Failed(error.into()))?;
+                        return RpcReply::value(&serde_json::json!({
+                            "ticket": ticket, "verifiedRequest": turn.words,
+                        }));
+                    }
+                    return RpcReply::value(&serde_json::json!({ "ticket": ticket }));
                 }
                 let events = store
                     .events(&ticket_id)
@@ -5299,15 +5309,33 @@ impl RpcService for EngineRpc {
                 let store = deps.bot.store();
                 let ticket_id = bot_str(&params, "ticketId")?;
                 self.bot_scope_for_ticket(&ticket_id)?;
+                let requested_status = params.get("status").and_then(serde_json::Value::as_str);
                 if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
-                    let request = bot_str(&params, "request")?;
-                    let turn = self.verified_turn(&chat, &request)?;
-                    if params.get("status").and_then(serde_json::Value::as_str) == Some("cancelled")
-                        && request.trim() != turn.words
-                    {
-                        return Err(RpcError::Failed(
-                            "取消工单需要本轮用户完整原话，请勿截取片段。".into(),
-                        ));
+                    // Moving a ticket and recording its result are the Bot's
+                    // own call, so a turn without user words (patrol, worker
+                    // report, opening notice) no longer blocks them. When the
+                    // Bot does pass the user's words in `request`, they still
+                    // have to be verbatim from this turn. Cancelling carries
+                    // the person's intent, so it keeps requiring the complete
+                    // original user message of this turn.
+                    let quote = params
+                        .get("request")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|quote| !quote.is_empty());
+                    let turn = self.sessions.bot_turn(&chat);
+                    if requested_status == Some("cancelled") {
+                        let turn = turn.ok_or_else(|| {
+                            RpcError::Failed("本轮没有用户原话，不能取消工单。".into())
+                        })?;
+                        if quote != Some(turn.words.as_str()) {
+                            return Err(RpcError::Failed(
+                                "取消工单需要本轮用户完整原话，请勿截取片段。".into(),
+                            ));
+                        }
+                    } else if let (Some(quote), Some(turn)) = (quote, turn) {
+                        turn.verify(quote)
+                            .map_err(|error| RpcError::Failed(error.into()))?;
                     }
                 }
                 let mut ticket = store
@@ -5319,7 +5347,7 @@ impl RpcService for EngineRpc {
                 {
                     return Err(RpcError::Failed("ticket action is stale; refresh the current ticket first".into()));
                 }
-                if let Some(status) = params.get("status").and_then(serde_json::Value::as_str) {
+                if let Some(status) = requested_status {
                     let status = nia_proto::bot::TicketStatus::from_str_lossy(status)
                         .ok_or_else(|| RpcError::Failed(format!("unknown status: {status}")))?;
                     let result: Option<nia_proto::bot::TicketResult> =
@@ -5331,18 +5359,30 @@ impl RpcService for EngineRpc {
                     // Closing as done can carry the result in the same call;
                     // the store writes both in one transaction. Without one,
                     // `set_ticket_status` refuses done until a result exists.
+                    // A result sent with any other status is recorded on its
+                    // own, without moving the ticket.
                     ticket = match (status, result) {
                         (nia_proto::bot::TicketStatus::Done, Some(result)) => store
                             .complete_ticket(&ticket_id, &result, actor)
                             .map_err(|error| RpcError::Failed(error.to_string()))?,
-                        (status, _) => {
+                        (status, result) => {
                             let need: Option<nia_proto::bot::Need> = bot_section(&params, "need")?
                                 .or_else(|| (status == nia_proto::bot::TicketStatus::Waiting).then(|| ticket.need.clone()).flatten());
-                            store
+                            let moved = store
                                 .set_ticket_status(&ticket_id, status, need, actor)
-                                .map_err(|error| RpcError::Failed(error.to_string()))?
+                                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                            match result {
+                                Some(result) => store
+                                    .record_result(&ticket_id, &result, actor)
+                                    .map_err(|error| RpcError::Failed(error.to_string()))?,
+                                None => moved,
+                            }
                         }
                     };
+                } else if let Some(result) = bot_section::<nia_proto::bot::TicketResult>(&params, "result")? {
+                    ticket = store
+                        .record_result(&ticket_id, &result, "bot")
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
                 }
                 let title = params.get("title").and_then(serde_json::Value::as_str);
                 let brief = params.get("brief").and_then(serde_json::Value::as_str);

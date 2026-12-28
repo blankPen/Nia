@@ -19,6 +19,13 @@
 //!   close the ticket; it hands the result to the Bot, which decides against
 //!   the ticket's `done_means`. A closed ticket stays closed, so work that is
 //!   not finished needs a new ticket.
+//! * `waiting` is not a dead end: a ticket waiting on a note, an answer or a
+//!   review may still be finished (`Finish` → `done`) by the Bot once it has
+//!   the result evidence the completion policy asks for. The state machine
+//!   and the tool/RPC layer agree on this — see `crates/bot/src/store.rs`
+//!   (`complete_ticket`) and `crates/engine/src/rpc.rs` (`UpdateTicket`).
+//!   What stays human is the approval/review answer itself and any ticket
+//!   whose completion policy is `human-review`.
 //! * A failure does not end a ticket. It queues it again (`attempt` grows)
 //!   until the attempt limit, and then waits for a person.
 
@@ -213,6 +220,28 @@ mod tests {
             transition(TicketStatus::Waiting, &TicketAction::Retry),
             Ok(TicketStatus::Todo)
         );
+    }
+
+    #[test]
+    fn a_waiting_ticket_can_be_finished_as_done() {
+        // Waiting on anything — an input, an approval, a review, an unblock
+        // note — does not stop the Bot from closing the ticket as done.
+        for kind in [
+            NeedKind::Input,
+            NeedKind::Approval,
+            NeedKind::Review,
+            NeedKind::Unblock,
+        ] {
+            let blocked = TicketAction::Block(need(kind));
+            assert_eq!(
+                transition(TicketStatus::Running, &blocked),
+                Ok(TicketStatus::Waiting)
+            );
+            assert_eq!(
+                transition(TicketStatus::Waiting, &TicketAction::Finish),
+                Ok(TicketStatus::Done)
+            );
+        }
     }
 
     #[test]

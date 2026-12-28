@@ -3797,6 +3797,103 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_ticket_closes_as_done_with_its_result() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("one")).unwrap();
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let need = Need {
+            kind: NeedKind::Input,
+            note: "等人确认结果".into(),
+            question: None,
+            options: Vec::new(),
+            responsible: "owner".into(),
+            wake_condition: "supervisor patrol".into(),
+            expires_at: None,
+        };
+        let waiting = store
+            .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(need), "worker")
+            .unwrap();
+        assert_eq!(waiting.status, TicketStatus::Waiting);
+
+        // The Bot finishes the waiting ticket with its result evidence.
+        let closed = store.complete_ticket("NIA-1", &full_result(), "bot").unwrap();
+        assert_eq!(closed.status, TicketStatus::Done);
+        assert_eq!(closed.result, Some(full_result()));
+        assert!(closed.need.is_none());
+        assert!(closed.closed_at.is_some());
+        let events = store.events("NIA-1").unwrap();
+        let last = events.last().expect("a status event");
+        assert_eq!(last.actor, "bot");
+        assert_eq!(last.data["from"], "waiting");
+        assert_eq!(last.data["to"], "done");
+        assert!(last.data["result"]["summary"].is_string());
+
+        // A closed ticket stays closed: no cancel, no reopen, no retry.
+        for status in [
+            TicketStatus::Cancelled,
+            TicketStatus::Running,
+            TicketStatus::Todo,
+        ] {
+            let error = store
+                .set_ticket_status("NIA-1", status, None, "bot")
+                .unwrap_err();
+            assert!(error.to_string().contains("finished"), "{error}");
+        }
+        let waiting_again = Need {
+            kind: NeedKind::Input,
+            note: "又不确定了".into(),
+            question: None,
+            options: Vec::new(),
+            responsible: "owner".into(),
+            wake_condition: "supervisor patrol".into(),
+            expires_at: None,
+        };
+        let error = store
+            .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(waiting_again), "bot")
+            .unwrap_err();
+        assert!(error.to_string().contains("finished"), "{error}");
+        assert_eq!(
+            store.ticket("NIA-1").unwrap().unwrap().status,
+            TicketStatus::Done
+        );
+    }
+
+    #[test]
+    fn a_human_review_waiting_ticket_still_waits_for_a_person() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let mut new = ticket("one");
+        new.completion_policy = TicketCompletionPolicy::HumanReview;
+        store.create_ticket(&new).unwrap();
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Running, None, "bot")
+            .unwrap();
+        let need = Need {
+            kind: NeedKind::Review,
+            note: "等人评审".into(),
+            question: None,
+            options: Vec::new(),
+            responsible: "owner".into(),
+            wake_condition: "supervisor patrol".into(),
+            expires_at: None,
+        };
+        store
+            .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(need), "worker")
+            .unwrap();
+        let error = store.complete_ticket("NIA-1", &full_result(), "bot").unwrap_err();
+        assert!(error.to_string().contains("person"), "{error}");
+        assert_eq!(
+            store.ticket("NIA-1").unwrap().unwrap().status,
+            TicketStatus::Waiting
+        );
+        let closed = store.complete_ticket("NIA-1", &full_result(), "owner").unwrap();
+        assert_eq!(closed.status, TicketStatus::Done);
+    }
+
+    #[test]
     fn channel_binding_and_outbox_are_idempotent() {
         let store = BotStore::open_in_memory().unwrap();
         let now = Utc::now();
