@@ -763,6 +763,17 @@ fn apply_event(
                                 }
                             }
                         }
+                        // The worker may have landed the work by merging its
+                        // pull request itself (or the provider watcher may be
+                        // unavailable): local Git history then proves the PR
+                        // merged, and the ticket must close instead of asking
+                        // the worker to review an already-merged PR again.
+                        if !outcome.merged
+                            && let Some(url) = outcome.pull_request.as_deref()
+                            && crate::bot::reconcile::pr_merged_evidence(deps, &ticket, url)
+                        {
+                            outcome.merged = true;
+                        }
                         if !outcome.is_empty() {
                             crate::bot::memory::propose_from_result(deps, &ticket, &outcome);
                             let has_pull_request = outcome.pull_request.is_some();

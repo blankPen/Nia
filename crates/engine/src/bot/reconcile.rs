@@ -1,10 +1,164 @@
 //! Deterministic reconciliation of derived delivery state.
 
+use std::path::Path;
+use std::process::Command;
+
 use chrono::Utc;
 use nia_bot::BotStore;
 use nia_proto::bot::{Need, NeedKind, Ticket, TicketCompletionPolicy, TicketStatus};
 
 use super::BotDeps;
+
+fn git_ok(root: &str, args: &[&str]) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn git_lines(root: &str, args: &[&str]) -> Vec<String> {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|line| line.trim().to_owned())
+                .filter(|line| !line.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The pull request number named by a provider URL (`/pull/176`,
+/// `/-/merge_requests/42`, `/pull-requests/7`).
+pub(crate) fn pull_request_number(url: &str) -> Option<u64> {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .trim_end_matches('/');
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    parts.windows(2).find_map(|pair| {
+        matches!(pair[0], "pull" | "merge_requests" | "pull-requests")
+            .then(|| pair[1].parse::<u64>().ok())
+            .flatten()
+    })
+}
+
+/// Whether local Git history proves pull request `number` was merged into the
+/// project's base branch.
+///
+/// The provider watcher is the primary source of merge events, but it can be
+/// unavailable (no `gh`, no network, a removed worktree, a renamed head
+/// branch). The repository itself still records the merge: a GitHub merge
+/// commit names `#N` in its subject, and the ticket branch is an ancestor of
+/// the base branch afterwards. Both facts together are required so an
+/// unrelated mention of `#N` cannot close a ticket.
+pub(crate) fn pr_merged_locally(
+    root: &str,
+    base_branch: &str,
+    branch: Option<&str>,
+    number: u64,
+) -> bool {
+    if !Path::new(root).is_dir() {
+        return false;
+    }
+    let base = base_branch.trim().trim_start_matches("origin/");
+    if base.is_empty() {
+        return false;
+    }
+    let mut base_refs = vec![format!("origin/{base}"), base.to_owned()];
+    base_refs.dedup();
+    let merge_subject = format!("Merge pull request #{number} ");
+    let squash_suffix = format!("(#{number})");
+    for base_ref in base_refs {
+        if !git_ok(root, &["rev-parse", "--verify", "--quiet", &base_ref]) {
+            continue;
+        }
+        let needle = format!("#{number}");
+        let mentioned = git_lines(
+            root,
+            &["log", &base_ref, "--format=%s", &format!("--grep={needle}")],
+        )
+        .iter()
+        .any(|subject| {
+            subject.starts_with(&merge_subject) || subject.trim_end().ends_with(&squash_suffix)
+        });
+        if !mentioned {
+            continue;
+        }
+        let contained = match branch.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(branch)
+                if git_ok(
+                    root,
+                    &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+                ) =>
+            {
+                git_ok(
+                    root,
+                    &[
+                        "merge-base",
+                        "--is-ancestor",
+                        &format!("refs/heads/{branch}"),
+                        &base_ref,
+                    ],
+                )
+            }
+            // No local branch left to check: the merge commit naming this
+            // pull request is the evidence.
+            _ => true,
+        };
+        if contained {
+            return true;
+        }
+    }
+    false
+}
+
+fn repo_root_for(deps: &BotDeps, ticket: &Ticket) -> Option<String> {
+    if let Some(worktree) = ticket.worktree.as_ref() {
+        let path = worktree.path.trim_end_matches('/');
+        if !path.is_empty() && Path::new(path).is_dir() {
+            return Some(path.to_owned());
+        }
+    }
+    if ticket.project.checkout == nia_proto::bot::CheckoutMode::Shared
+        && let Ok(Some(space)) = deps.workspace.space(&ticket.project.space_id)
+    {
+        let path = space.path.trim_end_matches('/');
+        if !path.is_empty() && Path::new(path).is_dir() {
+            return Some(path.to_owned());
+        }
+    }
+    None
+}
+
+/// Whether the local repository proves `pull_request` was merged into the
+/// ticket's base branch.
+pub(crate) fn pr_merged_evidence(deps: &BotDeps, ticket: &Ticket, pull_request: &str) -> bool {
+    if ticket
+        .result
+        .as_ref()
+        .is_some_and(|result| result.merged)
+    {
+        return true;
+    }
+    let Some(number) = pull_request_number(pull_request) else {
+        return false;
+    };
+    let Some(root) = repo_root_for(deps, ticket) else {
+        return false;
+    };
+    let branch = ticket.worktree.as_ref().map(|worktree| worktree.branch.as_str());
+    pr_merged_locally(&root, &ticket.project.base_branch, branch, number)
+}
 
 /// Rebuild delivery records from ticket evidence before scheduling new work.
 /// This is intentionally conservative: a worker report creates a review
@@ -19,8 +173,13 @@ pub fn reconcile(deps: &BotDeps) {
     };
     let mut changed = false;
     for ticket in tickets {
-        reconcile_delivery_record(deps.bot.store(), &ticket);
-        if reconcile_ticket_status(deps.bot.store(), &ticket) {
+        let local_merged = !ticket.status.is_closed()
+            && ticket
+                .result
+                .as_ref()
+                .and_then(|result| result.pull_request.as_deref())
+                .is_some_and(|url| pr_merged_evidence(deps, &ticket, url));
+        if reconcile_ticket(deps.bot.store(), &ticket, local_merged) {
             changed = true;
         }
     }
@@ -29,7 +188,12 @@ pub fn reconcile(deps: &BotDeps) {
     }
 }
 
-fn reconcile_delivery_record(store: &BotStore, ticket: &Ticket) {
+fn reconcile_ticket(store: &BotStore, ticket: &Ticket, local_merged: bool) -> bool {
+    reconcile_delivery_record(store, ticket, local_merged);
+    reconcile_ticket_status(store, ticket)
+}
+
+fn reconcile_delivery_record(store: &BotStore, ticket: &Ticket, local_merged: bool) {
     let Some(result) = ticket.result.as_ref() else {
         return;
     };
@@ -37,7 +201,8 @@ fn reconcile_delivery_record(store: &BotStore, ticket: &Ticket) {
         return;
     }
     let previous = store.delivery_record(&ticket.id).ok().flatten();
-    let merged = result.merged || previous.as_ref().is_some_and(|record| record.merged);
+    let merged =
+        result.merged || local_merged || previous.as_ref().is_some_and(|record| record.merged);
     let ci_passed = result.ci_passed || previous.as_ref().is_some_and(|record| record.ci_passed);
     let review_pending = previous.as_ref().is_some_and(|record| record.review_pending);
     let stage = if merged {
@@ -111,8 +276,24 @@ pub(crate) fn reconcile_ticket_status(store: &BotStore, ticket: &Ticket) -> bool
         }
     }
     // The ticket is not done (the PR is still open, CI or review is pending,
-    // or a person has to accept it). A finished ticket waits for a person
-    // instead of sitting in `running`.
+    // or a person has to accept it). Keep the review note in step with what
+    // the delivery evidence says — a merged PR that cannot close under the
+    // ticket's policy must say so instead of still claiming it awaits merge.
+    if ticket.status == TicketStatus::Waiting {
+        let owns_wait = ticket
+            .need
+            .as_ref()
+            .is_some_and(|need| need.kind == NeedKind::Review);
+        if owns_wait {
+            let need = nia_bot::state::pr_review_need(Some(pull_request), merged);
+            if ticket.need.as_ref() != Some(&need)
+                && store.update_waiting_need(&ticket.id, need, "auto").is_ok()
+            {
+                return true;
+            }
+        }
+        return false;
+    }
     if ticket.status != TicketStatus::Running {
         return false;
     }
@@ -432,5 +613,139 @@ mod tests {
         let ticket = store.ticket(&id).unwrap().unwrap();
         assert_eq!(ticket.status, TicketStatus::Waiting);
         assert_eq!(ticket.need.as_ref().map(|need| need.kind), Some(NeedKind::Review));
+    }
+
+    fn git(repo: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Nia")
+            .env("GIT_AUTHOR_EMAIL", "nia@example.com")
+            .env("GIT_COMMITTER_NAME", "Nia")
+            .env("GIT_COMMITTER_EMAIL", "nia@example.com")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn pull_request_numbers_are_read_from_provider_urls() {
+        assert_eq!(
+            pull_request_number("https://github.com/blankPen/Nia/pull/176"),
+            Some(176)
+        );
+        assert_eq!(
+            pull_request_number("https://gitlab.com/group/proj/-/merge_requests/42?x=1"),
+            Some(42)
+        );
+        assert_eq!(pull_request_number("https://github.com/a/b/issues/3"), None);
+    }
+
+    #[test]
+    fn a_waiting_review_ticket_closes_when_local_git_proves_the_pr_merged() {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("README.md"), "base\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "base"]);
+        let base = git(repo.path(), &["rev-parse", "HEAD"]);
+        git(repo.path(), &["checkout", "-q", "-b", "nia/NIA-1-fix"]);
+        std::fs::write(repo.path().join("README.md"), "fixed\n").unwrap();
+        git(repo.path(), &["commit", "-q", "-am", "fix"]);
+        git(repo.path(), &["checkout", "-q", "main"]);
+        git(
+            repo.path(),
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "nia/NIA-1-fix",
+                "-m",
+                "Merge pull request #7 from acme/nia/NIA-1-fix",
+            ],
+        );
+        // The remote-tracking base has the merge while the local `main`
+        // checkout branch is still behind, as on a machine that never pulled.
+        git(repo.path(), &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(repo.path(), &["update-ref", "refs/heads/main", &base]);
+
+        let store = store();
+        let id = seed(&store, TicketCompletionPolicy::WorkerReport);
+        store
+            .set_ticket_dispatch(
+                &id,
+                "",
+                Some(&nia_proto::bot::WorktreeRef {
+                    path: repo.path().to_string_lossy().into_owned(),
+                    branch: "nia/NIA-1-fix".into(),
+                }),
+                0,
+            )
+            .unwrap();
+        // Worker finished with an open PR: the ticket waits for review and
+        // the delivery record still says unmerged.
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert!(reconcile_ticket_status(&store, &ticket));
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert_eq!(ticket.status, TicketStatus::Waiting);
+        assert_eq!(ticket.need.as_ref().map(|need| need.kind), Some(NeedKind::Review));
+        assert!(ticket.need.as_ref().unwrap().note.contains("等待审核合入"));
+
+        let root = repo.path().to_string_lossy().into_owned();
+        assert!(pr_merged_locally(&root, "main", Some("nia/NIA-1-fix"), 7));
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert!(reconcile_ticket(&store, &ticket, true));
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert_eq!(ticket.status, TicketStatus::Done);
+        assert!(ticket.need.is_none());
+        assert!(ticket.result.as_ref().unwrap().merged);
+        assert!(store.inbox_items().unwrap().is_empty());
+        let record = store.delivery_record(&id).unwrap().unwrap();
+        assert!(record.merged);
+        assert_eq!(record.stage, nia_bot::DeliveryStage::Completed);
+    }
+
+    #[test]
+    fn an_unmerged_branch_is_not_closed_by_an_unrelated_mention_of_the_number() {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("README.md"), "base\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "base"]);
+        git(repo.path(), &["checkout", "-q", "-b", "nia/NIA-1-fix"]);
+        std::fs::write(repo.path().join("README.md"), "fixed\n").unwrap();
+        git(repo.path(), &["commit", "-q", "-am", "fix"]);
+        git(repo.path(), &["checkout", "-q", "main"]);
+        std::fs::write(repo.path().join("notes.md"), "notes\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "chore: unrelated change (#7)"]);
+        let root = repo.path().to_string_lossy().into_owned();
+        // The main branch mentions (#7), but the ticket branch is not merged
+        // into it, so the PR is not proven merged.
+        assert!(!pr_merged_locally(&root, "main", Some("nia/NIA-1-fix"), 7));
+        // And a different pull request number is not matched by `#7`.
+        assert!(!pr_merged_locally(&root, "main", Some("nia/NIA-1-fix"), 70));
+    }
+
+    #[test]
+    fn a_merged_pr_that_must_wait_for_ci_says_so_in_its_need() {
+        let store = store();
+        let id = seed(&store, TicketCompletionPolicy::PullRequestMerged);
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert!(reconcile_ticket_status(&store, &ticket));
+        let waiting = store.ticket(&id).unwrap().unwrap();
+        assert_eq!(waiting.status, TicketStatus::Waiting);
+        assert!(waiting.need.as_ref().unwrap().note.contains("等待审核合入"));
+        delivery(&store, &id, true, false);
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert!(reconcile_ticket_status(&store, &ticket));
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert_eq!(ticket.status, TicketStatus::Waiting);
+        assert!(ticket.need.as_ref().unwrap().note.contains("已合并"), "{:?}", ticket.need);
     }
 }
