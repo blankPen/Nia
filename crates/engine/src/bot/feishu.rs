@@ -609,6 +609,75 @@ mod tests {
         assert_eq!(event.attachments[0].id, "file-1");
         assert_eq!(event.attachments[0].name.as_deref(), Some("notes.txt"));
     }
+
+    fn outbound(conversation_id: &str, thread_id: Option<&str>) -> OutboundMessage {
+        OutboundMessage {
+            binding_id: "feishu-direct".into(),
+            channel: ChannelKind::Feishu,
+            target: ReplyTarget {
+                conversation_id: conversation_id.into(),
+                message_id: None,
+                thread_id: thread_id.map(str::to_owned),
+            },
+            text: "hi".into(),
+            attachments: Vec::new(),
+            content: None,
+            kind: "ticket-progress".into(),
+            idempotency_key: "k1".into(),
+        }
+    }
+
+    #[test]
+    fn send_args_refuse_an_empty_chat_target() {
+        for target in [outbound("", None), outbound("   ", None)] {
+            let error = send_command_args(&target).expect_err("empty target must not reach lark-cli");
+            assert!(error.to_string().contains("missing delivery target"), "{error}");
+        }
+    }
+
+    #[test]
+    fn send_args_carry_the_chat_id_or_reply_to_the_thread() {
+        let args = send_command_args(&outbound("oc_dm_chat", None)).expect("chat target");
+        assert_eq!(&args[..4], ["im", "+messages-send", "--chat-id", "oc_dm_chat"]);
+        assert!(args.iter().any(|arg| arg == "--text=hi"), "{args:?}");
+
+        let reply = send_command_args(&outbound("", Some("om_root"))).expect("thread target");
+        assert_eq!(
+            &reply[..6],
+            ["im", "+messages-reply", "--message-id", "om_root", "--reply-in-thread", "--text=hi"],
+            "{reply:?}"
+        );
+
+        // An empty thread id is not a target: fall back to the chat id.
+        let fallback = send_command_args(&outbound("oc_dm_chat", Some("  "))).expect("chat fallback");
+        assert_eq!(&fallback[..4], ["im", "+messages-send", "--chat-id", "oc_dm_chat"]);
+    }
+}
+
+/// Build the lark-cli arguments for one outbound message. Kept pure so target
+/// validation is tested without invoking the CLI.
+fn send_command_args(message: &OutboundMessage) -> Result<Vec<String>, ChannelError> {
+    let markdown = message.content.as_ref().and_then(|content| content.markdown.as_deref())
+        .or_else(|| message.content.as_ref().and_then(|content| content.card.as_ref()).map(|card| card.body.as_str()));
+    let text = markdown.unwrap_or(&message.text);
+    let mut args = vec!["im".to_owned()];
+    let thread_id = message.target.thread_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+    if let Some(thread_id) = thread_id {
+        args.extend(["+messages-reply".into(), "--message-id".into(), thread_id.to_owned(), "--reply-in-thread".into()]);
+    } else {
+        // lark-cli rejects `+messages-send` without --chat-id/--user-id. Catch
+        // the empty target here instead of spawning the CLI to fail it.
+        let chat_id = message.target.conversation_id.trim();
+        if chat_id.is_empty() {
+            return Err(ChannelError::Failed(
+                "missing delivery target: --chat-id is empty and no thread message id is set".into(),
+            ));
+        }
+        args.extend(["+messages-send".into(), "--chat-id".into(), chat_id.to_owned()]);
+    }
+    args.push(format!("--{}={}", if markdown.is_some() { "markdown" } else { "text" }, text));
+    args.extend(["--idempotency-key".into(), message.idempotency_key.clone(), "--as".into(), "bot".into(), "--json".into()]);
+    Ok(args)
 }
 
 #[async_trait]
@@ -633,17 +702,7 @@ impl ChannelAdapter for FeishuAdapter {
     }
 
     async fn send(&self, message: OutboundMessage) -> Result<(), ChannelError> {
-        let markdown = message.content.as_ref().and_then(|content| content.markdown.as_deref())
-            .or_else(|| message.content.as_ref().and_then(|content| content.card.as_ref()).map(|card| card.body.as_str()));
-        let text = markdown.unwrap_or(&message.text);
-        let mut args = vec!["im".to_owned()];
-        if let Some(thread_id) = message.target.thread_id.as_deref() {
-            args.extend(["+messages-reply".into(), "--message-id".into(), thread_id.into(), "--reply-in-thread".into()]);
-        } else {
-            args.extend(["+messages-send".into(), "--chat-id".into(), message.target.conversation_id.clone()]);
-        }
-        args.push(format!("--{}={}", if markdown.is_some() { "markdown" } else { "text" }, text));
-        args.extend(["--idempotency-key".into(), message.idempotency_key, "--as".into(), "bot".into(), "--json".into()]);
+        let args = send_command_args(&message)?;
         let binary = builtin_lark_cli()?;
         let output = lark_cli_command(&binary)?.args(&args).output().await
             .map_err(|error| ChannelError::Failed(format!("lark-cli send: {error}")))?;

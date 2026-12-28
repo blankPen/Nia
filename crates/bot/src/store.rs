@@ -2323,6 +2323,32 @@ impl BotStore {
                 .optional()?)
         })
     }
+
+    /// Where outbound messages for this binding should be sent. A group-scoped
+    /// binding stores its chat id in `conversation_id`. A direct binding leaves
+    /// it empty on purpose (it accepts messages from any DM), so fall back to
+    /// the conversation of the latest inbound direct message for that binding.
+    /// `None` means no target is known yet and callers must not send.
+    pub fn channel_delivery_target(&self, binding: &crate::channel::ChannelBinding) -> Result<Option<String>> {
+        let configured = binding.conversation_id.trim();
+        if !configured.is_empty() {
+            return Ok(Some(configured.to_owned()));
+        }
+        self.with(|conn| {
+            let conversation: Option<String> = conn
+                .query_row(
+                    "SELECT conversation_id FROM bot_channel_reply_routes
+                     WHERE binding_id = ?1 AND direct = 1 AND trim(conversation_id) <> ''
+                     ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    [&binding.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(conversation
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty()))
+        })
+    }
 }
 
 fn meta_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::memory::MemoryMeta> {
@@ -4493,5 +4519,67 @@ mod tests {
         assert!(store.ticket(&created.id).unwrap().is_none());
         assert!(store.events(&created.id).unwrap().is_empty());
         assert!(!store.delete_ticket(&created.id).unwrap());
+    }
+
+    #[test]
+    fn channel_delivery_target_uses_group_chat_or_latest_direct_conversation() {
+        let store = BotStore::open_in_memory().unwrap();
+        let now = Utc::now();
+        let binding = |id: &str, conversation_id: &str| crate::channel::ChannelBinding {
+            id: id.into(),
+            bot_id: "bot-1".into(),
+            channel: crate::channel::ChannelKind::Feishu,
+            tenant_id: "tenant".into(),
+            conversation_id: conversation_id.into(),
+            app_id: None,
+            app_secret: None,
+            credentials_configured: false,
+            mode: crate::channel::ChannelMode::Mention,
+            enabled: true,
+            allowed_users: Vec::new(),
+            admin_users: Vec::new(),
+            default_project: None,
+            default_branch: None,
+            notify_progress: true,
+            notify_delivery: true,
+            created_at: now,
+            updated_at: now,
+        };
+        let direct = binding("feishu-direct", "");
+        store.upsert_channel_binding(&direct).unwrap();
+        // Before the user has ever sent a direct message there is no target.
+        assert_eq!(store.channel_delivery_target(&direct).unwrap(), None);
+
+        let route = |message_id: &str, binding_id: &str, conversation_id: &str, direct: bool, created_at: &str| {
+            crate::channel::ChannelReplyRoute {
+                message_id: message_id.into(),
+                binding_id: binding_id.into(),
+                conversation_id: conversation_id.into(),
+                reply_message_id: None,
+                thread_id: None,
+                direct,
+                created_at: created_at.into(),
+            }
+        };
+        store
+            .record_channel_reply_route(&route("m1", "feishu-direct", "oc_first", true, "2026-12-28T01:00:00+00:00"))
+            .unwrap();
+        assert_eq!(store.channel_delivery_target(&direct).unwrap().as_deref(), Some("oc_first"));
+        // The latest direct conversation wins; group routes and routes of other
+        // bindings are not a direct notification target.
+        store
+            .record_channel_reply_route(&route("m2", "feishu-direct", " oc_latest ", true, "2026-12-28T02:00:00+00:00"))
+            .unwrap();
+        store
+            .record_channel_reply_route(&route("m3", "feishu-direct", "oc_group_ignored", false, "2026-12-28T03:00:00+00:00"))
+            .unwrap();
+        store
+            .record_channel_reply_route(&route("m4", "another-binding", "oc_other", true, "2026-12-28T04:00:00+00:00"))
+            .unwrap();
+        assert_eq!(store.channel_delivery_target(&direct).unwrap().as_deref(), Some("oc_latest"));
+
+        // A configured group chat id is used as-is.
+        let group = binding("feishu-group", "  oc_group_chat  ");
+        assert_eq!(store.channel_delivery_target(&group).unwrap().as_deref(), Some("oc_group_chat"));
     }
 }

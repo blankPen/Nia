@@ -245,7 +245,16 @@ pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, rea
 }
 
 fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, message: &str, kind: &str) {
-    let store = deps.bot.store();
+    queue_channel_updates_to(deps.bot.store(), ticket, message, kind);
+}
+
+fn queue_channel_updates_to(store: &nia_bot::BotStore, ticket: &nia_proto::bot::Ticket, message: &str, kind: &str) {
+    // A delivery-failure notice is local diagnostics, never a Channel message:
+    // sending it through the Channel would create another failure notice for
+    // every attempt the broken Channel rejects.
+    if super::outbox::is_delivery_failure_notice(kind, message) {
+        return;
+    }
     // Channel notifications are durable and idempotent.  The desktop Bot
     // chat remains the source of truth, while every bound Channel receives
     // the same concise update through the Outbox.
@@ -258,6 +267,20 @@ fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, messag
                 _ => binding.notify_delivery,
             }
         }) {
+            // Direct bindings have no configured chat id; their target is the
+            // latest inbound DM conversation recorded on the reply route.
+            // Without one, skip instead of enqueueing an empty `--chat-id`
+            // that the Channel rejects and retries five times.
+            let Some(target) = store.channel_delivery_target(&binding).ok().flatten() else {
+                tracing::debug!(
+                    target: "nia::bot",
+                    ticket = %ticket.id,
+                    binding = %binding.id,
+                    kind,
+                    "reporter: no Channel delivery target yet; notification skipped"
+                );
+                continue;
+            };
             let content = if kind == "ticket-waiting" {
                 ticket.need.as_ref().filter(|need| !need.options.is_empty()).map(|need| nia_bot::OutboundContent {
                     markdown: None,
@@ -284,7 +307,7 @@ fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, messag
                 binding_id: binding.id.clone(),
                 channel: binding.channel,
                 target: nia_bot::ReplyTarget {
-                    conversation_id: binding.conversation_id,
+                    conversation_id: target,
                     message_id: None,
                     thread_id: None,
                 },
@@ -446,5 +469,118 @@ mod tests {
         let cut = brief_summary(&long);
         assert!(cut.chars().count() <= MAX_REPORT_SUMMARY_CHARS, "{cut}");
         assert!(cut.ends_with('…'), "{cut}");
+    }
+
+    fn channel_binding(id: &str, conversation_id: &str) -> nia_bot::ChannelBinding {
+        let now = chrono::Utc::now();
+        nia_bot::ChannelBinding {
+            id: id.into(),
+            bot_id: "bot-1".into(),
+            channel: nia_bot::ChannelKind::Feishu,
+            tenant_id: String::new(),
+            conversation_id: conversation_id.into(),
+            app_id: None,
+            app_secret: None,
+            credentials_configured: false,
+            mode: nia_bot::ChannelMode::Mention,
+            enabled: true,
+            allowed_users: Vec::new(),
+            admin_users: Vec::new(),
+            default_project: None,
+            default_branch: None,
+            notify_progress: true,
+            notify_delivery: true,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn ticket(store: &nia_bot::BotStore, bot_id: &str) -> nia_proto::bot::Ticket {
+        store
+            .create_ticket(&nia_bot::NewTicket {
+                bot_id: bot_id.into(),
+                title: "修通知目标".into(),
+                branch_slug: "fix-notify-target".into(),
+                brief: String::new(),
+                done_means: String::new(),
+                request: String::new(),
+                project: nia_proto::ProjectBinding {
+                    space_id: "space-1".into(),
+                    alias: "repo".into(),
+                    base_branch: "main".into(),
+                    checkout: Default::default(),
+                    instructions: String::new(),
+                },
+                requester: None,
+                completion_policy: Default::default(),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn notifications_use_the_configured_group_chat_id() {
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        store.upsert_channel_binding(&channel_binding("feishu-group", "oc_group")).unwrap();
+        let ticket = ticket(&store, "bot-1");
+        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress");
+        let due = store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].message.target.conversation_id, "oc_group");
+    }
+
+    #[test]
+    fn direct_binding_notifications_target_the_latest_inbound_dm_chat() {
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        store.upsert_channel_binding(&channel_binding("feishu-direct", "")).unwrap();
+        let ticket = ticket(&store, "bot-1");
+        store
+            .record_channel_reply_route(&nia_bot::ChannelReplyRoute {
+                message_id: "local-1".into(),
+                binding_id: "feishu-direct".into(),
+                conversation_id: "oc_dm_chat".into(),
+                reply_message_id: Some("om_1".into()),
+                thread_id: None,
+                direct: true,
+                created_at: "2026-12-28T01:00:00+00:00".into(),
+            })
+            .unwrap();
+        queue_channel_updates_to(&store, &ticket, "[Issue 等待] x", "ticket-waiting");
+        let due = store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].message.target.conversation_id, "oc_dm_chat");
+        assert!(due[0].message.target.thread_id.is_none());
+    }
+
+    #[test]
+    fn notifications_without_a_target_or_about_failures_are_not_enqueued() {
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        store.upsert_channel_binding(&channel_binding("feishu-direct", "")).unwrap();
+        let ticket = ticket(&store, "bot-1");
+        // Direct binding with no inbound DM yet: skip instead of sending an
+        // empty --chat-id that the Channel rejects.
+        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress");
+        assert!(store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap().is_empty());
+
+        // Even once a target exists, a failure notice (by kind or by prefix)
+        // is local diagnostics and must never be enqueued to the Channel.
+        store
+            .record_channel_reply_route(&nia_bot::ChannelReplyRoute {
+                message_id: "local-1".into(),
+                binding_id: "feishu-direct".into(),
+                conversation_id: "oc_dm_chat".into(),
+                reply_message_id: None,
+                thread_id: None,
+                direct: true,
+                created_at: "2026-12-28T01:00:00+00:00".into(),
+            })
+            .unwrap();
+        queue_channel_updates_to(
+            &store,
+            &ticket,
+            "[Channel 投递失败] ticket-progress 已重试 5 次仍未送达",
+            super::super::outbox::DELIVERY_FAILURE_KIND,
+        );
+        queue_channel_updates_to(&store, &ticket, "[Channel 投递失败] 又一条", "ticket-waiting");
+        assert!(store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap().is_empty());
     }
 }
