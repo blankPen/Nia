@@ -11,6 +11,7 @@
 -- panel.
 
 local ds = require("@ds")
+local Icon = require("@ds/icon")
 local toast = require("@ds/toast")
 local bots = require("@account/bots")
 local route = require("@app/screens/shell/route")
@@ -461,7 +462,9 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 				label = function(): string
 					return if any_open:get() then ui.t("bots.issues.collapse_all"):get() else ui.t("bots.issues.expand_all"):get()
 				end,
-				icon = "tuning",
+				icon = function(): Icon.Name
+					return if any_open:get() then "collapse-arrows" else "expand-arrows"
+				end,
 				size = "md",
 				tone = "quiet",
 				on_click = toggle_all,
