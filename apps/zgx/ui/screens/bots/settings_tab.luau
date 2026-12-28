@@ -118,6 +118,23 @@ local rp_done = ui.state("bots_tab_rp_done", true)
 local rp_failure = ui.state("bots_tab_rp_failure", true)
 local rp_waiting = ui.state("bots_tab_rp_waiting", true)
 local rp_merge = ui.state("bots_tab_rp_merge", 800)
+-- Kept in one table: the module chunk has a fixed limit of 200 locals.
+local policy_extras = {
+	rp_progress_quiet = ui.state("bots_tab_rp_progress_quiet", 90000),
+	rp_notify_progress = ui.state("bots_tab_rp_notify_progress", false),
+	rp_notify_delivery = ui.state("bots_tab_rp_notify_delivery", true),
+	context_rotate = ui.state("bots_tab_context_rotate", 80),
+	heartbeat_dialog = ui.state("bots_tab_heartbeat_dialog", false),
+	hb_enabled = ui.state("bots_tab_hb_enabled", false),
+	hb_interval = ui.state("bots_tab_hb_interval", 30),
+	hb_quiet_start = ui.state("bots_tab_hb_quiet_start", 22),
+	hb_quiet_end = ui.state("bots_tab_hb_quiet_end", 8),
+	hb_max_runs = ui.state("bots_tab_hb_max_runs", 4),
+	hb_daily_tokens = ui.state("bots_tab_hb_daily_tokens", 200000),
+	hb_after_user = ui.state("bots_tab_hb_after_user", 5),
+	hb_max_suggestions = ui.state("bots_tab_hb_max_suggestions", 3),
+	hb_dedupe_days = ui.state("bots_tab_hb_dedupe_days", 7),
+}
 
 local memory_dialog = ui.state("bots_tab_memory_dialog", false)
 local memory_entries = ui.state("bots_tab_memory_entries", {})
@@ -164,6 +181,14 @@ local function counted(from: number, to: number): { { value: any, label: string 
 	return out
 end
 
+policy_extras.number_or = function(value: any, fallback: number): number
+	return if type(value) == "number" then value else fallback
+end
+
+policy_extras.whole = function(value: any, fallback: number, lo: number, hi: number): number
+	return math.floor(math.clamp(policy_extras.number_or(value, fallback), lo, hi) + 0.5)
+end
+
 -- The whole policy travels with every save, so a field nobody touched keeps
 -- its value.
 local function policy(): any
@@ -172,12 +197,27 @@ local function policy(): any
 		maxConcurrentTickets = concurrency:get(),
 		access = access:get(),
 		sandbox = sandbox:get(),
+		contextRotatePercent = policy_extras.context_rotate:get(),
 		reportPolicy = {
 			silentProgress = rp_silent:get(),
 			wakeOnDone = rp_done:get(),
 			wakeOnFailure = rp_failure:get(),
 			wakeOnWaiting = rp_waiting:get(),
 			mergeWindowMs = rp_merge:get(),
+			progressQuietMs = policy_extras.rp_progress_quiet:get(),
+			notifyProgress = policy_extras.rp_notify_progress:get(),
+			notifyDelivery = policy_extras.rp_notify_delivery:get(),
+		},
+		heartbeat = {
+			enabled = policy_extras.hb_enabled:get(),
+			intervalMs = math.floor(policy_extras.hb_interval:get()) * 60000,
+			quietStartHour = math.floor(policy_extras.hb_quiet_start:get()),
+			quietEndHour = math.floor(policy_extras.hb_quiet_end:get()),
+			maxRunsPerHour = math.floor(policy_extras.hb_max_runs:get()),
+			dailyTokenBudget = math.floor(policy_extras.hb_daily_tokens:get()),
+			minIntervalAfterUserMs = math.floor(policy_extras.hb_after_user:get()) * 60000,
+			maxSuggestions = math.floor(policy_extras.hb_max_suggestions:get()),
+			suggestionDedupeDays = math.floor(policy_extras.hb_dedupe_days:get()),
 		},
 	}
 end
@@ -213,7 +253,17 @@ function M.load(bot_id: string)
 			frontdesk_dialog:set(false)
 			usage_dialog:set(false)
 			report_dialog:set(false)
+			policy_extras.heartbeat_dialog:set(false)
 			memory_dialog:set(false)
+			policy_extras.hb_enabled:set(false)
+			policy_extras.hb_interval:set(30)
+			policy_extras.hb_quiet_start:set(22)
+			policy_extras.hb_quiet_end:set(8)
+			policy_extras.hb_max_runs:set(4)
+			policy_extras.hb_daily_tokens:set(200000)
+			policy_extras.hb_after_user:set(5)
+			policy_extras.hb_max_suggestions:set(3)
+			policy_extras.hb_dedupe_days:set(7)
 			provider_candidates:set({})
 			provider_error:set("")
 			provider_scanned:set(false)
@@ -248,6 +298,7 @@ function M.load(bot_id: string)
 			access:set(p.access or "full-access")
 			sandbox:set(p.sandbox or "workspace-write")
 			concurrency:set(p.maxConcurrentTickets or 5)
+			policy_extras.context_rotate:set(policy_extras.whole(p.contextRotatePercent, 80, 1, 100))
 			paused:set(bot.paused == true)
 			automatic:set(bot.paused ~= true)
 			memory_files:set(bot.memoryFiles or 0)
@@ -262,7 +313,20 @@ function M.load(bot_id: string)
 			rp_done:set(rp.wakeOnDone ~= false)
 			rp_failure:set(rp.wakeOnFailure ~= false)
 			rp_waiting:set(rp.wakeOnWaiting ~= false)
-			rp_merge:set(rp.mergeWindowMs or 800)
+			rp_merge:set(policy_extras.number_or(rp.mergeWindowMs, 800))
+			policy_extras.rp_progress_quiet:set(policy_extras.number_or(rp.progressQuietMs, 90000))
+			policy_extras.rp_notify_progress:set(rp.notifyProgress == true)
+			policy_extras.rp_notify_delivery:set(rp.notifyDelivery ~= false)
+			local hb = p.heartbeat or {}
+			policy_extras.hb_enabled:set(hb.enabled == true)
+			policy_extras.hb_interval:set(policy_extras.whole(policy_extras.number_or(hb.intervalMs, 1800000) / 60000, 30, 1, 1440))
+			policy_extras.hb_quiet_start:set(policy_extras.whole(hb.quietStartHour, 22, 0, 23))
+			policy_extras.hb_quiet_end:set(policy_extras.whole(hb.quietEndHour, 8, 0, 23))
+			policy_extras.hb_max_runs:set(policy_extras.whole(hb.maxRunsPerHour, 4, 1, 60))
+			policy_extras.hb_daily_tokens:set(policy_extras.whole(hb.dailyTokenBudget, 200000, 1000, 10000000))
+			policy_extras.hb_after_user:set(policy_extras.whole(policy_extras.number_or(hb.minIntervalAfterUserMs, 300000) / 60000, 5, 0, 720))
+			policy_extras.hb_max_suggestions:set(policy_extras.whole(hb.maxSuggestions, 3, 1, 10))
+			policy_extras.hb_dedupe_days:set(policy_extras.whole(hb.suggestionDedupeDays, 7, 1, 365))
 			local rt = p.runtime or {}
 			local fd = rt.frontdesk
 			if type(fd) == "table" and fd.kind == "native" then
@@ -1955,6 +2019,114 @@ local function report_dialog_view(): Node
 	}
 end
 
+policy_extras.heartbeat_summary = function(): string
+	if not policy_extras.hb_enabled:get() then
+		return ui.t("bots.settings.heartbeat_summary_off"):get()
+	end
+	return ui.t("bots.settings.heartbeat_summary_on", { minutes = policy_extras.hb_interval:get() }):get()
+end
+
+policy_extras.heartbeat_number_row = function(icon: string, label_key: string, hint_key: string, value: any, props: any): Node
+	local stepper = ds.NumberStepper {
+		value = value,
+		min = props.min,
+		max = props.max,
+		step = props.step,
+		unit = props.unit,
+		name = ui.t(label_key):get(),
+		w = props.w or 150,
+		disabled = remote,
+	}
+	return ds.Settings.Row {
+		icon = icon,
+		label = ui.t(label_key):get(),
+		description = ui.t(hint_key):get(),
+		truncate = true,
+		control = if props.id
+			then ui.row { id = props.id, items = "center", gap = "$space.1", stepper }
+			else stepper,
+	}
+end
+
+policy_extras.heartbeat_dialog_view = function(): Node
+	return ds.Dialog {
+		open = policy_extras.heartbeat_dialog,
+		title = ui.t("bots.settings.heartbeat_dialog_title"):get(),
+		size = "md",
+		ui.column {
+			w_full = true,
+			gap = "$space.2",
+			ds.Text { ui.t("bots.settings.heartbeat_dialog_hint"):get(), style = "caption", tone = "secondary" },
+			policy_extras.heartbeat_number_row(
+				"clock-circle",
+				"bots.settings.heartbeat_interval",
+				"bots.settings.heartbeat_interval_hint",
+				policy_extras.hb_interval,
+				{ id = "hb-interval", min = 1, max = 1440, step = 5, unit = ui.t("bots.settings.heartbeat_unit_minutes"):get() }
+			),
+			policy_extras.heartbeat_number_row(
+				"clock-circle",
+				"bots.settings.heartbeat_quiet_start",
+				"bots.settings.heartbeat_quiet_start_hint",
+				policy_extras.hb_quiet_start,
+				{ id = "hb-quiet-start", min = 0, max = 23, step = 1, unit = ":00", w = 126 }
+			),
+			policy_extras.heartbeat_number_row(
+				"clock-circle",
+				"bots.settings.heartbeat_quiet_end",
+				"bots.settings.heartbeat_quiet_end_hint",
+				policy_extras.hb_quiet_end,
+				{ id = "hb-quiet-end", min = 0, max = 23, step = 1, unit = ":00", w = 126 }
+			),
+			policy_extras.heartbeat_number_row(
+				"refresh",
+				"bots.settings.heartbeat_max_runs",
+				"bots.settings.heartbeat_max_runs_hint",
+				policy_extras.hb_max_runs,
+				{ id = "hb-max-runs", min = 1, max = 60, step = 1, w = 112 }
+			),
+			policy_extras.heartbeat_number_row(
+				"wallet",
+				"bots.settings.heartbeat_daily_tokens",
+				"bots.settings.heartbeat_daily_tokens_hint",
+				policy_extras.hb_daily_tokens,
+				{ id = "hb-daily-tokens", min = 1000, max = 10000000, step = 10000, unit = ui.t("bots.settings.heartbeat_unit_tokens"):get(), w = 170 }
+			),
+			policy_extras.heartbeat_number_row(
+				"clock-circle",
+				"bots.settings.heartbeat_after_user",
+				"bots.settings.heartbeat_after_user_hint",
+				policy_extras.hb_after_user,
+				{ id = "hb-after-user", min = 0, max = 720, step = 1, unit = ui.t("bots.settings.heartbeat_unit_minutes"):get() }
+			),
+			policy_extras.heartbeat_number_row(
+				"list",
+				"bots.settings.heartbeat_max_suggestions",
+				"bots.settings.heartbeat_max_suggestions_hint",
+				policy_extras.hb_max_suggestions,
+				{ id = "hb-max-suggestions", min = 1, max = 10, step = 1, w = 112 }
+			),
+			policy_extras.heartbeat_number_row(
+				"refresh",
+				"bots.settings.heartbeat_dedupe_days",
+				"bots.settings.heartbeat_dedupe_days_hint",
+				policy_extras.hb_dedupe_days,
+				{ id = "hb-dedupe-days", min = 1, max = 365, step = 1, unit = ui.t("bots.settings.heartbeat_unit_days"):get(), w = 130 }
+			),
+		},
+		confirm = {
+			label = ui.t("bots.settings.save"):get(),
+			busy = saving,
+			on_click = function()
+				save(function()
+					policy_extras.heartbeat_dialog:set(false)
+				end)
+			end,
+		},
+		cancel = ui.t("bots.settings.cancel"):get(),
+	}
+end
+
 -- Memory management: entries from Markdown, pending candidates, summaries.
 
 local MEMORY_KINDS = {
@@ -2684,6 +2856,33 @@ local function agent_rows(): Node
 			},
 		},
 		ds.Settings.Row {
+			icon = "clock-circle",
+			label = ui.t("bots.settings.heartbeat"):get(),
+			description = policy_extras.heartbeat_summary,
+			truncate = true,
+			control = ui.row {
+				items = "center",
+				gap = "$space.1",
+				ds.Switch {
+					value = policy_extras.hb_enabled,
+					label = ui.t("bots.settings.heartbeat"):get(),
+					disabled = remote,
+					on_change = function()
+						save()
+					end,
+				},
+				ds.Button {
+					ui.t("bots.settings.heartbeat_open"):get(),
+					tone = "ghost",
+					size = "sm",
+					disabled = remote,
+					on_click = function()
+						policy_extras.heartbeat_dialog:set(true)
+					end,
+				},
+			},
+		},
+		ds.Settings.Row {
 			icon = "wallet",
 			label = ui.t("bots.settings.frontdesk_usage"):get(),
 			description = ui.t("bots.settings.frontdesk_usage_hint"):get(),
@@ -2934,6 +3133,7 @@ function M.view(bot_id: string): Node
 		frontdesk_dialog_view(),
 		usage_dialog_view(),
 		report_dialog_view(),
+		policy_extras.heartbeat_dialog_view(),
 		memory_dialog_view(),
 	}
 end
