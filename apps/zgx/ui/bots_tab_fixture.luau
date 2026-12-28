@@ -16,6 +16,69 @@ local saved_projects = ui.state("fixture_saved_projects", {
 	},
 })
 local saved_channels = ui.state("fixture_saved_channels", {})
+local saved_native = ui.state("fixture_saved_native", {} :: any)
+local saved_credential = ui.state("fixture_saved_credential", {} :: any)
+local saved_memory = ui.state("fixture_saved_memory", {
+	{
+		id = "mem_1",
+		text = "Run cargo test -p nia-engine with --lib",
+		at = "2026-12-25",
+		source = "ticket:tk_1",
+		kind = "verification",
+		scope = "project:relay",
+		pinned = true,
+		status = "active",
+		evidence = { "ticket:tk_1" },
+		useCount = 3,
+		lastUsedAt = "2026-12-25T10:00:00Z",
+		lastReason = "term match",
+		project = "relay",
+	},
+	{
+		id = "mem_2",
+		text = "User prefers concise Chinese replies",
+		at = "2026-12-24",
+		source = "chat",
+		kind = "preference",
+		scope = "private",
+		pinned = false,
+		status = "active",
+		useCount = 0,
+	},
+} :: any)
+local saved_candidates = ui.state("fixture_saved_candidates", {
+	{
+		id = "cand_1",
+		bot_id = "bot_01",
+		fact = "项目验证命令通过：cargo test --lib",
+		kind = "verification",
+		evidence = { "ticket:tk_2", "project:relay" },
+		confidence = 0.92,
+		sensitive = false,
+		review = "pending",
+		created_at = "2026-12-25T09:00:00Z",
+	},
+} :: any)
+local provider_candidates = {
+	{
+		id = "prov_aaaa1111",
+		source = "claude-code",
+		label = "Claude Code (settings.json)",
+		provider = "anthropic",
+		model = "claude-sonnet-4-5",
+		hasCredential = true,
+		credentialHint = "••••1234",
+	},
+	{
+		id = "prov_bbbb2222",
+		source = "magpie",
+		label = "Magpie gateway",
+		provider = "openAiCompat",
+		model = "gpt-5",
+		baseUrl = "http://127.0.0.1:3425",
+		hasCredential = false,
+	},
+}
 local fixture_projects = {
 	{
 		spaceId = "space_01",
@@ -65,6 +128,14 @@ bots.call = function(method: string, params: any?): any
 						maxConcurrentTickets = 5,
 						access = "full-access",
 						sandbox = "workspace-write",
+						runtime = {
+							frontdesk = {
+								kind = "native",
+								provider = "anthropic",
+								model = "claude-sonnet-4-5",
+								maxRounds = 4,
+							},
+						},
 					},
 				})
 			end,
@@ -115,6 +186,185 @@ bots.call = function(method: string, params: any?): any
 	if method == "DeleteBotChannel" and params and params.botId == "bot_01" then
 		saved_channels:set({})
 		return { after = function(_self: any, ok: (any) -> ()) ok({}) end }
+	end
+	if method == "DetectFrontDeskProviders" then
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok({ candidates = provider_candidates })
+			end,
+		}
+	end
+	if method == "ApplyFrontDeskProvider" and params and params.botId == "bot_01" then
+		local picked = nil
+		for _, candidate in provider_candidates do
+			if candidate.id == params.candidateId then
+				picked = candidate
+			end
+		end
+		if not picked then
+			return {
+				after = function(_self: any, _ok: any, err: any)
+					err({ message = "候选已失效" })
+				end,
+			}
+		end
+		local fd = {
+			kind = "native",
+			provider = picked.provider,
+			model = picked.model,
+			baseUrl = picked.baseUrl,
+			credential = "frontdesk-" .. string.gsub(picked.id, "^prov_", ""),
+			maxRounds = 4,
+		}
+		saved_native:set({ candidateId = picked.id, frontdesk = fd })
+		return {
+			after = function(_self: any, ok: (any) -> ())
+				ok({
+					bot = {
+						id = "bot_01",
+						policy = { runtime = { slimClaude = false, frontdesk = fd } },
+					},
+					candidate = picked,
+				})
+			end,
+		}
+	end
+	if method == "SaveFrontDeskCredential" and params then
+		saved_credential:set({ name = params.name, secret = params.secret })
+		return {
+			after = function(_self: any, ok: (any) -> ())
+				ok({ ok = true, name = params.name })
+			end,
+		}
+	end
+	if method == "GetFrontDeskUsage" and params and params.botId == "bot_01" then
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok({
+					botId = "bot_01",
+					percentiles = {
+						turns = 2,
+						firstTokenMs = { samples = 2, p50Ms = 420, p95Ms = 760 },
+						totalMs = { samples = 2, p50Ms = 1400, p95Ms = 2300 },
+					},
+					totals = {
+						turns = 2,
+						inputTokens = 2400,
+						outputTokens = 600,
+						cacheReadTokens = 1000,
+						cacheWriteTokens = 200,
+						toolCalls = 3,
+						recalledMemories = 1,
+						pricedTurns = 1,
+						unpricedTurns = 1,
+						estimatedCostUsd = 0.0123,
+					},
+					turns = {
+						{
+							turnId = "t1",
+							at = "2026-12-25T10:00:00Z",
+							model = "claude-sonnet-4-5",
+							source = "chat",
+							metrics = { inputTokens = 1200, outputTokens = 300 },
+							estimatedCostUsd = 0.0123,
+						},
+						{
+							turnId = "t2",
+							at = "2026-12-25T10:05:00Z",
+							model = "custom-model",
+							source = "feishu-ou_1",
+							metrics = { inputTokens = 1200, outputTokens = 300 },
+						},
+					},
+				})
+			end,
+		}
+	end
+	if method == "ListBotMemory" and params and params.botId == "bot_01" then
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok({
+					entries = saved_memory:get(),
+					candidates = saved_candidates:get(),
+					taskSummaries = {
+						{
+							botId = "bot_01",
+							ticketId = "tk_1",
+							project = "relay",
+							title = "Fix tests",
+							summary = "Added a regression test",
+							createdAt = "2026-12-25T08:00:00Z",
+						},
+					},
+					stats = {
+						total = #saved_memory:get(),
+						pinned = 1,
+						used = 1,
+						memoryLines = 12,
+						memoryFiles = 2,
+					},
+				})
+			end,
+		}
+	end
+	if method == "EditBotMemory" and params and params.botId == "bot_01" then
+		local next_memory = {}
+		local edited = nil
+		for _, entry in saved_memory:get() do
+			local copy = {}
+			for k, v in pairs(entry) do
+				copy[k] = v
+			end
+			if copy.id == params.id then
+				if params.text ~= nil then copy.text = params.text end
+				if params.kind ~= nil then copy.kind = params.kind end
+				if params.scope ~= nil then copy.scope = params.scope end
+				if params.pinned ~= nil then copy.pinned = params.pinned end
+				edited = copy
+			end
+			table.insert(next_memory, copy)
+		end
+		saved_memory:set(next_memory)
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok({ entry = edited })
+			end,
+		}
+	end
+	if method == "DeleteBotMemory" and params and params.botId == "bot_01" then
+		local next_memory = {}
+		for _, entry in saved_memory:get() do
+			if entry.id ~= params.id then
+				table.insert(next_memory, entry)
+			end
+		end
+		saved_memory:set(next_memory)
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok({ deleted = true })
+			end,
+		}
+	end
+	if method == "ConsolidateBotMemory" and params and params.botId == "bot_01" then
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok({ report = { duplicatesArchived = 1, staleArchived = 0, taskSummaries = 2 } })
+			end,
+		}
+	end
+	if method == "ReviewBotMemory" and params and params.botId == "bot_01" then
+		local next_candidates = {}
+		for _, candidate in saved_candidates:get() do
+			if candidate.id ~= params.candidateId then
+				table.insert(next_candidates, candidate)
+			end
+		end
+		saved_candidates:set(next_candidates)
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok({ changed = true })
+			end,
+		}
 	end
 	if method == "UpdateBot" and params and params.botId == "bot_01" then
 		if params.policy then
