@@ -180,11 +180,17 @@ pub fn create_ticket(
         actor.verified_quote(Some(&quote))?;
     }
     let store = deps.bot.store();
-    // 重试快路径：同一段引用的请求重试只开一张单；同一条消息里
-    // 另一段引用是独立诉求，继续走下面开新单。
+    // 重试快路径：同一段引用、同一诉求（标题/brief/验收）的重试只开一张单；
+    // 同一段引用下另一个诉求（或同一消息里另一段引用）继续走下面开新单。
+    let intent = nia_bot::ticket_intent(&params.title, &params.brief, &params.done_means);
     if !actor.message_id.trim().is_empty()
-        && let Ok(Some(existing)) =
-            store.ticket_for_turn(&bot.id, &actor.source, &actor.message_id, &quote)
+        && let Ok(Some(existing)) = store.ticket_for_turn(
+            &bot.id,
+            &actor.source,
+            &actor.message_id,
+            &quote,
+            &intent,
+        )
     {
         return Ok(TicketReceipt { ticket: existing, reused: true });
     }

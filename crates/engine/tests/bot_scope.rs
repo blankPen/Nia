@@ -119,11 +119,19 @@ async fn a_bots_tools_are_for_its_own_agent() {
     let ticket_id = ticket["id"].as_str().expect("a ticket").to_owned();
     assert_eq!(ticket["request"], words);
     assert_eq!(ticket["reused"], false);
-    let mut retry = create("relay's tests");
+    let mut retry = json!({
+        "botId": id,
+        "title": "Keep the relay's tests green",
+        "brief": "The relay's test suite fails on a lost row.",
+        "doneMeans": "node --test passes.",
+        "request": "relay's tests",
+    });
     retry["project"] = "wrong-repository".into();
     let replay: Value = agent.call("CreateTicket", retry).await.unwrap();
     assert_eq!(replay["id"], ticket_id);
+    assert_eq!(replay["request"], words);
     assert_eq!(replay["reused"], true);
+
     // A second quote from the same message is a separate request: it must
     // open its own ticket instead of reusing the first one, while still
     // storing the whole original message as the worker's request.
@@ -144,6 +152,40 @@ async fn a_bots_tools_are_for_its_own_agent() {
     assert_ne!(second_id, ticket_id);
     assert_eq!(second["reused"], false);
     assert_eq!(second["request"], words);
+
+    // Two distinct asks that quote the same user words each get their own
+    // ticket too, instead of the second one collapsing into the first.
+    let first_ask: Value = agent
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "Fix cargo lock contention",
+                "request": "relay's tests",
+                "brief": "Parallel workers block on the cargo target lock.",
+                "doneMeans": "Two workers verify at once.",
+            }),
+        )
+        .await
+        .unwrap();
+    let second_ask: Value = agent
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "Hide placeholder pull request links",
+                "request": "relay's tests",
+                "brief": "The result must not show the placeholder PR URL.",
+                "doneMeans": "No placeholder pull request in result.",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first_ask["reused"], false);
+    assert_eq!(second_ask["reused"], false);
+    assert_ne!(first_ask["id"], second_ask["id"]);
+    assert_eq!(first_ask["request"], words);
+    assert_eq!(second_ask["request"], words);
     let verified: Value = agent
         .call(
             "GetTicket",

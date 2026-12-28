@@ -5272,20 +5272,33 @@ impl RpcService for EngineRpc {
                 // Only the actual user input delivered to the current home turn
                 // is a dispatch source. The model cannot mint an event id or
                 // quote an older message, injected history or a worker report.
+                let text = |key: &str| {
+                    params
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
                 let home_turn =
                     if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
                         let request = bot_str(&params, "request")?;
                         let turn = self.verified_turn(&chat, &request)?;
-                        // A retry of the same quote owes the original receipt
-                        // even when the repo went away or the model supplied a
-                        // different project. Another quote from the same
-                        // message is a separate request and opens its own.
+                        // A retry of the same quote and ask owes the original
+                        // receipt even when the repo went away or the model
+                        // supplied a different project. Another quote or
+                        // another ask from the same message opens its own.
+                        let intent = nia_bot::ticket_intent(
+                            &text("title"),
+                            &text("brief"),
+                            &text("doneMeans"),
+                        );
                         if let Some(ticket) = store
                             .ticket_for_turn(
                                 &bot.id,
                                 &turn.source,
                                 &turn.message_id,
                                 &request,
+                                &intent,
                             )
                             .map_err(|error| RpcError::Failed(error.to_string()))?
                         {
@@ -5334,13 +5347,6 @@ impl RpcService for EngineRpc {
                         return Err(RpcError::Failed(problem));
                     }
                 }
-                let text = |key: &str| {
-                    params
-                        .get(key)
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned()
-                };
                 let completion_policy = match params
                     .get("completionPolicy")
                     .and_then(serde_json::Value::as_str)
