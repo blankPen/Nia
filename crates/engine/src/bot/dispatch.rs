@@ -45,7 +45,7 @@ pub async fn dispatch_ticket_for(
     event_id: &str,
 ) -> Result<DispatchOutcome, EngineError> {
     let store = deps.bot.store();
-    let ticket = store
+    let mut ticket = store
         .ticket(ticket_id)?
         .ok_or_else(|| EngineError::Other(format!("no such ticket: {ticket_id}")))?;
     let bot = store
@@ -63,6 +63,24 @@ pub async fn dispatch_ticket_for(
     else {
         return Ok(DispatchOutcome::Taken);
     };
+
+    // A ticket can be opened without a base branch: a project binding not
+    // chosen yet (for one picked from this device's spaces) leaves it empty,
+    // and empty means the repository's own default branch. Fill it and keep
+    // it on the ticket before git is asked anything, so the only failures
+    // left are a missing repository or a branch that really vanished.
+    if ticket.project.base_branch.trim().is_empty() {
+        match deps.repos.default_branch(Path::new(&space.path)).await {
+            Some(branch) if !branch.trim().is_empty() => {
+                if let Err(error) = store.set_ticket_base_branch(ticket_id, &branch) {
+                    give_up(deps, ticket_id, &lease, None, &error.to_string());
+                    return Err(EngineError::Other(error.to_string()));
+                }
+                ticket.project.base_branch = branch;
+            }
+            _ => {}
+        }
+    }
 
     let claimed_at = std::time::Instant::now();
     // A ticket requeued after a before-delivery failure still has its worker
@@ -217,6 +235,65 @@ pub async fn dispatch_ticket_for(
         .ticket(ticket_id)?
         .ok_or_else(|| EngineError::Other(format!("ticket {ticket_id} vanished mid-dispatch")))?;
     Ok(DispatchOutcome::Started(ticket))
+}
+
+/// Watch a ticket's existing worker again from `baseline` onwards.
+///
+/// Steering or reopening a ticket whose worker went idle (waiting for review,
+/// finished) starts a new turn in the same worker chat. This takes a fresh
+/// lease on that chat and spawns a watcher so the turn's questions, result
+/// and completion land on the ticket again. A ticket whose lease is already
+/// live keeps its existing watcher; nothing is changed for it.
+pub fn resume_watching(
+    deps: &BotDeps,
+    ticket_id: &str,
+    baseline: u64,
+) -> Result<Option<String>, EngineError> {
+    let store = deps.bot.store();
+    let Some(ticket) = store.ticket(ticket_id)? else {
+        return Ok(None);
+    };
+    let Some(chat_id) = ticket
+        .worker_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|chat_id| !chat_id.is_empty())
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    if deps.workspace.chat(&chat_id).ok().flatten().is_none() {
+        return Ok(None);
+    }
+    let event_id = crate::bot::lease::new_event_id("resume");
+    let Some(lease) =
+        store.resume_dispatch(ticket_id, &event_id, deps.bot.owner(), lease::LEASE)?
+    else {
+        return Ok(None);
+    };
+    store.append_event(&nia_proto::bot::TicketEvent {
+        id: 0,
+        ticket_id: ticket_id.to_string(),
+        at: chrono::Utc::now(),
+        kind: "dispatched".into(),
+        actor: "bot".into(),
+        data: serde_json::json!({
+            "chatId": chat_id,
+            "attemptKey": lease.attempt_key,
+            "eventId": event_id,
+            "resumed": true,
+        }),
+    })?;
+    crate::bot::watcher::spawn(
+        deps.clone(),
+        ticket_id.to_string(),
+        chat_id.clone(),
+        lease.attempt_key.clone(),
+        None,
+        Some(baseline),
+    );
+    deps.bot.notify();
+    Ok(Some(chat_id))
 }
 
 /// The worker session a requeued ticket can still be continued in.
@@ -416,6 +493,7 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
     // needs a note — a waiting ticket without one is invisible, because the
     // inbox only lists the ones that carry a need.
     let projection = failure_projection(attempt, status, error);
+    let waiting_need = projection.need.clone();
     store.apply_projection(ticket_id, &projection, None, "auto", "dispatch-failure")?;
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,
@@ -426,6 +504,12 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
         data: serde_json::json!({ "dispatchFailed": error, "attempt": attempt }),
     })?;
     deps.bot.notify();
+    if let Some(need) = waiting_need {
+        // The ticket just stopped retrying and is now waiting on a person:
+        // tell the Bot's main chat (and bound channels) why, not only the
+        // ledger — otherwise the person sees "stuck" with no explanation.
+        crate::bot::reporter::report_blocked(deps, ticket_id, &need);
+    }
     Ok(())
 }
 
@@ -446,6 +530,7 @@ pub fn note_worker_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Resu
     store.set_ticket_attempt(ticket_id, attempt)?;
     let status = nia_bot::state::after_failure(attempt);
     let projection = failure_projection(attempt, status, error);
+    let waiting_need = projection.need.clone();
     store.apply_projection(ticket_id, &projection, None, "auto", "worker-failure")?;
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,
@@ -460,6 +545,9 @@ pub fn note_worker_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Resu
         }),
     })?;
     deps.bot.notify();
+    if let Some(need) = waiting_need {
+        crate::bot::reporter::report_blocked(deps, ticket_id, &need);
+    }
     Ok(())
 }
 

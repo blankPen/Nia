@@ -353,7 +353,7 @@ pub fn submit(
         .bot(bot_id)?
         .ok_or_else(|| EngineError::Other(format!("no such bot: {bot_id}")))?;
     let policy = bot.policy.heartbeat.clone();
-    let report: ReportPolicy = bot.policy.report.clone();
+    let report: ReportPolicy = bot.policy.report_policy.clone();
     let now = Utc::now();
     store.expire_suggestions(now)?;
     let dedupe_since = now - chrono::Duration::days(i64::from(policy.suggestion_dedupe_days));

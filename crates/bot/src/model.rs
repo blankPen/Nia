@@ -2,14 +2,15 @@
 //!
 //! The wire types live in `nia-proto` (`nia_proto::bot`) — the UI and the
 //! engine both read them, so they are the shared truth. This module re-exports
-//! This module re-exports them and adds the internal types the engine needs.
+//! them and adds the internal types the engine needs.
 
 pub use nia_proto::bot::{
-    Bot, BotPolicy, BotSummary, CheckoutMode, ControlStage, HeartbeatPolicy, HeartbeatResult,
-    HeartbeatSuggestion, InboxItem, Need, NeedKind, NeedSource, ProjectBinding, ReportPolicy,
-    SuggestionAction, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus,
-    TicketSummary, TicketView, WorkerView, WorktreeRef, DEFAULT_HEARTBEAT_INTERVAL_MS,
-    DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_PROGRESS_QUIET_MS, MAX_CONCURRENT_TICKETS_LIMIT,
+    Bot, BotPolicy, BotSummary, BotTask, BotTaskStatus, BotTaskSummary, CheckoutMode,
+    ControlStage, HeartbeatPolicy, HeartbeatResult, HeartbeatSuggestion, InboxItem, Need, NeedKind,
+    NeedSource, ProjectBinding, ReportPolicy, SuggestionAction, Ticket, TicketCompletionPolicy,
+    TicketEvent, TicketResult, TicketStatus, TicketSummary, TicketView, WorkerView, WorktreeRef,
+    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_PROGRESS_QUIET_MS,
+    MAX_CONCURRENT_TICKETS_LIMIT,
 };
 
 use chrono::{DateTime, Utc};
@@ -84,4 +85,23 @@ pub struct HeartbeatRun {
     pub sent: bool,
     pub tokens: u32,
     pub created_at: DateTime<Utc>,
+}
+
+/// A background task the Bot is starting, ready to be stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBotTask {
+    pub bot_id: String,
+    pub title: String,
+    /// The standalone instruction for the background agent.
+    pub prompt: String,
+    /// The person's original words.
+    pub request: String,
+    /// Project alias, when one was chosen.
+    pub project: Option<String>,
+    /// Project space id, when one was chosen.
+    pub space_id: Option<String>,
+    /// Working folder the background agent starts in.
+    pub cwd: String,
+    /// The chat the background agent runs in.
+    pub chat_id: String,
 }

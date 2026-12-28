@@ -16,6 +16,7 @@
 -- for, and its chat).
 
 local store = require("@app/screens/chat/store")
+local BotMessages = require("@app/screens/chat/bot_messages")
 local Carried = require("@app/screens/chat/carried")
 local ComposerAtoms = require("@ds/composer_atoms")
 local T = require("@ds/transcript")
@@ -166,7 +167,19 @@ function M.bind(b: Bind): { [string]: any }
 			return if s and s[key] then s[key] else {}
 		end)
 	end
-	local queue = list("queue")
+	-- Ticket notices are hidden engine reminders, not the person's queued
+	-- words: keep them out of the composer's queue tray.
+	local queue = ui.computed(function(): { any }
+		local s = b.session()
+		local items = if s and s.queue then s.queue else {}
+		local out = {}
+		for _, item in items do
+			if not BotMessages.is_hidden_queue_row(item) then
+				table.insert(out, item)
+			end
+		end
+		return out
+	end)
 	-- Each act is on the chat and the question it was asked about, as they
 	-- are as it's taken.
 	local function on_ask(f: (id: string, request: string) -> ())

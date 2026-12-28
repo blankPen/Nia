@@ -36,7 +36,9 @@ pub fn before_delivery(ticket: &Ticket, result: &TicketResult) -> Result<(), Str
     if result.summary.trim().is_empty() {
         return Err("missing worker summary".into());
     }
-    if result.changed_files.is_empty() {
+    // A pull request already merged carries the change in the base branch;
+    // there is no remaining diff to require from the worktree.
+    if result.changed_files.is_empty() && !result.merged {
         return Err("missing changed files".into());
     }
     if let Some(worktree) = ticket.worktree.as_ref() {
@@ -108,7 +110,7 @@ mod tests {
         let mut record = DeliveryRecord {
             ticket_id: "NIA-1".into(),
             stage: DeliveryStage::Delivery,
-            pull_request: Some("https://example/pr/1".into()),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
             ci_passed: true,
             review_pending: false,
             merged: true,
@@ -130,6 +132,15 @@ mod tests {
         assert!(before_delivery(&ticket, &TicketResult::default()).is_err());
         let result = TicketResult { summary: "done".into(), changed_files: vec!["src/lib.rs".into()], checks: vec!["cargo test: passed".into()], ..Default::default() };
         assert!(before_delivery(&ticket, &result).is_ok());
+        // A merged PR needs no local diff: the change already landed.
+        let merged = TicketResult {
+            summary: "merged".into(),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
+            merged: true,
+            checks: vec!["cargo test: passed".into()],
+            ..Default::default()
+        };
+        assert!(before_delivery(&ticket, &merged).is_ok());
     }
 
     #[test]

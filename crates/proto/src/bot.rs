@@ -137,6 +137,88 @@ impl ControlStage {
     }
 }
 
+/// Head prefixes of the hidden ticket status notices the engine queues into a
+/// Bot's home chat. They wake the Bot to look at a ticket; the chat UI draws
+/// them as a ticket marker, never as a person's message.
+pub const TICKET_NOTICE_RECEIPT: &str = "[Issue 回报]";
+pub const TICKET_NOTICE_PROGRESS: &str = "[Issue 进展]";
+pub const TICKET_NOTICE_WAITING: &str = "[Issue 等待]";
+pub const TICKET_NOTICE_BLOCKED: &str = "[Issue 卡住]";
+pub const TICKET_NOTICE_FAILURE: &str = "[Issue 失败]";
+
+/// What a hidden ticket notice is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketNoticeKind {
+    /// A worker finished or reported and left a receipt for the Bot to read.
+    Receipt,
+    /// A worker is still running and made progress.
+    Progress,
+    /// The ticket is waiting on the Bot or a person.
+    Waiting,
+    /// A ticket could not start and waits on a person before any worker ran.
+    Blocked,
+    /// A worker failed and the Bot needs to look at the ticket.
+    Failure,
+}
+
+impl TicketNoticeKind {
+    pub fn prefix(self) -> &'static str {
+        match self {
+            TicketNoticeKind::Receipt => TICKET_NOTICE_RECEIPT,
+            TicketNoticeKind::Progress => TICKET_NOTICE_PROGRESS,
+            TicketNoticeKind::Waiting => TICKET_NOTICE_WAITING,
+            TicketNoticeKind::Blocked => TICKET_NOTICE_BLOCKED,
+            TicketNoticeKind::Failure => TICKET_NOTICE_FAILURE,
+        }
+    }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        let text = text.trim_start();
+        [
+            TicketNoticeKind::Receipt,
+            TicketNoticeKind::Progress,
+            TicketNoticeKind::Waiting,
+            TicketNoticeKind::Blocked,
+            TicketNoticeKind::Failure,
+        ]
+        .into_iter()
+        .find(|kind| text.starts_with(kind.prefix()))
+    }
+}
+
+/// The first line of a ticket notice, as the chat UI reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketNoticeHead<'a> {
+    pub kind: TicketNoticeKind,
+    pub ticket_id: &'a str,
+    pub title: &'a str,
+}
+
+/// Read a ticket notice's head (`[Issue 回报] NIA-24 · 标题`). `None` for any
+/// ordinary message.
+pub fn ticket_notice_head(text: &str) -> Option<TicketNoticeHead<'_>> {
+    let kind = TicketNoticeKind::from_text(text)?;
+    let rest = text.trim_start().strip_prefix(kind.prefix())?.trim_start();
+    let line = rest.lines().next().unwrap_or("").trim();
+    let (ticket_id, title) = match line.split_once(" · ") {
+        Some((id, title)) => (id.trim(), title.trim()),
+        None => (line, ""),
+    };
+    if ticket_id.is_empty() {
+        return None;
+    }
+    Some(TicketNoticeHead {
+        kind,
+        ticket_id,
+        title,
+    })
+}
+
+/// Whether `text` is a hidden ticket notice rather than a person's message.
+pub fn is_ticket_notice(text: &str) -> bool {
+    TicketNoticeKind::from_text(text).is_some()
+}
+
 /// How much evidence the Bot must have before a ticket may close as done.
 /// Fixed when the ticket is opened, and read off the ledger forever.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -325,6 +407,52 @@ pub struct ProjectBinding {
 
 /// Optional overrides. Old bots keep the full home agent and use its
 /// harness/model with the provider's default effort for new tickets.
+/// 原生前台的模型供应商。`OpenAiCompat` 覆盖 OpenRouter、DeepSeek 等
+/// OpenAI 兼容端点；`Local` 用于本地 Ollama / llama.cpp 等免 key 端点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NativeProvider {
+    Anthropic,
+    OpenAi,
+    OpenAiCompat,
+    Local,
+}
+
+fn default_native_rounds() -> u8 {
+    4
+}
+
+/// 驱动 Bot 主会话的运行时。缺省（`None`）走 `Harness`，旧 Bot 行为不变。
+///
+/// `Harness` 复用本机安装的编码代理（精简模式由 `slim_claude` 控制）；
+/// `Native` 由引擎内的轻量 Agent Loop 直接调用模型 API。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum FrontDeskRuntime {
+    /// 复用本地编码代理，可选精简前台模式。
+    Harness,
+    /// 原生前台：引擎自己跑 Agent Loop，直接调模型 API。
+    Native {
+        provider: NativeProvider,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<ReasoningLevel>,
+        /// 凭据槽位的名字，不是密钥本身；密钥存在本机 0600 存储里。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        #[serde(default = "default_native_rounds")]
+        max_rounds: u8,
+    },
+}
+
+impl FrontDeskRuntime {
+    pub fn is_native(&self) -> bool {
+        matches!(self, FrontDeskRuntime::Native { .. })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BotRuntime {
@@ -333,6 +461,9 @@ pub struct BotRuntime {
     pub reasoning: Option<ReasoningLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker: Option<BotWorkerConfig>,
+    /// 前台运行时；省略表示维持原行为（harness + slim_claude 开关）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontdesk: Option<FrontDeskRuntime>,
 }
 
 impl BotRuntime {
@@ -358,6 +489,8 @@ pub struct BotWorkerConfig {
 pub struct BotPolicy {
     #[serde(default, skip_serializing_if = "BotRuntime::is_default")]
     pub runtime: BotRuntime,
+    #[serde(default, skip_serializing_if = "ReportPolicy::is_default")]
+    pub report_policy: ReportPolicy,
     #[serde(default = "default_max_concurrent_tickets")]
     pub max_concurrent_tickets: u8,
     #[serde(default)]
@@ -369,9 +502,6 @@ pub struct BotPolicy {
     /// until the person clicks.
     #[serde(default = "default_context_rotate_percent")]
     pub context_rotate_percent: u8,
-    /// How ticket events are reported to the home chat and bound channels.
-    #[serde(default)]
-    pub report: ReportPolicy,
     /// Optional LLM heartbeat: periodic whole-board summary and suggestions.
     #[serde(default)]
     pub heartbeat: HeartbeatPolicy,
@@ -401,6 +531,14 @@ pub struct ReportPolicy {
     pub notify_progress: bool,
     /// Whether bound channels receive delivery/terminal updates.
     pub notify_delivery: bool,
+    /// Duplicate-event throttle window for the same ticket (milliseconds).
+    pub merge_window_ms: u64,
+}
+
+impl ReportPolicy {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 impl Default for ReportPolicy {
@@ -413,6 +551,7 @@ impl Default for ReportPolicy {
             silent_progress: true,
             notify_progress: false,
             notify_delivery: true,
+            merge_window_ms: 800,
         }
     }
 }
@@ -517,7 +656,7 @@ impl Default for BotPolicy {
             access: AccessMode::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
             context_rotate_percent: DEFAULT_CONTEXT_ROTATE_PERCENT,
-            report: ReportPolicy::default(),
+            report_policy: ReportPolicy::default(),
             heartbeat: HeartbeatPolicy::default(),
         }
     }
@@ -668,7 +807,128 @@ pub struct TicketResult {
     pub merged: bool,
 }
 
+/// The trimmed pull request URL when it is a real pull-request link: an
+/// `http(s)` URL whose path names a numeric PR (`/pull/<n>`,
+/// `/-/merge_requests/<n>`, `/pull-requests/<n>`) under a real host and
+/// repository. Placeholder links — `https://github.com/example/repo/pull/7`,
+/// reserved `example.*`/`.invalid` hosts, or URLs without owner/repo — return
+/// `None` so they never surface on a ticket or count as delivery evidence.
+pub fn real_pull_request_url(raw: &str) -> Option<String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() || !host.contains('.') {
+        return None;
+    }
+    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0") {
+        return None;
+    }
+    const RESERVED_SUFFIXES: [&str; 4] = [".invalid", ".test", ".example", ".localhost"];
+    if RESERVED_SUFFIXES.iter().any(|suffix| host.ends_with(suffix)) {
+        return None;
+    }
+    const RESERVED_HOSTS: [&str; 4] = [
+        "example.com",
+        "example.org",
+        "example.net",
+        "example.invalid",
+    ];
+    if RESERVED_HOSTS.contains(&host.as_str()) {
+        return None;
+    }
+    let path = &rest[authority.len()..];
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let mut marker = None;
+    for index in 0..parts.len().saturating_sub(1) {
+        let number = parts[index + 1];
+        if matches!(parts[index], "pull" | "merge_requests" | "pull-requests")
+            && !number.is_empty()
+            && number.chars().all(|ch| ch.is_ascii_digit())
+            && number.parse::<u64>().is_ok_and(|number| number > 0)
+        {
+            marker = Some(index);
+            break;
+        }
+    }
+    let marker = marker?;
+    // GitHub/Bitbucket: /<owner>/<repo>/pull/<n>; GitLab:
+    // /<group>/<project>/-/merge_requests/<n>.
+    let repo_index = if marker > 0 && parts[marker - 1] == "-" {
+        marker.checked_sub(2)?
+    } else {
+        marker.checked_sub(1)?
+    };
+    let owner_index = repo_index.checked_sub(1)?;
+    let owner = parts[owner_index].to_ascii_lowercase();
+    let repo = parts[repo_index].to_ascii_lowercase();
+    const PLACEHOLDER_OWNERS: [&str; 9] = [
+        "example",
+        "example-org",
+        "owner",
+        "placeholder",
+        "your-name",
+        "your-org",
+        "your-username",
+        "yourname",
+        "username",
+    ];
+    const PLACEHOLDER_REPOS: [&str; 5] = [
+        "example",
+        "your-repo",
+        "your_repo",
+        "placeholder",
+        "repository",
+    ];
+    if PLACEHOLDER_OWNERS.contains(&owner.as_str())
+        || PLACEHOLDER_REPOS.contains(&repo.as_str())
+        || (repo == "repo" && PLACEHOLDER_OWNERS.contains(&owner.as_str()))
+    {
+        return None;
+    }
+    Some(url.to_owned())
+}
+
 impl TicketResult {
+    /// Drop placeholder pull request links and never let one carry `merged`
+    /// or `ciPassed` as evidence.
+    pub fn sanitized(&self) -> Self {
+        let mut out = self.clone();
+        if let Some(raw) = out.pull_request.as_deref() {
+            match real_pull_request_url(raw) {
+                Some(url) => out.pull_request = Some(url),
+                None => {
+                    out.pull_request = None;
+                    out.merged = false;
+                    out.ci_passed = false;
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the result names a real pull request link.
+    pub fn has_real_pull_request(&self) -> bool {
+        self.pull_request
+            .as_deref()
+            .is_some_and(|url| real_pull_request_url(url).is_some())
+    }
+
     /// True when there is nothing to audit: no summary, no files, no commands,
     /// no checks, no artifacts, no commit, no pull request.
     pub fn is_empty(&self) -> bool {
@@ -800,6 +1060,101 @@ pub struct TicketView {
     pub result_revision: u64,
 }
 
+/// Where a background task is in its life.
+///
+/// A background task is not a ticket: it has no project board card, no
+/// worker lease and no completion policy. It is a single chat the Bot starts
+/// on its own and reports back when it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BotTaskStatus {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl BotTaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BotTaskStatus::Running => "running",
+            BotTaskStatus::Done => "done",
+            BotTaskStatus::Failed => "failed",
+            BotTaskStatus::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(BotTaskStatus::Running),
+            "done" => Some(BotTaskStatus::Done),
+            "failed" => Some(BotTaskStatus::Failed),
+            "cancelled" => Some(BotTaskStatus::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub fn is_running(self) -> bool {
+        self == BotTaskStatus::Running
+    }
+
+    pub fn is_closed(self) -> bool {
+        !self.is_running()
+    }
+}
+
+/// A Bot's background task (a subagent-like long task that is not a ticket).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTask {
+    /// `bg-<number>`.
+    pub id: String,
+    pub bot_id: String,
+    pub number: u32,
+    pub title: String,
+    /// The standalone instruction the background agent was given.
+    #[serde(default)]
+    pub prompt: String,
+    /// The person's original words that asked for it.
+    #[serde(default)]
+    pub request: String,
+    /// Project alias when the task was given a project folder to work in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub status: BotTaskStatus,
+    /// The chat the background agent runs in, so the person can open it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// The agent's final conclusion once it finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// The short form the background-tasks tab and the Bot board show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTaskSummary {
+    pub id: String,
+    pub bot_id: String,
+    pub number: u32,
+    pub title: String,
+    pub status: BotTaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// A short excerpt of the result (or the failure reason).
+    #[serde(default)]
+    pub result_summary: String,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// One entry of a ticket's audit trail. Who moved the ticket where, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -828,6 +1183,14 @@ pub struct TicketSummary {
     pub alias: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub need_kind: Option<NeedKind>,
+    /// What a waiting ticket is waiting on, in the person's words. Present
+    /// even when there is no worker chat to open (a ticket that never got
+    /// dispatched still says why it is stuck).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need_note: Option<String>,
+    /// The pull request the ticket's worker opened, when one is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<String>,
     /// The worker chat running it, while one is (the sidebar groups it
     /// under its Bot).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -916,6 +1279,56 @@ mod tests {
     }
 
     #[test]
+    fn old_runtime_json_without_frontdesk_keeps_harness_default() {
+        let runtime: BotRuntime = serde_json::from_str("{\"slimClaude\":true}").unwrap();
+        assert!(runtime.slim_claude);
+        assert!(runtime.frontdesk.is_none());
+        let value = serde_json::to_value(&runtime).unwrap();
+        assert!(value.get("frontdesk").is_none());
+    }
+
+    #[test]
+    fn native_frontdesk_round_trips_and_uses_camel_case() {
+        let runtime = BotRuntime {
+            frontdesk: Some(FrontDeskRuntime::Native {
+                provider: NativeProvider::OpenAiCompat,
+                model: "gpt-fast".into(),
+                base_url: Some("https://example.test/v1".into()),
+                reasoning: Some(ReasoningLevel::Low),
+                credential: Some("frontdesk".into()),
+                max_rounds: 4,
+            }),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&runtime).unwrap();
+        assert_eq!(value["frontdesk"]["kind"], "native");
+        assert_eq!(value["frontdesk"]["provider"], "openAiCompat");
+        assert_eq!(value["frontdesk"]["model"], "gpt-fast");
+        assert_eq!(value["frontdesk"]["baseUrl"], "https://example.test/v1");
+        assert_eq!(value["frontdesk"]["maxRounds"], 4);
+        let back: BotRuntime = serde_json::from_value(value).unwrap();
+        assert_eq!(back, runtime);
+        assert!(back.frontdesk.as_ref().unwrap().is_native());
+
+        let harness: FrontDeskRuntime = serde_json::from_str("{\"kind\":\"harness\"}").unwrap();
+        assert!(!harness.is_native());
+    }
+
+    #[test]
+    fn native_frontdesk_defaults_max_rounds_to_four() {
+        let runtime: FrontDeskRuntime =
+            serde_json::from_str("{\"kind\":\"native\",\"provider\":\"anthropic\",\"model\":\"claude-fast\"}")
+                .unwrap();
+        match runtime {
+            FrontDeskRuntime::Native { max_rounds, base_url, .. } => {
+                assert_eq!(max_rounds, 4);
+                assert!(base_url.is_none());
+            }
+            _ => panic!("expected native"),
+        }
+    }
+
+    #[test]
     fn need_kind_uses_kebab_case() {
         assert_eq!(
             serde_json::to_string(&NeedKind::Unblock).unwrap(),
@@ -943,6 +1356,29 @@ mod tests {
     }
 
     #[test]
+    fn ticket_notices_parse_their_head() {
+        let head = ticket_notice_head("[Issue 回报] NIA-24 · 修复 · 登录\n详情").unwrap();
+        assert_eq!(head.kind, TicketNoticeKind::Receipt);
+        assert_eq!(head.ticket_id, "NIA-24");
+        assert_eq!(head.title, "修复 · 登录");
+        for (prefix, kind) in [
+            (TICKET_NOTICE_RECEIPT, TicketNoticeKind::Receipt),
+            (TICKET_NOTICE_PROGRESS, TicketNoticeKind::Progress),
+            (TICKET_NOTICE_WAITING, TicketNoticeKind::Waiting),
+            (TICKET_NOTICE_BLOCKED, TicketNoticeKind::Blocked),
+            (TICKET_NOTICE_FAILURE, TicketNoticeKind::Failure),
+        ] {
+            let sample = format!("{prefix} NIA-49 · 等口径");
+            assert!(is_ticket_notice(&sample));
+            assert_eq!(ticket_notice_head(&sample).unwrap().kind, kind);
+        }
+        assert!(is_ticket_notice("  [Issue 失败] NIA-3 · 失败"));
+        assert!(!is_ticket_notice("你好，[Issue 回报] NIA-1"));
+        assert_eq!(ticket_notice_head("普通用户消息"), None);
+        assert_eq!(ticket_notice_head("[Issue 回报] "), None);
+    }
+
+    #[test]
     fn an_empty_result_reads_as_all_defaults() {
         let result: TicketResult = serde_json::from_str("{}").unwrap();
         assert!(result.is_empty());
@@ -955,5 +1391,68 @@ mod tests {
             ..TicketResult::default()
         }
         .is_empty());
+    }
+
+    #[test]
+    fn placeholder_pull_request_links_are_not_real() {
+        for placeholder in [
+            "https://github.com/example/repo/pull/7",
+            "https://EXAMPLE.com/owner/repo/pull/7",
+            "https://example.com/a/b/pull/7",
+            "https://example.invalid/nia/pull/1",
+            "https://example/pr/1",
+            "https://github.com/your-org/your-repo/pull/7",
+            "https://github.com/owner/repo/pull/7",
+            "https://github.com/example/repo/pull/abc",
+            "https://github.com/example/repo/pull/0",
+            "https://github.com/example/repo/issues/7",
+            "https://github.com/example/repo/pull/7",
+            "git@github.com:blankPen/Nia.git",
+            "  ",
+        ] {
+            assert_eq!(real_pull_request_url(placeholder), None, "{placeholder}");
+        }
+        for real in [
+            "https://github.com/blankPen/Nia/pull/190",
+            "  https://github.com/blankPen/Nia/pull/191  ",
+            "https://gitlab.com/group/proj/-/merge_requests/42",
+            "https://bitbucket.org/team/app/pull-requests/12",
+            "http://github.com/a/b/pull/3",
+        ] {
+            let got = real_pull_request_url(real).expect(real);
+            assert_eq!(got, real.trim());
+        }
+    }
+
+    #[test]
+    fn sanitized_result_drops_placeholder_pr_and_its_flags() {
+        let placeholder = TicketResult {
+            summary: "done".into(),
+            pull_request: Some("https://github.com/example/repo/pull/7".into()),
+            merged: true,
+            ci_passed: true,
+            ..TicketResult::default()
+        }
+        .sanitized();
+        assert_eq!(placeholder.pull_request, None);
+        assert!(!placeholder.merged);
+        assert!(!placeholder.ci_passed);
+        assert!(!placeholder.has_real_pull_request());
+
+        let real = TicketResult {
+            summary: "done".into(),
+            pull_request: Some(" https://github.com/blankPen/Nia/pull/190 ".into()),
+            merged: true,
+            ci_passed: true,
+            ..TicketResult::default()
+        }
+        .sanitized();
+        assert_eq!(
+            real.pull_request.as_deref(),
+            Some("https://github.com/blankPen/Nia/pull/190")
+        );
+        assert!(real.merged);
+        assert!(real.ci_passed);
+        assert!(real.has_real_pull_request());
     }
 }

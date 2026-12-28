@@ -26,6 +26,9 @@ local function title_of(status: string): string
 end
 
 local function by_group(): { [string]: { bots.TicketSummary } }
+	-- (Read the Bot list too so the board follows a Bot that comes from
+	-- another device: its tickets stay read-only here.)
+	local _bots = bots.bots:get()
 	local groups: { [string]: { bots.TicketSummary } } = {}
 	for _, status in ORDER do
 		groups[status] = {}
@@ -50,9 +53,10 @@ end
 local function row(ticket: bots.TicketSummary): Node
 	local bot = bots.bot(ticket.botId)
 	local open_chat = ticket.workerChatId
-	-- A ticket synced from another device is read-only: its ledger lives
-	-- there, so retry/cancel are not offered here.
-	local remote = ticket.deviceId ~= nil and ticket.deviceId ~= ""
+	-- A ticket synced from another device (or belonging to a Bot that lives
+	-- there) is read-only: its ledger lives there, so retry/cancel are not
+	-- offered here.
+	local remote = bots.is_remote_ticket(ticket)
 	return ds.Settings.Row {
 		label = string.format("%s · %s", ticket.id, ticket.title),
 		description = string.format("%s · %s", if bot then bot.name else "Bot", ticket.alias),

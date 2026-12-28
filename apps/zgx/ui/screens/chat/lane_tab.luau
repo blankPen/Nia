@@ -26,6 +26,8 @@ local files = require("@app/screens/files/api")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local boundary = require("@app/screens/shell/boundary")
+local Bots = require("@account/bots")
+local open_worker = require("@app/screens/bots/open_worker")
 local Quote = require("@ds/quote")
 local Draft = require("@ds/draft_text")
 local ComposerAtoms = require("@ds/composer_atoms")
@@ -1156,6 +1158,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			route.open_session(other)
 			return
 		end
+		local issue = string.match(target, "^nia%-issue:(.+)$")
+		if issue then
+			open_worker.open_ref(issue)
+			return
+		end
 		local terminal = string.match(target, "^nia%-terminal:([%w%-_]+)$")
 		if terminal then
 			local panel: any = boundary.load("@app/screens/panel")
@@ -1293,6 +1300,10 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			end
 		end,
 		open_link = open_link,
+		-- (Bare `NIA-42` in a Bot main chat's replies opens that issue.)
+		issue_ref = function(): boolean
+			return Bots.for_chat(chat) ~= nil
+		end,
 		chat_of = Shared.chat_of,
 		-- (The chat this lane is beside is already on show: to it, as ever.)
 		open_sender = function(chat: string, title: string)

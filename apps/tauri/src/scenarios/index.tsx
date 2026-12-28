@@ -14,7 +14,7 @@ const tickets: Ticket[] = [
   { title: '补 relay 单测', status: 'waiting', alias: 'relay' },
   { title: '整理发布说明', status: 'todo' },
   { title: '发布 3.2.0', status: 'done' },
-  { title: '旧的归档工单', status: 'done', archived: true },
+  { title: '旧的归档 Issue', status: 'done', archived: true },
 ].map<Ticket>((data, i) => ({
   id: 'tk-' + (i + 1), number: i + 1, updatedAt: '2026-12-21T12:0' + (i + 1) + ':00Z',
   alias: 'nia', ...data, status: data.status as Ticket['status'],
@@ -56,10 +56,10 @@ export function scenario(params: URLSearchParams): AppProps {
 
 function IssueScenario({ initialSearch, lang, peer, state }: { state: string | null; peer: boolean; initialSearch: string; lang: 'en' | 'zh-Hans' }) {
   const [rows, setRows] = useState<Ticket[]>(() => peer ? [...tickets, {
-    id: 'tk-6', number: 6, title: '别的设备的工单', status: 'running', deviceId: 'dev-other',
+    id: 'tk-6', number: 6, title: '别的设备的 Issue', status: 'running', deviceId: 'dev-other',
     alias: 'nia', updatedAt: '2026-12-21T12:06:00Z',
   }] : tickets)
-  const error = lang === 'zh-Hans' ? '无法加载工单' : 'Unable to load issues'
+  const error = lang === 'zh-Hans' ? '无法加载 Issue' : 'Unable to load issues'
   return <Issues tickets={state === 'empty' ? [] : rows}
     loading={state === 'loading'} error={state === 'error' ? error : undefined}
     autoFocus={state === 'focus'} initialSearch={initialSearch} lang={lang}

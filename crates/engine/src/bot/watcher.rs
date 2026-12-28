@@ -147,7 +147,7 @@ impl Evidence {
             .filter(|text| !text.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| self.text.trim().to_string());
-        let previous = ticket.result.as_ref();
+        let previous = ticket.result.as_ref().map(|result| result.sanitized());
         let mut changed_files = self.changed_files_in(ticket);
         for path in git_changed_files(ticket) {
             if !changed_files.contains(&path) {
@@ -168,10 +168,11 @@ impl Evidence {
             // worker's final report replaces the rest. When none was observed,
             // fall back to a PR URL the worker itself reported or printed.
             pull_request: previous
+                .as_ref()
                 .and_then(|result| result.pull_request.clone())
                 .or_else(|| self.pull_request_in(report)),
-            ci_passed: previous.is_some_and(|result| result.ci_passed),
-            merged: previous.is_some_and(|result| result.merged),
+            ci_passed: previous.as_ref().is_some_and(|result| result.ci_passed),
+            merged: previous.as_ref().is_some_and(|result| result.merged),
             ..Default::default()
         }
     }
@@ -310,16 +311,71 @@ fn pull_request_url(text: &str) -> Option<String> {
 }
 
 fn is_pull_request_url(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once("://") else {
-        return false;
+    nia_proto::bot::real_pull_request_url(url).is_some()
+}
+
+/// Backfill a ticket's `result.pullRequest` from a real PR link that appears
+/// in its worker chat after the dispatch watcher has finished — e.g. a person
+/// continuing the worker conversation by hand ("继续提交、推送、创建 PR").
+/// Placeholder links never count, and an active dispatch is left to its
+/// watcher.
+pub(crate) fn backfill_pull_request(
+    host: &crate::bot::BotHost,
+    chat_id: &str,
+    event: &AgentEvent,
+) {
+    let candidate = match event {
+        AgentEvent::ToolResult {
+            is_error: false,
+            output: Some(output),
+            ..
+        } => pull_request_url(output),
+        AgentEvent::Done {
+            result: Some(result),
+            ..
+        } => pull_request_url(result),
+        _ => None,
     };
-    let path = rest.split(['?', '#']).next().unwrap_or(rest);
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    parts.windows(2).any(|pair| {
-        matches!(pair[0], "pull" | "merge_requests" | "pull-requests")
-            && !pair[1].is_empty()
-            && pair[1].chars().all(|ch| ch.is_ascii_digit())
-    })
+    let Some(url) = candidate else { return; };
+    let store = host.store();
+    let Ok(Some(ticket)) = store.ticket_for_worker_chat(chat_id) else {
+        return;
+    };
+    if store
+        .live_dispatch(&ticket.id)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+    let current = ticket
+        .result
+        .as_ref()
+        .map(|result| result.sanitized())
+        .unwrap_or_default();
+    if current.has_real_pull_request() {
+        return;
+    }
+    let mut updated = current;
+    updated.pull_request = Some(url.clone());
+    if updated.summary.trim().is_empty() {
+        updated.summary = format!("PR 已创建：{url}");
+    }
+    updated.merged = false;
+    updated.ci_passed = false;
+    if store.record_result(&ticket.id, &updated, "worker").is_ok() {
+        let _ = store.upsert_delivery(&nia_bot::DeliveryRecord {
+            ticket_id: ticket.id.clone(),
+            stage: nia_bot::DeliveryStage::Delivery,
+            pull_request: Some(url),
+            ci_passed: false,
+            review_pending: false,
+            merged: false,
+            updated_at: chrono::Utc::now(),
+        });
+        host.notify();
+    }
 }
 
 /// Watch one worker chat for a dispatch attempt (with a lease).
@@ -887,6 +943,17 @@ fn apply_event(
                                 }
                             }
                         }
+                        // The worker may have landed the work by merging its
+                        // pull request itself (or the provider watcher may be
+                        // unavailable): local Git history then proves the PR
+                        // merged, and the ticket must close instead of asking
+                        // the worker to review an already-merged PR again.
+                        if !outcome.merged
+                            && let Some(url) = outcome.pull_request.as_deref()
+                            && crate::bot::reconcile::pr_merged_evidence(deps, &ticket, url)
+                        {
+                            outcome.merged = true;
+                        }
                         if !outcome.is_empty() {
                             crate::bot::memory::propose_from_result(deps, &ticket, &outcome);
                             let has_pull_request = outcome.pull_request.is_some();
@@ -1020,6 +1087,77 @@ fn lease_is_alive(store: &nia_bot::BotStore, ticket_id: &str, attempt_key: &Opti
         })
 }
 
+/// Settle the ticket after its worker reported a finished result: close it
+/// when its completion policy is satisfied, otherwise keep the evidence and
+/// hand the ticket to a person for review instead of leaving it `running`.
+/// Returns the review need when the ticket moved to waiting.
+#[cfg(test)]
+fn settle_worker_result(
+    store: &nia_bot::BotStore,
+    ticket: &nia_proto::bot::Ticket,
+    outcome: &TicketResult,
+) -> Option<Need> {
+    if !outcome.is_empty() {
+        // An open, unmerged PR is a delivery workflow even when the ticket
+        // kept the permissive worker-report policy. Keep it open for provider
+        // observations instead of silently closing on the worker text.
+        let awaits_merge = outcome.pull_request.is_some()
+            && !outcome.merged
+            && matches!(
+                ticket.completion_policy,
+                nia_proto::bot::TicketCompletionPolicy::WorkerReport
+                    | nia_proto::bot::TicketCompletionPolicy::PullRequestMerged
+            );
+        if awaits_merge {
+            if let Err(error) = store.record_result(&ticket.id, outcome, "worker") {
+                tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "watch: review result");
+            }
+        } else if let Err(error) = store.complete_ticket(&ticket.id, outcome, "worker") {
+            // The policy wants more than the worker gave (a check that
+            // passed, a person's word). Keep the evidence so the Bot can
+            // still decide.
+            if let Err(error) = store.record_result(&ticket.id, outcome, "worker") {
+                tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "watch: result");
+            } else {
+                tracing::info!(target: "nia::bot", ticket = %ticket.id, %error, "watch: result recorded, ticket left open");
+            }
+        }
+    }
+    let updated = store.ticket(&ticket.id).ok().flatten()?;
+    if updated.status.is_closed() || updated.status == TicketStatus::Waiting {
+        return None;
+    }
+    let need = match updated
+        .result
+        .as_ref()
+        .and_then(|result| result.pull_request.as_deref())
+    {
+        Some(pull_request) => nia_bot::state::pr_review_need(
+            Some(pull_request),
+            updated.result.as_ref().is_some_and(|result| result.merged),
+        ),
+        None => nia_bot::state::review_need(review_wait_note(updated.completion_policy)),
+    };
+    match store.set_ticket_status(&updated.id, TicketStatus::Waiting, Some(need.clone()), "worker") {
+        Ok(_) => Some(need),
+        Err(error) => {
+            tracing::warn!(target: "nia::bot", ticket = %updated.id, %error, "watch: review wait");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+fn review_wait_note(policy: nia_proto::bot::TicketCompletionPolicy) -> &'static str {
+    use nia_proto::bot::TicketCompletionPolicy as Policy;
+    match policy {
+        Policy::HumanReview => "等待人工审核 worker 的回报",
+        Policy::CommandPass => "等待检查通过后关闭",
+        Policy::PullRequestMerged | Policy::PullRequestCreated => "PR 已创建，等待审核合入",
+        Policy::WorkerReport => "worker 已回报完成，等待人工确认",
+    }
+}
+
 fn truncate(text: &str, max: usize) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() <= max {
@@ -1033,6 +1171,7 @@ fn truncate(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_proto::bot::TicketStatus;
 
     fn ticket() -> nia_proto::bot::Ticket {
         serde_json::from_value(serde_json::json!({
@@ -1048,6 +1187,108 @@ mod tests {
             "completionPolicy": "worker-report",
         }))
         .expect("ticket")
+    }
+
+    fn running_ticket(
+        policy: nia_proto::bot::TicketCompletionPolicy,
+    ) -> (nia_bot::BotStore, nia_proto::bot::Ticket) {
+        use nia_bot::{Bot, BotPolicy, CheckoutMode, NewTicket, ProjectBinding};
+        use nia_proto::HarnessId;
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        let now = chrono::Utc::now();
+        let bot = Bot {
+            id: "bot_1".into(),
+            name: "Desk".into(),
+            folder: "desk".into(),
+            harness: HarnessId::Mock,
+            model: None,
+            home_chat_id: None,
+            policy: BotPolicy::default(),
+            projects: vec![ProjectBinding {
+                space_id: "space_1".into(),
+                alias: "nia".into(),
+                base_branch: "main".into(),
+                checkout: CheckoutMode::Worktree,
+                instructions: String::new(),
+            }],
+            paused: false,
+            avatar: None,
+            device_id: None,
+            created_at: now,
+            updated_at: now,
+        };
+        store.upsert_bot(&bot).unwrap();
+        let ticket = store
+            .create_ticket(&NewTicket {
+                bot_id: "bot_1".into(),
+                title: "fix".into(),
+                branch_slug: String::new(),
+                brief: "b".into(),
+                done_means: "tests pass".into(),
+                request: "r".into(),
+                project: bot.projects[0].clone(),
+                requester: None,
+                completion_policy: policy,
+            })
+            .unwrap();
+        let ticket = store
+            .set_ticket_status(&ticket.id, TicketStatus::Running, None, "bot")
+            .unwrap();
+        (store, ticket)
+    }
+
+    #[test]
+    fn a_worker_report_with_an_open_pr_waits_for_review_instead_of_running() {
+        let (store, ticket) = running_ticket(nia_proto::bot::TicketCompletionPolicy::WorkerReport);
+        let outcome = TicketResult {
+            summary: "改好了，PR 已创建".into(),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/7".into()),
+            ..Default::default()
+        };
+        let need = settle_worker_result(&store, &ticket, &outcome).expect("review need");
+        assert_eq!(need.kind, NeedKind::Review);
+        assert!(need.note.contains("https://github.com/blankPen/Nia/pull/7"), "{}", need.note);
+        let updated = store.ticket(&ticket.id).unwrap().unwrap();
+        assert_eq!(updated.status, TicketStatus::Waiting);
+        assert_eq!(updated.need, Some(need));
+        assert_eq!(updated.result.as_ref().map(|result| result.summary.as_str()), Some("改好了，PR 已创建"));
+        assert_eq!(store.inbox_items().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_worker_report_closes_without_a_pr_and_with_a_merged_pr() {
+        let (store, ticket) = running_ticket(nia_proto::bot::TicketCompletionPolicy::WorkerReport);
+        let outcome = TicketResult {
+            summary: "改好了".into(),
+            ..Default::default()
+        };
+        assert!(settle_worker_result(&store, &ticket, &outcome).is_none());
+        assert_eq!(store.ticket(&ticket.id).unwrap().unwrap().status, TicketStatus::Done);
+
+        let (store, ticket) = running_ticket(nia_proto::bot::TicketCompletionPolicy::WorkerReport);
+        let outcome = TicketResult {
+            summary: "改好了，PR 已合并".into(),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/8".into()),
+            merged: true,
+            ..Default::default()
+        };
+        assert!(settle_worker_result(&store, &ticket, &outcome).is_none());
+        assert_eq!(store.ticket(&ticket.id).unwrap().unwrap().status, TicketStatus::Done);
+    }
+
+    #[test]
+    fn pull_request_merged_policy_waits_for_review_until_the_pr_merges() {
+        let (store, ticket) = running_ticket(nia_proto::bot::TicketCompletionPolicy::PullRequestMerged);
+        let outcome = TicketResult {
+            summary: "改好了".into(),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/9".into()),
+            ..Default::default()
+        };
+        let need = settle_worker_result(&store, &ticket, &outcome).expect("review need");
+        assert_eq!(need.kind, NeedKind::Review);
+        let updated = store.ticket(&ticket.id).unwrap().unwrap();
+        assert_eq!(updated.status, TicketStatus::Waiting);
+        assert_eq!(updated.result.as_ref().and_then(|result| result.pull_request.clone()), Some("https://github.com/blankPen/Nia/pull/9".into()));
     }
 
     #[test]
@@ -1106,18 +1347,18 @@ mod tests {
     #[test]
     fn the_ledger_reads_a_pull_request_url_the_worker_reported() {
         let mut evidence = Evidence::default();
-        evidence.text.push_str("已完成，PR 链接：https://github.com/example/repo/pull/158。");
+        evidence.text.push_str("已完成，PR 链接：https://github.com/blankPen/Nia/pull/158。");
         let result = evidence.into_result(&ticket(), None);
         assert_eq!(
             result.pull_request.as_deref(),
-            Some("https://github.com/example/repo/pull/158")
+            Some("https://github.com/blankPen/Nia/pull/158")
         );
 
         let mut from_output = Evidence::default();
         from_output.observe(&AgentEvent::ToolResult {
             id: "t1".into(),
             is_error: false,
-            output: Some("https://github.com/example/repo/pull/159\n".into()),
+            output: Some("https://github.com/blankPen/Nia/pull/159\n".into()),
             diff: None,
             preview_paths: Vec::new(),
             image_payloads: Vec::new(),
@@ -1126,7 +1367,7 @@ mod tests {
         let result = from_output.into_result(&ticket(), None);
         assert_eq!(
             result.pull_request.as_deref(),
-            Some("https://github.com/example/repo/pull/159")
+            Some("https://github.com/blankPen/Nia/pull/159")
         );
 
         let report = "见 [PR](https://gitlab.com/group/proj/-/merge_requests/42)";
@@ -1189,7 +1430,7 @@ mod tests {
     fn the_ledger_result_keeps_delivery_evidence_already_on_the_ticket() {
         let mut ticket = ticket();
         ticket.result = Some(serde_json::from_value(serde_json::json!({
-            "pullRequest": "https://github.com/example/repo/pull/9",
+            "pullRequest": "https://github.com/blankPen/Nia/pull/9",
             "ciPassed": true,
             "merged": false,
         })).expect("previous result"));
@@ -1199,9 +1440,160 @@ mod tests {
         assert_eq!(result.summary, "新的结论");
         assert_eq!(
             result.pull_request.as_deref(),
-            Some("https://github.com/example/repo/pull/9")
+            Some("https://github.com/blankPen/Nia/pull/9")
         );
         assert!(result.ci_passed);
         assert!(!result.merged);
+    }
+
+    #[test]
+    fn placeholder_pull_request_links_are_ignored_and_drop_their_flags() {
+        let mut evidence = Evidence::default();
+        evidence.text.push_str("PR 链接：https://github.com/example/repo/pull/7");
+        evidence.observe(&AgentEvent::ToolResult {
+            id: "t1".into(),
+            is_error: false,
+            output: Some("https://github.com/example/repo/pull/8\n".into()),
+            diff: None,
+            preview_paths: Vec::new(),
+            image_payloads: Vec::new(),
+            exit_code: Some(0),
+        });
+        let result = evidence.into_result(&ticket(), None);
+        assert_eq!(result.pull_request, None);
+
+        let mut ticket = ticket();
+        ticket.result = Some(serde_json::from_value(serde_json::json!({
+            "pullRequest": "https://github.com/example/repo/pull/7",
+            "ciPassed": true,
+            "merged": true,
+        })).expect("previous result"));
+        let result = Evidence::default().into_result(&ticket, Some("新的结论"));
+        assert_eq!(result.pull_request, None);
+        assert!(!result.ci_passed);
+        assert!(!result.merged);
+    }
+
+    #[test]
+    fn a_manual_worker_turn_backfills_a_real_pull_request() {
+        use nia_bot::{Bot, BotPolicy, CheckoutMode, NewTicket, ProjectBinding};
+        use nia_proto::HarnessId;
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::bot::BotHost::open(dir.path()).unwrap();
+        let store = host.store();
+        let now = chrono::Utc::now();
+        let bot = Bot {
+            id: "bot_1".into(),
+            name: "Desk".into(),
+            folder: "desk".into(),
+            harness: HarnessId::Mock,
+            model: None,
+            home_chat_id: None,
+            policy: BotPolicy::default(),
+            projects: vec![ProjectBinding {
+                space_id: "space_1".into(),
+                alias: "nia".into(),
+                base_branch: "main".into(),
+                checkout: CheckoutMode::Worktree,
+                instructions: String::new(),
+            }],
+            paused: false,
+            avatar: None,
+            device_id: None,
+            created_at: now,
+            updated_at: now,
+        };
+        store.upsert_bot(&bot).unwrap();
+        let new = NewTicket {
+            bot_id: "bot_1".into(),
+            title: "fix".into(),
+            branch_slug: String::new(),
+            brief: "b".into(),
+            done_means: "tests pass".into(),
+            request: "r".into(),
+            project: bot.projects[0].clone(),
+            requester: None,
+            completion_policy: nia_proto::bot::TicketCompletionPolicy::WorkerReport,
+        };
+        let ticket = store.create_ticket(&new).unwrap();
+        store
+            .record_result(
+                &ticket.id,
+                &TicketResult {
+                    summary: "完成".into(),
+                    pull_request: Some("https://github.com/example/repo/pull/7".into()),
+                    merged: true,
+                    ..Default::default()
+                },
+                "worker",
+            )
+            .unwrap();
+        store
+            .set_ticket_dispatch(&ticket.id, "chat-worker", None, 1)
+            .unwrap();
+
+        // The placeholder from the first turn is gone from the ledger.
+        let current = store.ticket(&ticket.id).unwrap().unwrap().result.unwrap();
+        assert_eq!(current.pull_request, None);
+        assert!(!current.merged);
+
+        // A manual continuation creates the real PR; its link backfills.
+        backfill_pull_request(
+            &host,
+            "chat-worker",
+            &AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: Some("PR 已创建：https://github.com/blankPen/Nia/pull/189".into()),
+                error: None,
+                session_id: None,
+            },
+        );
+        let updated = store.ticket(&ticket.id).unwrap().unwrap();
+        let result = updated.result.expect("result");
+        assert_eq!(
+            result.pull_request.as_deref(),
+            Some("https://github.com/blankPen/Nia/pull/189")
+        );
+        assert!(!result.merged);
+        assert!(!result.ci_passed);
+        assert_eq!(
+            store
+                .delivery_record(&ticket.id)
+                .unwrap()
+                .and_then(|record| record.pull_request)
+                .as_deref(),
+            Some("https://github.com/blankPen/Nia/pull/189")
+        );
+
+        // A placeholder in a later manual turn never backfills.
+        let other = store.create_ticket(&new).unwrap();
+        store
+            .record_result(
+                &other.id,
+                &TicketResult {
+                    summary: "完成".into(),
+                    ..Default::default()
+                },
+                "worker",
+            )
+            .unwrap();
+        store
+            .set_ticket_dispatch(&other.id, "chat-worker-2", None, 1)
+            .unwrap();
+        backfill_pull_request(
+            &host,
+            "chat-worker-2",
+            &AgentEvent::ToolResult {
+                id: "t1".into(),
+                is_error: false,
+                output: Some("https://github.com/example/repo/pull/7".into()),
+                diff: None,
+                preview_paths: Vec::new(),
+                image_payloads: Vec::new(),
+                exit_code: Some(0),
+            },
+        );
+        let other = store.ticket(&other.id).unwrap().unwrap();
+        assert_eq!(other.result.unwrap().pull_request, None);
     }
 }

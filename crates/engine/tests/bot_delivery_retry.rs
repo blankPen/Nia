@@ -112,7 +112,7 @@ impl Harness for StageHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        if request.prompt.starts_with("工单：") {
+        if request.prompt.starts_with("Issue：") {
             self.prompts.lock().unwrap().push(request.prompt);
             return Ok(delayed(vec![
                 Ok(AgentEvent::TextDelta {
@@ -126,7 +126,7 @@ impl Harness for StageHarness {
                 }),
             ]));
         }
-        if request.prompt.starts_with("[工单续作] ") {
+        if request.prompt.starts_with("[Issue 续作] ") {
             self.prompts.lock().unwrap().push(request.prompt.clone());
             let path = format!("{}/src/lib.rs", packet_cwd(&request.prompt));
             return Ok(delayed(vec![
@@ -267,7 +267,7 @@ async fn a_before_delivery_failure_continues_in_the_same_worker_and_closes() {
         .record_result(
             &ticket_id,
             &TicketResult {
-                pull_request: Some("https://github.com/example/repo/pull/7".into()),
+                pull_request: Some("https://github.com/blankPen/Nia/pull/7".into()),
                 ..Default::default()
             },
             "provider",
@@ -292,7 +292,7 @@ async fn a_before_delivery_failure_continues_in_the_same_worker_and_closes() {
     assert_eq!(ticket["result"]["changedFiles"], json!(["src/lib.rs"]), "{ticket}");
     assert_eq!(
         ticket["result"]["pullRequest"],
-        "https://github.com/example/repo/pull/7",
+        "https://github.com/blankPen/Nia/pull/7",
         "{ticket}"
     );
     // One failure was recorded before the continuation closed the ticket.
@@ -346,8 +346,8 @@ async fn a_before_delivery_failure_continues_in_the_same_worker_and_closes() {
     // failed evidence and telling it to continue here, not start over.
     let prompts = prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 2, "{prompts:?}");
-    assert!(prompts[0].starts_with("工单："), "{}", prompts[0]);
-    assert!(prompts[1].starts_with("[工单续作] "), "{}", prompts[1]);
+    assert!(prompts[0].starts_with("Issue："), "{}", prompts[0]);
+    assert!(prompts[1].starts_with("[Issue 续作] "), "{}", prompts[1]);
     assert!(prompts[1].contains("missing changed files"), "{}", prompts[1]);
     assert!(prompts[1].contains("不要新开会话、不要新开分支"), "{}", prompts[1]);
     assert!(prompts[1].contains(&worktree_path), "{}", prompts[1]);
