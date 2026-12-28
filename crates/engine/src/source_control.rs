@@ -6,6 +6,7 @@
 #[path = "source_control_review_threads.rs"]
 mod review_threads;
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -146,6 +147,39 @@ pub enum ChangeRequestError {
     Decode,
     #[error("GitHub request failed")]
     CommandFailed,
+}
+
+/// One pull request the background tracker wants fresh provider state for.
+/// `key` is opaque to the provider and returned beside the answer (the engine
+/// uses the ticket id).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrSnapshotRequest {
+    pub key: String,
+    pub owner: String,
+    pub repo: String,
+    pub lookup: PrLookup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrLookup {
+    Number(u64),
+    /// The newest PR whose head branch is this name (used to discover a PR a
+    /// running worker opened without naming it in its result).
+    Branch(String),
+}
+
+/// Provider-neutral snapshot of one pull request, enough to drive delivery
+/// state without another round trip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrSnapshot {
+    pub number: u64,
+    pub url: String,
+    pub state: ChangeRequestState,
+    pub merged: bool,
+    pub head_sha: String,
+    pub review_decision: ChangeRequestReviewDecision,
+    pub mergeable: ChangeRequestMergeability,
+    pub ci: nia_proto::change_request_assessment::CiState,
 }
 
 /// Provider boundary shared by the checkout badge and future source-control views.
@@ -1197,6 +1231,44 @@ impl GitHubCli {
         Some(signals_from(&value, viewer.as_deref()))
     }
 
+    /// Read fresh state for many pull requests in one batched GraphQL request
+    /// (chunked at 50 aliases per call to stay well inside GitHub's limits).
+    /// Missing pull requests are simply absent from the returned map.
+    pub async fn batch_pr_snapshots(
+        &self,
+        requests: &[PrSnapshotRequest],
+    ) -> Result<HashMap<String, PrSnapshot>, ChangeRequestError> {
+        let mut out = HashMap::new();
+        for chunk in requests.chunks(50) {
+            let (query, variables) = build_batch_pr_query(chunk);
+            let output = self
+                .runner
+                .run(ProcessRequest {
+                    args: vec!["api".into(), "graphql".into(), "--input".into(), "-".into()],
+                    stdin: Some(
+                        serde_json::to_vec(&serde_json::json!({
+                            "query": query,
+                            "variables": variables,
+                        }))
+                        .map_err(|_| ChangeRequestError::Decode)?,
+                    ),
+                    ..github_request()
+                })
+                .await
+                .map_err(classify_run_error)?;
+            if !output.success {
+                return Err(classify_github_failure(&output.stderr));
+            }
+            if output.stdout_truncated {
+                return Err(ChangeRequestError::Decode);
+            }
+            let value: serde_json::Value =
+                serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)?;
+            out.extend(parse_batch_pr_response(&value, chunk)?);
+        }
+        Ok(out)
+    }
+
     /// Resolve the remote's default branch through the provider API.
     ///
     /// This deliberately never uses Git remote transport (`git ls-remote`)
@@ -1233,6 +1305,140 @@ impl GitHubCli {
             .map(|reference| reference.name)
             .filter(|name| !name.is_empty())
     }
+}
+
+const PR_SNAPSHOT_FIELDS: &str = "number url state merged headRefOid reviewDecision mergeable statusCheckRollup { state }";
+
+fn valid_graphql_ident(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 100
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Build one GraphQL document with an alias per requested pull request, and
+/// variables (never interpolated values) for owners, repositories and branches.
+fn build_batch_pr_query(requests: &[PrSnapshotRequest]) -> (String, serde_json::Value) {
+    let mut vars = serde_json::Map::new();
+    let mut selections = String::new();
+    for (index, request) in requests.iter().enumerate() {
+        let owner = format!("o{index}");
+        let repo = format!("r{index}");
+        vars.insert(owner.clone(), serde_json::json!(request.owner));
+        vars.insert(repo.clone(), serde_json::json!(request.repo));
+        match &request.lookup {
+            PrLookup::Number(number) => {
+                let num = format!("n{index}");
+                vars.insert(num.clone(), serde_json::json!(number));
+                selections.push_str(&format!(
+                    " p{index}: repository(owner: ${owner}, name: ${repo}) {{ pullRequest(number: ${num}) {{ {PR_SNAPSHOT_FIELDS} }} }}"
+                ));
+            }
+            PrLookup::Branch(branch) => {
+                let br = format!("b{index}");
+                vars.insert(br.clone(), serde_json::json!(branch));
+                selections.push_str(&format!(
+                    " p{index}: repository(owner: ${owner}, name: ${repo}) {{ pullRequests(headRefName: ${br}, first: 1, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ {PR_SNAPSHOT_FIELDS} }} }} }}"
+                ));
+            }
+        }
+    }
+    let mut declarations = Vec::new();
+    for (key, value) in &vars {
+        let ty = if value.is_number() { "Int" } else { "String" };
+        declarations.push(format!("${key}: {ty}!"));
+    }
+    let query = format!(
+        "query({}) {{{}}}",
+        declarations.join(", "),
+        selections
+    );
+    (query, serde_json::Value::Object(vars))
+}
+
+fn parse_pr_snapshot(
+    node: &serde_json::Value,
+    owner: &str,
+    repo: &str,
+) -> Result<PrSnapshot, ChangeRequestError> {
+    if !node.is_object() {
+        return Err(ChangeRequestError::Decode);
+    }
+    let number = node["number"].as_u64().filter(|n| *n > 0).ok_or(ChangeRequestError::Decode)?;
+    let merged = node["merged"].as_bool().unwrap_or(false);
+    let state = match node["state"].as_str().unwrap_or_default() {
+        "OPEN" => ChangeRequestState::Open,
+        "CLOSED" => ChangeRequestState::Closed,
+        "MERGED" => ChangeRequestState::Merged,
+        _ if merged => ChangeRequestState::Merged,
+        _ => return Err(ChangeRequestError::Decode),
+    };
+    let url = node["url"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("https://github.com/{owner}/{repo}/pull/{number}"));
+    let head_sha = node["headRefOid"].as_str().unwrap_or_default().to_owned();
+    let review_decision = match node["reviewDecision"].as_str().unwrap_or_default() {
+        "APPROVED" => ChangeRequestReviewDecision::Approved,
+        "CHANGES_REQUESTED" => ChangeRequestReviewDecision::ChangesRequested,
+        "REVIEW_REQUIRED" => ChangeRequestReviewDecision::ReviewRequired,
+        _ => ChangeRequestReviewDecision::Unknown,
+    };
+    let mergeable = match node["mergeable"].as_str().unwrap_or_default() {
+        "MERGEABLE" => ChangeRequestMergeability::Mergeable,
+        "CONFLICTING" => ChangeRequestMergeability::Conflicting,
+        _ => ChangeRequestMergeability::Unknown,
+    };
+    let ci = match node["statusCheckRollup"].get("state").and_then(|v| v.as_str()) {
+        Some("SUCCESS") => nia_proto::change_request_assessment::CiState::Passed,
+        Some("FAILURE") | Some("ERROR") => nia_proto::change_request_assessment::CiState::Failed,
+        Some("PENDING") | Some("EXPECTED") | Some("REQUESTED") => {
+            nia_proto::change_request_assessment::CiState::Pending
+        }
+        Some("SKIPPED") => nia_proto::change_request_assessment::CiState::Skipped,
+        Some(_) => nia_proto::change_request_assessment::CiState::Unknown,
+        // GitHub returns null when no checks have reported for the commit.
+        None if node.get("statusCheckRollup").is_some_and(|v| v.is_null()) => {
+            nia_proto::change_request_assessment::CiState::NoChecks
+        }
+        None => nia_proto::change_request_assessment::CiState::Unknown,
+    };
+    Ok(PrSnapshot { number, url, state, merged, head_sha, review_decision, mergeable, ci })
+}
+
+fn parse_batch_pr_response(
+    value: &serde_json::Value,
+    requests: &[PrSnapshotRequest],
+) -> Result<HashMap<String, PrSnapshot>, ChangeRequestError> {
+    let data = value.get("data").and_then(|v| v.as_object());
+    let Some(data) = data else {
+        return Err(ChangeRequestError::Decode);
+    };
+    let mut out = HashMap::new();
+    for (index, request) in requests.iter().enumerate() {
+        if !valid_graphql_ident(&request.owner) || !valid_graphql_ident(&request.repo) {
+            return Err(ChangeRequestError::Decode);
+        }
+        let Some(repository) = data.get(&format!("p{index}")) else { continue };
+        let node = match &request.lookup {
+            PrLookup::Number(_) => repository.get("pullRequest").filter(|v| v.is_object()),
+            PrLookup::Branch(_) => repository
+                .get("pullRequests")
+                .and_then(|v| v.get("nodes"))
+                .and_then(|v| v.as_array())
+                .and_then(|nodes| nodes.first())
+                .filter(|v| v.is_object()),
+        };
+        if let Some(node) = node {
+            out.insert(
+                request.key.clone(),
+                parse_pr_snapshot(node, &request.owner, &request.repo)?,
+            );
+        }
+    }
+    Ok(out)
 }
 
 /// Board requests run against GitHub.com without a checkout or interactive prompts.
@@ -4947,4 +5153,61 @@ mod measure {
         let gh: usize = launches.iter().filter(|(w, _)| w.starts_with("gh")).map(|(_, n)| n).sum();
         println!("MEASURE   gh total: {gh} ({:.1}/min); child CPU (gh+git): {:.2}s", gh as f64 / minutes, cpu.as_secs_f64());
     }
+
+    #[test]
+    fn batch_pr_request_builds_variables_and_parses_snapshots() {
+        let requests = vec![
+            PrSnapshotRequest {
+                key: "NIA-1".into(),
+                owner: "blankPen".into(),
+                repo: "Nia".into(),
+                lookup: PrLookup::Number(176),
+            },
+            PrSnapshotRequest {
+                key: "NIA-2".into(),
+                owner: "blankPen".into(),
+                repo: "Nia".into(),
+                lookup: PrLookup::Branch("nia/NIA-2".into()),
+            },
+            PrSnapshotRequest {
+                key: "NIA-3".into(),
+                owner: "blankPen".into(),
+                repo: "Nia".into(),
+                lookup: PrLookup::Number(999999),
+            },
+        ];
+        let (query, variables) = build_batch_pr_query(&requests);
+        assert!(query.contains("p0: repository(owner: $o0, name: $r0)"));
+        assert!(query.contains("pullRequests(headRefName: $b1"));
+        assert_eq!(variables["n0"], serde_json::json!(176));
+        assert_eq!(variables["b1"], serde_json::json!("nia/NIA-2"));
+        let response = serde_json::json!({
+            "data": {
+                "p0": { "pullRequest": {
+                    "number": 176, "url": "https://github.com/blankPen/Nia/pull/176",
+                    "state": "MERGED", "merged": true, "headRefOid": "abc",
+                    "reviewDecision": "APPROVED", "mergeable": "UNKNOWN",
+                    "statusCheckRollup": { "state": "SUCCESS" }
+                } },
+                "p1": { "pullRequests": { "nodes": [{
+                    "number": 177, "url": "https://github.com/blankPen/Nia/pull/177",
+                    "state": "OPEN", "merged": false, "headRefOid": "def",
+                    "reviewDecision": "CHANGES_REQUESTED", "mergeable": "CONFLICTING",
+                    "statusCheckRollup": null
+                }] } },
+                "p2": { "pullRequest": null }
+            }
+        });
+        let snapshots = parse_batch_pr_response(&response, &requests).unwrap();
+        assert_eq!(snapshots.len(), 2);
+        let merged = &snapshots["NIA-1"];
+        assert_eq!(merged.state, ChangeRequestState::Merged);
+        assert_eq!(merged.review_decision, ChangeRequestReviewDecision::Approved);
+        assert_eq!(merged.ci, nia_proto::change_request_assessment::CiState::Passed);
+        let open = &snapshots["NIA-2"];
+        assert_eq!(open.number, 177);
+        assert_eq!(open.mergeable, ChangeRequestMergeability::Conflicting);
+        assert_eq!(open.ci, nia_proto::change_request_assessment::CiState::NoChecks);
+    }
+
 }

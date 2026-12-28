@@ -21,6 +21,7 @@ pub mod lease;
 pub mod memory;
 pub mod native;
 pub mod outbox;
+pub mod pr_tracker;
 pub mod prompt;
 pub mod provider_sources;
 pub mod reporter;

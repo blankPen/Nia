@@ -88,6 +88,20 @@ pub fn apply_after_event(mut record: DeliveryRecord, kind: &str, now: DateTime<U
     record
 }
 
+/// Durable bookkeeping for the engine's background PR tracker: the last
+/// provider answer (or error) and when this ticket is due for another look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrTrackingRecord {
+    pub ticket_id: String,
+    pub pull_request: Option<String>,
+    pub head_sha: Option<String>,
+    pub state: Option<String>,
+    pub last_error: Option<String>,
+    pub failures: u32,
+    pub last_checked_at: DateTime<Utc>,
+    pub next_check_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryEvent {
     pub event_id: String,

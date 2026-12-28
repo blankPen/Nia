@@ -2083,6 +2083,56 @@ impl BotStore {
         Ok(inserted == 1)
     }
 
+    pub fn upsert_pr_tracking(&self, record: &crate::delivery::PrTrackingRecord) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO bot_pr_tracking
+                 (ticket_id, pull_request, head_sha, state, last_error, failures, last_checked_at, next_check_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(ticket_id) DO UPDATE SET pull_request=excluded.pull_request,
+                   head_sha=excluded.head_sha, state=excluded.state, last_error=excluded.last_error,
+                   failures=excluded.failures, last_checked_at=excluded.last_checked_at,
+                   next_check_at=excluded.next_check_at",
+                params![
+                    record.ticket_id,
+                    record.pull_request,
+                    record.head_sha,
+                    record.state,
+                    record.last_error,
+                    record.failures,
+                    record.last_checked_at.timestamp(),
+                    record.next_check_at.timestamp(),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn pr_tracking(&self, ticket_id: &str) -> Result<Option<crate::delivery::PrTrackingRecord>> {
+        self.with(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT ticket_id, pull_request, head_sha, state, last_error, failures,
+                            last_checked_at, next_check_at FROM bot_pr_tracking WHERE ticket_id = ?1",
+                    [ticket_id],
+                    |row| {
+                        Ok(crate::delivery::PrTrackingRecord {
+                            ticket_id: row.get(0)?,
+                            pull_request: row.get(1)?,
+                            head_sha: row.get(2)?,
+                            state: row.get(3)?,
+                            last_error: row.get(4)?,
+                            failures: row.get(5)?,
+                            last_checked_at: timestamp(row.get(6)?),
+                            next_check_at: timestamp(row.get(7)?),
+                        })
+                    },
+                )
+                .optional()?;
+            Ok(row)
+        })
+    }
+
     pub fn add_memory_candidate(&self, candidate: &crate::memory::MemoryCandidate) -> Result<bool> {
         let evidence = serde_json::to_string(&candidate.evidence)
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
@@ -2527,6 +2577,16 @@ fn prepare(conn: &Connection) -> Result<()> {
             kind TEXT NOT NULL,
             summary TEXT NOT NULL,
             received_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS bot_pr_tracking (
+            ticket_id TEXT PRIMARY KEY,
+            pull_request TEXT,
+            head_sha TEXT,
+            state TEXT,
+            last_error TEXT,
+            failures INTEGER NOT NULL DEFAULT 0,
+            last_checked_at INTEGER NOT NULL,
+            next_check_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS bot_worker_snapshots (
             ticket_id TEXT PRIMARY KEY,

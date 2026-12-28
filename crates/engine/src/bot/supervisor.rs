@@ -7,8 +7,6 @@
 use std::time::Duration;
 use std::collections::HashMap;
 use chrono::{Duration as ChronoDuration, Utc};
-use futures::StreamExt;
-use std::hash::{Hash, Hasher};
 
 use tokio_util::sync::CancellationToken;
 
@@ -64,13 +62,12 @@ impl Supervisor {
 
 async fn run(deps: BotDeps, cancel: CancellationToken) {
     let mut nudged_at: HashMap<String, chrono::DateTime<Utc>> = HashMap::new();
-    let mut delivery_watchers: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     start_enabled_channels(&deps).await;
     // Recover and reconcile before accepting the next scheduler pass.
     // This is the restart boundary that prevents duplicate workers.
     super::reconcile::reconcile(&deps);
     restore_watchers(&deps);
-    ensure_delivery_watchers(&deps, &mut delivery_watchers);
+    let pr_tracker = tokio::spawn(super::pr_tracker::run(deps.clone(), cancel.clone()));
     scheduler::dispatch_queued(&deps).await;
     super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
     let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
@@ -100,18 +97,13 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
                 super::reconcile::reconcile(&deps);
                 scheduler::dispatch_queued(&deps).await;
                 monitor_workers(&deps, &mut nudged_at).await;
-                ensure_delivery_watchers(&deps, &mut delivery_watchers);
                 super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
             }
         }
     }
-    // Dropping the handles only detaches the watchers; abort them and await
-    // their cancellation so no task keeps holding `deps` (and `doc_host`)
-    // once shutdown returns.
-    for (_, watcher) in delivery_watchers {
-        watcher.abort();
-        let _ = watcher.await;
-    }
+    // The tracker shares the cancellation token; await it so no task keeps
+    // holding `deps` (and `doc_host`) once shutdown returns.
+    let _ = pr_tracker.await;
 }
 
 async fn start_enabled_channels(deps: &BotDeps) {
@@ -122,111 +114,6 @@ async fn start_enabled_channels(deps: &BotDeps) {
             }
         }
     }
-}
-
-fn ensure_delivery_watchers(
-    deps: &BotDeps,
-    watchers: &mut HashMap<String, tokio::task::JoinHandle<()>>,
-) {
-    let Ok(tickets) = deps.bot.store().all_tickets() else { return; };
-    let active_ids = tickets.iter().filter(|ticket| !ticket.status.is_closed()).map(|ticket| ticket.id.as_str()).collect::<std::collections::HashSet<_>>();
-    watchers.retain(|ticket_id, task| {
-        if !active_ids.contains(ticket_id.as_str()) {
-            task.abort();
-            false
-        } else {
-            !task.is_finished()
-        }
-    });
-    for ticket in tickets.into_iter().filter(|ticket| !ticket.status.is_closed()) {
-        let Some(worktree) = ticket.worktree.clone() else { continue; };
-        if watchers.contains_key(&ticket.id) { continue; }
-        let deps = deps.clone();
-        let ticket_id = ticket.id.clone();
-        watchers.insert(ticket.id, tokio::spawn(async move {
-            let mut stream = match deps.change_requests.watch_for_branch(
-                std::path::Path::new(&worktree.path), Some(&worktree.branch),
-            ).await {
-                Ok(stream) => stream,
-                Err(error) => {
-                    tracing::debug!(target: "nia::bot", %ticket_id, %error, "delivery watcher unavailable");
-                    return;
-                }
-            };
-            while let Some(status) = stream.next().await {
-                let previous = deps.bot.store().delivery_record(&ticket_id).ok().flatten();
-                for event in delivery_events_from_status(previous.clone(), &ticket_id, &status) {
-                    if let Err(error) = super::reconcile::apply_delivery_event(&deps, &event) {
-                        tracing::warn!(target: "nia::bot", %ticket_id, %error, "delivery watcher event failed");
-                    }
-                }
-            }
-        }));
-    }
-}
-
-fn delivery_events_from_status(
-    previous: Option<nia_bot::DeliveryRecord>,
-    ticket_id: &str,
-    status: &nia_proto::CheckoutChangeRequestStatus,
-) -> Vec<nia_bot::DeliveryEvent> {
-    let make_event = |kind: &str, summary: &str, pull_request: Option<String>, source: Option<String>| {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (kind, summary, &pull_request, &source).hash(&mut hasher);
-        nia_bot::DeliveryEvent {
-            event_id: format!("provider:{ticket_id}:{:016x}", hasher.finish()),
-            ticket_id: ticket_id.to_owned(), kind: kind.to_owned(), summary: summary.to_owned(),
-            pull_request, source, received_at: status.updated_at,
-        }
-    };
-    let change = status.change_request.as_ref();
-    match change {
-        None if previous.as_ref().is_some_and(|record| record.pull_request.is_some() && !record.merged) => {
-            vec![make_event("pr_closed", "PR 已关闭但未合并", previous.and_then(|record| record.pull_request), None)]
-        }
-        None => Vec::new(),
-        Some(change) => {
-            if change.state == nia_proto::ChangeRequestState::Merged {
-                vec![make_event("pr_merged", "PR 已合并", Some(change.url.clone()), Some(change.provider.clone()))]
-            } else if change.state == nia_proto::ChangeRequestState::Closed {
-                vec![make_event("pr_closed", "PR 已关闭但未合并", Some(change.url.clone()), Some(change.provider.clone()))]
-            } else {
-                let source = Some(change.provider.clone());
-                let pull_request = Some(change.url.clone());
-                let mut events = Vec::new();
-                if previous.as_ref().and_then(|record| record.pull_request.as_ref()).is_none() {
-                    events.push(make_event("pr_created", "PR 已创建", pull_request.clone(), source.clone()));
-                }
-                if let Some(signals) = change.signals.as_ref() {
-                    if signals.mergeability == nia_proto::ChangeRequestMergeability::Conflicting {
-                        events.push(make_event("conflict", "PR 存在合并冲突", pull_request.clone(), source.clone()));
-                    }
-                    match signals.review_decision {
-                        nia_proto::ChangeRequestReviewDecision::ChangesRequested => events.push(make_event("review_changes_requested", "PR 有 review 修改意见", pull_request.clone(), source.clone())),
-                        nia_proto::ChangeRequestReviewDecision::Approved => events.push(make_event("review_approved", "PR review 已通过", pull_request.clone(), source.clone())),
-                        _ => {}
-                    }
-                    match signals.ci {
-                        nia_proto::change_request_assessment::CiState::Failed => events.push(make_event("ci_failed", "PR CI 失败", pull_request.clone(), source.clone())),
-                        nia_proto::change_request_assessment::CiState::Passed => events.push(make_event("ci_passed", "PR CI 已通过", pull_request, source)),
-                        _ => {}
-                    }
-                }
-                events
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-fn delivery_event_from_status(
-    previous: Option<nia_bot::DeliveryRecord>,
-    ticket_id: &str,
-    status: &nia_proto::CheckoutChangeRequestStatus,
-) -> Option<nia_bot::DeliveryEvent> {
-    delivery_events_from_status(previous, ticket_id, status)
-        .into_iter()
-        .find(|event| event.kind != "pr_created")
 }
 
 async fn monitor_workers(
@@ -268,65 +155,5 @@ fn restore_watchers(deps: &BotDeps) {
             None,
             None,
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nia_proto::{ChangeRequestReviewDecision, ChangeRequestSignals, ChangeRequestState, ChangeRequestSummary};
-
-    fn status(change_request: Option<ChangeRequestSummary>) -> nia_proto::CheckoutChangeRequestStatus {
-        nia_proto::CheckoutChangeRequestStatus {
-            checkout_id: "checkout".into(), device_id: "device".into(), cwd: "/tmp/wt".into(),
-            branch: "nia/NIA-1".into(), change_request, updated_at: Utc::now(),
-        }
-    }
-
-    fn pr(signals: Option<ChangeRequestSignals>, state: ChangeRequestState) -> ChangeRequestSummary {
-        ChangeRequestSummary {
-            provider: "github".into(), number: 7, title: "Bot work".into(),
-            url: "https://github.com/example/repo/pull/7".into(), state,
-            base_ref: "main".into(), head_ref: "nia/NIA-1".into(), signals,
-        }
-    }
-
-    #[test]
-    fn provider_status_becomes_stable_idempotent_delivery_events() {
-        let event = delivery_event_from_status(None, "NIA-1", &status(Some(pr(
-            Some(ChangeRequestSignals { review_decision: ChangeRequestReviewDecision::ChangesRequested, ..Default::default() }),
-            ChangeRequestState::Open,
-        )))).expect("review event");
-        assert_eq!(event.kind, "review_changes_requested");
-        let duplicate = delivery_event_from_status(None, "NIA-1", &status(Some(pr(
-            Some(ChangeRequestSignals { review_decision: ChangeRequestReviewDecision::ChangesRequested, ..Default::default() }),
-            ChangeRequestState::Open,
-        )))).expect("duplicate review event");
-        assert_eq!(event.event_id, duplicate.event_id);
-    }
-
-    #[test]
-    fn a_closed_provider_request_is_reported_when_previous_delivery_exists() {
-        let previous = nia_bot::DeliveryRecord {
-            ticket_id: "NIA-1".into(), stage: nia_bot::DeliveryStage::Delivery,
-            pull_request: Some("https://github.com/example/repo/pull/7".into()),
-            ci_passed: false, review_pending: false, merged: false, updated_at: Utc::now(),
-        };
-        let event = delivery_event_from_status(Some(previous), "NIA-1", &status(None)).expect("closed event");
-        assert_eq!(event.kind, "pr_closed");
-        assert!(event.pull_request.is_some());
-    }
-
-    #[test]
-    fn one_provider_snapshot_emits_all_independent_delivery_facts() {
-        let events = delivery_events_from_status(None, "NIA-1", &status(Some(pr(
-            Some(ChangeRequestSignals {
-                review_decision: ChangeRequestReviewDecision::Approved,
-                ci: nia_proto::change_request_assessment::CiState::Passed,
-                ..Default::default()
-            }),
-            ChangeRequestState::Open,
-        ))));
-        assert_eq!(events.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>(), vec!["pr_created", "review_approved", "ci_passed"]);
     }
 }

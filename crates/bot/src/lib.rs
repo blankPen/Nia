@@ -28,7 +28,7 @@ pub mod store;
 pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelReplyRoute, ChannelUser,
     InboundEvent, OutboxItem, OutboundCard, OutboundChoice, OutboundContent,
     OutboundMessage, ReplyTarget};
-pub use delivery::{DeliveryEvent, DeliveryRecord, DeliveryStage};
+pub use delivery::{DeliveryEvent, DeliveryRecord, DeliveryStage, PrTrackingRecord};
 pub use memory::{MemoryCandidate, MemoryKind, MemoryMeta, MemoryReview, TaskSummaryRecord};
 pub use memory_index::{IndexedMemory, MemoryIndex, RecalledMemory, RecallMeta, RecallOptions, estimate_tokens as estimate_memory_tokens, memory_id, render_recalled, tokenize};
 
