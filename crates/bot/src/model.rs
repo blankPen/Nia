@@ -5,9 +5,10 @@
 //! This module re-exports them and adds the internal types the engine needs.
 
 pub use nia_proto::bot::{
-    Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, ProjectBinding, Ticket,
-    TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef,
-    DEFAULT_MAX_CONCURRENT_TICKETS, MAX_CONCURRENT_TICKETS_LIMIT,
+    Bot, BotPolicy, BotSummary, BotTask, BotTaskStatus, BotTaskSummary, CheckoutMode, InboxItem,
+    Need, NeedKind, ProjectBinding, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult,
+    TicketStatus, TicketSummary, WorktreeRef, DEFAULT_MAX_CONCURRENT_TICKETS,
+    MAX_CONCURRENT_TICKETS_LIMIT,
 };
 
 use chrono::{DateTime, Utc};
@@ -48,4 +49,23 @@ pub struct WorkerSnapshot {
     pub pull_request: Option<String>,
     pub worktree: Option<String>,
     pub branch: Option<String>,
+}
+
+/// A background task the Bot is starting, ready to be stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBotTask {
+    pub bot_id: String,
+    pub title: String,
+    /// The standalone instruction for the background agent.
+    pub prompt: String,
+    /// The person's original words.
+    pub request: String,
+    /// Project alias, when one was chosen.
+    pub project: Option<String>,
+    /// Project space id, when one was chosen.
+    pub space_id: Option<String>,
+    /// Working folder the background agent starts in.
+    pub cwd: String,
+    /// The chat the background agent runs in.
+    pub chat_id: String,
 }

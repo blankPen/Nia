@@ -528,6 +528,101 @@ pub struct Ticket {
     pub archived: bool,
 }
 
+/// Where a background task is in its life.
+///
+/// A background task is not a ticket: it has no project board card, no
+/// worker lease and no completion policy. It is a single chat the Bot starts
+/// on its own and reports back when it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BotTaskStatus {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl BotTaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BotTaskStatus::Running => "running",
+            BotTaskStatus::Done => "done",
+            BotTaskStatus::Failed => "failed",
+            BotTaskStatus::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(BotTaskStatus::Running),
+            "done" => Some(BotTaskStatus::Done),
+            "failed" => Some(BotTaskStatus::Failed),
+            "cancelled" => Some(BotTaskStatus::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub fn is_running(self) -> bool {
+        self == BotTaskStatus::Running
+    }
+
+    pub fn is_closed(self) -> bool {
+        !self.is_running()
+    }
+}
+
+/// A Bot's background task (a subagent-like long task that is not a ticket).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTask {
+    /// `bg-<number>`.
+    pub id: String,
+    pub bot_id: String,
+    pub number: u32,
+    pub title: String,
+    /// The standalone instruction the background agent was given.
+    #[serde(default)]
+    pub prompt: String,
+    /// The person's original words that asked for it.
+    #[serde(default)]
+    pub request: String,
+    /// Project alias when the task was given a project folder to work in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub status: BotTaskStatus,
+    /// The chat the background agent runs in, so the person can open it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// The agent's final conclusion once it finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// The short form the background-tasks tab and the Bot board show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTaskSummary {
+    pub id: String,
+    pub bot_id: String,
+    pub number: u32,
+    pub title: String,
+    pub status: BotTaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// A short excerpt of the result (or the failure reason).
+    #[serde(default)]
+    pub result_summary: String,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// One entry of a ticket's audit trail. Who moved the ticket where, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

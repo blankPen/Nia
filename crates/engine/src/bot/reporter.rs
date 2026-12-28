@@ -114,6 +114,103 @@ pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, rea
     queue_channel_updates(deps, &ticket, &message, "ticket-failure");
 }
 
+/// Tell the Bot main chat (and bound Channels) that a background task ended.
+/// The main chat wakes with a short summary and fetches the full result with
+/// `bot_task_get`; the background task is not a ticket and never touches the
+/// ticket board.
+pub fn report_task(deps: &BotDeps, task: &nia_proto::bot::BotTask) {
+    let store = deps.bot.store();
+    let Ok(Some(bot)) = store.bot(&task.bot_id) else {
+        return;
+    };
+    let message = compose_task_message(task);
+    if let Some(home_chat_id) = bot.home_chat_id.clone()
+        && let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message)
+    {
+        tracing::warn!(target: "nia::bot", task = %task.id, %error, "reporter: cannot reach main chat");
+    }
+    queue_task_channel_updates(deps, &task.bot_id, task, &message);
+}
+
+fn queue_task_channel_updates(
+    deps: &BotDeps,
+    bot_id: &str,
+    task: &nia_proto::bot::BotTask,
+    message: &str,
+) {
+    let store = deps.bot.store();
+    let kind = if task.status == nia_proto::bot::BotTaskStatus::Done {
+        "task-update"
+    } else {
+        "task-failure"
+    };
+    if let Ok(bindings) = store.channel_bindings(bot_id) {
+        for binding in bindings.into_iter().filter(|binding| {
+            if !binding.enabled {
+                return false;
+            }
+            // Completion of a background task is a result, not progress:
+            // it follows the delivery preference for both outcomes.
+            match kind {
+                "task-update" | "task-failure" => binding.notify_delivery,
+                _ => binding.notify_delivery,
+            }
+        }) {
+            let outbound = nia_bot::OutboundMessage {
+                binding_id: binding.id.clone(),
+                channel: binding.channel,
+                target: nia_bot::ReplyTarget {
+                    conversation_id: binding.conversation_id,
+                    message_id: None,
+                    thread_id: None,
+                },
+                text: message.to_owned(),
+                attachments: Vec::new(),
+                content: None,
+                kind: kind.into(),
+                idempotency_key: format!(
+                    "{kind}:{}:{}:{}",
+                    binding.id,
+                    task.id,
+                    task.updated_at.timestamp()
+                ),
+            };
+            if let Err(error) = store.enqueue_outbox(&outbound) {
+                tracing::warn!(target: "nia::bot", task = %task.id, %error, "reporter: cannot enqueue Channel task update");
+            }
+        }
+    }
+}
+
+fn compose_task_message(task: &nia_proto::bot::BotTask) -> String {
+    let status = match task.status {
+        nia_proto::bot::BotTaskStatus::Done => "已完成",
+        nia_proto::bot::BotTaskStatus::Failed => "失败",
+        nia_proto::bot::BotTaskStatus::Cancelled => "已取消",
+        nia_proto::bot::BotTaskStatus::Running => "仍在运行",
+    };
+    let conclusion = task
+        .result
+        .as_deref()
+        .or(task.error.as_deref())
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let brief = match conclusion.map(brief_summary) {
+        Some(brief) if !brief.is_empty() => brief,
+        _ => "后台任务没有留下结论，去它的会话里看".into(),
+    };
+    let mut message = format!(
+        "[后台任务回报] {} · {}\n后台任务{status}。\n简述：{brief}\n完整结果见：bot_task_get {}",
+        task.id, task.title, task.id
+    );
+    if status == "已完成"
+        && brief.contains("需要人")
+    {
+        message.push_str("\n注意：后台任务在结果里写了「需要人」，请转告用户并说明要做什么。");
+    }
+    message
+}
+
 fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, message: &str, kind: &str) {
     let store = deps.bot.store();
     // Channel notifications are durable and idempotent.  The desktop Bot
@@ -281,6 +378,41 @@ mod tests {
         assert!(message.contains("worker 没有留下结论"), "{message}");
         assert!(message.contains("`chat_worker_1`"), "{message}");
         assert!(message.contains("bot_ticket_get NIA-12"), "{message}");
+    }
+
+    #[test]
+    fn a_background_task_notice_stays_short_and_points_at_the_full_result() {
+        let task = nia_proto::bot::BotTask {
+            id: "bg-7".into(),
+            bot_id: "bot_1".into(),
+            number: 7,
+            title: "查一下竞品定价".into(),
+            prompt: "research".into(),
+            request: "帮我查一下".into(),
+            project: None,
+            status: nia_proto::bot::BotTaskStatus::Done,
+            chat_id: Some("chat_task".into()),
+            result: Some(format!("查到了。共三档。{}", "补充细节".repeat(200))),
+            error: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            finished_at: Some(chrono::Utc::now()),
+        };
+        let message = compose_task_message(&task);
+        assert!(message.contains("[后台任务回报] bg-7 · 查一下竞品定价"), "{message}");
+        assert!(message.contains("后台任务已完成。"), "{message}");
+        assert!(message.contains("简述：查到了。共三档。"), "{message}");
+        assert!(message.contains("bot_task_get bg-7"), "{message}");
+        assert!(!message.contains("补充细节"), "{message}");
+        assert!(message.chars().count() < 400, "{message}");
+        let failed = nia_proto::bot::BotTask {
+            status: nia_proto::bot::BotTaskStatus::Failed,
+            error: Some("需要人：没有登录态".into()),
+            ..task.clone()
+        };
+        let message = compose_task_message(&failed);
+        assert!(message.contains("后台任务失败。"), "{message}");
+        assert!(message.contains("需要人：没有登录态"), "{message}");
     }
 
     #[test]

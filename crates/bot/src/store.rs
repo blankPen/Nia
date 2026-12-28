@@ -14,12 +14,13 @@ use std::sync::Mutex;
 use chrono::{DateTime, TimeZone, Utc};
 use nia_proto::agent::{AccessMode, HarnessId, SandboxLevel};
 use nia_proto::bot::{
-    Bot, BotPolicy, CheckoutMode, InboxItem, Need, NeedKind, ProjectBinding, Ticket,
-    TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef,
+    Bot, BotPolicy, BotTask, BotTaskStatus, BotTaskSummary, CheckoutMode, InboxItem, Need, NeedKind,
+    ProjectBinding, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus,
+    TicketSummary, WorktreeRef,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::NewTicket;
+use crate::model::{NewBotTask, NewTicket};
 use crate::state::TransitionError;
 
 #[derive(Debug, thiserror::Error)]
@@ -344,6 +345,141 @@ impl BotStore {
                 |row| row.get(0),
             )?;
             Ok((running as u32, todo as u32))
+        })
+    }
+
+    // ---- Background tasks -------------------------------------------------
+
+    /// Start a background task: assign the next `bg-N` id and record it as
+    /// running together with the chat its agent works in.
+    pub fn create_task(&self, new: &NewBotTask) -> Result<BotTask> {
+        self.with(|conn| {
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let number: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(number), 0) + 1 FROM bot_tasks",
+                [],
+                |row| row.get(0),
+            )?;
+            let id = crate::ids::task_id(number as u32);
+            let now = Utc::now();
+            transaction.execute(
+                "INSERT INTO bot_tasks (id, number, bot_id, title, prompt, request, project,
+                     space_id, cwd, status, chat_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'running', ?10, ?11, ?11)",
+                params![
+                    id,
+                    number,
+                    new.bot_id,
+                    new.title,
+                    new.prompt,
+                    new.request,
+                    new.project,
+                    new.space_id,
+                    new.cwd,
+                    new.chat_id,
+                    now.timestamp(),
+                ],
+            )?;
+            transaction.commit()?;
+            conn.query_row("SELECT * FROM bot_tasks WHERE id = ?1", [&id], read_task_row)
+                .map_err(StoreError::from)
+        })
+    }
+
+    pub fn task(&self, task_id: &str) -> Result<Option<BotTask>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT * FROM bot_tasks WHERE id = ?1",
+                [task_id],
+                read_task_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })
+    }
+
+    /// The background task a chat belongs to, if any.
+    pub fn task_for_chat(&self, chat_id: &str) -> Result<Option<BotTask>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT * FROM bot_tasks WHERE chat_id = ?1 ORDER BY updated_at DESC LIMIT 1",
+                [chat_id],
+                read_task_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })
+    }
+
+    /// Background tasks, newest first; one Bot's or every Bot's when `None`.
+    pub fn tasks(&self, bot_id: Option<&str>) -> Result<Vec<BotTask>> {
+        self.with(|conn| match bot_id {
+            Some(bot_id) => {
+                let mut statement = conn.prepare(
+                    "SELECT * FROM bot_tasks WHERE bot_id = ?1 ORDER BY number DESC",
+                )?;
+                let rows = statement
+                    .query_map([bot_id], read_task_row)?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(rows)
+            }
+            None => {
+                let mut statement = conn.prepare("SELECT * FROM bot_tasks ORDER BY number DESC")?;
+                let rows = statement
+                    .query_map([], read_task_row)?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(rows)
+            }
+        })
+    }
+
+    /// The short rows the UI watch stream and the Bot board read.
+    pub fn task_summaries(&self, bot_id: Option<&str>) -> Result<Vec<BotTaskSummary>> {
+        Ok(self.tasks(bot_id)?.into_iter().map(task_summary).collect())
+    }
+
+    /// Finish a running task with its result or failure reason. A task that
+    /// already ended (cancelled, or finished by another watcher) is returned
+    /// unchanged.
+    pub fn finish_task(
+        &self,
+        task_id: &str,
+        status: BotTaskStatus,
+        result: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<BotTask> {
+        if status.is_running() {
+            return Err(StoreError::Invalid("a finished task needs a terminal status".into()));
+        }
+        self.with(|conn| {
+            let now = Utc::now();
+            let changed = conn.execute(
+                "UPDATE bot_tasks SET status = ?2, result = COALESCE(?3, result),
+                     error = COALESCE(?4, error), updated_at = ?5, finished_at = ?5
+                 WHERE id = ?1 AND status = 'running'",
+                params![task_id, status.as_str(), result, error, now.timestamp()],
+            )?;
+            let _ = changed;
+            conn.query_row("SELECT * FROM bot_tasks WHERE id = ?1", [task_id], read_task_row)
+                .optional()
+                .map_err(StoreError::from)?
+                .ok_or_else(|| StoreError::NoSuchTicket(task_id.to_owned()))
+        })
+    }
+
+    /// Mark a running task cancelled. Idempotent.
+    pub fn cancel_task(&self, task_id: &str) -> Result<BotTask> {
+        self.with(|conn| {
+            let now = Utc::now();
+            conn.execute(
+                "UPDATE bot_tasks SET status = 'cancelled', updated_at = ?2, finished_at = ?2
+                 WHERE id = ?1 AND status = 'running'",
+                params![task_id, now.timestamp()],
+            )?;
+            conn.query_row("SELECT * FROM bot_tasks WHERE id = ?1", [task_id], read_task_row)
+                .optional()
+                .map_err(StoreError::from)?
+                .ok_or_else(|| StoreError::NoSuchTicket(task_id.to_owned()))
         })
     }
 
@@ -2018,6 +2154,26 @@ fn prepare(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_tickets_bot ON tickets(bot_id, status, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_tickets_worker ON tickets(worker_chat_id);
         CREATE INDEX IF NOT EXISTS idx_tickets_number ON tickets(number);
+        CREATE TABLE IF NOT EXISTS bot_tasks (
+            id TEXT PRIMARY KEY,
+            number INTEGER NOT NULL UNIQUE,
+            bot_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            request TEXT NOT NULL DEFAULT '',
+            project TEXT,
+            space_id TEXT,
+            cwd TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL CHECK (status IN ('running','done','failed','cancelled')),
+            chat_id TEXT,
+            result TEXT,
+            error TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            finished_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot ON bot_tasks(bot_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_bot_tasks_chat ON bot_tasks(chat_id);
         CREATE TABLE IF NOT EXISTS ticket_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             ticket_id TEXT NOT NULL,
@@ -2383,6 +2539,53 @@ fn read_bindings(conn: &Connection, bot_id: &str) -> Result<Vec<ProjectBinding>>
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+fn read_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotTask> {
+    Ok(BotTask {
+        id: row.get("id")?,
+        bot_id: row.get("bot_id")?,
+        number: row.get::<_, i64>("number")? as u32,
+        title: row.get("title")?,
+        prompt: row.get("prompt")?,
+        request: row.get("request")?,
+        project: row.get::<_, Option<String>>("project")?.filter(|value| !value.is_empty()),
+        status: BotTaskStatus::from_str_lossy(&row.get::<_, String>("status")?)
+            .unwrap_or(BotTaskStatus::Failed),
+        chat_id: row
+            .get::<_, Option<String>>("chat_id")?
+            .filter(|id| !id.is_empty()),
+        result: row.get("result")?,
+        error: row.get("error")?,
+        created_at: timestamp(row.get("created_at")?),
+        updated_at: timestamp(row.get("updated_at")?),
+        finished_at: row.get::<_, Option<i64>>("finished_at")?.map(timestamp),
+    })
+}
+
+fn task_summary(task: BotTask) -> BotTaskSummary {
+    let source = task
+        .result
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .or(task.error.as_deref())
+        .unwrap_or("");
+    let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut summary: String = flat.chars().take(180).collect();
+    if flat.chars().count() > 180 {
+        summary.push('…');
+    }
+    BotTaskSummary {
+        id: task.id,
+        bot_id: task.bot_id,
+        number: task.number,
+        title: task.title,
+        status: task.status,
+        project: task.project,
+        chat_id: task.chat_id,
+        result_summary: summary,
+        updated_at: task.updated_at,
+    }
 }
 
 fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
@@ -3906,6 +4109,71 @@ mod tests {
         };
         assert!(store.claim_delivery_event(&delivery_event).unwrap());
         assert!(!store.claim_delivery_event(&delivery_event).unwrap());
+    }
+
+    fn new_task(title: &str) -> NewBotTask {
+        NewBotTask {
+            bot_id: "bot_1".into(),
+            title: title.into(),
+            prompt: "research it".into(),
+            request: "please look it up".into(),
+            project: Some("nia".into()),
+            space_id: Some("space_nia".into()),
+            cwd: "/tmp/nia".into(),
+            chat_id: format!("chat_{title}"),
+        }
+    }
+
+    #[test]
+    fn background_tasks_number_finish_and_summarise_without_tickets() {
+        let store = store();
+        let first = store.create_task(&new_task("first")).unwrap();
+        let second = store.create_task(&new_task("second")).unwrap();
+        assert_eq!(first.id, "bg-1");
+        assert_eq!(second.id, "bg-2");
+        assert_eq!(first.status, BotTaskStatus::Running);
+        assert_eq!(store.tasks(Some("bot_1")).unwrap().len(), 2);
+        assert!(store.tasks(Some("other")).unwrap().is_empty());
+        assert_eq!(
+            store.task_for_chat("chat_first").unwrap().unwrap().id,
+            first.id
+        );
+        // A running task can be finished once, and keeps the result.
+        let long = "结论在这里。".repeat(60);
+        let done = store
+            .finish_task(&first.id, BotTaskStatus::Done, Some(&long), None)
+            .unwrap();
+        assert_eq!(done.status, BotTaskStatus::Done);
+        assert_eq!(done.result.as_deref(), Some(long.as_str()));
+        assert!(done.finished_at.is_some());
+        let again = store
+            .finish_task(&first.id, BotTaskStatus::Failed, None, Some("late error"))
+            .unwrap();
+        assert_eq!(again.status, BotTaskStatus::Done);
+        assert!(again.error.is_none());
+        // A cancelled task is not overwritten by a late finish.
+        let cancelled = store.cancel_task(&second.id).unwrap();
+        assert_eq!(cancelled.status, BotTaskStatus::Cancelled);
+        assert_eq!(
+            store.cancel_task(&second.id).unwrap().status,
+            BotTaskStatus::Cancelled
+        );
+        let late = store
+            .finish_task(&second.id, BotTaskStatus::Done, Some("late"), None)
+            .unwrap();
+        assert_eq!(late.status, BotTaskStatus::Cancelled);
+        assert!(store.cancel_task("bg-404").is_err());
+        assert!(store.finish_task("bg-404", BotTaskStatus::Done, None, None).is_err());
+        // Invalid transitions and summaries stay bounded.
+        assert!(store.finish_task("bg-404", BotTaskStatus::Running, None, None).is_err());
+        let summaries = store.task_summaries(Some("bot_1")).unwrap();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].id, "bg-2");
+        let first_summary = summaries.iter().find(|s| s.id == first.id).unwrap();
+        assert!(first_summary.result_summary.ends_with('…'), "{}", first_summary.result_summary);
+        assert!(first_summary.result_summary.chars().count() <= 181);
+        // No ticket rows were created.
+        assert!(store.task_board("bot_1").unwrap().tickets.is_empty());
     }
 
     #[test]

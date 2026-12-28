@@ -68,6 +68,7 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
     // This is the restart boundary that prevents duplicate workers.
     super::reconcile::reconcile(&deps);
     restore_watchers(&deps);
+    super::tasks::restore_watchers(&deps);
     ensure_delivery_watchers(&deps, &mut delivery_watchers);
     scheduler::dispatch_queued(&deps).await;
     // Safety net for auto-rotation missed by a turn-end hook.

@@ -36,13 +36,13 @@ pub use files::{
     soul_template, worker_guide_template,
 };
 pub use ids::{
-    branch_slug, folder_slug, new_bot_id, new_ulid, ticket_id, title_slug, unique_folder_slug,
+    branch_slug, folder_slug, new_bot_id, new_ulid, task_id, ticket_id, title_slug, unique_folder_slug,
 };
 pub use model::{
-    Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,
-    ProjectBinding, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus,
-    TicketSummary, WorktreeRef, WorkerSnapshot, DEFAULT_MAX_CONCURRENT_TICKETS,
-    MAX_CONCURRENT_TICKETS_LIMIT,
+    Bot, BotPolicy, BotSummary, BotTask, BotTaskStatus, BotTaskSummary, CheckoutMode, InboxItem,
+    Need, NeedKind, NewBotTask, NewTicket, ProjectBinding, Ticket, TicketCompletionPolicy,
+    TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef, WorkerSnapshot,
+    DEFAULT_MAX_CONCURRENT_TICKETS, MAX_CONCURRENT_TICKETS_LIMIT,
 };
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
 pub use store::{

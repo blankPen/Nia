@@ -5128,6 +5128,101 @@ impl RpcService for EngineRpc {
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&serde_json::json!(items))
             }
+            methods::WATCH_BOT_TASKS if wants_changes(&params) => Ok(RpcReply::Stream(
+                keyed_changes_stream(self.bot_host()?.watch_tasks(), "id"),
+            )),
+            methods::WATCH_BOT_TASKS => Ok(RpcReply::Stream(watch_stream(
+                self.bot_host()?.watch_tasks(),
+            ))),
+            methods::LIST_BOT_TASKS => {
+                let own = self.bot_caller_id()?;
+                let asked = params
+                    .get("botId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let bot_id = own.or(asked);
+                let tasks = self
+                    .bot_host()?
+                    .store()
+                    .task_summaries(bot_id.as_deref())
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(tasks))
+            }
+            methods::GET_BOT_TASK => {
+                let task_id = bot_str(&params, "taskId")?;
+                let host = self.bot_host()?;
+                let store = host.store();
+                let task = store
+                    .task(&task_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        RpcError::Failed(format!("no such background task: {task_id}"))
+                    })?;
+                self.bot_scope(&task.bot_id)?;
+                RpcReply::value(&serde_json::json!(task))
+            }
+            methods::CREATE_BOT_TASK => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let text = |key: &str| {
+                    params
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                let title = text("title");
+                let instructions = {
+                    let raw = text("instructions");
+                    if raw.trim().is_empty() {
+                        text("prompt")
+                    } else {
+                        raw
+                    }
+                };
+                // Like a ticket, only the actual user turn may authorize a
+                // background task; the model cannot quote history or a notice.
+                let request = if let nia_rpc::Caller::Agent { chat: Some(chat) } =
+                    nia_rpc::caller()
+                {
+                    self.verified_turn(&chat, &text("request"))?.words.clone()
+                } else {
+                    text("request")
+                };
+                let project = params
+                    .get("project")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.trim().is_empty());
+                let task = crate::bot::tasks::start_task(
+                    &deps,
+                    &bot_id,
+                    &title,
+                    &instructions,
+                    &request,
+                    project,
+                )
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(task))
+            }
+            methods::CANCEL_BOT_TASK => {
+                let deps = self.bot_deps()?;
+                let task_id = bot_str(&params, "taskId")?;
+                let task = deps
+                    .bot
+                    .store()
+                    .task(&task_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        RpcError::Failed(format!("no such background task: {task_id}"))
+                    })?;
+                self.bot_scope(&task.bot_id)?;
+                let task = crate::bot::tasks::cancel_task(&deps, &task_id)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(task))
+            }
             methods::GET_TICKET => {
                 let ticket_id = bot_str(&params, "ticketId")?;
                 self.bot_scope_for_ticket(&ticket_id)?;
