@@ -614,6 +614,15 @@ mod tests {
             done_means: String::new(),
             request: String::new(),
             status,
+            control_stage: match status {
+                TicketStatus::Todo => nia_proto::bot::ControlStage::Queued,
+                TicketStatus::Running | TicketStatus::Waiting => nia_proto::bot::ControlStage::Open,
+                TicketStatus::Done | TicketStatus::Cancelled => nia_proto::bot::ControlStage::Closed,
+            },
+            last_seq: 0,
+            result_revision: 0,
+            paused: false,
+            review_pending: false,
             need,
             project: ProjectBinding {
                 space_id: "s".into(),
@@ -649,6 +658,7 @@ mod tests {
                 TicketStatus::Waiting,
                 Some(Need {
                     kind: NeedKind::Input,
+                    source: nia_proto::bot::NeedSource::Session,
                     note: "等确认".into(),
                     question: Some("用哪个仓库？".into()),
                     options: vec![],

@@ -70,6 +70,9 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
                 .into_iter()
                 .find(|ticket| {
                     !tried.contains(&ticket.id)
+                        && ticket.control_stage == nia_proto::bot::ControlStage::Queued
+                        && !ticket.paused
+                        && !crate::bot::binder::worker_is_active(deps, ticket)
                         && (ticket.project.checkout != CheckoutMode::Shared
                             || !busy_projects.contains(&ticket.project.space_id))
                 })

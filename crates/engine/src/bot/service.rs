@@ -311,6 +311,7 @@ pub fn update_ticket(
                     kind: params.kind.unwrap_or_else(|| {
                         updated.need.as_ref().map(|need| need.kind).unwrap_or(NeedKind::Input)
                     }),
+                    source: nia_proto::bot::NeedSource::Policy,
                     note,
                     question: params.question.clone(),
                     options: params.options.clone(),

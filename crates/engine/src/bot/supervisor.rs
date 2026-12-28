@@ -101,6 +101,7 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
                 super::reconcile::reconcile(&deps);
                 scheduler::dispatch_queued(&deps).await;
                 monitor_workers(&deps, &mut nudged_at).await;
+                super::heartbeat::maybe_run(&deps).await;
                 ensure_delivery_watchers(&deps, &mut delivery_watchers);
                 super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
             }
@@ -261,17 +262,40 @@ async fn monitor_workers(
 }
 
 fn restore_watchers(deps: &BotDeps) {
-    let Ok(dispatches) = deps.bot.store().live_dispatches() else { return; };
-    for dispatch in dispatches {
-        let Some(chat_id) = dispatch.worker_chat_id else { continue; };
-        super::watcher::spawn(
-            deps.clone(),
-            dispatch.ticket_id,
-            chat_id,
-            dispatch.attempt_key,
-            None,
-            None,
-        );
+    let mut bound = std::collections::HashSet::new();
+    if let Ok(dispatches) = deps.bot.store().live_dispatches() {
+        for dispatch in dispatches {
+            let Some(chat_id) = dispatch.worker_chat_id else { continue; };
+            bound.insert(dispatch.ticket_id.clone());
+            super::watcher::spawn(
+                deps.clone(),
+                dispatch.ticket_id,
+                chat_id,
+                dispatch.attempt_key,
+                None,
+                None,
+            );
+        }
+    }
+    // Open tickets keep a resident binding even after their lease ended (the
+    // worker finished a turn and the ticket waits on review / a new round).
+    let Ok(tickets) = deps.bot.store().all_tickets() else { return; };
+    for ticket in tickets {
+        if ticket.status.is_closed()
+            || ticket.control_stage != nia_proto::bot::ControlStage::Open
+            || bound.contains(&ticket.id)
+        {
+            continue;
+        }
+        let Some(chat_id) = ticket
+            .worker_chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|chat_id| !chat_id.is_empty())
+        else {
+            continue;
+        };
+        super::watcher::spawn_binder(deps.clone(), ticket.id.clone(), chat_id.to_string());
     }
 }
 

@@ -10,7 +10,9 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{AccessMode, ChatConfig, HarnessId, ReasoningLevel, SandboxLevel};
+use crate::{
+    AccessMode, ChatConfig, ChatIndicator, HarnessId, ReasoningLevel, SandboxLevel, SessionStatus,
+};
 
 /// Default number of tickets a Bot may run at once.
 pub const DEFAULT_MAX_CONCURRENT_TICKETS: u8 = 5;
@@ -91,6 +93,47 @@ impl TicketStatus {
     /// Whether the ticket is finished (either way).
     pub fn is_closed(self) -> bool {
         matches!(self, TicketStatus::Done | TicketStatus::Cancelled)
+    }
+}
+
+/// Where a ticket sits in its lifecycle.
+///
+/// This is the control plane: `queued` waits for a worker, `open` is bound to
+/// a worker session, and `closed` is frozen. The five-way `TicketStatus` is a
+/// derived display projection of this plus the live session fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ControlStage {
+    /// Waiting to be dispatched; no live binding.
+    Queued,
+    /// Bound to a worker session (or one is being created); not closed.
+    Open,
+    /// Done or cancelled; frozen against later session activity.
+    Closed,
+}
+
+impl Default for ControlStage {
+    fn default() -> Self {
+        ControlStage::Queued
+    }
+}
+
+impl ControlStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ControlStage::Queued => "queued",
+            ControlStage::Open => "open",
+            ControlStage::Closed => "closed",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Option<Self> {
+        match value {
+            "queued" => Some(ControlStage::Queued),
+            "open" => Some(ControlStage::Open),
+            "closed" => Some(ControlStage::Closed),
+            _ => None,
+        }
     }
 }
 
@@ -268,12 +311,51 @@ impl NeedKind {
     }
 }
 
+/// Who owns a ticket's current gate. A session gate is the worker asking a
+/// person something; a delivery gate comes from the completion policy and
+/// evidence; a policy gate comes from retries, recovery or a manual stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NeedSource {
+    Session,
+    Delivery,
+    Policy,
+}
+
+impl Default for NeedSource {
+    fn default() -> Self {
+        NeedSource::Session
+    }
+}
+
+impl NeedSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NeedSource::Session => "session",
+            NeedSource::Delivery => "delivery",
+            NeedSource::Policy => "policy",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Option<Self> {
+        match value {
+            "session" => Some(NeedSource::Session),
+            "delivery" => Some(NeedSource::Delivery),
+            "policy" => Some(NeedSource::Policy),
+            _ => None,
+        }
+    }
+}
+
 /// Why a ticket is waiting. A waiting ticket always carries a note: the
 /// "what is it waiting for" line. The question and options are optional.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Need {
     pub kind: NeedKind,
+    /// Who owns this gate (session input/approval, delivery review, policy).
+    #[serde(default)]
+    pub source: NeedSource,
     /// One line saying what it is waiting for.
     pub note: String,
     /// The question to put to the person.
@@ -401,42 +483,6 @@ pub struct BotWorkerConfig {
     pub reasoning: Option<ReasoningLevel>,
 }
 
-/// Issue 事件如何回到主会话与渠道。开工/普通进度默认静默（只更新任务板与
-/// 快照，不唤醒模型）；完成、失败、等待各自由开关决定是否触发事件回合，
-/// 同一 Issue 在合并窗口内的重复同类事件只发一次。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ReportPolicy {
-    /// 开工与普通进度只静默更新任务板，不唤醒前台模型。
-    pub silent_progress: bool,
-    /// Issue 完成时唤醒事件回合。
-    pub wake_on_done: bool,
-    /// Issue 失败时唤醒事件回合。
-    pub wake_on_failure: bool,
-    /// Issue 等待用户决策时唤醒事件回合。
-    pub wake_on_waiting: bool,
-    /// 同一 Issue 重复事件的合并/节流窗口（毫秒）。
-    pub merge_window_ms: u64,
-}
-
-impl ReportPolicy {
-    fn is_default(&self) -> bool {
-        self == &Self::default()
-    }
-}
-
-impl Default for ReportPolicy {
-    fn default() -> Self {
-        Self {
-            silent_progress: true,
-            wake_on_done: true,
-            wake_on_failure: true,
-            wake_on_waiting: true,
-            merge_window_ms: 800,
-        }
-    }
-}
-
 /// A Bot's limits and permissions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -456,6 +502,142 @@ pub struct BotPolicy {
     /// until the person clicks.
     #[serde(default = "default_context_rotate_percent")]
     pub context_rotate_percent: u8,
+    /// Optional LLM heartbeat: periodic whole-board summary and suggestions.
+    #[serde(default)]
+    pub heartbeat: HeartbeatPolicy,
+}
+
+/// Default quiet window between progress reports for the same ticket.
+pub const DEFAULT_PROGRESS_QUIET_MS: u64 = 90_000;
+/// Default heartbeat interval (30 minutes).
+pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 30 * 60 * 1000;
+
+/// Deterministic reporting policy for ticket events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReportPolicy {
+    /// Quiet period between ordinary progress reports per ticket.
+    pub progress_quiet_ms: u64,
+    /// Wake the home chat once when a ticket completes.
+    pub wake_on_done: bool,
+    /// Wake the home chat when a worker fails.
+    pub wake_on_failure: bool,
+    /// Wake the home chat when a worker needs a person.
+    pub wake_on_waiting: bool,
+    /// Compatibility switch: true keeps ordinary progress out of the home
+    /// wake path (board/log only); false allows progress per `progress_quiet_ms`.
+    pub silent_progress: bool,
+    /// Whether bound channels receive ordinary progress updates.
+    pub notify_progress: bool,
+    /// Whether bound channels receive delivery/terminal updates.
+    pub notify_delivery: bool,
+    /// Duplicate-event throttle window for the same ticket (milliseconds).
+    pub merge_window_ms: u64,
+}
+
+impl ReportPolicy {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+impl Default for ReportPolicy {
+    fn default() -> Self {
+        ReportPolicy {
+            progress_quiet_ms: DEFAULT_PROGRESS_QUIET_MS,
+            wake_on_done: true,
+            wake_on_failure: true,
+            wake_on_waiting: true,
+            silent_progress: true,
+            notify_progress: false,
+            notify_delivery: true,
+            merge_window_ms: 800,
+        }
+    }
+}
+
+/// Optional model heartbeat configuration. Hard limits live on the engine;
+/// `HEARTBEAT.md` only informs the prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HeartbeatPolicy {
+    /// Off by default so upgrades never spend tokens without consent.
+    pub enabled: bool,
+    /// Minimum time between two heartbeat turns.
+    pub interval_ms: u64,
+    /// Local hour the quiet window starts (inclusive, 0-23).
+    pub quiet_start_hour: u8,
+    /// Local hour the quiet window ends (exclusive, 0-24).
+    pub quiet_end_hour: u8,
+    /// Model calls allowed per rolling hour.
+    pub max_runs_per_hour: u32,
+    /// Daily token budget for heartbeat turns.
+    pub daily_token_budget: u32,
+    /// Delay after the person's last message in the home chat.
+    pub min_interval_after_user_ms: u64,
+    /// Maximum pending suggestions kept per Bot.
+    pub max_suggestions: u8,
+    /// Days a dismissed/accepted suggestion key is not proposed again.
+    pub suggestion_dedupe_days: u32,
+}
+
+impl Default for HeartbeatPolicy {
+    fn default() -> Self {
+        HeartbeatPolicy {
+            enabled: false,
+            interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
+            quiet_start_hour: 22,
+            quiet_end_hour: 8,
+            max_runs_per_hour: 4,
+            daily_token_budget: 200_000,
+            min_interval_after_user_ms: 300_000,
+            max_suggestions: 3,
+            suggestion_dedupe_days: 7,
+        }
+    }
+}
+
+/// One actionable next step proposed by a heartbeat turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestionAction {
+    /// `open_chat` | `retry_ticket` | `answer_need` | `view_pr` | `custom`.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_id: Option<String>,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<serde_json::Value>,
+}
+
+/// One suggestion submitted by a heartbeat turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatSuggestion {
+    #[serde(default)]
+    pub dedupe_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_id: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub action: SuggestionAction,
+}
+
+/// Structured result a heartbeat turn submits via `bot_heartbeat_submit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatResult {
+    #[serde(default)]
+    pub silent: bool,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub suggestions: Vec<HeartbeatSuggestion>,
 }
 
 fn default_sandbox() -> SandboxLevel {
@@ -470,11 +652,12 @@ impl Default for BotPolicy {
     fn default() -> Self {
         BotPolicy {
             runtime: BotRuntime::default(),
-            report_policy: ReportPolicy::default(),
             max_concurrent_tickets: DEFAULT_MAX_CONCURRENT_TICKETS,
             access: AccessMode::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
             context_rotate_percent: DEFAULT_CONTEXT_ROTATE_PERCENT,
+            report_policy: ReportPolicy::default(),
+            heartbeat: HeartbeatPolicy::default(),
         }
     }
 }
@@ -790,6 +973,22 @@ pub struct Ticket {
     #[serde(default)]
     pub request: String,
     pub status: TicketStatus,
+    /// Control-plane stage; `status` is derived from this plus session facts.
+    #[serde(default)]
+    pub control_stage: ControlStage,
+    /// Applied worker-journal cursor for the session binder.
+    #[serde(default)]
+    pub last_seq: u64,
+    /// Bumped whenever a new result is recorded; used to spot stale reviews.
+    #[serde(default)]
+    pub result_revision: u64,
+    /// Set when a person manually stopped the worker; blocks auto retry.
+    #[serde(default)]
+    pub paused: bool,
+    /// The previous review gate is kept as stale while a new worker turn
+    /// runs; persisted so repeated projections do not lose it.
+    #[serde(default)]
+    pub review_pending: bool,
     /// Set while the ticket is waiting. `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub need: Option<Need>,
@@ -817,6 +1016,48 @@ pub struct Ticket {
     /// still in the ledger. Archiving never changes the status.
     #[serde(default)]
     pub archived: bool,
+}
+
+/// Live worker-session facts shown alongside a ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerView {
+    pub chat_id: String,
+    /// False when the chat no longer exists in the workspace.
+    pub present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_status: Option<SessionStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indicator: Option<ChatIndicator>,
+    #[serde(default)]
+    pub turn_in_flight: bool,
+    #[serde(default)]
+    pub background_work: bool,
+    #[serde(default)]
+    pub queued_input: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_step: Option<String>,
+}
+
+/// The unified derived view the board, RPC and Bot read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketView {
+    pub ticket: Ticket,
+    /// Derived main status (`todo` / `running` / `waiting` / `done` / `cancelled`).
+    pub status: TicketStatus,
+    pub control_stage: ControlStage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need: Option<Need>,
+    /// A previous review gate was superseded because the worker is running again.
+    #[serde(default)]
+    pub review_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<WorkerView>,
+    #[serde(default)]
+    pub result_revision: u64,
 }
 
 /// Where a background task is in its life.

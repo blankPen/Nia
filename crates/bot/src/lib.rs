@@ -21,6 +21,7 @@ pub mod files;
 pub mod ids;
 pub mod model;
 pub mod memory;
+pub mod projection;
 pub mod memory_index;
 pub mod state;
 pub mod store;
@@ -41,11 +42,15 @@ pub use ids::{
     branch_slug, folder_slug, new_bot_id, new_ulid, task_id, ticket_id, title_slug, unique_folder_slug,
 };
 pub use model::{
-    Bot, BotPolicy, BotSummary, BotTask, BotTaskStatus, BotTaskSummary, CheckoutMode, InboxItem,
-    Need, NeedKind, NewBotTask, NewTicket, ProjectBinding, Ticket, TicketCompletionPolicy,
-    TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef, WorkerSnapshot,
-    DEFAULT_MAX_CONCURRENT_TICKETS, MAX_CONCURRENT_TICKETS_LIMIT,
+    Bot, BotPolicy, BotSummary, BotTask, BotTaskStatus, BotTaskSummary, CheckoutMode,
+    ControlStage, HeartbeatPolicy, HeartbeatResult, HeartbeatRun, HeartbeatSuggestion, InboxItem,
+    Need, NeedKind, NeedSource, NewBotTask, NewTicket, ProjectBinding, ReportPolicy,
+    StoredSuggestion, SuggestionAction, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult,
+    TicketStatus, TicketSummary, TicketView, WorkerSnapshot, WorkerView, WorktreeRef,
+    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_PROGRESS_QUIET_MS,
+    MAX_CONCURRENT_TICKETS_LIMIT,
 };
+pub use projection::{SessionFact, TicketProjection, completion_met, project};
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
 pub use store::{
     BotStore, BotWorktree, DispatchLease, Recovery, StoreError, DISPATCH_CLAIMED,

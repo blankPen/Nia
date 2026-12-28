@@ -13,8 +13,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nia_proto::bot::{
-    Need, TICKET_NOTICE_BLOCKED, TICKET_NOTICE_FAILURE, TICKET_NOTICE_PROGRESS,
-    TICKET_NOTICE_RECEIPT, TICKET_NOTICE_WAITING, TicketResult, TicketStatus,
+    Need, NeedSource, ReportPolicy, TICKET_NOTICE_BLOCKED, TICKET_NOTICE_FAILURE,
+    TICKET_NOTICE_PROGRESS, TICKET_NOTICE_RECEIPT, TICKET_NOTICE_WAITING, Ticket, TicketResult,
+    TicketStatus, TicketView,
 };
 
 use crate::bot::BotDeps;
@@ -345,10 +346,26 @@ fn compose_task_message(task: &nia_proto::bot::BotTask) -> String {
 }
 
 fn queue_channel_updates(deps: &BotDeps, ticket: &nia_proto::bot::Ticket, message: &str, kind: &str) {
-    queue_channel_updates_to(deps.bot.store(), ticket, message, kind);
+    queue_channel_updates_inner(deps, ticket, message, kind, None);
 }
 
-fn queue_channel_updates_to(store: &nia_bot::BotStore, ticket: &nia_proto::bot::Ticket, message: &str, kind: &str) {
+fn queue_channel_updates_inner(
+    deps: &BotDeps,
+    ticket: &nia_proto::bot::Ticket,
+    message: &str,
+    kind: &str,
+    report: Option<&ReportPolicy>,
+) {
+    queue_channel_updates_to(deps.bot.store(), ticket, message, kind, report);
+}
+
+fn queue_channel_updates_to(
+    store: &nia_bot::BotStore,
+    ticket: &nia_proto::bot::Ticket,
+    message: &str,
+    kind: &str,
+    report: Option<&ReportPolicy>,
+) {
     // A delivery-failure notice is local diagnostics, never a Channel message:
     // sending it through the Channel would create another failure notice for
     // every attempt the broken Channel rejects.
@@ -362,9 +379,11 @@ fn queue_channel_updates_to(store: &nia_bot::BotStore, ticket: &nia_proto::bot::
         for binding in bindings.into_iter().filter(|binding| {
             if !binding.enabled { return false; }
             match kind {
-                "ticket-update" | "ticket-progress" => binding.notify_progress,
+                "ticket-update" | "ticket-progress" => {
+                    binding.notify_progress && report.is_none_or(|r| r.notify_progress)
+                }
                 "ticket-waiting" => true,
-                _ => binding.notify_delivery,
+                _ => binding.notify_delivery && report.is_none_or(|r| r.notify_delivery),
             }
         }) {
             // Direct bindings have no configured chat id; their target is the
@@ -422,6 +441,171 @@ fn queue_channel_updates_to(store: &nia_bot::BotStore, ticket: &nia_proto::bot::
             }
         }
     }
+}
+
+/// The deterministic report event kinds of phase 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportKind {
+    NeedsUser,
+    ReviewReady,
+    Progress,
+    Completed,
+    Failed,
+}
+
+impl ReportKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReportKind::NeedsUser => "needs_user",
+            ReportKind::ReviewReady => "review_ready",
+            ReportKind::Progress => "progress",
+            ReportKind::Completed => "completed",
+            ReportKind::Failed => "failed",
+        }
+    }
+}
+
+fn stable_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Report a real projected transition. Idempotent per `(ticket, kind, key)`;
+/// a duplicate projection does not wake the main chat or re-enqueue channels.
+pub fn report_transition(
+    deps: &BotDeps,
+    previous: &Ticket,
+    ticket: &Ticket,
+    view: &TicketView,
+    seq: Option<u64>,
+) -> bool {
+    let store = deps.bot.store();
+    let Ok(Some(bot)) = store.bot(&ticket.bot_id) else {
+        return false;
+    };
+    let policy = bot.policy.report_policy.clone();
+    let need = ticket.need.as_ref();
+    let (kind, event_key) = if ticket.status == TicketStatus::Done
+        && previous.status != TicketStatus::Done
+    {
+        (ReportKind::Completed, format!("rev:{}", ticket.result_revision))
+    } else if ticket.status == TicketStatus::Waiting {
+        let new_gate = previous.status != TicketStatus::Waiting
+            || previous.need.as_ref() != need;
+        if !new_gate {
+            return false;
+        }
+        match need {
+            Some(need) if need.source == NeedSource::Delivery => (
+                ReportKind::ReviewReady,
+                format!("rev:{}:delivery", ticket.result_revision),
+            ),
+            Some(need) => (
+                ReportKind::NeedsUser,
+                format!(
+                    "need:{}:{}:{:016x}",
+                    need.kind.as_str(),
+                    need.source.as_str(),
+                    stable_hash(&need.note)
+                ),
+            ),
+            None => return false,
+        }
+    } else if ticket.status == TicketStatus::Running && previous.status != TicketStatus::Running {
+        (
+            ReportKind::Progress,
+            format!(
+                "progress:rev{}:seq{}",
+                ticket.result_revision,
+                seq.unwrap_or(ticket.last_seq)
+            ),
+        )
+    } else {
+        return false;
+    };
+    let now = chrono::Utc::now();
+    if kind == ReportKind::Progress
+        && policy.progress_quiet_ms > 0
+        && let Ok(Some(last)) = store.last_report_at(&ticket.id, "progress")
+        && now.signed_duration_since(last).num_milliseconds() < policy.progress_quiet_ms as i64
+    {
+        // Within the per-ticket quiet window: the board already reflects the
+        // change; do not claim or wake anyone until the quiet period ends.
+        return false;
+    }
+    let Ok(claimed) = store.claim_report(&ticket.id, kind.as_str(), &event_key) else {
+        return false;
+    };
+    if !claimed {
+        return false;
+    }
+    let worker_chat_id = ticket.worker_chat_id.as_deref().unwrap_or_default();
+    let message = match kind {
+        ReportKind::NeedsUser => {
+            let note = need.map(|need| need.note.trim()).unwrap_or("");
+            format!(
+                "[工单等待] {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{note}\n请在 Bot 主会话中回答，或使用工单操作继续。",
+                ticket.id, ticket.title,
+            )
+        }
+        ReportKind::Completed => compose_message(
+            &ticket.id,
+            &ticket.title,
+            true,
+            worker_chat_id,
+            ticket.result.as_ref(),
+            None,
+        ),
+        ReportKind::ReviewReady => compose_message(
+            &ticket.id,
+            &ticket.title,
+            false,
+            worker_chat_id,
+            ticket.result.as_ref(),
+            None,
+        ),
+        ReportKind::Progress => {
+            let step = view
+                .worker
+                .as_ref()
+                .and_then(|worker| worker.current_step.as_deref())
+                .unwrap_or("worker 开始新一轮执行");
+            format!(
+                "[工单进展] {} · {}\nworker 会话 `{worker_chat_id}` 正在执行：{step}",
+                ticket.id, ticket.title
+            )
+        }
+        ReportKind::Failed => String::new(),
+    };
+    let wake = match kind {
+        ReportKind::Completed | ReportKind::ReviewReady => policy.wake_on_done,
+        ReportKind::NeedsUser => policy.wake_on_waiting,
+        ReportKind::Progress => !policy.silent_progress,
+        ReportKind::Failed => policy.wake_on_failure,
+    };
+    if wake && !message.is_empty() {
+        if let Some(home_chat_id) = bot.home_chat_id.clone() {
+            if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
+                tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "reporter: cannot reach main chat");
+            }
+        }
+    }
+    // Channel policy: actionable waits and terminal results follow
+    // notify_delivery; ordinary progress only when explicitly enabled.
+    let channel_kind = match kind {
+        ReportKind::NeedsUser => Some("ticket-waiting"),
+        ReportKind::Completed | ReportKind::ReviewReady => Some("ticket-result"),
+        ReportKind::Progress if !policy.silent_progress && policy.notify_progress => {
+            Some("ticket-update")
+        }
+        _ => None,
+    };
+    if let Some(channel_kind) = channel_kind {
+        queue_channel_updates_inner(deps, ticket, &message, channel_kind, Some(&policy));
+    }
+    true
 }
 
 /// Build the short main-chat / Channel notice: status + one or two
@@ -677,7 +861,7 @@ mod tests {
         let store = nia_bot::BotStore::open_in_memory().unwrap();
         store.upsert_channel_binding(&channel_binding("feishu-group", "oc_group")).unwrap();
         let ticket = ticket(&store, "bot-1");
-        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress");
+        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress", None);
         let due = store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].message.target.conversation_id, "oc_group");
@@ -699,7 +883,7 @@ mod tests {
                 created_at: "2026-12-28T01:00:00+00:00".into(),
             })
             .unwrap();
-        queue_channel_updates_to(&store, &ticket, "[Issue 等待] x", "ticket-waiting");
+        queue_channel_updates_to(&store, &ticket, "[Issue 等待] x", "ticket-waiting", None);
         let due = store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].message.target.conversation_id, "oc_dm_chat");
@@ -713,7 +897,7 @@ mod tests {
         let ticket = ticket(&store, "bot-1");
         // Direct binding with no inbound DM yet: skip instead of sending an
         // empty --chat-id that the Channel rejects.
-        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress");
+        queue_channel_updates_to(&store, &ticket, "[Issue 进展] x", "ticket-progress", None);
         assert!(store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap().is_empty());
 
         // Even once a target exists, a failure notice (by kind or by prefix)
@@ -734,8 +918,9 @@ mod tests {
             &ticket,
             "[Channel 投递失败] ticket-progress 已重试 5 次仍未送达",
             super::super::outbox::DELIVERY_FAILURE_KIND,
+            None,
         );
-        queue_channel_updates_to(&store, &ticket, "[Channel 投递失败] 又一条", "ticket-waiting");
+        queue_channel_updates_to(&store, &ticket, "[Channel 投递失败] 又一条", "ticket-waiting", None);
         assert!(store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap().is_empty());
     }
 }

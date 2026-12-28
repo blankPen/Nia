@@ -28,7 +28,7 @@
 //! * A failure does not end a ticket. It queues it again (`attempt` grows)
 //!   until the attempt limit, and then waits for a person.
 
-use nia_proto::bot::{Need, NeedKind, TicketStatus};
+use nia_proto::bot::{Need, NeedKind, NeedSource, TicketStatus};
 
 /// How many times a ticket may be dispatched before it waits for a person.
 pub const MAX_ATTEMPTS: u8 = 3;
@@ -108,6 +108,7 @@ pub fn after_failure(attempt: u8) -> TicketStatus {
 pub fn review_need(note: impl Into<String>) -> Need {
     Need {
         kind: NeedKind::Review,
+        source: NeedSource::Delivery,
         note: note.into(),
         question: None,
         options: Vec::new(),
@@ -144,6 +145,7 @@ pub fn unblock_need(attempt: u8, detail: &str) -> Need {
     };
     Need {
         kind: NeedKind::Unblock,
+        source: NeedSource::Policy,
         note: format!("It failed {attempt} times and needs a decision: {short}"),
         question: Some(detail.to_string()),
         options: Vec::new(),
@@ -160,6 +162,7 @@ mod tests {
     fn need(kind: NeedKind) -> Need {
         Need {
             kind,
+            source: NeedSource::Session,
             note: "waiting".into(),
             question: None,
             options: Vec::new(),

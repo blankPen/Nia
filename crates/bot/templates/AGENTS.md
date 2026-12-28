@@ -11,6 +11,7 @@
 | `MEMORY.md` | 你记得的事实 —— 一行一条，最新的在最上面。 |
 | `memory/<主题>.md` | 某个主题的细节 —— 一个主题一个文件。 |
 | `AGENTS.md` | 这个文件：工作区的说明。 |
+| `HEARTBEAT.md` | 心跳巡检清单：每隔一段时间汇报进展、风险和建议时要看什么、什么情况保持静默。引擎强制预算与静默边界，文件只是清单。 |
 | `worker.md` | 派给 worker 的工作流程手册：怎么和 Bot 交互、怎么做完交付、PR 要求。派单消息会让 worker 按它工作；你可以按需修改，下一个 Issue 生效。 |
 | `.agents/skills/bot-guide/SKILL.md` | 你有哪些工具、什么时候用。同一份内容也放在 `.claude/skills/bot-guide/SKILL.md`。 |
 | `home/` | 临时文件放这儿。 |

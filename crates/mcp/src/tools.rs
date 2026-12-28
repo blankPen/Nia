@@ -57,6 +57,7 @@ pub const BOT_PROJECT_LIST: &str = "bot_project_list";
 pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
 pub const BOT_TICKET_STEER: &str = "bot_ticket_steer";
 pub const BOT_TICKET_ANSWER: &str = "bot_ticket_answer";
+pub const BOT_HEARTBEAT_SUBMIT: &str = "bot_heartbeat_submit";
 pub const BOT_TASK_START: &str = "bot_task_start";
 pub const BOT_TASK_LIST: &str = "bot_task_list";
 pub const BOT_TASK_GET: &str = "bot_task_get";
@@ -80,6 +81,7 @@ pub fn bot_home_tools() -> &'static [&'static str] {
         BOT_TASK_CANCEL,
         BOT_PROJECT_LIST,
         BOT_MEMORY_REMEMBER,
+        BOT_HEARTBEAT_SUBMIT,
         "get_chat",
         "read_chat",
         SHOW_IMAGE,
@@ -116,6 +118,7 @@ fn is_bot_tool(name: &str) -> bool {
             | BOT_MEMORY_REMEMBER
             | BOT_TICKET_STEER
             | BOT_TICKET_ANSWER
+            | BOT_HEARTBEAT_SUBMIT
             | BOT_TASK_START
             | BOT_TASK_LIST
             | BOT_TASK_GET
@@ -146,17 +149,13 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_UPDATE,
-            description: "Update an existing ticket: move its status, record its result, or edit its text. Status changes and result backfill are the Bot's own call and need no user quote, including on turns without user words (patrol, worker report). Any status may move to any other, including reopening done/cancelled tickets (running resumes the worker, todo re-queues it for the supervisor). When you pass request it must be the current turn's user words verbatim. Supplement queued work in brief; use bot_ticket_steer to send requirements to a worker in any state. Cancellation requires the entire current user message and an unambiguous target. A waiting ticket needs a note. Closing needs evidence meeting completionPolicy. Approval and review answers still belong to the person.",
+            description: "Update an existing ticket only on the current user's instruction. Include their words in request. Supplement queued work in brief, use bot_ticket_steer for an active worker. Leave dispatch and running/waiting state to the engine's projection of the worker session and delivery evidence: running/waiting cannot be set by hand. Cancellation requires the entire current request and an unambiguous target. Closing as done needs evidence meeting completionPolicy and is refused while the worker is still active. Closed tickets stay closed.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string", "description": "`NIA-12`." },
-                    "request": { "type": "string", "description": "Optional verbatim quote of the current turn's user words. Verified when given; cancellation requires the full current user message." },
-                    "status": { "type": "string", "enum": ["todo", "running", "waiting", "done", "cancelled"] },
-                    "note": { "type": "string", "description": "Required for `waiting`: what you need from the person, in one line." },
-                    "question": { "type": "string", "description": "The question itself, when it needs more than a line." },
-                    "options": { "type": "array", "items": { "type": "string" }, "description": "Answers the person can pick." },
-                    "kind": { "type": "string", "enum": ["input", "approval", "review", "unblock"], "description": "Why you are waiting (default input)." },
+                    "request": { "type": "string", "description": "Verbatim current user authorization. Cancellation requires the full message." },
+                    "status": { "type": "string", "enum": ["todo", "done", "cancelled"], "description": "Only these manual transitions are allowed; running/waiting are derived by the engine and rejected if written." },
                     "title": { "type": "string" },
                     "brief": { "type": "string" },
                     "doneMeans": { "type": "string" },
@@ -177,6 +176,41 @@ fn bot_tools() -> Vec<ToolDef> {
                     }
                 },
                 "required": ["ticketId"]
+            }),
+        },
+        ToolDef {
+            name: BOT_HEARTBEAT_SUBMIT,
+            description: "Submit the structured result of the current heartbeat turn. Call once per heartbeat with silent=true when there is nothing worth showing the person. Suggestions are capped, deduplicated, and never authorize opening/cancelling/approving tickets.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "silent": { "type": "boolean", "description": "True when there is no meaningful change to report." },
+                    "summary": { "type": "string", "description": "Short digest for the person; empty when silent." },
+                    "suggestions": {
+                        "type": "array",
+                        "description": "At most 3 actionable suggestions for the person.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "dedupeKey": { "type": "string" },
+                                "ticketId": { "type": "string" },
+                                "title": { "type": "string" },
+                                "reason": { "type": "string" },
+                                "action": {
+                                    "type": "object",
+                                    "properties": {
+                                        "kind": { "type": "string", "enum": ["open_chat", "retry_ticket", "answer_need", "view_pr", "custom"] },
+                                        "ticketId": { "type": "string" },
+                                        "label": { "type": "string" },
+                                        "payload": {}
+                                    }
+                                }
+                            },
+                            "required": ["title", "reason"]
+                        }
+                    }
+                },
+                "required": ["silent", "summary"]
             }),
         },
         ToolDef {
@@ -1549,12 +1583,26 @@ impl Tools {
             // future is already at the edge of the test harness's stack.
             BOT_TICKET_STEER => Box::pin(self.bot_ticket_steer(args)).await,
             BOT_TICKET_ANSWER => Box::pin(self.bot_ticket_answer(args)).await,
+            BOT_HEARTBEAT_SUBMIT => self.bot_heartbeat_submit(args).await,
             BOT_TASK_START => Box::pin(self.bot_task_start(args)).await,
             BOT_TASK_LIST => self.bot_task_list(args).await,
             BOT_TASK_GET => self.bot_task_get(args).await,
             BOT_TASK_CANCEL => self.bot_task_cancel(args).await,
             other => anyhow::bail!("unknown tool: {other}"),
         }
+    }
+
+    async fn bot_heartbeat_submit(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let mut params = json!({ "botId": bot_id });
+        for key in ["silent", "summary", "suggestions"] {
+            if let Some(value) = args.get(key).cloned() {
+                if !value.is_null() {
+                    params[key] = value;
+                }
+            }
+        }
+        self.bot_call(nia_rpc::methods::HEARTBEAT_SUBMIT, params).await
     }
 
     async fn bot_ticket_create(&self, args: Value) -> anyhow::Result<Value> {
@@ -1607,22 +1655,12 @@ impl Tools {
             .ok_or_else(|| anyhow::anyhow!("ticketId is required"))?;
         let mut params = json!({ "ticketId": ticket_id });
         if let Some(status) = args.get("status").and_then(Value::as_str) {
-            params["status"] = json!(status);
-            if status == "waiting" {
-                let note = args
-                    .get("note")
-                    .and_then(Value::as_str)
-                    .filter(|note| !note.trim().is_empty())
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("waiting needs a note: the person sees it in the inbox")
-                    })?;
-                params["need"] = json!({
-                    "kind": args.get("kind").and_then(Value::as_str).unwrap_or("input"),
-                    "note": note,
-                    "question": args.get("question").cloned().unwrap_or(Value::Null),
-                    "options": args.get("options").cloned().unwrap_or_else(|| json!([])),
-                });
+            if matches!(status, "running" | "waiting") {
+                anyhow::bail!(
+                    "status `{status}` is derived by the engine from the worker session and delivery evidence; bots cannot write it by hand"
+                );
             }
+            params["status"] = json!(status);
         }
         // The result may come with `done` (the store writes both in one
         // transaction) or with any other status / on its own as backfill.
@@ -2226,6 +2264,7 @@ impl Tools {
             // test harness's thread stack.
             BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
             | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_TICKET_STEER | BOT_TICKET_ANSWER
+            | BOT_HEARTBEAT_SUBMIT
             | BOT_TASK_START | BOT_TASK_LIST | BOT_TASK_GET | BOT_TASK_CANCEL
                 if self.is_bot() =>
             {
@@ -3866,6 +3905,18 @@ mod tests {
                         "id": params["ticketId"],
                         "status": params.get("status").cloned().unwrap_or(json!("todo")),
                         "result": params.get("result").cloned(),
+                    }))
+                }
+                methods::HEARTBEAT_SUBMIT => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({
+                        "ok": true,
+                        "silent": params["silent"],
+                        "sent": !params["silent"].as_bool().unwrap_or(true),
+                        "suggestions": params.get("suggestions").and_then(Value::as_array).map_or(0, Vec::len),
                     }))
                 }
                 other => return Err(RpcError::UnknownMethod(other.into())),
@@ -6107,6 +6158,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ticket_update_refuses_manual_runtime_states_and_heartbeat_submit_is_structured() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin { chat_id: Some("chat-bot".into()), bot_id: Some("bot_1".into()), ..Default::default() },
+        );
+        let schema = catalog()
+            .into_iter()
+            .find(|def| def.name == BOT_TICKET_UPDATE)
+            .expect("listed");
+        let values = schema.input_schema["properties"]["status"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(!values.iter().any(|value| value == "running" || value == "waiting"));
+        for status in ["running", "waiting"] {
+            let error = tools
+                .call(
+                    BOT_TICKET_UPDATE,
+                    json!({ "ticketId": "NIA-1", "request": "继续", "status": status }),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.contains("derived"), "{error}");
+        }
+        assert!(
+            world.writes.lock().unwrap().is_empty(),
+            "refused status must not reach the engine"
+        );
+
+        let out = tools
+            .call(
+                BOT_HEARTBEAT_SUBMIT,
+                json!({
+                    "silent": false,
+                    "summary": "NIA-1 在等审核",
+                    "suggestions": [{
+                        "dedupeKey": "review:NIA-1",
+                        "ticketId": "NIA-1",
+                        "title": "查看 NIA-1 的 PR",
+                        "reason": "PR 已创建，等待审核",
+                        "action": { "kind": "view_pr", "ticketId": "NIA-1", "label": "打开 PR" }
+                    }]
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["sent"], true);
+        assert_eq!(out["suggestions"], 1);
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes.last().unwrap();
+        assert_eq!(method, methods::HEARTBEAT_SUBMIT);
+        assert_eq!(params["botId"], "bot_1");
+        assert_eq!(params["silent"], false);
+        assert_eq!(params["summary"], "NIA-1 在等审核");
+        assert_eq!(params["suggestions"][0]["dedupeKey"], "review:NIA-1");
+        assert_eq!(params["suggestions"][0]["action"]["kind"], "view_pr");
+    }
+    #[tokio::test]
     async fn a_bot_moves_a_ticket_without_user_words() {
         let world = Arc::new(World::default());
         let tools = tools(
@@ -6192,6 +6302,7 @@ mod tests {
             .unwrap_err();
         assert!(refused.to_string().contains("无法校验本轮用户原话"), "{refused}");
     }
+
 
     #[tokio::test]
     async fn bot_frontdesk_offers_receipts_instead_of_blocking_delegation() {

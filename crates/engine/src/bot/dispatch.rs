@@ -15,7 +15,8 @@ use std::path::Path;
 
 use nia_bot::BotFiles;
 use nia_bot::{DISPATCH_FAILED, DispatchLease};
-use nia_proto::bot::{CheckoutMode, TicketStatus, WorktreeRef};
+use nia_bot::TicketProjection;
+use nia_proto::bot::{CheckoutMode, ControlStage, TicketStatus, WorktreeRef};
 use nia_proto::Ticket;
 
 use crate::EngineError;
@@ -491,14 +492,9 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
     // Out of attempts: the ticket stops retrying and waits on a person. It
     // needs a note — a waiting ticket without one is invisible, because the
     // inbox only lists the ones that carry a need.
-    let mut waiting_need = None;
-    if status == TicketStatus::Waiting {
-        let need = nia_bot::state::unblock_need(attempt, error);
-        store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need.clone()), "auto")?;
-        waiting_need = Some(need);
-    } else {
-        store.set_ticket_status(ticket_id, status, None, "auto")?;
-    }
+    let projection = failure_projection(attempt, status, error);
+    let waiting_need = projection.need.clone();
+    store.apply_projection(ticket_id, &projection, None, "auto", "dispatch-failure")?;
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,
         ticket_id: ticket_id.to_string(),
@@ -533,14 +529,9 @@ pub fn note_worker_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Resu
     let attempt = ticket.attempt.saturating_add(1);
     store.set_ticket_attempt(ticket_id, attempt)?;
     let status = nia_bot::state::after_failure(attempt);
-    let mut waiting_need = None;
-    if status == TicketStatus::Waiting {
-        let need = nia_bot::state::unblock_need(attempt, error);
-        store.set_ticket_status(ticket_id, TicketStatus::Waiting, Some(need.clone()), "auto")?;
-        waiting_need = Some(need);
-    } else {
-        store.set_ticket_status(ticket_id, status, None, "auto")?;
-    }
+    let projection = failure_projection(attempt, status, error);
+    let waiting_need = projection.need.clone();
+    store.apply_projection(ticket_id, &projection, None, "auto", "worker-failure")?;
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,
         ticket_id: ticket_id.to_string(),
@@ -560,9 +551,35 @@ pub fn note_worker_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Resu
     Ok(())
 }
 
+/// The control-plane projection for a failed attempt: back to the queue
+/// while attempts remain, otherwise a policy-owned Unblock gate.
+fn failure_projection(
+    attempt: u8,
+    status: TicketStatus,
+    error: &str,
+) -> TicketProjection {
+    let (status, control_stage, need) = if status == TicketStatus::Waiting {
+        (
+            TicketStatus::Waiting,
+            ControlStage::Open,
+            Some(nia_bot::state::unblock_need(attempt, error)),
+        )
+    } else {
+        (TicketStatus::Todo, ControlStage::Queued, None)
+    };
+    TicketProjection {
+        status,
+        control_stage,
+        need,
+        paused: false,
+        review_pending: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_proto::bot::TicketCompletionPolicy;
 
     fn ticket(number: u32, title: &str) -> Ticket {
         Ticket {
@@ -575,6 +592,11 @@ mod tests {
             done_means: String::new(),
             request: String::new(),
             status: TicketStatus::Todo,
+            control_stage: ControlStage::Queued,
+            last_seq: 0,
+            result_revision: 0,
+            paused: false,
+            review_pending: false,
             need: None,
             project: nia_proto::bot::ProjectBinding {
                 space_id: "space_1".into(),
@@ -590,7 +612,7 @@ mod tests {
             updated_at: chrono::Utc::now(),
             closed_at: None,
             result: None,
-            completion_policy: Default::default(),
+            completion_policy: TicketCompletionPolicy::default(),
             archived: false,
         }
     }

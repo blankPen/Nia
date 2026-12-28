@@ -5,7 +5,7 @@ use std::process::Command;
 
 use chrono::Utc;
 use nia_bot::BotStore;
-use nia_proto::bot::{Need, NeedKind, Ticket, TicketCompletionPolicy, TicketStatus};
+use nia_proto::bot::{NeedKind, Ticket, TicketCompletionPolicy, TicketStatus};
 
 use super::BotDeps;
 
@@ -363,95 +363,38 @@ pub fn apply_delivery_event(
         actor: "delivery".into(),
         data: serde_json::json!({ "eventId": &event.event_id, "kind": &event.kind, "summary": &event.summary, "pullRequest": &event.pull_request, "source": &event.source }),
     })?;
-    let completes_on_event = match ticket.completion_policy {
-        TicketCompletionPolicy::WorkerReport | TicketCompletionPolicy::PullRequestMerged => {
-            event.kind == "pr_merged"
-        }
-        TicketCompletionPolicy::PullRequestCreated => event.kind == "pr_created",
-        TicketCompletionPolicy::CommandPass | TicketCompletionPolicy::HumanReview => false,
-    };
-    let delivery_complete = match ticket.completion_policy {
-        TicketCompletionPolicy::PullRequestCreated => record.pull_request.is_some(),
-        TicketCompletionPolicy::WorkerReport => record.merged,
-        _ => record.can_complete(),
-    };
-    let open_for_delivery =
-        !ticket.status.is_closed() && matches!(ticket.status, TicketStatus::Running | TicketStatus::Waiting);
-    if completes_on_event && delivery_complete && open_for_delivery {
-        if let Err(error) = store.complete_ticket(&ticket.id, &result, "delivery") {
-            tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "delivery: cannot complete ticket");
-        }
-    } else if !ticket.status.is_closed() {
-        let auto_retry = matches!(event.kind.as_str(), "ci_failed" | "review_changes_requested" | "conflict");
-        let active_dispatch = store.live_dispatch(&ticket.id)?.is_some();
-        if auto_retry && !active_dispatch && ticket.status != TicketStatus::Todo {
+    if !ticket.status.is_closed() {
+        let active_session =
+            crate::bot::binder::worker_is_active(deps, &ticket)
+                || deps.bot.store().live_dispatch(&ticket.id)?.is_some();
+        let auto_retry = matches!(
+            event.kind.as_str(),
+            "ci_failed" | "review_changes_requested" | "conflict"
+        );
+        let delivery_complete = if ticket.completion_policy
+            == nia_proto::bot::TicketCompletionPolicy::PullRequestCreated
+        {
+            record.pull_request.is_some()
+        } else {
+            record.can_complete()
+        };
+        let closes = (event.kind == "pr_merged"
+            && ticket.completion_policy
+                == nia_proto::bot::TicketCompletionPolicy::PullRequestMerged
+            || event.kind == "pr_created"
+                && ticket.completion_policy
+                    == nia_proto::bot::TicketCompletionPolicy::PullRequestCreated)
+            && delivery_complete;
+        if auto_retry && !active_session && !closes {
+            // The delivery observation requests another round; fail the
+            // current attempt and let the scheduler continue in the same
+            // worker. A worker that is still executing is never disturbed.
             let _ = crate::bot::dispatch::note_worker_failure(deps, &ticket.id, &event.summary);
-        } else if !active_dispatch && ticket.status != TicketStatus::Todo {
-            // Update the reason on a delivery-owned wait (a review waiting
-            // for the merge, or a closed PR) without moving the ticket.
-            if event.kind == "pr_created"
-                && ticket.status == TicketStatus::Running
-                && matches!(
-                    ticket.completion_policy,
-                    TicketCompletionPolicy::WorkerReport
-                        | TicketCompletionPolicy::PullRequestMerged
-                )
-            {
-                let need =
-                    nia_bot::state::pr_review_need(result.pull_request.as_deref(), false);
-                if let Err(error) =
-                    store.set_ticket_status(&ticket.id, TicketStatus::Waiting, Some(need), "delivery")
-                {
-                    tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "delivery: cannot wait for review");
-                }
-            } else if event.kind == "pr_merged"
-                && ticket.status == TicketStatus::Waiting
-                && ticket.need.as_ref().is_some_and(|need| need.kind == NeedKind::Review)
-            {
-                let need = nia_bot::state::pr_review_need(
-                    result.pull_request.as_deref(),
-                    true,
-                );
-                if let Err(error) = store.update_waiting_need(&ticket.id, need, "delivery") {
-                    tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "delivery: cannot refresh review need");
-                }
-            } else if matches!(
-                event.kind.as_str(),
-                "pr_closed" | "ci_failed" | "review_changes_requested" | "conflict"
-            ) {
-                let kind = if event.kind == "pr_closed" {
-                    NeedKind::External
-                } else {
-                    NeedKind::Review
-                };
-                let need = Need {
-                    kind,
-                    note: event.summary.clone(),
-                    question: None,
-                    options: Vec::new(),
-                    responsible: "owner".into(),
-                    wake_condition: "review decision or supervisor patrol".into(),
-                    expires_at: None,
-                };
-                let updated = if ticket.status == TicketStatus::Waiting {
-                    // Only refresh a wait the delivery pipeline owns; never
-                    // overwrite a worker's question or an approval request.
-                    if ticket
-                        .need
-                        .as_ref()
-                        .is_some_and(|need| matches!(need.kind, NeedKind::Review | NeedKind::External))
-                    {
-                        store.update_waiting_need(&ticket.id, need, "delivery")
-                    } else {
-                        Ok(ticket.clone())
-                    }
-                } else {
-                    store.set_ticket_status(&ticket.id, TicketStatus::Waiting, Some(need), "delivery")
-                };
-                if let Err(error) = updated {
-                    tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "delivery: cannot wait for review");
-                }
-            }
+        } else {
+            // Delivery only updates evidence; the projection decides whether
+            // the ticket closes, stays running (a new worker round is in
+            // flight) or waits on a delivery gate (review / merge / CI).
+            crate::bot::binder::sync_live(deps, &ticket.id, "delivery", "delivery-event");
         }
     }
     deps.bot.notify();

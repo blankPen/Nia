@@ -11,11 +11,13 @@
 //! every device's Bots side by side; the ledger and the folders stay local
 //! to the device that owns the Bot, and so do its tickets and workers.
 
+pub mod binder;
 pub mod dispatch;
 pub mod channel_host;
 pub mod feishu;
 pub mod feishu_webhook;
 pub(crate) mod frontdesk;
+pub mod heartbeat;
 pub mod host;
 pub mod lease;
 pub mod memory;
