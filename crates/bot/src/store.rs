@@ -1189,6 +1189,8 @@ impl BotStore {
         result: &TicketResult,
         actor: &str,
     ) -> Result<Ticket> {
+        let result = result.sanitized();
+        let result = &result;
         self.with(|conn| {
             let transaction = conn.transaction()?;
             write_result(&transaction, ticket_id, result)?;
@@ -1218,6 +1220,8 @@ impl BotStore {
         result: &TicketResult,
         actor: &str,
     ) -> Result<Ticket> {
+        let result = result.sanitized();
+        let result = &result;
         self.with(|conn| {
             let current = conn
                 .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
@@ -2108,10 +2112,12 @@ impl BotStore {
                     .result
                     .as_ref()
                     .and_then(|result| result.pull_request.as_deref())
-                    .map(str::trim)
-                    .filter(|url| !url.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| deliveries.get(&ticket.id).cloned());
+                    .and_then(nia_proto::bot::real_pull_request_url)
+                    .or_else(|| {
+                        deliveries
+                            .get(&ticket.id)
+                            .and_then(|url| nia_proto::bot::real_pull_request_url(url))
+                    });
                 TicketSummary {
                     id: ticket.id,
                     bot_id: ticket.bot_id,
@@ -2437,6 +2443,8 @@ impl BotStore {
     }
 
     pub fn upsert_delivery(&self, record: &crate::delivery::DeliveryRecord) -> Result<()> {
+        let record = sanitize_delivery(record.clone());
+        let record = &record;
         let stage = serde_json::to_value(record.stage.clone())
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
         self.with(|conn| {
@@ -2476,7 +2484,7 @@ impl BotStore {
                     })
                 },
             ).optional()?;
-            Ok(row)
+            Ok(row.map(sanitize_delivery))
         })
     }
 
@@ -3543,20 +3551,39 @@ fn insert_event(conn: &Connection, event: &TicketEvent) -> Result<i64> {
 /// Persist a ticket's result as one JSON column. An empty `result` is refused
 /// by the callers, not here — this writes whatever it is given.
 fn write_result(conn: &Connection, ticket_id: &str, result: &TicketResult) -> Result<()> {
+    let result = result.sanitized();
     conn.execute(
         "UPDATE tickets SET result = ?2 WHERE id = ?1",
         params![
             ticket_id,
-            serde_json::to_string(result).unwrap_or_else(|_| "{}".into()),
+            serde_json::to_string(&result).unwrap_or_else(|_| "{}".into()),
         ],
     )?;
     Ok(())
 }
 
 /// Deserialize a ticket's result column. A `NULL` (or malformed) column is the
-/// same thing as "no result yet".
+/// same thing as "no result yet". Placeholder pull request links recorded by
+/// older builds are dropped on the way out, together with the delivery flags
+/// they carried.
 fn read_result(json: Option<String>) -> Option<TicketResult> {
-    json.and_then(|text| serde_json::from_str(&text).ok())
+    json.and_then(|text| serde_json::from_str::<TicketResult>(&text).ok())
+        .map(|result| result.sanitized())
+}
+
+/// A delivery record whose placeholder PR link (and the merge/CI flags it
+/// carried) is stripped; anything a real URL left behind stays as recorded.
+fn sanitize_delivery(mut record: crate::delivery::DeliveryRecord) -> crate::delivery::DeliveryRecord {
+    if record
+        .pull_request
+        .as_deref()
+        .is_some_and(|url| nia_proto::bot::real_pull_request_url(url).is_none())
+    {
+        record.pull_request = None;
+        record.merged = false;
+        record.ci_passed = false;
+    }
+    record
 }
 
 fn timestamp(seconds: i64) -> DateTime<Utc> {
@@ -4064,13 +4091,13 @@ mod tests {
                 "NIA-1",
                 &TicketResult {
                     summary: "改好了，PR 已创建".into(),
-                    pull_request: Some("https://example/pr/1".into()),
+                    pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
                     ..Default::default()
                 },
                 "worker",
             )
             .unwrap();
-        let need = crate::state::pr_review_need(Some("https://example/pr/1"), false);
+        let need = crate::state::pr_review_need(Some("https://github.com/blankPen/Nia/pull/1"), false);
         let waiting = store
             .set_ticket_status("NIA-1", TicketStatus::Waiting, Some(need.clone()), "worker")
             .unwrap();
@@ -4090,7 +4117,7 @@ mod tests {
                 "NIA-1",
                 &TicketResult {
                     summary: "改好了，PR 已合并".into(),
-                    pull_request: Some("https://example/pr/1".into()),
+                    pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
                     merged: true,
                     ..Default::default()
                 },
@@ -4205,47 +4232,82 @@ mod tests {
     }
 
     #[test]
-    fn ticket_summaries_carry_the_pull_request_link() {
+    fn ticket_summaries_carry_only_real_pull_request_links() {
         let store = store();
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
         store.create_ticket(&ticket("one")).unwrap();
         store.create_ticket(&ticket("two")).unwrap();
+        store.create_ticket(&ticket("three")).unwrap();
         assert_eq!(store.ticket_summaries(None).unwrap()[0].pull_request, None);
 
-        store
+        // A placeholder link is dropped together with the merge/CI flags it
+        // carried, both in the ledger and in the summarized row.
+        let placeholder = store
             .record_result(
                 "NIA-1",
                 &TicketResult {
                     summary: "opened a PR".into(),
                     pull_request: Some("https://github.com/example/repo/pull/7".into()),
+                    merged: true,
+                    ci_passed: true,
                     ..Default::default()
                 },
                 "worker",
             )
             .unwrap();
+        let stored = placeholder.result.expect("result");
+        assert_eq!(stored.pull_request, None);
+        assert!(!stored.merged);
+        assert!(!stored.ci_passed);
         store
             .upsert_delivery(&crate::delivery::DeliveryRecord {
                 ticket_id: "NIA-2".into(),
                 stage: crate::delivery::DeliveryStage::Delivery,
                 pull_request: Some("https://github.com/example/repo/pull/8".into()),
-                ci_passed: false,
+                ci_passed: true,
                 review_pending: false,
-                merged: false,
+                merged: true,
                 updated_at: Utc::now(),
+            })
+            .unwrap();
+        store
+            .record_result(
+                "NIA-3",
+                &TicketResult {
+                    summary: "opened a real PR".into(),
+                    pull_request: Some("https://github.com/blankPen/Nia/pull/190".into()),
+                    ci_passed: true,
+                    merged: false,
+                    ..Default::default()
+                },
+                "worker",
+            )
+            .unwrap();
+
+        // A legacy ledger row written before the validation still reads clean.
+        store
+            .with(|conn| {
+                conn.execute(
+                    "UPDATE tickets SET result = ?1 WHERE id = 'NIA-2'",
+                    [r#"{"summary":"legacy","pullRequest":"https://github.com/example/repo/pull/7","merged":true,"ciPassed":true}"#],
+                )?;
+                Ok(())
             })
             .unwrap();
 
         let rows = store.ticket_summaries(Some("bot_1")).unwrap();
         let by_id: std::collections::HashMap<_, _> =
             rows.into_iter().map(|row| (row.id.clone(), row)).collect();
+        assert_eq!(by_id["NIA-1"].pull_request, None);
+        assert_eq!(by_id["NIA-2"].pull_request, None);
         assert_eq!(
-            by_id["NIA-1"].pull_request.as_deref(),
-            Some("https://github.com/example/repo/pull/7")
+            by_id["NIA-3"].pull_request.as_deref(),
+            Some("https://github.com/blankPen/Nia/pull/190")
         );
-        assert_eq!(
-            by_id["NIA-2"].pull_request.as_deref(),
-            Some("https://github.com/example/repo/pull/8")
-        );
+        let legacy = store.ticket("NIA-2").unwrap().unwrap().result.expect("legacy result");
+        assert_eq!(legacy.pull_request, None);
+        assert!(!legacy.merged);
+        assert!(!legacy.ci_passed);
     }
 
     #[test]
@@ -4616,7 +4678,7 @@ mod tests {
             checks: vec!["scripts/dev.sh affected".into()],
             artifacts: vec!["target/debug".into()],
             commit: Some("abc123def".into()),
-            pull_request: Some("https://example.invalid/nia/pull/1".into()),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
             ci_passed: true,
             merged: true,
         }

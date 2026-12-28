@@ -110,7 +110,7 @@ mod tests {
         let mut record = DeliveryRecord {
             ticket_id: "NIA-1".into(),
             stage: DeliveryStage::Delivery,
-            pull_request: Some("https://example/pr/1".into()),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
             ci_passed: true,
             review_pending: false,
             merged: true,
@@ -134,7 +134,7 @@ mod tests {
         // A merged PR needs no local diff: the change already landed.
         let merged = TicketResult {
             summary: "merged".into(),
-            pull_request: Some("https://example/pr/1".into()),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
             merged: true,
             checks: vec!["cargo test: passed".into()],
             ..Default::default()

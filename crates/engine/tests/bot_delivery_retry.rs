@@ -267,7 +267,7 @@ async fn a_before_delivery_failure_continues_in_the_same_worker_and_closes() {
         .record_result(
             &ticket_id,
             &TicketResult {
-                pull_request: Some("https://github.com/example/repo/pull/7".into()),
+                pull_request: Some("https://github.com/blankPen/Nia/pull/7".into()),
                 ..Default::default()
             },
             "provider",
@@ -292,7 +292,7 @@ async fn a_before_delivery_failure_continues_in_the_same_worker_and_closes() {
     assert_eq!(ticket["result"]["changedFiles"], json!(["src/lib.rs"]), "{ticket}");
     assert_eq!(
         ticket["result"]["pullRequest"],
-        "https://github.com/example/repo/pull/7",
+        "https://github.com/blankPen/Nia/pull/7",
         "{ticket}"
     );
     // One failure was recorded before the continuation closed the ticket.

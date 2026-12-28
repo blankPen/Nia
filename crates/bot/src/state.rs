@@ -293,9 +293,9 @@ mod tests {
 
     #[test]
     fn a_reported_pull_request_waits_for_review_then_closes_on_merge() {
-        let need = pr_review_need(Some("https://github.com/example/repo/pull/7"), false);
+        let need = pr_review_need(Some("https://github.com/blankPen/Nia/pull/7"), false);
         assert_eq!(need.kind, NeedKind::Review);
-        assert!(need.note.contains("https://github.com/example/repo/pull/7"));
+        assert!(need.note.contains("https://github.com/blankPen/Nia/pull/7"));
         assert!(need.note.contains("待审核"), "{}", need.note);
         assert_eq!(
             transition(TicketStatus::Running, &TicketAction::Block(need)),
@@ -305,7 +305,7 @@ mod tests {
             transition(TicketStatus::Waiting, &TicketAction::Finish),
             Ok(TicketStatus::Done)
         );
-        let merged = pr_review_need(Some("https://github.com/example/repo/pull/7"), true);
+        let merged = pr_review_need(Some("https://github.com/blankPen/Nia/pull/7"), true);
         assert_eq!(merged.kind, NeedKind::Review);
         assert!(merged.note.contains("已合并"), "{}", merged.note);
         let fallback = pr_review_need(None, false);

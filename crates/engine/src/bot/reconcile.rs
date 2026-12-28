@@ -149,10 +149,13 @@ fn repo_root_for(deps: &BotDeps, ticket: &Ticket) -> Option<String> {
 /// Whether the local repository proves `pull_request` was merged into the
 /// ticket's base branch.
 pub(crate) fn pr_merged_evidence(deps: &BotDeps, ticket: &Ticket, pull_request: &str) -> bool {
+    if nia_proto::bot::real_pull_request_url(pull_request).is_none() {
+        return false;
+    }
     if ticket
         .result
         .as_ref()
-        .is_some_and(|result| result.merged)
+        .is_some_and(|result| result.sanitized().merged)
     {
         return true;
     }
@@ -322,7 +325,7 @@ pub fn apply_delivery_event(
     let ticket = store
         .ticket(&event.ticket_id)?
         .ok_or_else(|| crate::EngineError::Other(format!("delivery ticket missing: {}", event.ticket_id)))?;
-    let previous = ticket.result.clone().unwrap_or_default();
+    let previous = ticket.result.clone().unwrap_or_default().sanitized();
     let previous_record = store.delivery_record(&ticket.id)?;
     let mut record = nia_bot::DeliveryRecord {
         ticket_id: ticket.id.clone(),
@@ -336,15 +339,16 @@ pub fn apply_delivery_event(
         merged: previous.merged || previous_record.as_ref().is_some_and(|record| record.merged),
         updated_at: event.received_at,
     };
-    if event.pull_request.is_some() {
-        record.pull_request = event.pull_request.clone();
+    if let Some(url) = event
+        .pull_request
+        .as_deref()
+        .and_then(nia_proto::bot::real_pull_request_url)
+    {
+        record.pull_request = Some(url);
     }
     record = nia_bot::delivery::apply_after_event(record, &event.kind, event.received_at);
     let mut result = previous;
-    result.pull_request = record
-        .pull_request
-        .clone()
-        .or_else(|| ticket.result.as_ref().and_then(|r| r.pull_request.clone()));
+    result.pull_request = record.pull_request.clone();
     result.ci_passed = record.ci_passed;
     result.merged = record.merged;
     if !result.is_empty() {
@@ -511,7 +515,7 @@ mod tests {
                 &ticket.id,
                 &TicketResult {
                     summary: "done".into(),
-                    pull_request: Some("https://example/pr/1".into()),
+                    pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
                     ..Default::default()
                 },
                 "worker",
@@ -529,7 +533,7 @@ mod tests {
                 } else {
                     nia_bot::DeliveryStage::Monitoring
                 },
-                pull_request: Some("https://example/pr/1".into()),
+                pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
                 ci_passed,
                 review_pending: false,
                 merged,
@@ -553,7 +557,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .note
-                .contains("https://example/pr/1")
+                .contains("https://github.com/blankPen/Nia/pull/1")
         );
         assert_eq!(store.inbox_items().unwrap().len(), 1);
         // Reconciling again is a no-op.

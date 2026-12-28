@@ -3570,6 +3570,18 @@ impl Inner {
                 event: event.clone(),
             });
         }
+        // A worker chat can be continued by hand after its dispatch watcher
+        // has ended; a real PR link in that turn still belongs on the ticket.
+        if matches!(event, AgentEvent::ToolResult { .. } | AgentEvent::Done { .. }) {
+            let host = self
+                .bot_host
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(host) = host {
+                crate::bot::watcher::backfill_pull_request(&host, chat_id, event);
+            }
+        }
         seq
     }
 
