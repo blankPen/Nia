@@ -3378,6 +3378,15 @@ impl SessionsEngine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         drop(factory);
+        // The turn-end hook closes over `BotDeps` too, for the same reason:
+        // left installed, it is another cycle that keeps the engine alive.
+        let hook = self
+            .inner
+            .bot_turn_end_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(hook);
     }
 
     /// The engine is going down because its account signed out: the turns
