@@ -142,16 +142,33 @@ impl BotTurn {
 }
 
 /// Shared with project selection. Reading names must never probe repositories.
-pub(crate) fn project_pool(bot: &Bot, spaces: &[Space], device: &str) -> Vec<ProjectBinding> {
+///
+/// A binding only counts while its Nia Space still exists: a project deleted
+/// in Nia is not offered to the Bot. `excluded` are projects the person took
+/// out of this Bot's list by hand — hidden until bound again.
+pub(crate) fn project_pool(
+    bot: &Bot,
+    spaces: &[Space],
+    device: &str,
+    excluded: &std::collections::HashSet<String>,
+) -> Vec<ProjectBinding> {
+    let known: std::collections::HashSet<&str> =
+        spaces.iter().map(|space| space.id.as_str()).collect();
     let mut pool = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for project in &bot.projects {
+        if excluded.contains(&project.space_id) || !known.contains(project.space_id.as_str()) {
+            continue;
+        }
         if seen.insert(&project.space_id) {
             pool.push(project.clone());
         }
     }
     for space in spaces {
-        if space.device_id != device || !seen.insert(&space.id) {
+        if space.device_id != device
+            || excluded.contains(&space.id)
+            || !seen.insert(&space.id)
+        {
             continue;
         }
         pool.push(ProjectBinding {
@@ -350,13 +367,24 @@ impl BotHost {
             return turn;
         }
         let workspace = self.workspace.lock().ok().and_then(|slot| slot.clone());
+        let excluded: std::collections::HashSet<String> = self
+            .store()
+            .project_exclusions(&bot.id)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         let projects = match workspace.and_then(|ws| {
             ws.read_spaces()
                 .ok()
-                .map(|spaces| project_pool(&bot, &spaces, ws.device_id()))
+                .map(|spaces| project_pool(&bot, &spaces, ws.device_id(), &excluded))
         }) {
             Some(projects) => projects,
-            None => bot.projects.clone(),
+            None => bot
+                .projects
+                .iter()
+                .filter(|project| !excluded.contains(&project.space_id))
+                .cloned()
+                .collect(),
         };
         wire.push_str(&board(self.store(), &bot, &projects, turn.is_some()));
         if let Some(reminder) = channel_session_reminder(self.store(), chat_id) {

@@ -4262,6 +4262,8 @@
       "project_branch_available": "仓库现有分支：{branches}",
       "project_branch_no_branches": "仓库里没有分支。",
       "project_branch_missing_hint": "改为仓库里存在的分支后才能创建 Issue。",
+      "project_remove": "移除",
+      "project_remove_failed": "项目移除失败",
       "rotate_percent": "换脑提示阈值",
       "rotate_percent_hint": "主会话上下文用到这个比例时提示换到新会话；不会自动切换。",
       "group_channels": "渠道与通知",

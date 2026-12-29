@@ -455,6 +455,177 @@ async fn a_changed_base_branch_is_where_the_new_worktree_starts() {
     assert!(packet.contains("基分支 release"), "{packet}");
 }
 
+#[tokio::test]
+async fn deleting_a_nia_project_removes_it_from_bot_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    repo_with_branch(repo.path(), "master");
+    let docs_repo = tempfile::tempdir().unwrap();
+    repo_with_branch(docs_repo.path(), "main");
+
+    let core = open(dir.path());
+    spaces_and_worktrees(&core, repo.path(), dir.path()).await;
+    core.workspace
+        .create_space(
+            "space-2",
+            &core.device_id,
+            docs_repo.path().to_string_lossy().as_ref(),
+            Some("docs".into()),
+            true,
+        )
+        .unwrap();
+    let person = memory_client(core.rpc_service());
+    let bot: Value = person
+        .call(
+            "CreateBot",
+            json!({
+                "name": "Repo keeper",
+                "soul": "Keeps both repositories tidy.",
+                "harness": "mock",
+                "projects": [
+                    { "spaceId": "space-1", "alias": "repo", "baseBranch": "master", "checkout": "worktree" },
+                    { "spaceId": "space-2", "alias": "docs", "baseBranch": "main", "checkout": "worktree" },
+                ],
+            }),
+        )
+        .await
+        .unwrap();
+    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    assert_eq!(project_rows(&person, &bot_id).await.len(), 2);
+
+    // The person deletes the Nia project the way the app does.
+    let _: Value = person
+        .call("Mutate", json!({ "op": "deleteSpace", "spaceId": "space-1" }))
+        .await
+        .unwrap();
+
+    // It is no longer offered to the Bot, and the stale alias/spaceId
+    // binding is gone from the Bot's own row (and its synced mirror).
+    let rows = project_rows(&person, &bot_id).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["spaceId"].as_str(), Some("space-2"));
+    let fetched: Value = person
+        .call("GetBot", json!({ "botId": bot_id }))
+        .await
+        .unwrap();
+    let bindings = fetched["projects"].as_array().unwrap();
+    assert_eq!(bindings.len(), 1, "{fetched}");
+    assert_eq!(bindings[0]["spaceId"].as_str(), Some("space-2"));
+    let synced = core.workspace.read_synced_bots();
+    let mirrored = synced
+        .iter()
+        .find(|row| row.bot.id == bot_id)
+        .expect("the Bot row is mirrored");
+    assert_eq!(mirrored.bot.projects.len(), 1, "{:?}", mirrored.bot.projects);
+    assert_eq!(mirrored.bot.projects[0].space_id, "space-2");
+
+    // Naming the deleted project no longer resolves.
+    let error = person
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": bot_id,
+                "title": "Tidy the repo",
+                "request": "Tidy the repo",
+                "project": "repo",
+            }),
+        )
+        .await
+        .expect_err("a deleted project is not available");
+    assert!(error.to_string().contains("docs"), "{error}");
+}
+
+#[tokio::test]
+async fn a_bot_project_can_be_removed_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    repo_with_branch(repo.path(), "master");
+    let docs_repo = tempfile::tempdir().unwrap();
+    repo_with_branch(docs_repo.path(), "main");
+
+    let core = open(dir.path());
+    spaces_and_worktrees(&core, repo.path(), dir.path()).await;
+    core.workspace
+        .create_space(
+            "space-2",
+            &core.device_id,
+            docs_repo.path().to_string_lossy().as_ref(),
+            Some("docs".into()),
+            true,
+        )
+        .unwrap();
+    let person = memory_client(core.rpc_service());
+    let bot: Value = person
+        .call(
+            "CreateBot",
+            json!({
+                "name": "Repo keeper",
+                "soul": "Keeps both repositories tidy.",
+                "harness": "mock",
+                "projects": [
+                    { "spaceId": "space-1", "alias": "repo", "baseBranch": "master", "checkout": "worktree" },
+                ],
+            }),
+        )
+        .await
+        .unwrap();
+    let bot_id = bot["id"].as_str().unwrap().to_owned();
+
+    // Remove the bound project: the list and the binding both update.
+    let rows: Value = person
+        .call(
+            "RemoveBotProject",
+            json!({ "botId": bot_id, "spaceId": "space-1" }),
+        )
+        .await
+        .unwrap();
+    let rows = rows.as_array().cloned().unwrap_or_default();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["spaceId"].as_str(), Some("space-2"));
+    let fetched: Value = person
+        .call("GetBot", json!({ "botId": bot_id }))
+        .await
+        .unwrap();
+    assert!(fetched["projects"].as_array().unwrap().is_empty(), "{fetched}");
+    let error = person
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": bot_id,
+                "title": "Tidy the repo",
+                "request": "Tidy the repo",
+                "project": "repo",
+            }),
+        )
+        .await
+        .expect_err("a removed project is not available");
+    assert!(error.to_string().contains("docs"), "{error}");
+
+    // Binding the space again makes it available once more.
+    person
+        .call(
+            "UpdateBot",
+            json!({
+                "botId": bot_id,
+                "projects": [{
+                    "spaceId": "space-1",
+                    "alias": "repo",
+                    "baseBranch": "master",
+                    "checkout": "worktree",
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    let rows = project_rows(&person, &bot_id).await;
+    let repo_row = rows
+        .iter()
+        .find(|row| row["spaceId"].as_str() == Some("space-1"))
+        .unwrap_or_else(|| panic!("space-1 is listed again: {rows:?}"));
+    assert_eq!(repo_row["bound"].as_bool(), Some(true));
+    assert_eq!(repo_row["alias"].as_str(), Some("repo"));
+}
+
 /// 保存渠道时填的默认项目只要在 Bot 能选的项目池里（已绑定的项目或本机可见的
 /// space，和 ListBotProjects 同一份），就不该被拒；不存在的项目仍然拒绝。
 #[tokio::test]

@@ -64,7 +64,14 @@ pub async fn start_task(
     // Bot's own folder, like a subagent with a scratch workspace.
     let device = deps.doc_host.device_id();
     let spaces = deps.workspace.read_spaces().unwrap_or_default();
-    let pool = crate::bot::frontdesk::project_pool(&bot, &spaces, &device);
+    let excluded: std::collections::HashSet<String> = deps
+        .bot
+        .store()
+        .project_exclusions(&bot.id)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let pool = crate::bot::frontdesk::project_pool(&bot, &spaces, &device, &excluded);
     let chosen = match project.map(str::trim).filter(|value| !value.is_empty()) {
         Some(named) => Some(
             pool.iter()

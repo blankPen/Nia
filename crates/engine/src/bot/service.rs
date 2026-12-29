@@ -136,9 +136,21 @@ pub struct MemorySearchRow {
 /// Bot 现在可用哪些项目（绑定 + 本机 Spaces）。
 pub fn projects(deps: &BotDeps, bot: &Bot) -> Vec<ProjectBinding> {
     let ws = deps.workspace.clone();
+    let excluded: std::collections::HashSet<String> = deps
+        .bot
+        .store()
+        .project_exclusions(&bot.id)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     match ws.read_spaces() {
-        Ok(spaces) => project_pool(bot, &spaces, ws.device_id()),
-        Err(_) => bot.projects.clone(),
+        Ok(spaces) => project_pool(bot, &spaces, ws.device_id(), &excluded),
+        Err(_) => bot
+            .projects
+            .iter()
+            .filter(|project| !excluded.contains(&project.space_id))
+            .cloned()
+            .collect(),
     }
 }
 

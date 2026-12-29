@@ -140,6 +140,8 @@ impl BotHost {
         let initial_tickets = workspace.read_synced_bot_tickets();
         let mut rx_bots = workspace.watch_synced_bots();
         let mut rx_tickets = workspace.watch_synced_bot_tickets();
+        let mut rx_spaces = workspace.watch_spaces();
+        let initial_spaces = rx_spaces.borrow_and_update().clone();
         if let Ok(mut remote) = self.remote.lock() {
             *remote = initial;
         }
@@ -149,11 +151,21 @@ impl BotHost {
         if let Ok(mut slot) = self.workspace.lock() {
             *slot = Some(workspace.clone());
         }
+        // Projects deleted while no engine was running (or synced from
+        // another device) must not linger as bindings.
+        self.forget_missing_projects(&initial_spaces);
         self.notify();
         let host = self.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
+                    changed = rx_spaces.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let spaces = rx_spaces.borrow_and_update().clone();
+                        host.forget_missing_projects(&spaces);
+                    }
                     changed = rx_bots.changed() => {
                         if changed.is_err() {
                             break;
@@ -177,6 +189,27 @@ impl BotHost {
                 }
             }
         });
+    }
+
+    /// Drop project bindings (and manual-removal marks) that point at Nia
+    /// Spaces the workspace no longer knows. Called whenever the Space list
+    /// changes, so deleting a Nia project cleans every Bot that referenced it
+    /// and the synced Bot row stops carrying the stale alias/spaceId. Returns
+    /// how many bindings were dropped.
+    pub fn forget_missing_projects(&self, spaces: &[nia_proto::Space]) -> usize {
+        let known: std::collections::HashSet<String> =
+            spaces.iter().map(|space| space.id.clone()).collect();
+        let removed = match self.store.forget_missing_projects(&known) {
+            Ok(removed) => removed,
+            Err(error) => {
+                tracing::warn!(target: "nia::bot", %error, "could not prune deleted projects");
+                0
+            }
+        };
+        if removed > 0 {
+            self.notify();
+        }
+        removed
     }
 
     /// Bot rows synced from other devices.

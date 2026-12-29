@@ -1289,10 +1289,18 @@ impl EngineRpc {
             .workspace
             .read_spaces()
             .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let excluded: std::collections::HashSet<String> = self
+            .bot_host()?
+            .store()
+            .project_exclusions(&bot.id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            .into_iter()
+            .collect();
         Ok(crate::bot::frontdesk::project_pool(
             bot,
             &spaces,
             &self.engine_info.device_id,
+            &excluded,
         ))
     }
 
@@ -2253,6 +2261,13 @@ impl EngineRpc {
             }
             MutateParams::DeleteSpace { space_id } => {
                 let deleted = self.workspace.delete_space(&space_id).map_err(failed)?;
+                // Bots bound to this project lose the binding right away;
+                // their synced rows stop carrying the stale spaceId.
+                if let Ok(spaces) = self.workspace.read_spaces()
+                    && let Ok(host) = self.bot_host()
+                {
+                    host.forget_missing_projects(&spaces);
+                }
                 // Best-effort teardown of live runs we host for the deleted chats
                 // (the doc rows are already tombstoned; a straggler run would only
                 // write into an orphaned session doc).
@@ -4925,6 +4940,35 @@ impl RpcService for EngineRpc {
                     .bot(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                let rows = self.bot_project_rows(&bot).await?;
+                RpcReply::value(&serde_json::json!(rows))
+            }
+            methods::REMOVE_BOT_PROJECT => {
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let space_id = bot_str(&params, "spaceId")?;
+                let host = self.bot_host()?;
+                let store = host.store();
+                let bot = store
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        if host.synced_bot(&bot_id).is_some() {
+                            RpcError::Failed(format!(
+                                "Bot {bot_id} lives on another device and can't be edited here"
+                            ))
+                        } else {
+                            RpcError::Failed(format!("no such bot: {bot_id}"))
+                        }
+                    })?;
+                store
+                    .remove_project(&bot_id, &space_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                host.notify();
+                let bot = store
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .unwrap_or(bot);
                 let rows = self.bot_project_rows(&bot).await?;
                 RpcReply::value(&serde_json::json!(rows))
             }

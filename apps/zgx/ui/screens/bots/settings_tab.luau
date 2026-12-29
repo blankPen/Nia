@@ -525,6 +525,24 @@ local function save_project_branch(row: any)
 	end)
 end
 
+local function remove_project(row: any)
+	if project_saving:peek() or remote:peek() then
+		return
+	end
+	project_saving:set(true)
+	bots.call("RemoveBotProject", { botId = id:get(), spaceId = row.spaceId }):after(function()
+		project_saving:set(false)
+		if editing_project:peek() == row.spaceId then
+			editing_project:set("")
+		end
+		bots.refresh()
+		M.load(id:get())
+	end, function()
+		project_saving:set(false)
+		toast.show { title = ui.t("bots.settings.project_remove_failed"):get(), tone = "danger" }
+	end)
+end
+
 local function project_cell(row: any): Node
 	local function branch_text(): string
 		local base = row.baseBranch or ""
@@ -572,6 +590,17 @@ local function project_cell(row: any): Node
 						local base = row.baseBranch or ""
 						project_draft:set(if base ~= "" then base else (row.detectedBaseBranch or ""))
 						editing_project:set(row.spaceId)
+					end,
+				},
+				ds.IconButton {
+					icon = "close-circle",
+					label = ui.t("bots.settings.project_remove"):get(),
+					tooltip = ui.t("bots.settings.project_remove"):get(),
+					tone = "quiet",
+					size = "sm",
+					disabled = remote,
+					on_click = function()
+						remove_project(row)
 					end,
 				},
 			},

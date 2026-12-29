@@ -16,6 +16,7 @@ local saved_projects = ui.state("fixture_saved_projects", {
 	},
 })
 local saved_channels = ui.state("fixture_saved_channels", {})
+local hidden_projects = ui.state("fixture_hidden_projects", {})
 local saved_native = ui.state("fixture_saved_native", {} :: any)
 local saved_credential = ui.state("fixture_saved_credential", {} :: any)
 local saved_memory = ui.state("fixture_saved_memory", {
@@ -78,8 +79,7 @@ local provider_candidates = {
 		baseUrl = "http://127.0.0.1:3425",
 		hasCredential = false,
 	},
-}
-local fixture_projects = {
+}local fixture_projects = {
 	{
 		spaceId = "space_01",
 		alias = "relay",
@@ -163,27 +163,55 @@ bots.call = function(method: string, params: any?): any
 			end,
 		}
 	end
+	local function list_rows(): { any }
+		local rows = {}
+		local hidden = hidden_projects:get()
+		for _, row in fixture_projects do
+			if not table.find(hidden, row.spaceId) then
+				local copy = {}
+				for k, v in pairs(row) do
+					copy[k] = v
+				end
+				local bound = false
+				for _, binding in saved_projects:get() do
+					if binding.spaceId == row.spaceId then
+						bound = true
+						copy.baseBranch = binding.baseBranch
+						copy.baseBranchValid = table.find(row.branches, binding.baseBranch) ~= nil
+					end
+				end
+				copy.bound = bound
+				table.insert(rows, copy)
+			end
+		end
+		return rows
+	end
 	if method == "ListBotProjects" and params and params.botId == "bot_01" then
 		return {
 			after = function(_self: any, ok: (any) -> (), _err: any)
-				local rows = {}
-				for _, row in fixture_projects do
-					local copy = {}
-					for k, v in pairs(row) do
-						copy[k] = v
-					end
-					local bound = false
-					for _, binding in saved_projects:get() do
-						if binding.spaceId == row.spaceId then
-							bound = true
-							copy.baseBranch = binding.baseBranch
-							copy.baseBranchValid = table.find(row.branches, binding.baseBranch) ~= nil
-						end
-					end
-					copy.bound = bound
-					table.insert(rows, copy)
-				end
-				ok(rows)
+				ok(list_rows())
+			end,
+		}
+	end
+	if method == "RemoveBotProject" and params and params.botId == "bot_01" then
+		local kept = {}
+		for _, binding in saved_projects:get() do
+			if binding.spaceId ~= params.spaceId then
+				table.insert(kept, binding)
+			end
+		end
+		saved_projects:set(kept)
+		local hidden = {}
+		for _, id in hidden_projects:get() do
+			table.insert(hidden, id)
+		end
+		if not table.find(hidden, params.spaceId) then
+			table.insert(hidden, params.spaceId)
+		end
+		hidden_projects:set(hidden)
+		return {
+			after = function(_self: any, ok: (any) -> (), _err: any)
+				ok(list_rows())
 			end,
 		}
 	end

@@ -687,9 +687,28 @@ impl NativeFrontDesk {
 
     fn projects(&self) -> Vec<ProjectBinding> {
         let ws = self.deps.workspace.clone();
+        let excluded: std::collections::HashSet<String> = self
+            .deps
+            .bot
+            .store()
+            .project_exclusions(&self.bot.id)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         match ws.read_spaces() {
-            Ok(spaces) => crate::bot::frontdesk::project_pool(&self.bot, &spaces, ws.device_id()),
-            Err(_) => self.bot.projects.clone(),
+            Ok(spaces) => crate::bot::frontdesk::project_pool(
+                &self.bot,
+                &spaces,
+                ws.device_id(),
+                &excluded,
+            ),
+            Err(_) => self
+                .bot
+                .projects
+                .iter()
+                .filter(|project| !excluded.contains(&project.space_id))
+                .cloned()
+                .collect(),
         }
     }
 
