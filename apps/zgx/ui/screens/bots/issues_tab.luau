@@ -5,12 +5,15 @@
 -- main chat (never on the main page); archiving puts a ticket away without
 -- changing its status or stopping its worker.
 --
--- A person moves a local ticket among 待办, 已完成 and 已取消 by hand, two
--- ways: dragging the row onto a status group (the empty ones show up while
--- a ticket is carried, so every target can be dropped on), or picking from
+-- A person moves a ticket among 待办, 已完成 and 已取消 by hand, two ways:
+-- dragging the row onto a status group (the empty ones show up while a
+-- ticket is carried, so every target can be dropped on), or picking from
 -- the menu that opens on its status mark. 进行中 and 等你决定 belong to the
 -- worker (a running worker, a question waiting on a person), so neither is
--- a hand target; archived and peer tickets stay read-only here.
+-- a hand target; archived tickets stay put. A ticket synced from another
+-- device is edited the same way here: its request names that device as
+-- `targetDeviceId`, so the owning device changes its ledger and the new
+-- row syncs back.
 --
 --   IssuesTab.view(bot_id, open_worker)   the tab's page (a Node)
 --
@@ -136,14 +139,20 @@ local function matches(ticket: bots.TicketSummary, needle: string): boolean
 	return string.find(haystack, needle, 1, true) ~= nil
 end
 
--- Move a local ticket to another status by hand (the engine's
--- SetTicketStatus): the row lands in its new group once the list reads
--- again. A failed move says so and leaves the ticket where it was.
-local function change_status(ticket_id: string, status: string, wanted: string)
+-- Move a ticket to another status by hand (the engine's SetTicketStatus):
+-- the row lands in its new group once the list reads again. A ticket from
+-- another device names that device as `targetDeviceId`, so its engine
+-- forwards the call there and the change syncs back as the new row. A
+-- failed move says so and leaves the ticket where it was.
+local function change_status(ticket_id: string, status: string, wanted: string, device: string?)
 	if not TARGET[wanted] or wanted == status then
 		return
 	end
-	bots.call("SetTicketStatus", { ticketId = ticket_id, status = wanted }):after(function()
+	bots.call("SetTicketStatus", {
+		ticketId = ticket_id,
+		status = wanted,
+		targetDeviceId = device,
+	}):after(function()
 		bots.refresh()
 	end, function()
 		toast.show {
@@ -153,9 +162,9 @@ local function change_status(ticket_id: string, status: string, wanted: string)
 	end)
 end
 
--- Whether a carried ticket can land on `key`'s group: only a local ticket
--- (one this screen drags) and only on a status a person may pick, other
--- than the one it is already in.
+-- Whether a carried ticket can land on `key`'s group: only a ticket this
+-- screen drags and only on a status a person may pick, other than the one
+-- it is already in.
 local function can_drop(key: string, payload: any): boolean
 	if not TARGET[key] or type(payload) ~= "table" then
 		return false
@@ -166,7 +175,11 @@ end
 
 local function archive(ticket: bots.TicketSummary)
 	local want = not (ticket.archived == true)
-	bots.call("ArchiveTicket", { ticketId = ticket.id, archived = want }):after(function()
+	bots.call("ArchiveTicket", {
+		ticketId = ticket.id,
+		archived = want,
+		targetDeviceId = bots.owner_device(ticket),
+	}):after(function()
 		bots.refresh()
 	end, function()
 		toast.show {
@@ -177,7 +190,10 @@ local function archive(ticket: bots.TicketSummary)
 end
 
 local function delete(ticket: bots.TicketSummary)
-	bots.call("DeleteTicket", { ticketId = ticket.id }):after(function()
+	bots.call("DeleteTicket", {
+		ticketId = ticket.id,
+		targetDeviceId = bots.owner_device(ticket),
+	}):after(function()
 		bots.refresh()
 	end, function()
 		toast.show {
@@ -337,7 +353,7 @@ local function pr_chip(ticket: bots.TicketSummary, url: string, label: string): 
 	}
 end
 
--- A local ticket's status mark, as the button that opens the status menu:
+-- A ticket's status mark, as the button that opens the status menu:
 -- the states a person may pick (the ticket's own is left out), each named
 -- as its group is.
 local function status_menu(ticket: bots.TicketSummary, group: any): Node
@@ -362,7 +378,7 @@ local function status_menu(ticket: bots.TicketSummary, group: any): Node
 			-- (The panel writes its pick to the shared state; only this row's
 			-- move matters, so clear it before the next menu opens.)
 			status_pick:set("")
-			change_status(ticket.id, ticket.status, value)
+			change_status(ticket.id, ticket.status, value, bots.owner_device(ticket))
 		end,
 		trigger = function(menu: any): Node
 			return ui.button {
@@ -392,20 +408,17 @@ local function status_menu(ticket: bots.TicketSummary, group: any): Node
 	}
 end
 
-local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) -> (), bot_remote: boolean): Node
+local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) -> ()): Node
 	local group = GROUP[if ticket.archived then "archived" else (ticket.status or "todo")] or GROUP.todo
 	local archived = ticket.archived == true
-	-- (Read-only here when the ticket came from another device, or when its
-	-- Bot lives there: the ledger and worker are on that device.)
-	local remote = bots.is_remote_ticket(ticket) or bot_remote
 	local action_label = if archived then ui.t("bots.issues.restore"):get() else ui.t("bots.issues.archive"):get()
 	local code = bots.code(ticket)
 	local title = `{code} · {ticket.title}`
 	local shown = meta_of(ticket)
 	local pr_url, pr_label = pr_of(ticket)
-	-- A local, unarchived row is carried by the pointer to a status group;
-	-- archived and peer rows stay put (read-only for status).
-	local draggable = not archived and not remote
+	-- An unarchived row is carried by the pointer to a status group; archived
+	-- rows stay put.
+	local draggable = not archived
 	local on_drag: (() -> any)? = nil
 	local drag_preview: ((any) -> Node)? = nil
 	local on_drag_end: ((any, boolean) -> ())? = nil
@@ -413,7 +426,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 		on_drag = function(): any
 			drop_over:set("")
 			dragging:set(ticket.id)
-			return { bot_issue = ticket.id, status = ticket.status }
+			return { bot_issue = ticket.id, status = ticket.status, device = bots.owner_device(ticket) }
 		end
 		drag_preview = function(_payload: any): Node
 			return ui.row {
@@ -508,33 +521,31 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 					color = "$text.tertiary",
 				}
 				else nil,
-			-- (A peer's ticket is read-only here: its ledger and worker live on
-			-- the owning device, so the actions sit only on this device's rows.)
-			if remote
-				then nil
-				else ui.row {
-					shrink = 0,
-					items = "center",
-					gap = "$space.1",
-					ds.IconButton {
-						label = action_label,
-						icon = if archived then "archive-up-minimalistic" else "archive-minimalistic",
-						size = "sm",
-						tone = "quiet",
-						on_click = function()
-							archive(ticket)
-						end,
-					},
-					ds.IconButton {
-						label = ui.t("bots.issues.delete"):get(),
-						icon = "trash-bin-minimalistic",
-						size = "sm",
-						tone = "danger",
-						on_click = function()
-							delete(ticket)
-						end,
-					},
+			-- (Archive and delete act on the ticket's own ledger: a ticket
+			-- synced from another device forwards there, naming that device.)
+			ui.row {
+				shrink = 0,
+				items = "center",
+				gap = "$space.1",
+				ds.IconButton {
+					label = action_label,
+					icon = if archived then "archive-up-minimalistic" else "archive-minimalistic",
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						archive(ticket)
+					end,
 				},
+				ds.IconButton {
+					label = ui.t("bots.issues.delete"):get(),
+					icon = "trash-bin-minimalistic",
+					size = "sm",
+					tone = "danger",
+					on_click = function()
+						delete(ticket)
+					end,
+				},
+			},
 		},
 	}
 end
@@ -610,10 +621,10 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 		-- (Read here so the groups follow a drag: while one is carried, the
 		-- empty target groups show up to be dropped on.)
 		local carrying = dragging:get() ~= ""
-		-- (Read the Bot list here too, so the rows follow it: a ticket of a
-		-- Bot that lives on another device is read-only even without a
-		-- deviceId on its own row.)
-		local bot_remote = bots.is_remote(bots.bot(bot_id))
+		-- (Read the Bot list here too, so the rows follow it: a ticket whose
+		-- row carries no deviceId of its own still finds the device its Bot
+		-- lives on through bots.owner_device.)
+		local _bots = bots.bots:get()
 		local by: { [string]: { bots.TicketSummary } } = {}
 		for _, g in GROUPS do
 			by[g.key] = {}
@@ -650,7 +661,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 				return aa > bb
 			end)
 			if #list > 0 or (carrying and TARGET[g.key]) then
-				table.insert(out, { key = g.key, items = list, id_w = id_w, bot_remote = bot_remote })
+				table.insert(out, { key = g.key, items = list, id_w = id_w })
 			end
 		end
 		return out
@@ -825,7 +836,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 				ui.each(groups, function(group: any): Node
 					local rows: { Node } = {}
 					for _, ticket in group.items do
-						table.insert(rows, row(ticket, group.id_w, open_worker, group.bot_remote == true))
+						table.insert(rows, row(ticket, group.id_w, open_worker))
 					end
 					return ui.column {
 						id = `bots-issues-drop-{group.key}`,
@@ -848,7 +859,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 							drop_over:set("")
 							dragging:set("")
 							if can_drop(group.key, payload) then
-								change_status(payload.bot_issue, payload.status, group.key)
+								change_status(payload.bot_issue, payload.status, group.key, payload.device)
 							end
 						end,
 						group_head(group, #group.items, new_issue, function(): boolean

@@ -27,7 +27,7 @@ end
 
 local function by_group(): { [string]: { bots.TicketSummary } }
 	-- (Read the Bot list too so the board follows a Bot that comes from
-	-- another device: its tickets stay read-only here.)
+	-- another device.)
 	local _bots = bots.bots:get()
 	local groups: { [string]: { bots.TicketSummary } } = {}
 	for _, status in ORDER do
@@ -43,7 +43,12 @@ local function by_group(): { [string]: { bots.TicketSummary } }
 end
 
 local function act(ticket: bots.TicketSummary, method: string)
-	bots.call(method, { ticketId = ticket.id }):after(function()
+	-- (A ticket synced from another device names that device, so the call
+	-- forwards to the ledger it lives in.)
+	bots.call(method, {
+		ticketId = ticket.id,
+		targetDeviceId = bots.owner_device(ticket),
+	}):after(function()
 		bots.refresh()
 	end, function()
 		-- (The engine's words are the board's own line, next time it reads.)
@@ -53,10 +58,6 @@ end
 local function row(ticket: bots.TicketSummary): Node
 	local bot = bots.bot(ticket.botId)
 	local open_chat = ticket.workerChatId
-	-- A ticket synced from another device (or belonging to a Bot that lives
-	-- there) is read-only: its ledger lives there, so retry/cancel are not
-	-- offered here.
-	local remote = bots.is_remote_ticket(ticket)
 	return ds.Settings.Row {
 		label = string.format("%s · %s", ticket.id, ticket.title),
 		description = string.format("%s · %s", if bot then bot.name else "Bot", ticket.alias),
@@ -75,7 +76,7 @@ local function row(ticket: bots.TicketSummary): Node
 				end,
 			},
 			ui.show(function(): boolean
-				return not remote and ticket.status == "waiting"
+				return ticket.status == "waiting"
 			end, ds.Button {
 				ui.t("bots.board.retry"):get(),
 				tone = "ghost",
@@ -85,8 +86,7 @@ local function row(ticket: bots.TicketSummary): Node
 				end,
 			}),
 			ui.show(function(): boolean
-				return not remote
-					and (ticket.status == "todo" or ticket.status == "running" or ticket.status == "waiting")
+				return ticket.status == "todo" or ticket.status == "running" or ticket.status == "waiting"
 			end, ds.Button {
 				ui.t("bots.board.cancel"):get(),
 				tone = "ghost",

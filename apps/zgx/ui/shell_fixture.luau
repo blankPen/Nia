@@ -1707,7 +1707,11 @@ publish()
 -- The Bot calls the shell's screens make: archiving a ticket updates the
 -- shared list here, as the engine's watch would; the rest stay on their way.
 local bots_account = require("@account/bots")
+-- The last call the screens made (`bots_account.last`), params and all, so a
+-- test can check what was sent where.
+local bots_account_last = ui.state("bots_account.last", {} :: any)
 bots_account.call = function(method: string, params: any?): any
+	bots_account_last:set({ method = method, params = params })
 	if method == "DeleteTicket" and params and type(params.ticketId) == "string" then
 		local now = bots_account.tickets_now:peek()
 		local tickets = {}
