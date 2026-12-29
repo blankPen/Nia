@@ -118,13 +118,13 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_STEER,
-            "给任意状态的 Issue 的 worker 追加要求（running、waiting、done、cancelled 都可以）：waiting 单不再被拦截，等待审核或已结束的 Issue 会恢复为 running 并重新监听 worker。有本轮用户原话时 text 必须逐字引用用户原话；无用户原话的轮次（worker 回报、巡检）可发 Bot 自己的话。",
+            "给任意状态的 Issue 的 worker 追加要求（running、waiting、done、cancelled 都可以）：waiting 单不再被拦截，等待审核或已结束的 Issue 会恢复为 running 并重新监听 worker。text 是 Bot 写给 worker 的指令；有本轮用户原话时，request 必须逐字引用本轮用户原话，引擎核对后把用户原文作为引用附在同一条 Bot 消息里（不会把用户的短回复单独发进 worker 会话）。无用户原话的轮次（worker 回报、巡检）只发 text。",
             json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string" },
-                    "text": { "type": "string", "description": "用户的补充要求原文，或 Bot 自己的指令" },
-                    "request": { "type": "string", "description": "本轮用户完整原话（可选）" }
+                    "text": { "type": "string", "description": "Bot 写给 worker 的下一步指令（不是用户原话；不要只复制用户的短回复）" },
+                    "request": { "type": "string", "description": "本轮用户完整原话（有本轮用户原话时必填，逐字引用，引擎会核对；无用户原话的轮次可省略）" }
                 },
                 "required": ["ticketId", "text"]
             }),
