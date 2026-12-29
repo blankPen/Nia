@@ -707,6 +707,33 @@ impl WorkspaceHost {
         &self.inner.config.device_id
     }
 
+    /// Add one turn's token counters to this device's local usage ledger and
+    /// queue its updated row for relay sync. The ledger is the source of
+    /// truth; the relay only carries these rows to other devices.
+    pub fn record_usage(&self, agent: &str, model: &str, input_tokens: u64, output_tokens: u64) {
+        if input_tokens == 0 && output_tokens == 0 {
+            return;
+        }
+        let day = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+        self.mutate(|doc| {
+            let record = doc.record_usage(&day, agent, model, input_tokens, output_tokens);
+            tracing::debug!(
+                day = %record.day,
+                agent = %record.agent,
+                model = %record.model,
+                tokens = record.tokens,
+                "recorded local usage"
+            );
+        });
+    }
+
+    /// The usage page's numbers, read from the local ledger (this device's
+    /// rows merged with every paired device's rows the relay has delivered).
+    pub fn usage_stats(&self) -> nia_doc::UsageStats {
+        let today = chrono::Local::now().date_naive();
+        self.read(|doc| doc.usage_stats(today))
+    }
+
     pub fn connected(&self) -> bool {
         lock(&self.inner.room)
             .as_ref()

@@ -450,10 +450,14 @@ ui.command {
 					{ id = "bot-tools-1", kind = "tools", tools = { { id = "bot-tool-1", kind = "exec", verb = "bot_ticket_create", target = "NIA-24" } } },
 				},
 			},
-			{ id = "bot-report", role = "user", text = "[工单回报]\nNIA-24 已开始处理。" },
+			{ id = "bot-report", role = "user", text = "[Issue 回报] NIA-89 · 旧回执记录\nworker 会话 `worker-89` 已开始处理。\n简述：历史回执摘要。\nIssue 有新的回执，请主动查看：bot_ticket_get NIA-89" },
+			{ id = "bot-progress", role = "user", text = "[Issue 进展] NIA-90 · 旧记录清理\nworker 会话 `worker-24` 正在执行。\n进展与最终结论见 Issue：bot_ticket_get NIA-90" },
+			{ id = "bot-wait", role = "user", text = "[Issue 等待] NIA-91 · 补录说明\nworker 会话 `worker-25` 需要你处理。\n原因：需要确认口径。\nIssue 状态变化，请主动查看 Issue：bot_ticket_get NIA-91。" },
+			{ id = "bot-blocked", role = "user", text = "[Issue 卡住] NIA-92 · 归档整理\nIssue 没能开工：缺少基线分支。\n已在 Issue 面板标记为等你决定。修正后可以让我重试这个 Issue。\nIssue 状态变化，请主动查看 Issue：bot_ticket_get NIA-92。" },
+			{ id = "bot-fail", role = "user", text = "[Issue 失败] NIA-91 · 补录说明\nworker 会话 `worker-25` 没有完成。\n原因：worker 超时。\nIssue 状态变化，请主动查看 Issue：bot_ticket_get NIA-91。" },
 			{ id = "bot-tools-only", role = "assistant", text = "", model = "Opus", blocks = { { id = "bot-tools-2", kind = "tools", tools = { { id = "bot-tool-2", kind = "read_chat", verb = "read_chat", target = "worker-24" }, { id = "bot-tool-3", kind = "send_message", verb = "send_message", target = "worker-24" } } } } },
 			{ id = "bot-wake", role = "wake", text = "" },
-			{ id = "bot-a2", role = "assistant", text = "我会在工单完成后汇总结果。", model = "Opus" },
+			{ id = "bot-a2", role = "assistant", text = "我会在 Issue 完成后汇总结果。NIA-24 已开工，NIA-25 等你决定，NIA-24A 只是编号。", model = "Opus" },
 		}
 		bots.now:set({
 			state = "ready",

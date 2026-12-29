@@ -118,7 +118,27 @@ pub struct ChannelUser {
 pub struct ReplyTarget {
     pub conversation_id: String,
     pub message_id: Option<String>,
+    /// The message to reply under (`om_`). A Feishu topic is addressed by the
+    /// root message that started it.
     pub thread_id: Option<String>,
+    /// A Feishu topic id (`omt_`), when the platform supplied one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_id: Option<String>,
+}
+
+/// 一条入站渠道消息对应的回复路由：主会话的自然语言回复按它回写原会话/线程。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelReplyRoute {
+    pub message_id: String,
+    pub binding_id: String,
+    pub conversation_id: String,
+    #[serde(default)]
+    pub reply_message_id: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    pub direct: bool,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +223,53 @@ pub struct OutboundChoice {
     pub value: serde_json::Value,
 }
 
+/// A Bot's dedicated Channel conversation. It shares the Bot's folder
+/// (SOUL/MEMORY/memory) but keeps its own history, separate from the main
+/// chat the person talks to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelSession {
+    pub chat_id: String,
+    pub bot_id: String,
+    pub channel: ChannelKind,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One admitted Channel message queued into a chat (the Channel session or
+/// a topic-bound worker). The row keeps the delivery target so a later
+/// assistant reply can be sent back to the exact Feishu conversation/topic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelTurn {
+    pub queued_id: String,
+    pub chat_id: String,
+    pub bot_id: String,
+    pub binding_id: String,
+    pub conversation_id: String,
+    pub thread_id: Option<String>,
+    pub topic_id: Option<String>,
+    pub external_message_id: String,
+    pub sender_id: String,
+    pub created_at: DateTime<Utc>,
+    pub replied_at: Option<DateTime<Utc>>,
+}
+
+/// A Feishu topic bound one-to-one to a worker ticket. `origin_message_id`
+/// is the inbound message that opened the ticket; `root_id`/`topic_id` are
+/// aliases when the platform provided them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicBinding {
+    pub id: String,
+    pub bot_id: String,
+    pub binding_id: String,
+    pub conversation_id: String,
+    pub topic_id: Option<String>,
+    pub root_id: Option<String>,
+    pub origin_message_id: String,
+    pub ticket_id: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 fn default_channel() -> ChannelKind {
     ChannelKind::Feishu
 }
@@ -262,7 +329,7 @@ mod tests {
         let event = InboundEvent { event_id: "e".into(), binding_id: "b".into(), channel: ChannelKind::Feishu,
             tenant_id: Some("t".into()),
             sender: ChannelUser { id: "u2".into(), display_name: None }, reply_target: ReplyTarget {
-                conversation_id: "c".into(), message_id: None, thread_id: None }, text: "hi".into(),
+                conversation_id: "c".into(), message_id: None, thread_id: None, topic_id: None }, text: "hi".into(),
             attachments: Vec::new(),
             direct: false, mentioned: false, received_at: now };
         assert!(!binding.admits(&event));

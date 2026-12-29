@@ -593,13 +593,28 @@ fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
     format!("{body}{trailer}")
 }
 
-fn attachment_trailer(attachments: &[String]) -> String {
+pub(crate) fn attachment_trailer(attachments: &[String]) -> String {
     let refs = attachments
         .iter()
         .map(|path| format!("- {path}"))
         .collect::<Vec<_>>()
         .join("\n");
     format!("\n\n{ATTACHMENT_PROMPT_HEADER}\n{refs}")
+}
+
+/// Carry the current user turn's local attachment paths into text that leaves
+/// the Bot home chat (a ticket request or a worker steer). Paths already
+/// present in `text` are not repeated, so a Bot that quoted the full message
+/// gets the same result as one that quoted only a fragment.
+pub(crate) fn carry_turn_attachments(text: &str, turn_text: &str) -> String {
+    let paths: Vec<String> = crate::uploads::attachment_lines_in(turn_text)
+        .into_iter()
+        .filter(|path| !text.contains(path))
+        .collect();
+    if paths.is_empty() {
+        return text.to_string();
+    }
+    format!("{}{}", text.trim_end(), attachment_trailer(&paths))
 }
 
 /// Recover the person's words without the local upload paths or a generated
@@ -4525,6 +4540,29 @@ impl DocHost {
         }))
     }
 
+    /// 等待回答的问题：request id 与问题列表（最新一条未解决的 Input）。
+    pub(crate) fn pending_question(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<(String, Vec<nia_proto::UserInputQuestion>)>, EngineError> {
+        let handle = self.open(chat_id)?;
+        let entries = handle.doc.read_entries_shared()?;
+        for entry in entries.iter().rev() {
+            for part in entry.parts.iter().rev() {
+                if let nia_doc::MessagePart::Input {
+                    request_id,
+                    questions,
+                    resolved: false,
+                    ..
+                } = part
+                {
+                    return Ok(Some((request_id.clone(), questions.clone())));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Record who sent message (or queued row) `id` of `chat_id`, beside
     /// its transcript (`SessionDoc::sent_by`; synced with the chat, shown
     /// nowhere).
@@ -4710,19 +4748,61 @@ impl DocHost {
         )
     }
 
-    pub(crate) fn queue_bot_inbound(
+    /// Queue a heartbeat turn in the Bot's home chat. It carries its own
+    /// message id prefix (`bot-heartbeat-`), so it is never mistaken for a
+    /// user message and has no dispatch authority.
+    pub(crate) fn queue_bot_heartbeat(
+        &self,
+        chat_id: &str,
+        text: &str,
+    ) -> Result<String, EngineError> {
+        self.queue_row(
+            chat_id,
+            text,
+            Vec::new(),
+            true,
+            Vec::new(),
+            None,
+            crate::bot::frontdesk::heartbeat_id(),
+        )
+    }
+
+    /// Queue a Feishu inbound message under an id chosen by the caller, so
+    /// the Channel turn row (and its reply target) can be committed before
+    /// the session runner may finish the turn.
+    pub(crate) fn queue_bot_inbound_with_id(
         &self,
         chat_id: &str,
         header: &str,
         event: &nia_bot::InboundEvent,
+        id: String,
     ) -> Result<String, EngineError> {
-        let id =
-            crate::bot::frontdesk::feishu_id(&event.binding_id, &event.sender.id, header.len());
         self.queue_row(
             chat_id,
             &format!("{header}{}", event.text),
             Vec::new(),
             false,
+            Vec::new(),
+            None,
+            id,
+        )
+    }
+
+    /// Queue a plain user message under a caller-chosen id (used when the
+    /// Channel router records the outbound target before nudging the run).
+    pub fn queue_message_with_id(
+        &self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        hold_for_turn_end: bool,
+        id: String,
+    ) -> Result<String, EngineError> {
+        self.queue_row(
+            chat_id,
+            text,
+            attachments,
+            hold_for_turn_end,
             Vec::new(),
             None,
             id,

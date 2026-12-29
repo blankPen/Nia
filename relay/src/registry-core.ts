@@ -256,6 +256,15 @@ export function privateField(kind: string, field: string): boolean {
       return field === "name" || field === "soulSummary" || field === "projects" || field === "avatar";
     case "botTickets":
       return field === "title" || field === "alias";
+    case "usageDays":
+      return (
+        field === "day" ||
+        field === "agent" ||
+        field === "model" ||
+        field === "inputTokens" ||
+        field === "outputTokens" ||
+        field === "tokens"
+      );
     default:
       return false;
   }

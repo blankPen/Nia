@@ -22,6 +22,7 @@ local IconButton = require("@self/icon_button").IconButton
 local Badge = require("@self/badge").Badge
 local control = require("@self/control")
 local SelectionMenu = require("@self/selection_menu")
+local TextCut = require("@self/text_cut")
 local locale = require("@self/locale")
 
 local M = {}
@@ -70,7 +71,7 @@ local function head(kind: string | () -> string, page: string?, on_close: (() ->
 		gap = "$space.2",
 		ui.text {
 			function(): string
-				return string.upper(if type(kind) == "function" then kind() else kind)
+				return TextCut.upper(if type(kind) == "function" then kind() else kind)
 			end,
 			text_size = "$font.size.xs",
 			line_height = "$font.line.xs",

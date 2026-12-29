@@ -68,6 +68,7 @@ local ROUTES = {
 	settings = "/settings/:page",
 	plugin = "/plugin/:plugin/:page",
 	bots = "/bots/:tab",
+	usage = "/usage",
 }
 -- The router, made by the shell as it's built (`M.make`, from the app's
 -- script, which runs again on every reload) rather than as this module
@@ -97,6 +98,9 @@ local function parse(path: string): Route
 	if tab then
 		return { name = "bots", params = { tab = tab }, path = path }
 	end
+	if path == "/usage" then
+		return { name = "usage", params = {}, path = path }
+	end
 	return { name = "home", params = {}, path = "/" }
 end
 -- Where it was left, across a relaunch: the chats' route as a path (a
@@ -112,7 +116,7 @@ local function saved(): string?
 		return nil
 	end
 	local r = parse(p)
-	return if r.name == "settings" or r.name == "bots" then nil else r.path
+	return if r.name == "settings" or r.name == "bots" or r.name == "usage" then nil else r.path
 end
 local start = ui.state("shell_launch_start", saved() or "")
 -- Where it is, across a reload of the scripts; a launch starts where it
@@ -315,6 +319,8 @@ local where = steady(function(): Current
 		return { name = "plugin", plugin = r.params.plugin, page = r.params.page }
 	elseif r.name == "bots" then
 		return { name = "bots", tab = r.params.tab }
+	elseif r.name == "usage" then
+		return { name = "usage" }
 	end
 	local p = chosen:get()
 	-- A chosen project since deleted: none chosen.
@@ -328,7 +334,7 @@ M.current = where
 -- A route over the chats (settings' pages, the Bots screens): a page of its
 -- own, its chat route held under it.
 local function over(r: Current): boolean
-	return r.name == "settings" or r.name == "bots"
+	return r.name == "settings" or r.name == "bots" or r.name == "usage"
 end
 -- Where the chats are: the route's, or, while settings shows (a page of
 -- its own over the window), the chat route it was opened from, held, so
@@ -804,6 +810,33 @@ end
 -- forward opens them again; or, with none to take, to the held chat).
 function M.leave_bots()
 	if at().name ~= "bots" then
+		return
+	end
+	if router and router.can_back:peek() then
+		router.back()
+		return
+	end
+	local c = M.chat:peek()
+	if c.name == "session" and c.session then
+		go("session", { id = c.session })
+	else
+		go("home")
+	end
+end
+
+-- To the usage page, over the chats (in the page's place: the sidebar stays
+-- beside it). One page, a step back from it is back to the chats.
+function M.usage()
+	if at().name == "usage" then
+		return
+	end
+	go("usage")
+end
+
+-- Out of the usage page, back where the chats were (a step back, so forward
+-- opens it again; or, with none to take, to the held chat).
+function M.leave_usage()
+	if at().name ~= "usage" then
 		return
 	end
 	if router and router.can_back:peek() then

@@ -48,14 +48,14 @@ pub fn check_completion(
             }
         }
         TicketCompletionPolicy::PullRequestCreated => {
-            if result.pull_request.is_some() {
+            if result.has_real_pull_request() {
                 Ok(())
             } else {
                 Err("done needs a pull request".into())
             }
         }
         TicketCompletionPolicy::PullRequestMerged => {
-            if result.pull_request.is_some() && result.merged && result.ci_passed {
+            if result.has_real_pull_request() && result.merged && result.ci_passed {
                 Ok(())
             } else {
                 Err("done needs a merged pull request with passing CI".into())
@@ -125,7 +125,9 @@ mod tests {
     fn pull_request_policies_require_the_declared_evidence() {
         let mut value = result();
         assert!(check_completion(TicketCompletionPolicy::PullRequestCreated, Some(&value), "bot").is_err());
-        value.pull_request = Some("https://example/pr/1".into());
+        value.pull_request = Some("https://github.com/example/repo/pull/7".into());
+        assert!(check_completion(TicketCompletionPolicy::PullRequestCreated, Some(&value), "bot").is_err());
+        value.pull_request = Some("https://github.com/blankPen/Nia/pull/190".into());
         assert!(check_completion(TicketCompletionPolicy::PullRequestCreated, Some(&value), "bot").is_ok());
         assert!(check_completion(TicketCompletionPolicy::PullRequestMerged, Some(&value), "bot").is_err());
         value.ci_passed = true;

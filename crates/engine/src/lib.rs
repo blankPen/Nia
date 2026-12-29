@@ -200,7 +200,6 @@ pub struct EngineCore {
     /// forms and a shut-down engine's `DocHost` can retire.
     /// Keeps the `Weak` rotate hook in `bot::rotate` alive for the engine's lifetime.
     #[allow(dead_code)]
-    bot_rotate_deps: std::sync::Arc<bot::BotDeps>,
     /// The engine-owned Bot reconcile loop — owned so shutdown can cancel and
     /// await it (it holds `doc_host` across its detached tick loop).
     bot_supervisor: bot::supervisor::Supervisor,
@@ -432,6 +431,12 @@ impl EngineCore {
         // Bot rows travel through the synced registry so every device's Bots
         // module shows them side by side.
         bot.attach_workspace(workspace.clone());
+        let migrated = bot::host::migrate_frontdesk(&bot);
+        for change in &migrated {
+            if let Some(chat_id) = change.home_chat_id.as_deref() {
+                let _ = doc_host.queue_bot_notice(chat_id, &change.notice());
+            }
+        }
         let bot_deps = bot::BotDeps {
             bot: bot.clone(),
             workspace: workspace.clone(),
@@ -441,8 +446,50 @@ impl EngineCore {
             channels: std::sync::Arc::new(bot::channel_host::from_env()),
             change_requests: change_requests.clone(),
         };
-        let rotate_deps = std::sync::Arc::new(bot_deps.clone());
-        let rotate_deps_weak = std::sync::Arc::downgrade(&rotate_deps);
+        // Native front desk is the only main-session runtime: every Bot home
+        // chat goes through this in-process harness. Worker chats still use the
+        // Bot's configured coding-agent harness.
+        let native_deps = bot_deps.clone();
+        sessions.set_native_frontdesk_factory(std::sync::Arc::new(
+            move |bot, chat_id, message_id, harness_id| {
+                let doc_host = native_deps.doc_host.clone();
+                let home_chat_id = bot.home_chat_id.clone();
+                let on_change = std::sync::Arc::new(move |old: &str, new: &str| {
+                    if let Some(chat_id) = home_chat_id.as_deref() {
+                        let notice = format!(
+                            "原生前台模型 `{old}` 已不在在线模型目录中，已自动切换为 `{new}`。"
+                        );
+                        let _ = doc_host.queue_bot_notice(chat_id, &notice);
+                    }
+                });
+                let model: std::sync::Arc<dyn nia_frontdesk::model::ChatModel> =
+                    match bot::native::model_for_bot_with_callback(
+                        bot,
+                        &native_deps.bot,
+                        Some(on_change),
+                    ) {
+                        Ok(model) => model,
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "nia::bot::native",
+                                bot = %bot.id,
+                                error = %error,
+                                "native frontdesk model unavailable; reporting configuration error"
+                            );
+                            std::sync::Arc::new(bot::native::UnconfiguredModel::new(error))
+                        }
+                    };
+                Some(std::sync::Arc::new(bot::native::NativeHarness::new(
+                    native_deps.clone(),
+                    bot.clone(),
+                    model,
+                    harness_id,
+                    chat_id.to_owned(),
+                    message_id.to_owned(),
+                )) as std::sync::Arc<dyn nia_harness::Harness>)
+            },
+        ));
+        let channel_turn_deps = bot_deps.clone();
         let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
         // The optional Feishu webhook listener shares the supervisor's cancel
         // token, so shutdown ends both loops together.
@@ -450,34 +497,15 @@ impl EngineCore {
         // Sessions read a Bot's soul through this handle when they build a
         // chat's instructions.
         sessions.set_bot_host(bot.clone());
-        // When a Bot home chat's turn settles, swap it for a fresh one if its
-        // history crossed the auto-rotate budget (the supervisor also sweeps
-        // periodically as a safety net). Workers are separate chats, so they
-        // keep running untouched.
+        // Channel messages answer through the Outbox when their turn settles:
+        // Channel-session and topic-bound worker chats send replies back to
+        // their original Feishu conversation/topic.
         sessions.set_bot_turn_end_hook(std::sync::Arc::new(move |chat_id: &str| {
-            let Some(deps) = rotate_deps_weak.upgrade() else {
-                return;
-            };
+            let deps = channel_turn_deps.clone();
             let chat_id = chat_id.to_owned();
             tokio::spawn(async move {
-                let Ok(Some(bot)) = deps.bot.store().bot_for_home_chat(&chat_id) else {
-                    return;
-                };
-                match crate::bot::rotate::maybe_auto_rotate(&deps, &bot.id) {
-                    Ok(Some(rotated)) => tracing::info!(
-                        target: "nia::bot",
-                        bot = %bot.id,
-                        from = %rotated.previous_chat_id,
-                        to = %rotated.chat_id,
-                        "auto-rotated Bot main chat"
-                    ),
-                    Ok(None) => {}
-                    Err(error) => tracing::debug!(
-                        target: "nia::bot",
-                        bot = %bot.id,
-                        %error,
-                        "auto-rotate check skipped"
-                    ),
+                if let Err(error) = crate::bot::channel::on_turn_end(&deps, &chat_id).await {
+                    tracing::debug!(target: "nia::bot", %chat_id, %error, "Channel reply skipped");
                 }
             });
         }));
@@ -562,7 +590,6 @@ impl EngineCore {
             remote_terminals: Default::default(),
             project_actions,
             bot,
-            bot_rotate_deps: rotate_deps,
             bot_supervisor,
             bot_feishu_webhook: std::sync::Mutex::new(bot_feishu_webhook),
             previews,
