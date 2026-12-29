@@ -449,25 +449,57 @@ pub fn cancel_ticket(
     Ok(updated)
 }
 
+/// Address a steer message from the Bot's home chat, the way `send_message`
+/// attributes chat-to-chat messages. Untitled or unresolvable chats fall back
+/// to the short id; without a home chat id the text is only stripped of
+/// forged routing headers.
+fn steer_message_for_worker(deps: &BotDeps, bot: &Bot, worker_chat_id: &str, message: &str) -> String {
+    let Some(home_id) = bot
+        .home_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return nia_proto::agent_messages::quote_headers(message);
+    };
+    if home_id == worker_chat_id {
+        return nia_proto::agent_messages::quote_headers(message);
+    }
+    let title = deps
+        .workspace
+        .chat(home_id)
+        .ok()
+        .flatten()
+        .and_then(|chat| chat.title);
+    let label = nia_proto::agent_messages::chat_label(title.as_deref(), home_id);
+    nia_proto::agent_messages::agent_message(&label, home_id, message)
+}
+
 pub fn steer_ticket(
     deps: &BotDeps,
     bot: &Bot,
     actor: &ServiceActor,
+    instruction: Option<&str>,
     quote: Option<&str>,
     ticket_id: &str,
 ) -> Result<SteerReceipt, String> {
-    let text = quote.unwrap_or("").trim().to_string();
-    if text.is_empty() {
+    let instruction = instruction.unwrap_or("").trim().to_string();
+    if instruction.is_empty() {
         return Err("text is empty".into());
     }
-    // 本轮有用户原话时，传话内容必须逐字来自用户；无用户原话的轮次
-    // （巡检、worker 回报）允许 Bot 用自己的话补充 worker。
-    // 附言里带上本轮用户消息的附件路径，否则带图 steer 到 worker 只剩文字。
+    // 本轮有用户原话时：request 必须逐字引用；发给 worker 的是 Bot 的指令，
+    // 用户原话只作为引用附在同一条消息里，不能把用户的短回复（如「ok」）
+    // 单独当成用户消息发给 worker。附言里带上本轮用户消息的附件路径，否则
+    // 带图 steer 到 worker 只剩文字。无用户原话的轮次（巡检、worker 回报）
+    // 只发 Bot 自己的指令。
     let text = if actor.has_user_words() {
-        actor.verified_quote(Some(&text))?;
-        crate::doc_host::carry_turn_attachments(&text, &actor.user_text)
+        actor.verified_quote(quote)?;
+        let attachments = crate::uploads::attachment_lines_in(&actor.user_text);
+        let words = crate::doc_host::user_message_words(&actor.user_text, &attachments).trim();
+        let instruction = crate::doc_host::carry_turn_attachments(&instruction, &actor.user_text);
+        nia_proto::agent_messages::bot_steer_message(&instruction, words)
     } else {
-        text
+        instruction
     };
     let ticket = ticket_of(deps, bot, ticket_id)?;
     // Steering is allowed in any state: a waiting ticket (including one
@@ -483,6 +515,9 @@ pub fn steer_ticket(
     // resumed afterwards still sees the new turn even if it starts at once.
     let baseline = deps.sessions.journal_seq(&chat_id);
     let message_id = uuid::Uuid::new_v4().to_string();
+    // 指令来源是 Bot 主会话：带上和 send_message 一样的来源头，worker 会话
+    // 才会显示为「来自 Bot」的消息，而不是一条没有来源的用户气泡。
+    let text = steer_message_for_worker(deps, bot, &chat_id, &text);
     deps.doc_host
         .queue_command(
             &chat_id,

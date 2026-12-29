@@ -251,12 +251,13 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_STEER,
-            description: "Send a requirement to the ticket's worker. Works in any ticket state (running, waiting, done, cancelled): a waiting or finished ticket resumes to running and is watched again. On a turn with user words, quote the user's correction in text and the worker receives the full user message; on a turn without user words (patrol, worker report) the Bot's own text is sent as-is. Do not send approvals or create another ticket on failure.",
+            description: "Send an instruction to the ticket's worker. Works in any ticket state (running, waiting, done, cancelled): a waiting or finished ticket resumes to running and is watched again. `text` is the Bot's instruction to the worker. On a turn with user words, also pass `request` quoting the user's words verbatim: the engine checks it and attaches the full user words as quoted context inside the same attributed message, never as a separate user message. On a turn without user words (patrol, worker report) `text` alone is sent. Do not send approvals or create another ticket on failure.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string", "description": "The ticket whose worker to talk to." },
-                    "text": { "type": "string", "description": "The user's correction verbatim when there is a live user turn; otherwise the Bot's own instruction to the worker." }
+                    "text": { "type": "string", "description": "The Bot's instruction to the worker (not the user's words; do not just repeat a short reply like `ok`)." },
+                    "request": { "type": "string", "description": "Required on a turn with user words: the user's words verbatim; the engine verifies it and attaches them as context. Omit on turns without user words." }
                 },
                 "required": ["ticketId", "text"]
             }),
@@ -1932,16 +1933,32 @@ impl Tools {
     /// Say something to the worker running a ticket.
     async fn bot_ticket_steer(&self, args: Value) -> anyhow::Result<Value> {
         let ticket_id = ticket_id_of(&args)?;
-        let text = args
+        let instruction = args
             .get("text")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("text is required"))?
             .trim()
             .to_string();
-        if text.is_empty() {
+        if instruction.is_empty() {
             anyhow::bail!("text is empty");
         }
-        let (mut ticket, chat_id, text) = self.bot_worker_chat(&ticket_id, &text, true).await?;
+        let request = args
+            .get("request")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        // Always send userQuote: on a live user turn the engine checks it and
+        // refuses an empty or mismatched quote, while a notice/patrol turn
+        // returns no verifiedRequest and only the Bot's instruction is sent.
+        let (mut ticket, chat_id, verified) =
+            self.bot_worker_chat(&ticket_id, request, true).await?;
+        // The worker sees one attributed message: the Bot's instruction, with
+        // the verified user words as quoted context under it. The user's short
+        // reply is never sent as a message of its own.
+        let text = match verified {
+            Some(words) => nia_proto::agent_messages::bot_steer_message(&instruction, &words),
+            None => instruction,
+        };
         // Steering any state is allowed: a waiting or finished ticket is put
         // back to running (and its idle worker watched again) before the
         // message lands. Running tickets skip the extra write.
@@ -1984,7 +2001,9 @@ impl Tools {
         if answer.is_empty() {
             anyhow::bail!("answer is empty");
         }
-        let (ticket, chat_id, answer) = self.bot_worker_chat(&ticket_id, &answer, false).await?;
+        let (ticket, chat_id, verified) = self.bot_worker_chat(&ticket_id, &answer, false).await?;
+        let answer = verified
+            .ok_or_else(|| anyhow::anyhow!("无法校验本轮用户原话，未向 worker 发送消息。"))?;
         let chat = self.nia.resolve_chat(&chat_id).await?;
         let pending = self
             .nia
@@ -2058,28 +2077,29 @@ impl Tools {
     ///
     /// `allow_unquoted` is for steering: on a turn without user words the
     /// engine returns no `verifiedRequest`, and the Bot's own text is sent.
-    /// Answering still requires a verified user quote.
+    /// Answering still requires a verified user quote. The third tuple member
+    /// is the verified full user words, if the caller's quote matched a live
+    /// user turn.
     async fn bot_worker_chat(
         &self,
         ticket_id: &str,
         quote: &str,
         allow_unquoted: bool,
-    ) -> anyhow::Result<(Value, String, String)> {
+    ) -> anyhow::Result<(Value, String, Option<String>)> {
         let reply = self
             .bot_call(
                 nia_rpc::methods::GET_TICKET,
                 json!({ "ticketId": ticket_id, "userQuote": quote }),
             )
             .await?;
-        let words = match reply
+        let verified = reply
             .get("verifiedRequest")
             .and_then(Value::as_str)
             .filter(|text| !text.trim().is_empty())
-        {
-            Some(words) => words.to_owned(),
-            None if allow_unquoted => quote.trim().to_owned(),
-            None => anyhow::bail!("无法校验本轮用户原话，未向 worker 发送消息。"),
-        };
+            .map(str::to_owned);
+        if verified.is_none() && !allow_unquoted {
+            anyhow::bail!("无法校验本轮用户原话，未向 worker 发送消息。");
+        }
         let ticket = reply.get("ticket").cloned().unwrap_or(reply);
         let status = ticket.get("status").and_then(Value::as_str).unwrap_or("");
         // Steering goes to any ticket that has a worker, in any state
@@ -2106,7 +2126,7 @@ impl Tools {
                 anyhow::anyhow!("ticket {ticket_id} has no worker running (it is {status})")
             })?
             .to_string();
-        Ok((ticket, chat_id, words))
+        Ok((ticket, chat_id, verified))
     }
 
     /// Deliver a message to a worker chat, the way `send_message` would.
@@ -3381,12 +3401,7 @@ impl Tools {
             Ok(chat) => chat.title,
             Err(_) => None,
         };
-        let label = match title {
-            Some(title) if !title.trim().is_empty() => {
-                format!("{} ({})", title.trim(), short(origin_id))
-            }
-            _ => short(origin_id).to_owned(),
-        };
+        let label = nia_proto::agent_messages::chat_label(title.as_deref(), origin_id);
         nia_proto::agent_messages::agent_message(&label, origin_id, text)
     }
 
@@ -3690,6 +3705,9 @@ mod tests {
         bot_ticket: Option<Value>,
         /// Simulates a turn without user words: `GetTicket` verifies no quote.
         no_user_turn: bool,
+        /// What `GetTicket` returns as the verified full user request; defaults
+        /// to the quote plus a tail.
+        verified_request: Option<String>,
         remote_accounts: Option<Value>,
         beta_remote: bool,
         /// `dev-remote` is asleep: every read addressed to it fails, the way
@@ -3871,7 +3889,13 @@ mod tests {
                 methods::GET_TICKET => {
                     let mut reply = json!({ "ticket": self.bot_ticket.clone().unwrap_or(Value::Null), "events": [] });
                     if !self.no_user_turn && let Some(quote) = params["userQuote"].as_str() {
-                        reply["verifiedRequest"] = json!(format!("{quote}，不要提交"));
+                        if quote.trim().is_empty() {
+                            return Err(RpcError::Failed("request 必须逐字引用本轮用户原话。".into()));
+                        }
+                        reply["verifiedRequest"] = json!(self
+                            .verified_request
+                            .clone()
+                            .unwrap_or_else(|| format!("{quote}，不要提交")));
                     }
                     RpcReply::Value(reply)
                 }
@@ -4818,13 +4842,18 @@ mod tests {
         });
         let tools = bot_tools(&world);
 
+        let instruction = "先补测试，再按原要求改。";
         let sent = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "先跑测试再改" }))
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-1", "request": "先跑测试再改", "text": instruction }),
+            )
             .await
             .unwrap();
         assert_eq!(sent["chatId"], "chat-worker-9");
 
-        // The worker got the words, not a note about them.
+        // The worker got one attributed Bot message: the instruction, with
+        // the verified user words quoted as context under it.
         let writes = world.writes.lock().unwrap();
         let command = writes
             .iter()
@@ -4834,7 +4863,75 @@ mod tests {
         let prompt = command.1["command"]["request"]["prompt"]
             .as_str()
             .expect("a prompt for the worker");
-        assert!(prompt.contains("先跑测试再改，不要提交"), "{prompt}");
+        let (sender, body) = nia_proto::agent_messages::agent_message_sender(prompt)
+            .expect("the steer carries the Bot's routing header");
+        assert_eq!(sender.chat_id, "chat-bot-1");
+        assert_eq!(
+            body,
+            nia_proto::agent_messages::bot_steer_message(instruction, "先跑测试再改，不要提交")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_short_ok_reply_rides_as_context_not_a_user_message() {
+        let world = Arc::new(World {
+            extra_chats: vec![worker_chat()],
+            bot_ticket: Some(json!({
+                "id": "NIA-1", "status": "waiting", "workerChatId": "chat-worker-9"
+            })),
+            verified_request: Some("ok".into()),
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+        let instruction = "用户已确认合并 PR #212。请直接合并，并把结果和合并提交号回填，工单置为 done。";
+        let sent = tools
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-1", "request": "ok", "text": instruction }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent["chatId"], "chat-worker-9");
+
+        let writes = world.writes.lock().unwrap();
+        let commands: Vec<_> = writes
+            .iter()
+            .filter(|(method, _)| method == methods::QUEUE_COMMAND)
+            .collect();
+        assert_eq!(commands.len(), 1, "the short reply is not sent on its own: {writes:?}");
+        let prompt = commands[0].1["command"]["request"]["prompt"]
+            .as_str()
+            .expect("a prompt for the worker");
+        let (sender, body) = nia_proto::agent_messages::agent_message_sender(prompt)
+            .expect("the steer carries the Bot's routing header");
+        assert_eq!(sender.chat_id, "chat-bot-1");
+        assert_eq!(body, nia_proto::agent_messages::bot_steer_message(instruction, "ok"));
+        assert!(body.starts_with(instruction), "{body}");
+        assert!(body.contains("[用户原话]"), "{body}");
+        assert!(body.ends_with("\nok"), "{body}");
+        assert_ne!(body, "ok");
+    }
+
+    #[tokio::test]
+    async fn a_steer_on_a_live_user_turn_requires_the_users_quote() {
+        let world = Arc::new(World {
+            extra_chats: vec![worker_chat()],
+            bot_ticket: Some(json!({
+                "id": "NIA-1", "status": "running", "workerChatId": "chat-worker-9"
+            })),
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+        let refused = tools
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "先跑测试再改" }))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("request 必须逐字引用本轮用户原话"),
+            "{refused}"
+        );
+        let writes = world.writes.lock().unwrap();
+        assert!(!writes.iter().any(|(method, _)| method == methods::QUEUE_COMMAND));
     }
 
     #[tokio::test]
@@ -4849,13 +4946,16 @@ mod tests {
         });
         let tools = bot_tools(&world);
         let sent = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "再来一次" }))
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-1", "request": "再按原要求做一次", "text": "重新执行一次，按原要求做完。" }),
+            )
             .await
             .unwrap();
         assert_eq!(sent["status"], "running", "{sent}");
         {
             let writes = world.writes.lock().unwrap();
-            let (method, params) = writes
+            let (_, params) = writes
                 .iter()
                 .find(|(m, _)| m == methods::UPDATE_TICKET)
                 .expect("the ticket was reopened");
@@ -4874,8 +4974,12 @@ mod tests {
             ..Default::default()
         });
         let tools = bot_tools(&world);
+        let instruction = "用户已通过审核，请继续合并 PR 并回填结果。";
         let sent = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "审核通过，继续合并" }))
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-1", "request": "审核通过，继续合并", "text": instruction }),
+            )
             .await
             .unwrap();
         assert_eq!(sent["status"], "running", "{sent}");
@@ -4888,7 +4992,13 @@ mod tests {
         let prompt = command.1["command"]["request"]["prompt"]
             .as_str()
             .expect("a prompt for the worker");
-        assert!(prompt.contains("审核通过，继续合并"), "{prompt}");
+        let (sender, body) = nia_proto::agent_messages::agent_message_sender(prompt)
+            .expect("the steer carries the Bot's routing header");
+        assert_eq!(sender.chat_id, "chat-bot-1");
+        assert_eq!(
+            body,
+            nia_proto::agent_messages::bot_steer_message(instruction, "审核通过，继续合并，不要提交")
+        );
     }
 
     #[tokio::test]
@@ -4900,7 +5010,10 @@ mod tests {
         let tools = bot_tools(&world);
 
         let refused = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-2", "text": "开始吧" }))
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-2", "request": "开始吧", "text": "开始吧" }),
+            )
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("no worker running"), "{refused}");
@@ -6293,8 +6406,12 @@ mod tests {
             let prompt = command.1["command"]["request"]["prompt"]
                 .as_str()
                 .expect("a prompt for the worker");
-            assert!(prompt.contains("先跑测试再改"), "{prompt}");
+            let (sender, body) = nia_proto::agent_messages::agent_message_sender(prompt)
+                .expect("the steer carries the Bot's routing header");
+            assert_eq!(sender.chat_id, "chat-bot-1");
+            assert_eq!(body, "先跑测试再改");
             assert!(!prompt.contains("不要提交"), "{prompt}");
+            assert!(!prompt.contains("[用户原话]"), "{prompt}");
         }
 
         // Answering still needs a verified user quote.

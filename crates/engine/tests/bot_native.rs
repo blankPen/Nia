@@ -69,6 +69,15 @@ struct Fixture {
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let core = open(dir.path());
+    core.workspace
+        .create_space(
+            "space_nia",
+            &core.device_id,
+            dir.path().to_string_lossy().as_ref(),
+            Some("nia".into()),
+            true,
+        )
+        .unwrap();
     let bot = Bot {
         id: "bot_native".into(),
         name: "管家".into(),
@@ -554,12 +563,13 @@ async fn waiting_ticket_accepts_steer_from_a_user_turn_and_resumes() {
         .unwrap();
 
     let words = "审核通过，继续合并";
+    let instruction = "用户已通过审核，请继续合并 PR 并回填结果。";
     let model = Arc::new(ScriptedModel::new(vec![
         tool_turn(
             "",
             "s_wait",
             BOT_TICKET_STEER,
-            json!({"ticketId":"NIA-1","text": words}),
+            json!({"ticketId":"NIA-1","request": words, "text": instruction}),
         ),
         reply("已转告 worker 继续。"),
     ]));
@@ -581,6 +591,111 @@ async fn waiting_ticket_accepts_steer_from_a_user_turn_and_resumes() {
     let resumed = store.ticket("NIA-1").unwrap().unwrap();
     assert_eq!(resumed.status, nia_proto::bot::TicketStatus::Running);
     assert!(resumed.need.is_none(), "{resumed:?}");
+    let waiting = fx.core.doc_host.waiting_messages("chat-worker-10").unwrap();
+    assert_eq!(waiting.len(), 1);
+    let (sender, body) = nia_proto::agent_messages::agent_message_sender(&waiting[0].prompt)
+        .expect("the steer carries the Bot's routing header");
+    assert_eq!(sender.chat_id, "home");
+    assert_eq!(
+        body,
+        nia_proto::agent_messages::bot_steer_message(instruction, words)
+    );
+}
+
+#[tokio::test]
+async fn a_short_ok_reply_steer_is_not_sent_as_a_user_message() {
+    let fx = fixture();
+    create_one_ticket(&fx).await;
+    create_chat(&fx.core, "chat-worker-ok").await;
+    let store = fx.core.bot.store();
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    store
+        .set_ticket_dispatch("NIA-1", "chat-worker-ok", None, 1)
+        .unwrap();
+
+    let instruction =
+        "用户已确认合并 PR #212（NIA-71）。请直接用 gh 合并，合并后回填结果并把工单置为 done。";
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s_ok",
+            BOT_TICKET_STEER,
+            json!({"ticketId":"NIA-1","request":"ok","text": instruction}),
+        ),
+        reply("已转告 worker 合并。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_steer_ok", "msg_steer_ok", "ok"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
+
+    let waiting = fx.core.doc_host.waiting_messages("chat-worker-ok").unwrap();
+    assert_eq!(
+        waiting.len(),
+        1,
+        "the short reply is not delivered as a message of its own: {waiting:?}"
+    );
+    let prompt = &waiting[0].prompt;
+    let (sender, body) = nia_proto::agent_messages::agent_message_sender(prompt)
+        .expect("the steer carries the Bot's routing header");
+    assert_eq!(sender.chat_id, "home");
+    assert_eq!(body, nia_proto::agent_messages::bot_steer_message(instruction, "ok"));
+    assert!(body.starts_with(instruction), "{body}");
+    assert!(body.contains("[用户原话]"), "{body}");
+    assert!(body.ends_with("\nok"), "{body}");
+    assert_ne!(body, "ok");
+}
+
+#[tokio::test]
+async fn a_steer_on_a_user_turn_requires_the_request_quote() {
+    let fx = fixture();
+    create_one_ticket(&fx).await;
+    create_chat(&fx.core, "chat-worker-quote").await;
+    let store = fx.core.bot.store();
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    store
+        .set_ticket_dispatch("NIA-1", "chat-worker-quote", None, 1)
+        .unwrap();
+
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s_no_quote",
+            BOT_TICKET_STEER,
+            json!({"ticketId":"NIA-1","text":"用户已确认合并，请合并 PR。"}),
+        ),
+        tool_turn(
+            "",
+            "s_wrong_quote",
+            BOT_TICKET_STEER,
+            json!({"ticketId":"NIA-1","request":"好的","text":"用户已确认合并，请合并 PR。"}),
+        ),
+        reply("已转告 worker。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_steer_quote", "msg_steer_quote", "ok"),
+            None,
+        )
+        .await
+        .unwrap();
+    for call in &outcome.tool_calls {
+        assert!(call.is_error, "{}", call.output);
+        assert!(call.output.contains("request 必须逐字引用本轮用户原话"), "{}", call.output);
+    }
+    assert!(fx.core.doc_host.waiting_messages("chat-worker-quote").unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -654,7 +769,7 @@ async fn ticket_and_steer_carry_user_turn_attachment_paths() {
             "",
             "s_attach",
             BOT_TICKET_STEER,
-            json!({"ticketId":"NIA-1","text":"换成这张标注图再改"}),
+            json!({"ticketId":"NIA-1","request":"换成这张标注图再改","text":"换成这张标注图再改"}),
         ),
         reply("已转告 worker。"),
     ]));
@@ -670,8 +785,12 @@ async fn ticket_and_steer_carry_user_turn_attachment_paths() {
     assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
     let waiting = fx.core.doc_host.waiting_messages("chat-worker-attach").unwrap();
     assert_eq!(waiting.len(), 1);
-    assert!(waiting[0].prompt.contains("换成这张标注图再改"), "{}", waiting[0].prompt);
-    assert!(waiting[0].prompt.contains(new_image), "{}", waiting[0].prompt);
+    let (sender, body) = nia_proto::agent_messages::agent_message_sender(&waiting[0].prompt)
+        .expect("the steer carries the Bot's routing header");
+    assert_eq!(sender.chat_id, "home");
+    assert!(body.contains("换成这张标注图再改"), "{body}");
+    assert!(body.contains(new_image), "{body}");
+    assert!(body.contains("[用户原话]"), "{body}");
 }
 
 #[tokio::test]
@@ -707,6 +826,12 @@ async fn notice_turn_steers_its_running_worker_without_user_words() {
         .unwrap();
     assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
     assert!(outcome.tool_calls[0].output.contains("chat-worker-9"), "{}", outcome.tool_calls[0].output);
+    let waiting = fx.core.doc_host.waiting_messages("chat-worker-9").unwrap();
+    assert_eq!(waiting.len(), 1);
+    let (sender, body) = nia_proto::agent_messages::agent_message_sender(&waiting[0].prompt)
+        .expect("the steer carries the Bot's routing header");
+    assert_eq!(sender.chat_id, "home");
+    assert_eq!(body, "先跑测试再改");
 }
 
 #[tokio::test]

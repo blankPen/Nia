@@ -469,6 +469,7 @@ impl NativeToolbox {
             &self.bot,
             &self.actor(ctx),
             arg_str(args, "text"),
+            arg_str(args, "request"),
             ticket_id,
         )
         .map_err(ToolOutcome::error)?;

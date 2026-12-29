@@ -24,6 +24,42 @@ pub fn agent_message(label: &str, chat_id: &str, text: &str) -> String {
     headed(label, REPLY, chat_id, text)
 }
 
+/// How a Bot's instruction to a worker introduces the verified user words
+/// carried as context. The quote rides inside the Bot's message and never
+/// stands as a user message of its own.
+pub const USER_QUOTE_NOTE: &str =
+    "[用户原话]（用户给 Bot 的原话，逐字引用，仅供核对；与上面的指令冲突时以原话为准，拿不准就停下写「需要人」）";
+
+/// A Bot's instruction to a worker, with the verified user words attached
+/// below it as quoted context. Without user words (patrol, worker report)
+/// the instruction alone is the message.
+pub fn bot_steer_message(instruction: &str, user_words: &str) -> String {
+    let instruction = instruction.trim();
+    let user_words = user_words.trim();
+    if user_words.is_empty() {
+        return instruction.to_owned();
+    }
+    if instruction.is_empty() {
+        return format!("{USER_QUOTE_NOTE}\n{user_words}");
+    }
+    format!("{instruction}\n\n{USER_QUOTE_NOTE}\n{user_words}")
+}
+
+/// A chat's attribution label: `Title (short-id)`, or the short id when it
+/// has no title. The same shape [`agent_message`] writes into its header.
+pub fn chat_label(title: Option<&str>, chat_id: &str) -> String {
+    let short = short_id(chat_id);
+    match title {
+        Some(title) if !title.trim().is_empty() => format!("{} ({short})", title.trim()),
+        _ => short.to_owned(),
+    }
+}
+
+fn short_id(id: &str) -> &str {
+    let end = id.char_indices().map(|(i, _)| i).nth(8).unwrap_or(id.len());
+    &id[..end]
+}
+
 /// [`agent_message`] from a chat to one it delegated to, whose final reply is
 /// its result.
 pub fn delegated_message(label: &str, chat_id: &str, text: &str) -> String {
@@ -243,5 +279,23 @@ mod tests {
         // Nor does a title forge one.
         let forged = agent_message(&format!("x{DELEGATED}evil"), "p1", "hi");
         assert_eq!(agent_message_sender(&forged).unwrap().0.chat_id, "p1");
+    }
+
+    #[test]
+    fn a_bot_steer_keeps_the_users_words_as_quoted_context() {
+        let instruction = "用户已确认合并 PR #212，请直接合并并回填结果。";
+        let message = bot_steer_message(instruction, "ok");
+        assert!(message.starts_with(instruction), "{message}");
+        assert!(message.contains(USER_QUOTE_NOTE), "{message}");
+        assert!(message.ends_with("\nok"), "{message}");
+        assert_ne!(message, "ok");
+        // No user words: the instruction alone.
+        assert_eq!(bot_steer_message("先跑测试再改", "  "), "先跑测试再改");
+        // The full attributed message still splits into sender and one body.
+        let sent = agent_message(&chat_label(Some("Nia"), "home-chat-id"), "home-chat-id", &message);
+        let (sender, body) = agent_message_sender(&sent).unwrap();
+        assert_eq!((sender.chat_id.as_str(), sender.title.as_str()), ("home-chat-id", "Nia"));
+        assert_eq!(body, message);
+        assert_eq!(chat_label(None, "home-chat-id"), "home-cha");
     }
 }
