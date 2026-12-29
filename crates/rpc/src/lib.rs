@@ -312,6 +312,9 @@ pub mod methods {
     /// `DeviceStats`. Another of the account's devices answers through its
     /// relay within a few seconds, or the call says it's offline or too old.
     pub const DEVICE_STATS: &str = "DeviceStats";
+    /// Local usage dashboard (`UsageStats`): aggregated on this device from
+    /// its usage ledger (this device's records plus synced peers' rows).
+    pub const GET_USAGE_STATS: &str = "GetUsageStats";
     /// Readiness barrier for the engine runtime. The call completes once stores
     /// and journals are assembled, or fails with the assembly error.
     pub const ENGINE_READY: &str = "EngineReady";

@@ -4509,5 +4509,48 @@
       "title": "Bots",
       "from_device": "From {device}"
     }
+  },
+  "usage": {
+    "title": "Usage",
+    "local_only": "Local records only",
+    "loading": "Loading usage…",
+    "error": "Could not read usage",
+    "retry": "Try again",
+    "metrics": {
+      "lifetime": "Lifetime tokens",
+      "peak_day": "Peak day",
+      "active_days": "Active days",
+      "longest_streak": "Longest streak",
+      "current_streak": "Current streak"
+    },
+    "days_value": "{n} days",
+    "units": {
+      "bn": "{n}bn",
+      "m": "{n}m",
+      "k": "{n}k"
+    },
+    "percent_under_one": "<1%",
+    "activity": {
+      "title": "Activity",
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "cumulative": "Cumulative",
+      "last_year": "{n} tokens in the last year"
+    },
+    "breakdown": {
+      "title": "Usage",
+      "agents": "Agents",
+      "models": "Models",
+      "range_7d": "7 days",
+      "range_30d": "30 days",
+      "range_all": "All time"
+    },
+    "show_all": "Show all {n}",
+    "show_less": "Show less",
+    "empty": {
+      "title": "No usage yet",
+      "body": "Token usage from chats on this device will show up here."
+    },
+    "no_range": "No usage in this range"
   }
 }

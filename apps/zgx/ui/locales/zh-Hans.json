@@ -4509,5 +4509,48 @@
       "title": "Bots",
       "from_device": "来自 {device}"
     }
+  },
+  "usage": {
+    "title": "使用数据",
+    "local_only": "仅本机记录",
+    "loading": "正在读取使用数据…",
+    "error": "读取使用数据失败",
+    "retry": "重试",
+    "metrics": {
+      "lifetime": "生命周期 tokens",
+      "peak_day": "峰值单日",
+      "active_days": "活跃天数",
+      "longest_streak": "最长连续天数",
+      "current_streak": "当前连续天数"
+    },
+    "days_value": "{n} 天",
+    "units": {
+      "bn": "{n} 十亿",
+      "m": "{n} 百万",
+      "k": "{n} 千"
+    },
+    "percent_under_one": "<1%",
+    "activity": {
+      "title": "活动",
+      "daily": "按日",
+      "weekly": "按周",
+      "cumulative": "累计",
+      "last_year": "过去一年 {n} tokens"
+    },
+    "breakdown": {
+      "title": "用量",
+      "agents": "代理",
+      "models": "模型",
+      "range_7d": "7 天",
+      "range_30d": "30 天",
+      "range_all": "全部时间"
+    },
+    "show_all": "显示全部 {n}",
+    "show_less": "收起",
+    "empty": {
+      "title": "还没有使用记录",
+      "body": "在本机会话里使用 token 后，会记在这里。"
+    },
+    "no_range": "这段时间没有用量"
   }
 }
