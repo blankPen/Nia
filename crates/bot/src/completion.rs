@@ -54,6 +54,13 @@ pub fn check_completion(
                 Err("done needs a pull request".into())
             }
         }
+        TicketCompletionPolicy::VerifiedPullRequest => {
+            if actor == "verified-delivery" && result.has_real_pull_request() && result.ci_passed {
+                Ok(())
+            } else {
+                Err("done needs independently verified PR and CI evidence".into())
+            }
+        }
         TicketCompletionPolicy::PullRequestMerged => {
             if result.has_real_pull_request() && result.merged && result.ci_passed {
                 Ok(())

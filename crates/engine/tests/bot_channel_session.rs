@@ -305,11 +305,27 @@ async fn channel_messages_use_a_separate_session_and_topics_reach_the_worker() {
 
     // 1. A plain Feishu message goes to the Channel session, never home.
     let first = event("evt-1", "om_1", None, "请开单");
-    let outcome = channel::route_inbound(&deps, &first).unwrap();
+    let outcome = channel::route_inbound(&deps, &first).await.unwrap();
     let RouteOutcome::ChannelSession { chat_id, queued_id } = outcome else {
         panic!("plain message must go to the Channel session: {outcome:?}");
     };
     assert_eq!(chat_id, session.chat_id);
+    let first_request = store
+        .request_for_message(&session.chat_id, &queued_id)
+        .unwrap()
+        .expect("the Feishu message has a durable intake request");
+    assert!(first_request.handed_off);
+    assert_eq!(first_request.incoming.text, "请开单");
+    // Redelivery of the same Feishu event returns the same receipt and queue
+    // id, never a second request or a second row.
+    assert_eq!(
+        channel::route_inbound(&deps, &first).await.unwrap(),
+        RouteOutcome::ChannelSession { chat_id: session.chat_id.clone(), queued_id: queued_id.clone() }
+    );
+    assert_eq!(
+        store.request_for_message(&session.chat_id, &queued_id).unwrap().unwrap().id,
+        first_request.id
+    );
     let channel_text = wait_for(&core, &session.chat_id, "请开单").await;
     assert!(channel_text.contains("[Feishu 消息"), "{channel_text}");
     // The main chat never sees the Feishu message.
@@ -389,12 +405,20 @@ async fn channel_messages_use_a_separate_session_and_topics_reach_the_worker() {
         .unwrap();
     store.set_ticket_dispatch(&ticket_id, &worker_chat, None, 1).unwrap();
     let followup = event("evt-2", "om_2", Some("om_1"), "继续处理");
-    let outcome = channel::route_inbound(&deps, &followup).unwrap();
+    let outcome = channel::route_inbound(&deps, &followup).await.unwrap();
     let RouteOutcome::Worker { ticket_id: bound_ticket, chat_id: worker, queued_id: worker_queued } = outcome else {
         panic!("topic follow-up must reach the worker: {outcome:?}");
     };
     assert_eq!(bound_ticket, ticket_id);
     assert_eq!(worker, worker_chat);
+    assert_eq!(
+        channel::route_inbound(&deps, &followup).await.unwrap(),
+        RouteOutcome::Worker {
+            ticket_id: ticket_id.clone(),
+            chat_id: worker_chat.clone(),
+            queued_id: worker_queued.clone(),
+        }
+    );
     // The worker session picks the queued row up as a real user entry.
     wait_for(&core, &worker_chat, "继续处理").await;
     assert_eq!(doc_text(&core, &worker_chat).matches("继续处理").count(), 1);

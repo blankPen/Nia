@@ -490,6 +490,7 @@ impl EngineCore {
             },
         ));
         let channel_turn_deps = bot_deps.clone();
+        bot::intake::resume_pending_channel(&bot_deps);
         let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
         // The optional Feishu webhook listener shares the supervisor's cancel
         // token, so shutdown ends both loops together.
@@ -497,6 +498,7 @@ impl EngineCore {
         // Sessions read a Bot's soul through this handle when they build a
         // chat's instructions.
         sessions.set_bot_host(bot.clone());
+        doc_host.set_bot_host(bot.clone());
         // Channel messages answer through the Outbox when their turn settles:
         // Channel-session and topic-bound worker chats send replies back to
         // their original Feishu conversation/topic.

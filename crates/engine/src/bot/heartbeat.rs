@@ -140,6 +140,7 @@ async fn run_for(
         .iter()
         .filter(|ticket| {
             !ticket.status.is_closed() && ticket.control_stage != ControlStage::Closed
+                && !super::verified::enabled(ticket)
         })
         .collect();
     store.expire_suggestions(now)?;

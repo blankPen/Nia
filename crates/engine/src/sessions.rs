@@ -2848,6 +2848,13 @@ impl SessionsEngine {
             *lock(&self.inner.user_stops)
                 .entry(chat_id.to_string())
                 .or_default() += 1;
+            if let Some(bot) = lock(&self.inner.bot_host).clone() {
+                match bot.store().pause_verified_worker(chat_id) {
+                    Ok(true) => bot.notify(),
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!(%chat_id, %error, "cannot persist worker stop"),
+                }
+            }
         }
         let live = if let Some(run) = lock(&self.inner.runs).get(chat_id) {
             run.shutdown_cut

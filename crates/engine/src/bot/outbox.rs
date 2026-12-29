@@ -49,6 +49,24 @@ fn warning_gate(key: &str) -> bool {
     warning_gate_at(&mut guard, Instant::now(), key, WARNING_WINDOW)
 }
 
+fn verified_notice_id(key: &str) -> Option<i64> {
+    key.strip_prefix("verified-delivery:")?.split(':').next()?.parse().ok()
+}
+
+fn channel_failure_state(error: &str) -> &'static str {
+    let text = error.to_lowercase();
+    if ["timeout", "timed out", "unknown result", "uncertain"].iter().any(|part| text.contains(part)) {
+        "outcome-unknown"
+    } else if [
+        "credential", "app id", "app secret", "token", "authorization", "unauthorized",
+        "forbidden", "not configured", "not registered", "not available", "权限", "凭据",
+    ].iter().any(|part| text.contains(part)) {
+        "configuration"
+    } else {
+        "transient"
+    }
+}
+
 pub async fn flush(store: &nia_bot::BotStore, channels: &ChannelHost, doc_host: &crate::DocHost) {
     let items = match store.due_outbox(Utc::now(), 32) {
         Ok(items) => items,
@@ -82,13 +100,31 @@ pub async fn flush(store: &nia_bot::BotStore, channels: &ChannelHost, doc_host: 
         {
             message.target.conversation_id = target;
         }
+        let notice_id = verified_notice_id(&message.idempotency_key);
+        if let Some(id) = notice_id {
+            let current = store.current_verified_notice(id).ok().flatten();
+            if current.as_ref().is_none_or(|notice| notice.channel_message != message.text) {
+                let _ = store.retire_outbox(item.id, "verified-notice-stale");
+                continue;
+            }
+        }
         match channels.deliver(message).await {
             Ok(()) => {
                 let _ = store.mark_outbox_delivered(item.id, Utc::now());
+                let _ = store.clear_channel_delivery_health(&binding_id);
             }
             Err(error) => {
                 let attempts = item.attempts.saturating_add(1);
-                if attempts >= MAX_ATTEMPTS {
+                let state = channel_failure_state(&error.to_string());
+                let binding = store.channel_binding(&binding_id).ok().flatten();
+                if state == "configuration" && let Some(binding) = binding.as_ref() {
+                    // Stop pointless retries. Updating the binding bumps its
+                    // version, which makes this health row stale and due again.
+                    let _ = store.park_channel_delivery(item.id, &claim, binding, state, attempts);
+                } else if state == "outcome-unknown" && let Some(binding) = binding.as_ref() {
+                    // The provider may have accepted it. Do not resend.
+                    let _ = store.park_channel_delivery(item.id, &claim, binding, state, attempts);
+                } else if attempts >= MAX_ATTEMPTS {
                     tracing::error!(target: "nia::bot", item = item.id, %error, "outbox: delivery exhausted");
                     let _ = store.mark_outbox_failed(item.id, attempts, Utc::now() + Duration::from_secs(3600), &error.to_string(), true);
                     // A failure warning only goes to the local Bot main chat.
@@ -96,7 +132,7 @@ pub async fn flush(store: &nia_bot::BotStore, channels: &ChannelHost, doc_host: 
                     // an endless notice loop), and collapse repeated failures
                     // of the same binding into one warning per window.
                     if !failure_notice
-                        && let Ok(Some(binding)) = store.channel_binding(&binding_id)
+                        && let Some(binding) = binding.as_ref()
                         && let Ok(Some(bot)) = store.bot(&binding.bot_id)
                         && let Some(home) = bot.home_chat_id
                         && warning_gate(&binding.id)
@@ -135,5 +171,19 @@ mod tests {
         // Another binding is independent.
         assert!(warning_gate_at(&mut state, start + Duration::from_secs(30), "feishu-group", window));
         assert!(warning_gate_at(&mut state, start + window, "feishu-direct", window));
+    }
+
+    #[test]
+    fn verified_notice_ids_only_parse_the_verified_delivery_namespace() {
+        assert_eq!(verified_notice_id("verified-delivery:42:abc"), Some(42));
+        assert_eq!(verified_notice_id("verified-delivery:oops:abc"), None);
+        assert_eq!(verified_notice_id("ticket-waiting:42:abc"), None);
+    }
+
+    #[test]
+    fn channel_failures_distinguish_configuration_and_unknown_outcome() {
+        assert_eq!(channel_failure_state("missing app secret"), "configuration");
+        assert_eq!(channel_failure_state("lark-cli send: timed out"), "outcome-unknown");
+        assert_eq!(channel_failure_state("temporary 502"), "transient");
     }
 }

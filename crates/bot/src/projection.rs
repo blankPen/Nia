@@ -146,7 +146,9 @@ pub fn completion_met(
     let in_delivery = has_pr
         || matches!(
             ticket.completion_policy,
-            TicketCompletionPolicy::PullRequestCreated | TicketCompletionPolicy::PullRequestMerged
+            TicketCompletionPolicy::PullRequestCreated
+                | TicketCompletionPolicy::VerifiedPullRequest
+                | TicketCompletionPolicy::PullRequestMerged
         );
     if in_delivery && before_delivery(ticket, result).is_err() {
         return false;
@@ -159,6 +161,7 @@ pub fn completion_met(
         TicketCompletionPolicy::HumanReview => false,
         // The policy asks for a PR, not a merge: once one exists the gate is met.
         TicketCompletionPolicy::PullRequestCreated => has_pr,
+        TicketCompletionPolicy::VerifiedPullRequest => false,
         TicketCompletionPolicy::PullRequestMerged => has_pr && merged && ci_passed,
     }
 }
@@ -228,6 +231,13 @@ fn delivery_need(ticket: &Ticket, delivery: Option<&DeliveryRecord>) -> Need {
                 (NeedKind::Review, "worker 已结束，但还没有 PR".to_string())
             }
         }
+        TicketCompletionPolicy::VerifiedPullRequest => {
+            if has_pr {
+                (NeedKind::External, "正在核对 PR、冲突和当前提交的 CI".to_string())
+            } else {
+                (NeedKind::Review, "worker 已结束，但没有可核验的 PR".to_string())
+            }
+        }
         TicketCompletionPolicy::PullRequestMerged => {
             let merged = result.is_some_and(|r| r.merged)
                 || delivery.is_some_and(|record| record.merged);
@@ -250,7 +260,8 @@ fn delivery_need(ticket: &Ticket, delivery: Option<&DeliveryRecord>) -> Need {
     // repeated projections do not churn updated_at or re-notify.
     if let Some(existing) = ticket.need.as_ref()
         && existing.source == NeedSource::Delivery
-        && existing.kind == kind
+        && (existing.kind == kind
+            || ticket.completion_policy == TicketCompletionPolicy::VerifiedPullRequest)
         && !existing.note.trim().is_empty()
     {
         return existing.clone();
@@ -281,6 +292,7 @@ fn policy_wait(ticket: &Ticket, need: Need) -> TicketView {
         worker: None,
         result_revision: ticket.result_revision,
         ticket,
+        outcome: None,
     }
 }
 
@@ -341,6 +353,7 @@ pub fn project(
             worker,
             result_revision: ticket.result_revision,
             ticket: frozen,
+            outcome: None,
         };
     }
 
@@ -360,6 +373,7 @@ pub fn project(
             worker,
             result_revision: ticket.result_revision,
             ticket: queued,
+            outcome: None,
         };
     }
 
@@ -450,12 +464,15 @@ pub fn project(
             worker,
             result_revision: ticket.result_revision,
             ticket: running,
+            outcome: None,
         };
     }
 
     // Idle / errored / ended.
     if fact.errored() {
-        if ticket.attempt < MAX_ATTEMPTS && !ticket.paused {
+        if ticket.attempt < MAX_ATTEMPTS && !ticket.paused
+            && ticket.completion_policy != TicketCompletionPolicy::VerifiedPullRequest
+        {
             let mut queued = ticket.clone();
             queued.status = TicketStatus::Todo;
             queued.control_stage = ControlStage::Queued;
@@ -469,6 +486,7 @@ pub fn project(
                 worker,
                 result_revision: ticket.result_revision,
                 ticket: queued,
+                outcome: None,
             };
         }
         let detail = fact
@@ -495,6 +513,7 @@ pub fn project(
             worker,
             result_revision: ticket.result_revision,
             ticket: done,
+            outcome: None,
         };
     }
 
@@ -522,6 +541,8 @@ mod tests {
             control_stage: ControlStage::Open,
             last_seq: 0,
             result_revision: 0,
+            goal_revision: 0,
+            control_revision: 0,
             paused: false,
             review_pending: false,
             need: None,

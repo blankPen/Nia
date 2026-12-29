@@ -103,95 +103,100 @@ fn record_reply_route(
 }
 
 /// Route one admitted Feishu message. A topic bound to a live worker takes
-/// precedence; otherwise the Bot's Channel session answers.
-pub fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<RouteOutcome, ChannelError> {
+/// precedence; otherwise the Bot's Channel session answers. Both paths first
+/// leave one durable intake request under the transport's stable message id.
+pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<RouteOutcome, ChannelError> {
     let store = deps.bot.store();
-    let binding = store
-        .channel_binding(&event.binding_id)
+    if !store.admits_inbound_event(event).map_err(|error| failed("admit Feishu event", error))? {
+        return Err(ChannelError::Failed("sender is not admitted by this binding".into()));
+    }
+    let binding = store.channel_binding(&event.binding_id)
         .map_err(|error| failed("read Feishu binding", error))?
         .ok_or_else(|| ChannelError::Failed("binding is missing".into()))?;
-    let bot_id = store
-        .bot_id_for_channel_binding(&event.binding_id)
+    let bot_id = store.bot_id_for_channel_binding(&event.binding_id)
         .map_err(|error| failed("find bound Bot", error))?
         .ok_or_else(|| ChannelError::Failed("binding is disabled or missing".into()))?;
-    let bot = store
-        .bot(&bot_id)
+    let bot = store.bot(&bot_id)
         .map_err(|error| failed("read Bot", error))?
         .ok_or_else(|| ChannelError::Failed("bound Bot missing".into()))?;
-    let external_message_id = event
-        .reply_target
-        .message_id
-        .clone()
-        .unwrap_or_else(|| event.event_id.clone());
-
-    // 1. A Feishu topic bound to a live worker: direct hand-off into the
-    // worker chat, as if the person typed there. Nothing touches the
-    // Channel session or the main chat on this path.
-    if let Some(topic) = store
-        .topic_binding_for_keys(
-            &event.binding_id,
-            &event.reply_target.conversation_id,
-            &topic_keys(event),
-        )
-        .map_err(|error| failed("resolve Feishu topic", error))?
+    let external_message_id = event.reply_target.message_id.clone().unwrap_or_else(|| event.event_id.clone());
+    let probe = super::intake::feishu_incoming(deps, &bot, event, "", "", None);
+    if let Some(existing) = store.request_by_source_key(&probe.source_key())
+        .map_err(|error| failed("read duplicate request", error))?
+        && existing.handed_off
     {
-        let live_ticket = store
-            .ticket(&topic.ticket_id)
+        return Ok(match &existing.incoming.worker {
+            Some(worker) => RouteOutcome::Worker {
+                ticket_id: worker.ticket_id.clone(),
+                chat_id: existing.incoming.chat_id.clone(),
+                queued_id: existing.incoming.message_id.clone(),
+            },
+            None => RouteOutcome::ChannelSession {
+                chat_id: existing.incoming.chat_id.clone(),
+                queued_id: existing.incoming.message_id.clone(),
+            },
+        });
+    }
+
+    let worker = if let Some(topic) = store.topic_binding_for_keys(
+        &event.binding_id, &event.reply_target.conversation_id, &topic_keys(event),
+    ).map_err(|error| failed("resolve Feishu topic", error))? {
+        let live_ticket = store.ticket(&topic.ticket_id)
             .map_err(|error| failed("read bound ticket", error))?
             .filter(|ticket| !ticket.status.is_closed());
         if let Some(ticket) = live_ticket
             && let Some(worker_chat) = ticket.worker_chat_id.clone()
-            && deps
-                .workspace
-                .chat(&worker_chat)
-                .ok()
-                .flatten()
-                .is_some()
+            && deps.workspace.chat(&worker_chat).ok().flatten().is_some()
         {
-            let queued_id = crate::new_id();
-            // Reply under the topic root (or the triggering message, which
-            // starts a topic); lark-cli only accepts om_ message ids.
-            let anchor = event
-                .reply_target
-                .thread_id
-                .clone()
-                .or_else(|| topic.root_id.clone())
-                .or_else(|| {
-                    event
-                        .reply_target
-                        .topic_id
-                        .as_ref()
-                        .map(|_| topic.origin_message_id.clone())
-                })
-                .or_else(|| event.reply_target.message_id.clone());
-            store
-                .record_channel_turn(&ChannelTurn {
-                    queued_id: queued_id.clone(),
-                    chat_id: worker_chat.clone(),
-                    bot_id: bot.id.clone(),
-                    binding_id: event.binding_id.clone(),
-                    conversation_id: event.reply_target.conversation_id.clone(),
-                    thread_id: anchor.clone(),
-                    topic_id: event.reply_target.topic_id.clone(),
-                    external_message_id: external_message_id.clone(),
-                    sender_id: event.sender.id.clone(),
-                    created_at: Utc::now(),
-                    replied_at: None,
-                })
-                .map_err(|error| failed("record Channel turn", error))?;
-            deps.doc_host
-                .queue_message_with_id(&worker_chat, &event.text, Vec::new(), false, queued_id.clone())
-                .map_err(|error| failed("queue worker message", error))?;
-            record_reply_route(store, &queued_id, event, anchor.as_deref());
+            if ticket.paused {
+                return Err(ChannelError::Failed("this worker topic is paused".into()));
+            }
+            Some((ticket, worker_chat, topic))
+        } else { None }
+    } else { None };
+
+    if let Some((ticket, worker_chat, topic)) = worker {
+        let target = nia_bot::intake::WorkerTarget {
+            ticket_id: ticket.id.clone(), attempt: ticket.attempt,
+            result_revision: ticket.result_revision, goal_revision: ticket.goal_revision,
+            control_revision: ticket.control_revision,
+        };
+        let incoming = super::intake::feishu_incoming(
+            deps, &bot, event, &worker_chat, &event.event_id, Some(target.clone()),
+        );
+        let request = store.accept_request(&incoming).map_err(|error| failed("record worker request", error))?;
+        if request.handed_off {
             return Ok(RouteOutcome::Worker {
-                ticket_id: ticket.id,
-                chat_id: worker_chat,
-                queued_id,
+                ticket_id: ticket.id, chat_id: worker_chat, queued_id: request.incoming.message_id,
             });
         }
+        let anchor = event.reply_target.thread_id.clone()
+            .or_else(|| topic.root_id.clone())
+            .or_else(|| event.reply_target.topic_id.as_ref().map(|_| topic.origin_message_id.clone()))
+            .or_else(|| event.reply_target.message_id.clone());
+        let q = channel_turn_for_worker(&request, &worker_chat, event, anchor.clone());
+        deps.doc_host.queue_channel_request(&request, &event.text, store, || {
+            let current = store.ticket(&ticket.id)
+                .map_err(|error| crate::EngineError::Other(failed("re-read bound ticket", error).to_string()))?
+                .ok_or_else(|| crate::EngineError::Other("bound ticket disappeared".into()))?;
+            if current.status.is_closed() || current.paused
+                || current.attempt != target.attempt
+                || current.result_revision != target.result_revision
+                || current.goal_revision != target.goal_revision
+                || current.control_revision != target.control_revision
+            {
+                return Err(crate::EngineError::Other("worker topic target changed; message not delivered".into()));
+            }
+            store.record_channel_turn(&q)
+                .map_err(|error| crate::EngineError::Other(failed("record Channel turn", error).to_string()))?;
+            record_reply_route(store, &request.incoming.message_id, event, anchor.as_deref());
+            Ok(())
+        }).await.map_err(|error| failed("queue worker message", error))?;
+        return Ok(RouteOutcome::Worker {
+            ticket_id: ticket.id, chat_id: worker_chat, queued_id: request.incoming.message_id,
+        });
     }
 
-    // 2. Every other message belongs to the dedicated Channel session.
     let session = ensure_channel_session(deps, &bot)?;
     let defaults = match (binding.default_project.as_deref(), binding.default_branch.as_deref()) {
         (Some(project), Some(branch)) => format!("\n默认项目：{project}\n默认分支：{branch}"),
@@ -199,42 +204,74 @@ pub fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<RouteOutcom
         (None, Some(branch)) => format!("\n默认分支：{branch}"),
         (None, None) => String::new(),
     };
-    let header = format!(
-        "[Feishu 消息，用户 {}，事件 {}]{}\n",
-        event.sender.id, event.event_id, defaults
+    let header = format!("[Feishu 消息，用户 {}，事件 {}]{}\n", event.sender.id, event.event_id, defaults);
+    let queued_id = super::frontdesk::feishu_id_for_event(
+        &event.binding_id, &event.sender.id, header.len(), &event.event_id,
     );
-    let queued_id = super::frontdesk::feishu_id(&event.binding_id, &event.sender.id, header.len());
-    // Reply under the existing topic root, or start a topic under this
-    // message. A ticket opened from this turn binds that topic, so later
-    // topic messages reach its worker directly.
-    let anchor = event
-        .reply_target
-        .thread_id
-        .clone()
-        .or_else(|| Some(external_message_id.clone()));
-    store
-        .record_channel_turn(&ChannelTurn {
-            queued_id: queued_id.clone(),
-            chat_id: session.chat_id.clone(),
-            bot_id: bot.id.clone(),
-            binding_id: event.binding_id.clone(),
-            conversation_id: event.reply_target.conversation_id.clone(),
-            thread_id: anchor.clone(),
-            topic_id: event.reply_target.topic_id.clone(),
-            external_message_id,
-            sender_id: event.sender.id.clone(),
-            created_at: Utc::now(),
-            replied_at: None,
-        })
-        .map_err(|error| failed("record Channel turn", error))?;
-    deps.doc_host
-        .queue_bot_inbound_with_id(&session.chat_id, &header, event, queued_id.clone())
-        .map_err(|error| failed("queue Channel session message", error))?;
-    record_reply_route(store, &queued_id, event, anchor.as_deref());
-    Ok(RouteOutcome::ChannelSession {
-        chat_id: session.chat_id,
-        queued_id,
-    })
+    let incoming = super::intake::feishu_incoming(
+        deps, &bot, event, &session.chat_id, &queued_id, None,
+    );
+    let request = store.accept_request(&incoming).map_err(|error| failed("record channel request", error))?;
+    if request.handed_off {
+        return Ok(RouteOutcome::ChannelSession { chat_id: session.chat_id, queued_id });
+    }
+    let anchor = event.reply_target.thread_id.clone().or_else(|| Some(external_message_id.clone()));
+    deps.doc_host.queue_channel_request(
+        &request,
+        &format!("{header}{}", event.text),
+        store,
+        || {
+            store.record_channel_turn(&ChannelTurn {
+                queued_id: queued_id.clone(), chat_id: session.chat_id.clone(), bot_id: bot.id.clone(),
+                binding_id: event.binding_id.clone(), conversation_id: event.reply_target.conversation_id.clone(),
+                thread_id: anchor.clone(), topic_id: event.reply_target.topic_id.clone(),
+                external_message_id: external_message_id.clone(), sender_id: event.sender.id.clone(),
+                created_at: Utc::now(), replied_at: None,
+            }).map_err(|error| crate::EngineError::Other(failed("record Channel turn", error).to_string()))?;
+            record_reply_route(store, &queued_id, event, anchor.as_deref());
+            Ok(())
+        },
+    ).await.map_err(|error| failed("queue Channel session message", error))?;
+    Ok(RouteOutcome::ChannelSession { chat_id: session.chat_id, queued_id })
+}
+
+fn channel_turn_for_worker(
+    request: &nia_bot::intake::Request,
+    chat_id: &str,
+    event: &InboundEvent,
+    anchor: Option<String>,
+) -> ChannelTurn {
+    ChannelTurn {
+        queued_id: request.incoming.message_id.clone(),
+        chat_id: chat_id.to_owned(),
+        bot_id: request.incoming.bot_id.clone(),
+        binding_id: event.binding_id.clone(),
+        conversation_id: event.reply_target.conversation_id.clone(),
+        thread_id: anchor,
+        topic_id: event.reply_target.topic_id.clone(),
+        external_message_id: event.reply_target.message_id.clone().unwrap_or_else(|| event.event_id.clone()),
+        sender_id: event.sender.id.clone(),
+        created_at: Utc::now(),
+        replied_at: None,
+    }
+}
+
+/// Shared admission facts for M1 revalidation at plan/materialize time.
+pub(crate) fn principal_allowed(binding: &nia_bot::ChannelBinding, event: &InboundEvent) -> bool {
+    binding.admits(event)
+        || (binding.enabled
+            && (binding.admin_users.iter().any(|id| id == &event.sender.id)
+                || binding.allowed_users.iter().any(|id| id == &event.sender.id)))
+}
+
+pub(crate) fn binding_scopes_project(
+    binding: &nia_bot::ChannelBinding,
+    project: &nia_bot::ProjectBinding,
+) -> bool {
+    match binding.default_project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(wanted) => wanted == project.space_id || wanted.eq_ignore_ascii_case(&project.alias),
+    }
 }
 
 /// Called when a turn settles. If the last user message came from Feishu,

@@ -7,10 +7,11 @@ local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local bots = require("@account/bots")
 local open_worker = require("@app/screens/bots/open_worker")
+local details = require("@app/screens/bots/ticket_details").new("board")
 
 local M = {}
 
-local ORDER = { "waiting", "running", "todo", "done" }
+local ORDER = { "waiting", "waiting-external", "running", "todo", "done" }
 
 -- The column's name, in the language shown.
 local function title_of(status: string): string
@@ -20,6 +21,8 @@ local function title_of(status: string): string
 		return ui.t("bots.board.running"):get()
 	elseif status == "waiting" then
 		return ui.t("bots.board.waiting"):get()
+	elseif status == "waiting-external" then
+		return ui.t("bots.outcome.waiting_external"):get()
 	else
 		return ui.t("bots.board.done"):get()
 	end
@@ -34,8 +37,8 @@ local function by_group(): { [string]: { bots.TicketSummary } }
 		groups[status] = {}
 	end
 	for _, ticket in bots.tickets:get() do
-		local group = groups[ticket.status]
-		if group then
+		local group = groups[bots.ticket_state(ticket)]
+		if group and not ticket.archived then
 			table.insert(group, ticket)
 		end
 	end
@@ -60,10 +63,18 @@ local function row(ticket: bots.TicketSummary): Node
 	local open_chat = ticket.workerChatId
 	return ds.Settings.Row {
 		label = string.format("%s · %s", ticket.id, ticket.title),
-		description = string.format("%s · %s", if bot then bot.name else "Bot", ticket.alias),
+		description = ticket.needNote or string.format("%s · %s", if bot then bot.name else "Bot", ticket.alias),
 		control = ui.row {
 			gap = "$space.1",
 			items = "center",
+			ds.Button {
+				ui.t("bots.outcome.details"):get(),
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					details.open(ticket)
+				end,
+			},
 			ds.Button {
 				ui.t("bots.board.open"):get(),
 				tone = "ghost",
@@ -76,7 +87,7 @@ local function row(ticket: bots.TicketSummary): Node
 				end,
 			},
 			ui.show(function(): boolean
-				return ticket.status == "waiting"
+				return bots.ticket_state(ticket) == "waiting"
 			end, ds.Button {
 				ui.t("bots.board.retry"):get(),
 				tone = "ghost",
@@ -130,6 +141,7 @@ function M.view(): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.6",
+		details.dialog(),
 		ui.show(function(): boolean
 			return bots.tickets_now:get().state == "ready" and #bots.tickets:get() == 0
 		end, ds.EmptyState {

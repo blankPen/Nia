@@ -5541,6 +5541,52 @@ impl RpcService for EngineRpc {
                 }
                 RpcReply::value(&reply)
             }
+            methods::BOT_REQUEST_GET | methods::BOT_REQUEST_PLAN | methods::BOT_REQUEST_MATERIALIZE => {
+                let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() else {
+                    return Err(RpcError::Failed(
+                        "Bot request tools are only available to a Bot's own agent".into(),
+                    ));
+                };
+                let deps = self.bot_deps()?;
+                let bot = deps
+                    .bot
+                    .store()
+                    .bot_for_chat(&chat)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed("this chat is not a Bot chat".into()))?;
+                let turn = self.sessions.bot_turn(&chat).ok_or_else(|| {
+                    RpcError::Failed("本轮没有用户原话，不能读取或规划请求。".into())
+                })?;
+                if method == methods::BOT_REQUEST_GET {
+                    let view = crate::bot::intake::get(
+                        &deps, &bot, &chat, &turn.message_id,
+                    ).map_err(RpcError::Failed)?;
+                    return RpcReply::value(&serde_json::to_value(view)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?);
+                }
+                if method == methods::BOT_REQUEST_PLAN {
+                    let request_id = bot_str(&params, "requestId")?;
+                    let proposals: Vec<nia_bot::intake::Proposal> = serde_json::from_value(
+                        params.get("items").cloned().unwrap_or(serde_json::Value::Null),
+                    )
+                    .map_err(|error| RpcError::Failed(format!("items: {error}")))?;
+                    let view = crate::bot::intake::plan(
+                        &deps, &bot, &chat, &turn.message_id, &request_id, &proposals,
+                    )
+                    .map_err(RpcError::Failed)?;
+                    return RpcReply::value(&serde_json::to_value(view)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?);
+                }
+                let request_id = bot_str(&params, "requestId")?;
+                let item_id = bot_str(&params, "itemId")?;
+                let (ticket, reused) = crate::bot::intake::materialize(
+                    &deps, &bot, &chat, &turn.message_id, &request_id, &item_id,
+                )
+                .map_err(RpcError::Failed)?;
+                let mut reply = serde_json::json!(ticket);
+                reply["reused"] = reused.into();
+                RpcReply::value(&reply)
+            }
             methods::UPDATE_TICKET => {
                 let deps = self.bot_deps()?;
                 let store = deps.bot.store();
@@ -5583,6 +5629,23 @@ impl RpcService for EngineRpc {
                     && ticket.updated_at.timestamp() != version
                 {
                     return Err(RpcError::Failed("ticket action is stale; refresh the current ticket first".into()));
+                }
+                if ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest {
+                    if requested_status == Some("cancelled") {
+                        let cancelled = store.set_ticket_status(
+                            &ticket_id, nia_proto::bot::TicketStatus::Cancelled, None, "bot",
+                        ).map_err(|error| RpcError::Failed(error.to_string()))?;
+                        if let Some(chat) = cancelled.worker_chat_id.as_deref() {
+                            let _ = deps.sessions.interrupt(chat).await;
+                        }
+                        deps.bot.notify();
+                        return RpcReply::value(&cancelled);
+                    }
+                    if requested_status.is_some() || params.get("result").is_some_and(|value| !value.is_null())
+                        || ticket.status != nia_proto::bot::TicketStatus::Todo
+                    {
+                        return Err(RpcError::Failed("Verified delivery owns the result and status; use Retry or Cancel".into()));
+                    }
                 }
                 if let Some(raw_status) = params.get("status").and_then(serde_json::Value::as_str) {
                     use nia_bot::projection::TicketProjection;
@@ -5923,9 +5986,23 @@ impl RpcService for EngineRpc {
                 crate::bot::feishu::spawn_lark_cli_install();
                 let bot_id = bot_str(&params, "botId")?;
                 self.bot_scope(&bot_id)?;
-                let bindings = deps.bot.store().channel_bindings(&bot_id)
+                let store = deps.bot.store();
+                let bindings = store.channel_bindings(&bot_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
-                RpcReply::value(&bindings)
+                let mut rows = serde_json::to_value(&bindings)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if let Some(rows) = rows.as_array_mut() {
+                    for (row, binding) in rows.iter_mut().zip(&bindings) {
+                        if let Some(health) = store.channel_delivery_health(&binding.id)
+                            .map_err(|error| RpcError::Failed(error.to_string()))?
+                        {
+                            row["deliveryHealth"] = serde_json::json!({
+                                "state": health.state, "updatedAt": health.updated_at,
+                            });
+                        }
+                    }
+                }
+                RpcReply::value(&rows)
             }
             methods::TEST_BOT_CHANNEL => {
                 let deps = self.bot_deps()?;
@@ -6007,6 +6084,20 @@ impl RpcService for EngineRpc {
                     }
                 }
                 RpcReply::value(&serde_json::json!({ "enabled": enabled, "updated": updated }))
+            }
+            methods::DISMISS_BOT_CHANNEL_HEALTH => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let binding_id = bot_str(&params, "bindingId")?;
+                if !deps.bot.store().binding_belongs_to_bot(&binding_id, &bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                {
+                    return Err(RpcError::Failed("channel binding does not belong to Bot".into()));
+                }
+                deps.bot.store().dismiss_channel_delivery_health(&binding_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "dismissed": true }))
             }
             methods::DETECT_FRONTDESK_PROVIDERS => {
                 if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
@@ -6505,6 +6596,18 @@ impl RpcService for EngineRpc {
                         "running and waiting are a worker's states; a person moves a ticket among todo, done and cancelled".into(),
                     ));
                 }
+                if current.completion_policy == nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest {
+                    if status != nia_proto::bot::TicketStatus::Cancelled {
+                        return Err(RpcError::Failed("Use Retry or Cancel; only verified delivery can close this ticket as done".into()));
+                    }
+                    let ticket = store.set_ticket_status(&ticket_id, status, None, "owner")
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    if let Some(chat) = current.worker_chat_id.as_deref() {
+                        let _ = deps.sessions.interrupt(chat).await;
+                    }
+                    deps.bot.notify();
+                    return RpcReply::value(&ticket);
+                }
                 // A worker still holding the ticket is stopped before the
                 // person's word takes over: its late events must not drag
                 // the ticket back, and a queued one is dispatched fresh.
@@ -6537,6 +6640,112 @@ impl RpcService for EngineRpc {
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!(ticket))
             }
+            methods::GET_OUTCOME_GRANT => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let space_id = bot_str(&params, "spaceId")?;
+                let grant = deps.bot.store().outcome_grant(&bot_id, &space_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(grant))
+            }
+            methods::SET_OUTCOME_GRANT => {
+                if !nia_rpc::caller().is_local() {
+                    return Err(RpcError::Failed("automation grants are a local owner decision".into()));
+                }
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                let space_id = bot_str(&params, "spaceId")?;
+                let mode = match params.get("mode").and_then(serde_json::Value::as_str) {
+                    Some("observe") => nia_proto::bot::OutcomeAutomation::Observe,
+                    Some("repair-conflicts") => nia_proto::bot::OutcomeAutomation::RepairConflicts,
+                    Some("repair-checks") => nia_proto::bot::OutcomeAutomation::RepairChecks,
+                    Some("repair-blockers") => nia_proto::bot::OutcomeAutomation::RepairBlockers,
+                    _ => return Err(RpcError::Failed("unknown automation grant mode".into())),
+                };
+                let expiry = match params.get("expiresAt").filter(|value| !value.is_null()) {
+                    Some(value) if value.is_i64() => Some(chrono::DateTime::from_timestamp(
+                        value.as_i64().unwrap_or_default(), 0,
+                    ).ok_or_else(|| RpcError::BadParams("invalid grant expiry".into()))?),
+                    Some(value) => Some(serde_json::from_value(value.clone())
+                        .map_err(|_| RpcError::BadParams("invalid grant expiry".into()))?),
+                    None => None,
+                };
+                let (repository, base_branch) = if mode == nia_proto::bot::OutcomeAutomation::Observe {
+                    (String::new(), String::new())
+                } else {
+                    let bot = deps.bot.store().bot(&bot_id)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?
+                        .ok_or_else(|| RpcError::Failed("unknown Bot".into()))?;
+                    let project = bot.projects.iter().find(|project| project.space_id == space_id)
+                        .ok_or_else(|| RpcError::Failed("grant requires an explicitly bound project".into()))?;
+                    let space = deps.workspace.space(&space_id)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?
+                        .filter(|space| space.device_id == deps.workspace.device_id())
+                        .ok_or_else(|| RpcError::Failed("the project is not hosted on this device".into()))?;
+                    let resolver = crate::source_control::ChangeRequestResolver::new();
+                    let repository = resolver.repository_for_checkout(std::path::Path::new(&space.path)).await
+                        .ok_or_else(|| RpcError::Failed("the project has no scoped GitHub remote".into()))?;
+                    if params.get("repository").and_then(serde_json::Value::as_str)
+                        .is_some_and(|expected| !expected.eq_ignore_ascii_case(&repository))
+                        || params.get("baseBranch").and_then(serde_json::Value::as_str)
+                            .is_some_and(|expected| expected != project.base_branch)
+                    {
+                        return Err(RpcError::Failed("repository or target branch changed; refresh before granting".into()));
+                    }
+                    (repository, project.base_branch.clone())
+                };
+                let grant = deps.bot.store().set_outcome_grant(
+                    params.get("expectedRevision").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    &nia_proto::bot::OutcomeGrant {
+                        bot_id, space_id, repository, base_branch,
+                        mode,
+                        revision: 0,
+                        expires_at: expiry,
+                    },
+                ).map_err(|error| RpcError::Failed(error.to_string()))?;
+                deps.bot.notify();
+                RpcReply::value(&serde_json::json!(grant))
+            }
+            methods::CONTROL_OUTCOME => {
+                let deps = self.bot_deps()?;
+                let ticket_id = bot_str(&params, "ticketId")?;
+                self.bot_scope_for_ticket(&ticket_id)?;
+                if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed("outcome controls need the person, not an agent".into()));
+                }
+                use nia_proto::bot::OutcomeControl;
+                let command = params.get("command").cloned().unwrap_or_default();
+                let command = match command.get("kind").and_then(serde_json::Value::as_str) {
+                    Some("pause") => OutcomeControl::Pause,
+                    Some("resume") => OutcomeControl::Resume,
+                    Some("cancel") => OutcomeControl::Cancel,
+                    Some("reopen") => OutcomeControl::Reopen,
+                    Some("amend-goal") => OutcomeControl::AmendGoal {
+                        brief: command.get("brief").and_then(serde_json::Value::as_str)
+                            .unwrap_or_default().to_string(),
+                        done_means: command.get("doneMeans").and_then(serde_json::Value::as_str)
+                            .unwrap_or_default().to_string(),
+                    },
+                    _ => return Err(RpcError::Failed("unknown outcome control".into())),
+                };
+                let ticket = deps.bot.store().control_outcome(
+                    &ticket_id,
+                    params.get("goalRevision").and_then(serde_json::Value::as_u64).unwrap_or(u64::MAX),
+                    params.get("controlRevision").and_then(serde_json::Value::as_u64).unwrap_or(u64::MAX),
+                    command.clone(),
+                ).map_err(|error| RpcError::Failed(error.to_string()))?;
+                if matches!(command, OutcomeControl::Cancel)
+                    && let Some(chat) = ticket.worker_chat_id.as_deref() {
+                    let _ = deps.sessions.interrupt(chat).await;
+                }
+                deps.bot.notify();
+                if ticket.status == nia_proto::bot::TicketStatus::Todo {
+                    let deps = deps.clone();
+                    tokio::spawn(async move { crate::bot::scheduler::dispatch_queued(&deps).await; });
+                }
+                RpcReply::value(&serde_json::json!(ticket))
+            }
             methods::CANCEL_TICKET | methods::RETRY_TICKET => {
                 use nia_bot::projection::TicketProjection;
                 use nia_proto::bot::{ControlStage, TicketStatus};
@@ -6555,9 +6764,6 @@ impl RpcService for EngineRpc {
                     .filter(|chat| !chat.is_empty())
                     .map(str::to_owned);
                 let ticket = if method == methods::CANCEL_TICKET {
-                    if let Some(chat) = worker_chat.as_deref() {
-                        let _ = deps.sessions.interrupt(chat).await;
-                    }
                     let projection = TicketProjection {
                         status: TicketStatus::Cancelled,
                         control_stage: ControlStage::Closed,
@@ -6565,9 +6771,15 @@ impl RpcService for EngineRpc {
                         paused: false,
                         review_pending: false,
                     };
-                    store
+                    let ticket = store
                         .apply_projection(&ticket_id, &projection, None, "owner", "cancel")
-                        .map_err(|error| RpcError::Failed(error.to_string()))?
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    if ticket.status == TicketStatus::Cancelled
+                        && let Some(chat) = worker_chat.as_deref()
+                    {
+                        let _ = deps.sessions.interrupt(chat).await;
+                    }
+                    ticket
                 } else {
                     if current.status.is_closed() {
                         return Err(RpcError::Failed(

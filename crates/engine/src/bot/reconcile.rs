@@ -182,6 +182,9 @@ pub fn reconcile(deps: &BotDeps) {
     };
     let mut changed = false;
     for ticket in tickets {
+        if super::verified::enabled(&ticket) {
+            continue;
+        }
         let local_merged = !ticket.status.is_closed()
             && ticket
                 .result
@@ -258,7 +261,9 @@ pub(crate) fn reconcile_ticket_status(
     ticket: &Ticket,
     worker_active: bool,
 ) -> bool {
-    if ticket.status.is_closed() || ticket.status == TicketStatus::Todo {
+    if ticket.status.is_closed() || ticket.status == TicketStatus::Todo || ticket.paused
+        || super::verified::enabled(ticket)
+    {
         return false;
     }
     if worker_active || store.live_dispatch(&ticket.id).ok().flatten().is_some() {
@@ -342,12 +347,12 @@ pub fn apply_delivery_event(
     event: &nia_bot::DeliveryEvent,
 ) -> Result<(), crate::EngineError> {
     let store = deps.bot.store();
-    if !store.claim_delivery_event(event)? {
-        return Ok(());
-    }
     let ticket = store
         .ticket(&event.ticket_id)?
         .ok_or_else(|| crate::EngineError::Other(format!("delivery ticket missing: {}", event.ticket_id)))?;
+    if super::verified::enabled(&ticket) || !store.claim_delivery_event(event)? {
+        return Ok(());
+    }
     let previous = ticket.result.clone().unwrap_or_default().sanitized();
     let previous_record = store.delivery_record(&ticket.id)?;
     let mut record = nia_bot::DeliveryRecord {

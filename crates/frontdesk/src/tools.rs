@@ -16,6 +16,9 @@ pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
 pub const BOT_MEMORY_SEARCH: &str = "bot_memory_search";
 pub const BOT_MEMORY_FORGET: &str = "bot_memory_forget";
 pub const BOT_HISTORY_SEARCH: &str = "bot_history_search";
+pub const BOT_REQUEST_GET: &str = "bot_request_get";
+pub const BOT_REQUEST_PLAN: &str = "bot_request_plan";
+pub const BOT_REQUEST_MATERIALIZE: &str = "bot_request_materialize";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
@@ -47,6 +50,50 @@ fn spec(name: &str, description: &str, input_schema: Value) -> ToolSpec {
 pub fn bot_tools() -> Vec<ToolSpec> {
     vec![
         spec(
+            BOT_REQUEST_GET,
+            "读取本轮用户消息的已接收请求与当前规划（条目有稳定 itemId）。先看它，再决定是否需要提交规划或物化条目。",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        ),
+        spec(
+            BOT_REQUEST_PLAN,
+            "首次且唯一一次为当前已接收请求提交结构化条目列表。每个条目写目标、范围、项目、验收条件和逐字原文引用。第一次被接受后，重试只能读回同一条目，不会重新编号。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "requestId": { "type": "string" },
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "goal": { "type": "string" },
+                                "scope": { "type": "string" },
+                                "project": { "type": "string" },
+                                "acceptance": { "type": "string" },
+                                "sourceRef": { "type": "string" },
+                                "branchSlug": { "type": "string" },
+                                "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "用户要求交付已验证、无需合并的 GitHub PR 时选 verified-pull-request：需要独立工作树和明确验收条件。仅调查、只读或普通执行选 worker-report。" }
+                            },
+                            "required": ["goal", "scope", "project", "acceptance", "sourceRef"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["requestId", "items"],
+                "additionalProperties": false
+            }),
+        ),
+        spec(
+            BOT_REQUEST_MATERIALIZE,
+            "把当前请求规划中的一个 itemId 原子地物化成一张 Issue（先到先得，重复调用返回已有 Issue）。项目和原文引用由请求记录校验，不要另写新要求。",
+            json!({
+                "type": "object",
+                "properties": { "requestId": { "type": "string" }, "itemId": { "type": "string" } },
+                "required": ["requestId", "itemId"],
+                "additionalProperties": false
+            }),
+        ),
+        spec(
             BOT_TICKET_CREATE,
             "把用户明确要求的执行任务开成后台 Issue。request 必须逐字引用本轮用户原话（完整原文，保留所有限制和否定）。",
             json!({
@@ -57,7 +104,8 @@ pub fn bot_tools() -> Vec<ToolSpec> {
                     "project": { "type": "string", "description": "项目别名或 spaceId" },
                     "brief": { "type": "string", "description": "背景与拆解（不含新要求）" },
                     "doneMeans": { "type": "string", "description": "可检查的验收条件" },
-                    "branchSlug": { "type": "string", "description": "简短的英文 kebab-case 分支名" }
+                    "branchSlug": { "type": "string", "description": "简短的英文 kebab-case 分支名" },
+                    "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "用户要求交付已验证、无需合并的 GitHub PR 时选 verified-pull-request：用独立工作树，PR 必须非草稿、无冲突，当前提交 CI 通过。不用于合并、发布或仅分析。" }
                 },
                 "required": ["title", "request", "project"]
             }),

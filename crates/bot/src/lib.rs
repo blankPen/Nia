@@ -19,6 +19,7 @@ pub mod channel;
 pub mod delivery;
 pub mod files;
 pub mod ids;
+pub mod intake;
 pub mod model;
 pub mod memory;
 pub mod projection;

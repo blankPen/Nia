@@ -232,6 +232,7 @@ pub enum TicketCompletionPolicy {
     HumanReview,
     /// A pull request must exist before the Bot may close the ticket.
     PullRequestCreated,
+    VerifiedPullRequest,
     /// A pull request must be merged before the Bot may close the ticket.
     PullRequestMerged,
 }
@@ -243,6 +244,7 @@ impl TicketCompletionPolicy {
             TicketCompletionPolicy::CommandPass => "command-pass",
             TicketCompletionPolicy::HumanReview => "human-review",
             TicketCompletionPolicy::PullRequestCreated => "pull-request-created",
+            TicketCompletionPolicy::VerifiedPullRequest => "verified-pull-request",
             TicketCompletionPolicy::PullRequestMerged => "pull-request-merged",
         }
     }
@@ -253,6 +255,7 @@ impl TicketCompletionPolicy {
             "command-pass" => Some(TicketCompletionPolicy::CommandPass),
             "human-review" => Some(TicketCompletionPolicy::HumanReview),
             "pull-request-created" => Some(TicketCompletionPolicy::PullRequestCreated),
+            "verified-pull-request" => Some(TicketCompletionPolicy::VerifiedPullRequest),
             "pull-request-merged" => Some(TicketCompletionPolicy::PullRequestMerged),
             _ => None,
         }
@@ -986,6 +989,10 @@ pub struct Ticket {
     /// Bumped whenever a new result is recorded; used to spot stale reviews.
     #[serde(default)]
     pub result_revision: u64,
+    #[serde(default)]
+    pub goal_revision: u64,
+    #[serde(default)]
+    pub control_revision: u64,
     /// Set when a person manually stopped the worker; blocks auto retry.
     #[serde(default)]
     pub paused: bool,
@@ -1020,6 +1027,37 @@ pub struct Ticket {
     /// still in the ledger. Archiving never changes the status.
     #[serde(default)]
     pub archived: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutcomeAutomation {
+    Observe,
+    RepairConflicts,
+    RepairChecks,
+    RepairBlockers,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutcomeGrant {
+    pub bot_id: String,
+    pub space_id: String,
+    pub repository: String,
+    pub base_branch: String,
+    pub mode: OutcomeAutomation,
+    pub revision: u64,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum OutcomeControl {
+    Pause,
+    Resume,
+    Cancel,
+    Reopen,
+    AmendGoal { brief: String, done_means: String },
 }
 
 /// Live worker-session facts shown alongside a ticket.
@@ -1062,6 +1100,32 @@ pub struct TicketView {
     pub worker: Option<WorkerView>,
     #[serde(default)]
     pub result_revision: u64,
+    /// Optional outcome-oriented display for the verified-delivery pilot.
+    /// Older clients ignore it; absence preserves the old reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TicketOutcomeView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketOutcomeView {
+    pub kind: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<TicketEvidenceView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketEvidenceView {
+    pub source: String,
+    pub freshness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 /// Where a background task is in its life.
