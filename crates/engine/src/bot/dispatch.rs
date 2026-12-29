@@ -538,7 +538,11 @@ pub fn note_worker_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Resu
     };
     let attempt = ticket.attempt.saturating_add(1);
     store.set_ticket_attempt(ticket_id, attempt)?;
-    let status = nia_bot::state::after_failure(attempt);
+    let status = if super::verified::enabled(&ticket) {
+        TicketStatus::Waiting
+    } else {
+        nia_bot::state::after_failure(attempt)
+    };
     let projection = failure_projection(attempt, status, error);
     let waiting_need = projection.need.clone();
     store.apply_projection(ticket_id, &projection, None, "auto", "worker-failure")?;
@@ -605,6 +609,8 @@ mod tests {
             control_stage: ControlStage::Queued,
             last_seq: 0,
             result_revision: 0,
+            goal_revision: 0,
+            control_revision: 0,
             paused: false,
             review_pending: false,
             need: None,

@@ -341,7 +341,7 @@ pub(crate) fn backfill_pull_request(
     let Ok(Some(ticket)) = store.ticket_for_worker_chat(chat_id) else {
         return;
     };
-    if store
+    if super::verified::enabled(&ticket) || store
         .live_dispatch(&ticket.id)
         .ok()
         .flatten()
@@ -770,6 +770,16 @@ fn sync_state_as(
 /// A system failure on the active attempt: record it and let the scheduler
 /// decide between a same-worker continuation and a waiting Unblock.
 fn fail_attempt(deps: &BotDeps, ticket_id: &str, chat_id: &str, state: &mut WatchState, reason: &str) {
+    let store = deps.bot.store();
+    if let Ok(Some(ticket)) = store.ticket(ticket_id) && super::verified::enabled(&ticket) {
+        if let Some(attempt_key) = state.active.take() {
+            let _ = store.end_dispatch(&attempt_key, nia_bot::DISPATCH_FAILED);
+        }
+        let _ = store.record_verified_wait(&ticket, &format!("worker 未正常结束：{reason}"), true);
+        deps.bot.notify();
+        state.stop = true;
+        return;
+    }
     let _ = crate::bot::dispatch::note_worker_failure(deps, ticket_id, reason);
     crate::bot::reporter::report_failure(deps, ticket_id, chat_id, reason);
     if let Some(attempt_key) = state.active.take() {
@@ -841,6 +851,11 @@ fn apply_event(
         return Watched::Stop;
     }
     if ticket.worker_chat_id.as_deref() != Some(chat_id) {
+        return Watched::Stop;
+    }
+    if super::verified::enabled(&ticket) && state.active.is_none()
+        && store.live_dispatch(ticket_id).ok().flatten().is_some()
+    {
         return Watched::Stop;
     }
     if starts_new_turn(&event.event) {
@@ -933,6 +948,10 @@ fn apply_event(
                         .filter(|ticket| !ticket.status.is_closed());
                     if let Some(ticket) = ticket {
                         let mut outcome = state.evidence.into_result(&ticket, result.as_deref());
+                        if super::verified::enabled(&ticket) {
+                            outcome.ci_passed = false;
+                            outcome.merged = false;
+                        }
                         if ticket.worktree.is_none()
                             && ticket.project.checkout == nia_proto::bot::CheckoutMode::Shared
                             && let Ok(Some(space)) = deps.workspace.space(&ticket.project.space_id)
@@ -948,19 +967,19 @@ fn apply_event(
                         // unavailable): local Git history then proves the PR
                         // merged, and the ticket must close instead of asking
                         // the worker to review an already-merged PR again.
-                        if !outcome.merged
+                        if !super::verified::enabled(&ticket) && !outcome.merged
                             && let Some(url) = outcome.pull_request.as_deref()
                             && crate::bot::reconcile::pr_merged_evidence(deps, &ticket, url)
                         {
                             outcome.merged = true;
                         }
                         if !outcome.is_empty() {
-                            crate::bot::memory::propose_from_result(deps, &ticket, &outcome);
                             let has_pull_request = outcome.pull_request.is_some();
                             let needs_delivery_gate = has_pull_request || matches!(ticket.completion_policy,
                                 nia_proto::bot::TicketCompletionPolicy::PullRequestCreated
+                                | nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest
                                 | nia_proto::bot::TicketCompletionPolicy::PullRequestMerged);
-                            if needs_delivery_gate {
+                            if needs_delivery_gate && !super::verified::enabled(&ticket) {
                                 let _ = store.upsert_delivery(&nia_bot::DeliveryRecord {
                                     ticket_id: ticket.id.clone(),
                                     stage: if outcome.pull_request.is_some() { nia_bot::DeliveryStage::Delivery } else { nia_bot::DeliveryStage::Before },
@@ -971,7 +990,10 @@ fn apply_event(
                                     updated_at: chrono::Utc::now(),
                                 });
                             }
-                            if needs_delivery_gate && let Err(reason) = nia_bot::delivery::before_delivery(&ticket, &outcome) {
+                            if needs_delivery_gate
+                                && ticket.completion_policy != nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest
+                                && let Err(reason) = nia_bot::delivery::before_delivery(&ticket, &outcome)
+                            {
                                 if let Err(error) = store.record_result(ticket_id, &outcome, "worker") {
                                     tracing::warn!(target: "nia::bot", %ticket_id, %error, "watch: before-delivery result");
                                 } else {
@@ -990,7 +1012,15 @@ fn apply_event(
                                 });
                                 return Watched::Stop;
                             }
-                            if let Err(error) = store.record_result(ticket_id, &outcome, "worker") {
+                            let recorded = if super::verified::enabled(&ticket) {
+                                match state.active.as_deref() {
+                                    Some(key) => store.record_outcome_worker_result(&ticket, key, &outcome),
+                                    None => Ok(ticket.clone()),
+                                }
+                            } else {
+                                store.record_result(ticket_id, &outcome, "worker")
+                            };
+                            if let Err(error) = recorded {
                                 tracing::warn!(target: "nia::bot", %ticket_id, %error, "watch: result");
                             }
                         }
@@ -1155,6 +1185,7 @@ fn review_wait_note(policy: nia_proto::bot::TicketCompletionPolicy) -> &'static 
         Policy::HumanReview => "等待人工审核 worker 的回报",
         Policy::CommandPass => "等待检查通过后关闭",
         Policy::PullRequestMerged | Policy::PullRequestCreated => "PR 已创建，等待审核合入",
+        Policy::VerifiedPullRequest => "正在核对 PR、冲突和当前提交的 CI",
         Policy::WorkerReport => "worker 已回报完成，等待人工确认",
     }
 }

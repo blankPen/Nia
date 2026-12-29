@@ -449,8 +449,8 @@ pub fn ingest_message(
 /// Route a claimed Feishu message through the independent Channel path:
 /// topic-bound workers receive it directly, everything else goes to the
 /// Bot's dedicated Channel session. The main home chat is never written.
-pub fn forward_to_bot(deps: &super::BotDeps, event: &InboundEvent) -> Result<(), ChannelError> {
-    super::channel::route_inbound(deps, event).map(|_| ())
+pub async fn forward_to_bot(deps: &super::BotDeps, event: &InboundEvent) -> Result<(), ChannelError> {
+    super::channel::route_inbound(deps, event).await.map(|_| ())
 }
 
 #[cfg(test)]

@@ -67,12 +67,13 @@ pub struct MemoryEntryView {
 pub struct ConsolidateReport {
     pub duplicates_archived: usize,
     pub stale_archived: usize,
+    pub verification_noise_archived: usize,
     pub task_summaries: usize,
 }
 
 impl ConsolidateReport {
     pub fn total(&self) -> usize {
-        self.duplicates_archived + self.stale_archived + self.task_summaries
+        self.duplicates_archived + self.stale_archived + self.verification_noise_archived + self.task_summaries
     }
 }
 
@@ -551,6 +552,18 @@ pub fn consolidate(deps: &BotDeps, bot: &Bot) -> Result<ConsolidateReport, Engin
     let now = Utc::now();
     let today_text = today();
     let mut report = ConsolidateReport::default();
+    // Old builds auto-accepted every passing check as a durable fact. Those
+    // are evidence for that ticket, not knowledge about the project. Retire
+    // the machine-written noise but never touch a person's memory line.
+    for line in files.all_memory_lines() {
+        if line.text.contains("验证命令通过：")
+            && (line.source == "tool" || line.source.starts_with("ticket:"))
+            && files.forget_memory_line(&line.text, &today_text, "consolidate-noise")
+                .map_err(file_err)?.is_some()
+        {
+            report.verification_noise_archived += 1;
+        }
+    }
     // 1. 去重
     let duplicates = files.consolidate_duplicates(&today_text).map_err(file_err)?;
     for line in duplicates {
@@ -681,114 +694,6 @@ fn candidate_scope(deps: &BotDeps, candidate: &MemoryCandidate) -> String {
     }
 }
 
-/// 从完成的 worker 结果里提取低风险、可复用的验证事实。只接受像「验证命令」
-/// 的检查项，排除临时路径、密钥与一次性命令；与已有记忆/候选去重。
-pub fn propose_from_result(
-    deps: &BotDeps,
-    ticket: &nia_proto::bot::Ticket,
-    result: &nia_proto::bot::TicketResult,
-) {
-    let Some(bot) = deps.bot.store().bot(&ticket.bot_id).ok().flatten() else { return; };
-    let files = BotFiles::new(deps.bot.folder(&bot.folder));
-    let mut known: HashSet<String> = files
-        .all_memory_lines()
-        .into_iter()
-        .map(|line| normalize_fact(&line.text))
-        .collect();
-    if let Ok(existing) = deps.bot.store().memory_candidates(&ticket.bot_id) {
-        for candidate in existing {
-            known.insert(normalize_fact(&candidate.fact));
-        }
-    }
-    let mut proposed = 0usize;
-    for check in result.checks.iter() {
-        if proposed >= 8 {
-            break;
-        }
-        let Some(command) = durable_check(check) else { continue; };
-        let fact = format!("项目验证命令通过：{command}");
-        if fact.chars().count() > 500 {
-            continue;
-        }
-        let key = normalize_fact(&fact);
-        if !known.insert(key) {
-            continue;
-        }
-        let mut evidence = vec![format!("ticket:{}", ticket.id)];
-        if !ticket.project.alias.trim().is_empty() {
-            evidence.push(format!("project:{}", ticket.project.alias));
-        }
-        let candidate = MemoryCandidate {
-            id: format!("mem_{}", uuid::Uuid::new_v4()),
-            bot_id: ticket.bot_id.clone(),
-            source_ticket: Some(ticket.id.clone()),
-            kind: MemoryKind::Verification,
-            fact,
-            evidence,
-            confidence: 0.92,
-            sensitive: false,
-            review: MemoryReview::Pending,
-            created_at: Utc::now(),
-        };
-        let Ok(inserted) = deps.bot.store().add_memory_candidate(&candidate) else { continue; };
-        if !inserted {
-            continue;
-        }
-        proposed += 1;
-        if candidate.may_auto_accept() {
-            if let Err(error) = accept_candidate(deps, &candidate, None) {
-                tracing::debug!(target: "bot.memory", error = %error, "auto-accept memory candidate failed");
-            }
-        }
-    }
-}
-
-fn normalize_fact(text: &str) -> String {
-    text.trim()
-        .to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim_end_matches(['。', '.', '!', '！', '?', '？', ';', '；'])
-        .to_string()
-}
-
-/// 判断一条 check 是否是值得长期记住的验证命令。
-fn durable_check(check: &str) -> Option<String> {
-    let check = check.trim();
-    let command = check
-        .strip_suffix(": passed")
-        .or_else(|| check.strip_suffix(": ok"))
-        .unwrap_or(check)
-        .trim()
-        .trim_start_matches('$')
-        .trim();
-    if command.chars().count() < 3 || command.chars().count() > 180 {
-        return None;
-    }
-    if command.contains('\n') || command.contains('\r') || command.contains('\0') {
-        return None;
-    }
-    let lower = command.to_lowercase();
-    for bad in [
-        "token", "secret", "password", "api_key", "apikey", "bearer", "/tmp/", "/var/folders",
-        "$tmpdir", "mktemp", "://", "curl ", "wget ", "export ",
-    ] {
-        if lower.contains(bad) {
-            return None;
-        }
-    }
-    let verify_words = [
-        "test", "check", "lint", "build", "typecheck", "tsc", "pytest", "vitest", "jest",
-        "cargo ", "go test", "npm ", "pnpm ", "yarn ", "bun ", "make ", "gradle", "mvn ",
-        "dotnet ", "swift test", "xcodebuild", "nextest",
-    ];
-    if !verify_words.iter().any(|word| lower.contains(word)) {
-        return None;
-    }
-    Some(command.to_string())
-}
-
 pub fn accept_candidate(
     deps: &BotDeps,
     candidate: &MemoryCandidate,
@@ -847,18 +752,6 @@ pub fn accept_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn durable_check_only_keeps_verification_commands() {
-        assert_eq!(
-            durable_check("cargo test -p nia-bot --lib memory: passed").as_deref(),
-            Some("cargo test -p nia-bot --lib memory")
-        );
-        assert!(durable_check("git status: passed").is_none());
-        assert!(durable_check("cat /tmp/foo: passed").is_none());
-        assert!(durable_check("curl http://example.com: passed").is_none());
-        assert!(durable_check("API_KEY=secret npm test: passed").is_none());
-    }
 
     #[test]
     fn kind_inference_covers_common_facts() {

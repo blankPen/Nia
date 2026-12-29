@@ -368,3 +368,29 @@ test("clicking a stuck issue with no worker says why it is stuck", function()
 	expect(app:has('role:alert >> ~"no worker chat"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+test("waiting on external checks is its own read-only group and opens outcome details", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = {
+			ticket(8, "等 CI 跑完", "waiting", {
+				needKind = "external",
+				displayState = "waiting-external",
+				needNote = "等待外部证据；无需你操作。",
+			}),
+		},
+	} :: any)
+	app:frames(20)
+	expect(app:has("#bots-issues-group-waiting-external")).to_be(true)
+	expect(app:has("#bots-issue-tk-8")).to_be(true)
+	expect(app:has('#bots-issue-tk-8 >> role:button "Change status"')).to_be(false)
+	expect(app:has('#bots-issue-tk-8 >> role:button "Outcome details"')).to_be(true)
+	app:click('#bots-issue-tk-8 >> role:button "Outcome details"')
+	app:frames(20)
+	expect(app:tree()).to_contain("Outcome details")
+	expect(app:tree()).to_contain("Waiting on external checks")
+	expect(app:error()).to_be(nil)
+end)

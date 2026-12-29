@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Nia Bot · 要做什么（一页说完）</title>
+<style>
+:root{--bg:#0e0e10;--panel:#18181b;--raised:#232326;--line:#303034;--text:#ededef;--muted:#a4a4a7;--quiet:#737377;--accent:#b8a0d4;--accent-soft:#9277b01c;--green:#6fe0ae;--amber:#edc47a;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,"PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% -10%,#9277b021,transparent 30rem),var(--bg);color:var(--text);font:16px/1.65 var(--sans);-webkit-font-smoothing:antialiased}.page{max-width:1120px;margin:auto;padding:40px 26px 70px}
+.top{display:flex;justify-content:space-between;gap:16px;color:var(--quiet);font-size:12px;letter-spacing:.04em;border-bottom:1px solid var(--line);padding-bottom:16px}.top b{color:var(--text)}
+.eyebrow{font:11px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.14em;color:var(--accent);margin-top:64px}
+h1{font-size:clamp(44px,7vw,82px);letter-spacing:-.05em;line-height:1.03;margin:12px 0 20px;font-weight:650}h1 span{color:var(--accent)}
+.lead{max-width:760px;font-size:20px;color:#bcbcc0;margin:0}.lead b{color:var(--text);font-weight:600}
+.bigidea{margin:38px 0 0;padding:1px 0 1px 20px;border-left:3px solid var(--accent);font-size:22px;max-width:860px}.bigidea b{font-weight:650}
+.section{margin-top:52px}.section h2{font-size:15px;letter-spacing:.02em;margin:0 0 14px;color:var(--muted);font-weight:550}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.col{border:1px solid var(--line);border-radius:16px;padding:22px 24px;background:var(--panel)}
+.col.before{border-color:#5b4040}.col.after{border-color:#385b51;background:linear-gradient(145deg,#18211e,var(--panel))}
+.col h3{margin:0 0 12px;font-size:17px}.col.before h3{color:#e5a9a9}.col.after h3{color:var(--green)}
+.col ul{margin:0;padding:0;list-style:none}.col li{padding:7px 0;border-top:1px solid var(--line);color:#c7c7ca}.col li:first-child{border-top:0}
+.todo{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:16px}
+.card{border:1px solid var(--line);border-radius:14px;padding:20px 17px 18px;background:linear-gradient(155deg,#1b1b1f,var(--panel));display:flex;flex-direction:column;min-height:210px}
+.num{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);letter-spacing:.08em}.card h3{font-size:19px;letter-spacing:-.01em;margin:8px 0 5px}.card p{margin:0;color:var(--muted);font-size:14px;line-height:1.55}.card .win{margin-top:auto;padding-top:14px;font-size:12px;color:var(--green)}
+.flow{display:flex;align-items:stretch;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--line);border-radius:999px;padding:10px 18px;background:var(--panel);font-size:14px;white-space:nowrap}
+.chip.hi{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.arr{display:flex;align-items:center;color:var(--quiet)}
+.first{margin-top:16px;border:1px solid var(--accent);border-radius:16px;padding:24px;background:var(--accent-soft);display:grid;grid-template-columns:1.2fr 1fr;gap:28px}
+.first h3{margin:0 0 4px;font-size:23px;letter-spacing:-.02em}.first p{margin:0;color:#c8c2d1}.first .no{align-self:center;border-left:1px solid var(--line);padding-left:24px}
+.first .no b{display:block;color:var(--amber);font-size:12px;letter-spacing:.08em;margin-bottom:6px}
+.measures{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.m{border-top:2px solid var(--green);padding:14px 14px 4px}.m strong{display:block;font-size:27px;letter-spacing:-.03em}.m span{font-size:13px;color:var(--muted)}
+footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);font-size:12px;color:var(--quiet)}
+@media(max-width:900px){.todo{grid-template-columns:1fr 1fr}.first{grid-template-columns:1fr}.first .no{border-left:0;padding-left:0}.measures{grid-template-columns:1fr 1fr}}
+@media(max-width:560px){.cols{grid-template-columns:1fr}.todo{grid-template-columns:1fr}.card{min-height:0}.chip{white-space:normal}.lead{font-size:18px}.bigidea{font-size:19px}}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="top"><span><b>Nia Bot</b> · 方案速览</span><span>2026-12-29</span></div>
+
+  <div class="eyebrow">一句话版</div>
+  <h1>让 Bot 对<br><span>结果</span>负责</h1>
+  <p class="lead">你只管说要什么。它自己查、自己动手、做完再告诉你。<br>不再围着「工单状态」转，而是围着<b>「这件事做完没」</b>转。</p>
+  <p class="bigidea">工单是给你看的记录，<b>不是它干活的方向盘。</b></p>
+
+  <section class="section">
+    <h2>现在为什么累 → 要变成什么样</h2>
+    <div class="cols">
+      <div class="col before">
+        <h3>现在</h3>
+        <ul>
+          <li>只看工单的文字，不查现场</li>
+          <li>一有小异常，就来问你要不要处理</li>
+          <li>「worker 结束了」就当完成了</li>
+          <li>同一个结果，一遍遍通知</li>
+          <li>你说了停，旧动作还会把它带回来</li>
+        </ul>
+      </div>
+      <div class="col after">
+        <h3>要变成</h3>
+        <ul>
+          <li>先看会话、PR、CI 的真实情况</li>
+          <li>小问题自己处理，真要你决定才问</li>
+          <li>按你要的结果验收：开 PR ≠ 合入 ≠ 发布</li>
+          <li>普通进度留看板，同一结果不刷屏</li>
+          <li>叫停后不再派新活，已发出的动作先核对</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>要做五件事</h2>
+    <div class="todo">
+      <div class="card"><span class="num">01</span><h3>接住话</h3><p>消息一落盘就回「收到」；一句话里三件事，拆成三件办。</p><div class="win">不丢事 · 不重开</div></div>
+      <div class="card"><span class="num">02</span><h3>自己去看</h3><p>遇到冲突、CI 红、卡住，先看现场；普通冲突回原 worker 自己解。</p><div class="win">不用你当观察员</div></div>
+      <div class="card"><span class="num">03</span><h3>按结果算完</h3><p>你说开 PR 就验 PR，说合入就验合入，说发布就验发布。</p><div class="win">不拿绿卡片糊弄</div></div>
+      <div class="card"><span class="num">04</span><h3>能停能恢复</h3><p>你叫停，就不再派新活；超时先查有没有做成，不瞎重试。</p><div class="win">不重复干活 · 不越权</div></div>
+      <div class="card"><span class="num">05</span><h3>少打扰</h3><p>普通进展放看板；只有结果和要你拍板的事才来叫你。</p><div class="win">少刷屏 · 重要事不漏</div></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>先做第一刀</h2>
+    <div class="flow">
+      <span class="chip hi">你说需求</span><span class="arr">→</span>
+      <span class="chip">马上回「收到」</span><span class="arr">→</span>
+      <span class="chip">原 worker 自解普通冲突</span><span class="arr">→</span>
+      <span class="chip">重新验证</span><span class="arr">→</span>
+      <span class="chip hi">交付 PR</span>
+    </div>
+    <div class="first">
+      <div><h3>一个仓库，跑通一条完整链路</h3><p>从「接住一个修复需求」到「按约定开好 PR」。跑通一条，比修 100 个状态按钮有用。</p></div>
+      <div class="no"><b>先不做</b>自动合并 · 全站大重写 · 通用的任务平台</div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>怎么算做成</h2>
+    <div class="measures">
+      <div class="m"><strong>↑</strong><span>不催也做完的比例</span></div>
+      <div class="m"><strong>↓</strong><span>你纠错、催办的次数</span></div>
+      <div class="m"><strong>✓</strong><span>说完成的事，真的完成</span></div>
+      <div class="m"><strong>→</strong><span>第一个回复，仍然很快</span></div>
+    </div>
+  </section>
+
+  <footer>详细实施：docs/plans/2026-12-29-bot-outcome-driven-design.md （2026-12-29 设计稿）</footer>
+</div>
+</body>
+</html>

@@ -63,6 +63,9 @@ pub const BOT_TASK_START: &str = "bot_task_start";
 pub const BOT_TASK_LIST: &str = "bot_task_list";
 pub const BOT_TASK_GET: &str = "bot_task_get";
 pub const BOT_TASK_CANCEL: &str = "bot_task_cancel";
+pub const BOT_REQUEST_GET: &str = "bot_request_get";
+pub const BOT_REQUEST_PLAN: &str = "bot_request_plan";
+pub const BOT_REQUEST_MATERIALIZE: &str = "bot_request_materialize";
 
 /// The minimal toolkit a Bot's home chat keeps. It only converses, splits
 /// work, dispatches, checks progress and reports; reading code, editing,
@@ -71,6 +74,9 @@ pub const BOT_TASK_CANCEL: &str = "bot_task_cancel";
 pub fn bot_home_tools() -> &'static [&'static str] {
     &[
         BOT_TICKET_CREATE,
+        BOT_REQUEST_GET,
+        BOT_REQUEST_PLAN,
+        BOT_REQUEST_MATERIALIZE,
         BOT_TICKET_UPDATE,
         BOT_TICKET_LIST,
         BOT_TICKET_GET,
@@ -123,6 +129,9 @@ fn is_bot_tool(name: &str) -> bool {
             | BOT_TICKET_ANSWER
             | BOT_HEARTBEAT_SUBMIT
             | BOT_TASK_START
+            | BOT_REQUEST_GET
+            | BOT_REQUEST_PLAN
+            | BOT_REQUEST_MATERIALIZE
             | BOT_TASK_LIST
             | BOT_TASK_GET
             | BOT_TASK_CANCEL
@@ -133,6 +142,33 @@ fn is_bot_tool(name: &str) -> bool {
 /// every other chat.
 fn bot_tools() -> Vec<ToolDef> {
     vec![
+        ToolDef {
+            name: BOT_REQUEST_GET,
+            description: "Read the durable request receipt for this turn: original text, plan revision, stable item ids, ticket bindings.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: BOT_REQUEST_PLAN,
+            description: "Submit the first structured plan for this turn's request. One transaction assigns stable item ids; later or concurrent submissions read back the first plan unchanged.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "requestId": { "type": "string" },
+                    "items": { "type": "array", "items": { "type": "object", "properties": {
+                        "goal": { "type": "string" }, "scope": { "type": "string" },
+                        "project": { "type": "string" }, "acceptance": { "type": "string" },
+                        "sourceRef": { "type": "string" }, "branchSlug": { "type": "string" },
+                        "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "Use verified-pull-request only when the user asked for a verified GitHub PR delivery; it requires an isolated worktree and acceptance. Investigation or read-only work stays worker-report." }
+                    }, "required": ["goal", "scope", "project", "acceptance", "sourceRef"] } }
+                },
+                "required": ["requestId", "items"]
+            }),
+        },
+        ToolDef {
+            name: BOT_REQUEST_MATERIALIZE,
+            description: "Create the ticket for one planned item and bind its item id in the same transaction. Repeating it returns the already-bound ticket.",
+            input_schema: json!({ "type": "object", "properties": { "requestId": { "type": "string" }, "itemId": { "type": "string" } }, "required": ["requestId", "itemId"] }),
+        },
         ToolDef {
             name: BOT_TICKET_CREATE,
             description: "Queue one background worker for the user's current execution request. Choose a project from the latest bot_board, look up missing projects only when necessary. Put context in brief, acceptance in doneMeans. Return the receipt immediately. reused=true means the existing ticket was returned without a new dispatch.",
@@ -145,7 +181,7 @@ fn bot_tools() -> Vec<ToolDef> {
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
                     "request": { "type": "string", "description": "Quote verbatim the part of the current user message that states this request, without board or channel metadata. The engine verifies the quote and passes the entire original to the worker. When one message carries several independent requests, open one ticket per request and quote the matching passage for each; retrying the same request repeats the same quote." },
                     "project": { "type": "string", "description": "Project alias or spaceId from bot_board or bot_project_list. Omit only for a single project." },
-                    "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review", "pull-request-created", "pull-request-merged"], "description": "What evidence closing as `done` needs. Code changes should explicitly use `pull-request-merged` by default, or `command-pass` when no PR is required. `worker-report` remains for backwards-compatible non-code work. `command-pass` requires a passing check. `human-review` requires a person. `pull-request-created` requires a PR. `pull-request-merged` requires a merged PR with passing CI." }
+                    "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review", "pull-request-created", "verified-pull-request", "pull-request-merged"], "description": "Match the user's requested outcome. Use verified-pull-request for delivery of a non-draft GitHub PR with current CI passing and no conflicts, without requiring or authorizing merge. Requires an isolated worktree. Use pull-request-merged only when the requested outcome requires merge. Use command-pass when no PR is required but a check must pass, human-review when a person must accept, or worker-report for a report." }
                 },
                 "required": ["title", "request"]
             }),
@@ -1605,6 +1641,9 @@ impl Tools {
             BOT_TASK_LIST => self.bot_task_list(args).await,
             BOT_TASK_GET => self.bot_task_get(args).await,
             BOT_TASK_CANCEL => self.bot_task_cancel(args).await,
+            BOT_REQUEST_GET => self.bot_call(nia_rpc::methods::BOT_REQUEST_GET, json!({})).await,
+            BOT_REQUEST_PLAN => self.bot_call(nia_rpc::methods::BOT_REQUEST_PLAN, args).await,
+            BOT_REQUEST_MATERIALIZE => self.bot_call(nia_rpc::methods::BOT_REQUEST_MATERIALIZE, args).await,
             other => anyhow::bail!("unknown tool: {other}"),
         }
     }
@@ -1988,6 +2027,13 @@ impl Tools {
         // returns no verifiedRequest and only the Bot's instruction is sent.
         let (mut ticket, chat_id, verified) =
             self.bot_worker_chat(&ticket_id, request, true).await?;
+        let verified_delivery = ticket["completionPolicy"] == "verified-pull-request";
+        let status = ticket.get("status").and_then(Value::as_str).unwrap_or("");
+        if verified_delivery
+            && (verified.is_none() || ticket["paused"] == true || matches!(status, "done" | "cancelled"))
+        {
+            anyhow::bail!("只有当前用户可向未停止的核验型工单补充要求；暂停后请用重试。");
+        }
         // The worker sees one attributed message: the Bot's instruction, with
         // the verified user words as quoted context under it. The user's short
         // reply is never sent as a message of its own.
@@ -1998,8 +2044,7 @@ impl Tools {
         // Steering any state is allowed: a waiting or finished ticket is put
         // back to running (and its idle worker watched again) before the
         // message lands. Running tickets skip the extra write.
-        let status = ticket.get("status").and_then(Value::as_str).unwrap_or("");
-        if status != "running" {
+        if status != "running" && !verified_delivery {
             let updated = self
                 .bot_call(
                     nia_rpc::methods::UPDATE_TICKET,
@@ -2038,6 +2083,11 @@ impl Tools {
             anyhow::bail!("answer is empty");
         }
         let (ticket, chat_id, verified) = self.bot_worker_chat(&ticket_id, &answer, false).await?;
+        if ticket["completionPolicy"] == "verified-pull-request"
+            && (ticket["paused"] == true || matches!(ticket["status"].as_str(), Some("done" | "cancelled")))
+        {
+            anyhow::bail!("核验型工单已停止，不能替用户恢复 worker。");
+        }
         let answer = verified
             .ok_or_else(|| anyhow::anyhow!("无法校验本轮用户原话，未向 worker 发送消息。"))?;
         let chat = self.nia.resolve_chat(&chat_id).await?;
@@ -2322,6 +2372,7 @@ impl Tools {
             | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_RULE_REMEMBER | BOT_TICKET_STEER
             | BOT_TICKET_ANSWER | BOT_HEARTBEAT_SUBMIT
             | BOT_TASK_START | BOT_TASK_LIST | BOT_TASK_GET | BOT_TASK_CANCEL
+            | BOT_REQUEST_GET | BOT_REQUEST_PLAN | BOT_REQUEST_MATERIALIZE
                 if self.is_bot() =>
             {
                 return Box::pin(self.bot_tool(name, args))
@@ -4837,8 +4888,11 @@ mod tests {
         assert!(desk.has(BOT_RULE_REMEMBER));
         assert!(desk.has(BOT_HEARTBEAT_SUBMIT));
         assert!(desk.has(BOT_TASK_START));
-        assert_eq!(desk.list_for_mcp(false).await.len(), 14);
-        assert_eq!(desk.list_for_mcp(true).await.len(), 14);
+        assert!(desk.has(BOT_REQUEST_GET));
+        assert!(desk.has(BOT_REQUEST_PLAN));
+        assert!(desk.has(BOT_REQUEST_MATERIALIZE));
+        assert_eq!(desk.list_for_mcp(false).await.len(), 17);
+        assert_eq!(desk.list_for_mcp(true).await.len(), 17);
         for name in [
             "create_chat",
             "list_chats",

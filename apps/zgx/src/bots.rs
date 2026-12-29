@@ -52,6 +52,9 @@ const BOT_METHODS: &[&str] = &[
     "SetTicketStatus",
     "ArchiveTicket",
     "DeleteTicket",
+    "ControlOutcome",
+    "GetOutcomeGrant",
+    "SetOutcomeGrant",
     "ListBotInbox",
     "ListBotTasks",
     "GetBotTask",
@@ -61,6 +64,7 @@ const BOT_METHODS: &[&str] = &[
     "UpsertBotChannel",
     "DeleteBotChannel",
     "SetBotChannelEnabled",
+    "DismissBotChannelHealth",
     "TestBotChannel",
     "GetLarkCliStatus",
     "DetectFrontDeskProviders",
@@ -136,7 +140,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             } else {
                 json!({})
             };
-            let answer = engine::get().call(&method, params).await.map_err(|error| {
+            let mut answer = engine::get().call(&method, params).await.map_err(|error| {
                 // An engine too old for bots: said as what to do.
                 if error.to_ascii_lowercase().contains("unknown method") {
                     "outdated".to_string()
@@ -144,6 +148,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                     error
                 }
             })?;
+            if method == "GetTicket" {
+                decorate_ticket_details(&mut answer);
+            }
             // A write: the engine's watchers say so a moment later, but the
             // screens shouldn't wait for a round trip to show their own
             // change. Reading the lists again is cheap and always right.
@@ -240,7 +247,10 @@ impl Bots {
 
     /// One watch frame: a whole list, which is what these watches send.
     fn take(&self, method: &str, item: &Json) {
-        let rows = item.as_array().cloned().or_else(|| item["list"].as_array().cloned()).unwrap_or_default();
+        let mut rows = item.as_array().cloned().or_else(|| item["list"].as_array().cloned()).unwrap_or_default();
+        if method == "WatchTickets" {
+            rows.iter_mut().for_each(decorate_ticket_summary);
+        }
         match method {
             "WatchBots" => *self.bots.borrow_mut() = rows,
             "WatchTickets" => *self.tickets.borrow_mut() = rows,
@@ -261,7 +271,10 @@ impl Bots {
             ("ListBotTasks", 3),
         ] {
             if let Ok(answer) = engine::get().call(method, json!({})).await {
-                let rows = answer.as_array().cloned().unwrap_or_default();
+                let mut rows = answer.as_array().cloned().unwrap_or_default();
+                if slot == 1 {
+                    rows.iter_mut().for_each(decorate_ticket_summary);
+                }
                 match slot {
                     0 => *self.bots.borrow_mut() = rows,
                     1 => *self.tickets.borrow_mut() = rows,
@@ -273,6 +286,49 @@ impl Bots {
         self.heard.set(true);
         self.publish();
     }
+}
+
+fn decorate_ticket_summary(row: &mut Json) {
+    if row["status"] == "waiting" && row["needKind"] == "external" {
+        row["displayState"] = json!("waiting-external");
+    }
+}
+
+fn decorate_ticket_details(answer: &mut Json) {
+    let (Some(ticket), Some(outcome)) = (
+        answer.get("ticket"),
+        answer.pointer("/view/outcome").filter(|value| value.is_object()),
+    ) else {
+        return;
+    };
+    let state = outcome["kind"].as_str().unwrap_or("unknown");
+    let actions: &[&str] = match state {
+        "cancelled" | "verified" => &["reopen"],
+        "paused" => &["resume", "cancel"],
+        "in-progress" | "waiting-external" | "needs-decision" => &["pause", "cancel"],
+        _ => &[],
+    };
+    let freshness = outcome["evidence"]["freshness"].as_str().unwrap_or("unknown");
+    let evidence_key = match freshness {
+        "fresh" => "bots.outcome.evidence_fresh",
+        "stale" => "bots.outcome.evidence_stale",
+        _ => "bots.outcome.evidence_unknown",
+    };
+    let status_key = match state {
+        "verified" => "bots.outcome.verified",
+        "paused" => "bots.outcome.paused",
+        "cancelled" => "bots.issues.status_cancelled",
+        "in-progress" if ticket["status"] == "todo" => "bots.issues.status_todo",
+        "in-progress" => "bots.board.running",
+        "waiting-external" => "bots.outcome.waiting_external",
+        "needs-decision" => "bots.issues.group_waiting",
+        _ => "bots.outcome.evidence_unknown",
+    };
+    answer["outcomeDisplay"] = json!({
+        "statusKey": status_key,
+        "evidenceKey": evidence_key,
+        "actions": actions,
+    });
 }
 
 fn to_value(rows: &[Json]) -> Value {

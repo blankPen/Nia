@@ -16,7 +16,10 @@
 
 use chrono::{DateTime, Utc};
 use nia_bot::projection::{project, projection_of, SessionFact};
-use nia_proto::bot::{ControlStage, Need, NeedKind, NeedSource, Ticket, TicketView};
+use nia_proto::bot::{
+    ControlStage, Need, NeedKind, NeedSource, Ticket, TicketEvidenceView, TicketOutcomeView,
+    TicketView,
+};
 use nia_proto::{ChatIndicator, SessionStatus, UserInputQuestion};
 
 use crate::bot::BotDeps;
@@ -167,14 +170,85 @@ pub fn ticket_view(deps: &BotDeps, ticket: &Ticket) -> TicketView {
         .as_deref()
         .map(str::trim)
         .filter(|chat_id| !chat_id.is_empty());
-    match chat_id {
+    let mut view = match chat_id {
         Some(chat_id) if !ticket.status.is_closed() && ticket.control_stage != ControlStage::Closed => {
             let fact = session_fact(deps, ticket, chat_id, None, ticket.paused, None);
             let effective = with_live_session_need(deps, ticket, &fact);
             project(&effective, Some(&fact), delivery.as_ref())
         }
         _ => project(ticket, None, delivery.as_ref()),
+    };
+    if super::verified::enabled(ticket) {
+        view.outcome = Some(outcome_view(deps, ticket, &view));
     }
+    view
+}
+
+/// A display-only reading of the verified-delivery pilot. The outcome is
+/// derived from the same projected view, never stored as a writable field.
+fn outcome_view(deps: &BotDeps, ticket: &Ticket, view: &TicketView) -> TicketOutcomeView {
+    let (kind, label, next_step) = if ticket.paused && !view.status.is_closed() {
+        ("paused", "已暂停", "自动动作已暂停；核对后可继续或取消。")
+    } else {
+        match view.status {
+            nia_proto::bot::TicketStatus::Done => {
+                ("verified", "已核验", "当前证据满足约定；未自动合并。")
+            }
+            nia_proto::bot::TicketStatus::Cancelled => {
+                ("cancelled", "已取消", "此目标不再推进。")
+            }
+            nia_proto::bot::TicketStatus::Running => {
+                ("in-progress", "进行中", "正在执行；有实质变化后再核验。")
+            }
+            nia_proto::bot::TicketStatus::Todo => {
+                ("in-progress", "排队中", "等待执行。")
+            }
+            nia_proto::bot::TicketStatus::Waiting => match view.need.as_ref() {
+                Some(need) if need.kind == NeedKind::External => {
+                    ("waiting-external", "等外部", "等待外部证据；无需你操作。")
+                }
+                Some(need) if need.source == NeedSource::Delivery => {
+                    ("needs-decision", "需要你决定", "核对当前证据与建议后决定继续还是停止。")
+                }
+                Some(_) => ("needs-decision", "需要你决定", "请打开工单回答或处理。"),
+                None => ("unknown", "状态待核验", "还没有足够的当前证据。"),
+            },
+        }
+    };
+    let (source, observed, summary) = deps.bot.store().events(&ticket.id).ok()
+        .and_then(|events| events.into_iter().rev().find(|event| {
+            event.data.get("verifiedRevision").is_some()
+        }).and_then(|event| {
+            let proof = &event.data["verifiedRevision"];
+            let checked = proof.get("checkedAt").and_then(|value| {
+                value.as_str().and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+                    .map(|at| at.with_timezone(&Utc))
+                    .or_else(|| value.as_i64().and_then(|secs| DateTime::from_timestamp(secs, 0)))
+            });
+            let provider = proof.get("provider").and_then(|value| value.as_str())
+                .unwrap_or("github").to_owned();
+            let head = proof.get("head").and_then(|value| value.as_str()).unwrap_or_default();
+            let base = proof.get("base").and_then(|value| value.as_str()).unwrap_or_default();
+            Some((provider, checked, format!("提交 {} → 基线 {}", short_sha(head), short_sha(base))))
+        }))
+        .unwrap_or_else(|| ("未记录".to_owned(), None, "还没有当前提交的核验记录".to_owned()));
+    let fresh = kind == "verified" && observed.is_some();
+    let evidence = Some(TicketEvidenceView {
+        source,
+        freshness: if fresh { "fresh" } else if observed.is_some() { "stale" } else { "unknown" }.into(),
+        observed_at: observed,
+        summary: Some(summary),
+    });
+    TicketOutcomeView {
+        kind: kind.into(),
+        label: label.into(),
+        next_step: Some(next_step.into()),
+        evidence,
+    }
+}
+
+fn short_sha(sha: &str) -> String {
+    sha.chars().take(8).collect()
 }
 
 /// What one applied projection did.

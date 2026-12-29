@@ -26,7 +26,8 @@ use nia_frontdesk::retry::RetryingModel;
 use nia_frontdesk::tools::{
     BOT_HISTORY_SEARCH, BOT_MEMORY_FORGET, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH,
     BOT_PROJECT_LIST, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_GET,
-    BOT_TICKET_LIST, BOT_TICKET_STEER, BOT_TICKET_UPDATE, ToolCall,
+    BOT_TICKET_LIST, BOT_TICKET_STEER, BOT_TICKET_UPDATE, BOT_REQUEST_GET, BOT_REQUEST_PLAN,
+    BOT_REQUEST_MATERIALIZE, ToolCall,
 };
 use nia_harness::{Harness, HarnessError, RunControls};
 use nia_proto::bot::{
@@ -270,11 +271,12 @@ pub struct NativeToolbox {
     deps: BotDeps,
     bot: Bot,
     log: TurnLog,
+    chat_id: String,
 }
 
 impl NativeToolbox {
-    pub fn new(deps: BotDeps, bot: Bot, log: TurnLog) -> Self {
-        Self { deps, bot, log }
+    pub fn new(deps: BotDeps, bot: Bot, log: TurnLog, chat_id: impl Into<String>) -> Self {
+        Self { deps, bot, log, chat_id: chat_id.into() }
     }
 
     fn allow(&self, ctx: &ToolContext) -> Result<(), ToolOutcome> {
@@ -321,6 +323,9 @@ impl NativeToolbox {
             n if n == BOT_MEMORY_SEARCH => self.memory_search(&call.input, ctx),
             n if n == BOT_MEMORY_FORGET => self.memory_forget(&call.input, ctx),
             n if n == BOT_HISTORY_SEARCH => self.history_search(&call.input),
+            n if n == BOT_REQUEST_GET => self.request_get(ctx),
+            n if n == BOT_REQUEST_PLAN => self.request_plan(&call.input, ctx),
+            n if n == BOT_REQUEST_MATERIALIZE => self.request_materialize(&call.input, ctx),
             other => Err(ToolOutcome::error(format!("unknown tool: {other}"))),
         }
     }
@@ -344,7 +349,11 @@ impl NativeToolbox {
             done_means: arg_str(args, "doneMeans").unwrap_or_default().to_string(),
             project_wanted: arg_str(args, "project").map(str::to_string),
             project: None,
-            completion_policy: TicketCompletionPolicy::default(),
+            completion_policy: match arg_str(args, "completionPolicy") {
+                None => TicketCompletionPolicy::default(),
+                Some(raw) => TicketCompletionPolicy::from_str_lossy(raw)
+                    .ok_or_else(|| ToolOutcome::error(format!("unknown completionPolicy: {raw}")))?,
+            },
             requester: "home".into(),
             event_id: None,
         };
@@ -354,6 +363,48 @@ impl NativeToolbox {
             ToolOutcome::ok(ticket_json(&receipt.ticket, receipt.reused).to_string())
                 .with_receipt(receipt_for(&receipt.ticket, receipt.reused)),
         )
+    }
+
+    fn request_json(&self, ctx: &ToolContext) -> Result<Value, ToolOutcome> {
+        let view = crate::bot::intake::get(
+            &self.deps, &self.bot, &self.chat_id, &ctx.message_id,
+        ).map_err(ToolOutcome::error)?;
+        serde_json::to_value(view).map_err(|error| ToolOutcome::error(error.to_string()))
+    }
+
+    fn request_get(&self, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        self.allow(ctx)?;
+        Ok(ToolOutcome::ok(self.request_json(ctx)?.to_string()))
+    }
+
+    fn request_plan(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        self.allow(ctx)?;
+        let request_id = arg_str(args, "requestId")
+            .ok_or_else(|| ToolOutcome::error("requestId is required"))?;
+        let raw = args
+            .get("items")
+            .cloned()
+            .ok_or_else(|| ToolOutcome::error("items is required"))?;
+        let proposals: Vec<nia_bot::intake::Proposal> = serde_json::from_value(raw)
+            .map_err(|error| ToolOutcome::error(format!("items: {error}")))?;
+        let view = crate::bot::intake::plan(
+            &self.deps, &self.bot, &self.chat_id, &ctx.message_id, request_id, &proposals,
+        ).map_err(ToolOutcome::error)?;
+        Ok(ToolOutcome::ok(serde_json::to_value(view)
+            .map_err(|error| ToolOutcome::error(error.to_string()))?.to_string()))
+    }
+
+    fn request_materialize(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        self.allow(ctx)?;
+        let request_id = arg_str(args, "requestId")
+            .ok_or_else(|| ToolOutcome::error("requestId is required"))?;
+        let item_id = arg_str(args, "itemId")
+            .ok_or_else(|| ToolOutcome::error("itemId is required"))?;
+        let (ticket, reused) = crate::bot::intake::materialize(
+            &self.deps, &self.bot, &self.chat_id, &ctx.message_id, request_id, item_id,
+        ).map_err(ToolOutcome::error)?;
+        Ok(ToolOutcome::ok(ticket_json(&ticket, reused).to_string())
+            .with_receipt(receipt_for(&ticket, reused)))
     }
 
     fn ticket_update(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
@@ -667,6 +718,7 @@ impl NativeFrontDesk {
             self.deps.clone(),
             self.bot.clone(),
             self.turn_log(&self.files()),
+            self.chat_id.clone(),
         ))
     }
 

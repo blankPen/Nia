@@ -209,6 +209,13 @@ pub mod methods {
     /// `{botId, title, request, brief?, doneMeans?, spaceId?, alias?}` → the
     /// new `Ticket` (status `todo`).
     pub const CREATE_TICKET: &str = "CreateTicket";
+    /// `{}` → the current turn's durable intake request and stable plan.
+    pub const BOT_REQUEST_GET: &str = "BotRequestGet";
+    /// `{items:[{goal,scope,project,acceptance,sourceRef,branchSlug?}]}` →
+    /// the first accepted plan; later submissions read it back unchanged.
+    pub const BOT_REQUEST_PLAN: &str = "BotRequestPlan";
+    /// `{itemId}` → create one ticket and bind its item in one transaction.
+    pub const BOT_REQUEST_MATERIALIZE: &str = "BotRequestMaterialize";
     /// `{ticketId, status?, need?, title?, brief?, doneMeans?}` → the `Ticket`.
     pub const UPDATE_TICKET: &str = "UpdateTicket";
     /// `{ticketId}` → `Ticket`. Stops the worker if it is running.
@@ -228,6 +235,15 @@ pub mod methods {
     /// states and are refused). A live worker is interrupted; `todo` is
     /// queued for dispatch again. Caller must not be an Agent.
     pub const SET_TICKET_STATUS: &str = "SetTicketStatus";
+    /// `{botId, spaceId}` → current bounded automation grant (never an authority by itself).
+    pub const GET_OUTCOME_GRANT: &str = "GetOutcomeGrant";
+    /// Owner-only. `{botId, spaceId, expectedRevision, mode, repository,
+    /// baseBranch, expiresAt}`. Observe withdraws every write capability;
+    /// writes need an exact repository, bound worktree project and future expiry.
+    pub const SET_OUTCOME_GRANT: &str = "SetOutcomeGrant";
+    /// `{ticketId, goalRevision, controlRevision, command}`. A person may pause,
+    /// resume, cancel, reopen or amend a goal; revision conflicts refuse.
+    pub const CONTROL_OUTCOME: &str = "ControlOutcome";
     /// `{ticketId, archived}` → `Ticket`. Puts a ticket away in the archive
     /// (or brings it back); no status changes.
     pub const ARCHIVE_TICKET: &str = "ArchiveTicket";
@@ -268,6 +284,9 @@ pub mod methods {
     /// `{botId, bindingId, enabled}` → `{enabled, updated}`. Pause or resume
     /// a configured Channel without removing its stored settings.
     pub const SET_BOT_CHANNEL_ENABLED: &str = "SetBotChannelEnabled";
+    /// `{botId, bindingId}` → `{dismissed: true}`. Closes one persisted
+    /// Channel delivery-health notice and stops its queued retries.
+    pub const DISMISS_BOT_CHANNEL_HEALTH: &str = "DismissBotChannelHealth";
     pub const TEST_BOT_CHANNEL: &str = "TestBotChannel";
     /// Built-in lark-cli readiness: `{state: "ready"|"downloading"|"failed",
     /// version, error?}`. Triggers a background download when missing.
@@ -882,6 +901,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::LIST_BOT_CHANNELS
             | methods::DELETE_BOT_CHANNEL
             | methods::SET_BOT_CHANNEL_ENABLED
+            | methods::DISMISS_BOT_CHANNEL_HEALTH
             | methods::TEST_BOT_CHANNEL
             | methods::GET_LARK_CLI_STATUS
             | methods::DETECT_FRONTDESK_PROVIDERS
@@ -1034,6 +1054,9 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_TICKETS
             | methods::GET_TICKET
             | methods::CREATE_TICKET
+            | methods::BOT_REQUEST_GET
+            | methods::BOT_REQUEST_PLAN
+            | methods::BOT_REQUEST_MATERIALIZE
             | methods::UPDATE_TICKET
             | methods::LIST_BOT_TASKS
             | methods::GET_BOT_TASK

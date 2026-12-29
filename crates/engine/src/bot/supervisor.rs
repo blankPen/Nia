@@ -65,16 +65,19 @@ impl Supervisor {
 async fn run(deps: BotDeps, cancel: CancellationToken) {
     let mut nudged_at: HashMap<String, chrono::DateTime<Utc>> = HashMap::new();
     let mut delivery_watchers: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    let verified_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
     start_enabled_channels(&deps).await;
     // Recover and reconcile before accepting the next scheduler pass.
     // This is the restart boundary that prevents duplicate workers.
+    super::lease::recover_stale(deps.bot.store(), deps.bot.owner());
     super::reconcile::reconcile(&deps);
     restore_watchers(&deps);
     super::tasks::restore_watchers(&deps);
-    ensure_delivery_watchers(&deps, &mut delivery_watchers);
+    ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
     scheduler::dispatch_queued(&deps).await;
     super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
     let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
+    let mut tickets_changed = deps.bot.watch_tickets();
     // 启动时先整理一次，之后每 30 分钟一次；放到后台任务里不阻塞首轮调度。
     let mut memory_ticker = tokio::time::interval(MEMORY_CONSOLIDATE_INTERVAL);
     memory_ticker.tick().await; // 丢弃立刻到期的第一个 tick，由下面显式触发
@@ -87,6 +90,10 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
+            changed = tickets_changed.changed() => {
+                if changed.is_err() { break; }
+                ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
+            }
             _ = memory_ticker.tick() => {
                 let deps = deps.clone();
                 tokio::spawn(async move {
@@ -102,7 +109,8 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
                 scheduler::dispatch_queued(&deps).await;
                 monitor_workers(&deps, &mut nudged_at).await;
                 super::heartbeat::maybe_run(&deps).await;
-                ensure_delivery_watchers(&deps, &mut delivery_watchers);
+                ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
+                super::verified::flush_notices(&deps).await;
                 super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
             }
         }
@@ -134,11 +142,14 @@ async fn start_enabled_channels(deps: &BotDeps) {
 fn ensure_delivery_watchers(
     deps: &BotDeps,
     watchers: &mut HashMap<String, tokio::task::JoinHandle<()>>,
+    verified_slots: &std::sync::Arc<tokio::sync::Semaphore>,
 ) {
     let Ok(tickets) = deps.bot.store().all_tickets() else { return; };
     let active_ids = tickets.iter().filter(|ticket| !ticket.status.is_closed()).map(|ticket| ticket.id.as_str()).collect::<std::collections::HashSet<_>>();
+    let verified_ids = tickets.iter().filter(|ticket| super::verified::enabled(ticket))
+        .map(|ticket| ticket.id.as_str()).collect::<std::collections::HashSet<_>>();
     watchers.retain(|ticket_id, task| {
-        if !active_ids.contains(ticket_id.as_str()) {
+        if !active_ids.contains(ticket_id.as_str()) && !verified_ids.contains(ticket_id.as_str()) {
             task.abort();
             false
         } else {
@@ -150,6 +161,12 @@ fn ensure_delivery_watchers(
         if watchers.contains_key(&ticket.id) { continue; }
         let deps = deps.clone();
         let ticket_id = ticket.id.clone();
+        if super::verified::enabled(&ticket) {
+            watchers.insert(ticket.id, tokio::spawn(super::verified::watch(
+                deps, ticket_id, verified_slots.clone(),
+            )));
+            continue;
+        }
         watchers.insert(ticket.id, tokio::spawn(async move {
             let mut stream = match deps.change_requests.watch_for_branch(
                 std::path::Path::new(&worktree.path), Some(&worktree.branch),
@@ -246,6 +263,11 @@ async fn monitor_workers(
     let now = Utc::now();
     let Ok(dispatches) = deps.bot.store().live_dispatches() else { return; };
     for dispatch in dispatches {
+        if deps.bot.store().ticket(&dispatch.ticket_id).ok().flatten().as_ref()
+            .is_some_and(super::verified::enabled)
+        {
+            continue;
+        }
         let Some(chat_id) = dispatch.worker_chat_id else { continue; };
         let Some(last_activity) = deps.bot.store().worker_snapshot(&dispatch.ticket_id)
             .ok().flatten().and_then(|snapshot| snapshot.last_activity_at) else { continue; };
@@ -270,6 +292,9 @@ fn restore_watchers(deps: &BotDeps) {
     let mut bound = std::collections::HashSet::new();
     if let Ok(dispatches) = deps.bot.store().live_dispatches() {
         for dispatch in dispatches {
+            if dispatch.is_outcome_action() {
+                continue;
+            }
             let Some(chat_id) = dispatch.worker_chat_id else { continue; };
             bound.insert(dispatch.ticket_id.clone());
             super::watcher::spawn(

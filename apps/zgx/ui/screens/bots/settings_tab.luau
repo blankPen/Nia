@@ -141,6 +141,10 @@ local policy_extras = {
 	hb_after_user = ui.state("bots_tab_hb_after_user", 5),
 	hb_max_suggestions = ui.state("bots_tab_hb_max_suggestions", 3),
 	hb_dedupe_days = ui.state("bots_tab_hb_dedupe_days", 7),
+	outcome_grant_dialog = ui.state("bots_tab_outcome_grant_dialog", false),
+	outcome_grant_project = ui.state("bots_tab_outcome_grant_project", ""),
+	outcome_grant_mode = ui.state("bots_tab_outcome_grant_mode", "observe"),
+	outcome_grant_revision = ui.state("bots_tab_outcome_grant_revision", 0),
 }
 
 local memory_dialog = ui.state("bots_tab_memory_dialog", false)
@@ -652,6 +656,24 @@ local function project_cell(row: any): Node
 					end,
 				},
 				ds.IconButton {
+					icon = "shield-check",
+					label = ui.t("bots.settings.outcome_grant"):get(),
+					tooltip = ui.t("bots.settings.outcome_grant"):get(),
+					tone = "quiet",
+					size = "sm",
+					disabled = remote,
+					on_click = function()
+						policy_extras.outcome_grant_project:set(row.spaceId)
+						bots.call("GetOutcomeGrant", { botId = id:get(), spaceId = row.spaceId }):after(function(grant: any)
+							policy_extras.outcome_grant_mode:set(if grant and grant.mode then grant.mode else "observe")
+							policy_extras.outcome_grant_revision:set(if grant and grant.revision then grant.revision else 0)
+							policy_extras.outcome_grant_dialog:set(true)
+						end, function()
+							toast.show { title = ui.t("bots.settings.outcome_grant_failed"):get(), tone = "danger" }
+						end)
+					end,
+				},
+				ds.IconButton {
 					icon = "close-circle",
 					label = ui.t("bots.settings.project_remove"):get(),
 					tooltip = ui.t("bots.settings.project_remove"):get(),
@@ -710,6 +732,45 @@ local function project_cell(row: any): Node
 			},
 			},
 		},
+	}
+end
+
+function policy_extras.save_outcome_grant(mode: string)
+	local expires = os.time() + 3600
+	bots.call("SetOutcomeGrant", {
+		botId = id:get(),
+		spaceId = policy_extras.outcome_grant_project:get(),
+		mode = mode,
+		expectedRevision = policy_extras.outcome_grant_revision:get(),
+		expiresAt = expires,
+	}):after(function(grant: any)
+		policy_extras.outcome_grant_mode:set(if grant and grant.mode then grant.mode else mode)
+		policy_extras.outcome_grant_revision:set(if grant and grant.revision then grant.revision else 0)
+		toast.show { title = ui.t("bots.settings.outcome_grant_saved"):get(), tone = "positive" }
+	end, function()
+		toast.show { title = ui.t("bots.settings.outcome_grant_failed"):get(), tone = "danger" }
+	end)
+end
+
+function policy_extras.outcome_grant_dialog_view(): Node
+	return ds.Dialog {
+		open = policy_extras.outcome_grant_dialog,
+		title = ui.t("bots.settings.outcome_grant"):get(),
+		size = "sm",
+		ds.Text { ui.t("bots.settings.outcome_grant_hint"):get(), style = "caption", tone = "secondary" },
+		ui.column {
+			w_full = true,
+			gap = "$space.1",
+			ui.each({ { value = "observe" }, { value = "repair-conflicts" }, { value = "repair-checks" } }, function(option: any): Node
+				return ds.Button {
+					ui.t(`bots.settings.outcome_mode_{option.value}`):get(),
+					tone = if policy_extras.outcome_grant_mode:get() == option.value then "primary" else "ghost",
+					size = "sm",
+					on_click = function() policy_extras.save_outcome_grant(option.value) end,
+				}
+			end),
+		},
+		cancel = ui.t("bots.settings.cancel"):get(),
 	}
 end
 
@@ -1093,12 +1154,29 @@ local function channel_cell(binding: any): Node
 			if binding.enabled == false then
 				text = text .. ` · {ui.t("bots.settings.channel_disabled"):get()}`
 			end
+			if type(binding.deliveryHealth) == "table" then
+				text = text .. ` · {ui.t("bots.settings.channel_health"):get()}`
+			end
 			return text
 		end,
 		truncate = true,
 		control = ui.row {
 			items = "center",
 			gap = "$space.1",
+			if type(binding.deliveryHealth) == "table" then ds.Button {
+				ui.t("bots.settings.channel_health_dismiss"):get(),
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					bots.call("DismissBotChannelHealth", { botId = id:get(), bindingId = binding.id }):after(function()
+						bots.call("ListBotChannels", { botId = id:get() }):after(function(rows: any)
+							channels:set(rows or {})
+						end)
+					end, function()
+						toast.show { title = ui.t("bots.settings.channel_delivery_failed"):get(), tone = "danger" }
+					end)
+				end,
+			} else nil,
 			ds.Button {
 				(if binding.enabled == false then ui.t("bots.settings.channel_enable"):get() else ui.t("bots.settings.channel_disable"):get()),
 				tone = "ghost",
@@ -3293,6 +3371,7 @@ function M.view(bot_id: string, open_file: ((path: string) -> ())?): Node
 		frontdesk_dialog_view(),
 		usage_dialog_view(),
 		report_dialog_view(),
+		policy_extras.outcome_grant_dialog_view(),
 		policy_extras.heartbeat_dialog_view(),
 		memory_dialog_view(),
 	}

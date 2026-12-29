@@ -65,12 +65,18 @@ export type TicketSummary = {
 	alias: string,
 	needKind: string?,
 	needNote: string?,
+	displayState: string?,
 	pullRequest: string?,
 	workerChatId: string?,
 	archived: boolean?,
 	updatedAt: string,
 	deviceId: string?,
 }
+
+function M.ticket_state(ticket: TicketSummary): string
+	return ticket.displayState or (if ticket.status == "waiting" and ticket.needKind == "external"
+		then "waiting-external" else ticket.status)
+end
 
 export type InboxItem = {
 	ticketId: string,

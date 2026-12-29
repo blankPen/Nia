@@ -74,6 +74,9 @@ pub fn report_progress(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str) {
     }
     let store = deps.bot.store();
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
+    if super::verified::enabled(&ticket) {
+        return;
+    }
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let policy = &bot.policy.report_policy;
     let message = format!(
@@ -141,6 +144,9 @@ pub fn report_result(
     let Ok(Some(ticket)) = store.ticket(ticket_id) else {
         return;
     };
+    if super::verified::enabled(&ticket) {
+        return;
+    }
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else {
         return;
     };
@@ -175,6 +181,10 @@ pub fn report_result(
 pub fn report_waiting(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, need: &Need) {
     let store = deps.bot.store();
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
+    if super::verified::enabled(&ticket) {
+        queue_verified_decision(store, &ticket, need);
+        return;
+    }
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
         "{TICKET_NOTICE_WAITING} {} · {}\nworker 会话 `{worker_chat_id}` 需要你处理。\n原因：{}\nIssue 状态变化，请主动查看 Issue：bot_ticket_get {}。\n请在 Bot 主会话中回答，或使用 Issue 操作继续。",
@@ -201,6 +211,10 @@ pub fn report_waiting(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, nee
 pub fn report_blocked(deps: &BotDeps, ticket_id: &str, need: &Need) {
     let store = deps.bot.store();
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
+    if super::verified::enabled(&ticket) {
+        queue_verified_decision(store, &ticket, need);
+        return;
+    }
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let detail = need
         .question
@@ -228,6 +242,12 @@ pub fn report_blocked(deps: &BotDeps, ticket_id: &str, need: &Need) {
 pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, reason: &str) {
     let store = deps.bot.store();
     let Ok(Some(ticket)) = store.ticket(ticket_id) else { return; };
+    if super::verified::enabled(&ticket) {
+        if let Some(need) = ticket.need.as_ref() {
+            queue_verified_decision(store, &ticket, need);
+        }
+        return;
+    }
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else { return; };
     let message = format!(
         "{TICKET_NOTICE_FAILURE} {} · {}\nworker 会话 `{worker_chat_id}` 没有完成。\n原因：{}\nIssue 状态变化，请主动查看 Issue：bot_ticket_get {}。\nBot 会按重试策略继续推进，超过上限会请求人工处理。",
@@ -262,6 +282,9 @@ pub fn report_delivery_event(
     event: &nia_bot::delivery::DeliveryEvent,
     action: &str,
 ) {
+    if super::verified::enabled(ticket) {
+        return;
+    }
     let Ok(Some(bot)) = deps.bot.store().bot(&ticket.bot_id) else { return; };
     let message = compose_delivery_message(ticket, event, action);
     if let Some(home_chat_id) = bot.home_chat_id {
@@ -600,6 +623,12 @@ pub fn report_transition(
     seq: Option<u64>,
 ) -> bool {
     let store = deps.bot.store();
+    if super::verified::enabled(ticket) {
+        if let Some(need) = ticket.need.as_ref() {
+            let _ = store.queue_verified_need_notice(ticket, need);
+        }
+        return false;
+    }
     let Ok(Some(bot)) = store.bot(&ticket.bot_id) else {
         return false;
     };
@@ -749,6 +778,93 @@ fn compose_message(
     format!(
         "{TICKET_NOTICE_RECEIPT} {ticket_id} · {title}\nworker 会话 `{worker_chat_id}` {status}。\n简述：{brief}\nIssue 有新的回执，请主动查看：bot_ticket_get {ticket_id}"
     )
+}
+
+fn queue_verified_decision(store: &nia_bot::BotStore, ticket: &Ticket, need: &Need) {
+    if let Err(error) = store.queue_verified_need_notice(ticket, need) {
+        tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "reporter: cannot queue verified needing decision");
+    }
+}
+
+/// Drain the verified-delivery notices. The local home chat gets an
+/// assistant entry, never a model turn. A legacy topic bound to the ticket
+/// may get the same concise summary only when its origin was an exact DM
+/// from a still-authorized person; group and bystander traffic gets nothing.
+pub async fn flush_verified_notices(deps: &BotDeps) {
+    let store = deps.bot.store();
+    let Ok(notices) = store.due_verified_notices() else { return; };
+    for notice in notices {
+        let id = notice.id;
+        if let Some(chat_id) = notice.chat_id.as_deref() {
+            let message = notice.message.clone();
+            let current = || {
+                store.current_verified_notice(id).ok().flatten()
+                    .is_some_and(|now| now.message == message)
+            };
+            let message_id = format!("bot-verified-notice-{id}");
+            match deps.doc_host.append_bot_delivery_notice_if(&chat_id, &message_id, &notice.message, current).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::debug!(target: "nia::bot", %chat_id, %error, "verified notice pending");
+                    continue;
+                }
+            }
+        }
+        if let Some((binding, target)) = verified_dm_target(store, &notice)
+            && store.current_verified_notice(id).ok().flatten().is_some()
+        {
+            let outbound = nia_bot::OutboundMessage {
+                binding_id: binding.id,
+                channel: binding.channel,
+                target,
+                text: notice.channel_message,
+                attachments: Vec::new(),
+                content: None,
+                kind: "verified-delivery".into(),
+                idempotency_key: format!("verified-delivery:{id}:{}", notice.notice_key),
+            };
+            if let Err(error) = store.enqueue_outbox(&outbound) {
+                tracing::warn!(target: "nia::bot", ticket = %notice.ticket_id, %error, "reporter: cannot enqueue verified notice");
+                continue;
+            }
+        }
+        let _ = store.settle_verified_notice(id);
+    }
+}
+
+fn verified_dm_target(
+    store: &nia_bot::BotStore,
+    notice: &nia_bot::store::VerifiedNotice,
+) -> Option<(nia_bot::ChannelBinding, nia_bot::ReplyTarget)> {
+    let allowed = |binding: &nia_bot::ChannelBinding, sender: &str| {
+        binding.enabled && binding.notify_delivery
+            && (binding.allowed_users.is_empty() || binding.allowed_users.iter().any(|id| id == sender))
+    };
+    if let Some(turn) = store.legacy_verified_dm_origin(&notice.bot_id, &notice.ticket_id).ok().flatten()
+        && let Some(binding) = store.channel_binding(&turn.binding_id).ok().flatten()
+        && allowed(&binding, &turn.sender_id)
+    {
+        return Some((binding, nia_bot::ReplyTarget {
+            conversation_id: turn.conversation_id,
+            message_id: Some(turn.external_message_id),
+            thread_id: None,
+            topic_id: None,
+        }));
+    }
+    let intake = store.verified_notice_intake(&notice.ticket_id).ok().flatten()?;
+    let nia_bot::intake::Origin::Feishu(event) = intake.origin else { return None; };
+    if intake.bot_id != notice.bot_id || !event.direct { return None; }
+    let binding = store.channel_binding(&event.binding_id).ok().flatten()?;
+    if binding.bot_id != notice.bot_id || !binding.admits(&event) || !allowed(&binding, &event.sender.id) {
+        return None;
+    }
+    Some((binding, nia_bot::ReplyTarget {
+        conversation_id: event.reply_target.conversation_id,
+        message_id: event.reply_target.message_id,
+        thread_id: None,
+        topic_id: None,
+    }))
 }
 
 #[cfg(test)]

@@ -489,9 +489,10 @@ end
 local function ticket_notice(m: Message, max_w: number): Node
 	local t = m.ticket or {}
 	local kind = t.kind or "receipt"
-	local tone = if kind == "waiting" or kind == "blocked"
+	local tone = if kind == "waiting" or kind == "blocked" or kind == "needs_decision"
 		then "warning"
 		elseif kind == "failure" then "danger"
+		elseif kind == "verified" then "success"
 		elseif kind == "progress" then "neutral"
 		else "info"
 	local key = if kind == "waiting"
@@ -499,6 +500,8 @@ local function ticket_notice(m: Message, max_w: number): Node
 		elseif kind == "blocked" then "ds.transcript.ticket_blocked"
 		elseif kind == "failure" then "ds.transcript.ticket_failure"
 		elseif kind == "progress" then "ds.transcript.ticket_progress"
+		elseif kind == "verified" then "ds.transcript.ticket_verified"
+		elseif kind == "needs_decision" then "ds.transcript.ticket_needs_decision"
 		else "ds.transcript.ticket_receipt"
 	local heading = t.id or ""
 	if t.title and t.title ~= "" then

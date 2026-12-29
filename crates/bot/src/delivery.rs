@@ -38,7 +38,10 @@ pub fn before_delivery(ticket: &Ticket, result: &TicketResult) -> Result<(), Str
     }
     // A pull request already merged carries the change in the base branch;
     // there is no remaining diff to require from the worktree.
-    if result.changed_files.is_empty() && !result.merged {
+    if result.changed_files.is_empty()
+        && !result.merged
+        && ticket.completion_policy != nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest
+    {
         return Err("missing changed files".into());
     }
     if let Some(worktree) = ticket.worktree.as_ref() {
@@ -52,9 +55,12 @@ pub fn before_delivery(ticket: &Ticket, result: &TicketResult) -> Result<(), Str
     if ticket.done_means.trim().is_empty() && result.checks.is_empty() {
         return Err("missing acceptance evidence".into());
     }
-    if ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::PullRequestCreated
-        || ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::PullRequestMerged
-    {
+    if matches!(
+        ticket.completion_policy,
+        nia_proto::bot::TicketCompletionPolicy::PullRequestCreated
+            | nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest
+            | nia_proto::bot::TicketCompletionPolicy::PullRequestMerged
+    ) {
         if result.pull_request.is_none() {
             return Err("missing pull request".into());
         }
@@ -126,7 +132,7 @@ mod tests {
         let ticket = Ticket { id: "NIA-1".into(), bot_id: "b".into(), number: 1, branch_slug: String::new(),
             title: "task".into(), brief: "brief".into(), done_means: "tests pass".into(),
             request: "request".into(), status: nia_proto::bot::TicketStatus::Running,
-            control_stage: nia_proto::bot::ControlStage::Open, last_seq: 0, result_revision: 0, paused: false, review_pending: false,
+            control_stage: nia_proto::bot::ControlStage::Open, last_seq: 0, result_revision: 0, goal_revision: 0, control_revision: 0, paused: false, review_pending: false,
             need: None, project: nia_proto::bot::ProjectBinding { space_id: "s".into(), alias: "a".into(), base_branch: "main".into(), checkout: nia_proto::bot::CheckoutMode::Worktree, instructions: String::new() },
             worker_chat_id: None, worktree: None, attempt: 1, created_at: Utc::now(), updated_at: Utc::now(), closed_at: None, result: None, completion_policy: nia_proto::bot::TicketCompletionPolicy::WorkerReport, archived: false };
         assert!(before_delivery(&ticket, &TicketResult::default()).is_err());

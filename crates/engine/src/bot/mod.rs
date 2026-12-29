@@ -18,8 +18,10 @@ pub mod channel_host;
 pub mod feishu;
 pub mod feishu_webhook;
 pub(crate) mod frontdesk;
+pub(crate) mod follow_up;
 pub mod heartbeat;
 pub mod host;
+pub mod intake;
 pub mod lease;
 pub mod memory;
 pub mod model_sync;
@@ -34,6 +36,7 @@ pub mod scheduler;
 pub mod service;
 pub mod supervisor;
 pub mod tasks;
+mod verified;
 pub mod watcher;
 pub mod worktrees;
 
@@ -533,7 +536,14 @@ impl BotHost {
             self.bots.send_replace(summaries);
         }
         if local_tickets_result.is_ok() || !all_tickets.is_empty() {
-            self.tickets.send_replace(all_tickets);
+            self.tickets.send_if_modified(|current| {
+                if *current == all_tickets {
+                    false
+                } else {
+                    *current = all_tickets;
+                    true
+                }
+            });
         }
         if let Ok(tasks) = self.store.task_summaries(None) {
             self.tasks.send_replace(tasks);

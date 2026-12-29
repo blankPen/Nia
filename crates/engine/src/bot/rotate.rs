@@ -621,6 +621,8 @@ mod tests {
             },
             last_seq: 0,
             result_revision: 0,
+            goal_revision: 0,
+            control_revision: 0,
             paused: false,
             review_pending: false,
             need,

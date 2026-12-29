@@ -24,6 +24,9 @@ local PREFIXES = {
 	{ prefix = "[Issue 等待]", kind = "waiting" },
 	{ prefix = "[Issue 卡住]", kind = "blocked" },
 	{ prefix = "[Issue 失败]", kind = "failure" },
+	{ prefix = "[交付已核验]", kind = "verified" },
+	{ prefix = "[交付需要确认]", kind = "needs_decision" },
+	{ prefix = "[工单需要确认]", kind = "needs_decision" },
 }
 
 -- Notice kinds the person is not shown at all (no marker, no placeholder).
@@ -71,6 +74,7 @@ local function parse_notice(text: any): any?
 		local hit = string.match(trim(line), "^简述：(.*)$")
 			or string.match(trim(line), "^原因：(.*)$")
 			or string.match(trim(line), "^Issue 没能开工：(.*)$")
+			or string.match(trim(line), "^PR：(.*)$")
 		if hit then
 			detail = trim(hit)
 			break
@@ -96,14 +100,14 @@ function M.is_hidden_queue_row(item: any): boolean
 end
 
 local function copy_without_worker_parts(message: any): any?
-	if message.role == "user" then
-		local notice = parse_notice(message.text)
-		if notice then
-			if HIDDEN_KINDS[notice.kind] then
-				return nil
-			end
-			return { id = message.id, role = "ticket", text = "", ticket = notice }
+	local notice = parse_notice(message.text)
+	if notice then
+		if HIDDEN_KINDS[notice.kind] then
+			return nil
 		end
+		return { id = message.id, role = "ticket", text = "", ticket = notice }
+	end
+	if message.role == "user" then
 		return message
 	end
 	if message.role ~= "assistant" then

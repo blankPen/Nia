@@ -264,6 +264,12 @@ pub fn create_ticket(
         requester: Some(params.requester),
         completion_policy: params.completion_policy,
     };
+    if new.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
+        && (new.project.checkout != nia_proto::bot::CheckoutMode::Worktree
+            || new.done_means.trim().is_empty())
+    {
+        return Err("核验 PR 的工单需要独立工作树和明确验收条件。".into());
+    }
     let receipt = if let Some(event_id) = params.event_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         let ticket = store
             .create_ticket_with_trigger(event_id, &new)
@@ -325,6 +331,9 @@ pub fn update_ticket(
     let store = deps.bot.store();
     let text_change = params.title.is_some() || params.brief.is_some() || params.done_means.is_some();
     let moves = params.status.is_some() || params.result.is_some();
+    if super::verified::enabled(&ticket) && moves {
+        return Err("核验型工单由引擎记录执行和验收；请使用取消或联系原 worker。".into());
+    }
     if params.status == Some(TicketStatus::Cancelled) {
         return Err("取消 Issue 请用 bot_ticket_cancel。".into());
     }
@@ -445,6 +454,10 @@ pub fn cancel_ticket(
         .store()
         .set_ticket_status(&ticket.id, TicketStatus::Cancelled, None, "bot")
         .map_err(|error| error.to_string())?;
+    if super::verified::enabled(&ticket) && let Some(chat_id) = ticket.worker_chat_id {
+        let deps = deps.clone();
+        tokio::spawn(async move { let _ = deps.sessions.interrupt(&chat_id).await; });
+    }
     deps.bot.notify();
     Ok(updated)
 }
@@ -502,6 +515,11 @@ pub fn steer_ticket(
         instruction
     };
     let ticket = ticket_of(deps, bot, ticket_id)?;
+    if super::verified::enabled(&ticket)
+        && (ticket.status.is_closed() || ticket.paused || !(actor.is_owner() || actor.has_user_words()))
+    {
+        return Err("这张核验型工单不能自动恢复；暂停后请明确重试，关闭后请新开任务。".into());
+    }
     // Steering is allowed in any state: a waiting ticket (including one
     // waiting for review), a finished one being reopened, even a queued one
     // that already has a worker chat. Only a ticket that never started a

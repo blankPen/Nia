@@ -29,6 +29,10 @@ pub(crate) fn is_notice_id(id: &str) -> bool {
     id.starts_with(NOTICE)
 }
 
+pub(crate) fn is_internal_id(id: &str) -> bool {
+    [NOTICE, HEARTBEAT, FEISHU].iter().any(|prefix| id.starts_with(prefix))
+}
+
 /// Keep the trusted body offset outside the editable prompt, including
 /// across queue drains and engine restarts. Never parse names or defaults
 /// from a model's quote to decide which part came from the user.
@@ -36,6 +40,17 @@ pub(crate) fn feishu_id(binding: &str, sender: &str, header_len: usize) -> Strin
     use sha2::{Digest, Sha256};
     let source = Sha256::digest(format!("{binding}\0{sender}"));
     format!("{FEISHU}{source:x}-{header_len}-{}", crate::new_id())
+}
+
+pub(crate) fn feishu_id_for_event(
+    binding: &str,
+    sender: &str,
+    header_len: usize,
+    event_id: &str,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let source = Sha256::digest(format!("{binding}\0{sender}"));
+    format!("{FEISHU}{source:x}-{header_len}-{event_id}")
 }
 
 /// 一条进入主会话的消息从哪来：系统通知、本机用户消息，或带可信头部的渠道消息。

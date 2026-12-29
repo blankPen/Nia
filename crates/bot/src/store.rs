@@ -24,6 +24,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::model::{NewBotTask, NewTicket};
 use crate::state::TransitionError;
 
+mod outcome;
+
+mod notices;
+pub use notices::{ChannelHealth, VerifiedNotice};
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     /// (The driver's words, kept as text: which SQLite this crate uses is its
@@ -160,6 +165,10 @@ impl DispatchLease {
     pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
         self.lease_expires_at <= now
     }
+
+    pub fn is_outcome_action(&self) -> bool {
+        self.event_id.starts_with("delivery-conflict:") || self.event_id.starts_with("delivery-checks:")
+    }
 }
 
 /// What happened to a ticket whose dispatch went stale.
@@ -235,7 +244,7 @@ impl BotStore {
         self.path.as_deref()
     }
 
-    fn with<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+    pub(crate) fn with<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         let mut guard = self
             .conn
             .lock()
@@ -288,12 +297,22 @@ impl BotStore {
                         .map_err(|error| StoreError::Invalid(error.to_string()))?,
                 ],
             )?;
-            transaction.execute("DELETE FROM project_bindings WHERE bot_id = ?1", [&bot.id])?;
+            for previous in read_bindings(&transaction, &bot.id)? {
+                if !bot.projects.iter().any(|binding| binding.space_id == previous.space_id) {
+                    transaction.execute(
+                        "DELETE FROM project_bindings WHERE bot_id = ?1 AND space_id = ?2",
+                        params![bot.id, previous.space_id],
+                    )?;
+                }
+            }
             for binding in &bot.projects {
                 transaction.execute(
                     "INSERT INTO project_bindings
                         (bot_id, space_id, alias, base_branch, checkout, instructions)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(bot_id, space_id) DO UPDATE SET alias = excluded.alias,
+                        base_branch = excluded.base_branch, checkout = excluded.checkout,
+                        instructions = excluded.instructions",
                     params![
                         bot.id,
                         binding.space_id,
@@ -977,6 +996,11 @@ impl BotStore {
             if current.status == status {
                 return Ok(current);
             }
+            if current.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
+                && (status == TicketStatus::Done || current.status.is_closed())
+            {
+                return Err(StoreError::Invalid("verified tickets require verification and cannot be reopened".into()));
+            }
             if status == TicketStatus::Waiting
                 && need.as_ref().is_none_or(|need| need.note.trim().is_empty())
             {
@@ -1143,6 +1167,11 @@ impl BotStore {
                     summary: "由用户手动标记为已完成".into(),
                     ..Default::default()
                 });
+            if current.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
+                && (status != TicketStatus::Cancelled || current.status.is_closed())
+            {
+                return Err(StoreError::Invalid("use verified delivery, Retry, or Cancel for this ticket".into()));
+            }
             if let Some(result) = &result {
                 write_result(&transaction, ticket_id, result)?;
             }
@@ -1319,10 +1348,45 @@ impl BotStore {
         result: &TicketResult,
         actor: &str,
     ) -> Result<Ticket> {
+        self.record_result_inner(ticket_id, result, actor, None)
+    }
+
+    pub fn record_outcome_worker_result(
+        &self, expected: &Ticket, attempt_key: &str, result: &TicketResult,
+    ) -> Result<Ticket> {
+        self.record_result_inner(&expected.id, result, "worker", Some((expected, attempt_key)))
+    }
+
+    fn record_result_inner(
+        &self,
+        ticket_id: &str,
+        result: &TicketResult,
+        actor: &str,
+        attempt: Option<(&Ticket, &str)>,
+    ) -> Result<Ticket> {
         let result = result.sanitized();
         let result = &result;
         self.with(|conn| {
-            let transaction = conn.transaction()?;
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let current = transaction.query_row(
+                "SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row,
+            )?;
+            if current.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
+                && (current.status.is_closed() || current.paused)
+            {
+                return Ok(current);
+            }
+            if let Some((expected, attempt_key)) = attempt {
+                let active = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ticket_dispatches WHERE ticket_id = ?1
+                     AND attempt_key = ?2 AND worker_chat_id = ?3 AND state = 'dispatched')",
+                    params![ticket_id, attempt_key, expected.worker_chat_id],
+                    |row| row.get::<_, bool>(0),
+                )?;
+                if !active || !verified_target_matches(&current, expected) {
+                    return Ok(current);
+                }
+            }
             write_result(&transaction, ticket_id, result)?;
             transaction.execute(
                 "UPDATE tickets SET result_revision = result_revision + 1 WHERE id = ?1",
@@ -1336,7 +1400,8 @@ impl BotStore {
                     at: Utc::now(),
                     kind: "artifact".into(),
                     actor: actor.to_string(),
-                    data: serde_json::json!({ "result": result }),
+                    data: serde_json::json!({ "result": result, "goalRevision": current.goal_revision,
+                        "attemptKey": attempt.map(|(_, key)| key) }),
                 },
             )?;
             transaction.commit()?;
@@ -1354,13 +1419,56 @@ impl BotStore {
         result: &TicketResult,
         actor: &str,
     ) -> Result<Ticket> {
+        if actor == "verified-delivery" {
+            return Err(StoreError::Invalid("use the verified delivery command".into()));
+        }
+        self.complete_ticket_if_current(ticket_id, result, actor, None)
+    }
+
+    pub fn complete_verified_pull_request(
+        &self,
+        expected: &Ticket,
+        result: &TicketResult,
+        revisions: (&str, &str),
+    ) -> Result<Ticket> {
+        use nia_proto::change_request_assessment::valid_head_oid;
+        if !valid_head_oid(revisions.0) || !valid_head_oid(revisions.1)
+            || result.merged
+            || expected.result.as_ref().and_then(|result| result.pull_request.as_ref())
+                != result.pull_request.as_ref()
+        {
+            return Err(StoreError::Invalid("invalid verified delivery evidence".into()));
+        }
+        self.complete_ticket_if_current(
+            &expected.id,
+            result,
+            "verified-delivery",
+            Some((expected, revisions)),
+        )
+    }
+
+    fn complete_ticket_if_current(
+        &self,
+        ticket_id: &str,
+        result: &TicketResult,
+        actor: &str,
+        verified: Option<(&Ticket, (&str, &str))>,
+    ) -> Result<Ticket> {
         let result = result.sanitized();
         let result = &result;
         self.with(|conn| {
-            let current = conn
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let current = transaction
                 .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
                 .optional()?
                 .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))?;
+            if let Some((expected, _)) = verified {
+                if !verified_target_matches(&current, expected)
+                    || has_unsettled_dispatch(&transaction, ticket_id)?
+                {
+                    return Err(StoreError::Invalid("delivery target changed or is active".into()));
+                }
+            }
             crate::completion::check_completion(
                 current.completion_policy,
                 Some(result),
@@ -1369,7 +1477,6 @@ impl BotStore {
             .map_err(StoreError::Invalid)?;
             crate::state::transition(current.status, &crate::state::TicketAction::Finish)
                 .map_err(|error: TransitionError| StoreError::Invalid(error.to_string()))?;
-            let transaction = conn.transaction()?;
             write_result(&transaction, ticket_id, result)?;
             let now = Utc::now();
             transaction.execute(
@@ -1393,9 +1500,18 @@ impl BotStore {
                         "from": current.status.as_str(),
                         "to": "done",
                         "result": result,
+                        "verifiedRevision": verified.map(|(_, (head, base))| serde_json::json!({
+                            "head": head, "base": base, "provider": "github", "checkedAt": now
+                        })),
                     }),
                 },
             )?;
+            if verified.is_some() {
+                let completed = transaction.query_row(
+                    "SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row,
+                )?;
+                notices::insert_verified_notice(&transaction, &completed)?;
+            }
             transaction.commit()?;
             conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
                 .map_err(StoreError::from)
@@ -1480,7 +1596,11 @@ impl BotStore {
             let seq = last_seq
                 .map(|seq| seq.max(current.last_seq))
                 .unwrap_or(current.last_seq);
-            if current.status.is_closed() {
+            if current.status.is_closed()
+                || (current.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
+                    && current.paused
+                    && !(actor == "owner" && matches!(trigger, "retry" | "cancel")))
+            {
                 if seq != current.last_seq {
                     conn.execute(
                         "UPDATE tickets SET last_seq = ?2 WHERE id = ?1",
@@ -2032,8 +2152,58 @@ impl BotStore {
         owner: &str,
         lease: std::time::Duration,
     ) -> Result<Option<DispatchLease>> {
+        self.resume_dispatch_inner(ticket_id, event_id, owner, lease, None)
+    }
+
+    pub fn claim_delivery_continuation(
+        &self,
+        expected: &Ticket,
+        head: &str,
+        base: &str,
+        owner: &str,
+        lease: std::time::Duration,
+    ) -> Result<Option<DispatchLease>> {
+        self.claim_outcome_continuation(expected, head, base, owner, lease, outcome::ActionKind::Conflict)
+    }
+
+    pub fn claim_check_continuation(
+        &self,
+        expected: &Ticket,
+        head: &str,
+        base: &str,
+        owner: &str,
+        lease: std::time::Duration,
+    ) -> Result<Option<DispatchLease>> {
+        self.claim_outcome_continuation(expected, head, base, owner, lease, outcome::ActionKind::Checks)
+    }
+
+    fn claim_outcome_continuation(
+        &self, expected: &Ticket, head: &str, base: &str, owner: &str,
+        lease: std::time::Duration, kind: outcome::ActionKind,
+    ) -> Result<Option<DispatchLease>> {
+        use nia_proto::change_request_assessment::valid_head_oid;
+        if !valid_head_oid(head) || !valid_head_oid(base) {
+            return Err(StoreError::Invalid("invalid continuation revision".into()));
+        }
+        self.resume_dispatch_inner(
+            &expected.id,
+            &format!("{}{head}:{base}", kind.prefix()),
+            owner,
+            lease,
+            Some((expected, kind)),
+        )
+    }
+
+    fn resume_dispatch_inner(
+        &self,
+        ticket_id: &str,
+        event_id: &str,
+        owner: &str,
+        lease: std::time::Duration,
+        verified: Option<(&Ticket, outcome::ActionKind)>,
+    ) -> Result<Option<DispatchLease>> {
         self.with(|conn| {
-            let transaction = conn.transaction()?;
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let current = transaction
                 .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
                 .optional()?
@@ -2045,16 +2215,46 @@ impl BotStore {
             else {
                 return Ok(None);
             };
-            let live: Option<String> = transaction
-                .query_row(
-                    "SELECT attempt_key FROM ticket_dispatches
-                     WHERE ticket_id = ?1 AND state IN (?2, ?3)
-                     LIMIT 1",
-                    params![ticket_id, DISPATCH_CLAIMED, DISPATCH_DISPATCHED],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if live.is_some() {
+            if current.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
+                && (current.paused || current.status.is_closed())
+            {
+                return Ok(None);
+            }
+            let grant = if let Some((expected, kind)) = verified {
+                if !verified_target_matches(&current, expected) {
+                    return Ok(None);
+                }
+                let Some(grant) = outcome::authorized_grant(
+                    &transaction, &current, kind.mode(),
+                )? else { return Ok(None) };
+                let (seen, used, uncertain): (bool, u32, bool) = transaction.query_row(
+                    "SELECT COALESCE(MAX(d.event_id = ?2 AND COALESCE(a.goal_revision, 1) = ?3), 0),
+                            COUNT(CASE WHEN COALESCE(a.goal_revision, 1) = ?3 AND d.event_id LIKE ?4 THEN 1 END),
+                            COALESCE(MAX(a.phase = 'outcome-unknown' OR
+                                (a.phase IS NULL AND d.state IN ('lost', 'failed', 'released'))), 0)
+                     FROM ticket_dispatches d LEFT JOIN bot_outcome_actions a USING (attempt_key)
+                     WHERE d.ticket_id = ?1 AND (d.event_id LIKE 'delivery-conflict:%'
+                         OR d.event_id LIKE 'delivery-checks:%')",
+                    params![ticket_id, event_id, current.goal_revision, format!("{}%", kind.prefix())],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                let bot: Bot = transaction.query_row(
+                    "SELECT * FROM bots WHERE id = ?1", [&current.bot_id], read_bot_row,
+                )?;
+                let running: u32 = transaction.query_row(
+                    "SELECT COUNT(*) FROM tickets WHERE bot_id = ?1 AND status = 'running' AND id != ?2",
+                    params![current.bot_id, ticket_id], |row| row.get(0),
+                )?;
+                if seen || used >= 2 || uncertain || bot.paused
+                    || running >= u32::from(bot.policy.max_concurrent_tickets)
+                {
+                    return Ok(None);
+                }
+                Some((grant, kind))
+            } else {
+                None
+            };
+            if has_unsettled_dispatch(&transaction, ticket_id)? {
                 return Ok(None);
             }
             let now = Utc::now();
@@ -2086,6 +2286,16 @@ impl BotStore {
                     now.timestamp(),
                 ],
             )?;
+            if let Some((grant, kind)) = grant {
+                transaction.execute(
+                    "INSERT INTO bot_outcome_actions (
+                         attempt_key, ticket_id, goal_revision, control_revision, grant_revision,
+                         kind, target, downstream_id, phase)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'claimed')",
+                    params![attempt_key, ticket_id, current.goal_revision, current.control_revision,
+                        grant.revision, enum_text(&kind.mode()), event_id, format!("bot-delivery-action-{attempt_key}")],
+                )?;
+            }
             if current.status != TicketStatus::Running {
                 insert_event(
                     &transaction,
@@ -2118,6 +2328,68 @@ impl BotStore {
                 lease_expires_at: expires_at,
                 heartbeat_at: now,
             }))
+        })
+    }
+
+    pub fn delivery_continuation_is_current(
+        &self,
+        expected: &Ticket,
+        attempt_key: &str,
+    ) -> Result<bool> {
+        self.with(|conn| outcome::action_allowed(conn, expected, attempt_key))
+    }
+
+    pub fn pause_verified_worker(&self, chat_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            Ok(conn.execute(
+                "UPDATE tickets SET paused = 1, status = 'waiting', need_kind = 'unblock',
+                     need_source = 'policy', need_note = 'worker 已被你停止，等待你重试',
+                     need_question = NULL, need_options = NULL, need_expires_at = NULL,
+                     updated_at = ?2
+                 WHERE worker_chat_id = ?1 AND completion_policy = 'verified-pull-request'
+                    AND control_stage = 'open' AND status IN ('running', 'waiting') AND paused = 0",
+                params![chat_id, Utc::now().timestamp()],
+            )? > 0)
+        })
+    }
+
+    pub fn record_verified_wait(
+        &self,
+        expected: &Ticket,
+        note: &str,
+        decision_needed: bool,
+    ) -> Result<bool> {
+        self.with(|conn| {
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let current = transaction.query_row(
+                "SELECT * FROM tickets WHERE id = ?1", [&expected.id], read_ticket_row,
+            ).optional()?;
+            let Some(current) = current.filter(|ticket| verified_target_matches(ticket, expected)) else {
+                return Ok(false);
+            };
+            if has_unsettled_dispatch(&transaction, &current.id)? {
+                return Ok(false);
+            }
+            let kind = if decision_needed { NeedKind::Review } else { NeedKind::External };
+            if current.status == TicketStatus::Waiting && current.need.as_ref().is_some_and(|need| {
+                need.source == NeedSource::Delivery && need.kind == kind && need.note == note
+            }) {
+                return Ok(false);
+            }
+            transaction.execute(
+                "UPDATE tickets SET status = 'waiting', need_kind = ?2, need_source = 'delivery',
+                     need_note = ?3, need_question = NULL, need_options = NULL, need_expires_at = NULL,
+                     updated_at = ?4 WHERE id = ?1",
+                params![current.id, kind.as_str(), note, Utc::now().timestamp()],
+            )?;
+            if decision_needed {
+                let waiting = transaction.query_row(
+                    "SELECT * FROM tickets WHERE id = ?1", [&current.id], read_ticket_row,
+                )?;
+                notices::insert_verified_notice(&transaction, &waiting)?;
+            }
+            transaction.commit()?;
+            Ok(true)
         })
     }
 
@@ -2175,10 +2447,21 @@ impl BotStore {
     /// The attempt ends: the worker finished, failed or is gone.
     pub fn end_dispatch(&self, attempt_key: &str, state: &str) -> Result<()> {
         self.with(|conn| {
-            conn.execute(
-                "UPDATE ticket_dispatches SET state = ?2, updated_at = ?3 WHERE attempt_key = ?1",
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            transaction.execute(
+                "UPDATE ticket_dispatches SET state = ?2, updated_at = ?3 WHERE attempt_key = ?1 AND (
+                    NOT EXISTS(SELECT 1 FROM bot_outcome_actions WHERE attempt_key = ?1)
+                    OR state IN ('claimed', 'dispatched'))",
                 params![attempt_key, state, Utc::now().timestamp()],
             )?;
+            transaction.execute(
+                "UPDATE bot_outcome_actions SET phase =
+                     CASE WHEN ?2 = 'finished' THEN 'settled' ELSE 'outcome-unknown' END
+                 WHERE attempt_key = ?1 AND phase IN ('claimed', 'sending', 'sent')
+                   AND EXISTS(SELECT 1 FROM ticket_dispatches WHERE attempt_key = ?1 AND state = ?2)",
+                params![attempt_key, state],
+            )?;
+            transaction.commit()?;
             Ok(())
         })
     }
@@ -2369,6 +2652,12 @@ impl BotStore {
                 let _ = self.end_dispatch(&lease.attempt_key, DISPATCH_RELEASED);
                 continue;
             };
+            if ticket.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
+                && (ticket.paused || lease.is_outcome_action())
+            {
+                self.end_dispatch(&lease.attempt_key, DISPATCH_LOST)?;
+                continue;
+            }
             if ticket.status != TicketStatus::Running {
                 let _ = self.end_dispatch(&lease.attempt_key, DISPATCH_RELEASED);
                 continue;
@@ -2571,7 +2860,15 @@ impl BotStore {
         done_means: Option<&str>,
     ) -> Result<Ticket> {
         self.with(|conn| {
-            conn.execute(
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let current = transaction.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+                .optional()?.ok_or_else(|| StoreError::NoSuchTicket(ticket_id.into()))?;
+            if current.goal_revision > 0 && (brief.is_some_and(|brief| brief != current.brief)
+                || done_means.is_some_and(|acceptance| acceptance != current.done_means))
+            {
+                return Err(StoreError::Invalid("use AmendGoal to change a verified goal".into()));
+            }
+            transaction.execute(
                 "UPDATE tickets SET title = COALESCE(?2, title),
                      brief = COALESCE(?3, brief),
                      done_means = COALESCE(?4, done_means),
@@ -2585,9 +2882,9 @@ impl BotStore {
                     Utc::now().timestamp()
                 ],
             )?;
-            conn.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
-                .optional()?
-                .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))
+            let ticket = transaction.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)?;
+            transaction.commit()?;
+            Ok(ticket)
         })
     }
 
@@ -2636,7 +2933,10 @@ impl BotStore {
     pub fn inbox(&self) -> Result<Vec<Ticket>> {
         self.with(|conn| {
             let mut statement = conn.prepare(
-                "SELECT * FROM tickets WHERE status = 'waiting' ORDER BY updated_at ASC",
+                "SELECT * FROM tickets WHERE status = 'waiting'
+                 AND NOT (completion_policy = 'verified-pull-request'
+                    AND COALESCE(need_kind, '') = 'external' AND need_source = 'delivery')
+                 ORDER BY updated_at ASC",
             )?;
             Ok(statement
                 .query_map([], read_ticket_row)?
@@ -3249,6 +3549,11 @@ impl BotStore {
                 "SELECT id, payload, attempts FROM bot_outbox
                  WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND next_attempt_at <= ?1
                    AND (claimed_until IS NULL OR claimed_until <= ?1)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM bot_channel_health h JOIN channel_bindings b ON b.id = h.binding_id
+                       WHERE h.binding_id = bot_outbox.binding_id AND h.state = 'configuration'
+                         AND h.binding_updated_at = b.updated_at
+                   )
                  ORDER BY id LIMIT ?2",
             )?;
             let rows = statement.query_map(params![now.timestamp(), limit], |row| {
@@ -3271,8 +3576,13 @@ impl BotStore {
     pub fn claim_outbox(&self, id: i64, token: &str, until: DateTime<Utc>) -> Result<bool> {
         self.with(|conn| Ok(conn.execute(
             "UPDATE bot_outbox SET claim_token = ?2, claimed_until = ?3
-             WHERE id = ?1 AND delivered_at IS NULL
-               AND (claimed_until IS NULL OR claimed_until <= ?4)",
+             WHERE id = ?1 AND delivered_at IS NULL AND dead_lettered_at IS NULL
+               AND next_attempt_at <= ?4 AND (claimed_until IS NULL OR claimed_until <= ?4)
+               AND NOT EXISTS (
+                   SELECT 1 FROM bot_channel_health h JOIN channel_bindings b ON b.id = h.binding_id
+                   WHERE h.binding_id = bot_outbox.binding_id AND h.state = 'configuration'
+                     AND h.binding_updated_at = b.updated_at
+               )",
             params![id, token, until.timestamp(), Utc::now().timestamp()],
         )? > 0))
     }
@@ -3647,6 +3957,7 @@ fn prepare(conn: &Connection) -> Result<()> {
     // ignore it; that is fine.
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    crate::intake::prepare(conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS bots (
             id TEXT PRIMARY KEY,
@@ -3724,6 +4035,14 @@ fn prepare(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_tickets_bot ON tickets(bot_id, status, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_tickets_worker ON tickets(worker_chat_id);
         CREATE INDEX IF NOT EXISTS idx_tickets_number ON tickets(number);
+        CREATE TABLE IF NOT EXISTS bot_verified_notices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+            notice_key TEXT NOT NULL,
+            message TEXT NOT NULL,
+            delivered INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(ticket_id, notice_key)
+        );
         CREATE TABLE IF NOT EXISTS bot_tasks (
             id TEXT PRIMARY KEY,
             number INTEGER NOT NULL UNIQUE,
@@ -4002,6 +4321,8 @@ fn prepare(conn: &Connection) -> Result<()> {
     ensure_channel_credential_columns(conn)?;
     ensure_ticket_control_columns(conn)?;
     ensure_bot_policy_extra_columns(conn)?;
+    outcome::prepare(conn)?;
+    notices::prepare_notices(conn)?;
     Ok(())
 }
 
@@ -4370,7 +4691,7 @@ fn task_summary(task: BotTask) -> BotTaskSummary {
     }
 }
 
-fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
+pub(crate) fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
     let need_kind: Option<String> = row.get("need_kind")?;
     let need = need_kind.map(|kind| Need {
         kind: NeedKind::from_str_lossy(&kind).unwrap_or(NeedKind::Input),
@@ -4449,6 +4770,8 @@ fn read_ticket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
             .flatten()
             .unwrap_or(0)
             .max(0) as u64,
+        goal_revision: row.get::<_, i64>("goal_revision").unwrap_or(0).max(0) as u64,
+        control_revision: row.get::<_, i64>("control_revision").unwrap_or(0).max(0) as u64,
         paused: row.get::<_, Option<i64>>("paused").ok().flatten().unwrap_or(0) != 0,
         review_pending: row
             .get::<_, Option<i64>>("review_pending")
@@ -4569,7 +4892,7 @@ fn home_event_id(source: &str, message_id: &str, quote: &str, intent: &str) -> S
 
 /// Insert one ticket row (`todo`) and its `created` event, inside the
 /// caller's transaction, and read it back on the same connection.
-fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
+pub(crate) fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
     // Tickets share one primary key, even across Bots.
     let number: i64 = conn.query_row(
         "SELECT COALESCE(MAX(number), 0) + 1 FROM tickets",
@@ -4582,9 +4905,10 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
         "INSERT INTO tickets (id, number, bot_id, title, brief, done_means, request,
              status, control_stage, need_kind, need_note, need_question, need_options,
              space_id, alias, base_branch, checkout, instructions,
-             attempt, created_at, updated_at, completion_policy, branch_slug)
+             attempt, created_at, updated_at, completion_policy, branch_slug, goal_revision)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', 'queued', NULL, NULL, NULL, NULL,
-             ?8, ?9, ?10, ?11, ?12, 0, ?13, ?13, ?14, ?15)",
+             ?8, ?9, ?10, ?11, ?12, 0, ?13, ?13, ?14, ?15,
+             CASE WHEN ?14 = 'verified-pull-request' THEN 1 ELSE 0 END)",
         params![
             id,
             number,
@@ -4612,8 +4936,40 @@ fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
         data: serde_json::json!({ "requester": new.requester }),
     };
     insert_event(conn, &event)?;
-    conn.query_row("SELECT * FROM tickets WHERE id = ?1", [&id], read_ticket_row)
-        .map_err(StoreError::from)
+    let ticket = conn.query_row("SELECT * FROM tickets WHERE id = ?1", [&id], read_ticket_row)?;
+    outcome::remember_goal(conn, &ticket)?;
+    Ok(ticket)
+}
+
+fn verified_target_matches(ticket: &Ticket, expected: &Ticket) -> bool {
+    ticket.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
+        && ticket.control_stage == ControlStage::Open
+        && !ticket.status.is_closed()
+        && !ticket.paused
+        && !ticket.archived
+        && ticket.project.checkout == nia_proto::bot::CheckoutMode::Worktree
+        && ticket.worktree.is_some()
+        && ticket.worker_chat_id.is_some()
+        && ticket.result_revision == expected.result_revision
+        && ticket.goal_revision == expected.goal_revision
+        && ticket.control_revision == expected.control_revision
+        && ticket.result == expected.result
+        && ticket.attempt == expected.attempt
+        && ticket.project == expected.project
+        && ticket.worktree == expected.worktree
+        && ticket.worker_chat_id == expected.worker_chat_id
+        && ticket.title == expected.title
+        && ticket.brief == expected.brief
+        && ticket.done_means == expected.done_means
+}
+
+fn has_unsettled_dispatch(conn: &Connection, ticket_id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ticket_dispatches
+         WHERE ticket_id = ?1 AND state IN (?2, ?3))",
+        params![ticket_id, DISPATCH_CLAIMED, DISPATCH_DISPATCHED],
+        |row| row.get(0),
+    )?)
 }
 
 fn control_stage_for(status: TicketStatus) -> ControlStage {
@@ -4754,11 +5110,11 @@ mod tests {
     use super::*;
     use nia_proto::bot::CheckoutMode;
 
-    fn store() -> BotStore {
+    pub(super) fn store() -> BotStore {
         BotStore::open_in_memory().unwrap()
     }
 
-    fn bot(id: &str, name: &str) -> Bot {
+    pub(super) fn bot(id: &str, name: &str) -> Bot {
         Bot {
             id: id.into(),
             name: name.into(),
@@ -4816,7 +5172,7 @@ mod tests {
         assert_eq!(saved.worker_config().reasoning, None);
     }
 
-    fn ticket(title: &str) -> NewTicket {
+    pub(super) fn ticket(title: &str) -> NewTicket {
         NewTicket {
             bot_id: "bot_1".into(),
             title: title.into(),
@@ -4834,6 +5190,143 @@ mod tests {
             requester: Some("owner".into()),
             completion_policy: TicketCompletionPolicy::WorkerReport,
         }
+    }
+
+    fn verified_ticket(store: &BotStore) -> Ticket {
+        let mut owner = bot("bot_1", "Verifier");
+        owner.home_chat_id = Some("home".into());
+        store.upsert_bot(&owner).unwrap();
+        store.set_outcome_grant(0, &nia_proto::bot::OutcomeGrant {
+            bot_id: owner.id,
+            space_id: "space_nia".into(),
+            repository: "acme/nia".into(),
+            base_branch: "main".into(),
+            mode: nia_proto::bot::OutcomeAutomation::RepairConflicts,
+            revision: 0,
+            expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
+        }).unwrap();
+        let mut new = ticket("Deliver a verified PR");
+        new.completion_policy = TicketCompletionPolicy::VerifiedPullRequest;
+        let created = store.create_ticket(&new).unwrap();
+        store.set_ticket_status(&created.id, TicketStatus::Running, None, "bot").unwrap();
+        store.set_ticket_dispatch(&created.id, "worker", Some(&WorktreeRef {
+            path: "/worktrees/verified".into(), branch: "nia/verified".into(),
+        }), 0).unwrap();
+        store.record_result(&created.id, &TicketResult {
+            summary: "worker said it was green".into(),
+            pull_request: Some("https://github.com/acme/nia/pull/12".into()),
+            ci_passed: true,
+            ..Default::default()
+        }, "worker").unwrap()
+    }
+
+    #[test]
+    fn verified_delivery_needs_the_engine_gate_and_persists_a_notice() {
+        let store = store();
+        let ticket = verified_ticket(&store);
+        let result = ticket.result.as_ref().unwrap();
+        let (head, base) = ("a".repeat(40), "b".repeat(40));
+        assert!(store.complete_ticket(&ticket.id, result, "worker").is_err());
+        assert!(store.complete_ticket(&ticket.id, result, "verified-delivery").is_err());
+        assert!(store.set_ticket_status_by_hand(&ticket.id, TicketStatus::Done).is_err());
+        assert!(store.complete_verified_pull_request(&ticket, result, ("bad", &base)).is_err());
+        assert!(store.record_verified_wait(&ticket, "waiting for checks", false).unwrap());
+        assert!(store.inbox_items().unwrap().is_empty());
+        store.set_ticket_seq(&ticket.id, 42).unwrap();
+        let done = store.complete_verified_pull_request(&ticket, result, (&head, &base)).unwrap();
+        assert_eq!(done.status, TicketStatus::Done);
+        assert_eq!(done.last_seq, 42);
+        assert!(store.complete_verified_pull_request(&ticket, result, (&head, &base)).is_err());
+        assert!(store.record_result(&ticket.id, &TicketResult::default(), "worker").unwrap().result.is_some());
+        let events = store.events(&ticket.id).unwrap();
+        let proof = &events.last().unwrap().data["verifiedRevision"];
+        assert_eq!(proof["head"], head);
+        assert_eq!(proof["base"], base);
+        assert_eq!(proof["provider"], "github");
+        let notices = store.pending_verified_notices().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].2.contains("未自动合并"));
+        store.settle_verified_notice(notices[0].0).unwrap();
+        assert!(store.pending_verified_notices().unwrap().is_empty());
+    }
+
+    #[test]
+    fn verified_delivery_rejects_paused_cancelled_and_superseded_results() {
+        let store = store();
+        let ticket = verified_ticket(&store);
+        let result = ticket.result.as_ref().unwrap();
+        let (head, base) = ("a".repeat(40), "b".repeat(40));
+        let current = store.record_result(&ticket.id, result, "worker").unwrap();
+        assert!(store.complete_verified_pull_request(&ticket, result, (&head, &base)).is_err());
+        let action = store.claim_delivery_continuation(
+            &current, &head, &base, "test", std::time::Duration::from_secs(90),
+        ).unwrap().unwrap();
+        assert!(store.complete_verified_pull_request(&current, result, (&head, &base)).is_err());
+        assert!(store.delivery_continuation_is_current(&current, &action.attempt_key).unwrap());
+        assert!(store.pause_verified_worker("worker").unwrap());
+        assert!(!store.delivery_continuation_is_current(&current, &action.attempt_key).unwrap());
+        store.end_dispatch(&action.attempt_key, DISPATCH_FINISHED).unwrap();
+        assert!(store.complete_verified_pull_request(&current, result, (&head, &base)).is_err());
+        let cancelled = store.set_ticket_status(&ticket.id, TicketStatus::Cancelled, None, "owner").unwrap();
+        assert_eq!(cancelled.status, TicketStatus::Cancelled);
+        assert!(store.set_ticket_status_by_hand(&ticket.id, TicketStatus::Todo).is_err());
+        assert!(store.complete_verified_pull_request(&cancelled, result, (&head, &base)).is_err());
+        assert!(store.pending_verified_notices().unwrap().is_empty());
+    }
+
+    #[test]
+    fn verified_conflict_budget_is_durable_and_unknown_actions_are_never_resent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bot.sqlite");
+        let store = BotStore::open(&path).unwrap();
+        let ticket = verified_ticket(&store);
+        let (head, base, next, third) = ("a".repeat(40), "b".repeat(40), "c".repeat(40), "d".repeat(40));
+        let duration = std::time::Duration::from_secs(90);
+        let first = store.claim_delivery_continuation(&ticket, &head, &base, "old", duration)
+            .unwrap().unwrap();
+        assert_eq!(store.outcome_attempt_count(&ticket.id, ticket.goal_revision, "conflict").unwrap(), 1);
+        assert!(store.claim_delivery_continuation(&ticket, &next, &base, "old", duration).unwrap().is_none());
+        store.end_dispatch(&first.attempt_key, DISPATCH_FINISHED).unwrap();
+        assert!(store.claim_delivery_continuation(&ticket, &head, &base, "old", duration).unwrap().is_none());
+        let second = store.claim_delivery_continuation(&ticket, &next, &base, "old", duration)
+            .unwrap().unwrap();
+        assert_eq!(store.outcome_attempt_count(&ticket.id, ticket.goal_revision, "conflict").unwrap(), 2);
+        drop(store);
+        let reopened = BotStore::open(&path).unwrap();
+        assert!(reopened.recover_leases(&[second.clone()]).unwrap().is_empty());
+        assert_eq!(reopened.dispatch_by_key(&second.attempt_key).unwrap().unwrap().state, DISPATCH_LOST);
+        for revision in [&head, &next, &third] {
+            assert!(reopened.claim_delivery_continuation(&ticket, revision, &base, "new", duration).unwrap().is_none());
+        }
+        assert!(reopened.record_verified_wait(&ticket, "unknown action outcome", true).unwrap());
+        assert_eq!(reopened.inbox_items().unwrap().len(), 1);
+        assert!(!reopened.record_verified_wait(&ticket, "unknown action outcome", true).unwrap());
+        assert_eq!(reopened.pending_verified_notices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn verified_worker_result_is_ignored_for_a_superseded_attempt_or_snapshot() {
+        let store = store();
+        let mut owner = bot("bot_1", "Verifier");
+        owner.home_chat_id = Some("home".into());
+        store.upsert_bot(&owner).unwrap();
+        let mut new = ticket("verified result fence");
+        new.completion_policy = TicketCompletionPolicy::VerifiedPullRequest;
+        let created = store.create_ticket(&new).unwrap();
+        let lease = store.claim_ticket(&created.id, "first", "owner", std::time::Duration::from_secs(3600))
+            .unwrap().unwrap();
+        store.attach_worker(&lease.attempt_key, "worker", std::time::Duration::from_secs(3600)).unwrap();
+        store.set_ticket_dispatch(&created.id, "worker", Some(&WorktreeRef {
+            path: "/worktrees/verified".into(), branch: "nia/verified".into(),
+        }), 0).unwrap();
+        let ticket = store.ticket(&created.id).unwrap().unwrap();
+        let result = TicketResult { summary: "worker said done".into(), ..Default::default() };
+        let stale_key = store.record_outcome_worker_result(&ticket, "not-the-attempt", &result).unwrap();
+        assert_eq!(stale_key.result_revision, ticket.result_revision);
+        let recorded = store.record_outcome_worker_result(&ticket, &lease.attempt_key, &result).unwrap();
+        assert_eq!(recorded.result_revision, ticket.result_revision + 1);
+        let stale_snapshot = store.record_outcome_worker_result(&ticket, &lease.attempt_key, &result).unwrap();
+        assert_eq!(stale_snapshot.result_revision, recorded.result_revision);
     }
 
     #[test]

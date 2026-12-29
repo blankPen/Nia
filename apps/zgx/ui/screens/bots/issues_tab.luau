@@ -25,6 +25,7 @@ local Icon = require("@ds/icon")
 local Links = require("@ds/links")
 local toast = require("@ds/toast")
 local bots = require("@account/bots")
+local details = require("@app/screens/bots/ticket_details").new("issues")
 local route = require("@app/screens/shell/route")
 local ListRow = require("@ds/list_row").ListRow
 
@@ -48,6 +49,7 @@ local status_pick = ui.state("bots_issues_status_pick", "")
 -- the archived pile last and folded until asked for.
 local GROUPS = {
 	{ key = "waiting" },
+	{ key = "waiting-external" },
 	{ key = "running" },
 	{ key = "todo" },
 	{ key = "done" },
@@ -62,6 +64,7 @@ end
 local FILTERS = {
 	{ value = "all" },
 	{ value = "waiting" },
+	{ value = "waiting-external" },
 	{ value = "running" },
 	{ value = "todo" },
 	{ value = "done" },
@@ -80,6 +83,7 @@ local ARCHIVED_GLYPH = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 
 local STATUS_KIND = {
 	running = "working",
 	waiting = "input",
+	["waiting-external"] = "waiting",
 	todo = "waiting",
 	done = "done",
 }
@@ -103,6 +107,9 @@ local function status_glyph(key: string, size: number): Node
 end
 
 local function title_of(key: string): string
+	if key == "waiting-external" then
+		return ui.t("bots.outcome.waiting_external"):get()
+	end
 	return ui.t("bots.issues.group_" .. key):get()
 end
 
@@ -211,6 +218,9 @@ local function meta_of(ticket: bots.TicketSummary): string
 		return if ticket.status and ticket.status ~= "" then status_name(ticket.status) else ""
 	end
 	if ticket.status == "waiting" then
+		if bots.ticket_state(ticket) == "waiting-external" then
+			return ui.t("bots.outcome.waiting_external"):get()
+		end
 		return status_name("waiting")
 	end
 	if ticket.status == "running" then
@@ -409,7 +419,7 @@ local function status_menu(ticket: bots.TicketSummary, group: any): Node
 end
 
 local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) -> ()): Node
-	local group = GROUP[if ticket.archived then "archived" else (ticket.status or "todo")] or GROUP.todo
+	local group = GROUP[if ticket.archived then "archived" else bots.ticket_state(ticket)] or GROUP.todo
 	local archived = ticket.archived == true
 	local action_label = if archived then ui.t("bots.issues.restore"):get() else ui.t("bots.issues.archive"):get()
 	local code = bots.code(ticket)
@@ -418,7 +428,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 	local pr_url, pr_label = pr_of(ticket)
 	-- An unarchived row is carried by the pointer to a status group; archived
 	-- rows stay put.
-	local draggable = not archived
+	local draggable = not archived and group.key ~= "waiting-external"
 	local on_drag: (() -> any)? = nil
 	local drag_preview: ((any) -> Node)? = nil
 	local on_drag_end: ((any, boolean) -> ())? = nil
@@ -528,6 +538,13 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 				items = "center",
 				gap = "$space.1",
 				ds.IconButton {
+					label = ui.t("bots.outcome.details"):get(),
+					icon = "list",
+					size = "sm",
+					tone = "quiet",
+					on_click = function() details.open(ticket) end,
+				},
+				ds.IconButton {
 					label = action_label,
 					icon = if archived then "archive-up-minimalistic" else "archive-minimalistic",
 					size = "sm",
@@ -636,7 +653,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 				total += 1
 				local code = bots.code(ticket)
 				id_chars = math.max(id_chars, string.len(string.upper(code)))
-				local key = if ticket.archived then "archived" else ticket.status
+				local key = if ticket.archived then "archived" else bots.ticket_state(ticket)
 				if not by[key] then
 					key = "todo"
 				end
@@ -712,7 +729,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 		for _, f in FILTERS do
 			table.insert(out, {
 				value = f.value,
-				label = ui.t("bots.issues.filter_" .. f.value):get(),
+				label = ui.t(if f.value == "waiting-external" then "bots.outcome.waiting_external" else "bots.issues.filter_" .. f.value):get(),
 			})
 		end
 		return out
@@ -760,6 +777,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 		w_full = true,
 		h_full = true,
 		min_h = 0,
+		details.dialog(),
 		ui.row {
 			w_full = true,
 			shrink = 0,
