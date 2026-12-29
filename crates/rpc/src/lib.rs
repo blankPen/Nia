@@ -186,6 +186,10 @@ pub mod methods {
     /// `{botId}` → the projects this Bot may work in: the device's
     /// spaces, with what it needs to choose one by meaning.
     pub const LIST_BOT_PROJECTS: &str = "ListBotProjects";
+    /// `{botId, spaceId}` → the Bot's remaining project rows. Drops the
+    /// binding (alias + base branch mapping) and hides the space from this
+    /// Bot until it is bound again.
+    pub const REMOVE_BOT_PROJECT: &str = "RemoveBotProject";
     /// `{name, soul, harness, model?, policy?, projects?}` → the new `Bot`,
     /// with its folder written and its main chat opened.
     pub const CREATE_BOT: &str = "CreateBot";

@@ -254,9 +254,88 @@ impl BotStore {
                         binding.instructions,
                     ],
                 )?;
+                // A binding sent back is the Bot being configured for that
+                // project again: lift any earlier removal.
+                transaction.execute(
+                    "DELETE FROM project_exclusions WHERE bot_id = ?1 AND space_id = ?2",
+                    params![bot.id, binding.space_id],
+                )?;
             }
             transaction.commit()?;
             Ok(())
+        })
+    }
+
+    /// Spaces the person took out of this Bot's project list. They stay
+    /// hidden from its pool until it is bound to them again.
+    pub fn project_exclusions(&self, bot_id: &str) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT space_id FROM project_exclusions WHERE bot_id = ?1 ORDER BY space_id",
+            )?;
+            let rows = statement
+                .query_map([bot_id], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Manually remove a project from a Bot: drop its binding (the alias and
+    /// base branch mapping) and remember the space as hidden, so the device's
+    /// project scan does not put it back in the Bot's list. Returns whether
+    /// there was a binding to drop.
+    pub fn remove_project(&self, bot_id: &str, space_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            let removed = transaction.execute(
+                "DELETE FROM project_bindings WHERE bot_id = ?1 AND space_id = ?2",
+                params![bot_id, space_id],
+            )?;
+            transaction.execute(
+                "INSERT OR IGNORE INTO project_exclusions (bot_id, space_id) VALUES (?1, ?2)",
+                params![bot_id, space_id],
+            )?;
+            transaction.commit()?;
+            Ok(removed > 0)
+        })
+    }
+
+    /// Forget every project the Nia workspace no longer knows: bindings that
+    /// point at deleted spaces, and exclusions left behind for them. Returns
+    /// how many bindings were dropped. Tickets keep their project snapshot.
+    pub fn forget_missing_projects(
+        &self,
+        known_spaces: &std::collections::HashSet<String>,
+    ) -> Result<usize> {
+        self.with(|conn| {
+            let transaction = conn.transaction()?;
+            let mut stale = Vec::new();
+            {
+                let mut statement = transaction.prepare(
+                    "SELECT space_id FROM project_bindings
+                     UNION SELECT space_id FROM project_exclusions",
+                )?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+                for row in rows {
+                    let space_id = row?;
+                    if !known_spaces.contains(&space_id) {
+                        stale.push(space_id);
+                    }
+                }
+            }
+            let mut removed = 0;
+            for space_id in &stale {
+                removed += transaction.execute(
+                    "DELETE FROM project_bindings WHERE space_id = ?1",
+                    [space_id],
+                )?;
+                transaction.execute(
+                    "DELETE FROM project_exclusions WHERE space_id = ?1",
+                    [space_id],
+                )?;
+            }
+            transaction.commit()?;
+            Ok(removed)
         })
     }
 
@@ -1981,6 +2060,11 @@ fn prepare(conn: &Connection) -> Result<()> {
             instructions TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (bot_id, space_id)
         );
+        CREATE TABLE IF NOT EXISTS project_exclusions (
+            bot_id TEXT NOT NULL,
+            space_id TEXT NOT NULL,
+            PRIMARY KEY (bot_id, space_id)
+        );
         CREATE TABLE IF NOT EXISTS tickets (
             id TEXT PRIMARY KEY,
             number INTEGER NOT NULL,
@@ -2851,6 +2935,62 @@ mod tests {
         let read = store.bot("bot_1").unwrap().unwrap();
         assert_eq!(read.projects.len(), 1);
         assert_eq!(read.projects[0].alias, "relay");
+    }
+
+    #[test]
+    fn removing_a_project_drops_the_binding_and_hides_the_space() {
+        let store = store();
+        let mut bot = bot("bot_1", "Code Steward");
+        bot.projects.push(ProjectBinding {
+            space_id: "space_relay".into(),
+            alias: "relay".into(),
+            base_branch: "main".into(),
+            checkout: CheckoutMode::Worktree,
+            instructions: String::new(),
+        });
+        store.upsert_bot(&bot).unwrap();
+        assert!(store.remove_project("bot_1", "space_relay").unwrap());
+        assert!(!store.remove_project("bot_1", "space_relay").unwrap());
+        let read = store.bot("bot_1").unwrap().unwrap();
+        assert_eq!(read.projects.len(), 1);
+        assert_eq!(read.projects[0].space_id, "space_nia");
+        assert_eq!(
+            store.project_exclusions("bot_1").unwrap(),
+            vec!["space_relay".to_owned()]
+        );
+        // Binding it again clears the removal.
+        bot.projects = read.projects;
+        bot.projects.push(ProjectBinding {
+            space_id: "space_relay".into(),
+            alias: "relay".into(),
+            base_branch: "main".into(),
+            checkout: CheckoutMode::Worktree,
+            instructions: String::new(),
+        });
+        store.upsert_bot(&bot).unwrap();
+        assert!(store.project_exclusions("bot_1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn forgetting_missing_projects_drops_bindings_and_exclusions() {
+        let store = store();
+        let mut bot = bot("bot_1", "Code Steward");
+        bot.projects.push(ProjectBinding {
+            space_id: "space_gone".into(),
+            alias: "gone".into(),
+            base_branch: "main".into(),
+            checkout: CheckoutMode::Worktree,
+            instructions: String::new(),
+        });
+        store.upsert_bot(&bot).unwrap();
+        store.remove_project("bot_1", "space_other_gone").unwrap();
+        let known: std::collections::HashSet<String> =
+            ["space_nia".to_owned()].into_iter().collect();
+        assert_eq!(store.forget_missing_projects(&known).unwrap(), 1);
+        let read = store.bot("bot_1").unwrap().unwrap();
+        assert_eq!(read.projects.len(), 1);
+        assert_eq!(read.projects[0].space_id, "space_nia");
+        assert!(store.project_exclusions("bot_1").unwrap().is_empty());
     }
 
     #[test]

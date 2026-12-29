@@ -4245,6 +4245,8 @@
       "project_branch_available": "Repository branches: {branches}",
       "project_branch_no_branches": "No branches found in this repository.",
       "project_branch_missing_hint": "Tickets will fail until this points at a branch the repository has.",
+      "project_remove": "Remove",
+      "project_remove_failed": "Project could not be removed",
       "rotate_percent": "Switch-chat prompt at",
       "rotate_percent_hint": "When the main chat uses this share of its context, a prompt offers switching to a new chat. Nothing switches on its own.",
       "group_channels": "Channels & notifications",

@@ -289,3 +289,23 @@ test("bots: a project's base branch can be typed by hand", function()
 	local saved = app:state("fixture_saved_projects")
 	expect(saved[1].baseBranch).to_be("release")
 end)
+
+test("bots: a project can be removed from the Bot's list", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1200)
+	app:frames(30)
+	expect(app:tree()).to_contain("main (not in repository)")
+	expect(app:tree()).to_contain("/Users/ada/docs")
+	-- Removing the bound project drops its alias/base-branch mapping and
+	-- hides the space from this Bot's list.
+	app:click(first_button(app, "Remove"))
+	app:frames(30)
+	expect(#app:state("fixture_saved_projects")).to_be(0)
+	expect(app:state("fixture_hidden_projects")[1]).to_be("space_01")
+	expect((app:tree()):find("main (not in repository)", 1, true)).to_be(nil)
+	-- A project that was never bound can be removed the same way.
+	app:click(first_button(app, "Remove"))
+	app:frames(30)
+	expect((app:tree()):find("/Users/ada/docs", 1, true)).to_be(nil)
+	expect(#app:state("fixture_hidden_projects")).to_be(2)
+end)
