@@ -188,7 +188,8 @@ pub fn reconcile(deps: &BotDeps) {
                 .as_ref()
                 .and_then(|result| result.pull_request.as_deref())
                 .is_some_and(|url| pr_merged_evidence(deps, &ticket, url));
-        if reconcile_ticket(deps.bot.store(), &ticket, local_merged) {
+        let worker_active = crate::bot::binder::worker_is_active(deps, &ticket);
+        if reconcile_ticket(deps.bot.store(), &ticket, local_merged, worker_active) {
             changed = true;
         }
     }
@@ -197,9 +198,14 @@ pub fn reconcile(deps: &BotDeps) {
     }
 }
 
-fn reconcile_ticket(store: &BotStore, ticket: &Ticket, local_merged: bool) -> bool {
+fn reconcile_ticket(
+    store: &BotStore,
+    ticket: &Ticket,
+    local_merged: bool,
+    worker_active: bool,
+) -> bool {
     reconcile_delivery_record(store, ticket, local_merged);
-    reconcile_ticket_status(store, ticket)
+    reconcile_ticket_status(store, ticket, worker_active)
 }
 
 fn reconcile_delivery_record(store: &BotStore, ticket: &Ticket, local_merged: bool) {
@@ -241,13 +247,21 @@ fn reconcile_delivery_record(store: &BotStore, ticket: &Ticket, local_merged: bo
 /// PR closes a `worker-report` or `pull-request-merged` ticket, and an open PR
 /// puts a finished ticket into review instead of leaving it in `running`.
 ///
-/// A ticket with a live dispatch is left alone: its worker may still be
-/// working on it.
-pub(crate) fn reconcile_ticket_status(store: &BotStore, ticket: &Ticket) -> bool {
+/// A ticket with a live dispatch or an active worker session is left alone:
+/// its worker may still be working on it. The lease alone is not enough —
+/// after an engine restart (or a resumed turn whose lease is gone) the
+/// session keeps working while `live_dispatch` is empty; forcing such a
+/// ticket to waiting(review) here makes the projection flip it back to
+/// running on the next session fact, flapping every patrol.
+pub(crate) fn reconcile_ticket_status(
+    store: &BotStore,
+    ticket: &Ticket,
+    worker_active: bool,
+) -> bool {
     if ticket.status.is_closed() || ticket.status == TicketStatus::Todo {
         return false;
     }
-    if store.live_dispatch(&ticket.id).ok().flatten().is_some() {
+    if worker_active || store.live_dispatch(&ticket.id).ok().flatten().is_some() {
         return false;
     }
     let Some(result) = ticket.result.as_ref() else {
@@ -295,9 +309,18 @@ pub(crate) fn reconcile_ticket_status(store: &BotStore, ticket: &Ticket) -> bool
             .is_some_and(|need| need.kind == NeedKind::Review);
         if owns_wait {
             let need = nia_bot::state::pr_review_need(Some(pull_request), merged);
-            if ticket.need.as_ref() != Some(&need)
-                && store.update_waiting_need(&ticket.id, need, "auto").is_ok()
-            {
+            // While the PR is still open, keep the review note the worker's
+            // completion left (e.g. "worker 已完成，等待审核或合并") instead of
+            // replacing that receipt with a generic PR-created note on every
+            // patrol. Once the PR merges the note must say so, and a waiting
+            // review gate without a usable note still gets one.
+            let current_note_missing = ticket
+                .need
+                .as_ref()
+                .is_none_or(|need| need.note.trim().is_empty());
+            let should_update =
+                current_note_missing || (merged && ticket.need.as_ref() != Some(&need));
+            if should_update && store.update_waiting_need(&ticket.id, need, "auto").is_ok() {
                 return true;
             }
         }
@@ -512,7 +535,7 @@ mod tests {
         let store = store();
         let id = seed(&store, TicketCompletionPolicy::WorkerReport);
         let ticket = store.ticket(&id).unwrap().unwrap();
-        assert!(reconcile_ticket_status(&store, &ticket));
+        assert!(reconcile_ticket_status(&store, &ticket, false));
         let ticket = store.ticket(&id).unwrap().unwrap();
         assert_eq!(ticket.status, TicketStatus::Waiting);
         assert_eq!(ticket.need.as_ref().map(|need| need.kind), Some(NeedKind::Review));
@@ -526,7 +549,7 @@ mod tests {
         );
         assert_eq!(store.inbox_items().unwrap().len(), 1);
         // Reconciling again is a no-op.
-        assert!(!reconcile_ticket_status(&store, &ticket));
+        assert!(!reconcile_ticket_status(&store, &ticket, false));
     }
 
     #[test]
@@ -534,11 +557,11 @@ mod tests {
         let store = store();
         let id = seed(&store, TicketCompletionPolicy::WorkerReport);
         let ticket = store.ticket(&id).unwrap().unwrap();
-        reconcile_ticket_status(&store, &ticket);
+        reconcile_ticket_status(&store, &ticket, false);
         delivery(&store, &id, true, true);
         let ticket = store.ticket(&id).unwrap().unwrap();
         assert_eq!(ticket.status, TicketStatus::Waiting);
-        assert!(reconcile_ticket_status(&store, &ticket));
+        assert!(reconcile_ticket_status(&store, &ticket, false));
         let ticket = store.ticket(&id).unwrap().unwrap();
         assert_eq!(ticket.status, TicketStatus::Done);
         assert!(ticket.need.is_none());
@@ -552,7 +575,7 @@ mod tests {
         let id = seed(&store, TicketCompletionPolicy::WorkerReport);
         delivery(&store, &id, true, true);
         let ticket = store.ticket(&id).unwrap().unwrap();
-        assert!(reconcile_ticket_status(&store, &ticket));
+        assert!(reconcile_ticket_status(&store, &ticket, false));
         assert_eq!(
             store.ticket(&id).unwrap().unwrap().status,
             TicketStatus::Done
@@ -565,13 +588,13 @@ mod tests {
         let id = seed(&store, TicketCompletionPolicy::PullRequestMerged);
         delivery(&store, &id, true, false);
         let ticket = store.ticket(&id).unwrap().unwrap();
-        assert!(reconcile_ticket_status(&store, &ticket));
+        assert!(reconcile_ticket_status(&store, &ticket, false));
         let ticket = store.ticket(&id).unwrap().unwrap();
         assert_eq!(ticket.status, TicketStatus::Waiting);
         assert!(ticket.need.as_ref().unwrap().note.contains("已合并"));
         // CI passing closes it on the next pass.
         delivery(&store, &id, true, true);
-        assert!(reconcile_ticket_status(&store, &ticket));
+        assert!(reconcile_ticket_status(&store, &ticket, false));
         assert_eq!(
             store.ticket(&id).unwrap().unwrap().status,
             TicketStatus::Done
@@ -584,7 +607,7 @@ mod tests {
         let id = seed(&store, TicketCompletionPolicy::HumanReview);
         delivery(&store, &id, true, true);
         let ticket = store.ticket(&id).unwrap().unwrap();
-        assert!(reconcile_ticket_status(&store, &ticket));
+        assert!(reconcile_ticket_status(&store, &ticket, false));
         let ticket = store.ticket(&id).unwrap().unwrap();
         assert_eq!(ticket.status, TicketStatus::Waiting);
         assert_eq!(ticket.need.as_ref().map(|need| need.kind), Some(NeedKind::Review));
@@ -683,7 +706,7 @@ mod tests {
         // Worker finished with an open PR: the ticket waits for review and
         // the delivery record still says unmerged.
         let ticket = store.ticket(&id).unwrap().unwrap();
-        assert!(reconcile_ticket_status(&store, &ticket));
+        assert!(reconcile_ticket_status(&store, &ticket, false));
         let ticket = store.ticket(&id).unwrap().unwrap();
         assert_eq!(ticket.status, TicketStatus::Waiting);
         assert_eq!(ticket.need.as_ref().map(|need| need.kind), Some(NeedKind::Review));
@@ -692,7 +715,7 @@ mod tests {
         let root = repo.path().to_string_lossy().into_owned();
         assert!(pr_merged_locally(&root, "main", Some("nia/NIA-1-fix"), 7));
         let ticket = store.ticket(&id).unwrap().unwrap();
-        assert!(reconcile_ticket(&store, &ticket, true));
+        assert!(reconcile_ticket(&store, &ticket, true, false));
         let ticket = store.ticket(&id).unwrap().unwrap();
         assert_eq!(ticket.status, TicketStatus::Done);
         assert!(ticket.need.is_none());
@@ -726,17 +749,59 @@ mod tests {
     }
 
     #[test]
+    fn an_active_worker_session_keeps_the_ticket_out_of_auto_waiting() {
+        let store = store();
+        let id = seed(&store, TicketCompletionPolicy::WorkerReport);
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert_eq!(ticket.status, TicketStatus::Running);
+        // No live dispatch lease, but the worker session is still working
+        // (e.g. after an engine restart): reconcile must not force waiting.
+        assert!(!reconcile_ticket_status(&store, &ticket, true));
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert_eq!(ticket.status, TicketStatus::Running);
+        assert!(ticket.need.is_none());
+        // Once the session is idle the open PR moves it to review.
+        assert!(reconcile_ticket_status(&store, &ticket, false));
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert_eq!(ticket.status, TicketStatus::Waiting);
+        assert_eq!(ticket.need.as_ref().map(|need| need.kind), Some(NeedKind::Review));
+    }
+
+    #[test]
+    fn a_waiting_review_ticket_keeps_the_worker_completion_note_while_the_pr_is_open() {
+        let store = store();
+        let id = seed(&store, TicketCompletionPolicy::PullRequestMerged);
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert!(reconcile_ticket_status(&store, &ticket, false));
+        let completion = nia_bot::state::review_need("worker 已完成，等待审核或合并");
+        let ticket = store
+            .update_waiting_need(&id, completion.clone(), "binder")
+            .unwrap();
+        assert_eq!(ticket.need.as_ref(), Some(&completion));
+        // Still unmerged: a patrol must not overwrite the worker's receipt.
+        assert!(!reconcile_ticket_status(&store, &ticket, false));
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert_eq!(ticket.need.as_ref(), Some(&completion));
+        // Once merged (CI still pending) the note is updated to say so.
+        delivery(&store, &id, true, false);
+        assert!(reconcile_ticket_status(&store, &ticket, false));
+        let ticket = store.ticket(&id).unwrap().unwrap();
+        assert_eq!(ticket.status, TicketStatus::Waiting);
+        assert!(ticket.need.as_ref().unwrap().note.contains("已合并"));
+    }
+
+    #[test]
     fn a_merged_pr_that_must_wait_for_ci_says_so_in_its_need() {
         let store = store();
         let id = seed(&store, TicketCompletionPolicy::PullRequestMerged);
         let ticket = store.ticket(&id).unwrap().unwrap();
-        assert!(reconcile_ticket_status(&store, &ticket));
+        assert!(reconcile_ticket_status(&store, &ticket, false));
         let waiting = store.ticket(&id).unwrap().unwrap();
         assert_eq!(waiting.status, TicketStatus::Waiting);
         assert!(waiting.need.as_ref().unwrap().note.contains("等待审核合入"));
         delivery(&store, &id, true, false);
         let ticket = store.ticket(&id).unwrap().unwrap();
-        assert!(reconcile_ticket_status(&store, &ticket));
+        assert!(reconcile_ticket_status(&store, &ticket, false));
         let ticket = store.ticket(&id).unwrap().unwrap();
         assert_eq!(ticket.status, TicketStatus::Waiting);
         assert!(ticket.need.as_ref().unwrap().note.contains("已合并"), "{:?}", ticket.need);
