@@ -1077,11 +1077,18 @@ local M = {}
 M.user = user
 M.account = {
 	on_user = function()
-		route.settings("devices")
+		local c = route.current:peek()
+		-- (In Settings, the device page stays the way there; the main window's
+		-- foot opens the usage stats, in the page's place.)
+		if c.name == "settings" then
+			route.settings("devices")
+		else
+			route.usage()
+		end
 	end,
 	user_open = function(): boolean
 		local c = route.current:get()
-		return c.name == "settings" and c.page == "devices"
+		return c.name == "usage" or (c.name == "settings" and c.page == "devices")
 	end,
 	on_settings = function()
 		local c = route.current:peek()

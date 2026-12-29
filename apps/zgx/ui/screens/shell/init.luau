@@ -501,6 +501,11 @@ return function(): Node
 	local function in_bots(): boolean
 		return route.current:get().name == "bots"
 	end
+	-- Whether the usage page shows, in the page's place (the sidebar keeps
+	-- its groups beside it).
+	local function in_usage(): boolean
+		return route.current:get().name == "usage"
+	end
 	-- Leaving settings (Esc, Back to chats, a step back), its focus goes
 	-- with it: nothing of the chats lights up for having been next.
 	local was_settings = in_settings()
@@ -574,6 +579,34 @@ return function(): Node
 					end,
 					boundary.screen(boundary.named("shell.boundary.screen.bots"), "@app/screens/bots", function(bots): Node
 						return bots.view()
+					end),
+				}
+			)
+	end
+	-- The usage page, in the chat's place: the sidebar stays beside it, and
+	-- Escape goes back to the chats.
+	local function usage_view(): Node
+		return
+		ui.show(
+				in_usage,
+				ui.column {
+					id = "shell-usage",
+					w_full = true,
+					h_full = true,
+					focusable = true,
+					focus = { outline = 0 },
+					on_mount = function(el)
+						el:focus()
+					end,
+					on_key = function(e): boolean
+						if e.key == "Escape" then
+							route.leave_usage()
+							return true
+						end
+						return false
+					end,
+					boundary.screen(boundary.named("shell.boundary.screen.usage"), "@app/screens/usage", function(usage): Node
+						return usage.view()
 					end),
 				}
 			)
@@ -697,6 +730,7 @@ return function(): Node
 						away = in_settings,
 						settings = settings_view,
 						bots = bots_view,
+						usage = usage_view,
 					}
 				end, { pass = true }),
 			},

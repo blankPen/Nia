@@ -44,6 +44,7 @@ export type Props = {
 	settings: (() -> Node)?,
 	-- The Bots screens stand in the page's place, in the chat's.
 	bots: (() -> Node)?,
+	usage: (() -> Node)?,
 }
 
 -- The title bar's height (Nia's): the pages start under it, the
@@ -107,6 +108,10 @@ return function(props: Props): Node
 	-- sidebar keeps its bots' groups beside it).
 	local function on_bots(): boolean
 		return route.current:get().name == "bots"
+	end
+	-- The usage page open: a page of its own in the chat's place.
+	local function on_usage(): boolean
+		return route.current:get().name == "usage"
 	end
 
 	-- What the chat route shows, under the title bar: a new chat, or a
@@ -1910,7 +1915,7 @@ return function(props: Props): Node
 		h_full = true,
 		relative = true,
 		hidden = function(): boolean
-			return away() or on_bots()
+			return away() or on_bots() or on_usage()
 		end,
 		on_mount = function(el: any)
 			splits.set_area(el)
@@ -2062,6 +2067,25 @@ return function(props: Props): Node
 					return not on_bots()
 				end,
 				props.bots(),
+			}
+			else nil,
+		-- (The usage page, in the page's place: the chats step aside, the
+		-- sidebar stays beside it.)
+		if props.usage
+			then ui.column {
+				grow = 1,
+				min_w = 0,
+				h_full = true,
+				overflow = "hidden",
+				pointer_events = "auto",
+				bg = ds.material.pick("$nia.pane.tint", "$nia.pane.solid"),
+				border = 1,
+				border_color = "$nia.inset.edge",
+				rounded = "$nia.inset.radius",
+				hidden = function(): boolean
+					return not on_usage()
+				end,
+				props.usage(),
 			}
 			else nil,
 		beside,
