@@ -1402,6 +1402,10 @@ impl EngineRpc {
     }
 
     /// The same, for a ticket: the Bot that owns it, then that Bot's scope.
+    /// A paired device (the person's app on another device, forwarded over
+    /// the relay) edits this device's tickets as the person does: the ledger
+    /// lives here, and its local row is only a read-only mirror. The Bot's
+    /// settings (`bot_scope` itself) stay out of a peer's reach.
     fn bot_scope_for_ticket(&self, ticket_id: &str) -> Result<(), RpcError> {
         let bot_id = self
             .bot_host()?
@@ -1410,6 +1414,9 @@ impl EngineRpc {
             .map_err(|error| RpcError::Failed(error.to_string()))?
             .ok_or_else(|| RpcError::Failed(format!("no such ticket: {ticket_id}")))?
             .bot_id;
+        if matches!(nia_rpc::caller(), nia_rpc::Caller::Peer { .. }) {
+            return Ok(());
+        }
         self.bot_scope(&bot_id)
     }
 
@@ -2781,8 +2788,26 @@ fn warm_signed_out(
             .any(|account| account.harness == harness && account.active)
 }
 
+/// Ticket methods answered by the device that owns the Bot's ledger: a
+/// paired device edits a ticket there by naming that device
+/// (`targetDeviceId`). The other device's engine forwards these only for
+/// the person's own app (`handle`), never for an agent's token; the
+/// receiving engine lets a peer's call through `bot_scope_for_ticket`.
+fn forwardable_ticket(method: &str) -> bool {
+    matches!(
+        method,
+        methods::GET_TICKET
+            | methods::UPDATE_TICKET
+            | methods::CANCEL_TICKET
+            | methods::RETRY_TICKET
+            | methods::SET_TICKET_STATUS
+            | methods::ARCHIVE_TICKET
+            | methods::DELETE_TICKET
+    )
+}
+
 fn forwardable(method: &str) -> bool {
-    if voice_remote::handles(method) {
+    if voice_remote::handles(method) || forwardable_ticket(method) {
         return true;
     }
     matches!(
@@ -3773,6 +3798,15 @@ impl RpcService for EngineRpc {
             && target != self.doc_host.device_id()
         {
             let target = target.to_string();
+            // Another device's tickets are the person's to edit: an agent's
+            // token may not reach another device's ledger through here (its
+            // Bot's tools act on this device's ledger only). Sent on, the
+            // call arrives there as a peer's (`Caller::Peer`).
+            if forwardable_ticket(method) && !nia_rpc::caller().is_local() {
+                return Err(RpcError::Failed(
+                    "another device's tickets are the person's to edit from here".into(),
+                ));
+            }
             // A file on this device can't be read there: another device
             // installs from a link.
             if method == methods::INSTALL_PLUGIN && params.get("path").is_some_and(|p| !p.is_null()) {
@@ -5017,6 +5051,7 @@ impl RpcService for EngineRpc {
             methods::UPDATE_BOT => {
                 let deps = self.bot_deps()?;
                 let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
                 let store = deps.bot.store();
                 let mut bot = store
                     .bot(&bot_id)
@@ -9073,6 +9108,42 @@ mod tests {
             MutateParams::ChangeSidebarPin { change: nia_proto::SidebarPinChange::Move { session_id, before, .. } }
                 if session_id == "chat-b" && before.as_deref() == Some("chat-a")
         ));
+    }
+
+    #[test]
+    fn ticket_methods_are_forwardable_to_the_ledger_device() {
+        // A paired device edits a ticket on the device that owns its Bot's
+        // ledger; these travel there, and are not refused to a peer.
+        for method in [
+            methods::GET_TICKET,
+            methods::UPDATE_TICKET,
+            methods::CANCEL_TICKET,
+            methods::RETRY_TICKET,
+            methods::SET_TICKET_STATUS,
+            methods::ARCHIVE_TICKET,
+            methods::DELETE_TICKET,
+        ] {
+            assert!(forwardable(method), "{method} is not forwardable");
+            assert!(forwardable_ticket(method), "{method} is not a ticket method");
+            assert!(!is_stream_method(method), "{method} is a stream");
+            assert!(!nia_rpc::local_only(method), "{method} is local only");
+            assert!(
+                !nia_rpc::peer_refused(method, &serde_json::json!({})),
+                "{method} is refused to a peer"
+            );
+        }
+        // A Bot's settings stay on the device that runs it; only its tickets
+        // travel.
+        for method in [
+            methods::GET_BOT,
+            methods::CREATE_BOT,
+            methods::UPDATE_BOT,
+            methods::DELETE_BOT,
+            methods::CREATE_TICKET,
+        ] {
+            assert!(!forwardable_ticket(method), "{method} is not a ticket edit");
+            assert!(!forwardable(method), "{method} is forwarded");
+        }
     }
 
     #[test]

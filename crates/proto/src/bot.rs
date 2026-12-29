@@ -1204,8 +1204,9 @@ pub struct TicketSummary {
     pub archived: bool,
     pub updated_at: DateTime<Utc>,
     /// Source device for a ticket synced from another device; `None` = this
-    /// device's own ledger. A synced ticket is read-only here: its ledger
-    /// and worker live on the device that owns the Bot.
+    /// device's own ledger. A synced ticket's ledger and worker live on that
+    /// device: edits here go there by naming it (`targetDeviceId`) and the
+    /// result comes back through this mirror row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
 }

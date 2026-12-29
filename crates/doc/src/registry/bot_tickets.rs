@@ -4,8 +4,9 @@
 //!
 //! Only the board's summary travels: the ticket's brief, request, result and
 //! audit trail stay in the owning device's ledger, and so do its workers.
-//! The row is per-field LWW; the owning device writes it and peers show it
-//! read-only.
+//! The row is per-field LWW; only the owning device writes it. A peer edits
+//! the ticket by forwarding the call to that device (`targetDeviceId`), so
+//! the change lands in the ledger and comes back here as a new row.
 
 use super::*;
 
