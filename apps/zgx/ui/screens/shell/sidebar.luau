@@ -519,6 +519,11 @@ local function worker_chats(): { [string]: boolean }
 			ids[ticket.workerChatId] = true
 		end
 	end
+	for _, task in bots.tasks:get() do
+		if task.chatId and task.chatId ~= "" then
+			ids[task.chatId] = true
+		end
+	end
 	return ids
 end
 
@@ -1445,6 +1450,11 @@ local function bot_menu(chat: sessions.Chat, bot: bots.BotSummary): { any }
 		end },
 		{ label = ui.t("bots.menu.settings"):get(), icon = "settings-minimalistic", on_select = function()
 			require("@app/screens/panel").open_bot_tab(chat.id, bot.id)
+		end },
+		{ label = ui.t("bots.menu.channel"):get(), icon = "chat-round-line", disabled = if bot.channelChatId and bot.channelChatId ~= "" then nil else true, on_select = function()
+			if bot.channelChatId and bot.channelChatId ~= "" then
+				route.open_session(bot.channelChatId)
+			end
 		end },
 		{ label = ui.t(if paused then "bots.menu.resume" else "bots.menu.pause"):get(), icon = if paused then "action-play" else "stop", on_select = function()
 			call("UpdateBot", { botId = bot.id, paused = not paused })

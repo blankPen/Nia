@@ -11,7 +11,7 @@ use nia_bot::{BotFiles, new_bot_id, unique_folder_slug};
 use nia_proto::{Bot, BotPolicy, HarnessId, ProjectBinding};
 
 use crate::EngineError;
-use crate::bot::BotDeps;
+use crate::bot::{BotDeps, BotHost};
 
 /// What the person filled into the wizard.
 #[derive(Debug, Clone)]
@@ -99,6 +99,11 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
     // that haven't seen the Bot row yet) keeps it out of the dynamic list.
     let _ = deps.workspace.set_chat_bot(&chat_id, Some(&bot.id));
     store.set_home_chat(&bot.id, &chat_id)?;
+    // Every Bot also gets a dedicated Channel session: same folder/memory,
+    // separate history from the main chat above.
+    if let Err(error) = crate::bot::channel::ensure_channel_session(deps, &bot) {
+        tracing::warn!(target: "nia::bot", bot = %bot.id, %error, "Channel session not created yet");
+    }
 
     // The first turn: the soul arrives as the chat's own instructions on
     // every run (T7); this message is what makes the Bot introduce itself
@@ -114,6 +119,30 @@ pub fn create_bot(deps: &BotDeps, new: NewBot) -> Result<Bot, EngineError> {
     let mut bot = bot;
     bot.home_chat_id = Some(chat_id);
     Ok(bot)
+}
+
+/// 把本地旧 Bot 的主会话迁到原生前台：还没有原生配置的，套用本机检测到的
+/// 第一份带可用在线模型的 API 配置；已有配置（含手动选择的供应商）原样保留，
+/// 但与在线模型目录对齐：模型已下架时按别名/版本映射或回退到可用模型并回写。
+/// 返回模型被自动替换的 Bot，调用方据此发系统提示。
+pub fn migrate_frontdesk(host: &BotHost) -> Vec<crate::bot::model_sync::ReconcileChange> {
+    let mut changed = 0usize;
+    if let Ok(bots) = host.store().bots() {
+        for mut bot in bots {
+            if !crate::bot::native::auto_configure_from_local(host, &mut bot.policy.runtime) {
+                continue;
+            }
+            bot.updated_at = Utc::now();
+            if host.store().upsert_bot(&bot).is_ok() {
+                changed += 1;
+            }
+        }
+    }
+    if changed > 0 {
+        tracing::info!(target: "nia::bot", count = changed, "migrated Bots to native frontdesk");
+        host.notify();
+    }
+    crate::bot::model_sync::reconcile_bots_blocking(host)
 }
 
 /// Read a local image file and return it as a small `data:` URL suitable for
@@ -170,6 +199,9 @@ pub fn delete_bot(deps: &BotDeps, bot_id: &str) -> Result<(), EngineError> {
     let folder = deps.bot.folder(&bot.folder);
     if let Some(home) = bot.home_chat_id.as_deref() {
         let _ = deps.workspace.set_chat_archived(home, true);
+    }
+    if let Ok(Some(session)) = deps.bot.store().channel_session_for_bot(bot_id) {
+        let _ = deps.workspace.set_chat_archived(&session.chat_id, true);
     }
     BotFiles::new(&folder)
         .remove()

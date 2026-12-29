@@ -21,14 +21,17 @@ pub mod files;
 pub mod ids;
 pub mod model;
 pub mod memory;
+pub mod projection;
+pub mod memory_index;
 pub mod state;
 pub mod store;
 
-pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelUser,
-    InboundEvent, OutboxItem, OutboundCard, OutboundChoice, OutboundContent,
-    OutboundMessage, ReplyTarget};
+pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelReplyRoute,
+    ChannelSession, ChannelTurn, ChannelUser, InboundEvent, OutboxItem, OutboundCard, OutboundChoice,
+    OutboundContent, OutboundMessage, ReplyTarget, TopicBinding};
 pub use delivery::{DeliveryEvent, DeliveryRecord, DeliveryStage};
-pub use memory::{MemoryCandidate, MemoryKind, MemoryReview};
+pub use memory::{MemoryCandidate, MemoryKind, MemoryMeta, MemoryReview, TaskSummaryRecord};
+pub use memory_index::{IndexedMemory, MemoryIndex, RecalledMemory, RecallMeta, RecallOptions, estimate_tokens as estimate_memory_tokens, memory_id, render_recalled, tokenize};
 
 pub use completion::{check_completion, is_human_actor};
 pub use files::{
@@ -36,17 +39,21 @@ pub use files::{
     soul_template, worker_guide_template,
 };
 pub use ids::{
-    branch_slug, folder_slug, new_bot_id, new_ulid, ticket_id, title_slug, unique_folder_slug,
+    branch_slug, folder_slug, new_bot_id, new_ulid, task_id, ticket_id, title_slug, unique_folder_slug,
 };
 pub use model::{
-    Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, NewTicket,
-    ProjectBinding, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus,
-    TicketSummary, WorktreeRef, WorkerSnapshot, DEFAULT_MAX_CONCURRENT_TICKETS,
+    Bot, BotPolicy, BotSummary, BotTask, BotTaskStatus, BotTaskSummary, CheckoutMode,
+    ControlStage, HeartbeatPolicy, HeartbeatResult, HeartbeatRun, HeartbeatSuggestion, InboxItem,
+    Need, NeedKind, NeedSource, NewBotTask, NewTicket, ProjectBinding, ReportPolicy,
+    StoredSuggestion, SuggestionAction, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult,
+    TicketStatus, TicketSummary, TicketView, WorkerSnapshot, WorkerView, WorktreeRef,
+    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_PROGRESS_QUIET_MS,
     MAX_CONCURRENT_TICKETS_LIMIT,
 };
+pub use projection::{SessionFact, TicketProjection, completion_met, project};
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
 pub use store::{
     BotStore, BotWorktree, DispatchLease, Recovery, StoreError, DISPATCH_CLAIMED,
     DISPATCH_DISPATCHED, DISPATCH_FAILED, DISPATCH_FINISHED, DISPATCH_LOST, DISPATCH_RELEASED,
-    WORKTREE_ACTIVE, WORKTREE_CLEANED, WORKTREE_PENDING_CLEANUP,
+    WORKTREE_ACTIVE, WORKTREE_CLEANED, WORKTREE_PENDING_CLEANUP, ticket_intent,
 };

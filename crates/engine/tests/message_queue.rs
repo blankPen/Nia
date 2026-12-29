@@ -1147,6 +1147,85 @@ async fn send_now_interrupts_the_running_turn() {
     core.shutdown().await;
 }
 
+/// A worker chat's row can carry the lane composer's picked model while the
+/// chat row names none (the Bot's default), on a steerable agent. "Send now"
+/// on such a row interrupts and delivers it at once on the picked config,
+/// leaving later rows queued in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_now_interrupts_for_a_row_reconfiguring_a_modelless_chat() {
+    let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
+    let mut config = nia_proto::ChatConfig {
+        harness: HarnessId::Mock,
+        model: None,
+        reasoning: None,
+        model_options: Default::default(),
+        sandbox: nia_proto::SandboxLevel::WorkspaceWrite,
+        access: Default::default(),
+        plan: false,
+    };
+    core.workspace.set_chat_config(CHAT, &config).unwrap();
+    core.doc_host
+        .queue_message(CHAT, "opening", Vec::new())
+        .expect("queue opening");
+    wait_for(
+        || prompts.lock().unwrap().iter().any(|p| p == "opening"),
+        "opening turn",
+    )
+    .await;
+    config.model = Some("worker-picked".into());
+    let now = core
+        .doc_host
+        .queue_message_with_config(
+            CHAT,
+            "interject now",
+            Vec::new(),
+            true,
+            Vec::new(),
+            Some(config),
+        )
+        .expect("queue interject now");
+    core.doc_host
+        .queue_message(CHAT, "later", Vec::new())
+        .expect("queue later");
+    assert!(
+        core.doc_host
+            .send_queued_now(CHAT, &now)
+            .await
+            .expect("send now")
+    );
+    wait_for(
+        || prompts.lock().unwrap().iter().any(|p| p == "interject now"),
+        "the interjection to reach the agent at once",
+    )
+    .await;
+    {
+        let requests = harness.requests.lock().unwrap();
+        assert_eq!(requests[0].model, None, "the opening turn ran the default");
+        let interjected = requests
+            .iter()
+            .find(|r| r.prompt == "interject now")
+            .expect("interjected request");
+        assert_eq!(interjected.model.as_deref(), Some("worker-picked"));
+    }
+    assert_eq!(
+        queue_texts(&core),
+        vec!["later"],
+        "the rest of the queue is untouched"
+    );
+    assert_eq!(
+        user_message_id(&core, "interject now").as_deref(),
+        Some(now.as_str()),
+        "the interjection is in the transcript under its queue row id"
+    );
+    let _ = harness.finish.send(());
+    wait_for(
+        || prompts.lock().unwrap().iter().any(|p| p == "later"),
+        "the next queued message to run after the interjection",
+    )
+    .await;
+    core.shutdown().await;
+}
+
 /// Editing a queued message to nothing is the delete gesture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn editing_a_queued_message_to_empty_removes_it() {

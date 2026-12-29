@@ -36,7 +36,9 @@ pub fn before_delivery(ticket: &Ticket, result: &TicketResult) -> Result<(), Str
     if result.summary.trim().is_empty() {
         return Err("missing worker summary".into());
     }
-    if result.changed_files.is_empty() {
+    // A pull request already merged carries the change in the base branch;
+    // there is no remaining diff to require from the worktree.
+    if result.changed_files.is_empty() && !result.merged {
         return Err("missing changed files".into());
     }
     if let Some(worktree) = ticket.worktree.as_ref() {
@@ -108,7 +110,7 @@ mod tests {
         let mut record = DeliveryRecord {
             ticket_id: "NIA-1".into(),
             stage: DeliveryStage::Delivery,
-            pull_request: Some("https://example/pr/1".into()),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
             ci_passed: true,
             review_pending: false,
             merged: true,
@@ -124,11 +126,21 @@ mod tests {
         let ticket = Ticket { id: "NIA-1".into(), bot_id: "b".into(), number: 1, branch_slug: String::new(),
             title: "task".into(), brief: "brief".into(), done_means: "tests pass".into(),
             request: "request".into(), status: nia_proto::bot::TicketStatus::Running,
+            control_stage: nia_proto::bot::ControlStage::Open, last_seq: 0, result_revision: 0, paused: false, review_pending: false,
             need: None, project: nia_proto::bot::ProjectBinding { space_id: "s".into(), alias: "a".into(), base_branch: "main".into(), checkout: nia_proto::bot::CheckoutMode::Worktree, instructions: String::new() },
             worker_chat_id: None, worktree: None, attempt: 1, created_at: Utc::now(), updated_at: Utc::now(), closed_at: None, result: None, completion_policy: nia_proto::bot::TicketCompletionPolicy::WorkerReport, archived: false };
         assert!(before_delivery(&ticket, &TicketResult::default()).is_err());
         let result = TicketResult { summary: "done".into(), changed_files: vec!["src/lib.rs".into()], checks: vec!["cargo test: passed".into()], ..Default::default() };
         assert!(before_delivery(&ticket, &result).is_ok());
+        // A merged PR needs no local diff: the change already landed.
+        let merged = TicketResult {
+            summary: "merged".into(),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
+            merged: true,
+            checks: vec!["cargo test: passed".into()],
+            ..Default::default()
+        };
+        assert!(before_delivery(&ticket, &merged).is_ok());
     }
 
     #[test]

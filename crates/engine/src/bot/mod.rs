@@ -11,21 +11,29 @@
 //! every device's Bots side by side; the ledger and the folders stay local
 //! to the device that owns the Bot, and so do its tickets and workers.
 
+pub mod binder;
 pub mod dispatch;
+pub mod channel;
 pub mod channel_host;
 pub mod feishu;
 pub mod feishu_webhook;
 pub(crate) mod frontdesk;
+pub mod heartbeat;
 pub mod host;
 pub mod lease;
 pub mod memory;
+pub mod model_sync;
+pub mod native;
 pub mod outbox;
 pub mod prompt;
+pub mod provider_sources;
 pub mod reporter;
 pub mod reconcile;
 pub mod rotate;
 pub mod scheduler;
+pub mod service;
 pub mod supervisor;
+pub mod tasks;
 pub mod watcher;
 pub mod worktrees;
 
@@ -34,7 +42,7 @@ use std::sync::Arc;
 
 use nia_bot::{BotStore, StoreError};
 use nia_doc::SyncedBot;
-use nia_proto::bot::{BotSummary, InboxItem, TicketStatus, TicketSummary};
+use nia_proto::bot::{BotSummary, BotTaskSummary, InboxItem, TicketStatus, TicketSummary};
 use tokio::sync::watch;
 
 use crate::EngineError;
@@ -55,6 +63,7 @@ pub struct BotHost {
     /// whole list next time, so a lost send only costs a refresh.
     bots: watch::Sender<Vec<BotSummary>>,
     tickets: watch::Sender<Vec<TicketSummary>>,
+    tasks: watch::Sender<Vec<BotTaskSummary>>,
     inbox: watch::Sender<Vec<InboxItem>>,
     /// Set once the engine is assembled: the registry mirror for this
     /// device's Bots and the source of peers' Bots.
@@ -101,6 +110,7 @@ impl BotHost {
         std::fs::create_dir_all(&root)?;
         let (bots, _) = watch::channel(Vec::new());
         let (tickets, _) = watch::channel(Vec::new());
+        let (tasks, _) = watch::channel(Vec::new());
         let (inbox, _) = watch::channel(Vec::new());
         let avatar_dir = store_root.join("bot-avatars");
         let host = Self {
@@ -110,6 +120,7 @@ impl BotHost {
             owner,
             bots,
             tickets,
+            tasks,
             inbox,
             workspace: Arc::new(std::sync::Mutex::new(None)),
             remote: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -317,6 +328,11 @@ impl BotHost {
         self.tickets.subscribe()
     }
 
+    /// Background tasks as short rows (the Bot's task tab and board).
+    pub fn watch_tasks(&self) -> watch::Receiver<Vec<BotTaskSummary>> {
+        self.tasks.subscribe()
+    }
+
     /// Tickets waiting on a person, across Bots.
     pub fn watch_inbox(&self) -> watch::Receiver<Vec<InboxItem>> {
         self.inbox.subscribe()
@@ -382,12 +398,19 @@ impl BotHost {
                 let soul_summary =
                     nia_bot::BotFiles::new(self.folder(&bot.folder)).soul_summary();
                 payload.push((bot.clone(), soul_summary.clone()));
+                let channel_chat_id = self
+                    .store()
+                    .channel_session_for_bot(&bot.id)
+                    .ok()
+                    .flatten()
+                    .map(|session| session.chat_id);
                 summaries.push(BotSummary {
                     soul_summary,
                     project_count: bot.projects.len(),
                     running_tickets: running as usize,
                     todo_tickets: todo as usize,
                     home_chat_id: bot.home_chat_id.clone(),
+                    channel_chat_id,
                     avatar: bot.avatar.clone(),
                     device_id: None,
                     avatar_file: self.avatar_file(&bot.id, bot.avatar.as_deref()),
@@ -491,6 +514,7 @@ impl BotHost {
                     running_tickets: running,
                     todo_tickets: todo,
                     home_chat_id: bot.home_chat_id.clone(),
+                    channel_chat_id: None,
                     avatar: bot.avatar.clone(),
                     device_id: bot.device_id.clone(),
                     avatar_file: self.avatar_file(&bot.id, bot.avatar.as_deref()),
@@ -510,6 +534,9 @@ impl BotHost {
         }
         if local_tickets_result.is_ok() || !all_tickets.is_empty() {
             self.tickets.send_replace(all_tickets);
+        }
+        if let Ok(tasks) = self.store.task_summaries(None) {
+            self.tasks.send_replace(tasks);
         }
         if let Ok(inbox) = self.store.inbox_items() {
             self.inbox.send_replace(inbox);
@@ -570,6 +597,8 @@ mod tests {
             status,
             alias: "nia".into(),
             need_kind: None,
+            need_note: None,
+            pull_request: None,
             worker_chat_id: Some(format!("chat-{id}")),
             archived: false,
             updated_at: chrono::Utc::now(),

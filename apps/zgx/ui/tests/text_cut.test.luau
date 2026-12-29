@@ -73,6 +73,20 @@ test("text cut: upper-casing changes letters, never the bytes of anything else",
 	expect(cut.upper(cut.first(TITLE))).to_be("错")
 end)
 
+test("text cut: upper-casing touches no byte outside ASCII a–z", function()
+	-- (Under a UTF-8 locale — which the embedded terminal's init sets — both
+	-- `string.upper` and the `%l` class go through libc's `toupper`/
+	-- `islower`, which map Latin-1 letters: `对` E5 AF B9 became C5 AF B9,
+	-- so `对话` showed as `ů` + U+FFFD + `话`.)
+	expect(cut.upper("对话")).to_be("对话")
+	expect(cut.capitalize("对话")).to_be("对话")
+	expect(cut.upper("aZ09AZ错误")).to_be("AZ09AZ错误")
+	for b = 0x80, 0xFF do
+		local byte = string.char(b)
+		expect(cut.upper(byte)).to_be(byte)
+	end
+end)
+
 test("text cut: a boundary is a lead byte, or either end", function()
 	expect(cut.starts(TITLE, 1)).to_be(true)
 	expect(cut.starts(TITLE, 2)).to_be(false)

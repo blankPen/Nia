@@ -10,10 +10,23 @@ use nia_proto::{Bot, ProjectBinding, Space, Ticket, TicketStatus};
 use super::BotHost;
 
 const NOTICE: &str = "bot-notice-";
-const FEISHU: &str = "bot-feishu-";
+pub(crate) const FEISHU: &str = "bot-feishu-";
+const HEARTBEAT: &str = "bot-heartbeat-";
 
 pub(crate) fn notice_id() -> String {
     format!("{NOTICE}{}", crate::new_id())
+}
+
+/// A heartbeat turn: engine-originated, never user words, so it cannot
+/// authorize dispatching or cancelling tickets.
+pub(crate) fn heartbeat_id() -> String {
+    format!("{HEARTBEAT}{}", crate::new_id())
+}
+
+/// Whether `id` is a local system notice (worker reports, delivery-failure
+/// warnings). Notices are never routed back to a Channel.
+pub(crate) fn is_notice_id(id: &str) -> bool {
+    id.starts_with(NOTICE)
 }
 
 /// Keep the trusted body offset outside the editable prompt, including
@@ -23,6 +36,60 @@ pub(crate) fn feishu_id(binding: &str, sender: &str, header_len: usize) -> Strin
     use sha2::{Digest, Sha256};
     let source = Sha256::digest(format!("{binding}\0{sender}"));
     format!("{FEISHU}{source:x}-{header_len}-{}", crate::new_id())
+}
+
+/// 一条进入主会话的消息从哪来：系统通知、本机用户消息，或带可信头部的渠道消息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MessageOrigin {
+    /// 无用户原话授权：worker 回报、系统通知、头部损坏的渠道消息。
+    Notice,
+    User {
+        source: String,
+        words: String,
+        /// 渠道消息的可信头部（默认项目/分支等），data-only。
+        note: Option<String>,
+    },
+}
+
+/// 只看消息 ID 前缀与可信头部长度，不信模型转述。`feishu_id` 里的头部长度
+/// 在入队时写入，排队/重启后仍能切出真正的用户原话。
+pub(crate) fn message_origin(chat_id: &str, id: &str, prompt: &str) -> MessageOrigin {
+    if id.starts_with(NOTICE) || id.starts_with(HEARTBEAT) {
+        return MessageOrigin::Notice;
+    }
+    if let Some(meta) = id.strip_prefix(FEISHU) {
+        let Some((sender, rest)) = meta.split_once('-') else {
+            return MessageOrigin::Notice;
+        };
+        let Some((offset, _)) = rest.split_once('-') else {
+            return MessageOrigin::Notice;
+        };
+        let Some(offset) = offset.parse::<usize>().ok() else {
+            return MessageOrigin::Notice;
+        };
+        let Some(words) = prompt.get(offset..) else {
+            return MessageOrigin::Notice;
+        };
+        let words = words.trim();
+        if words.is_empty() {
+            return MessageOrigin::Notice;
+        }
+        let note = prompt.get(..offset).map(str::trim).filter(|note| !note.is_empty()).map(str::to_string);
+        return MessageOrigin::User {
+            source: format!("feishu-{sender}"),
+            words: words.to_string(),
+            note,
+        };
+    }
+    let words = prompt.trim();
+    if words.is_empty() {
+        return MessageOrigin::Notice;
+    }
+    MessageOrigin::User {
+        source: chat_id.to_owned(),
+        words: words.to_string(),
+        note: None,
+    }
 }
 
 #[derive(Debug)]
@@ -35,27 +102,18 @@ pub(crate) struct BotTurn {
 
 impl BotTurn {
     fn from_message(chat_id: &str, id: &str, prompt: &str) -> Option<Self> {
-        if id.starts_with(NOTICE) {
+        if id.starts_with(HEARTBEAT) {
             return None;
         }
-        let (source, words) = if let Some(meta) = id.strip_prefix(FEISHU) {
-            let (sender, rest) = meta.split_once('-')?;
-            let (offset, _) = rest.split_once('-')?;
-            let words = prompt.get(offset.parse::<usize>().ok()?..)?;
-            (format!("feishu-{sender}"), words)
-        } else {
-            (chat_id.to_owned(), prompt)
-        };
-        let words = words.trim();
-        if words.is_empty() {
-            return None;
+        match message_origin(chat_id, id, prompt) {
+            MessageOrigin::Notice => None,
+            MessageOrigin::User { source, words, .. } => Some(Self {
+                source,
+                message_id: id.into(),
+                words,
+                dispatched_at: std::time::Instant::now(),
+            }),
         }
-        Some(Self {
-            source,
-            message_id: id.into(),
-            words: words.into(),
-            dispatched_at: std::time::Instant::now(),
-        })
     }
 
     pub fn elapsed_ms(&self) -> u64 {
@@ -166,6 +224,21 @@ fn row(store: &BotStore, ticket: &Ticket) -> String {
             )
         );
     }
+    if ticket.status != TicketStatus::Running {
+        if let Ok(Some(snapshot)) = store.worker_snapshot(&ticket.id) {
+            if snapshot.review_pending {
+                line.push_str(" | 旧审核待复审");
+            }
+            if let Some(at) = snapshot.last_activity_at {
+                let _ = write!(
+                    line,
+                    " | worker {} 最近活动 {}",
+                    field(&snapshot.session_status, 20),
+                    nia_proto::local_time::local_display(at)
+                );
+            }
+        }
+    }
     if ticket.status == TicketStatus::Running {
         let _ = write!(line, " | 第 {} 次", ticket.attempt);
         if let Some(chat) = &ticket.worker_chat_id {
@@ -200,7 +273,7 @@ fn row(store: &BotStore, ticket: &Ticket) -> String {
     line
 }
 
-fn board(store: &BotStore, bot: &Bot, projects: &[ProjectBinding], user: bool) -> String {
+pub(crate) fn board(store: &BotStore, bot: &Bot, projects: &[ProjectBinding], user: bool) -> String {
     let source = if user { "user" } else { "notice" };
     let mut out = format!("\n\n<bot_board trust=\"data-only\" source=\"{source}\">\n");
     let _ = writeln!(
@@ -233,10 +306,43 @@ fn board(store: &BotStore, bot: &Bot, projects: &[ProjectBinding], user: bool) -
                 let _ = writeln!(out, "{}", row(store, &ticket));
             }
         }
-        Err(_) => out.push_str("工单状态不可用，按需查 bot_ticket_list。\n"),
+        Err(_) => out.push_str("Issue 状态不可用，按需查 bot_ticket_list。\n"),
+    }
+    // Background tasks are not tickets; only mention them once there are any,
+    // so the board stays the same size for Bots that never use them.
+    if let Ok(tasks) = store.task_summaries(Some(bot.id.as_str()))
+        && !tasks.is_empty()
+    {
+        let running = tasks.iter().filter(|task| task.status.is_running()).count();
+        let _ = writeln!(
+            out,
+            "后台任务 {} 个（运行中 {}；详情用 bot_task_list / bot_task_get）",
+            tasks.len(),
+            running
+        );
+        for task in tasks.iter().take(5) {
+            let _ = writeln!(
+                out,
+                "{} {} {}",
+                task.id,
+                task.status.as_str(),
+                field(&task.title, 60)
+            );
+        }
     }
     out.push_str("</bot_board>");
     out
+}
+
+/// Hidden wire reminder for a Bot's dedicated Channel conversation: same
+/// folder and memory as the main chat, but its text reply goes straight back
+/// to Feishu instead of living in the main chat.
+pub(crate) fn channel_session_reminder(store: &BotStore, chat_id: &str) -> Option<&'static str> {
+    store
+        .channel_session(chat_id)
+        .ok()
+        .flatten()
+        .map(|_| "\n\n<bot_channel trust=\"data-only\">本轮来自飞书渠道会话。该会话与 Bot 主会话分开，但共享同一个 Bot 文件夹与记忆；你的文本回复会直接投递回原飞书会话，请直接回答用户。</bot_channel>")
 }
 
 impl BotHost {
@@ -247,7 +353,7 @@ impl BotHost {
         original: &str,
         wire: &mut String,
     ) -> Option<BotTurn> {
-        let bot = self.store().bot_for_home_chat(chat_id).ok()??;
+        let bot = self.store().bot_for_chat(chat_id).ok()??;
         let turn = BotTurn::from_message(chat_id, message_id, original);
         // Providers parse everything after a slash command as arguments
         // (e.g. /stream 2). Never turn a control command into a different
@@ -281,6 +387,9 @@ impl BotHost {
                 .collect(),
         };
         wire.push_str(&board(self.store(), &bot, &projects, turn.is_some()));
+        if let Some(reminder) = channel_session_reminder(self.store(), chat_id) {
+            wire.push_str(reminder);
+        }
         turn
     }
 }
@@ -288,11 +397,31 @@ impl BotHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nia_proto::{BotPolicy, HarnessId, Need, NeedKind, TicketCompletionPolicy};
+    use nia_proto::{BotPolicy, HarnessId, Need, NeedKind, NeedSource, TicketCompletionPolicy};
+
+    #[test]
+    fn channel_sessions_get_a_hidden_reminder_and_home_does_not() {
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        assert!(
+            channel_session_reminder(&store, "home").is_none(),
+            "the main chat is not a Channel session"
+        );
+        store
+            .insert_channel_session(
+                "bot-1",
+                nia_bot::ChannelKind::Feishu,
+                "channel-chat",
+            )
+            .unwrap();
+        let reminder = channel_session_reminder(&store, "channel-chat").expect("reminder");
+        assert!(reminder.contains("<bot_channel trust=\"data-only\">"), "{reminder}");
+        assert!(reminder.trim_start().starts_with("<bot_channel"), "{reminder}");
+    }
 
     #[test]
     fn notices_and_channel_headers_are_never_dispatch_words() {
         assert!(BotTurn::from_message("home", &notice_id(), "帮我发版").is_none());
+        assert!(BotTurn::from_message("home", &heartbeat_id(), "[心跳] 巡检").is_none());
         let header = "[Feishu 消息，用户 bob，事件 e1]\n默认项目：nia\n";
         let id = feishu_id("binding", "bob", header.len());
         let turn = BotTurn::from_message("home", &id, &format!("{header}请先排查，不要删除测试。"))
@@ -386,6 +515,7 @@ mod tests {
             pull_request: None,
             worktree: None,
             branch: None,
+            review_pending: false,
         };
         store.upsert_worker_snapshot(&snapshot).unwrap();
         let mut active = String::new();
@@ -398,6 +528,7 @@ mod tests {
                 TicketStatus::Waiting,
                 Some(Need {
                     kind: NeedKind::Approval,
+                    source: NeedSource::Session,
                     note: "等待权限".into(),
                     question: Some("是否允许？".into()),
                     options: vec![],

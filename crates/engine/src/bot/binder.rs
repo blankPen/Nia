@@ -1,0 +1,285 @@
+//! The resident session binder: keeps each open ticket's state in sync with
+//! its worker session's live facts.
+//!
+//! A ticket row stores only the control plane (queued / open / closed, the
+//! gate it waits on, evidence). The displayed status is always derived by
+//! [`nia_bot::projection::project`] from that control plane plus the live
+//! `Sessions` row — never written independently by watcher, reconcile, RPC or
+//! a Bot tool. [`sync`] is the single write path: it projects, persists the
+//! result and emits report events for real transitions.
+//!
+//! Binding is decoupled from dispatch leases: as long as a ticket is open and
+//! has a `worker_chat_id`, the watcher/binder keeps observing the chat's
+//! journal and session status. Writes to the journal (a direct user message,
+//! stop, answer or restart) move the ticket without going through the
+//! scheduler.
+
+use chrono::{DateTime, Utc};
+use nia_bot::projection::{project, projection_of, SessionFact};
+use nia_proto::bot::{ControlStage, Need, NeedKind, NeedSource, Ticket, TicketView};
+use nia_proto::{ChatIndicator, SessionStatus, UserInputQuestion};
+
+use crate::bot::BotDeps;
+
+/// Read the live facts of a worker chat from `Sessions` and the workspace.
+///
+/// `pending` carries the concrete session gate the watcher saw in the journal
+/// (question text, approval id); after a restart the ticket's own `Need`
+/// (when owned by the session) supplies the kind.
+pub fn session_fact(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    chat_id: &str,
+    pending: Option<&Need>,
+    user_stopped: bool,
+    last_error: Option<String>,
+) -> SessionFact {
+    let present = deps.workspace.chat(chat_id).ok().flatten().is_some();
+    let session = deps.sessions.session_status(chat_id);
+    let status = session.as_ref().map(|session| session.status);
+    let turn_in_flight = deps.sessions.turn_in_flight(chat_id);
+    let background_work = deps.sessions.holds_background_work(chat_id);
+    let waiting_background = deps.sessions.waiting_on_background(chat_id);
+    let queued_input = deps.sessions.queued_input(chat_id);
+    let indicator = match status {
+        Some(SessionStatus::Working) => Some(ChatIndicator::Working),
+        Some(SessionStatus::AwaitingInput) => Some(ChatIndicator::AwaitingInput),
+        Some(SessionStatus::Errored) => Some(ChatIndicator::Errored),
+        Some(SessionStatus::Idle) if background_work || waiting_background => {
+            Some(ChatIndicator::Waiting)
+        }
+        Some(SessionStatus::Idle) => Some(ChatIndicator::Idle),
+        None => None,
+    };
+    let pending_kind = pending
+        .map(|need| need.kind)
+        .or_else(|| {
+            ticket
+                .need
+                .as_ref()
+                .filter(|need| need.source == nia_proto::bot::NeedSource::Session)
+                .map(|need| need.kind)
+        });
+    let awaiting = status == Some(SessionStatus::AwaitingInput);
+    let approval_pending = awaiting && pending_kind == Some(NeedKind::Approval);
+    let input_pending = awaiting && !approval_pending;
+    let snapshot = deps.bot.store().worker_snapshot(&ticket.id).ok().flatten();
+    let last_activity_at = snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.last_activity_at)
+        .or_else(|| session.as_ref().map(|session| session.updated_at));
+    let current_step = snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.summary.as_deref())
+        .and_then(|summary| {
+            summary
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+        })
+        .map(|line| line.chars().take(80).collect());
+    let _ = deps.sessions.user_stop_count(chat_id);
+    SessionFact {
+        chat_id: chat_id.to_string(),
+        present,
+        status,
+        indicator,
+        turn_in_flight,
+        background_work,
+        waiting_background,
+        queued_input,
+        input_pending,
+        approval_pending,
+        user_stopped,
+        last_error,
+        last_activity_at,
+        current_step,
+    }
+}
+
+/// Whether this ticket's worker session is executing right now according to
+/// `Sessions` (not just a lease). The scheduler uses this to avoid starting a
+/// second worker over a chat that is still working, awaiting or holding
+/// background work.
+pub fn worker_is_active(deps: &BotDeps, ticket: &Ticket) -> bool {
+    let Some(chat_id) = ticket
+        .worker_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|chat_id| !chat_id.is_empty())
+    else {
+        return false;
+    };
+    deps.sessions.turn_in_flight(chat_id)
+        || deps.sessions.session_status(chat_id).is_some_and(|session| {
+            matches!(
+                session.status,
+                SessionStatus::Working | SessionStatus::AwaitingInput
+            )
+        })
+        || deps.sessions.holds_background_work(chat_id)
+        || deps.sessions.waiting_on_background(chat_id)
+        || deps.sessions.queued_input(chat_id)
+}
+
+fn live_input_need(question: &UserInputQuestion) -> Need {
+    let note = if !question.header.trim().is_empty() {
+        question.header.clone()
+    } else if !question.question.trim().is_empty() {
+        question.question.chars().take(200).collect()
+    } else {
+        "worker 在等你回答".to_string()
+    };
+    Need {
+        kind: NeedKind::Input,
+        source: NeedSource::Session,
+        note,
+        question: Some(question.question.clone()),
+        options: question.options.clone(),
+        responsible: "owner".into(),
+        wake_condition: "收到回答后恢复 worker".into(),
+        expires_at: None,
+    }
+}
+
+/// Overlay the concrete live question onto the control plane before
+/// projecting, so a state change seen before the journal replay still shows
+/// the question text and options instead of a generic placeholder.
+fn with_live_session_need(deps: &BotDeps, ticket: &Ticket, fact: &SessionFact) -> Ticket {
+    let mut effective = ticket.clone();
+    if fact.input_pending
+        && !fact.approval_pending
+        && let Some(questions) = deps.sessions.pending_input_questions(&fact.chat_id)
+        && let Some(question) = questions.first()
+    {
+        effective.need = Some(live_input_need(question));
+    }
+    effective
+}
+
+/// The live view for one stored ticket, without writing anything.
+pub fn ticket_view(deps: &BotDeps, ticket: &Ticket) -> TicketView {
+    let store = deps.bot.store();
+    let delivery = store.delivery_record(&ticket.id).ok().flatten();
+    let chat_id = ticket
+        .worker_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|chat_id| !chat_id.is_empty());
+    match chat_id {
+        Some(chat_id) if !ticket.status.is_closed() && ticket.control_stage != ControlStage::Closed => {
+            let fact = session_fact(deps, ticket, chat_id, None, ticket.paused, None);
+            let effective = with_live_session_need(deps, ticket, &fact);
+            project(&effective, Some(&fact), delivery.as_ref())
+        }
+        _ => project(ticket, None, delivery.as_ref()),
+    }
+}
+
+/// What one applied projection did.
+#[derive(Debug, Clone)]
+pub struct Applied {
+    pub previous: Ticket,
+    pub ticket: Ticket,
+    pub view: TicketView,
+}
+
+/// Project and persist the ticket's derived state, then report transitions.
+///
+/// `fact` overrides the live session facts when the caller has fresher
+/// journal-derived details (a concrete question, a just-observed user stop).
+/// A closed ticket is frozen except for advancing its journal cursor.
+pub fn sync(
+    deps: &BotDeps,
+    ticket_id: &str,
+    fact: Option<&SessionFact>,
+    last_seq: Option<u64>,
+    actor: &str,
+    trigger: &str,
+) -> Option<Applied> {
+    let store = deps.bot.store();
+    let previous = store.ticket(ticket_id).ok().flatten()?;
+    let closed = previous.status.is_closed() || previous.control_stage == ControlStage::Closed;
+    if closed {
+        if let Some(seq) = last_seq {
+            let _ = store.set_ticket_seq(ticket_id, seq);
+        }
+        return None;
+    }
+    let chat_id = previous
+        .worker_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|chat_id| !chat_id.is_empty())
+        .map(str::to_owned);
+    let owned_fact;
+    let fact_ref = match fact {
+        Some(fact) => fact,
+        None => {
+            let Some(chat_id) = chat_id.as_deref() else {
+                return None;
+            };
+            owned_fact = session_fact(deps, &previous, chat_id, None, previous.paused, None);
+            &owned_fact
+        }
+    };
+    let delivery = store.delivery_record(ticket_id).ok().flatten();
+    let effective = with_live_session_need(deps, &previous, fact_ref);
+    let view = project(&effective, Some(fact_ref), delivery.as_ref());
+    match store.apply_projection(
+        ticket_id,
+        &projection_of(&view),
+        last_seq,
+        actor,
+        trigger,
+    ) {
+        Ok(ticket) => {
+            refresh_snapshot(deps, &ticket, fact_ref, &view);
+            deps.bot.notify();
+            crate::bot::reporter::report_transition(deps, &previous, &ticket, &view, last_seq);
+            Some(Applied {
+                previous,
+                ticket,
+                view,
+            })
+        }
+        Err(error) => {
+            tracing::warn!(target: "nia::bot", %ticket_id, %error, "binder: projection not applied");
+            None
+        }
+    }
+}
+
+/// Re-project a ticket from the live session row and report any change.
+pub fn sync_live(deps: &BotDeps, ticket_id: &str, actor: &str, trigger: &str) -> Option<Applied> {
+    sync(deps, ticket_id, None, None, actor, trigger)
+}
+
+/// Keep the materialized worker snapshot's live status in step with the real
+/// session (the board and legacy clients read it).
+pub fn refresh_snapshot(deps: &BotDeps, ticket: &Ticket, fact: &SessionFact, view: &TicketView) {
+    let store = deps.bot.store();
+    let mut snapshot = store
+        .worker_snapshot(&ticket.id)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    snapshot.ticket_id = ticket.id.clone();
+    snapshot.worker_chat_id = fact.chat_id.clone();
+    snapshot.session_status = fact.status_label().to_string();
+    snapshot.last_activity_at = fact.last_activity_at.or(snapshot.last_activity_at);
+    snapshot.waiting = ticket.need.clone();
+    snapshot.review_pending = view.review_pending;
+    snapshot.result = ticket.result.clone();
+    snapshot.pull_request = ticket
+        .result
+        .as_ref()
+        .and_then(|result| result.pull_request.clone());
+    let _ = store.upsert_worker_snapshot(&snapshot);
+}
+
+/// The current time for callers recording activity.
+pub fn now() -> DateTime<Utc> {
+    Utc::now()
+}
