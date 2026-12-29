@@ -1814,7 +1814,18 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		if tab.kind == "bot" then
 			local SettingsTab = require("@app/screens/bots/settings_tab")
-			return SettingsTab.view(tab.bot or "")
+			-- (The Bot's prompt files open in this chat's panel's files tab, as
+			-- a file a chat mentions does: the chat's folder is the Bot's
+			-- folder.)
+			return SettingsTab.view(tab.bot or "", function(path: string)
+				local sid = if string.sub(k, 1, 5) == "chat:" then string.sub(k, 6) else read(session)
+				if type(sid) == "table" then
+					sid = sid.id
+				end
+				if type(sid) == "string" and sid ~= "" then
+					M.open_file(sid, path, read(project))
+				end
+			end)
 		end
 		if tab.kind == "plugin" then
 			-- What its plugin fills, by selector (`.plugin-tab`): until then,
