@@ -1,11 +1,16 @@
 -- The Bot main chat's presentation view. The engine keeps every message for
 -- the model and the ledger. This list only changes what the transcript draws.
 --
--- Issue notices (worker receipts, progress, waiting states, blocked starts
--- and failures) are hidden status reminders from the engine, not something
--- the person said: they are drawn as a compact issue marker instead of a
--- user bubble. Switch seams, wake notices and other system rows stay out of
+-- Issue notices are hidden status reminders from the engine, not something
+-- the person said. Receipts (worker completion reports) are machine-to-machine
+-- traffic and never reach the transcript; the other kinds (progress, waiting,
+-- blocked starts and failures) are drawn as a compact issue marker instead of
+-- a user bubble. Switch seams, wake notices and other system rows stay out of
 -- the person-to-Bot conversation.
+--
+-- This is a presentation filter only: the engine still keeps every receipt
+-- for the model and the ledger, and older receipts already written into a
+-- chat history are skipped here when drawn, never deleted.
 
 local Bots = require("@account/bots")
 local BotTickets = require("@app/screens/chat/bot_tickets")
@@ -19,6 +24,11 @@ local PREFIXES = {
 	{ prefix = "[Issue 等待]", kind = "waiting" },
 	{ prefix = "[Issue 卡住]", kind = "blocked" },
 	{ prefix = "[Issue 失败]", kind = "failure" },
+}
+
+-- Notice kinds the person is not shown at all (no marker, no placeholder).
+local HIDDEN_KINDS = {
+	receipt = true,
 }
 
 local function trim(text: string): string
@@ -89,6 +99,9 @@ local function copy_without_worker_parts(message: any): any?
 	if message.role == "user" then
 		local notice = parse_notice(message.text)
 		if notice then
+			if HIDDEN_KINDS[notice.kind] then
+				return nil
+			end
 			return { id = message.id, role = "ticket", text = "", ticket = notice }
 		end
 		return message
