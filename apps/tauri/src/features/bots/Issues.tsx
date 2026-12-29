@@ -74,14 +74,14 @@ export function Issues({ tickets, initialSearch, lang, onArchive, onDelete, load
           <span>{ticket.id.toUpperCase()}</span>
           <strong>{ticket.title}</strong>
           {ticket.archived && <span>{t[`status_${ticket.status}`]}</span>}
-          {!ticket.deviceId && onArchive && <button className={ticket.archived ? 'restore' : 'archive'}
+          {onArchive && <button className={ticket.archived ? 'restore' : 'archive'}
             aria-label={ticket.archived ? t.restore : t.archive}
             onClick={async () => {
               setFailure('')
               try { await onArchive(ticket.id, !ticket.archived) }
               catch { setFailure(ticket.archived ? t.restore_failed : t.archive_failed) }
             }} />}
-          {!ticket.deviceId && onDelete && <button className="delete" aria-label={t.delete}
+          {onDelete && <button className="delete" aria-label={t.delete}
             onClick={async () => {
               setFailure('')
               try { await onDelete(ticket.id) }

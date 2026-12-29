@@ -8,12 +8,14 @@
 --                        projectCount, runningTickets, todoTickets,
 --                        paused, avatar?, deviceId?, avatarFile? } } }
 --   A Bot shared from another device carries `deviceId` (its source
---   device; nil on the Bot's own device) and is read-only here.
+--   device; nil on the Bot's own device); its settings are edited there.
 --   bots.tickets:get()  { state, tickets = { { id, botId, number, title,
 --                        status, alias, needKind?, needNote?, pullRequest?,
 --                        workerChatId?, archived?, updatedAt, deviceId? } } }
 --   A ticket from another device carries `deviceId` (or belongs to a Bot
---   that carries one) and is read-only here; see bots.is_remote_ticket.
+--   that carries one): its ledger lives there, so edits here name that
+--   device as `targetDeviceId` and the engine forwards them there; see
+--   bots.owner_device.
 --   bots.inbox:get()    { state, items = { { ticketId, botId, botName,
 --                        number, title, need, updatedAt } } }
 --   bots.tasks_now:get() { state, tasks = { { id, botId, number, title,
@@ -128,18 +130,29 @@ function M.is_remote(bot: BotSummary?): boolean
 	return bot ~= nil and bot.deviceId ~= nil and bot.deviceId ~= ""
 end
 
--- Whether a ticket is read-only here: it was synced from another device
--- (the row carries that device's id), or its Bot lives on another device
--- (every ticket in that ledger belongs there, even when a row reaches this
--- device without a deviceId of its own).
-function M.is_remote_ticket(ticket: TicketSummary?): boolean
+-- The device that owns a ticket's ledger: the device the row was synced
+-- from (`deviceId`), or the one its Bot lives on when the row itself
+-- carries none; nil for this device's own tickets. Edits name it as
+-- `targetDeviceId` so that device applies them to the ledger and the
+-- updated row comes back through sync.
+function M.owner_device(ticket: TicketSummary?): string?
 	if ticket == nil then
-		return false
+		return nil
 	end
 	if ticket.deviceId ~= nil and ticket.deviceId ~= "" then
-		return true
+		return ticket.deviceId
 	end
-	return M.is_remote(M.bot(ticket.botId))
+	local bot = M.bot(ticket.botId)
+	if M.is_remote(bot) then
+		return bot.deviceId
+	end
+	return nil
+end
+
+-- Whether a ticket was synced from another device (its ledger and worker
+-- live there; edits here are forwarded there).
+function M.is_remote_ticket(ticket: TicketSummary?): boolean
+	return M.owner_device(ticket) ~= nil
 end
 
 -- The name the person gave a device ("" for no device id). Known devices

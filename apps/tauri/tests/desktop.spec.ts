@@ -116,7 +116,7 @@ test('BOT-04 archiving a waiting issue preserves its status when restored', asyn
   await expect(row.getByRole('button', { name: 'Archive issue' })).toBeVisible()
 })
 
-test('BOT-06 deleting the last todo removes its group and peers have no edit actions', async ({ page }) => {
+test('BOT-06 deleting the last todo removes its group and a peer ticket can be edited too', async ({ page }) => {
   await page.goto(server.resolvedUrls!.local[0] + '?scenario=BOT-06')
   const todo = page.getByRole('group', { name: 'tk-3 · 整理发布说明' })
   await todo.getByRole('button', { name: 'Delete issue' }).click({ timeout: 2500 })
@@ -124,7 +124,11 @@ test('BOT-06 deleting the last todo removes its group and peers have no edit act
   await expect(page.getByRole('button', { name: 'Todo' })).toHaveCount(0)
   const peer = page.getByRole('group', { name: 'tk-6 · 别的设备的 Issue' })
   await expect(peer).toBeVisible()
-  await expect(peer.getByRole('button', { name: /Delete issue|Archive issue/ })).toHaveCount(0)
+  await expect(peer.getByRole('button', { name: /Delete issue|Archive issue/ })).toHaveCount(2)
+  await peer.getByRole('button', { name: 'Archive issue' }).click()
+  await expect(peer.getByRole('button', { name: 'Restore issue' })).toBeVisible()
+  await peer.getByRole('button', { name: 'Delete issue' }).click()
+  await expect(peer).toHaveCount(0)
 })
 
 test('preview links distinguish loading, empty, failure and keyboard focus', async ({ page }) => {
