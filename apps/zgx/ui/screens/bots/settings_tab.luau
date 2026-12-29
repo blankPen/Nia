@@ -54,6 +54,9 @@ local remote = ui.state("bots_tab_remote", false)
 local device = ui.state("bots_tab_device", "")
 local avatar_picker = ui.state("bots_tab_avatar_picker", false)
 local avatar_saving = ui.state("bots_tab_avatar_saving", false)
+local editing_name = ui.state("bots_tab_editing_name", false)
+local name_draft = ui.state("bots_tab_name_draft", "")
+local saving_name = ui.state("bots_tab_saving_name", false)
 -- (The Bot's project bindings as saved, then every project it can work in
 -- with each repository's branches: base branches live on the Bot's
 -- ProjectBinding, so this is where the person sees and changes them.)
@@ -244,6 +247,9 @@ function M.load(bot_id: string)
 			remote:set(false)
 			device:set("")
 			avatar_picker:set(false)
+			editing_name:set(false)
+			name_draft:set("")
+			saving_name:set(false)
 			projects:set({})
 			project_rows:set({})
 			editing_project:set("")
@@ -454,6 +460,56 @@ local function choose_avatar()
 		if picked then
 			save_avatar({ avatarPath = picked.path })
 		end
+	end)
+end
+
+-- Renaming just the Bot: UpdateBot takes a partial update, so the rest of
+-- the Bot stays as it is. The name beside the face turns into a field where
+-- it stands; Enter saves, Escape cancels.
+local function trimmed_name(): string
+	local value = name_draft:peek()
+	return string.match(value, "^%s*(.-)%s*$") or ""
+end
+
+local function edit_name()
+	if remote:peek() then
+		return
+	end
+	name_draft:set(name:peek())
+	editing_name:set(true)
+end
+
+local function cancel_name()
+	if saving_name:peek() then
+		return
+	end
+	editing_name:set(false)
+	name_draft:set("")
+end
+
+local function save_name()
+	if remote:peek() or saving_name:peek() then
+		return
+	end
+	local next_name = trimmed_name()
+	if next_name == "" then
+		return
+	end
+	if next_name == name:peek() then
+		editing_name:set(false)
+		name_draft:set("")
+		return
+	end
+	saving_name:set(true)
+	bots.call("UpdateBot", { botId = id:get(), name = next_name }):after(function()
+		saving_name:set(false)
+		editing_name:set(false)
+		name_draft:set("")
+		name:set(next_name)
+		bots.refresh()
+	end, function()
+		saving_name:set(false)
+		toast.show { title = ui.t("bots.settings.toast_save"):get(), tone = "danger" }
 	end)
 end
 
@@ -695,6 +751,100 @@ local function soon(): Node
 	return ds.Text { ui.t("bots.settings.soon"):get(), style = "caption", tone = "tertiary" }
 end
 
+-- The face at the top of the card is the way to change it: clicking it opens
+-- the same picker the old avatar row opened.
+local function avatar_button(): Node
+	local label = ui.t("bots.settings.avatar_edit"):get()
+	return ui.button {
+		id = "bots-settings-avatar",
+		label = label,
+		tooltip = label,
+		disabled = remote,
+		w = 56,
+		h = 56,
+		shrink = 0,
+		p = 0,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.lg",
+		bg = "#00000000",
+		hover = { opacity = 0.85 },
+		active = { opacity = 0.7 },
+		cursor = function(): string
+			if remote:get() then
+				return "default"
+			end
+			return "pointer"
+		end,
+		on_click = function()
+			if remote:peek() then
+				return
+			end
+			avatar_picker:set(true)
+		end,
+		face.view {
+			avatar = function(): string
+				return avatar:get()
+			end,
+			avatar_file = function(): string
+				return avatar_file:get()
+			end,
+			size = 56,
+		},
+	}
+end
+
+-- The name in place, turned into a field with Save and Cancel under it.
+local function name_editor(): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		ds.TextField {
+			value = name_draft,
+			name = ui.t("bots.settings.name_field"):get(),
+			placeholder = ui.t("bots.wizard.name_placeholder"):get(),
+			size = "sm",
+			w_full = true,
+			autofocus = true,
+			select_on_focus = true,
+			on_commit = function()
+				save_name()
+			end,
+			on_key = function(e: any): boolean?
+				if e.key == "Escape" then
+					cancel_name()
+					return true
+				end
+				return nil
+			end,
+		},
+		ui.row {
+			w_full = true,
+			gap = "$space.1",
+			items = "center",
+			justify = "end",
+			ds.Button {
+				id = "bots-settings-name-cancel",
+				ui.t("bots.settings.cancel"):get(),
+				tone = "ghost",
+				size = "sm",
+				on_click = cancel_name,
+			},
+			ds.Button {
+				id = "bots-settings-name-save",
+				ui.t("bots.settings.save"):get(),
+				tone = "primary",
+				size = "sm",
+				busy = saving_name,
+				disabled = function(): boolean
+					return trimmed_name() == ""
+				end,
+				on_click = save_name,
+			},
+		},
+	}
+end
+
 local function card(): Node
 	return ds.Surface {
 		kind = "plain",
@@ -707,32 +857,42 @@ local function card(): Node
 			pb = "$space.2",
 			pl = "$space.3",
 			pr = "$space.3",
-			face.view {
-				avatar = function(): string
-					return avatar:get()
-				end,
-				avatar_file = function(): string
-					return avatar_file:get()
-				end,
-				size = 56,
-			},
+			avatar_button(),
 			-- (One line, fading: a long name must not wrap under the face and
 			-- push it out of line.)
 			ui.column {
 				grow = 1,
 				min_w = 0,
 				gap = "$space.1",
-				ds.FadeText {
-					function(): string
-						return name:get()
-					end,
-					grow = 1,
-					min_w = 0,
-					text_size = "$font.size.lg",
-					line_height = "$font.line.lg",
-					weight = "$font.weight.medium",
-					color = "$text.primary",
-				},
+				ui.show(ui.computed(function(): boolean
+					return not editing_name:get()
+				end), ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.1",
+					ds.FadeText {
+						function(): string
+							return name:get()
+						end,
+						grow = 1,
+						min_w = 0,
+						text_size = "$font.size.lg",
+						line_height = "$font.line.lg",
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+					ds.IconButton {
+						id = "bots-settings-name-edit",
+						icon = "pen",
+						label = ui.t("bots.settings.name_edit"):get(),
+						tooltip = ui.t("bots.settings.name_edit"):get(),
+						tone = "quiet",
+						size = "sm",
+						disabled = remote,
+						on_click = edit_name,
+					},
+				}),
+				ui.show(editing_name, name_editor()),
 				ui.show(ui.computed(function(): boolean
 					return device:get() ~= ""
 				end), ui.row {
@@ -825,31 +985,14 @@ local function avatar_dialog(): Node
 	}
 end
 
+-- (The avatar is changed from the card at the top; a Bot living on another
+-- device still says here why its face and name won't open.)
 local function avatar_rows(): Node
-	return group(ui.t("bots.settings.group_avatar"):get(), ui.column {
-		ds.Settings.Row {
-			icon = "gallery",
-			label = ui.t("bots.settings.avatar"):get(),
-			description = ui.t("bots.settings.avatar_hint"):get(),
-			truncate = true,
-			control = ds.IconButton {
-				icon = "plus",
-				label = ui.t("bots.settings.avatar_change"):get(),
-				tooltip = ui.t("bots.settings.avatar_change"):get(),
-				tone = "quiet",
-				size = "sm",
-				disabled = remote,
-				on_click = function()
-					avatar_picker:set(true)
-				end,
-			},
-		},
-		ui.show(remote, ds.Settings.Row {
-			icon = "monitor",
-			label = ui.t("bots.settings.avatar_remote"):get(),
-			description = ui.t("bots.settings.avatar_remote_hint"):get(),
-		}),
-	})
+	return ui.show(remote, group(ui.t("bots.settings.group_avatar"):get(), ds.Settings.Row {
+		icon = "monitor",
+		label = ui.t("bots.settings.avatar_remote"):get(),
+		description = ui.t("bots.settings.avatar_remote_hint"):get(),
+	}))
 end
 
 local function csv_values(value: string): { string }

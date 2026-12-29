@@ -6,6 +6,7 @@ require("@app/test_english")
 local bots = require("@account/bots")
 local saved_runtime = ui.state("fixture_saved_runtime", {} :: any)
 local saved_avatar = ui.state("fixture_saved_avatar", "")
+local saved_name = ui.state("fixture_saved_name", "Repo keeper")
 local saved_projects = ui.state("fixture_saved_projects", {
 	{
 		spaceId = "space_01",
@@ -115,7 +116,7 @@ bots.call = function(method: string, params: any?): any
 			after = function(_self: any, ok: (any) -> (), _err: any)
 				ok({
 					id = "bot_01",
-					name = "Repo keeper",
+					name = saved_name:get(),
 					harness = "claude-code",
 					soulText = "Keeps the relay's tests green.",
 					paused = false,
@@ -485,6 +486,9 @@ bots.call = function(method: string, params: any?): any
 		end
 		if params.avatar ~= nil then
 			saved_avatar:set(params.avatar)
+		end
+		if params.name ~= nil then
+			saved_name:set(params.name)
 		end
 		if params.projects ~= nil then
 			saved_projects:set(params.projects)

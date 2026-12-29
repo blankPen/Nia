@@ -233,8 +233,8 @@ test("bots: at its least width the card and its rows hold", function()
 
 	-- (Each row's control is on its name's line — nothing folded under it.)
 	for _, row in ipairs {
-		{ 'button "Configure"', 'text "Frontdesk"', 430 },
-		{ 'button "Worker settings"', 'text "Issue worker"', 480 },
+		{ 'button "Configure"', 'text "Frontdesk"', 320 },
+		{ 'button "Worker settings"', 'text "Issue worker"', 400 },
 		{ 'button "Permission"', 'text "Permission"', 300 },
 		{ 'button "Issues at once"', 'text "Issues at once"', 500 },
 	} do
@@ -267,7 +267,7 @@ test("bots: a row's line under its name keeps out of its control's way", functio
 
 	for _, row in ipairs {
 		{ 'button "Issues at once"', "How many issues it may run together", 500 },
-		{ 'button "Configure"', "Anthropic · claude-sonnet-4-5", 430 },
+		{ 'button "Configure"', "Anthropic · claude-sonnet-4-5", 320 },
 	} do
 		local control_x = place(app, row[1], row[3])
 		local said_x, _, said_w, said_h = place(app, row[2], row[3])
@@ -282,13 +282,56 @@ test("bots: a built-in animated avatar is chosen from the dialog", function()
 	local app = mount("bots_tab_fixture.luau")
 	app:resize(420, 900)
 	app:frames(30)
-	app:click('role:button "Change"')
+	app:click("#bots-settings-avatar")
 	app:frames(10)
 	expect(app:tree():find("Orbit", 1, true) ~= nil).to_be(true)
 	app:click('role:button "Orbit"')
 	app:frames(30)
 	-- (The Bot took the preset.)
 	expect(app:state("fixture_saved_avatar")).to_be("preset:orbit")
+end)
+
+test("bots: the avatar is changed from the face at the top, and no avatar row sits below", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1200)
+	app:frames(30)
+	expect(app:has("#bots-settings-avatar")).to_be(true)
+	expect(app:tree():find("Its picture beside its name and in its chat.", 1, true)).to_be(nil)
+	expect(app:has('role:button "Change"')).to_be(false)
+end)
+
+test("bots: the name beside the face is edited in place and saved", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	expect(app:has("#bots-settings-name-edit")).to_be(true)
+	app:click("#bots-settings-name-edit")
+	app:frames(10)
+	expect(app:has('role:textbox "Bot name"')).to_be(true)
+	app:fill('role:textbox "Bot name"', "  Docs keeper  ")
+	app:frames(5)
+	app:click("#bots-settings-name-save")
+	app:frames(30)
+	expect(app:state("fixture_saved_name")).to_be("Docs keeper")
+	expect(app:tree()).to_contain("Docs keeper")
+	expect(app:has('role:textbox "Bot name"')).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("bots: Escape cancels a name edit and leaves the name as it was", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	app:click("#bots-settings-name-edit")
+	app:frames(10)
+	app:fill('role:textbox "Bot name"', "Someone else")
+	app:frames(5)
+	app:key("Escape")
+	app:frames(10)
+	expect(app:state("fixture_saved_name")).to_be("Repo keeper")
+	expect(app:tree()).to_contain("Repo keeper")
+	expect(app:has('role:textbox "Bot name"')).to_be(false)
+	expect(app:error()).to_be_nil()
 end)
 
 test("bots: the default face is the cute character, white on dark and black on light", function()
@@ -301,12 +344,12 @@ test("bots: a Bot can go back to the default face", function()
 	local app = mount("bots_tab_fixture.luau")
 	app:resize(420, 900)
 	app:frames(30)
-	app:click('role:button "Change"')
+	app:click("#bots-settings-avatar")
 	app:frames(10)
 	app:click('role:button "Orbit"')
 	app:frames(30)
 	expect(app:state("fixture_saved_avatar")).to_be("preset:orbit")
-	app:click('role:button "Change"')
+	app:click("#bots-settings-avatar")
 	app:frames(10)
 	app:click('role:button "Use the default"')
 	app:frames(30)
