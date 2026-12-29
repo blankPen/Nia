@@ -7346,6 +7346,20 @@ async fn drive_run(
     let user_prompt = request.prompt.clone();
     let run_cwd = request.cwd.clone();
     let resumed_session = request.resume.clone();
+    // Which model this run's usage belongs to: the request's pick, else the
+    // chat's saved config, else the harness's own default.
+    let usage_model = request
+        .model
+        .clone()
+        .or_else(|| {
+            inner
+                .workspace()
+                .and_then(|ws| ws.chat(&chat_id).ok().flatten())
+                .and_then(|chat| chat.config)
+                .and_then(|config| config.model)
+        })
+        .filter(|model| !model.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string());
     if request.resume.is_none() {
         let _ = doc.clear_context_usage();
     }
@@ -8947,6 +8961,23 @@ async fn drive_run(
                      the engine input bridge owns this lifecycle)"
                 );
                 continue;
+            }
+        }
+        // Billing usage from the harness: record it in this device's local
+        // ledger (the usage page's source of truth). The relay later carries
+        // the resulting row to paired devices; nothing is aggregated remotely.
+        if let AgentEvent::Usage {
+            input_tokens,
+            output_tokens,
+        } = &event
+        {
+            if let Some(workspace) = inner.workspace() {
+                workspace.record_usage(
+                    harness_id.as_str(),
+                    &usage_model,
+                    *input_tokens,
+                    *output_tokens,
+                );
             }
         }
         // The subscription's usage, reported mid-run: it belongs to the account

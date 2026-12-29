@@ -5594,6 +5594,9 @@ impl RpcService for EngineRpc {
             methods::WATCH_DEVICES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_devices(),
             ))),
+            methods::GET_USAGE_STATS => RpcReply::value(
+                &serde_json::to_value(self.workspace.usage_stats()).unwrap_or_default(),
+            ),
             methods::WATCH_SPACES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_spaces(),
             ))),
