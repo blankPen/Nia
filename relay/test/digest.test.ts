@@ -125,5 +125,11 @@ describe("privateField", () => {
     for (const field of ["id", "botId", "number", "status", "needKind", "workerChatId", "updatedAt", "deviceId"]) {
       assert.equal(privateField("botTickets", field), false, `botTickets.${field}`);
     }
+    for (const field of ["day", "agent", "model", "inputTokens", "outputTokens", "tokens"]) {
+      assert.equal(privateField("usageDays", field), true, `usageDays.${field}`);
+    }
+    for (const field of ["deviceId"]) {
+      assert.equal(privateField("usageDays", field), false, `usageDays.${field}`);
+    }
   });
 });

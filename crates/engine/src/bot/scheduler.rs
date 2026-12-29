@@ -70,6 +70,9 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
                 .into_iter()
                 .find(|ticket| {
                     !tried.contains(&ticket.id)
+                        && ticket.control_stage == nia_proto::bot::ControlStage::Queued
+                        && !ticket.paused
+                        && !crate::bot::binder::worker_is_active(deps, ticket)
                         && (ticket.project.checkout != CheckoutMode::Shared
                             || !busy_projects.contains(&ticket.project.space_id))
                 })
@@ -77,6 +80,7 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
                 break;
             };
             tried.insert(ticket.id.clone());
+            let attempt_before = ticket.attempt;
             match crate::bot::dispatch::dispatch_ticket_for(deps, &ticket.id, event_id).await {
                 Ok(DispatchOutcome::Started(_)) => {
                     running += 1;
@@ -97,11 +101,22 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
                         %error,
                         "dispatch failed"
                     );
-                    let _ = crate::bot::dispatch::note_failure(
-                        deps,
-                        &ticket.id,
-                        &error.to_string(),
-                    );
+                    // A dispatch that gave up already noted the failure (it
+                    // moved the ticket off Running and bumped the attempt);
+                    // only a failure that escaped before that — a missing
+                    // space, a store read, a lost ticket — or one after the
+                    // worker was claimed still needs counting here, or one
+                    // attempt is counted twice.
+                    let unaccounted = store.ticket(&ticket.id).ok().flatten().is_some_and(|current| {
+                        current.status == TicketStatus::Running || current.attempt == attempt_before
+                    });
+                    if unaccounted {
+                        let _ = crate::bot::dispatch::note_failure(
+                            deps,
+                            &ticket.id,
+                            &error.to_string(),
+                        );
+                    }
                 }
             }
         }

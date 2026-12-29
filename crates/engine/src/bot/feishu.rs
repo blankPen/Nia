@@ -330,7 +330,7 @@ pub fn parse_message_event(binding_id: &str, payload: &serde_json::Value) -> Res
             event_id: event_id.into(), binding_id: binding_id.into(), channel: ChannelKind::Feishu,
             tenant_id,
             sender: ChannelUser { id: sender_id.into(), display_name: None },
-            reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id, thread_id: None },
+            reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id, thread_id: None, topic_id: None },
             text, attachments: Vec::new(), direct: false, mentioned: true, received_at: chrono::Utc::now(),
         });
     }
@@ -360,7 +360,7 @@ pub fn parse_message_event(binding_id: &str, payload: &serde_json::Value) -> Res
     let attachments = payload.pointer("/event/message/content").and_then(serde_json::Value::as_str)
         .and_then(|content| serde_json::from_str::<serde_json::Value>(content).ok())
         .into_iter()
-        .flat_map(|content| ["image_key", "file_key", "file_name"].into_iter().filter_map(move |key| {
+        .flat_map(|content| ["image_key", "file_key"].into_iter().filter_map(move |key| {
             content.get(key).and_then(serde_json::Value::as_str).map(|id| AttachmentRef {
                 id: id.to_owned(), name: content.get("file_name").and_then(serde_json::Value::as_str).map(str::to_owned),
                 mime_type: None, size: None,
@@ -374,13 +374,23 @@ pub fn parse_message_event(binding_id: &str, payload: &serde_json::Value) -> Res
         .or_else(|| payload.pointer("/event/message/mentions").and_then(serde_json::Value::as_array))
         .is_some_and(|mentions| !mentions.is_empty())
         || text.contains("@Bot") || text.contains("@bot");
+    // Feishu topics expose `thread_id` (omt_...) plus the root message
+    // (`root_id`, om_...). Replying into a topic must address the root
+    // message, because lark-cli's --message-id only accepts om_ ids.
+    let topic_id = payload.get("thread_id").and_then(serde_json::Value::as_str)
+        .or_else(|| payload.pointer("/event/message/thread_id").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let thread_id = payload.get("root_id").and_then(serde_json::Value::as_str)
         .or_else(|| payload.pointer("/event/message/root_id").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         .map(str::to_owned);
     Ok(InboundEvent { event_id: event_id.into(), binding_id: binding_id.into(), channel: ChannelKind::Feishu,
         tenant_id,
         sender: ChannelUser { id: sender_id.into(), display_name: None },
-        reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id: Some(message_id.into()), thread_id },
+        reply_target: ReplyTarget { conversation_id: conversation_id.into(), message_id: Some(message_id.into()), thread_id, topic_id },
         text, attachments, direct, mentioned, received_at: chrono::Utc::now() })
 }
 
@@ -436,48 +446,11 @@ pub fn ingest_message(
     Ok(Some(event))
 }
 
-/// Forward a claimed Feishu message into the Bot home chat. The Bot remains
-/// responsible for admission, planning and ticket creation.
+/// Route a claimed Feishu message through the independent Channel path:
+/// topic-bound workers receive it directly, everything else goes to the
+/// Bot's dedicated Channel session. The main home chat is never written.
 pub fn forward_to_bot(deps: &super::BotDeps, event: &InboundEvent) -> Result<(), ChannelError> {
-    let binding = deps.bot.store().channel_binding(&event.binding_id)
-        .map_err(|error| ChannelError::Failed(format!("read Feishu binding: {error}")))?
-        .ok_or_else(|| ChannelError::Failed("binding is missing".into()))?;
-    let bot_id = deps.bot.store().bot_id_for_channel_binding(&event.binding_id)
-        .map_err(|error| ChannelError::Failed(format!("find bound Bot: {error}")))?
-        .ok_or_else(|| ChannelError::Failed("binding is disabled or missing".into()))?;
-    let bot = deps.bot.store().bot(&bot_id)
-        .map_err(|error| ChannelError::Failed(format!("read Bot: {error}")))?
-        .ok_or_else(|| ChannelError::Failed("bound Bot missing".into()))?;
-    let home = bot.home_chat_id.ok_or_else(|| ChannelError::Failed("Bot home chat missing".into()))?;
-    let defaults = match (binding.default_project.as_deref(), binding.default_branch.as_deref()) {
-        (Some(project), Some(branch)) => format!("\n默认项目：{project}\n默认分支：{branch}"),
-        (Some(project), None) => format!("\n默认项目：{project}"),
-        (None, Some(branch)) => format!("\n默认分支：{branch}"),
-        (None, None) => String::new(),
-    };
-    let header = format!(
-        "[Feishu 消息，用户 {}，事件 {}]{}\n",
-        event.sender.id, event.event_id, defaults
-    );
-    deps.doc_host
-        .queue_bot_inbound(&home, &header, event)
-        .map_err(|error| ChannelError::Failed(format!("queue Bot message: {error}")))?;
-    // Acknowledgement is sent through Outbox and keeps the original thread
-    // reference.  The eventual Bot report can then be correlated by the
-    // platform even when the user never opens the worker session.
-    let ack = OutboundMessage {
-        binding_id: event.binding_id.clone(),
-        channel: ChannelKind::Feishu,
-        target: event.reply_target.clone(),
-        text: "消息已送达 Bot 主会话。".into(),
-        attachments: Vec::new(),
-        content: None,
-        kind: "inbound-ack".into(),
-        idempotency_key: format!("feishu-ack:{}", event.event_id),
-    };
-    deps.bot.store().enqueue_outbox(&ack)
-        .map(|_| ())
-        .map_err(|error| ChannelError::Failed(format!("queue Feishu acknowledgement: {error}")))
+    super::channel::route_inbound(deps, event).map(|_| ())
 }
 
 #[cfg(test)]
@@ -507,13 +480,13 @@ mod tests {
             "chat_type": "p2p",
             "sender_id": "ou-user",
             "sender_type": "user",
-            "content": "帮我开一个工单",
+            "content": "帮我开一个 Issue",
             "message_type": "text"
         });
         let event = parse_message_event("binding-1", &payload).expect("flat event");
         assert_eq!(event.event_id, "evt-flat");
         assert_eq!(event.reply_target.conversation_id, "oc-flat");
-        assert_eq!(event.text, "帮我开一个工单");
+        assert_eq!(event.text, "帮我开一个 Issue");
         assert!(event.direct);
     }
 
@@ -592,9 +565,95 @@ mod tests {
             }}
         });
         let event = parse_message_event("binding", &payload).expect("file event");
+        assert_eq!(event.attachments.len(), 1, "file_name is a label, not a second attachment");
         assert_eq!(event.attachments[0].id, "file-1");
         assert_eq!(event.attachments[0].name.as_deref(), Some("notes.txt"));
     }
+
+    #[test]
+    fn parses_image_message_into_a_single_attachment_reference() {
+        let payload = serde_json::json!({
+            "header": {"event_id": "evt-img", "tenant_key": "tenant"},
+            "event": {"sender": {"sender_id": {"open_id": "ou_1"}}, "message": {
+                "message_id": "om-img", "chat_id": "oc-img", "chat_type": "p2p",
+                "content": "{\"image_key\":\"img-1\"}"
+            }}
+        });
+        let event = parse_message_event("binding", &payload).expect("image event");
+        assert_eq!(event.attachments.len(), 1);
+        assert_eq!(event.attachments[0].id, "img-1");
+        assert!(event.attachments[0].name.is_none());
+    }
+
+    fn outbound(conversation_id: &str, thread_id: Option<&str>) -> OutboundMessage {
+        OutboundMessage {
+            binding_id: "feishu-direct".into(),
+            channel: ChannelKind::Feishu,
+            target: ReplyTarget {
+                conversation_id: conversation_id.into(),
+                message_id: None,
+                thread_id: thread_id.map(str::to_owned),
+                topic_id: None,
+            },
+            text: "hi".into(),
+            attachments: Vec::new(),
+            content: None,
+            kind: "ticket-progress".into(),
+            idempotency_key: "k1".into(),
+        }
+    }
+
+    #[test]
+    fn send_args_refuse_an_empty_chat_target() {
+        for target in [outbound("", None), outbound("   ", None)] {
+            let error = send_command_args(&target).expect_err("empty target must not reach lark-cli");
+            assert!(error.to_string().contains("missing delivery target"), "{error}");
+        }
+    }
+
+    #[test]
+    fn send_args_carry_the_chat_id_or_reply_to_the_thread() {
+        let args = send_command_args(&outbound("oc_dm_chat", None)).expect("chat target");
+        assert_eq!(&args[..4], ["im", "+messages-send", "--chat-id", "oc_dm_chat"]);
+        assert!(args.iter().any(|arg| arg == "--text=hi"), "{args:?}");
+
+        let reply = send_command_args(&outbound("", Some("om_root"))).expect("thread target");
+        assert_eq!(
+            &reply[..6],
+            ["im", "+messages-reply", "--message-id", "om_root", "--reply-in-thread", "--text=hi"],
+            "{reply:?}"
+        );
+
+        // An empty thread id is not a target: fall back to the chat id.
+        let fallback = send_command_args(&outbound("oc_dm_chat", Some("  "))).expect("chat fallback");
+        assert_eq!(&fallback[..4], ["im", "+messages-send", "--chat-id", "oc_dm_chat"]);
+    }
+}
+
+/// Build the lark-cli arguments for one outbound message. Kept pure so target
+/// validation is tested without invoking the CLI.
+fn send_command_args(message: &OutboundMessage) -> Result<Vec<String>, ChannelError> {
+    let markdown = message.content.as_ref().and_then(|content| content.markdown.as_deref())
+        .or_else(|| message.content.as_ref().and_then(|content| content.card.as_ref()).map(|card| card.body.as_str()));
+    let text = markdown.unwrap_or(&message.text);
+    let mut args = vec!["im".to_owned()];
+    let thread_id = message.target.thread_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+    if let Some(thread_id) = thread_id {
+        args.extend(["+messages-reply".into(), "--message-id".into(), thread_id.to_owned(), "--reply-in-thread".into()]);
+    } else {
+        // lark-cli rejects `+messages-send` without --chat-id/--user-id. Catch
+        // the empty target here instead of spawning the CLI to fail it.
+        let chat_id = message.target.conversation_id.trim();
+        if chat_id.is_empty() {
+            return Err(ChannelError::Failed(
+                "missing delivery target: --chat-id is empty and no thread message id is set".into(),
+            ));
+        }
+        args.extend(["+messages-send".into(), "--chat-id".into(), chat_id.to_owned()]);
+    }
+    args.push(format!("--{}={}", if markdown.is_some() { "markdown" } else { "text" }, text));
+    args.extend(["--idempotency-key".into(), message.idempotency_key.clone(), "--as".into(), "bot".into(), "--json".into()]);
+    Ok(args)
 }
 
 #[async_trait]
@@ -619,17 +678,7 @@ impl ChannelAdapter for FeishuAdapter {
     }
 
     async fn send(&self, message: OutboundMessage) -> Result<(), ChannelError> {
-        let markdown = message.content.as_ref().and_then(|content| content.markdown.as_deref())
-            .or_else(|| message.content.as_ref().and_then(|content| content.card.as_ref()).map(|card| card.body.as_str()));
-        let text = markdown.unwrap_or(&message.text);
-        let mut args = vec!["im".to_owned()];
-        if let Some(thread_id) = message.target.thread_id.as_deref() {
-            args.extend(["+messages-reply".into(), "--message-id".into(), thread_id.into(), "--reply-in-thread".into()]);
-        } else {
-            args.extend(["+messages-send".into(), "--chat-id".into(), message.target.conversation_id.clone()]);
-        }
-        args.push(format!("--{}={}", if markdown.is_some() { "markdown" } else { "text" }, text));
-        args.extend(["--idempotency-key".into(), message.idempotency_key, "--as".into(), "bot".into(), "--json".into()]);
+        let args = send_command_args(&message)?;
         let binary = builtin_lark_cli()?;
         let output = lark_cli_command(&binary)?.args(&args).output().await
             .map_err(|error| ChannelError::Failed(format!("lark-cli send: {error}")))?;

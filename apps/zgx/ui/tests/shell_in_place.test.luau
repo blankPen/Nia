@@ -1055,11 +1055,11 @@ test("the palette's In Files lists lines found in the session's files, with thei
 	expect(list:find('"Files"', 1, true) < list:find('"In Files"', 1, true)).to_be(true)
 end)
 
--- At the sidebar's foot: you open this device's page among the settings,
--- chosen while it's open; settings' own button beside you opens them, on
--- while they're open, and a press again leaves them. The settings window has
--- the same foot.
-test("the foot's you opens this device's page, and its settings button toggles settings", function()
+-- At the sidebar's foot: you open this device's usage page in the middle
+-- of the window (not among the settings), and settings' own button beside
+-- you opens them, on while they're open, and a press again leaves them.
+-- (While settings are open, you still goes to the devices page there.)
+test("the foot's you opens this device's usage page, and its settings button toggles settings", function()
 	local app = open()
 	app:frames(20)
 	-- Settings' button (a toggle): open, on, then off again.
@@ -1073,12 +1073,13 @@ test("the foot's you opens this device's page, and its settings button toggles s
 	app:click('#settings-nav >> role:checkbox "Settings"')
 	app:frames(20)
 	expect(app:has("#settings-nav")).to_be(false)
-	-- You: this device's page among the settings.
+	-- You: this device's usage page, in the chats' place; the sidebar stays.
 	app:click('#shell-sidebar >> role:button "Local"')
 	app:frames(20)
-	expect(app:has("#settings-nav")).to_be(true)
-	expect(app:state("shell_route_path")).to_be("/settings/devices")
-	expect(app:tree()).to_contain('heading "Devices"')
+	expect(app:state("shell_route_path")).to_be("/usage")
+	expect(app:has("#shell-usage")).to_be(true)
+	expect((app:tree("#shell-page"):match("[^\n]+")) :: string).to_contain(" hidden")
+	expect(app:has("#shell-sidebar")).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 

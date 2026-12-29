@@ -61,7 +61,7 @@ scripts/dev.sh warm nia-engine                # 新 worktree 开工时后台预�
 
 ### 并发、后台与 CI
 
-- 同一个 `target/` 同时只能有一个 cargo：第二个会卡在 `Blocking waiting for file lock`。别在同一个 worktree 里并行发 cargo 命令，也别同时跑 check 和 test。每个 worktree 的 target 独立，所以不同 worktree 的 cargo 互不锁。
+- 同一个 `target/` 同时只能有一个 cargo。`scripts/dev.sh` 的所有 cargo 路径都先经过 `scripts/target-lock.py` 对目标锁文件排他排队：拿不到锁会轮询等待、定期打印带持有者的心跳，拿到锁再 exec cargo，不会因撞锁直接失败（`NIA_CARGO_LOCK_TIMEOUT=秒` 可设等锁上限，默认 0 一直等）。普通 cargo 的锁是 `<target>/.nia-cargo.lock`；本机 huacnlee/cargo fork 忽略 `CARGO_TARGET_DIR`、所有 worktree 共用 `$CARGO_HOME/targets`，锁落在 `$CARGO_HOME/targets/.nia-cargo-lock-<仓库哈希>`（否则跨 worktree 串不住）。绕过 `dev.sh` 裸跑 cargo 时仍会看到 cargo 自己的 `Blocking waiting for file lock`，所以 worker / agent 验证一律走 `scripts/dev.sh`。别在同一个 worktree 里并行发两个 `dev.sh` cargo 命令（会串行排队）；不同 worktree 的 target 独立，互不锁。
 - 同时开多个 worktree/会话时，各自 cargo 默认都会吃满核、互相拖慢；并行的会话用 `CARGO_BUILD_JOBS=4` 之类的上限（10 核机器上 2–3 个并发构建比较合适）。
 - 预计超过 ~30 秒的命令放后台（`run_in_background`），继续读代码；靠完成通知，不要用 `sleep`/`until` 轮询。
 - 日常验证按改动选 crate，不需要全量。`scripts/ci/test-core.sh` 是 CI 口径（cargo-nextest + `ci` profile），本地现在也能跑，但它是全量套件，不是内循环；日常用 `scripts/dev.sh`。等 CI 用 `gh run watch <id>` 一条命令放后台，别写轮询循环。

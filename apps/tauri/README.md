@@ -1,6 +1,6 @@
 # Nia 桌面预览
 
-独立的 Tauri v2、React、TypeScript、Vite 工程。旧版仍在 ../zgx。应用标识为 sh.nia.desktop.preview。开发模式接受场景链接。桌面可连接独立的预览引擎，打开真实会话并归档、恢复或删除工单。
+独立的 Tauri v2、React、TypeScript、Vite 工程。旧版仍在 ../zgx。应用标识为 sh.nia.desktop.preview。开发模式接受场景链接。桌面可连接独立的预览引擎，打开真实会话并归档、恢复或删除 Issue。
 
 ## 启动与验证
 
@@ -32,9 +32,9 @@ NIA_PREVIEW_TEST_ENGINE=/path/to/nia-engine cargo test --locked --test engine --
 
 开发启动默认在本 worktree 的 .nia-preview/new/data 保存工作区。可用 NIA_PREVIEW_ROOT 更换根目录。引擎选择可用环回端口并把实际端口写入 ipc-port。预览端口的回退范围避开现有安装的默认端口。Tauri 从同一工作区读取认证材料，核对 EngineInfo 和 EngineReady。窗口退出后引擎遵循原有后台生命周期。预览使用 Development 工作区与本地测试配置，配对和正式安装路径在迁移后续阶段接入。
 
-开发和内嵌资源的窗口测试均可选带真实引擎。测试用全新的临时数据目录写入 Bot 与工单，经界面归档、恢复再删除，核对引擎磁盘状态后停止引擎。窗口需用新凭据重连并显示重启后的 Bot，最后关闭测试进程。引擎集成测试用两份数据和模板验证首选端口占用、重复连接与插件消息隔离。
+开发和内嵌资源的窗口测试均可选带真实引擎。测试用全新的临时数据目录写入 Bot 与 Issue，经界面归档、恢复再删除，核对引擎磁盘状态后停止引擎。窗口需用新凭据重连并显示重启后的 Bot，最后关闭测试进程。引擎集成测试用两份数据和模板验证首选端口占用、重复连接与插件消息隔离。
 
-真实 WebView 测试确认次级窗口的状态请求被拒绝。主窗口 IPC 允许读取状态、请求重连、读取会话、Bot 和工单，以及归档和删除本地工单。Rust 通过现有 nia-rpc 和 nia-launch 调用后台进程。快照订阅由宿主管理，连接结束时清除旧数据。新连接会重新请求快照。归档和删除各发一次命令，界面从引擎推送更新。
+真实 WebView 测试确认次级窗口的状态请求被拒绝。主窗口 IPC 允许读取状态、请求重连、读取会话、Bot 和 Issue，以及归档和删除本地 Issue。Rust 通过现有 nia-rpc 和 nia-launch 调用后台进程。快照订阅由宿主管理，连接结束时清除旧数据。新连接会重新请求快照。归档和删除各发一次命令，界面从引擎推送更新。
 
 ## 会话窗口
 
@@ -62,7 +62,7 @@ NIA_PREVIEW_TEST_ENGINE=/path/to/nia-engine cargo test --locked --test engine --
 
 ## 浏览器场景
 
-打开 Vite 输出的本地地址可直接选择工单示例或流式回放。以下参数也可直接重放场景。工单沿用 apps/zgx/ui/tests/bot_issues.test.luau 的样例，归档及删除只改内存。刷新恢复起始状态。这里是功能预览，字体、图标、尺寸、交互和真实窗口都需对照旧版验收。
+打开 Vite 输出的本地地址可直接选择 Issues 示例或流式回放。以下参数也可直接重放场景。Issue 沿用 apps/zgx/ui/tests/bot_issues.test.luau 的样例，归档及删除只改内存。刷新恢复起始状态。这里是功能预览，字体、图标、尺寸、交互和真实窗口都需对照旧版验收。
 
 | 参数 | 验证范围 |
 | --- | --- |
@@ -75,7 +75,7 @@ NIA_PREVIEW_TEST_ENGINE=/path/to/nia-engine cargo test --locked --test engine --
 | `?scenario=BOT-01&lang=zh-Hans&theme=dark.solid&viewport=1200x900` | 分组和键盘折叠。可加 state=loading、empty、error 或 focus |
 | `?scenario=BOT-02&events=search:relay` | 查询、筛选。再加一个 events=Escape 可清除 |
 | `?scenario=BOT-04` | 归档、还原和状态保留 |
-| `?scenario=BOT-06` | 删除和对端工单只读 |
+| `?scenario=BOT-06` | 删除和对端 Issue 只读 |
 | `?scenario=DEV-STREAM&clock=paused` | 单步、暂停和回放。可重复传 events 指定文本片段。与正式 PERF-STREAM 基准独立 |
 
 ## 工程边界

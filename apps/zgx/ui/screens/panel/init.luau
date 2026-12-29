@@ -961,6 +961,9 @@ local function title_of(tab: Tab): (string, boolean)
 	if tab.kind == "issues" then
 		return ui.t("bots.issues.tab"):get(), false
 	end
+	if tab.kind == "tasks" then
+		return ui.t("bots.tasks.tab"):get(), false
+	end
 	if tab.kind == "bot" then
 		return ui.t("bots.panel_tab"):get(), false
 	end
@@ -1029,6 +1032,7 @@ M.Panel = ui.component(function(props: Props): Node
 		bot_tab_done[k] = true
 		state.ensure(k, "bot", { bot = bot.id })
 		state.ensure(k, "issues", { bot = bot.id })
+		state.ensure(k, "tasks", { bot = bot.id })
 	end)
 	-- The last tab closed, closing the panel with it: still shown, its
 	-- chip and its view, until the panel has eased shut (or opens again,
@@ -1113,7 +1117,7 @@ M.Panel = ui.component(function(props: Props): Node
 	-- A tab that is not the person's to close: a Bot's settings and its
 	-- issues, there for as long as its chat is (they go when the Bot does).
 	local function fixed(tab: Tab): boolean
-		return tab.kind == "bot" or tab.kind == "issues"
+		return tab.kind == "bot" or tab.kind == "issues" or tab.kind == "tasks"
 	end
 	local function close(id: string)
 		local k = key:peek()
@@ -1225,7 +1229,7 @@ M.Panel = ui.component(function(props: Props): Node
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
 			elseif tab.kind == "bot" then Icon { name = "bot", size = 14 }
-			elseif tab.kind == "issues" then Icon { name = "list", size = 14 }
+			elseif tab.kind == "issues" or tab.kind == "tasks" then Icon { name = "list", size = 14 }
 			elseif tab.kind == "worker" then Icon { name = "side-chat", size = 14 }
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
@@ -1771,7 +1775,31 @@ M.Panel = ui.component(function(props: Props): Node
 						return
 					end
 				end
-				local title = string.format("tk-%d · %s", ticket.number or 0, ticket.title or "")
+				local title = string.format("%s · %s", Bots.code(ticket), ticket.title or "")
+				state.open(k, "worker", { chat = chat, title = title })
+				if set_files then
+					set_files(true)
+				end
+			end)
+		end
+		if tab.kind == "tasks" then
+			local TasksTab = require("@app/screens/bots/tasks_tab")
+			return TasksTab.view(tab.bot or "", function(task: any)
+				local chat = task.chatId
+				if not chat or chat == "" then
+					return
+				end
+				local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+				for _, t in state.of(k).tabs do
+					if t.kind == "worker" and t.chat == chat then
+						state.activate(k, t.id)
+						if set_files then
+							set_files(true)
+						end
+						return
+					end
+				end
+				local title = string.format("%s · %s", task.id or "bg", task.title or "")
 				state.open(k, "worker", { chat = chat, title = title })
 				if set_files then
 					set_files(true)
@@ -1786,7 +1814,18 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		if tab.kind == "bot" then
 			local SettingsTab = require("@app/screens/bots/settings_tab")
-			return SettingsTab.view(tab.bot or "")
+			-- (The Bot's prompt files open in this chat's panel's files tab, as
+			-- a file a chat mentions does: the chat's folder is the Bot's
+			-- folder.)
+			return SettingsTab.view(tab.bot or "", function(path: string)
+				local sid = if string.sub(k, 1, 5) == "chat:" then string.sub(k, 6) else read(session)
+				if type(sid) == "table" then
+					sid = sid.id
+				end
+				if type(sid) == "string" and sid ~= "" then
+					M.open_file(sid, path, read(project))
+				end
+			end)
 		end
 		if tab.kind == "plugin" then
 			-- What its plugin fills, by selector (`.plugin-tab`): until then,
