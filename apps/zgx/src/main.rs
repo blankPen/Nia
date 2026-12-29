@@ -73,6 +73,7 @@ mod terminal;
 mod tool_details;
 mod themes;
 mod transparency;
+mod usage;
 mod visuals;
 #[cfg(test)]
 mod audit_shots;
@@ -880,6 +881,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         settings::install(cx, &host);
         // Bots: their ledger, tickets and inbox (src/bots.rs).
         bots::install(cx, &host);
+        // Usage stats: the local usage ledger's totals (src/usage.rs).
+        usage::install(cx, &host);
         // The installed fonts, for Settings → Appearance's font pickers
         // (src/fonts.rs).
         fonts::install(&host);
