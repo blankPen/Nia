@@ -55,6 +55,7 @@ pub const BOT_TICKET_LIST: &str = "bot_ticket_list";
 pub const BOT_TICKET_GET: &str = "bot_ticket_get";
 pub const BOT_PROJECT_LIST: &str = "bot_project_list";
 pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
+pub const BOT_RULE_REMEMBER: &str = "bot_rule_remember";
 pub const BOT_TICKET_STEER: &str = "bot_ticket_steer";
 pub const BOT_TICKET_ANSWER: &str = "bot_ticket_answer";
 pub const BOT_HEARTBEAT_SUBMIT: &str = "bot_heartbeat_submit";
@@ -81,6 +82,7 @@ pub fn bot_home_tools() -> &'static [&'static str] {
         BOT_TASK_CANCEL,
         BOT_PROJECT_LIST,
         BOT_MEMORY_REMEMBER,
+        BOT_RULE_REMEMBER,
         BOT_HEARTBEAT_SUBMIT,
         "get_chat",
         "read_chat",
@@ -116,6 +118,7 @@ fn is_bot_tool(name: &str) -> bool {
             | BOT_TICKET_GET
             | BOT_PROJECT_LIST
             | BOT_MEMORY_REMEMBER
+            | BOT_RULE_REMEMBER
             | BOT_TICKET_STEER
             | BOT_TICKET_ANSWER
             | BOT_HEARTBEAT_SUBMIT
@@ -225,7 +228,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_GET,
-            description: "One ticket in full: what was asked, what done means, the project and worktree, the worker chat, and its event history (who moved it to what, when).",
+            description: "One ticket in full: what was asked, what done means, the project and worktree, the worker chat, the full result, the delivery state of its pull request (stage, CI, review, merged), and its event history (who moved it to what, when, including delivery events). Read this before reporting or acting on a failure, conflict, CI failure or review request — the board and wake notices only carry a short summary.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "ticketId": { "type": "string" } },
@@ -247,6 +250,18 @@ fn bot_tools() -> Vec<ToolDef> {
                     "topic": { "type": "string", "description": "A short slug for a topic page, e.g. `release`. The detail goes there; `MEMORY.md` keeps the pointer." }
                 },
                 "required": ["text"]
+            }),
+        },
+        ToolDef {
+            name: BOT_RULE_REMEMBER,
+            description: "Persist a standing rule from the user's correction or instruction into `SOUL.md` — the persona and rules that are loaded as instructions on every turn. Use this (not only `bot_memory_remember`, which writes data-only background facts to `MEMORY.md`) whenever the user corrects how you work or states a lasting constraint (`以后不要…`, `遇到 X 要…`, reporting style). Phrase it as one concrete, checkable rule that still makes sense a month later; a duplicate is not written twice. The rule takes effect on the next turn.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "rule": { "type": "string", "description": "One concrete rule, one line — at most 500 characters, imperative." },
+                    "section": { "type": "string", "enum": ["do", "dont", "report"], "description": "Where it goes in SOUL.md: `do` → 做什么, `dont` → 不做什么, `report` → 怎么汇报. Default `do`." }
+                },
+                "required": ["rule"]
             }),
         },
         ToolDef {
@@ -1579,6 +1594,7 @@ impl Tools {
             BOT_TICKET_GET => self.bot_ticket_get(args).await,
             BOT_PROJECT_LIST => self.bot_project_list().await,
             BOT_MEMORY_REMEMBER => self.bot_memory_remember(args).await,
+            BOT_RULE_REMEMBER => self.bot_rule_remember(args).await,
             // These two carry a whole delivery inside them, and this match's
             // future is already at the edge of the test harness's stack.
             BOT_TICKET_STEER => Box::pin(self.bot_ticket_steer(args)).await,
@@ -1759,6 +1775,12 @@ impl Tools {
                 }
             }
         }
+        if let Some(delivery) = reply.get_mut("delivery").and_then(Value::as_object_mut)
+            && delivery.contains_key("updatedAt")
+        {
+            let local = local_time(delivery.get("updatedAt"));
+            delivery.insert("updatedAt".to_string(), local);
+        }
         if let Some(events) = reply.get_mut("events").and_then(Value::as_array_mut) {
             for event in events {
                 if let Some(object) = event.as_object_mut() {
@@ -1926,6 +1948,20 @@ impl Tools {
             params["topic"] = json!(topic);
         }
         self.bot_call(nia_rpc::methods::BOT_MEMORY_REMEMBER, params)
+            .await
+    }
+
+    async fn bot_rule_remember(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let rule = args
+            .get("rule")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("rule is required"))?;
+        let mut params = json!({ "botId": bot_id, "text": rule });
+        if let Some(section) = args.get("section").and_then(Value::as_str) {
+            params["section"] = json!(section);
+        }
+        self.bot_call(nia_rpc::methods::BOT_RULE_REMEMBER, params)
             .await
     }
 
@@ -2263,8 +2299,8 @@ impl Tools {
             // large enough that inlining seven more bodies overflows the
             // test harness's thread stack.
             BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
-            | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_TICKET_STEER | BOT_TICKET_ANSWER
-            | BOT_HEARTBEAT_SUBMIT
+            | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_RULE_REMEMBER | BOT_TICKET_STEER
+            | BOT_TICKET_ANSWER | BOT_HEARTBEAT_SUBMIT
             | BOT_TASK_START | BOT_TASK_LIST | BOT_TASK_GET | BOT_TASK_CANCEL
                 if self.is_bot() =>
             {
@@ -4774,10 +4810,11 @@ mod tests {
         assert!(!desk.allows_external_pool_calls());
         assert!(desk.has(BOT_TICKET_CREATE));
         assert!(desk.has(BOT_MEMORY_REMEMBER));
+        assert!(desk.has(BOT_RULE_REMEMBER));
         assert!(desk.has(BOT_HEARTBEAT_SUBMIT));
         assert!(desk.has(BOT_TASK_START));
-        assert_eq!(desk.list_for_mcp(false).await.len(), 13);
-        assert_eq!(desk.list_for_mcp(true).await.len(), 13);
+        assert_eq!(desk.list_for_mcp(false).await.len(), 14);
+        assert_eq!(desk.list_for_mcp(true).await.len(), 14);
         for name in [
             "create_chat",
             "list_chats",

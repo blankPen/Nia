@@ -363,12 +363,18 @@ pub fn apply_delivery_event(
         actor: "delivery".into(),
         data: serde_json::json!({ "eventId": &event.event_id, "kind": &event.kind, "summary": &event.summary, "pullRequest": &event.pull_request, "source": &event.source }),
     })?;
+    let kind = event.kind.as_str();
+    let anomaly = matches!(
+        kind,
+        "conflict" | "ci_failed" | "review_changes_requested" | "pr_closed"
+    );
+    let action;
     if !ticket.status.is_closed() {
         let active_session =
             crate::bot::binder::worker_is_active(deps, &ticket)
                 || deps.bot.store().live_dispatch(&ticket.id)?.is_some();
         let auto_retry = matches!(
-            event.kind.as_str(),
+            kind,
             "ci_failed" | "review_changes_requested" | "conflict"
         );
         let delivery_complete = if ticket.completion_policy
@@ -378,10 +384,10 @@ pub fn apply_delivery_event(
         } else {
             record.can_complete()
         };
-        let closes = (event.kind == "pr_merged"
+        let closes = (kind == "pr_merged"
             && ticket.completion_policy
                 == nia_proto::bot::TicketCompletionPolicy::PullRequestMerged
-            || event.kind == "pr_created"
+            || kind == "pr_created"
                 && ticket.completion_policy
                     == nia_proto::bot::TicketCompletionPolicy::PullRequestCreated)
             && delivery_complete;
@@ -390,14 +396,30 @@ pub fn apply_delivery_event(
             // current attempt and let the scheduler continue in the same
             // worker. A worker that is still executing is never disturbed.
             let _ = crate::bot::dispatch::note_worker_failure(deps, &ticket.id, &event.summary);
+            action = format!(
+                "已自动在同一 worker 会话续作修复（第 {} 次）",
+                ticket.attempt.saturating_add(1)
+            );
         } else {
             // Delivery only updates evidence; the projection decides whether
             // the ticket closes, stays running (a new worker round is in
             // flight) or waits on a delivery gate (review / merge / CI).
             crate::bot::binder::sync_live(deps, &ticket.id, "delivery", "delivery-event");
+            action = if closes {
+                "Issue 已按完成策略关闭".into()
+            } else if auto_retry {
+                "worker 仍在运行，未重复派单".into()
+            } else {
+                "已记录交付状态".into()
+            };
         }
+    } else if anomaly {
+        action = "Issue 已关闭，引擎不会重开；可用 bot_ticket_steer 恢复该 Issue，或新开修复 Issue".into();
+    } else {
+        action = "已记录交付状态".into();
     }
     deps.bot.notify();
+    crate::bot::reporter::report_delivery_event(deps, &ticket, event, &action);
     Ok(())
 }
 

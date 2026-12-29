@@ -255,6 +255,10 @@ pub mod methods {
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
     pub const BOT_MEMORY_REMEMBER: &str = "BotMemoryRemember";
+    /// `{botId, text, section?}` → `{stored, section}`. Appends one standing
+    /// rule to `SOUL.md` (`do` / `dont` / `report`), the part of the Bot that
+    /// is read as instructions every turn; duplicates are not written twice.
+    pub const BOT_RULE_REMEMBER: &str = "BotRuleRemember";
     /// `{botId, candidateId, review: "accepted"|"rejected"|"archived"}`：
     /// 人工审核一条待确认记忆候选（accepted 会写入长期记忆）。
     pub const REVIEW_BOT_MEMORY: &str = "ReviewBotMemory";
@@ -1036,6 +1040,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::CREATE_BOT_TASK
             | methods::CANCEL_BOT_TASK
             | methods::BOT_MEMORY_REMEMBER
+            | methods::BOT_RULE_REMEMBER
             | methods::HEARTBEAT_SUBMIT
     )
 }

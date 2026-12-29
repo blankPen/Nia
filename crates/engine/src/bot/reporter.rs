@@ -248,6 +248,62 @@ pub fn report_failure(deps: &BotDeps, ticket_id: &str, worker_chat_id: &str, rea
     queue_channel_updates(deps, &ticket, &message, "ticket-failure");
 }
 
+/// Wake the Bot main chat when a ticket's PR delivery state changes
+/// (created, conflict, CI failure, review request, merged, closed…).
+///
+/// This is the missing link between the delivery watcher and the front desk:
+/// without it a conflict on a PR only sat in the ledger until someone asked,
+/// so the Bot could not act on it on its own. The notice stays short and
+/// carries the event, what the engine already did, the worker chat and the
+/// `bot_ticket_get` pointer; the Bot reads the ticket before deciding.
+pub fn report_delivery_event(
+    deps: &BotDeps,
+    ticket: &nia_proto::bot::Ticket,
+    event: &nia_bot::delivery::DeliveryEvent,
+    action: &str,
+) {
+    let Ok(Some(bot)) = deps.bot.store().bot(&ticket.bot_id) else { return; };
+    let message = compose_delivery_message(ticket, event, action);
+    if let Some(home_chat_id) = bot.home_chat_id {
+        if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
+            tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "reporter: cannot reach main chat for delivery event");
+        }
+    }
+    queue_channel_updates(deps, ticket, &message, "ticket-delivery");
+}
+
+/// Whether a delivery event needs the Bot's attention rather than a plain
+/// progress note.
+fn delivery_anomaly(kind: &str) -> bool {
+    matches!(kind, "conflict" | "ci_failed" | "review_changes_requested" | "pr_closed")
+}
+
+fn compose_delivery_message(
+    ticket: &nia_proto::bot::Ticket,
+    event: &nia_bot::delivery::DeliveryEvent,
+    action: &str,
+) -> String {
+    let label = if delivery_anomaly(&event.kind) { "[Issue 异常]" } else { "[Issue 交付]" };
+    let mut out = format!("{label} {} · {}\n", ticket.id, ticket.title);
+    let pull_request = event
+        .pull_request
+        .as_deref()
+        .or_else(|| ticket.result.as_ref().and_then(|result| result.pull_request.as_deref()));
+    match pull_request {
+        Some(pr) => out.push_str(&format!("PR {pr}：{}\n", event.summary.trim())),
+        None => out.push_str(&format!("{}\n", event.summary.trim())),
+    }
+    if !action.trim().is_empty() {
+        out.push_str(&format!("{}\n", action.trim().trim_end_matches('。')));
+    }
+    if let Some(chat) = ticket.worker_chat_id.as_deref() {
+        out.push_str(&format!("worker 会话 `{chat}`；"));
+    }
+    out.push_str(&format!("完整证据见 Issue：bot_ticket_get {}", ticket.id));
+    out
+}
+
+
 /// Tell the Bot main chat (and bound Channels) that a background task ended.
 /// The main chat wakes with a short summary and fetches the full result with
 /// `bot_task_get`; the background task is not a ticket and never touches the
@@ -804,6 +860,67 @@ mod tests {
         assert!(message.contains("worker 没有留下结论"), "{message}");
         assert!(message.contains("`chat_worker_1`"), "{message}");
         assert!(message.contains("bot_ticket_get NIA-12"), "{message}");
+    }
+
+    #[test]
+    fn a_delivery_event_wakes_the_bot_with_the_reason_and_what_was_done() {
+        let store = nia_bot::BotStore::open_in_memory().unwrap();
+        let ticket = store
+            .create_ticket(&nia_bot::NewTicket {
+                bot_id: "bot_1".into(),
+                title: "修复导出".into(),
+                branch_slug: String::new(),
+                brief: String::new(),
+                done_means: String::new(),
+                request: String::new(),
+                project: nia_proto::bot::ProjectBinding {
+                    space_id: "s".into(),
+                    alias: "repo".into(),
+                    base_branch: "main".into(),
+                    checkout: nia_proto::bot::CheckoutMode::Worktree,
+                    instructions: String::new(),
+                },
+                requester: None,
+                completion_policy: Default::default(),
+            })
+            .unwrap();
+        store.set_ticket_dispatch(&ticket.id, "chat_worker_1", None, 0).unwrap();
+        store
+            .record_result(
+                &ticket.id,
+                &TicketResult {
+                    pull_request: Some("https://example/pr/1".into()),
+                    ..Default::default()
+                },
+                "worker",
+            )
+            .unwrap();
+        let mut ticket = store.ticket(&ticket.id).unwrap().unwrap();
+        let event = nia_bot::delivery::DeliveryEvent {
+            event_id: "e1".into(),
+            ticket_id: ticket.id.clone(),
+            kind: "conflict".into(),
+            summary: "PR 存在合并冲突".into(),
+            pull_request: Some("https://example/pr/1".into()),
+            source: None,
+            received_at: chrono::Utc::now(),
+        };
+        let message = compose_delivery_message(&ticket, &event, "已自动在同一 worker 会话续作修复（第 1 次）");
+        assert!(message.starts_with("[Issue 异常] NIA-1 · 修复导出"), "{message}");
+        assert!(message.contains("PR https://example/pr/1：PR 存在合并冲突"), "{message}");
+        assert!(message.contains("已自动在同一 worker 会话续作修复"), "{message}");
+        assert!(message.contains("`chat_worker_1`"), "{message}");
+        assert!(message.contains("bot_ticket_get NIA-1"), "{message}");
+
+        let merged = nia_bot::delivery::DeliveryEvent { kind: "pr_merged".into(), summary: "PR 已合并".into(), ..event };
+        let notice = compose_delivery_message(&ticket, &merged, "已记录交付状态");
+        assert!(notice.starts_with("[Issue 交付]"), "{notice}");
+
+        // A closed ticket still gets a wake: that is exactly the PR that
+        // conflicted after the ticket was already marked done.
+        ticket.status = nia_proto::bot::TicketStatus::Done;
+        let closed = compose_delivery_message(&ticket, &merged, "");
+        assert!(closed.contains("bot_ticket_get NIA-1"), "{closed}");
     }
 
     #[test]

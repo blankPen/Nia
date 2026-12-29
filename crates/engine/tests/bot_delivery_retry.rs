@@ -298,14 +298,21 @@ async fn a_before_delivery_failure_continues_in_the_same_worker_and_closes() {
     // One failure was recorded before the continuation closed the ticket.
     assert_eq!(ticket["attempt"], 1, "{ticket}");
 
-    // Still exactly one worker chat: the retry reused the original one.
+    // Still exactly one worker chat: the retry reused the original one. The
+    // Bot's dedicated Channel session is not a worker.
+    let channel_chat = core
+        .bot
+        .store()
+        .channel_session_for_bot(&bot_id)
+        .unwrap()
+        .map(|session| session.chat_id);
     let workers: Vec<String> = core
         .workspace
         .read_chats()
         .unwrap()
         .into_iter()
         .map(|chat| chat.id)
-        .filter(|id| id != &home)
+        .filter(|id| id != &home && Some(id) != channel_chat.as_ref())
         .collect();
     assert_eq!(workers, vec![worker_chat.clone()], "a second worker chat was made");
     // Still exactly one worktree and one task branch.
