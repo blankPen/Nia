@@ -425,6 +425,7 @@ pub fn augment_error(
         ModelError::Http(message) => ModelError::Http(format!("{message}{suggestion}")),
         ModelError::Protocol(message) => ModelError::Protocol(format!("{message}{suggestion}")),
         ModelError::Config(message) => ModelError::Config(format!("{message}{suggestion}")),
+        ModelError::TruncatedToolCall { tools } => ModelError::TruncatedToolCall { tools },
     }
 }
 

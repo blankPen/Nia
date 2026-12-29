@@ -16,6 +16,15 @@ use crate::model::{
 };
 use crate::tools::{ToolCall, ToolRecord, bot_tools};
 
+/// 工具调用参数写到一半被截断（输出长度上限、流断开）时追加给模型的
+/// 纠偏提示。半截调用已丢弃、没有执行过；让它重新做完本轮请求，并把参数
+/// 写短一些，避免再次撞上同一个上限。
+const TRUNCATED_TOOL_PROMPT: &str = "[系统纠偏] 上一条回复在调用工具时被截断，工具参数没有写完，因此该工具调用没有执行。\
+请重新完成刚才的用户请求；调用工具时把参数写精简（不要把长段原文逐字抄进参数），必要时拆成多次较短的工具调用。";
+
+/// 一轮内因工具参数截断最多自动重试几次；仍截断就返回可恢复的错误。
+const MAX_TRUNCATED_RETRIES: u8 = 2;
+
 #[derive(Debug, Clone, Copy)]
 pub struct AgentLimits {
     pub max_rounds: u8,
@@ -27,7 +36,7 @@ impl Default for AgentLimits {
     fn default() -> Self {
         Self {
             max_rounds: 4,
-            max_tokens: 2048,
+            max_tokens: 8192,
             temperature: None,
         }
     }
@@ -176,6 +185,7 @@ impl Agent {
         let mut corrected = false;
         let mut tool_calls_so_far = 0usize;
         let mut rounds = 0u8;
+        let mut truncated_retries = 0u8;
 
         for round in 0..self.limits.max_rounds {
             rounds = round + 1;
@@ -189,6 +199,7 @@ impl Agent {
             let mut stream = self.model.stream(request).await?;
             let mut round_text = String::new();
             let mut calls: Vec<ToolCall> = Vec::new();
+            let mut truncated: Vec<String> = Vec::new();
             while let Some(event) = stream.next().await {
                 match event? {
                     StreamEvent::TextDelta(delta) => {
@@ -199,6 +210,13 @@ impl Agent {
                     StreamEvent::ToolCall { id, name, input } => {
                         calls.push(ToolCall { id, name, input });
                     }
+                    StreamEvent::ToolCallTruncated { name, .. } => {
+                        truncated.push(if name.trim().is_empty() {
+                            "未知工具".into()
+                        } else {
+                            name
+                        });
+                    }
                     StreamEvent::Usage(round_usage) => {
                         usage.add(round_usage);
                         emit(AgentEvent::Usage(round_usage));
@@ -207,22 +225,43 @@ impl Agent {
                 }
             }
 
+            let cut_off = !truncated.is_empty();
             let mut assistant_blocks = Vec::new();
             if !round_text.trim().is_empty() {
                 assistant_blocks.push(Block::Text(round_text.clone()));
                 reply = round_text.clone();
             }
-            for call in &calls {
-                assistant_blocks.push(Block::ToolUse {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    input: call.input.clone(),
-                });
+            // 有一个工具调用被截断，就丢掉这一轮的所有调用：半截参数不能
+            // 执行，也不该把残缺的 tool_use 写进历史。
+            if !cut_off {
+                for call in &calls {
+                    assistant_blocks.push(Block::ToolUse {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        input: call.input.clone(),
+                    });
+                }
             }
             if !assistant_blocks.is_empty() {
                 let assistant = Message::blocks(Role::Assistant, assistant_blocks);
                 messages.push(assistant.clone());
                 transcript.push(assistant);
+            }
+
+            if cut_off {
+                let tools = truncated.join("、");
+                if truncated_retries < MAX_TRUNCATED_RETRIES
+                    && round + 1 < self.limits.max_rounds
+                {
+                    truncated_retries += 1;
+                    let correction = Message::user(format!(
+                        "{TRUNCATED_TOOL_PROMPT}\n（被截断的工具：{tools}）"
+                    ));
+                    messages.push(correction.clone());
+                    transcript.push(correction);
+                    continue;
+                }
+                return Err(ModelError::TruncatedToolCall { tools });
             }
 
             if calls.is_empty() {
@@ -293,7 +332,7 @@ impl Agent {
 mod tests {
     use super::*;
     use crate::executor::ToolOutcome;
-    use crate::testing::{ScriptedModel, ScriptedTools, reply, tool_turn};
+    use crate::testing::{ScriptedModel, ScriptedTools, reply, tool_call, tool_turn};
     use serde_json::json;
 
     fn user_turn() -> TurnInput {
@@ -416,6 +455,99 @@ mod tests {
         let result = agent.run(user_turn(), None).await.unwrap();
         assert!(result.corrected);
         assert_eq!(result.rounds, 2);
+    }
+
+    fn truncated_tool_turn() -> Vec<StreamEvent> {
+        vec![
+            StreamEvent::ToolCallTruncated {
+                id: "call_cut".into(),
+                name: "bot_ticket_create".into(),
+                detail: "tool input ended mid-JSON: EOF while parsing a string".into(),
+            },
+            StreamEvent::Done {
+                stop_reason: Some("max_tokens".into()),
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn truncated_tool_arguments_are_discarded_and_retried_automatically() {
+        let scripted = Arc::new(ScriptedModel::new(vec![
+            truncated_tool_turn(),
+            tool_turn(
+                "",
+                "call_ok",
+                "bot_ticket_create",
+                json!({"title":"导出","request":"修一下导出失败，别提交","project":"nia"}),
+            ),
+            reply("已开单。"),
+        ]));
+        let model: Arc<dyn ChatModel> = scripted.clone();
+        let tools = Arc::new(ScriptedTools::echo());
+        let executor: Arc<dyn ToolExecutor> = tools.clone();
+        let agent = Agent::with_defaults(model, executor);
+        let result = agent.run(user_turn(), None).await.expect("自动重试后应成功");
+        assert_eq!(result.rounds, 3);
+        assert_eq!(result.reply, "已开单。");
+        // 半截调用没有执行，只有重试后的完整调用执行了一次。
+        let calls = tools.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1["request"], "修一下导出失败，别提交");
+        drop(calls);
+        // 第二次请求带着纠偏提示，且没有把残缺的 tool_use 写进历史。
+        let second = &scripted.requests()[1];
+        assert!(
+            second
+                .messages
+                .iter()
+                .any(|message| message.text().contains("被截断") && message.text().contains("bot_ticket_create")),
+            "{:?}",
+            second.messages
+        );
+        assert!(!second.messages.iter().any(|message| message.has_tool_use()));
+    }
+
+    #[tokio::test]
+    async fn truncated_calls_discard_valid_calls_from_the_same_round() {
+        let mut first = truncated_tool_turn();
+        first.insert(
+            0,
+            tool_call("call_ok", "bot_ticket_list", json!({})),
+        );
+        let scripted = Arc::new(ScriptedModel::new(vec![first, reply("好的。")]));
+        let model: Arc<dyn ChatModel> = scripted.clone();
+        let tools = Arc::new(ScriptedTools::echo());
+        let executor: Arc<dyn ToolExecutor> = tools.clone();
+        let agent = Agent::with_defaults(model, executor);
+        let result = agent.run(user_turn(), None).await.unwrap();
+        assert!(tools.calls.lock().unwrap().is_empty());
+        assert!(result.tool_calls.is_empty());
+        assert_eq!(scripted.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn still_truncated_returns_recoverable_error_without_protocol_noise() {
+        let scripted = Arc::new(ScriptedModel::new(vec![
+            truncated_tool_turn(),
+            truncated_tool_turn(),
+            truncated_tool_turn(),
+        ]));
+        let model: Arc<dyn ChatModel> = scripted.clone();
+        let tools = Arc::new(ScriptedTools::echo());
+        let executor: Arc<dyn ToolExecutor> = tools.clone();
+        let agent = Agent::with_defaults(model, executor);
+        let error = match agent.run(user_turn(), None).await {
+            Ok(_) => panic!("持续截断应报错"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(matches!(error, ModelError::TruncatedToolCall { .. }), "{message}");
+        assert!(message.contains("bot_ticket_create"), "{message}");
+        assert!(!message.contains("EOF while parsing"), "{message}");
+        assert!(!message.contains("model protocol error"), "{message}");
+        assert!(tools.calls.lock().unwrap().is_empty());
+        // 首次 + 两次自动重试 = 三次模型调用。
+        assert_eq!(scripted.requests().len(), 3);
     }
 
     #[tokio::test]

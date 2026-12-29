@@ -201,6 +201,13 @@ pub enum StreamEvent {
         name: String,
         input: Value,
     },
+    /// 工具调用的参数流被截断（输出达到长度上限、流中途结束等），拼不完整：
+    /// 这条调用不执行，由 Agent 决定重试或给出可恢复的提示。
+    ToolCallTruncated {
+        id: String,
+        name: String,
+        detail: String,
+    },
     Usage(Usage),
     Done {
         stop_reason: Option<String>,
@@ -215,6 +222,10 @@ pub enum ModelError {
     Status { status: u16, body: String },
     #[error("model protocol error: {0}")]
     Protocol(String),
+    /// 模型回复在工具调用参数中途被截断，重试后仍未恢复。不是协议损坏，
+    /// 而是可恢复的长度上限问题：调用方应提示用户重发或拆小请求。
+    #[error("上一条回复在调用工具时因输出长度上限被截断，参数没有写完，因此没有执行任何工具（{tools}）。请重试，或把请求拆小后再发。")]
+    TruncatedToolCall { tools: String },
     #[error("model is not configured: {0}")]
     Config(String),
 }
