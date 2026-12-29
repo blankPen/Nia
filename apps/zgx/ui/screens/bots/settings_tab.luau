@@ -1,17 +1,22 @@
 -- One Bot's own settings, in the right panel as a tab of its main chat's
 -- panel, in Orca's shape: the Bot's card at the top, then groups of rows
--- down one column (智能体 / 计划 / 事项 / 灵魂与记忆 / 访问权限 / 通知), each row
+-- down one column (智能体 / 计划 / 事项 / 提示词文件 / 访问权限 / 通知), each row
 -- a line with its icon at the left, its value at the right, a switch where
 -- the value is on or off, and "删掉这个 Bot…" at the bottom in red.
 --
 -- What a person can change here is little on purpose — the agent it thinks
--- with, how much it may do before it asks, how much it may run at once, its
--- persona, and taking it away. The persona it edits is its `SOUL.md`: the
--- edit lands on the file, and the next turn reads the file as it is then
--- (no session rebuilt). Taking a Bot away goes with its folder and its
--- ledger row; the tickets it made and the chats they ran in stay.
+-- with, how much it may do before it asks, how much it may run at once,
+-- and taking it away. Its prompt files (`HEARTBEAT.md`, `SOUL.md`, …) are
+-- not edited in this page: each row opens its file in the panel's files
+-- tab (the built-in file manager), edited and saved there like any other
+-- file, and the next turn reads the file as it is then (no session
+-- rebuilt). Taking a Bot away goes with its folder and its ledger row; the
+-- tickets it made and the chats they ran in stay.
 --
---   SettingsTab.view(bot_id)   the tab's page (a Node)
+--   SettingsTab.view(bot_id, open_file?)   the tab's page (a Node);
+--                                           `open_file(path)` opens a file
+--                                           of the Bot's folder in the
+--                                           panel's files tab
 --
 -- The two groups this phase has nothing behind (计划's patrol and memory
 -- upkeep, 通知) show their rows greyed with a word on why, so the shape
@@ -51,7 +56,6 @@ local paused = ui.state("bots_tab_paused", false)
 local automatic = ui.state("bots_tab_automatic", true)
 local memory_files = ui.state("bots_tab_memory_files", 0)
 local memory_lines = ui.state("bots_tab_memory_lines", 0)
-local editing_soul = ui.state("bots_tab_editing_soul", false)
 local saving = ui.state("bots_tab_saving", false)
 local removing = ui.state("bots_tab_removing", false)
 local confirm = ui.state("bots_tab_confirm", false)
@@ -150,7 +154,6 @@ function M.load(bot_id: string)
 			runtime_editor:set(false)
 			memory_files:set(0)
 			memory_lines:set(0)
-			editing_soul:set(false)
 			avatar:set("")
 			avatar_file:set("")
 			remote:set(false)
@@ -1314,68 +1317,51 @@ local function item_rows(): Node
 	})
 end
 
-local function soul_rows(): Node
-	return group(ui.t("bots.settings.group_soul"):get(), ui.column {
-		ds.Settings.Row {
-			icon = "pen",
-			label = ui.t("bots.settings.soul"):get(),
-			description = ui.t("bots.settings.soul_hint"):get(),
+-- The Bot's prompt files in its folder, each a row that opens the file in
+-- the panel's files tab (the built-in file manager) instead of editing it
+-- here: the file is edited and saved there, as any other file is. A file
+-- that isn't there opens on the viewer's "gone" notice, not an error, and
+-- is not created behind the person's back.
+local PROMPT_FILES: { { file: string, icon: any, hint: string, id: string } } = {
+	{ file = "HEARTBEAT.md", icon = "clock-circle", hint = "heartbeat_hint", id = "bots-open-heartbeat" },
+	{ file = "SOUL.md", icon = "pen", hint = "soul_hint", id = "bots-open-soul" },
+	{ file = "MEMORY.md", icon = "archive-minimalistic", hint = "memory_hint", id = "bots-open-memory" },
+	{ file = "AGENTS.md", icon = "document", hint = "agents_hint", id = "bots-open-agents" },
+	{ file = "worker.md", icon = "checklist", hint = "worker_hint", id = "bots-open-worker" },
+}
+
+local function soul_rows(open_file: ((path: string) -> ())?): Node
+	local function prompt_row(file: string, icon: any, hint: string, id: string, extra: string?): Node
+		local description = ui.t("bots.settings." .. hint):get()
+		if extra and extra ~= "" then
+			description = description .. " · " .. extra
+		end
+		return ds.Settings.Row {
+			icon = icon,
+			label = file,
+			description = description,
 			control = ds.Button {
-				ui.t("bots.settings.soul_edit"):get(),
+				id = id,
+				ui.t("bots.settings.open_file"):get(),
 				tone = "ghost",
 				size = "sm",
 				disabled = remote,
 				on_click = function()
-					editing_soul:set(not editing_soul:get())
+					if open_file then
+						open_file(file)
+					end
 				end,
 			},
-		},
-		ds.Reveal {
-			open = editing_soul,
-			ds.Surface {
-			kind = "sunken",
-			w_full = true,
-			ui.column {
-				w_full = true,
-				gap = "$space.2",
-				p = "$space.3",
-				ds.TextArea {
-					value = soul,
-					label = ui.t("bots.settings.soul"):get(),
-					w_full = true,
-					rows = 8,
-					placeholder = ui.t("bots.settings.soul_hint"):get(),
-					on_submit = function()
-						save()
-					end,
-				},
-				ui.row {
-					w_full = true,
-					gap = "$space.2",
-					justify = "end",
-					ds.Button {
-						ui.t("bots.settings.save"):get(),
-						tone = "primary",
-						size = "sm",
-						busy = saving,
-						on_click = function()
-							save()
-						end,
-					},
-				},
-			},
-			},
-		},
-		ds.Settings.Row {
-			icon = "archive-minimalistic",
-			label = ui.t("bots.settings.memory"):get(),
-			description = ui.t("bots.settings.memory_hint"):get(),
-			control = said(ui.t("bots.settings.memory_count", {
-				lines = memory_lines:get(),
-				files = memory_files:get(),
-			}):get()),
-		},
-	})
+		}
+	end
+	local rows: { any } = {}
+	for _, spec in PROMPT_FILES do
+		local extra = if spec.file == "MEMORY.md"
+			then ui.t("bots.settings.memory_count", { lines = memory_lines:get(), files = memory_files:get() }):get()
+			else nil
+		table.insert(rows, prompt_row(spec.file, spec.icon, spec.hint, spec.id, extra))
+	end
+	return group(ui.t("bots.settings.group_soul"):get(), ui.column(rows))
 end
 
 local function access_rows(): Node
@@ -1431,7 +1417,7 @@ local function remove_row(): Node
 end
 
 -- The tab's page, for the Bot whose main chat's panel shows it.
-function M.view(bot_id: string): Node
+function M.view(bot_id: string, open_file: ((path: string) -> ())?): Node
 	M.load(bot_id)
 	return ui.column {
 		w_full = true,
@@ -1454,7 +1440,7 @@ function M.view(bot_id: string): Node
 				avatar_rows(),
 				agent_rows(),
 				item_rows(),
-				soul_rows(),
+				soul_rows(open_file),
 				access_rows(),
 				channel_rows(),
 				remove_row(),

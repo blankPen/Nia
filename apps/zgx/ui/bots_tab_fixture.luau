@@ -16,6 +16,10 @@ local saved_projects = ui.state("fixture_saved_projects", {
 	},
 })
 local saved_channels = ui.state("fixture_saved_channels", {})
+local saved_soul = ui.state("fixture_saved_soul", "")
+-- (The prompt file the page asked to open, as the panel's files tab would
+-- take it.)
+local opened_file = ui.state("fixture_opened_file", "")
 local fixture_projects = {
 	{
 		spaceId = "space_01",
@@ -126,6 +130,9 @@ bots.call = function(method: string, params: any?): any
 		if params.projects ~= nil then
 			saved_projects:set(params.projects)
 		end
+		if params.soul ~= nil then
+			saved_soul:set(params.soul)
+		end
 		return {
 			after = function(_self: any, ok: (any) -> ())
 				ok({})
@@ -164,5 +171,7 @@ bots.now:set({
 })
 
 return ui.component(function(): Node
-	return require("@app/screens/bots/settings_tab").view("bot_01")
+	return require("@app/screens/bots/settings_tab").view("bot_01", function(path: string)
+		opened_file:set(path)
+	end)
 end)({})

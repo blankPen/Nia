@@ -17,7 +17,7 @@ test("bots: the groups run down one column", function()
 	expect(tree).to_contain("Agent")
 	expect(tree).to_contain("Channels & notifications")
 	expect(tree).to_contain("Items")
-	expect(tree).to_contain("Soul & memory")
+	expect(tree).to_contain("Prompt files")
 	expect(tree).to_contain("Access")
 	expect(tree).to_contain("Automatic execution")
 end)
@@ -77,7 +77,7 @@ end)
 
 test("bots: a channel can be configured from settings", function()
 	local app = mount("bots_tab_fixture.luau")
-	app:resize(1200, 1400)
+	app:resize(1200, 2200)
 	app:frames(30)
 	app:click('role:button "Add channel"')
 	app:frames(10)
@@ -157,7 +157,7 @@ test("bots: at its least width the card and its rows hold", function()
 		{ 'button "Agent"', 'text "Agent"', 430 },
 		{ 'button "Permission"', 'text "Permission"', 300 },
 		{ 'button "Tickets at once"', 'text "Tickets at once"', 500 },
-		{ 'button "Open tickets kept"', 'text "Open tickets kept"', 560 },
+		{ 'button "Switch-chat prompt at"', 'text "Switch-chat prompt at"', 560 },
 	} do
 		local control_x, control_y, control_w, _ = place(app, row[1], row[3])
 		local _, said_y, _, said_h = place(app, row[2], row[3])
@@ -166,15 +166,60 @@ test("bots: at its least width the card and its rows hold", function()
 		expect(control_x + control_w <= 344).to_be(true)
 	end
 
-	-- (The soul editor sits inside the panel with air on every side.)
+	-- (Each prompt file's button sits inside the panel, on its file's row.)
 	app:scroll("#bots-settings-scroll", 460)
 	app:frames(5)
-	app:click('role:button "Edit"')
+	for _, row in ipairs {
+		{ "#bots-open-heartbeat", '"HEARTBEAT.md"' },
+		{ "#bots-open-soul", '"SOUL.md"' },
+	} do
+		local control_x, _, control_w, _ = place(app, row[1], 0)
+		expect(control_x >= 24 and control_x + control_w <= 344).to_be(true)
+	end
+	-- (No markdown editor lives in the settings page any more.)
+	expect(app:has("textbox")).to_be(false)
+end)
+
+-- The prompt files are not edited in the settings page: each row's button
+-- opens its file in the panel's file manager (the files tab), which shows
+-- and saves it; the read and write of SOUL.md go on as before.
+
+test("bots: each prompt file's button opens it in the file manager", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 2200)
+	app:frames(30)
+	local tree = app:tree()
+	for _, name in ipairs { "HEARTBEAT.md", "SOUL.md", "MEMORY.md", "AGENTS.md", "worker.md" } do
+		expect(tree).to_contain(name)
+	end
+	-- (No editor inside the page: the files tab edits the file.)
+	expect(app:has("textbox")).to_be(false)
+	for _, pair in ipairs {
+		{ "#bots-open-heartbeat", "HEARTBEAT.md" },
+		{ "#bots-open-soul", "SOUL.md" },
+		{ "#bots-open-memory", "MEMORY.md" },
+		{ "#bots-open-agents", "AGENTS.md" },
+		{ "#bots-open-worker", "worker.md" },
+	} do
+		app:click(pair[1])
+		app:frames(5)
+		expect(app:state("fixture_opened_file")).to_be(pair[2])
+	end
+	expect(app:error()).to_be_nil()
+end)
+
+-- SOUL.md's read and write are untouched: the page still sends the text
+-- GetBot gave it when saving anything else.
+
+test("bots: saving sends SOUL.md as GetBot gave it", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 2200)
+	app:frames(30)
+	app:click('role:button "Agent"')
 	app:frames(10)
-	local box_x, box_y, box_w, box_h = place(app, "textbox", 0)
-	expect(box_x >= 24).to_be(true)
-	expect(box_x + box_w <= 336).to_be(true)
-	expect(box_y > 0 and box_h >= 120).to_be(true)
+	app:click("#select-option-2")
+	app:frames(10)
+	expect(app:state("fixture_saved_soul")).to_be("Keeps the relay's tests green.")
 end)
 
 -- The line under a row's name has the room the control beside it leaves: it
@@ -188,7 +233,7 @@ test("bots: a row's line under its name keeps out of its control's way", functio
 
 	for _, row in ipairs {
 		{ 'button "Tickets at once"', "How many tickets it may run together", 500 },
-		{ 'button "Open tickets kept"', "How many tickets may sit open", 560 },
+		{ 'button "Switch-chat prompt at"', "When the main chat uses this share of its context", 560 },
 	} do
 		local control_x = place(app, row[1], row[3])
 		local said_x, _, said_w, said_h = place(app, row[2], row[3])
