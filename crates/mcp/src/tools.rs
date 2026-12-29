@@ -4774,8 +4774,10 @@ mod tests {
         assert!(!desk.allows_external_pool_calls());
         assert!(desk.has(BOT_TICKET_CREATE));
         assert!(desk.has(BOT_MEMORY_REMEMBER));
-        assert_eq!(desk.list_for_mcp(false).await.len(), 8);
-        assert_eq!(desk.list_for_mcp(true).await.len(), 8);
+        assert!(desk.has(BOT_HEARTBEAT_SUBMIT));
+        assert!(desk.has(BOT_TASK_START));
+        assert_eq!(desk.list_for_mcp(false).await.len(), 13);
+        assert_eq!(desk.list_for_mcp(true).await.len(), 13);
         for name in [
             "create_chat",
             "list_chats",
