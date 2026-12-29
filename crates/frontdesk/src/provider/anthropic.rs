@@ -276,21 +276,7 @@ impl AnthropicParser {
             "content_block_stop" => {
                 let index = data.get("index").and_then(Value::as_u64).unwrap_or(0);
                 if let Some(call) = self.calls.remove(&index) {
-                    let input = if call.args.trim().is_empty() {
-                        json!({})
-                    } else {
-                        serde_json::from_str(&call.args).map_err(|error| {
-                            ModelError::Protocol(format!(
-                                "tool {} input is not JSON: {error}",
-                                call.name
-                            ))
-                        })?
-                    };
-                    out.push(StreamEvent::ToolCall {
-                        id: call.id,
-                        name: call.name,
-                        input,
-                    });
+                    out.push(decode_call(call, "tool input ended mid-JSON"));
                 }
             }
             "message_delta" => {
@@ -319,13 +305,20 @@ impl AnthropicParser {
         Ok(out)
     }
 
-    /// 流结束时补齐 Usage / Done；重复调用不会重复发射。
+    /// 流结束时补齐 Usage / Done；重复调用不会重复发射。没有等到
+    /// `content_block_stop` 的工具块（流被掐断、输出到长度上限）也在这里
+    /// 结算：参数完整就正常发出，否则标成截断交给 Agent 重试。
     pub fn finish(&mut self) -> Vec<StreamEvent> {
         let mut out = Vec::new();
         if self.finished {
             return out;
         }
         self.finished = true;
+        for (_, call) in std::mem::take(&mut self.calls) {
+            if !call.name.is_empty() || !call.args.trim().is_empty() {
+                out.push(decode_call(call, "stream ended before the tool call finished"));
+            }
+        }
         if !self.usage.is_empty() {
             out.push(StreamEvent::Usage(self.usage));
         }
@@ -333,6 +326,31 @@ impl AnthropicParser {
             stop_reason: self.stop_reason.clone(),
         });
         out
+    }
+}
+
+/// 解析一条工具调用的参数。参数拼不完整（输出被 max_tokens 截断、流中途
+/// 断开）不是协议错误：发成 [`StreamEvent::ToolCallTruncated`]，由 Agent
+/// 丢弃这条半截调用并自动重试，而不是把整轮打成失败。
+fn decode_call(call: PendingCall, detail: &str) -> StreamEvent {
+    if call.args.trim().is_empty() {
+        return StreamEvent::ToolCall {
+            id: call.id,
+            name: call.name,
+            input: json!({}),
+        };
+    }
+    match serde_json::from_str(&call.args) {
+        Ok(input) => StreamEvent::ToolCall {
+            id: call.id,
+            name: call.name,
+            input,
+        },
+        Err(error) => StreamEvent::ToolCallTruncated {
+            id: call.id,
+            name: call.name,
+            detail: format!("{detail}: {error}"),
+        },
     }
 }
 
@@ -560,6 +578,70 @@ mod tests {
             ]
         );
         assert!(parser.finish().is_empty());
+    }
+
+    #[test]
+    fn tool_input_truncated_at_max_tokens_becomes_truncated_event() {
+        let sse = concat!(
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_7\",\"name\":\"bot_ticket_create\",\"input\":{}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"title\\\":\\\"修导出\\\",\\\"brief\\\":\\\"写到一半\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":2048}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let mut decoder = SseDecoder::default();
+        let mut parser = AnthropicParser::default();
+        let mut events = Vec::new();
+        for event in decoder.push_bytes(sse.as_bytes()) {
+            events.extend(parser.push_event(&event).expect("截断不该是协议错误"));
+        }
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                StreamEvent::ToolCallTruncated { id, name, .. }
+                    if id == "toolu_7" && name == "bot_ticket_create"
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::ToolCall { .. })),
+            "半截参数不能当成工具调用发出：{events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            StreamEvent::Done { stop_reason } if stop_reason.as_deref() == Some("max_tokens")
+        )));
+    }
+
+    #[test]
+    fn stream_cut_before_block_stop_still_reports_truncated_call() {
+        let mut parser = AnthropicParser::default();
+        let start = SseEvent {
+            event: Some("content_block_start".into()),
+            data: json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_8","name":"bot_ticket_create","input":{}}}).to_string(),
+        };
+        let delta = SseEvent {
+            event: Some("content_block_delta".into()),
+            data: json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"title\":\"半截"}}).to_string(),
+        };
+        assert!(parser.push_event(&start).unwrap().is_empty());
+        assert!(parser.push_event(&delta).unwrap().is_empty());
+        // 流在 content_block_stop 之前结束（连接断开 / 上游掐断）。
+        let events = parser.finish();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                StreamEvent::ToolCallTruncated { name, .. } if name == "bot_ticket_create"
+            )),
+            "{events:?}"
+        );
     }
 
     #[test]

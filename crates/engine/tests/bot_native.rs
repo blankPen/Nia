@@ -1004,6 +1004,35 @@ fn tool_use_reply() -> MockReply {
     }
 }
 
+/// 前台模型在每次请求前先对一遍供应商的在线模型目录（`GET /v1/models`）。
+fn models_catalog_reply() -> MockReply {
+    MockReply {
+        status: 200,
+        reason: "OK",
+        content_type: "application/json",
+        body: json!({"data":[{"id":"claude-native-test"}],"has_more":false}).to_string(),
+    }
+}
+
+/// tool_use 的参数 JSON 写到一半就撞上 max_tokens：与线上那起
+/// 「input is not JSON: EOF while parsing a string」是同一种流。
+fn truncated_tool_use_reply() -> MockReply {
+    let body = sse(&[
+        json!({"type":"message_start","message":{"usage":{"input_tokens":230,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_cut","name":"bot_ticket_create","input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"title\":\"修导出失败\",\"brief\":\"写到一半"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":2048}}),
+        json!({"type":"message_stop"}),
+    ]);
+    MockReply {
+        status: 200,
+        reason: "OK",
+        content_type: "text/event-stream",
+        body,
+    }
+}
+
 fn plain_reply(text: &str) -> MockReply {
     let body = sse(&[
         json!({"type":"message_start","message":{"usage":{"input_tokens":230,"output_tokens":1}}}),
@@ -1224,7 +1253,93 @@ async fn native_frontdesk_drives_real_chat_session_end_to_end() {
     core.shutdown().await;
 }
 
-/// 用户带图片附件的主会话回合：上传落地后的本地路径进入请求，图片被转成
+/// 工具参数被截断：自动重试两次仍截断，就给出一次可恢复的提示 —— 不再是
+/// 「input is not JSON: EOF」的协议错误，也不该在会话里显示两遍。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn truncated_tool_arguments_retry_then_fail_once_with_recoverable_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    core.sessions.set_no_ipc_port();
+    let chat = "chat_native_truncated";
+    create_chat(&core, chat).await;
+    // 先对齐一次在线模型目录，随后是首次请求 + 两次自动重试。
+    let server = mock_server(vec![
+        models_catalog_reply(),
+        truncated_tool_use_reply(),
+        truncated_tool_use_reply(),
+        truncated_tool_use_reply(),
+    ]);
+    let bot = make_native_bot(
+        &core,
+        chat,
+        "claude-native-test",
+        Some(server.base_url.clone()),
+        Some("native_slot_cut".into()),
+        NativeProvider::Anthropic,
+    );
+    save_credential(&core.bot, "native_slot_cut", "sk-cut-secret").unwrap();
+
+    core.doc_host
+        .queue_message(chat, "修一下导出失败，别提交", Vec::new())
+        .expect("queue message");
+
+    wait_for(
+        || {
+            entries(&core, chat).iter().any(|entry| {
+                entry.role == MessageRole::Assistant
+                    && entry
+                        .parts
+                        .iter()
+                        .any(|part| matches!(part, MessagePart::Error { .. }))
+            })
+        },
+        "recoverable error part",
+    )
+    .await;
+    wait_for(
+        || {
+            core.sessions
+                .session_status(chat)
+                .is_some_and(|session| session.status != SessionStatus::Working)
+        },
+        "turn to settle",
+    )
+    .await;
+
+    // 半截调用不能开单。
+    let tickets = core.bot.store().tickets(&bot.id, None).unwrap();
+    assert!(tickets.is_empty(), "{tickets:?}");
+
+    let rows = entries(&core, chat);
+    let errors: Vec<&str> = rows
+        .iter()
+        .flat_map(|entry| entry.parts.iter())
+        .filter_map(|part| match part {
+            MessagePart::Error { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 1, "同一条错误只显示一次: {}", chat_debug(&core, chat));
+    assert!(errors[0].contains("bot_ticket_create"), "{}", errors[0]);
+    assert!(errors[0].contains("截断"), "{}", errors[0]);
+    assert!(!errors[0].contains("input is not JSON"), "{}", errors[0]);
+    assert!(!errors[0].contains("model protocol error"), "{}", errors[0]);
+
+    // 首次 + 两次自动重试，重试请求带上了纠偏提示。
+    let requests = server.requests.lock().unwrap().clone();
+    let turns: Vec<&String> = requests
+        .iter()
+        .filter(|request| request.starts_with("POST /v1/messages"))
+        .collect();
+    assert_eq!(turns.len(), 3, "{requests:?}");
+    assert!(!turns[0].contains("系统纠偏"));
+    assert!(turns[1].contains("系统纠偏"), "{}", turns[1]);
+    assert!(turns[2].contains("系统纠偏"), "{}", turns[2]);
+
+    core.shutdown().await;
+}
+
+// 用户带图片附件的主会话回合：上传落地后的本地路径进入请求，图片被转成
 /// Anthropic 的 base64 image 内容块随用户消息发出，而不是只剩文件名占位。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_frontdesk_inlines_uploaded_image_attachment_for_the_model() {

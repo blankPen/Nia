@@ -268,6 +268,9 @@ impl OpenAiParser {
         Ok(out)
     }
 
+    /// 把攒齐的工具调用发出去。参数拼不完整（`finish_reason: "length"` 截断、
+    /// 流中途断开）不是协议错误：发成 [`StreamEvent::ToolCallTruncated`]，
+    /// 由 Agent 丢弃并自动重试，不把整轮打成失败。
     fn flush_calls(&mut self) -> Result<Vec<StreamEvent>, ModelError> {
         let calls = std::mem::take(&mut self.calls);
         let mut out = Vec::new();
@@ -275,21 +278,26 @@ impl OpenAiParser {
             if call.name.is_empty() {
                 continue;
             }
-            let input = if call.args.trim().is_empty() {
-                json!({})
-            } else {
-                serde_json::from_str(&call.args).map_err(|error| {
-                    ModelError::Protocol(format!(
-                        "tool {} arguments are not JSON: {error}",
-                        call.name
-                    ))
-                })?
-            };
-            out.push(StreamEvent::ToolCall {
-                id: call.id,
-                name: call.name,
-                input,
-            });
+            if call.args.trim().is_empty() {
+                out.push(StreamEvent::ToolCall {
+                    id: call.id,
+                    name: call.name,
+                    input: json!({}),
+                });
+                continue;
+            }
+            match serde_json::from_str(&call.args) {
+                Ok(input) => out.push(StreamEvent::ToolCall {
+                    id: call.id,
+                    name: call.name,
+                    input,
+                }),
+                Err(error) => out.push(StreamEvent::ToolCallTruncated {
+                    id: call.id,
+                    name: call.name,
+                    detail: format!("tool arguments ended mid-JSON: {error}"),
+                }),
+            }
         }
         Ok(out)
     }
@@ -538,14 +546,22 @@ mod tests {
     }
 
     #[test]
-    fn malformed_tool_arguments_surface_as_protocol_error() {
+    fn truncated_tool_arguments_surface_as_truncated_not_protocol_error() {
         let mut parser = OpenAiParser::default();
-        let chunk = "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"x\",\"arguments\":\"{oops\"}}]}}]}";
+        let chunk = "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"bot_ticket_create\",\"arguments\":\"{\\\"brief\\\":\\\"写了一半\"}}]}}]}";
         let _ = parser.push_data(chunk).unwrap();
-        let error = parser
-            .push_data("{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}")
-            .unwrap_err();
-        assert!(error.to_string().contains("arguments are not JSON"), "{error}");
+        // finish_reason=length：输出到长度上限，参数 JSON 没写完。
+        let events = parser
+            .push_data("{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}")
+            .expect("截断不是协议错误");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [StreamEvent::ToolCallTruncated { id, name, detail }]
+                    if id == "c" && name == "bot_ticket_create" && detail.contains("mid-JSON")
+            ),
+            "{events:?}"
+        );
         assert!(parser.calls.is_empty());
     }
 }

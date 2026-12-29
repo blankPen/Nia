@@ -797,7 +797,11 @@ impl NativeFrontDesk {
         };
         let limits = AgentLimits {
             max_rounds: input.max_rounds.unwrap_or_else(|| self.max_rounds()),
-            max_tokens: 2048,
+            // 前台开单要写 brief / request / doneMeans，2048 的输出上限会把
+            // 长参数的 tool_use JSON 从中间截断（model protocol error:
+            // input is not JSON: EOF）。给足余量；真被截断时 frontdesk 的
+            // Agent 会丢弃半截调用并自动重试。
+            max_tokens: 8192,
             temperature: None,
         };
         let agent = Agent::new(model.clone(), self.toolbox(), limits);
@@ -1798,9 +1802,8 @@ impl Harness for NativeHarness {
                         elapsed_ms = total_ms,
                         "bot.turn_error"
                     );
-                    let _ = tx.send(ProtoAgentEvent::Error {
-                        message: message.clone(),
-                    });
+                    // 失败只报一次：Done 里的 error 会被折叠成错误块；再单独
+                    // 发一条 Error 会让同一句错误在会话里显示两遍。
                     let _ = tx.send(ProtoAgentEvent::Done {
                         status: DoneStatus::Errored,
                         result: None,
