@@ -5151,7 +5151,14 @@ impl RpcService for EngineRpc {
                 let events = store
                     .events(&ticket_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ticket": ticket, "events": events }))
+                let delivery = store
+                    .delivery_record(&ticket_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "ticket": ticket,
+                    "events": events,
+                    "delivery": delivery,
+                }))
             }
             methods::CREATE_TICKET => {
                 let deps = self.bot_deps()?;
@@ -5382,6 +5389,36 @@ impl RpcService for EngineRpc {
                         .map_err(|error| RpcError::Failed(error.to_string()))?,
                 };
                 RpcReply::value(&serde_json::json!({ "stored": stored }))
+            }
+            methods::BOT_RULE_REMEMBER => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let bot = deps
+                    .bot
+                    .store()
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                let text = bot_str(&params, "text")?;
+                let section = params
+                    .get("section")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("do");
+                let files = nia_bot::BotFiles::new(deps.bot.folder(&bot.folder));
+                let stored = files
+                    .remember_rule(section, &text)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                if stored {
+                    files.append_history(&nia_bot::HistoryEntry {
+                        at: chrono::Utc::now(),
+                        by: "tool".into(),
+                        op: "rule".into(),
+                        line: text.trim().to_string(),
+                        topic: None,
+                    });
+                }
+                RpcReply::value(&serde_json::json!({ "stored": stored, "section": section }))
             }
             methods::UPSERT_BOT_CHANNEL => {
                 let deps = self.bot_deps()?;

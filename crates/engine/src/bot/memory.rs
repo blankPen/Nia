@@ -4,35 +4,6 @@ use chrono::Utc;
 
 use super::BotDeps;
 
-/// Extract a small, low-risk durable fact from a completed worker result.
-/// Volatile identifiers and progress text are deliberately excluded.
-pub fn propose_from_result(
-    deps: &BotDeps,
-    ticket: &nia_proto::bot::Ticket,
-    result: &nia_proto::bot::TicketResult,
-) {
-    for check in result.checks.iter().take(8) {
-        let fact = format!("项目验证命令通过：{}", check.trim());
-        if fact.len() > 500 { continue; }
-        let candidate = nia_bot::MemoryCandidate {
-            id: format!("mem_{}", uuid::Uuid::new_v4()),
-            bot_id: ticket.bot_id.clone(),
-            source_ticket: Some(ticket.id.clone()),
-            kind: nia_bot::MemoryKind::Verification,
-            fact,
-            evidence: vec![format!("ticket:{}", ticket.id)],
-            confidence: 0.92,
-            sensitive: false,
-            review: nia_bot::MemoryReview::Pending,
-            created_at: chrono::Utc::now(),
-        };
-        let Ok(inserted) = deps.bot.store().add_memory_candidate(&candidate) else { continue; };
-        if inserted && candidate.may_auto_accept() {
-            let _ = accept_candidate(deps, &candidate, None);
-        }
-    }
-}
-
 pub fn accept_candidate(deps: &BotDeps, candidate: &nia_bot::MemoryCandidate, topic: Option<&str>) -> Result<bool, crate::EngineError> {
     let Some(stored) = deps.bot.store().memory_candidate(&candidate.id)? else { return Ok(false); };
     if stored.bot_id != candidate.bot_id || stored.review != nia_bot::MemoryReview::Pending { return Ok(false); }

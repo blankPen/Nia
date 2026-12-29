@@ -46,6 +46,10 @@ pub enum FileError {
     MemoryLineTooLong,
     #[error("a memory line can't be empty")]
     EmptyMemoryLine,
+    #[error("a rule is at most {MAX_MEMORY_LINE_CHARS} characters and one line")]
+    RuleInvalid,
+    #[error("unknown rule section: {0} (use do, dont or report)")]
+    UnknownRuleSection(String),
 }
 
 pub type Result<T> = std::result::Result<T, FileError>;
@@ -305,16 +309,23 @@ impl BotFiles {
             }
             if path.exists() {
                 // `AGENTS.md` is regenerated so its file table stays current.
-                // Otherwise refresh only the exact, unedited pre-frontdesk
-                // skill; `worker.md` and customized skills are left alone.
+                // `worker.md` and the skill are refreshed only while they are
+                // byte-for-byte one of the shipped versions; a Bot that
+                // customized its manual keeps it.
                 use sha2::{Digest, Sha256};
-                const OLD_GUIDE: &str =
-                    "38115f6747bb8bc7e82ce4925c055ff87613c5b407261711f071d9f27eb3bd38";
-                let is_old_skill = (path == self.skill_path()
-                    || path == self.claude_skill_path())
-                    && std::fs::read(&path)
-                        .is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == OLD_GUIDE);
-                if path != self.agent_guide_path() && !is_old_skill {
+                const SHIPPED_GUIDES: [&str; 3] = [
+                    "38115f6747bb8bc7e82ce4925c055ff87613c5b407261711f071d9f27eb3bd38",
+                    "f796fedae648d932965cd809dbe7acfcf0da23bce876dc699268ba7d07d0683b",
+                    "50131eea81d53b3ae51bcd6bb0c3dce7ad4a832cfa09cb8e821c84ebbbeea98b",
+                ];
+                let is_shipped = (path == self.skill_path()
+                    || path == self.claude_skill_path()
+                    || path == self.worker_guide_path())
+                    && std::fs::read(&path).is_ok_and(|bytes| {
+                        let digest = format!("{:x}", Sha256::digest(bytes));
+                        SHIPPED_GUIDES.contains(&digest.as_str())
+                    });
+                if path != self.agent_guide_path() && !is_shipped {
                     continue;
                 }
             }
@@ -402,6 +413,62 @@ impl BotFiles {
         let markdown = MemoryLine { text: text.to_string(), ..line }.to_markdown();
         let out = insert_at_top(&raw, &markdown);
         self.write_atomic(&self.memory_path(), out.as_bytes())?;
+        Ok(true)
+    }
+
+    /// Add one standing rule to `SOUL.md`, the part of the Bot that is read
+    /// as instructions every turn. A user's correction belongs here, not
+    /// only in `MEMORY.md` (which is data-only background and cannot act as
+    /// an instruction).
+    ///
+    /// `section` is `do` (`## 做什么`), `dont` (`## 不做什么`) or `report`
+    /// (`## 怎么汇报`). The rule is appended to the end of that section as a
+    /// bullet; the same bullet already present is a no-op. A missing section
+    /// is added at the end of the file.
+    pub fn remember_rule(&self, section: &str, text: &str) -> Result<bool> {
+        let heading = match section.trim() {
+            "do" | "做什么" => "## 做什么",
+            "dont" | "不做什么" => "## 不做什么",
+            "report" | "怎么汇报" => "## 怎么汇报",
+            other => return Err(FileError::UnknownRuleSection(other.to_string())),
+        };
+        let rule = text.trim();
+        if rule.is_empty() || rule.contains('\n') || rule.chars().count() > MAX_MEMORY_LINE_CHARS {
+            return Err(FileError::RuleInvalid);
+        }
+        let bullet = format!("- {rule}");
+        let soul = self.read_soul().unwrap_or_default();
+        let mut lines: Vec<String> = soul.lines().map(str::to_owned).collect();
+        if lines.iter().any(|line| line.trim() == bullet) {
+            return Ok(false);
+        }
+        let Some(head) = lines.iter().position(|line| line.trim() == heading) else {
+            if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(heading.to_string());
+            lines.push(bullet);
+            let mut out = lines.join("\n");
+            out.push('\n');
+            self.write_atomic(&self.soul_path(), out.as_bytes())?;
+            return Ok(true);
+        };
+        let end = lines[head + 1..]
+            .iter()
+            .position(|line| line.trim_start().starts_with("## "))
+            .map(|offset| head + 1 + offset)
+            .unwrap_or(lines.len());
+        // Insert after the section's last non-empty line so the bullet stays
+        // inside this section instead of sliding past a following heading.
+        let insert_at = (head + 1..end)
+            .rev()
+            .find(|&index| !lines[index].trim().is_empty())
+            .map(|index| index + 1)
+            .unwrap_or(head + 1);
+        lines.insert(insert_at, bullet);
+        let mut out = lines.join("\n");
+        out.push('\n');
+        self.write_atomic(&self.soul_path(), out.as_bytes())?;
         Ok(true)
     }
 
@@ -878,6 +945,37 @@ mod tests {
         assert!(!files.root().exists());
         // Removing again is fine.
         files.remove().unwrap();
+    }
+
+    #[test]
+    fn a_rule_lands_inside_its_soul_section_and_is_deduped() {
+        let (_dir, files) = scratch();
+        assert!(files.remember_rule("dont", "PR 有冲突时自动派 worker 解决，不等用户开口").unwrap());
+        assert!(!files.remember_rule("dont", "PR 有冲突时自动派 worker 解决，不等用户开口").unwrap());
+        let soul = files.read_soul().unwrap();
+        let dont = soul.find("## 不做什么").unwrap();
+        let report = soul.find("## 怎么汇报").unwrap();
+        let rule = soul.find("PR 有冲突时自动派 worker 解决").unwrap();
+        assert!(dont < rule && rule < report, "{soul}");
+        assert!(soul.contains("- 不替人批准权限请求\n- PR 有冲突时自动派 worker 解决"), "{soul}");
+    }
+
+    #[test]
+    fn a_rule_adds_a_missing_section_and_rejects_bad_input() {
+        let (_dir, files) = scratch();
+        files.write_soul("# 管家\n只做被要求的事。").unwrap();
+        assert!(files.remember_rule("do", "发现异常先查原因").unwrap());
+        let soul = files.read_soul().unwrap();
+        assert!(soul.ends_with("## 做什么\n- 发现异常先查原因\n"), "{soul}");
+        assert!(matches!(
+            files.remember_rule("whatever", "x"),
+            Err(FileError::UnknownRuleSection(_))
+        ));
+        assert!(matches!(
+            files.remember_rule("do", "两行\n规则"),
+            Err(FileError::RuleInvalid)
+        ));
+        assert!(matches!(files.remember_rule("do", "   "), Err(FileError::RuleInvalid)));
     }
 
 }

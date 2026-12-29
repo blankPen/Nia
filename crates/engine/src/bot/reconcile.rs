@@ -90,35 +90,56 @@ pub fn apply_delivery_event(
     } else {
         record.can_complete()
     };
-    if (event.kind == "pr_merged"
+    let kind = event.kind.as_str();
+    let anomaly = matches!(kind, "conflict" | "ci_failed" | "review_changes_requested" | "pr_closed");
+    let action;
+    if (kind == "pr_merged"
         && ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::PullRequestMerged
-        || event.kind == "pr_created"
+        || kind == "pr_created"
         && ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::PullRequestCreated)
         && delivery_complete
         && !ticket.status.is_closed()
     {
         let _ = deps.bot.store().complete_ticket(&ticket.id, &result, "delivery");
+        action = "工单已按完成策略关闭".into();
     } else if !ticket.status.is_closed() {
-        let auto_retry = matches!(event.kind.as_str(), "ci_failed" | "review_changes_requested" | "conflict");
+        let auto_retry = matches!(kind, "ci_failed" | "review_changes_requested" | "conflict");
         let active_dispatch = deps.bot.store().live_dispatch(&ticket.id)?.is_some();
-        if auto_retry && !active_dispatch && ticket.status != nia_proto::bot::TicketStatus::Todo {
+        if auto_retry && active_dispatch {
+            action = "worker 仍在运行，未重复派单".into();
+        } else if auto_retry && ticket.status == nia_proto::bot::TicketStatus::Running {
             let _ = crate::bot::dispatch::note_worker_failure(deps, &ticket.id, &event.summary);
+            action = format!("已自动在同一 worker 会话续作修复（第 {} 次）", ticket.attempt.saturating_add(1));
+        } else if auto_retry && ticket.status == nia_proto::bot::TicketStatus::Todo {
+            action = "工单已在队列中，等待调度".into();
+        } else if auto_retry && ticket.status == nia_proto::bot::TicketStatus::Waiting {
+            action = "工单正在等待人工处理，未自动重派".into();
         } else if !active_dispatch
             && ticket.status != nia_proto::bot::TicketStatus::Todo
-            && matches!(event.kind.as_str(), "pr_closed" | "ci_failed" | "review_changes_requested" | "conflict")
+            && anomaly
             && ticket.status != nia_proto::bot::TicketStatus::Waiting
         {
-            let kind = if event.kind == "pr_closed" {
+            let need_kind = if kind == "pr_closed" {
                 nia_proto::bot::NeedKind::External
             } else {
                 nia_proto::bot::NeedKind::Review
             };
-            let need = nia_proto::bot::Need { kind,
+            let need = nia_proto::bot::Need { kind: need_kind,
                 note: event.summary.clone(), question: None, options: Vec::new(),
                 responsible: "owner".into(), wake_condition: "review decision or supervisor patrol".into(), expires_at: None };
             let _ = deps.bot.store().set_ticket_status(&ticket.id, nia_proto::bot::TicketStatus::Waiting, Some(need), "delivery");
+            action = "已转为等待处理".into();
+        } else if anomaly {
+            action = "已记录，暂无自动动作".into();
+        } else {
+            action = "已记录交付状态".into();
         }
+    } else if anomaly {
+        action = "工单已关闭，引擎不会重开；先查清原因，再按规则决定是否新开修复工单".into();
+    } else {
+        action = "已记录交付状态".into();
     }
     deps.bot.notify();
+    crate::bot::reporter::report_delivery_event(deps, &ticket, event, &action);
     Ok(())
 }

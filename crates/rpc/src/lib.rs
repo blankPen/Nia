@@ -225,6 +225,10 @@ pub mod methods {
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
     pub const BOT_MEMORY_REMEMBER: &str = "BotMemoryRemember";
+    /// `{botId, text, section?}` → `{stored, section}`. Appends one standing
+    /// rule to `SOUL.md` (`do` / `dont` / `report`), the part of the Bot that
+    /// is read as instructions every turn; duplicates are not written twice.
+    pub const BOT_RULE_REMEMBER: &str = "BotRuleRemember";
     pub const UPSERT_BOT_CHANNEL: &str = "UpsertBotChannel";
     pub const LIST_BOT_CHANNELS: &str = "ListBotChannels";
     pub const DELETE_BOT_CHANNEL: &str = "DeleteBotChannel";
@@ -961,6 +965,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::CREATE_TICKET
             | methods::UPDATE_TICKET
             | methods::BOT_MEMORY_REMEMBER
+            | methods::BOT_RULE_REMEMBER
     )
 }
 

@@ -742,7 +742,6 @@ fn apply_event(
                             }
                         }
                         if !outcome.is_empty() {
-                            crate::bot::memory::propose_from_result(deps, &ticket, &outcome);
                             let has_pull_request = outcome.pull_request.is_some();
                             let needs_delivery_gate = has_pull_request || matches!(ticket.completion_policy,
                                 nia_proto::bot::TicketCompletionPolicy::PullRequestCreated
