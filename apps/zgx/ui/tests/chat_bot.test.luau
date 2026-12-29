@@ -29,15 +29,20 @@ local function archive(app: any, ...: string)
 	app:frames(40)
 end
 
-test("Bot main chat shows issue reminders as markers, never user bubbles", function()
+test("Bot main chat hides issue receipts and shows status reminders as markers", function()
 	local app = open()
 	local tree = app:tree()
 	expect(tree).to_contain("我已经安排好这两项工作。")
 	expect(tree).to_contain("我会在 Issue 完成后汇总结果。")
-	-- Issue notices are compact markers, not the engine's raw notice text
+	-- Receipts are machine-to-machine traffic: no marker, no placeholder,
+	-- not even the receipt's own issue number or summary.
+	expect(tree).never.to_contain("Issue receipt")
+	expect(tree).never.to_contain("Issue 回执")
+	expect(tree).never.to_contain("NIA-89")
+	expect(tree).never.to_contain("旧回执记录")
+	expect(tree).never.to_contain("历史回执摘要。")
+	-- The other issue notices stay compact markers, not raw notice text
 	-- rendered as a message from the person.
-	expect(tree).to_contain("Issue receipt")
-	expect(tree).to_contain("测试已通过。")
 	expect(tree).to_contain("Issue progress")
 	expect(tree).to_contain("Issue waiting")
 	expect(tree).to_contain("需要确认口径。")
@@ -58,6 +63,26 @@ test("Bot main chat shows issue reminders as markers, never user bubbles", funct
 	expect(tree).never.to_contain("bot_ticket_create")
 	expect(tree).never.to_contain("read_chat")
 	expect(tree).never.to_contain("send_message")
+	expect(app:error()).to_be(nil)
+end)
+
+test("hiding a receipt is render-only: the stored message and ticket details stay", function()
+	local app = open()
+	local messages = app:state("chat.messages") :: any
+	local stored = nil
+	for _, message in messages do
+		if message.id == "bot-report" then
+			stored = message
+		end
+	end
+	expect(stored).never.to_be(nil)
+	expect(stored.role).to_be("user")
+	expect(stored.text).to_contain("[Issue 回报] NIA-89 · 旧回执记录")
+	expect(stored.text).to_contain("历史回执摘要。")
+	-- The ticket strip and the Issues tab still know the Bot's issues.
+	local stream = app:tree("#transcript")
+	expect(stream).to_contain('button "Open NIA-24 · 修复登录超时"')
+	expect(stream).to_contain("3 issues opened · 1 running")
 	expect(app:error()).to_be(nil)
 end)
 
