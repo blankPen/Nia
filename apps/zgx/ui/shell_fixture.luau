@@ -1701,6 +1701,16 @@ end }
 
 publish()
 
+-- The usage page's host read (ui/account/usage: `usage.refresh`, an async
+-- action of the host's): counted here, and never publishing anything on its
+-- own — the tests set `usage_stats` as the host would.
+local usage_refresh_calls = ui.state("fixture_usage_refresh_calls", 0)
+ui.actions {
+	["usage.refresh"] = function()
+		usage_refresh_calls:set(usage_refresh_calls:peek() + 1)
+	end,
+}
+
 -- The plugins screen (what plugins ask of the shell: a tab in a panel, a
 -- link), as the app loads it beside the shell: on for the tests that need
 -- it (`shell_fixture.plugins`), so the rest stay as they are.

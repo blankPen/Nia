@@ -11,6 +11,8 @@ local SIDE = "#shell-sidebar"
 
 local TODAY = "2026-12-29"
 
+-- The shell fixture's count of `usage.refresh` calls (`fixture_usage_refresh_calls`).
+
 local function stats(): any
 	return {
 		state = "ready",
@@ -168,12 +170,56 @@ test("usage: Daily, Weekly and Cumulative redraw the heatmap", function()
 	expect(words()).to_be(before)
 end)
 
-test("usage: loading, empty and error states say what they are", function()
+test("usage: opening the page asks the host to read the ledger again, once", function()
+	local app = open()
+	app:set_state("fixture_usage_refresh_calls", 0)
+	app:click(`{SIDE} >> role:button "Local"`)
+	app:frames(30)
+	expect(app:has("#shell-usage")).to_be(true)
+	expect(app:state("fixture_usage_refresh_calls")).to_be(1)
+	expect(app:error()).to_be_nil()
+end)
+
+-- The blocks every state shows: the figures, activity and usage sections,
+-- their lists and the page's own ground (canvas, glow and halo).
+local function complete_shape(app: any)
+	for _, id in { "#usage-backdrop", "#usage-glow", "#usage-halo", "#usage-page" } do
+		expect(app:has(id)).to_be(true)
+	end
+	for _, id in {
+		"#usage-metrics",
+		"#usage-activity",
+		"#usage-heatmap",
+		"#usage-breakdown",
+		"#usage-agents-list",
+		"#usage-models-list",
+	} do
+		expect(app:has(id)).to_be(true)
+	end
+end
+
+test("usage: every block keeps its place while loading, and the page says it is loading", function()
 	local app = open()
 	app:click(`{SIDE} >> role:button "Local"`)
 	app:frames(20)
-	expect(app:tree("#shell-usage"):find("Loading", 1, true) ~= nil).to_be(true)
+	local page: string = app:tree("#shell-usage")
+	expect(page:find("Loading usage", 1, true) ~= nil).to_be(true)
+	expect(app:has("#usage-loading")).to_be(true)
+	complete_shape(app)
+	-- (The whole shape is there, not only the status line: the skeleton
+	-- spans the figures, the heatmap and both breakdown lists.)
+	expect(app:has("#usage-skeleton")).to_be(true)
+	expect(app:has("#usage-body")).to_be(true)
+	local models: string = app:tree("#usage-models-list")
+	expect(models:find("Models", 1, true) ~= nil).to_be(true)
+	expect(models:find("Agents", 1, true)).to_be(nil)
+	expect(app:error()).to_be_nil()
+end)
 
+test("usage: the empty page keeps the complete shape too, under its message", function()
+	local app = open()
+	app:click(`{SIDE} >> role:button "Local"`)
+	app:frames(20)
 	app:set_state("usage_stats", {
 		state = "ready",
 		stats = {
@@ -188,12 +234,33 @@ test("usage: loading, empty and error states say what they are", function()
 		},
 	} :: any)
 	app:frames(30)
-	expect(app:has("#usage-metrics")).to_be(false)
-	expect(app:tree("#shell-usage"):find("No usage yet", 1, true) ~= nil).to_be(true)
+	local page: string = app:tree("#shell-usage")
+	expect(page:find("No usage yet", 1, true) ~= nil).to_be(true)
+	expect(page:find("Loading usage", 1, true)).to_be(nil)
+	expect(app:has("#usage-empty")).to_be(true)
+	complete_shape(app)
+	expect(app:has("#usage-skeleton")).to_be(true)
+	expect(app:has("#usage-loading")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
 
+test("usage: a failed read says why, keeps the page's ground, and retries", function()
+	local app = open()
+	app:click(`{SIDE} >> role:button "Local"`)
+	app:frames(20)
 	app:set_state("usage_stats", { state = "error", error = "engine is out of date" } :: any)
 	app:frames(30)
-	expect(app:tree("#shell-usage"):find("engine is out of date", 1, true) ~= nil).to_be(true)
+	local page: string = app:tree("#shell-usage")
+	expect(page:find("engine is out of date", 1, true) ~= nil).to_be(true)
 	expect(app:has('#shell-usage >> role:button "Try again"')).to_be(true)
+	expect(app:has("#usage-backdrop")).to_be(true)
+	expect(app:has("#usage-glow")).to_be(true)
+	expect(app:has("#usage-halo")).to_be(true)
+	app:set_state("fixture_usage_refresh_calls", 0)
+	app:click('#shell-usage >> role:button "Try again"')
+	app:frames(20)
+	expect(app:state("fixture_usage_refresh_calls")).to_be(1)
+	-- (Retrying shows the loading shape again while the host reads.)
+	expect(app:has("#usage-loading")).to_be(true)
 	expect(app:error()).to_be_nil()
 end)

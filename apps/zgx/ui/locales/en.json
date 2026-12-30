@@ -4546,6 +4546,7 @@
     "local_only": "Local records only",
     "loading": "Loading usage…",
     "error": "Could not read usage",
+    "timeout": "Reading usage took too long",
     "retry": "Try again",
     "metrics": {
       "lifetime": "Lifetime tokens",
