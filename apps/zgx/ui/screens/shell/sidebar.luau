@@ -2052,6 +2052,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 				-- (The Bots, as Orca keeps them: a block of their own at the
 				-- top of the sidebar, above the projects.)
 				require("@app/screens/bots/section").view(),
+				require("@app/screens/bots/worker_left").view(),
 				project_filter(),
 				filter_notice(),
 			},
