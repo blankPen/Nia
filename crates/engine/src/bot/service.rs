@@ -332,7 +332,62 @@ pub fn update_ticket(
     let text_change = params.title.is_some() || params.brief.is_some() || params.done_means.is_some();
     let moves = params.status.is_some() || params.result.is_some();
     if super::verified::enabled(&ticket) && moves {
-        return Err("核验型工单由引擎记录执行和验收；请使用取消或联系原 worker。".into());
+        if params.status != Some(TicketStatus::Done) {
+            return Err("核验型工单由引擎记录执行和验收；请使用取消或联系原 worker。".into());
+        }
+        // 人工收口：仅在用户本轮明确指示下允许（owner 直接操作或 Bot 带本轮
+        // 完整用户原话），保留现有 PR 证据并标记 manualConfirmation，不视为
+        // CI 通过或已合并。
+        let instruction = if actor.is_owner() {
+            quote
+                .map(str::trim)
+                .filter(|quote| !quote.is_empty())
+                .unwrap_or(nia_bot::completion::MANUAL_CONFIRMATION_FALLBACK)
+                .to_string()
+        } else if actor.has_user_words() {
+            let full = actor.user_text.trim();
+            if quote.map(str::trim) != Some(full) {
+                return Err("核验型工单人工完成需要本轮用户完整原话，请勿截取片段。".into());
+            }
+            full.to_string()
+        } else {
+            return Err(
+                "核验型工单人工完成需要本轮用户明确指示；没有用户原话时只能取消或联系原 worker。"
+                    .into(),
+            );
+        };
+        if super::binder::worker_is_active(deps, &ticket) {
+            return Err(
+                "worker 仍在执行，不能直接把工单标为 done；等本轮结算或先停止 worker。".into(),
+            );
+        }
+        let delivery_pr = store
+            .delivery_record(&ticket.id)
+            .ok()
+            .flatten()
+            .and_then(|record| record.pull_request);
+        let manual = nia_bot::completion::manual_verified_result(
+            ticket.result.as_ref(),
+            delivery_pr.as_deref(),
+            ticket.worktree.as_ref(),
+            params.result.as_ref(),
+            &instruction,
+        )?;
+        let mut updated = store
+            .complete_ticket(&ticket.id, &manual, "bot")
+            .map_err(|error| error.to_string())?;
+        if text_change {
+            updated = store
+                .update_ticket_text(
+                    &updated.id,
+                    params.title.as_deref(),
+                    params.brief.as_deref(),
+                    params.done_means.as_deref(),
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        deps.bot.notify();
+        return Ok(updated);
     }
     if params.status == Some(TicketStatus::Cancelled) {
         return Err("取消 Issue 请用 bot_ticket_cancel。".into());
