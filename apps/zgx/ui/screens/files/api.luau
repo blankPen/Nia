@@ -148,6 +148,12 @@ function M.open_path(target: Target, path: string): any
 	return ui.call("files.open_path", { target = target, path = path })
 end
 
+-- A file on another device, read from there and kept here: `{ src, size }`,
+-- `src` a file of its bytes on this Mac (an upload an agent linked).
+function M.attachment(target: Target, path: string): any
+	return ui.call("files.attachment", { target = target, path = path })
+end
+
 function M.reveal_path(target: Target, path: string): any
 	return ui.call("files.reveal_path", { target = target, path = path })
 end

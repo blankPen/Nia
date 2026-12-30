@@ -2111,6 +2111,20 @@ files_stub.open_path = function(target: any, path: string): any
 	note(`open_path:{target.chat}:{path}`)
 	return settled(nil)
 end
+local attachment_fails = ui.state("test_attachment_fails", false)
+files_stub.attachment = function(target: any, path: string): any
+	note(`attachment:{target.chat}:{target.device or ""}:{path}`)
+	if attachment_fails:peek() == true then
+		return {
+			after = function(_self: any, _ok: any, fail: any)
+				if fail then
+					fail({ message = "That file is on another device" })
+				end
+			end,
+		}
+	end
+	return settled({ src = "/Users/pz/.nia/picture-cache/9e97a72f-Clipboard_11.00.43_AM.png", size = 1 })
+end
 files_stub.open_external = function(target: any, path: string): any
 	note(`open_external:{target.chat}:{path}`)
 	return settled(nil)
@@ -2184,6 +2198,28 @@ ui.command {
 			text = reply,
 			model = "Opus",
 			at = "Sep 8, 1:51 PM",
+			copy = reply,
+			blocks = { { id = "t", kind = "text", text = reply } },
+		}
+	end,
+}
+-- A turn whose reply links an upload on the chat's own (another) device, in
+-- a chat whose folder is /work/atlas.
+ui.command {
+	id = "uploads_turn",
+	title = "A turn linking an upload from another device",
+	run = function()
+		local s = table.clone(store.session:peek() or {})
+		s.cwd = "/work/atlas"
+		store.session:set(s)
+		local shot = "/Users/pz/.nia/workspace/uploads/8a5ac4ef-Clipboard_11.00.43_AM.png"
+		local reply = `The screenshot is at {shot} for comparison.`
+		store.messages:push {
+			id = "ua1",
+			role = "assistant",
+			text = reply,
+			model = "Opus",
+			at = "Sep 8, 1:53 PM",
 			copy = reply,
 			blocks = { { id = "t", kind = "text", text = reply } },
 		}
