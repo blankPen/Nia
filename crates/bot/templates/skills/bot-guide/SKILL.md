@@ -43,6 +43,13 @@ description: Nia Bot Issue 工具与异常处理。常规聊天、状态查询�
 - 结束时会收到 `[后台任务回报]`。把简述转告用户；用户要细节时用 `bot_task_get` 取完整结果。结果里写「需要人」时照实转达。
 - 用户问有哪些任务用 `bot_task_list`；明确要求停止某个任务用 `bot_task_cancel`。
 
+## 自己的 skill
+
+- 用户说「给自己装个 skill」「安装这个 skill」时用 `bot_skill_install`，不要开 Issue、不要往项目仓库里装。
+- `source`：`owner/repo`、`https://github.com/owner/repo`（可带 `/tree/<ref>/<子路径>`，如 `https://github.com/backnotprop/bro/tree/main/skills/bro`）、其他 git 地址或本机目录；仓库里有多个 skill 或 SKILL.md 在子目录时用 `skill` 指定名称；`rev` 可钉分支、tag 或提交；`request` 逐字引用本轮用户原话。
+- 装好后用 `bot_skill_list` 确认名称出现在列表里，再告诉用户。正文写在 `.agents/skills/<名称>/SKILL.md`（同时镜像到 `.claude/skills/<名称>/`），是 Bot 文件夹里的文件，不需要重启。
+- 用户消息以 `/<名称>` 开头就是显式调用：引擎会把该 skill 正文附在本轮消息后面。`disable-model-invocation: true` 的 skill 只有用户这样调用时才能用，不要自己主动读或使用。
+
 ## worker 需要人时
 
 - 普通问题需要用户的真实答案。使用 `bot_ticket_answer` 带上 Issue 编号与答案。需要审批或评审时，引导用户在收件箱或 worker 会话亲自处理。

@@ -24,6 +24,7 @@ pub mod model;
 pub mod memory;
 pub mod projection;
 pub mod memory_index;
+pub mod skills;
 pub mod state;
 pub mod store;
 

@@ -22,8 +22,9 @@ use nia_frontdesk::model::{
     ChatModel, Message, ModelError, ModelRequest, ModelStream, StreamEvent,
 };
 use nia_frontdesk::tools::{
-    BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH, BOT_TICKET_ANSWER,
-    BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_STEER, BOT_TICKET_UPDATE,
+    BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH, BOT_SKILL_INSTALL, BOT_SKILL_LIST,
+    BOT_SKILL_READ, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_STEER,
+    BOT_TICKET_UPDATE,
 };
 use nia_frontdesk::testing::{ScriptedModel, reply, tool_turn};
 use futures::StreamExt;
@@ -2333,4 +2334,168 @@ async fn real_frontdesk_dispatches_real_worker_to_done() {
     );
 
     core.shutdown().await;
+}
+
+fn write_own_skill(fx: &Fixture, name: &str, frontmatter_extra: &str, body: &str) -> std::path::PathBuf {
+    let dir = fx.frontdesk.files().skills_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: 说人话\n{frontmatter_extra}---\n\n{body}\n"),
+    )
+    .unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn own_skills_are_listed_read_and_slash_invocation_injects_the_body() {
+    let fx = fixture();
+    write_own_skill(&fx, "bro", "disable-model-invocation: true\n", "Restate your last message simply.");
+
+    // 1) 模型主动读 disable-model-invocation 的 skill：没有 /bro 调用时被拒绝。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c1", BOT_SKILL_READ, json!({"name": "bro"})),
+        reply("不能说人话，换个说法。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model.clone(), NativeTurnInput::user("turn_s1", "msg_s1", "刚才那句太绕了"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("disable-model-invocation"));
+    let first = &model.requests()[0];
+    assert!(first.system.contains("<bot_skills>"), "{}", first.system);
+    assert!(first.system.contains("- bro："), "{}", first.system);
+    assert!(!first.system.contains("Restate your last message"), "body stays out of the prompt");
+
+    // 2) 允许模型主动使用的内置 bot-guide 可直接读。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c2", BOT_SKILL_READ, json!({"name": "bot-guide"})),
+        reply("看过了。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_s2", "msg_s2", "怎么开单"), None)
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("bot_ticket_create"));
+
+    // 3) 用户显式 /bro 调用：正文附在本轮消息后面，模型读它也不再被拦。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c3", BOT_SKILL_READ, json!({"name": "bro"})),
+        reply("我简单说：刚才那步失败了，重试一次就好。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model.clone(), NativeTurnInput::user("turn_s3", "msg_s3", "/bro 换个说法"), None)
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("Restate your last message simply."));
+    let user_text = model.requests()[0].messages.last().unwrap().text();
+    assert!(user_text.contains("<invoked_skill name=\"bro\">"), "{user_text}");
+    assert!(user_text.contains("Restate your last message simply."), "{user_text}");
+    assert!(user_text.contains("/bro 换个说法"), "{user_text}");
+}
+
+#[tokio::test]
+async fn skill_install_needs_a_verbatim_user_request_and_lands_in_both_roots() {
+    let fx = fixture();
+    let source_dir = fx.frontdesk.files().root().join("incoming/bro");
+    std::fs::create_dir_all(&source_dir).unwrap();
+    std::fs::write(
+        source_dir.join("SKILL.md"),
+        "---\nname: bro\ndescription: 说人话\ndisable-model-invocation: true\n---\n\nRestate simply.\n",
+    )
+    .unwrap();
+
+    // 没有用户原话授权的轮次（notice）不能安装，但可以列目录。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c1", BOT_SKILL_LIST, json!({})),
+        reply("列一下。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("turn_i1", "msg_i1", "worker 回报"), None)
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("bot-guide"), "{}", outcome.tool_calls[0].output);
+
+    let source = source_dir.to_string_lossy().into_owned();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c2",
+            BOT_SKILL_INSTALL,
+            json!({"source": source, "request": "给我装一个 skill"}),
+        ),
+        reply("装不了。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("turn_i2", "msg_i2", "worker 回报"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(!fx.frontdesk.files().skills_dir().join("bro").exists());
+
+    // 有原话但 quote 不是用户说过的也不行。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c3",
+            BOT_SKILL_INSTALL,
+            json!({"source": source, "request": "给我装一个 skill"}),
+        ),
+        reply("引用不对。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_i3", "msg_i3", "今天天气怎么样"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(!fx.frontdesk.files().skills_dir().join("bro").exists());
+
+    // 原话逐字相符时安装成功，两处目录都出现，回执带名称。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c4",
+            BOT_SKILL_INSTALL,
+            json!({"source": source, "request": "给自己装一下 bro skill"}),
+        ),
+        reply("已装好 bro。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_i4", "msg_i4", "给自己装一下 bro skill"),
+            None,
+        )
+        .await
+        .unwrap();
+    let call = &outcome.tool_calls[0];
+    assert!(!call.is_error, "{call:?}");
+    assert!(call.receipt.as_deref().unwrap_or("").contains("已安装 skill「bro」"), "{call:?}");
+    assert!(call.output.contains("\"installed\":\"bro\""), "{}", call.output);
+    let files = fx.frontdesk.files();
+    assert!(files.skills_dir().join("bro/SKILL.md").is_file());
+    assert!(files.claude_skills_dir().join("bro/SKILL.md").is_file());
+
+    // 下一轮系统提示的索引和 /bro 调用都认得它。
+    let model = Arc::new(ScriptedModel::new(vec![reply("好。")]));
+    fx.frontdesk
+        .run_turn(model.clone(), NativeTurnInput::user("turn_i5", "msg_i5", "/bro 再说一遍"), None)
+        .await
+        .unwrap();
+    let request = &model.requests()[0];
+    assert!(request.system.contains("- bro：说人话（/bro，仅用户 /调用时使用）"), "{}", request.system);
+    let user_text = request.messages.last().unwrap().text();
+    assert!(user_text.contains("<invoked_skill name=\"bro\">"), "{user_text}");
+    assert!(user_text.contains("Restate simply."), "{user_text}");
 }
