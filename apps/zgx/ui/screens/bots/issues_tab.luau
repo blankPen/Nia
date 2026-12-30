@@ -567,7 +567,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 	}
 end
 
-local function group_head(group: any, count: number, new_issue: () -> (), lit: () -> boolean): Node
+local function group_head(group: any, count: number, lit: () -> boolean): Node
 	local title = title_of(group.key)
 	local open = not is_folded(group.key)
 	return ui.row {
@@ -617,16 +617,6 @@ local function group_head(group: any, count: number, new_issue: () -> (), lit: (
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 			tabular = true,
-		},
-		ui.div { grow = 1 },
-		ds.IconButton {
-			label = ui.t("bots.issues.new"):get(),
-			icon = "plus",
-			size = "sm",
-			tone = "quiet",
-			on_click = function()
-				new_issue()
-			end,
 		},
 	}
 end
@@ -880,7 +870,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 								change_status(payload.bot_issue, payload.status, group.key, payload.device)
 							end
 						end,
-						group_head(group, #group.items, new_issue, function(): boolean
+						group_head(group, #group.items, function(): boolean
 							return drop_over:get() == group.key
 						end),
 						-- (Shown only while a ticket is carried: a target with no

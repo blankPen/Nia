@@ -87,6 +87,10 @@ test("a Bot's main chat panel has a fixed Issues tab with its groups", function(
 	expect(app:has("#bots-issues-group-archived")).to_be(true)
 	expect(app:has("#bots-issue-tk-1")).to_be(true)
 	expect(app:has("#bots-issue-tk-2")).to_be(true)
+	-- (The group headers carry no "New issue" plus: an issue is opened by
+	-- asking the Bot in its main chat.)
+	expect(app:has('#bots-issues-group-running >> role:button "New issue"')).to_be(false)
+	expect(app:has('#bots-issues-group-waiting >> role:button "New issue"')).to_be(false)
 	-- (Both actions are there at rest, no hover needed.)
 	expect(app:has('#bots-issue-tk-2 >> role:button "Archive issue"')).to_be(true)
 	expect(app:has('#bots-issue-tk-1 >> role:button "Delete issue"')).to_be(true)
