@@ -1644,7 +1644,7 @@ local function Composer(): Node
 				pointer_events = "auto",
 				max_w = motion.spring(
 					ui.computed(function(): number
-						return prefs.conversation_width:get()
+						return prefs.conversation_measure()
 					end),
 					DOCK, "chat_composer_width"
 				),
