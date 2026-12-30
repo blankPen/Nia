@@ -142,6 +142,11 @@ export type Props = {
 	block_view: CodeEditor.BlockView?,
 	on_add_block: ((line: number) -> ())?,
 	on_block_moved: ((key: string, line: number) -> ())?,
+	-- A selection in the code and what to do with it (ds/selection_mark):
+	-- quote it into the chat, or mark it with a comment. Both get the path
+	-- and the selection (`{ text, line, to? }`).
+	on_quote: ((path: string, sel: any) -> ())?,
+	on_mark: ((path: string, sel: any, comment: string) -> ())?,
 	-- Unsaved edits by path, if the caller keeps them (the viewer's own by
 	-- default): a viewer made again (another folder and back) finds them.
 	drafts: State<{ [string]: { text: string, base: string } }>?,
@@ -1590,6 +1595,17 @@ local function component(props: Props): Node
 			block_view = props.block_view,
 			on_add_block = props.on_add_block,
 			on_block_moved = props.on_block_moved,
+			on_quote = if props.on_quote
+				then function(sel: any)
+					(props.on_quote :: any)(path, sel)
+				end
+				else nil,
+			on_mark = if props.on_mark
+				then function(sel: any, comment: string)
+					(props.on_mark :: any)(path, sel, comment)
+				end
+				else nil,
+			mark_source = { kind = "file", path = path },
 			on_save = function(t: string)
 				if props.on_save then
 					props.on_save(path, t)
