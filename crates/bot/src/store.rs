@@ -1001,9 +1001,9 @@ impl BotStore {
                 return Ok(current);
             }
             if current.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
-                && (status == TicketStatus::Done || current.status.is_closed())
+                && current.status.is_closed()
             {
-                return Err(StoreError::Invalid("verified tickets require verification and cannot be reopened".into()));
+                return Err(StoreError::Invalid("verified tickets cannot be reopened".into()));
             }
             if status == TicketStatus::Waiting
                 && need.as_ref().is_none_or(|need| need.note.trim().is_empty())
@@ -1475,6 +1475,7 @@ impl BotStore {
         use nia_proto::change_request_assessment::valid_head_oid;
         if !valid_head_oid(revisions.0) || !valid_head_oid(revisions.1)
             || result.merged
+            || result.manual_confirmation
             || expected.result.as_ref().and_then(|result| result.pull_request.as_ref())
                 != result.pull_request.as_ref()
         {
@@ -1529,6 +1530,17 @@ impl BotStore {
                  WHERE id = ?1",
                 params![ticket_id, now.timestamp(), now.timestamp()],
             )?;
+            let mut event_data = serde_json::json!({
+                "from": current.status.as_str(),
+                "to": "done",
+                "result": result,
+                "verifiedRevision": verified.map(|(_, (head, base))| serde_json::json!({
+                    "head": head, "base": base, "provider": "github", "checkedAt": now
+                })),
+            });
+            if result.manual_confirmation {
+                event_data["manual"] = serde_json::json!(true);
+            }
             insert_event(
                 &transaction,
                 &TicketEvent {
@@ -1537,14 +1549,7 @@ impl BotStore {
                     at: now,
                     kind: "status".into(),
                     actor: actor.to_string(),
-                    data: serde_json::json!({
-                        "from": current.status.as_str(),
-                        "to": "done",
-                        "result": result,
-                        "verifiedRevision": verified.map(|(_, (head, base))| serde_json::json!({
-                            "head": head, "base": base, "provider": "github", "checkedAt": now
-                        })),
-                    }),
+                    data: event_data,
                 },
             )?;
             if verified.is_some() {
@@ -5295,7 +5300,8 @@ mod tests {
         let mut owner = bot("bot_1", "Verifier");
         owner.home_chat_id = Some("home".into());
         store.upsert_bot(&owner).unwrap();
-        store.set_outcome_grant(0, &nia_proto::bot::OutcomeGrant {
+        let revision = store.outcome_grant(&owner.id, "space_nia").unwrap().map_or(0, |g| g.revision);
+        store.set_outcome_grant(revision, &nia_proto::bot::OutcomeGrant {
             bot_id: owner.id,
             space_id: "space_nia".into(),
             repository: "acme/nia".into(),
@@ -5317,6 +5323,85 @@ mod tests {
             ci_passed: true,
             ..Default::default()
         }, "worker").unwrap()
+    }
+
+    #[test]
+    fn verified_ticket_closes_by_manual_confirmation_and_engine_gate_stays_strict() {
+        let store = store();
+        let ticket = verified_ticket(&store);
+        let waiting = store.set_ticket_status(
+            &ticket.id,
+            TicketStatus::Waiting,
+            Some(Need {
+                kind: NeedKind::Input,
+                source: NeedSource::Session,
+                note: "引擎未记录可核验 PR，等人确认".into(),
+                question: None,
+                options: Vec::new(),
+                responsible: "owner".into(),
+                wake_condition: "supervisor patrol".into(),
+                expires_at: None,
+            }),
+            "worker",
+        ).unwrap();
+        // Without the manual marker the existing result cannot close it.
+        assert!(store.set_ticket_status(&waiting.id, TicketStatus::Done, None, "bot").is_err());
+        assert!(store.complete_ticket(&waiting.id, waiting.result.as_ref().unwrap(), "bot").is_err());
+
+        let manual = crate::completion::manual_verified_result(
+            waiting.result.as_ref(),
+            None,
+            waiting.worktree.as_ref(),
+            None,
+            "把这张工单标为 done",
+        ).unwrap();
+        let done = store.complete_ticket(&waiting.id, &manual, "bot").unwrap();
+        assert_eq!(done.status, TicketStatus::Done);
+        assert!(done.closed_at.is_some());
+        let result = done.result.as_ref().unwrap();
+        assert!(result.manual_confirmation);
+        assert_eq!(result.user_instruction.as_deref(), Some("把这张工单标为 done"));
+        assert!(!result.ci_passed);
+        assert!(!result.merged);
+        assert_eq!(result.pull_request.as_deref(), Some("https://github.com/acme/nia/pull/12"));
+        assert_eq!(result.worktree.as_deref(), Some("/worktrees/verified"));
+        assert_eq!(result.branch.as_deref(), Some("nia/verified"));
+        let events = store.events(&ticket.id).unwrap();
+        let closed_event = events.last().unwrap();
+        assert_eq!(closed_event.data["manual"], true);
+        assert_eq!(closed_event.data["result"]["manualConfirmation"], true);
+        // A hand-closed verified ticket stays closed.
+        assert!(store.set_ticket_status(&ticket.id, TicketStatus::Todo, None, "owner").is_err());
+        assert!(store.set_ticket_status(&ticket.id, TicketStatus::Running, None, "owner").is_err());
+
+        // The engine gate keeps rejecting manual flags and still accepts a
+        // genuine worker result that it verifies itself.
+        let second = verified_ticket(&store);
+        let (head, base) = ("a".repeat(40), "b".repeat(40));
+        let manual_second = crate::completion::manual_verified_result(
+            second.result.as_ref(),
+            None,
+            second.worktree.as_ref(),
+            None,
+            "人工收口",
+        ).unwrap();
+        assert!(store.complete_verified_pull_request(&second, &manual_second, (&head, &base)).is_err());
+        let forged = TicketResult {
+            manual_confirmation: true,
+            ci_passed: true,
+            ..second.result.clone().unwrap()
+        };
+        assert!(store.complete_verified_pull_request(&second, &forged, (&head, &base)).is_err());
+        let auto = store.complete_verified_pull_request(
+            &second,
+            second.result.as_ref().unwrap(),
+            (&head, &base),
+        ).unwrap();
+        assert_eq!(auto.status, TicketStatus::Done);
+        let auto_result = auto.result.as_ref().unwrap();
+        assert!(!auto_result.manual_confirmation);
+        assert!(auto_result.ci_passed);
+        assert!(auto_result.user_instruction.is_none());
     }
 
     #[test]
@@ -6518,6 +6603,7 @@ mod tests {
             pull_request: Some("https://github.com/blankPen/Nia/pull/1".into()),
             ci_passed: true,
             merged: true,
+            ..Default::default()
         }
     }
 

@@ -5593,34 +5593,44 @@ impl RpcService for EngineRpc {
                 let ticket_id = bot_str(&params, "ticketId")?;
                 self.bot_scope_for_ticket(&ticket_id)?;
                 let requested_status = params.get("status").and_then(serde_json::Value::as_str);
-                if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
-                    // Moving a ticket and recording its result are the Bot's
-                    // own call, so a turn without user words (patrol, worker
-                    // report, opening notice) no longer blocks them. When the
-                    // Bot does pass the user's words in `request`, they still
-                    // have to be verbatim from this turn. Cancelling carries
-                    // the person's intent, so it keeps requiring the complete
-                    // original user message of this turn.
-                    let quote = params
-                        .get("request")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|quote| !quote.is_empty());
-                    let turn = self.sessions.bot_turn(&chat);
-                    if requested_status == Some("cancelled") {
-                        let turn = turn.ok_or_else(|| {
-                            RpcError::Failed("本轮没有用户原话，不能取消 Issue。".into())
-                        })?;
-                        if quote != Some(turn.words.as_str()) {
-                            return Err(RpcError::Failed(
-                                "取消 Issue 需要本轮用户完整原话，请勿截取片段。".into(),
-                            ));
+                let quote = params
+                    .get("request")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|quote| !quote.is_empty());
+                // Moving a ticket and recording its result are the Bot's
+                // own call, so a turn without user words (patrol, worker
+                // report, opening notice) no longer blocks them. When the
+                // Bot does pass the user's words in `request`, they still
+                // have to be verbatim from this turn. Cancelling carries
+                // the person's intent, so it keeps requiring the complete
+                // original user message of this turn; closing a verified
+                // ticket by hand requires the same complete message.
+                let caller = nia_rpc::caller();
+                let agent_chat: Option<String> = match &caller {
+                    nia_rpc::Caller::Agent { chat } => chat.clone(),
+                    _ => None,
+                };
+                let turn = match agent_chat.as_deref() {
+                    Some(chat) => {
+                        let turn = self.sessions.bot_turn(chat);
+                        if requested_status == Some("cancelled") {
+                            let turn = turn.as_ref().ok_or_else(|| {
+                                RpcError::Failed("本轮没有用户原话，不能取消 Issue。".into())
+                            })?;
+                            if quote != Some(turn.words.as_str()) {
+                                return Err(RpcError::Failed(
+                                    "取消 Issue 需要本轮用户完整原话，请勿截取片段。".into(),
+                                ));
+                            }
+                        } else if let (Some(quote), Some(turn)) = (quote, turn.as_ref()) {
+                            turn.verify(quote)
+                                .map_err(|error| RpcError::Failed(error.into()))?;
                         }
-                    } else if let (Some(quote), Some(turn)) = (quote, turn) {
-                        turn.verify(quote)
-                            .map_err(|error| RpcError::Failed(error.into()))?;
+                        turn
                     }
-                }
+                    None => None,
+                };
                 let mut ticket = store
                     .ticket(&ticket_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
@@ -5640,6 +5650,61 @@ impl RpcService for EngineRpc {
                         }
                         deps.bot.notify();
                         return RpcReply::value(&cancelled);
+                    }
+                    if requested_status == Some("done") {
+                        // 人工收口：仅在带回本轮完整用户原话（或本机主人直接操作）
+                        // 且 worker 已停止时允许，结果由引擎合并现有 PR 证据并标记为
+                        // manualConfirmation，不会当作 CI 通过或已合并。
+                        let instruction = match &caller {
+                            nia_rpc::Caller::Agent { .. } => {
+                                let turn = turn.as_ref().ok_or_else(|| {
+                                    RpcError::Failed(
+                                        "核验型工单人工完成需要本轮用户明确指示；请引用本轮完整原话，没有用户原话时只能取消或联系原 worker。"
+                                            .into(),
+                                    )
+                                })?;
+                                if quote != Some(turn.words.as_str()) {
+                                    return Err(RpcError::Failed(
+                                        "核验型工单人工完成需要本轮用户完整原话，请勿截取片段。".into(),
+                                    ));
+                                }
+                                turn.words.clone()
+                            }
+                            nia_rpc::Caller::Local => quote
+                                .map(str::to_string)
+                                .unwrap_or_else(|| "用户手动确认完成".to_string()),
+                            _ => {
+                                return Err(RpcError::Failed(
+                                    "核验型工单人工完成需要本机用户或 Bot 在本轮用户原话下操作。".into(),
+                                ));
+                            }
+                        };
+                        if crate::bot::binder::worker_is_active(&deps, &ticket) {
+                            return Err(RpcError::Failed(
+                                "worker 仍在执行，不能直接把工单标为 done；等本轮结算或先停止 worker。"
+                                    .into(),
+                            ));
+                        }
+                        let provided: Option<nia_proto::bot::TicketResult> =
+                            bot_section(&params, "result")?;
+                        let delivery_pr = store
+                            .delivery_record(&ticket_id)
+                            .ok()
+                            .flatten()
+                            .and_then(|record| record.pull_request);
+                        let manual = nia_bot::completion::manual_verified_result(
+                            ticket.result.as_ref(),
+                            delivery_pr.as_deref(),
+                            ticket.worktree.as_ref(),
+                            provided.as_ref(),
+                            &instruction,
+                        )
+                        .map_err(RpcError::Failed)?;
+                        let completed = store
+                            .complete_ticket(&ticket_id, &manual, "bot")
+                            .map_err(|error| RpcError::Failed(error.to_string()))?;
+                        deps.bot.notify();
+                        return RpcReply::value(&serde_json::json!(completed));
                     }
                     if requested_status.is_some() || params.get("result").is_some_and(|value| !value.is_null())
                         || ticket.status != nia_proto::bot::TicketStatus::Todo

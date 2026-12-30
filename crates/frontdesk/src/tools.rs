@@ -20,6 +20,9 @@ pub const BOT_REQUEST_GET: &str = "bot_request_get";
 pub const BOT_REQUEST_PLAN: &str = "bot_request_plan";
 pub const BOT_REQUEST_MATERIALIZE: &str = "bot_request_materialize";
 pub const BOT_HEARTBEAT_SUBMIT: &str = "bot_heartbeat_submit";
+pub const BOT_SKILL_LIST: &str = "bot_skill_list";
+pub const BOT_SKILL_READ: &str = "bot_skill_read";
+pub const BOT_SKILL_INSTALL: &str = "bot_skill_install";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
@@ -113,7 +116,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_UPDATE,
-            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。任意状态可流转到任意状态，包括把已完成/已取消的 Issue 重新设为 running（继续观察 worker）或 todo（重新排队派单）。补充待办的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。取消用 bot_ticket_cancel。",
+            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。任意状态可流转到任意状态，包括把已完成/已取消的 Issue 重新设为 running（继续观察 worker）或 todo（重新排队派单）。补充待办的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。核验型工单（verified-pull-request）默认由引擎自动验收；只有用户本轮明确要求人工收口时才可用 status=done 手工完成，request 必须逐字引用本轮用户完整原话，引擎会合并现有 PR 证据并在 result 标记 manualConfirmation=true、userInstruction=用户原话，不计为 CI 通过或已合并。取消用 bot_ticket_cancel。",
             json!({
                 "type": "object",
                 "properties": {
@@ -126,10 +129,10 @@ pub fn bot_tools() -> Vec<ToolSpec> {
                     "title": { "type": "string" },
                     "brief": { "type": "string" },
                     "doneMeans": { "type": "string" },
-                    "request": { "type": "string", "description": "可选：本轮用户原文引用，给了且本轮有用户原话时核对" },
+                    "request": { "type": "string", "description": "可选：本轮用户原文引用，给了且本轮有用户原话时核对。核验型工单人工完成时必填，且必须逐字引用本轮用户完整原话" },
                     "result": {
                         "type": "object",
-                        "description": "结果证据：随 done 一起写入，或单独回填",
+                        "description": "结果证据：随 done 一起写入，或单独回填。核验型工单人工完成时可省略，引擎会沿用现有 PR 证据并强制标记 manualConfirmation 与 userInstruction，ciPassed/merged 恒为 false",
                         "properties": {
                             "summary": { "type": "string", "description": "做了什么、是否有效" },
                             "changedFiles": { "type": "array", "items": { "type": "string" } },
@@ -296,6 +299,38 @@ pub fn bot_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["silent", "summary"]
+            }),
+        ),
+        spec(
+            BOT_SKILL_LIST,
+            "列出 Bot 自己安装的 skill（Bot 文件夹 .agents/skills 与 .claude/skills 下的 SKILL.md），返回名称、说明、是否允许模型主动使用以及附带资源文件。只读。",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        ),
+        spec(
+            BOT_SKILL_READ,
+            "读取 Bot 自己某个 skill 的完整说明正文（去掉 frontmatter）。仅当用户消息以 /<名称> 显式调用，或该 skill 允许模型主动使用时才读；设置了 disable-model-invocation 的 skill 只能在用户 /<名称> 调用时使用，不要去读它。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "skill 名称（bot_skill_list 返回的 name）" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        ),
+        spec(
+            BOT_SKILL_INSTALL,
+            "把用户指定的 skill 安装到 Bot 自己的文件夹（.agents/skills/<名称>/ 为源，同时镜像到 .claude/skills/<名称>/），已有同名 skill 会被替换。只应在用户本轮明确要求安装某个 skill 时调用，request 必须逐字引用本轮用户原话。source 可以是 owner/repo、https://github.com/owner/repo[/tree/<ref>[/<子路径>]]、其他 git 地址或本机目录；仓库里有多个 skill 或 SKILL.md 在子目录（如 skills/<名称>）时用 skill 指定名称。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "description": "skill 来源：owner/repo、GitHub 或 git 链接、本机目录" },
+                    "skill": { "type": "string", "description": "要安装的 skill 名称（可选；仓库只有一个或来源本身就是 skill 目录时省略）" },
+                    "rev": { "type": "string", "description": "分支、tag 或提交（可选）" },
+                    "request": { "type": "string", "description": "本轮用户完整原话，逐字复制" }
+                },
+                "required": ["source", "request"],
+                "additionalProperties": false
             }),
         ),
     ]

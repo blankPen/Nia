@@ -875,6 +875,7 @@ test("the conversation width setting widens the transcript and the composer", fu
 	-- (The transcript a little wider than the composer each side, to fade behind it.)
 	expect(widest_reply() <= 660 + 24).to_be(true)
 	app:set_state("settings_conversation_width", 900)
+	app:set_state("shell_chat_width_custom", true)
 	app:wait("#never-shown", { timeout_ms = 900 })
 	settle(app)
 	expect(width("#chat-composer")).to_be(900)

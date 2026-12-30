@@ -21,8 +21,12 @@
 --   prefs.show_all_files:get()      the file tree lists dotfiles and ignored files
 --   prefs.code_font_size:get()      points of code: the editor, markdown's code, diffs
 --                                   (not terminals); the gallery's 13 by default
---   prefs.conversation_width:get()  the transcript's and composer's widest, in points
---                                   (560–1200; the gallery's 660 by default)
+--   prefs.chat_width:get()          the conversation's width preset:
+--                                   "default" | "wide" | "full"
+--   prefs.chat_width_custom:get()   whether the custom width (below) is on
+--   prefs.conversation_width:get()  the custom width, in points (560–1200;
+--                                   660 by default); read it through
+--                                   `conversation_measure()`
 --   prefs.sound(kind):get()         whether a session's chime plays ("done",
 --                                   "request", "attention"; and `sounds`, all of them)
 --
@@ -92,30 +96,57 @@ end
 M.code_font_size = ui.persist("settings_code_font_size", 13)
 M.CODE_FONT_SIZES = { 11, 12, 13, 14, 15, 16 }
 
--- How wide a conversation and its composer go (crates/ui settings.rs
--- TRANSCRIPT_WIDTH_*: 560 to 1200; the default is the gallery's measure,
--- `nia.prose.measure`).
-M.CONVERSATION_WIDTH = { min = 560, max = 1200, step = 20 }
-M.conversation_width = ui.persist("settings_conversation_width", 660)
--- How wide the conversation goes, as the title bar's three quick picks
--- (screens/shell/title_bar): the setting's own width ("default"), a step
--- wider ("wide"), or the whole column the page gives it ("full": the
+-- How wide the conversation and its composer go. Three presets: the gallery's
+-- measure ("default": 660 pts), a step wider ("wide": 940 pts), or the whole
+-- column the page gives it ("full": FULL_WIDTH stands for no limit, the
 -- window's room, the panel's beside it if open). Kept across chats and
--- launches; the setting still says what "default" is, so its slider and the
--- picks never overwrite each other.
+-- launches.
 M.WIDE_STEP, M.FULL_WIDTH = 280, 4000
 M.CHAT_WIDTHS = { "default", "wide", "full" }
 M.chat_width = ui.persist("shell_chat_width", "default")
--- The widest a message and the composer go, as the picks have it now.
+-- The custom width's range, as Settings' slider has it (crates/ui settings.rs
+-- TRANSCRIPT_WIDTH_*: 560 to 1200 in steps of 20).
+M.CONVERSATION_WIDTH = { min = 560, max = 1200, step = 20 }
+M.CONVERSATION_WIDTH_DEFAULT = 660
+-- The custom width, in points. Started nil: a saved number is an older
+-- build's slider value (there was no switch then) and turns the custom width
+-- on below; 660 is filled in after the switch's own state settles.
+local custom_width_saved = ui.persist("settings_conversation_width", nil :: number?)
+-- Whether the custom width is on: off, the preset above is what applies; on,
+-- the slider's width overrides it. Nil until an older build's state is read.
+local custom_saved = ui.persist("shell_chat_width_custom", nil :: boolean?)
+if custom_saved:get() == nil then
+	-- (A width saved before the presets existed stays as it was set: the
+	-- switch comes on with that value. Nobody having touched it, the switch
+	-- starts off and the presets rule.)
+	custom_saved:set(custom_width_saved:get() ~= nil)
+end
+if custom_width_saved:get() == nil then
+	custom_width_saved:set(M.CONVERSATION_WIDTH_DEFAULT)
+end
+M.conversation_width = custom_width_saved :: any
+M.chat_width_custom = custom_saved :: any
+
+-- Picking a preset puts the width back on the presets (the custom switch
+-- turns off), wherever it was picked: Settings or the title bar's menu.
+function M.choose_chat_width(mode: string)
+	M.chat_width:set(mode)
+	M.chat_width_custom:set(false)
+end
+
+-- The widest a message and the composer go, as the setting has it now.
 function M.conversation_measure(): number
+	if M.chat_width_custom:get() then
+		return M.conversation_width:get()
+	end
 	local mode = M.chat_width:get()
 	if mode == "wide" then
-		return M.conversation_width:get() + M.WIDE_STEP
+		return M.CONVERSATION_WIDTH_DEFAULT + M.WIDE_STEP
 	end
 	if mode == "full" then
 		return M.FULL_WIDTH
 	end
-	return M.conversation_width:get()
+	return M.CONVERSATION_WIDTH_DEFAULT
 end
 
 -- The chimes: all of them, then each (each counts only while all are on).

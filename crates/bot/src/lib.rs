@@ -24,6 +24,7 @@ pub mod model;
 pub mod memory;
 pub mod projection;
 pub mod memory_index;
+pub mod skills;
 pub mod state;
 pub mod store;
 
@@ -34,7 +35,7 @@ pub use delivery::{DeliveryEvent, DeliveryRecord, DeliveryStage};
 pub use memory::{MemoryCandidate, MemoryKind, MemoryMeta, MemoryReview, TaskSummaryRecord};
 pub use memory_index::{IndexedMemory, MemoryIndex, RecalledMemory, RecallMeta, RecallOptions, estimate_tokens as estimate_memory_tokens, memory_id, render_recalled, tokenize};
 
-pub use completion::{check_completion, is_human_actor};
+pub use completion::{check_completion, is_human_actor, manual_verified_result};
 pub use files::{
     BotFiles, FileError, HistoryEntry, MemoryLine, agent_guide_template, bot_guide_template,
     soul_template, worker_guide_template,
