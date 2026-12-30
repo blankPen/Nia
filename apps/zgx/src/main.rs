@@ -39,6 +39,7 @@ mod chat;
 mod dev;
 mod dictation;
 mod completion;
+mod browser_cookies;
 mod desktop_blur;
 mod engine;
 mod engine_update;
@@ -1050,6 +1051,8 @@ fn serve_with(
     pasted::install(&host, platform.clone());
     // A page's icon, for the panel's browser tab.
     favicons::install(&host);
+    // Importing cookies from this Mac's browsers (Settings → Browsing).
+    browser_cookies::install(&host);
     // The project's dev servers, for the browser tab's start page.
     previews::install(&host);
     let looks_up = host.shared("looks_up", false);
