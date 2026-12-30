@@ -35,6 +35,7 @@ members = [
     "crates/visual-gpu",
     "crates/zatex",
     "crates/plugin-guard",
+    "crates/browser-cookies",
     "apps/nia",
 ]
 

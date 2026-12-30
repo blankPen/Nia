@@ -172,6 +172,100 @@ test("Browser settings: sites with their own zoom, reset", function()
 	expect(app:has("#settings-browser-reset-zoom")).to_be(false)
 end)
 
+-- Importing cookies ---------------------------------------------------------
+
+local COOKIES = "#setting-cookies"
+
+local function stub_calls(app: any): { string }
+	return (app:state("settings_stub_calls") :: any) or {}
+end
+
+test("Browser settings: import cookies lists the browsers and what stays on this Mac", function()
+	local app = settings()
+	for _, label in {
+		"Import browser cookies",
+		"Chrome",
+		"Safari",
+		"Firefox",
+		"Microsoft Edge",
+		"Arc",
+		"128 cookies in 2 profiles",
+		"42 cookies in 1 profile",
+		"Not found on this Mac",
+		"Kept on this Mac",
+		-- (The tree clips text to 60 characters; the privacy note says
+		-- the rest.)
+		"Cookies are copied only into this account’s built-in browser",
+		"Import",
+	} do
+		expect(shows(app, COOKIES, label)).to_be(true)
+	end
+	expect(table.find(stub_calls(app), "browser.cookies.scan")).never.to_be_nil()
+	-- Browsers with cookies can be imported; ones not found can't.
+	expect(app:has("#settings-browser-cookies-import-chrome >> role:button")).to_be(true)
+	expect(app:tree("#settings-browser-cookies-import-chrome >> role:button")).never.to_contain("disabled")
+	expect(app:tree("#settings-browser-cookies-import-firefox >> role:button")).to_contain("disabled")
+end)
+
+test("Browser settings: importing cookies copies them into the account's browser and says what came", function()
+	local app = settings()
+	app:click("#settings-browser-cookies-import-chrome >> role:button")
+	app:frames(20)
+	expect(table.find(stub_calls(app), "browser.cookies.import:chrome:nia-user_ada")).never.to_be_nil()
+	expect(shows(app, COOKIES, "Imported cookies from Chrome")).to_be(true)
+	expect(shows(app, COOKIES, "128 cookies imported.")).to_be(true)
+	expect(shows(app, COOKIES, "1 expired cookie was skipped.")).to_be(true)
+	expect((app:state("settings_browser_cookies_result") :: any).expired).to_be(1)
+	-- Some couldn't be decrypted: counted, and the notice warns.
+	app:command("settings_stub.cookies_import_partial")
+	app:click("#settings-browser-cookies-import-safari >> role:button")
+	app:frames(20)
+	expect(shows(app, COOKIES, "Imported cookies from Safari")).to_be(true)
+	expect(shows(app, COOKIES, "30 cookies imported.")).to_be(true)
+	expect(shows(app, COOKIES, "2 expired cookies were skipped.")).to_be(true)
+	expect((app:state("settings_browser_cookies_result") :: any).failed).to_be(3)
+end)
+
+test("Browser settings: import failures say why: permission, Keychain, not found", function()
+	local app = settings()
+	app:command("settings_stub.cookies_import_permission")
+	app:click("#settings-browser-cookies-import-chrome >> role:button")
+	app:frames(20)
+	expect(shows(app, COOKIES, "Couldn’t import cookies from Chrome")).to_be(true)
+	expect(shows(app, COOKIES, "Nia can’t read Chrome’s cookies.")).to_be(true)
+	expect(shows(app, COOKIES, "Allow Nia Full Disk Access")).to_be(true)
+	app:command("settings_stub.cookies_import_keychain")
+	app:click("#settings-browser-cookies-import-safari >> role:button")
+	app:frames(20)
+	expect(shows(app, COOKIES, "Couldn’t import cookies from Safari")).to_be(true)
+	expect(shows(app, COOKIES, "Nia couldn’t unlock Safari’s Safe Storage key")).to_be(true)
+	app:command("settings_stub.cookies_import_not_found")
+	app:click("#settings-browser-cookies-import-safari >> role:button")
+	app:frames(20)
+	expect(shows(app, COOKIES, "No cookies were found for Safari.")).to_be(true)
+end)
+
+test("Browser settings: scans with no usable browsers, no permission or another platform say what to do", function()
+	local app = settings()
+	app:command("settings_stub.cookies_permission")
+	app:click("#settings-browser-cookies-rescan")
+	app:frames(20)
+	expect(shows(app, COOKIES, "Permission needed to read browser cookies")).to_be(true)
+	expect(shows(app, COOKIES, "Allow Nia Full Disk Access in System Settings")).to_be(true)
+	expect(shows(app, COOKIES, "Can’t read its cookies — Full Disk Access needed")).to_be(true)
+	expect(app:tree("#settings-browser-cookies-import-chrome >> role:button")).to_contain("disabled")
+	app:command("settings_stub.cookies_none")
+	app:click("#settings-browser-cookies-rescan")
+	app:frames(20)
+	expect(shows(app, COOKIES, "No browser cookies to import")).to_be(true)
+	expect(shows(app, COOKIES, "Sign in to a site in Chrome, Safari, Firefox, Edge or Arc")).to_be(true)
+	app:command("settings_stub.cookies_unsupported")
+	app:click("#settings-browser-cookies-rescan")
+	app:frames(20)
+	expect(shows(app, COOKIES, "Importing browser cookies is only available on macOS")).to_be(true)
+	expect(shows(app, COOKIES, "Not supported on this Mac")).to_be(true)
+end)
+
 -- The tab ------------------------------------------------------------------
 
 local FIELD_ROLE = 'role:combobox "Address"'

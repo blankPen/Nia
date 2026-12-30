@@ -3678,6 +3678,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nia-browser-cookies"
+version = "4.0.1"
+dependencies = [
+ "aes",
+ "cbc",
+ "hmac",
+ "rusqlite",
+ "sha1",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "nia-cli"
 version = "4.4.0"
 dependencies = [
