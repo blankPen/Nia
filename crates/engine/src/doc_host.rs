@@ -5666,6 +5666,19 @@ impl DocHost {
         self.append_bot_delivery_notice_if(chat_id, message_id, text, || true).await.map(|_| ())
     }
 
+    /// Append a Bot-session status notice to the chat's transcript as its own
+    /// assistant entry, without running a model turn. Idempotent by
+    /// `message_id`; the Bot's main chat draws these prefixes as compact
+    /// markers, never as the person's message.
+    pub(crate) async fn append_bot_notice(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<bool, EngineError> {
+        self.append_bot_delivery_notice_if(chat_id, message_id, text, || true).await
+    }
+
     /// Recheck the notice after taking the chat drain lock. A stale notice is
     /// skipped without writing anything; the caller may safely re-read.
     pub(crate) async fn append_bot_delivery_notice_if(

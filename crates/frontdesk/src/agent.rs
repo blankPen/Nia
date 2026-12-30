@@ -90,6 +90,9 @@ pub enum AgentEvent {
         name: String,
         receipt: Option<String>,
         is_error: bool,
+        /// 失败时工具返回给模型的错误原文（`is_error` 为 true 时才有）；
+        /// 引擎据此在会话流里给用户一条可见的工具失败提示。
+        error: Option<String>,
     },
     FollowThroughCorrection,
     Usage(Usage),
@@ -294,6 +297,11 @@ impl Agent {
                     name: call.name.clone(),
                     receipt: outcome.receipt.clone(),
                     is_error: outcome.is_error,
+                    error: if outcome.is_error {
+                        Some(outcome.content.clone())
+                    } else {
+                        None
+                    },
                 });
                 records.push(ToolRecord {
                     id: call.id.clone(),

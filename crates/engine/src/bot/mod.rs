@@ -36,6 +36,7 @@ pub mod scheduler;
 pub mod service;
 pub mod supervisor;
 pub mod tasks;
+pub(crate) mod tool_notice;
 mod verified;
 pub mod watcher;
 pub mod worktrees;

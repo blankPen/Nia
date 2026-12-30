@@ -42,6 +42,7 @@ use crate::bot::memory::{
     self as bot_memory, DEFAULT_RECALL_BUDGET, DEFAULT_RECALL_TOP_K, RememberParams,
 };
 use crate::bot::service::{self, ServiceActor};
+use crate::bot::tool_notice::{ToolAttempt, notices_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
@@ -1668,6 +1669,11 @@ impl Harness for NativeHarness {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<ProtoAgentEvent>();
         let (agent_tx, mut agent_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         let interrupt = controls.interrupt.clone();
+        // 工具失败的可见提示只写进 Bot 自己的主会话（渠道会话、心跳会话
+        // 也走这个 harness，但那里的人看不到主会话的提示标记）。
+        let notice_chat = self.chat_id.clone();
+        let notice_doc = self.deps.doc_host.clone();
+        let notice_home = self.bot.home_chat_id.as_deref() == Some(self.chat_id.as_str());
         tokio::spawn(async move {
             let _ = tx.send(ProtoAgentEvent::SessionStarted {
                 harness: harness_id,
@@ -1685,6 +1691,9 @@ impl Harness for NativeHarness {
                 let mut first_token_ms: Option<u64> = None;
                 let mut first_text_ms: Option<u64> = None;
                 let mut first_receipt_ms: Option<u64> = None;
+                let mut inputs: std::collections::HashMap<String, serde_json::Value> =
+                    std::collections::HashMap::new();
+                let mut attempts: Vec<ToolAttempt> = Vec::new();
                 while let Some(event) = agent_rx.recv().await {
                     let ms = started.elapsed().as_millis() as u64;
                     match event {
@@ -1725,19 +1734,21 @@ impl Harness for NativeHarness {
                                 "bot.tool_round"
                             );
                             let _ = forward_tx.send(ProtoAgentEvent::ToolCall {
-                                id,
+                                id: id.clone(),
                                 call: nia_proto::ToolCall::Mcp {
                                     server: "bot".into(),
                                     tool: name,
-                                    input: Some(input),
+                                    input: Some(input.clone()),
                                 },
                             });
+                            inputs.insert(id, input);
                         }
                         AgentEvent::ToolFinished {
                             id,
                             name,
                             receipt,
                             is_error,
+                            error,
                         } => {
                             if name == BOT_TICKET_CREATE
                                 && let Some(text) = receipt.as_deref()
@@ -1756,10 +1767,18 @@ impl Harness for NativeHarness {
                                     "bot.ticket_receipt"
                                 );
                             }
+                            let input = inputs.remove(&id).unwrap_or(serde_json::Value::Null);
+                            attempts.push(ToolAttempt {
+                                name: name.clone(),
+                                input,
+                                error: if is_error { error.clone() } else { None },
+                            });
                             let _ = forward_tx.send(ProtoAgentEvent::ToolResult {
                                 id,
                                 is_error,
-                                output: receipt,
+                                // 失败时也把错误原文交给文档（工具 part 的
+                                // isError + output），不再只剩一个空标记。
+                                output: receipt.or(error),
                                 diff: None,
                                 preview_paths: Vec::new(),
                                 image_payloads: Vec::new(),
@@ -1783,7 +1802,7 @@ impl Harness for NativeHarness {
                         }
                     }
                 }
-                (first_token_ms, first_text_ms, first_receipt_ms)
+                (first_token_ms, first_text_ms, first_receipt_ms, attempts)
             });
             let outcome = tokio::select! {
                 biased;
@@ -1793,9 +1812,27 @@ impl Harness for NativeHarness {
                 _ = tx.closed() => None,
                 result = frontdesk.run_turn(model, input, Some(agent_tx)) => Some(result),
             };
-            let (first_token_ms, first_text_ms, first_receipt_ms) =
-                forward.await.unwrap_or((None, None, None));
+            let (first_token_ms, first_text_ms, first_receipt_ms, attempts) =
+                forward.await.unwrap_or((None, None, None, Vec::new()));
             let total_ms = started.elapsed().as_millis() as u64;
+            // 主会话里给用户一条看得见的工具失败提示（哪个动作、原因、
+            // 下一步），不等模型自己解释。只作为文档里的一条状态消息，
+            // 不进模型历史，也不冒充用户消息。被中断的轮次不补。
+            if outcome.is_some() && notice_home {
+                for (ix, notice) in notices_for(&attempts).into_iter().enumerate() {
+                    let notice_id = format!("bot-tool-failure-{turn_id}-{ix}");
+                    if let Err(error) =
+                        notice_doc.append_bot_notice(&notice_chat, &notice_id, &notice).await
+                    {
+                        tracing::warn!(
+                            target: "nia::bot::native",
+                            chat = %notice_chat,
+                            %error,
+                            "frontdesk: cannot append tool failure notice"
+                        );
+                    }
+                }
+            }
             match outcome {
                 None => {
                     tracing::debug!(
