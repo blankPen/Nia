@@ -899,6 +899,20 @@ impl Pending {
         let (words, comments) = split_comments(&words);
         let (words, quotes) = split_quotes(&words);
         let (words, picks) = split_annotations(&words);
+        let (words, marks) = split_marks(&words);
+        // A mark is sent as a message of its own: it shows as its card, not
+        // as the person's bubble.
+        if !marks.is_empty() && words.trim().is_empty() && self.paths.is_empty() {
+            return Value::record([
+                ("id", Value::from(self.id.as_str())),
+                ("role", Value::from("mark")),
+                ("text", Value::from("")),
+                ("marks", marks_value(&marks)),
+                ("waiting", Value::from(self.waiting)),
+                ("here", Value::Bool(true)),
+                ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
+            ]);
+        }
         Value::record([
             ("id", Value::from(self.id.as_str())),
             ("role", Value::from("user")),
@@ -4205,6 +4219,118 @@ fn split_quotes(words: &str) -> (String, Vec<(String, String)>) {
     split_block(words, QUOTES_HEADER)
 }
 
+/// The block a mark adds for a passage a person commented on (ds/marks.luau
+/// `with_marks`): its header, then for each mark who said the passage (and
+/// when), the message it was selected in, and the passage and the comment
+/// under `quoted:` and `comment:`.
+const MARKS_HEADER: &str = "Comments on passages of this conversation:";
+
+/// A mark on a passage of the conversation, as it was sent to the agent.
+#[derive(Clone, Debug, PartialEq)]
+struct Mark {
+    who: String,
+    from: String,
+    msg: String,
+    text: String,
+    comment: String,
+}
+
+/// A prompt's words apart from its marks: only a whole trailing block of
+/// marks (each parsed whole; a block with anything else in it is words).
+fn split_marks(words: &str) -> (String, Vec<Mark>) {
+    let (head, bullets) = split_block_raw(words, MARKS_HEADER);
+    if bullets.is_empty() {
+        return (words.to_owned(), Vec::new());
+    }
+    let mut marks = Vec::with_capacity(bullets.len());
+    for bullet in &bullets {
+        match parse_mark(bullet) {
+            Some(mark) => marks.push(mark),
+            None => return (words.to_owned(), Vec::new()),
+        }
+    }
+    (head, marks)
+}
+
+fn parse_mark(bullet: &str) -> Option<Mark> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part {
+        Head,
+        Quoted,
+        Comment,
+    }
+    let mut lines = bullet.lines();
+    let who = lines.next()?.strip_prefix("who: ")?.to_owned();
+    let mut from = String::new();
+    let mut msg = String::new();
+    let mut text: Vec<String> = Vec::new();
+    let mut comment: Vec<String> = Vec::new();
+    let mut part = Part::Head;
+    let mut saw_quoted = false;
+    let mut saw_comment = false;
+    for line in lines {
+        if part == Part::Head {
+            if let Some(v) = line.strip_prefix("at: ") {
+                from = v.to_owned();
+                continue;
+            }
+            if let Some(v) = line.strip_prefix("msg: ") {
+                msg = v.to_owned();
+                continue;
+            }
+            if line == "quoted:" {
+                part = Part::Quoted;
+                saw_quoted = true;
+                continue;
+            }
+            return None;
+        }
+        if line == "comment:" && part == Part::Quoted {
+            part = Part::Comment;
+            saw_comment = true;
+            continue;
+        }
+        let content = line.strip_prefix("  ")?;
+        match part {
+            Part::Quoted => text.push(content.to_owned()),
+            Part::Comment => comment.push(content.to_owned()),
+            Part::Head => unreachable!(),
+        }
+    }
+    while text.last().is_some_and(|l| l.is_empty()) {
+        text.pop();
+    }
+    while comment.first().is_some_and(|l| l.is_empty()) {
+        comment.remove(0);
+    }
+    while comment.last().is_some_and(|l| l.is_empty()) {
+        comment.pop();
+    }
+    if who.is_empty() || !saw_quoted || !saw_comment || text.is_empty() || comment.is_empty() {
+        return None;
+    }
+    Some(Mark { who, from, msg, text: text.join("\n"), comment: comment.join("\n") })
+}
+
+/// A mark's card fields, as ds/mark_card.luau reads them.
+fn marks_value(marks: &[Mark]) -> Value {
+    Value::List(
+        marks
+            .iter()
+            .map(|m| {
+                Value::record([
+                    ("text", Value::from(m.text.as_str())),
+                    ("comment", Value::from(m.comment.as_str())),
+                    ("who", Value::from(m.who.as_str())),
+                    ("from", Value::from(m.from.as_str())),
+                    ("msg", Value::from(m.msg.as_str())),
+                ])
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    )
+}
+
 /// The block the composer adds for review comments left on a file (the
 /// shipping app's comments.rs `with_comments`): its header, then `- path:line:
 /// body`, a further line of a body set in two.
@@ -5431,6 +5557,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             let (words, comments) = split_comments(&words);
             let (words, quotes) = split_quotes(&words);
             let (words, picks) = split_annotations(&words);
+            let (words, marks) = split_marks(&words);
             for p in entry["parts"].as_array().into_iter().flatten() {
                 if p["kind"].as_str() == Some("image")
                     && let Some(path) = p["path"].as_str()
@@ -5442,6 +5569,18 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             // Always its time under it, as the shipping app's prompts carry
             // it (the strip shows on hover), and its words to copy.
             let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+            // A mark's message is drawn as its card of its own (role "mark"):
+            // the passage quoted and the comment, never a user bubble.
+            if !marks.is_empty() && words.trim().is_empty() && paths.is_empty() {
+                return Some(Value::record([
+                    ("id", Value::from(id)),
+                    ("role", Value::from("mark")),
+                    ("text", Value::from("")),
+                    ("marks", marks_value(&marks)),
+                    ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
+                    ("copy", Value::Nil),
+                ]));
+            }
             Some(Value::record([
                 ("id", Value::from(id)),
                 ("role", Value::from("user")),
@@ -8424,6 +8563,31 @@ mod tests {
         let card = chat_chip("Fix the build", "c1");
         assert!(matches!(card.field("mark"), Some(Value::Str(s)) if s.as_ref() == mark("codex")));
         CHATS.with(|c| c.chats.borrow_mut().remove("c1"));
+    }
+    /// A mark goes to the agent as a trailing block (ds/marks.luau
+    /// `with_marks`) and comes back as a row of its own (role "mark"), the
+    /// passage and the comment kept whole, newlines and all.
+    #[test]
+    fn a_mark_is_split_from_its_prompt_and_shown_as_its_own_row() {
+        let prompt = "Comments on passages of this conversation:\n- who: Opus\n  at: Sep 8, 1:43 PM\n  msg: a1\n  quoted:\n    Layout dominates on both machines,\n    so that is where the work goes.\n  comment:\n    Why is this first?\n    - and what about paint?\n";
+        let entry = json!({ "id": "m1", "role": "user", "createdAt": 1_788_900_000_000_i64,
+            "parts": [{ "id": "t", "kind": "text", "text": prompt }] });
+        let row = message(&entry, None).expect("a mark shows");
+        assert!(matches!(row.field("role"), Some(Value::Str(s)) if s.as_ref() == "mark"));
+        let Some(Value::List(marks)) = row.field("marks") else { panic!("no marks") };
+        assert_eq!(marks.len(), 1);
+        assert!(matches!(marks[0].field("text"), Some(Value::Str(s)) if s.as_ref() == "Layout dominates on both machines,\nso that is where the work goes."));
+        assert!(matches!(marks[0].field("comment"), Some(Value::Str(s)) if s.as_ref() == "Why is this first?\n- and what about paint?"));
+        assert!(matches!(marks[0].field("who"), Some(Value::Str(s)) if s.as_ref() == "Opus"));
+        assert!(matches!(marks[0].field("msg"), Some(Value::Str(s)) if s.as_ref() == "a1"));
+        // Words before a mark block are still the person's words.
+        let (words, marks) = split_marks(&format!("look here\n\n{prompt}"));
+        assert_eq!((words.as_str(), marks.len()), ("look here", 1));
+        // A malformed block stays words.
+        let odd = "hi\n\nComments on passages of this conversation:\n- not a mark";
+        assert_eq!(split_marks(odd).0, odd);
+        let plain = "See: Comments on passages of this conversation: is a header";
+        assert_eq!(split_marks(plain), (plain.to_owned(), Vec::new()));
     }
     #[test]
     fn a_prompts_attached_passages_show_as_chips_on_the_sent_message() {
