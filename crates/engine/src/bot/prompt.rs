@@ -19,20 +19,29 @@ pub const MEMORY_IN_PROMPT_LINES: usize = 200;
 
 /// The block appended to the chat's system instructions.
 pub fn persona_block(bot: &Bot, files: &BotFiles) -> String {
-    render(bot, files, false, true)
+    render(bot, files, false, true, None)
 }
 
 pub fn frontdesk_prompt(bot: &Bot, files: &BotFiles) -> String {
-    render(bot, files, true, true)
+    render(bot, files, true, true, None)
 }
 
 /// 原生前台的稳定层系统提示：只放人格与守则，不放 MEMORY.md 索引——长期
 /// 记忆由引擎每轮按相关度召回后放进尾注，既控制预算又不冲掉提示词缓存。
+/// 自己的 skill（Bot 文件夹 `.agents/skills` / `.claude/skills`）在这里列成
+/// 索引，正文由 `bot_skill_read` 或用户 `/<名称>` 调用带入。
 pub fn native_system_prompt(bot: &Bot, files: &BotFiles) -> String {
-    render(bot, files, true, false)
+    let skills = nia_bot::skills::discover(files);
+    render(bot, files, true, false, Some(&skills))
 }
 
-fn render(bot: &Bot, files: &BotFiles, slim: bool, include_memory: bool) -> String {
+fn render(
+    bot: &Bot,
+    files: &BotFiles,
+    slim: bool,
+    include_memory: bool,
+    skills: Option<&[nia_bot::skills::BotSkill]>,
+) -> String {
     let soul = files.read_soul().unwrap_or_default();
     let soul = soul.trim();
     let memory = if include_memory {
@@ -78,10 +87,51 @@ fn render(bot: &Bot, files: &BotFiles, slim: bool, include_memory: bool) -> Stri
         out.push('\n');
         out.push_str("</bot_memory>\n");
     }
+    if let Some(skills) = skills {
+        out.push_str(&format!(
+            "\n<bot_skills>\n你的文件夹里可以放自己的 skill：`{}` 下的 `<名称>/SKILL.md` 为源，`{}` 下的同名目录是给 Claude Code 的镜像（用 bot_skill_install 安装时两处一起写）。用 bot_skill_list 可随时列出，用 bot_skill_read 读某个 skill 的正文。\n",
+            files.skills_dir().display(),
+            files.claude_skills_dir().display(),
+        ));
+        if skills.is_empty() {
+            out.push_str("当前还没有安装任何 skill。\n");
+        } else {
+            out.push_str("已安装的 skill：\n");
+            for skill in skills {
+                if !skill.user_invocable && !skill.model_invocable {
+                    continue;
+                }
+                let description = skill
+                    .description
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim();
+                let mut note = String::new();
+                if skill.user_invocable {
+                    note.push_str(&format!("，/{}", skill.name));
+                }
+                if !skill.model_invocable {
+                    note.push_str("，仅用户 /调用时使用");
+                } else if !skill.user_invocable {
+                    note.push_str("，仅模型主动使用");
+                }
+                out.push_str(&format!(
+                    "- {}：{}（{}）\n",
+                    escape_prompt_data(&skill.name),
+                    escape_prompt_data(description),
+                    note.trim_start_matches('，'),
+                ));
+            }
+        }
+        out.push_str(
+            "用户消息以 `/<名称>` 开头时，引擎会把该 skill 正文附在本轮消息后面，照着执行即可。允许模型主动使用（未设置 disable-model-invocation）的 skill 可按说明用 bot_skill_read 读正文再照着做；设置了 disable-model-invocation 的 skill 只有用户 `/<名称>` 调用时才能用，不要主动读或使用。用户明确要求安装 skill 时用 bot_skill_install（source 可为 owner/repo、GitHub 链接或本机目录，request 逐字引用用户原话），装完即可在下一轮或同轮用 bot_skill_list 看到。\n</bot_skills>\n",
+        );
+    }
     if slim && include_memory {
         out.push_str("\n你只能使用 mcp__nia__bot_* 工具。需长期记住的事实（背景）用 bot_memory_remember 保存；需要长期生效的规则、约束和用户的纠正用 bot_rule_remember 写进 SOUL.md。没有文件、终端或子代理工具。");
     } else if slim {
-        out.push_str("\n你只能使用 Nia 提供的 Bot 工具，没有文件、终端或子代理工具。长期记忆由引擎每轮按相关度注入 <bot_memory trust=\"data-only\">；需要细节时用 bot_memory_search，需长期记住的事实用 bot_memory_remember（可带 kind/scope/pinned）保存，过时或错误的记忆用 bot_memory_forget 忘掉。需要长期生效的规则、约束和用户的纠正用 bot_rule_remember 写进 SOUL.md（每轮作为指令读）。");
+        out.push_str("\n你只能使用 Nia 提供的 Bot 工具，没有文件、终端或子代理工具。长期记忆由引擎每轮按相关度注入 <bot_memory trust=\"data-only\">；需要细节时用 bot_memory_search，需长期记住的事实用 bot_memory_remember（可带 kind/scope/pinned）保存，过时或错误的记忆用 bot_memory_forget 忘掉。需要长期生效的规则、约束和用户的纠正用 bot_rule_remember 写进 SOUL.md（每轮作为指令读）。自己的 skill 用 bot_skill_list / bot_skill_read / bot_skill_install，只有用户明确要求安装时才用 bot_skill_install。");
     } else {
         out.push_str(&format!(
             "\n<bot_workspace>\n你的文件夹在 `{}`，主会话的 cwd 就是它。\
@@ -426,6 +476,39 @@ mod tests {
         assert!(prompt.contains("bot_memory_search"));
         // 精简 harness 提示仍然带 MEMORY 索引，行为不变。
         assert!(frontdesk_prompt(&bot_at(), &files).contains("用户讨厌自动推送"));
+    }
+
+    #[test]
+    fn native_system_prompt_indexes_own_skills_and_marks_user_only_ones() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files = BotFiles::new(dir.path());
+        files.create("管家").expect("create");
+        let prompt = native_system_prompt(&bot_at(), &files);
+        assert!(prompt.contains("<bot_skills>"), "{prompt}");
+        assert!(prompt.contains(&files.skills_dir().display().to_string()));
+        assert!(!prompt.contains("当前还没有安装任何 skill"), "{prompt}");
+        // bot-guide is a Bot skill too and shows up in the index.
+        assert!(prompt.contains("bot-guide"), "{prompt}");
+        assert!(prompt.contains("bot_skill_read") && prompt.contains("bot_skill_install"));
+
+        // 一个还没建档的 Bot 文件夹：索引为空，提示里要说明还没有 skill。
+        let empty = tempfile::tempdir().expect("temp dir");
+        let empty_prompt = native_system_prompt(&bot_at(), &BotFiles::new(empty.path()));
+        assert!(
+            empty_prompt.contains("当前还没有安装任何 skill"),
+            "{empty_prompt}"
+        );
+
+        let bro = files.skills_dir().join("bro/SKILL.md");
+        std::fs::create_dir_all(bro.parent().unwrap()).unwrap();
+        std::fs::write(
+            &bro,
+            "---\nname: bro\ndescription: 说人话\ndisable-model-invocation: true\n---\n\nRestate simply.\n",
+        )
+        .unwrap();
+        let prompt = native_system_prompt(&bot_at(), &files);
+        assert!(prompt.contains("- bro：说人话（/bro，仅用户 /调用时使用）"), "{prompt}");
+        assert!(!prompt.contains("Restate simply"), "the body stays out of the prompt");
     }
 
     #[test]

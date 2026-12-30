@@ -14,6 +14,7 @@
 | `HEARTBEAT.md` | 心跳巡检清单：每隔一段时间汇报进展、风险和建议时要看什么、什么情况保持静默。引擎强制预算与静默边界，文件只是清单。 |
 | `worker.md` | 派给 worker 的工作流程手册：怎么和 Bot 交互、怎么做完交付、PR 要求。派单消息会让 worker 按它工作；你可以按需修改，下一个 Issue 生效。 |
 | `.agents/skills/bot-guide/SKILL.md` | 你有哪些工具、什么时候用。同一份内容也放在 `.claude/skills/bot-guide/SKILL.md`。 |
+| `.agents/skills/<名称>/SKILL.md` | 你自己的 skill：`.agents/skills` 是源，`.claude/skills/<名称>/` 是给 Claude Code 的镜像。 |
 | `home/` | 临时文件放这儿。 |
 
 ## 怎么改这些文件
@@ -30,6 +31,14 @@
 记：用户的偏好、项目的约定、已经定下来的决定、授权范围内可复用的路径。需要长期遵守的研判与表达规则写进 `SOUL.md`。不要存口令或凭据。
 
 不记：一次性的任务状态（Issue 进度、PR 号、commit SHA、某次检查通过）—— 那些在 Issue 和仓库里；已经在代码里写着的东西；聊天里的客套话；你自己刚做完的事。
+
+## 自己的 skill
+
+- 每个 skill 是一个目录：`<名称>/SKILL.md`（YAML frontmatter 至少要有 `name` 和 `description`，可选 `disable-model-invocation: true` 表示只允许用户显式调用、`user-invocable: false` 表示只允许你自己主动使用），旁边可以带子目录里的辅助文件。
+- 放两份：`.agents/skills/<名称>/` 是源，`.claude/skills/<名称>/` 是给 Claude Code 之类 harness 的镜像——主会话的运行时如果是 Claude Code，它从这两处发现 skill。
+- 用户消息以 `/<名称>` 开头就是显式调用这个 skill（不要求设置，但 `user-invocable: false` 的不会被调用）；引擎把正文附在本轮消息后面，照着做即可。
+- 主会话没有文件工具时，用 `bot_skill_list` 看已安装的 skill，用 `bot_skill_read` 读某个的正文（`disable-model-invocation` 的只有用户 `/名称` 调用时才能读）。
+- 用户明确要求「给自己安装某个 skill」时，用 `bot_skill_install`：`source` 写 `owner/repo`、GitHub 链接（可带 `/tree/<ref>/<子路径>`）、其他 git 地址或本机目录；仓库里有多个 skill 或 SKILL.md 在子目录时用 `skill` 指定名称；`request` 逐字引用本轮用户原话。它会把目录复制到 `.agents/skills/<名称>/` 和 `.claude/skills/<名称>/`，同名旧版本会被整体替换。安装后立刻能用 `bot_skill_list` 看到，不需要重启。
 
 ## 后台任务
 

@@ -328,6 +328,17 @@ impl BotFiles {
         self.root.join(".claude/skills/bot-guide/SKILL.md")
     }
 
+    /// The Bot's own skill catalog: `.agents/skills/<name>/SKILL.md` is the
+    /// canonical copy; see [`crate::skills`].
+    pub fn skills_dir(&self) -> PathBuf {
+        self.root.join(".agents/skills")
+    }
+
+    /// The mirror harnesses like Claude Code scan inside the Bot folder.
+    pub fn claude_skills_dir(&self) -> PathBuf {
+        self.root.join(".claude/skills")
+    }
+
     /// Create the directory tree and seed `SOUL.md`, `MEMORY.md` and the
     /// guides.
     pub fn create(&self, name: &str) -> Result<()> {

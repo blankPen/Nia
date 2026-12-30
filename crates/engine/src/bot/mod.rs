@@ -34,6 +34,7 @@ pub mod reconcile;
 pub mod rotate;
 pub mod scheduler;
 pub mod service;
+pub mod skills;
 pub mod supervisor;
 pub mod tasks;
 mod verified;
