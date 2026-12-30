@@ -44,7 +44,7 @@ local worker_model = ui.state("bots_tab_worker_model", "")
 local worker_effort = ui.state("bots_tab_worker_effort", "default")
 local access = ui.state("bots_tab_access", "full-access")
 local sandbox = ui.state("bots_tab_sandbox", "workspace-write")
-local concurrency = ui.state("bots_tab_concurrency", 5)
+local concurrency = ui.state("bots_tab_concurrency", 10)
 local paused = ui.state("bots_tab_paused", false)
 local automatic = ui.state("bots_tab_automatic", true)
 local memory_files = ui.state("bots_tab_memory_files", 0)
@@ -310,7 +310,7 @@ function M.load(bot_id: string)
 			runtime:set(p.runtime or {})
 			access:set(p.access or "full-access")
 			sandbox:set(p.sandbox or "workspace-write")
-			concurrency:set(p.maxConcurrentTickets or 5)
+			concurrency:set(p.maxConcurrentTickets or 10)
 			policy_extras.context_rotate:set(policy_extras.whole(p.contextRotatePercent, 80, 1, 100))
 			paused:set(bot.paused == true)
 			automatic:set(bot.paused ~= true)
@@ -3191,7 +3191,7 @@ local function item_rows(): Node
 			description = ui.t("bots.settings.concurrency_hint"):get(),
 			control = ds.Select {
 				value = concurrency,
-				options = counted(1, 8),
+				options = counted(1, 10),
 				name = ui.t("bots.settings.concurrency"):get(),
 				w = 90,
 				disabled = remote,
