@@ -1354,7 +1354,32 @@ impl BotStore {
     pub fn record_outcome_worker_result(
         &self, expected: &Ticket, attempt_key: &str, result: &TicketResult,
     ) -> Result<Ticket> {
-        self.record_result_inner(&expected.id, result, "worker", Some((expected, attempt_key)))
+        self.record_result_inner(
+            &expected.id,
+            result,
+            "worker",
+            Some((expected, ResultFence::Attempt(attempt_key))),
+        )
+    }
+
+    /// Record the result a resident binder observed for a verified ticket.
+    ///
+    /// The binder keeps following the worker chat after its dispatch lease is
+    /// gone — the attempt may have been released while the session was still
+    /// running. The lease-fenced write above is a silent no-op then, which
+    /// used to drop the worker's report together with its PR evidence. This
+    /// variant writes only while the snapshot is still the one the binder
+    /// read and no attempt holds the ticket, so a concurrent dispatch is
+    /// never overwritten.
+    pub fn record_resident_worker_result(
+        &self, expected: &Ticket, result: &TicketResult,
+    ) -> Result<Ticket> {
+        self.record_result_inner(
+            &expected.id,
+            result,
+            "worker",
+            Some((expected, ResultFence::Resident)),
+        )
     }
 
     fn record_result_inner(
@@ -1362,7 +1387,7 @@ impl BotStore {
         ticket_id: &str,
         result: &TicketResult,
         actor: &str,
-        attempt: Option<(&Ticket, &str)>,
+        fence: Option<(&Ticket, ResultFence<'_>)>,
     ) -> Result<Ticket> {
         let result = result.sanitized();
         let result = &result;
@@ -1376,15 +1401,27 @@ impl BotStore {
             {
                 return Ok(current);
             }
-            if let Some((expected, attempt_key)) = attempt {
-                let active = transaction.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM ticket_dispatches WHERE ticket_id = ?1
-                     AND attempt_key = ?2 AND worker_chat_id = ?3 AND state = 'dispatched')",
-                    params![ticket_id, attempt_key, expected.worker_chat_id],
-                    |row| row.get::<_, bool>(0),
-                )?;
-                if !active || !verified_target_matches(&current, expected) {
-                    return Ok(current);
+            let mut attempt_key = None;
+            match fence {
+                None => {}
+                Some((expected, ResultFence::Attempt(key))) => {
+                    let active = transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM ticket_dispatches WHERE ticket_id = ?1
+                         AND attempt_key = ?2 AND worker_chat_id = ?3 AND state = 'dispatched')",
+                        params![ticket_id, key, expected.worker_chat_id],
+                        |row| row.get::<_, bool>(0),
+                    )?;
+                    if !active || !verified_target_matches(&current, expected) {
+                        return Ok(current);
+                    }
+                    attempt_key = Some(key);
+                }
+                Some((expected, ResultFence::Resident)) => {
+                    if !verified_target_matches(&current, expected)
+                        || has_unsettled_dispatch(&transaction, ticket_id)?
+                    {
+                        return Ok(current);
+                    }
                 }
             }
             write_result(&transaction, ticket_id, result)?;
@@ -1401,7 +1438,7 @@ impl BotStore {
                     kind: "artifact".into(),
                     actor: actor.to_string(),
                     data: serde_json::json!({ "result": result, "goalRevision": current.goal_revision,
-                        "attemptKey": attempt.map(|(_, key)| key) }),
+                        "attemptKey": attempt_key }),
                 },
             )?;
             transaction.commit()?;
@@ -2701,7 +2738,7 @@ impl BotStore {
                         kind: NeedKind::Unblock,
                         source: NeedSource::Policy,
                         note: format!(
-                            "引擎重启时 worker 会话 {chat_id} 可能还在运行；确认它停了再重试"
+                            "worker 会话 {chat_id} 的派发租约已过期，无法确认它是否还在运行；确认它停了再重试"
                         ),
                         question: Some(format!("检查会话 {chat_id} 是否还在运行")),
                         options: Vec::new(),
@@ -4941,6 +4978,14 @@ pub(crate) fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket
     Ok(ticket)
 }
 
+/// What must still hold for a worker result write to land.
+enum ResultFence<'a> {
+    /// The named dispatch attempt must still be the live, dispatched one.
+    Attempt(&'a str),
+    /// No attempt may hold the ticket; the binder is the resident watcher.
+    Resident,
+}
+
 fn verified_target_matches(ticket: &Ticket, expected: &Ticket) -> bool {
     ticket.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
         && ticket.control_stage == ControlStage::Open
@@ -5327,6 +5372,48 @@ mod tests {
         assert_eq!(recorded.result_revision, ticket.result_revision + 1);
         let stale_snapshot = store.record_outcome_worker_result(&ticket, &lease.attempt_key, &result).unwrap();
         assert_eq!(stale_snapshot.result_revision, recorded.result_revision);
+    }
+
+    #[test]
+    fn a_resident_binder_records_a_verified_result_once_the_lease_is_gone() {
+        let store = store();
+        let mut owner = bot("bot_1", "Verifier");
+        owner.home_chat_id = Some("home".into());
+        store.upsert_bot(&owner).unwrap();
+        let mut new = ticket("resident result");
+        new.completion_policy = TicketCompletionPolicy::VerifiedPullRequest;
+        let created = store.create_ticket(&new).unwrap();
+        let lease = store.claim_ticket(&created.id, "first", "owner", std::time::Duration::from_secs(3600))
+            .unwrap().unwrap();
+        store.attach_worker(&lease.attempt_key, "worker", std::time::Duration::from_secs(3600)).unwrap();
+        store.set_ticket_dispatch(&created.id, "worker", Some(&WorktreeRef {
+            path: "/worktrees/verified".into(), branch: "nia/verified".into(),
+        }), 0).unwrap();
+        let ticket = store.ticket(&created.id).unwrap().unwrap();
+        let result = TicketResult {
+            summary: "worker said done".into(),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/220".into()),
+            ..Default::default()
+        };
+
+        // While the attempt still holds the ticket the resident write is a
+        // no-op: the lease-fenced attempt is the one that owns the result.
+        let blocked = store.record_resident_worker_result(&ticket, &result).unwrap();
+        assert_eq!(blocked.result_revision, ticket.result_revision);
+
+        // The lease was released (recovered / finished) while the session
+        // kept running; the resident binder still records the report.
+        store.end_dispatch(&lease.attempt_key, DISPATCH_RELEASED).unwrap();
+        let recorded = store.record_resident_worker_result(&ticket, &result).unwrap();
+        assert_eq!(recorded.result_revision, ticket.result_revision + 1);
+        assert_eq!(
+            recorded.result.as_ref().and_then(|r| r.pull_request.as_deref()),
+            Some("https://github.com/blankPen/Nia/pull/220")
+        );
+
+        // A snapshot that moved on (a newer result or attempt) is fenced.
+        let stale = store.record_resident_worker_result(&ticket, &result).unwrap();
+        assert_eq!(stale.result_revision, recorded.result_revision);
     }
 
     #[test]
