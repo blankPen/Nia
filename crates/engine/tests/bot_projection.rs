@@ -53,8 +53,8 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 }
 
 fn is_worker_prompt(prompt: &str) -> bool {
-    prompt.starts_with("工单：")
-        || prompt.starts_with("[工单续作]")
+    prompt.starts_with("Issue：")
+        || prompt.starts_with("[Issue 续作]")
         || prompt.starts_with("继续评审")
 }
 
@@ -315,9 +315,9 @@ async fn worker_review_stop_retry_and_manual_status_rules() {
     assert_eq!(dispatches.len(), dispatches_before + 1, "{dispatches:?}");
     let prompts = prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 3, "{prompts:?}");
-    assert!(prompts[0].starts_with("工单："), "{}", prompts[0]);
+    assert!(prompts[0].starts_with("Issue："), "{}", prompts[0]);
     assert!(prompts[1].starts_with("继续评审"), "{}", prompts[1]);
-    assert!(prompts[2].starts_with("[工单续作]"), "{}", prompts[2]);
+    assert!(prompts[2].starts_with("[Issue 续作]"), "{}", prompts[2]);
 
     // 6. Ending the resumed round re-evaluates the policy and waits on the
     // review gate again (no stale done).
@@ -443,6 +443,24 @@ async fn heartbeat_submit_caps_dedupes_and_logs_without_sending_silent_runs() {
     assert_eq!(reply["sent"], false);
     assert_eq!(reply["suggestions"], 2);
     assert!(core.bot.store().due_outbox(chrono::Utc::now(), 10).unwrap().is_empty());
+    // Silent runs leave the main chat alone (the opening notice queued at
+    // creation is not a heartbeat).
+    let home = bot["homeChatId"].as_str().unwrap().to_owned();
+    let home_queue = || -> Vec<(String, String)> {
+        core.doc_host
+            .open(&home)
+            .unwrap()
+            .watch_queue()
+            .borrow()
+            .iter()
+            .map(|row| (row.id.clone(), row.text.clone()))
+            .collect()
+    };
+    assert!(
+        home_queue().iter().all(|(_, text)| !text.starts_with("[心跳]")),
+        "{:?}",
+        home_queue()
+    );
 
     // A repeated key inside the 7-day dedupe window is dropped even after the
     // first suggestion was dismissed; the pending cap also still holds.
@@ -486,9 +504,104 @@ async fn heartbeat_submit_caps_dedupes_and_logs_without_sending_silent_runs() {
     assert_eq!(runs.len(), 3, "{runs:?}");
     assert_eq!(runs.last().unwrap().tokens, 321);
     assert_eq!(runs.last().unwrap().summary, "NIA-1 在等审核");
+    // The visible run leaves a lightweight tip in the main chat with when it
+    // was triggered — never a raw heartbeat prompt or a person's bubble.
+    let tips: Vec<(String, String)> = home_queue()
+        .into_iter()
+        .filter(|(_, text)| text.starts_with("[心跳]"))
+        .collect();
+    assert_eq!(tips.len(), 1, "{tips:?}");
+    assert!(tips[0].0.starts_with("bot-notice-"), "{tips:?}");
+    assert!(
+        tips[0].1.starts_with("[心跳] Heartbeat keeper\n触发时间："),
+        "{}",
+        tips[0].1
+    );
+    assert!(tips[0].1.contains("NIA-1 在等审核"), "{}", tips[0].1);
     // Heartbeat log is append-only under the Bot home folder.
     let stored_bot = core.bot.store().bot(&bot_id).unwrap().unwrap();
     let files = nia_bot::BotFiles::new(core.bot.folder(&stored_bot.folder));
     let log = std::fs::read_to_string(files.heartbeat_log_path()).unwrap();
     assert_eq!(log.lines().count(), 3, "{log}");
+}
+
+#[tokio::test]
+async fn manual_heartbeat_queues_its_prompt_in_a_separate_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-b", "main"]);
+    std::fs::write(repo.path().join("README.md"), "the repo\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-m", "first"]);
+    let core = open(dir.path());
+    core.workspace
+        .create_space(
+            "space-1",
+            &core.device_id,
+            repo.path().to_string_lossy().as_ref(),
+            Some("repo".into()),
+            true,
+        )
+        .unwrap();
+    let person = memory_client(core.rpc_service());
+    let bot: Value = person
+        .call(
+            "CreateBot",
+            json!({
+                "name": "Heartbeat keeper",
+                "soul": "Summarizes open work.",
+                "harness": "mock",
+                "projects": [{
+                    "spaceId": "space-1",
+                    "alias": "repo",
+                    "baseBranch": "main",
+                    "checkout": "worktree",
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    let home = bot["homeChatId"].as_str().unwrap().to_owned();
+    let bot_deps = deps(&core);
+
+    assert!(nia_engine::bot::heartbeat::trigger_manual(&bot_deps, &bot_id).await.unwrap());
+
+    // The prompt goes to the Bot's own heartbeat session, never the main chat.
+    let heartbeat = core
+        .bot
+        .store()
+        .heartbeat_session_for_bot(&bot_id)
+        .unwrap()
+        .expect("heartbeat session created");
+    assert_ne!(heartbeat, home);
+    let home_rows = core.doc_host.open(&home).unwrap().watch_queue().borrow().clone();
+    assert!(
+        home_rows
+            .iter()
+            .all(|r| !r.id.starts_with("bot-heartbeat-") && !r.text.contains("定时巡检")),
+        "{:?}",
+        home_rows.iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
+    let hb_rows = core
+        .doc_host
+        .open(&heartbeat)
+        .unwrap()
+        .watch_queue()
+        .borrow()
+        .clone();
+    assert_eq!(hb_rows.len(), 1);
+    assert!(hb_rows[0].id.starts_with("bot-heartbeat-"), "{}", hb_rows[0].id);
+    assert!(hb_rows[0].text.contains("定时巡检"), "{}", hb_rows[0].text);
+
+    // The session is a Bot chat (hidden from the sidebar) and is reused.
+    assert_eq!(
+        core.bot.store().bot_for_chat(&heartbeat).unwrap().map(|b| b.id),
+        Some(bot_id.clone())
+    );
+    let stored = core.bot.store().bot(&bot_id).unwrap().unwrap();
+    assert_eq!(
+        nia_engine::bot::heartbeat::ensure_heartbeat_session(&bot_deps, &stored).unwrap(),
+        heartbeat
+    );
 }

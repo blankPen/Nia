@@ -440,9 +440,10 @@ impl BotStore {
         })
     }
 
-    /// The Bot that owns this chat: either its main chat or its dedicated
-    /// Channel session. Channel sessions share the Bot's memory and process
-    /// without mixing their history into the main chat.
+    /// The Bot that owns this chat: its main chat, its dedicated Channel
+    /// session or its dedicated heartbeat session. Those sessions share the
+    /// Bot's memory and process without mixing their history into the main
+    /// chat.
     pub fn bot_for_chat(&self, chat_id: &str) -> Result<Option<Bot>> {
         let id: Option<String> = self.with(|conn| {
             Ok(conn
@@ -450,6 +451,8 @@ impl BotStore {
                     "SELECT id FROM bots WHERE home_chat_id = ?1
                      UNION ALL
                      SELECT bot_id FROM channel_sessions WHERE chat_id = ?1
+                     UNION ALL
+                     SELECT bot_id FROM heartbeat_sessions WHERE chat_id = ?1
                      LIMIT 1",
                     [chat_id],
                     |row| row.get(0),
@@ -490,6 +493,7 @@ impl BotStore {
             transaction.execute("DELETE FROM topic_bindings WHERE bot_id = ?1", [bot_id])?;
             transaction.execute("DELETE FROM channel_turns WHERE bot_id = ?1", [bot_id])?;
             transaction.execute("DELETE FROM channel_sessions WHERE bot_id = ?1", [bot_id])?;
+            transaction.execute("DELETE FROM heartbeat_sessions WHERE bot_id = ?1", [bot_id])?;
             let removed = transaction.execute("DELETE FROM bots WHERE id = ?1", [bot_id])?;
             transaction.commit()?;
             Ok(removed > 0)
@@ -3228,6 +3232,50 @@ impl BotStore {
         })
     }
 
+    // ---- Heartbeat session -----------------------------------------------
+
+    pub fn heartbeat_session_for_bot(&self, bot_id: &str) -> Result<Option<String>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT chat_id FROM heartbeat_sessions WHERE bot_id = ?1",
+                    [bot_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn heartbeat_session(&self, chat_id: &str) -> Result<Option<String>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT bot_id FROM heartbeat_sessions WHERE chat_id = ?1",
+                    [chat_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+    }
+
+    /// Register a Bot's dedicated heartbeat session. Idempotent per Bot: the
+    /// first chat wins so a retry can never split one Bot's heartbeat history.
+    pub fn insert_heartbeat_session(&self, bot_id: &str, chat_id: &str) -> Result<String> {
+        let now = Utc::now().timestamp();
+        self.with(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO heartbeat_sessions (chat_id, bot_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?3)",
+                params![chat_id, bot_id, now],
+            )?;
+            Ok(conn.query_row(
+                "SELECT chat_id FROM heartbeat_sessions WHERE bot_id = ?1",
+                [bot_id],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     pub fn record_channel_turn(&self, turn: &crate::channel::ChannelTurn) -> Result<()> {
         self.with(|conn| {
             conn.execute(
@@ -4186,6 +4234,12 @@ fn prepare(conn: &Connection) -> Result<()> {
             chat_id TEXT PRIMARY KEY,
             bot_id TEXT NOT NULL UNIQUE,
             channel TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS heartbeat_sessions (
+            chat_id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL UNIQUE,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -7307,6 +7361,37 @@ mod tests {
             store.channel_session("channel-chat").unwrap().unwrap().bot_id,
             "bot_1"
         );
+    }
+
+    #[test]
+    fn heartbeat_session_is_separate_from_home_and_channel_but_resolves_the_same_bot() {
+        let store = store();
+        let mut b = bot("bot_1", "Desk");
+        b.home_chat_id = Some("home-chat".into());
+        store.upsert_bot(&b).unwrap();
+        assert!(store.heartbeat_session_for_bot("bot_1").unwrap().is_none());
+
+        let chat = store.insert_heartbeat_session("bot_1", "heartbeat-chat").unwrap();
+        assert_eq!(chat, "heartbeat-chat");
+        // Idempotent per Bot: a retry with another chat id keeps the first.
+        let again = store.insert_heartbeat_session("bot_1", "other").unwrap();
+        assert_eq!(again, "heartbeat-chat");
+        assert_eq!(
+            store.bot_for_chat("heartbeat-chat").unwrap().unwrap().id,
+            "bot_1"
+        );
+        assert_eq!(
+            store.heartbeat_session("heartbeat-chat").unwrap().as_deref(),
+            Some("bot_1")
+        );
+        // Neither the home lookup nor the Channel lookup picks it up.
+        assert!(store.bot_for_home_chat("heartbeat-chat").unwrap().is_none());
+        assert!(store.channel_session("heartbeat-chat").unwrap().is_none());
+        assert!(store.channel_session_for_bot("bot_1").unwrap().is_none());
+
+        // Deleting the Bot drops the session row too.
+        store.delete_bot("bot_1").unwrap();
+        assert!(store.heartbeat_session("heartbeat-chat").unwrap().is_none());
     }
 
     #[test]

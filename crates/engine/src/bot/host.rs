@@ -203,6 +203,9 @@ pub fn delete_bot(deps: &BotDeps, bot_id: &str) -> Result<(), EngineError> {
     if let Ok(Some(session)) = deps.bot.store().channel_session_for_bot(bot_id) {
         let _ = deps.workspace.set_chat_archived(&session.chat_id, true);
     }
+    if let Ok(Some(heartbeat)) = deps.bot.store().heartbeat_session_for_bot(bot_id) {
+        let _ = deps.workspace.set_chat_archived(&heartbeat, true);
+    }
     BotFiles::new(&folder)
         .remove()
         .map_err(|error| EngineError::Other(format!("remove bot folder: {error}")))?;

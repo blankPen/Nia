@@ -27,7 +27,7 @@ use nia_frontdesk::tools::{
     BOT_HISTORY_SEARCH, BOT_MEMORY_FORGET, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH,
     BOT_PROJECT_LIST, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_GET,
     BOT_TICKET_LIST, BOT_TICKET_STEER, BOT_TICKET_UPDATE, BOT_REQUEST_GET, BOT_REQUEST_PLAN,
-    BOT_REQUEST_MATERIALIZE, ToolCall,
+    BOT_REQUEST_MATERIALIZE, BOT_HEARTBEAT_SUBMIT, ToolCall,
 };
 use nia_harness::{Harness, HarnessError, RunControls};
 use nia_proto::bot::{
@@ -144,8 +144,9 @@ impl TurnLog {
         }
     }
 
-    /// A dedicated log for a separate conversation (a Bot's Channel
-    /// session): same Bot folder and memory, independent model history.
+    /// A dedicated log for a separate conversation (a Bot's Channel or
+    /// heartbeat session): same Bot folder and memory, independent model
+    /// history.
     pub fn for_chat(files: &BotFiles, chat_id: &str) -> Self {
         let safe: String = chat_id
             .chars()
@@ -326,6 +327,7 @@ impl NativeToolbox {
             n if n == BOT_REQUEST_GET => self.request_get(ctx),
             n if n == BOT_REQUEST_PLAN => self.request_plan(&call.input, ctx),
             n if n == BOT_REQUEST_MATERIALIZE => self.request_materialize(&call.input, ctx),
+            n if n == BOT_HEARTBEAT_SUBMIT => self.heartbeat_submit(&call.input),
             other => Err(ToolOutcome::error(format!("unknown tool: {other}"))),
         }
     }
@@ -363,6 +365,22 @@ impl NativeToolbox {
             ToolOutcome::ok(ticket_json(&receipt.ticket, receipt.reused).to_string())
                 .with_receipt(receipt_for(&receipt.ticket, receipt.reused)),
         )
+    }
+
+    /// 心跳会话专用的结构化提交入口：心跳回合没有用户原话，不能走 `allow`，
+    /// 但只允许在 Bot 的独立心跳会话里调用。
+    fn heartbeat_submit(&self, args: &Value) -> Result<ToolOutcome, ToolOutcome> {
+        let store = self.deps.bot.store();
+        if store.heartbeat_session(&self.chat_id).ok().flatten().is_none() {
+            return Err(ToolOutcome::error(
+                "bot_heartbeat_submit 只能在 Bot 的独立心跳会话中调用",
+            ));
+        }
+        let result: nia_proto::bot::HeartbeatResult = serde_json::from_value(args.clone())
+            .map_err(|error| ToolOutcome::error(format!("invalid heartbeat result: {error}")))?;
+        let reply = crate::bot::heartbeat::submit(&self.deps, &self.bot.id, result, 0)
+            .map_err(|error| ToolOutcome::error(error.to_string()))?;
+        Ok(ToolOutcome::ok(reply.to_string()))
     }
 
     fn request_json(&self, ctx: &ToolContext) -> Result<Value, ToolOutcome> {
@@ -723,15 +741,10 @@ impl NativeFrontDesk {
     }
 
     fn turn_log(&self, files: &BotFiles) -> TurnLog {
-        if self
-            .deps
-            .bot
-            .store()
-            .channel_session(&self.chat_id)
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        let store = self.deps.bot.store();
+        let isolated = store.channel_session(&self.chat_id).ok().flatten().is_some()
+            || store.heartbeat_session(&self.chat_id).ok().flatten().is_some();
+        if isolated {
             TurnLog::for_chat(files, &self.chat_id)
         } else {
             TurnLog::new(files)
