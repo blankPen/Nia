@@ -59,6 +59,7 @@ local ToggleButton = require("@self/toggle_button")
 local Button = require("@self/button")
 local TextField = require("@self/text_field")
 local ContextMenu = require("@self/context_menu")
+local SelectionMark = require("@self/selection_mark")
 
 local Folds = require("@self/code_folds")
 local View = require("@self/code_view")
@@ -101,6 +102,15 @@ export type Props = {
 	on_add_block: ((line: number) -> ())?,
 	-- Edits carried a block to another line.
 	on_block_moved: ((key: string, line: number) -> ())?,
+	-- A selection's "引用": `{ text, line, to? }`, the lines it covers in
+	-- the file (1-based; `to` only when it runs over several).
+	on_quote: ((sel: { text: string, line: number, to: number? }) -> ())?,
+	-- A selection's "标记": the same selection and the comment written in
+	-- the bubble by it.
+	on_mark: ((sel: { text: string, line: number, to: number? }, comment: string) -> ())?,
+	-- Where the selection is from, for the bubble's label (a file's path
+	-- and the lines the selection is on; ds/selection_mark's Source).
+	mark_source: { [any]: any }?,
 	dirty: State<boolean>?,
 	-- The text saved, if it is kept outside (a file's, kept as files change
 	-- under an editor): otherwise it is what the editor was last given.
@@ -191,6 +201,9 @@ local OWN = {
 	block_view = true,
 	on_add_block = true,
 	on_block_moved = true,
+	on_quote = true,
+	on_mark = true,
+	mark_source = true,
 	dirty = true,
 	saved = true,
 	commands = true,
@@ -3055,6 +3068,170 @@ return ui.component(function(props: Props): Node
 		})
 	end
 
+	-- A selection's quote/mark bar and mark bubble, floating over the code
+	-- where the selection is: the editor's own (not the textarea's), so they
+	-- stay with it as the window of lines moves under them.
+	local mark_open = ui.use_state(false)
+	local pending = ui.use_state(nil :: { text: string, line: number, to: number?, a: number, f: number }?)
+	-- (A fixture's stand-in for dragging a selection: `{ a, f }` in file
+	-- bytes, or `{ clear = true }`. Nothing in the app sets it.)
+	local MARK_DEMO = ui.shared("ds.code_editor.demo_selection", nil :: any)
+	local demo_applied: any = nil
+	local function span_from(lo: number, hi: number): { text: string, line: number, to: number?, a: number, f: number }?
+		if hi <= lo then
+			return nil
+		end
+		local text = string.sub(view.text, lo + 1, hi)
+		if not string.find(text, "%S") then
+			return nil
+		end
+		local last = hi
+		if string.byte(view.text, hi) == 10 then
+			last = hi - 1
+		end
+		local l1 = view:line_of(lo)
+		local l2 = view:line_of(last)
+		return { text = text, line = l1, to = if l2 ~= l1 then l2 else nil, a = lo, f = hi }
+	end
+	local function current_span(): { text: string, line: number, to: number?, a: number, f: number }?
+		local c = caret:get()
+		revision:get()
+		if c.anchor == c.focus then
+			return nil
+		end
+		local lo, hi = math.min(c.anchor, c.focus), math.max(c.anchor, c.focus)
+		local sel = span_from(lo, hi)
+		if not sel then
+			return nil
+		end
+		-- (Off the view: nothing to stand beside.)
+		local o, h = offset:get(), room:get().h
+		local top_row, bottom_row = row_of(lo), row_of(hi)
+		if bottom_row * LINE < o or top_row * LINE > o + h then
+			return nil
+		end
+		return sel
+	end
+	local function bar_pos(sel: any): (number, number)
+		local o = offset:get()
+		local top_row = row_of(sel.a)
+		local bottom_row = row_of(sel.f)
+		local top = top_row * LINE - 36
+		if top < o + 4 then
+			top = (bottom_row + 1) * LINE + 4
+		end
+		local left = math.clamp(gutter_w() + 16, 8, math.max(8, room:get().w - 160))
+		return top, left
+	end
+	local function bubble_pos(sel: any): (number, number, number)
+		local r = room:get()
+		local o = offset:get()
+		local w = math.min(380, math.max(240, (r.w or 0) - 24))
+		local h = 178
+		local top = (row_of(sel.f) + 1) * LINE + 6
+		if top + h > o + (r.h or 0) - 8 then
+			top = row_of(sel.a) * LINE - h - 6
+		end
+		top = math.clamp(top, o + 8, math.max(o + 8, o + (r.h or 0) - h - 8))
+		local left = math.clamp(gutter_w() + 16, 8, math.max(8, (r.w or 0) - w - 8))
+		return top, left, w
+	end
+	local function mark_label(sel: any): string
+		local src: { [any]: any } = table.clone(props.mark_source or { kind = "file", path = props.label or "" })
+		src.line = sel.line
+		src.to = sel.to
+		return SelectionMark.label(src)
+	end
+	local function open_mark(sel: any)
+		SelectionMark.draft:set("")
+		pending:set(sel)
+		mark_open:set(true)
+	end
+	local function close_mark()
+		mark_open:set(false)
+		pending:set(nil)
+		SelectionMark.draft:set("")
+	end
+	local function submit_mark(comment: string)
+		local sel = pending:peek()
+		close_mark()
+		if not sel then
+			return
+		end
+		if props.on_mark then
+			props.on_mark({ text = sel.text, line = sel.line, to = sel.to }, comment)
+		end
+		place(sel.f, sel.f)
+	end
+	local function quote_now()
+		local sel = current_span()
+		if not sel then
+			return
+		end
+		if props.on_quote then
+			props.on_quote({ text = sel.text, line = sel.line, to = sel.to })
+		end
+		place(sel.f, sel.f)
+	end
+	local MarkBar = ui.component(function(): Node
+		local sel = current_span()
+		if not sel then
+			return ui.div { w = 0, h = 0 }
+		end
+		local top, left = bar_pos(sel)
+		return SelectionMark.Bar {
+			id = "code-selection-mark-bar",
+			top = top,
+			left = left,
+			on_quote = if props.on_quote then quote_now else nil,
+			on_mark = if props.on_mark then function()
+				open_mark(current_span() or sel)
+			end else nil,
+		}
+	end)
+	local MarkBubble = ui.component(function(): Node
+		local sel = pending:get()
+		if not sel then
+			return ui.div { w = 0, h = 0 }
+		end
+		local top, left, w = bubble_pos(sel)
+		return SelectionMark.Bubble {
+			id = "code-selection-mark-bubble",
+			top = top,
+			left = left,
+			w = w,
+			kind = "file",
+			label = mark_label(sel),
+			text = sel.text,
+			value = SelectionMark.draft,
+			on_submit = submit_mark,
+			on_cancel = close_mark,
+		}
+	end)
+	ui.effect(function()
+		local d = MARK_DEMO:get()
+		if type(d) ~= "table" or demo_applied == d then
+			return
+		end
+		local function run(): boolean
+			if not ready then
+				return false
+			end
+			demo_applied = d
+			if d.clear then
+				place(0, 0)
+			elseif type(d.a) == "number" and type(d.f) == "number" then
+				local a = math.clamp(d.a, 0, #view.text)
+				local f = math.clamp(d.f, 0, #view.text)
+				place(a, f)
+			end
+			return true
+		end
+		if not run() then
+			ui.after(60, run)
+		end
+	end)
+
 	-- The text and everything that stands with it, in a scroll view of its
 	-- full height. The scroll view is what moves; the window stays put in it
 	-- until the view nears its end.
@@ -3153,6 +3330,12 @@ return ui.component(function(props: Props): Node
 					end,
 				}),
 				add_control(),
+				ui.show(function(): boolean
+					return not mark_open:get() and (props.on_quote ~= nil or props.on_mark ~= nil) and current_span() ~= nil
+				end, MarkBar {}),
+				ui.show(function(): boolean
+					return mark_open:get() and pending:get() ~= nil
+				end, MarkBubble {}),
 			},
 		}
 	end
@@ -3447,6 +3630,32 @@ return ui.component(function(props: Props): Node
 				place(0, #view.text)
 			end,
 		})
+		if has and (props.on_quote ~= nil or props.on_mark ~= nil) then
+			local sel = span_from(math.min(a, f), math.max(a, f))
+			if sel then
+				if #entries > 0 and entries[#entries].separator ~= true then
+					table.insert(entries, { separator = true })
+				end
+				if props.on_quote then
+					table.insert(entries, {
+						label = locale.s("ds.transcript.attach"),
+						icon = "paperclip" :: Icon.Name,
+						on_select = function()
+							quote_now()
+						end,
+					})
+				end
+				if props.on_mark then
+					table.insert(entries, {
+						label = locale.s("ds.selection_mark.mark"),
+						icon = "tag" :: Icon.Name,
+						on_select = function()
+							open_mark(sel)
+						end,
+					})
+				end
+			end
+		end
 		if props.on_add_block then
 			local add = props.on_add_block
 			table.insert(entries, { separator = true })
