@@ -115,6 +115,19 @@ local engine: { [string]: any } = {
 	},
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
+-- The browsers' cookie stores (Settings → Browser): Chrome and Safari
+-- have cookies, the rest aren't found.
+local cookies_scan = ui.state("settings_stub_cookies_scan", {
+	supported = true,
+	browsers = {
+		{ id = "chrome", name = "Chrome", status = "ready", profiles = 2, cookies = 128 },
+		{ id = "safari", name = "Safari", status = "ready", profiles = 1, cookies = 42 },
+		{ id = "firefox", name = "Firefox", status = "not_found", profiles = 0, cookies = 0 },
+		{ id = "edge", name = "Microsoft Edge", status = "not_found", profiles = 0, cookies = 0 },
+		{ id = "arc", name = "Arc", status = "not_found", profiles = 0, cookies = 0 },
+	},
+} :: any)
+local cookies_import = ui.state("settings_stub_cookies_import", "ok")
 
 local answers: { [string]: (arg: any) -> any } = {
 	["dictation.call"] = function(arg: any)
@@ -435,6 +448,23 @@ local answers: { [string]: (arg: any) -> any } = {
 		local name = string.match(arg.path, "[^/]+$") or arg.path
 		return settled({ path = arg.path, name = name, w = 512, h = 512 })
 	end,
+	-- This Mac's browsers and their cookie stores (Settings → Browser):
+	-- what the scan finds is `settings_stub_cookies_scan`, and what the
+	-- next import answers is `settings_stub_cookies_import` ("ok",
+	-- "partial", or an error word: "permission", "keychain", "not_found").
+	["browser.cookies.scan"] = function()
+		return settled(table.clone(cookies_scan:peek()))
+	end,
+	["browser.cookies.import"] = function(arg: any)
+		log(`browser.cookies.import:{tostring(arg.browser or "")}:{tostring(arg.profile or "")}`)
+		local mode = cookies_import:peek()
+		if mode == "partial" then
+			return settled({ imported = 30, profiles = 1, expired = 2, failed = 3 })
+		elseif mode ~= "ok" then
+			return settled(nil, mode)
+		end
+		return settled({ imported = 128, profiles = 2, expired = 1, failed = 0 })
+	end,
 }
 
 local function detail(arg: any): string
@@ -686,6 +716,86 @@ ui.command {
 	title = "Refuse the next change",
 	run = function()
 		refuse:set(true)
+	end,
+}
+-- Browser cookies: no browser has cookies, permission is missing, or the
+-- platform isn't supported.
+ui.command {
+	id = "settings_stub.cookies_none",
+	title = "No browser cookies found",
+	run = function()
+		cookies_scan:set({
+			supported = true,
+			browsers = {
+				{ id = "chrome", name = "Chrome", status = "not_found", profiles = 0, cookies = 0 },
+				{ id = "safari", name = "Safari", status = "not_found", profiles = 0, cookies = 0 },
+				{ id = "firefox", name = "Firefox", status = "not_found", profiles = 0, cookies = 0 },
+				{ id = "edge", name = "Microsoft Edge", status = "not_found", profiles = 0, cookies = 0 },
+				{ id = "arc", name = "Arc", status = "not_found", profiles = 0, cookies = 0 },
+			},
+		})
+	end,
+}
+ui.command {
+	id = "settings_stub.cookies_permission",
+	title = "Browser cookies need Full Disk Access",
+	run = function()
+		cookies_scan:set({
+			supported = true,
+			browsers = {
+				{ id = "chrome", name = "Chrome", status = "permission", profiles = 0, cookies = 0 },
+				{ id = "safari", name = "Safari", status = "permission", profiles = 0, cookies = 0 },
+				{ id = "firefox", name = "Firefox", status = "not_found", profiles = 0, cookies = 0 },
+				{ id = "edge", name = "Microsoft Edge", status = "not_found", profiles = 0, cookies = 0 },
+				{ id = "arc", name = "Arc", status = "not_found", profiles = 0, cookies = 0 },
+			},
+		})
+	end,
+}
+ui.command {
+	id = "settings_stub.cookies_unsupported",
+	title = "Browser cookies aren't supported here",
+	run = function()
+		local browsers = {}
+		for _, b in { { "chrome", "Chrome" }, { "safari", "Safari" }, { "firefox", "Firefox" }, { "edge", "Microsoft Edge" }, { "arc", "Arc" } } do
+			table.insert(browsers, { id = b[1], name = b[2], status = "unsupported", profiles = 0, cookies = 0 })
+		end
+		cookies_scan:set({ supported = false, browsers = browsers })
+	end,
+}
+ui.command {
+	id = "settings_stub.cookies_import_ok",
+	title = "Importing browser cookies works",
+	run = function()
+		cookies_import:set("ok")
+	end,
+}
+ui.command {
+	id = "settings_stub.cookies_import_partial",
+	title = "Importing browser cookies skips expired and undecrypted ones",
+	run = function()
+		cookies_import:set("partial")
+	end,
+}
+ui.command {
+	id = "settings_stub.cookies_import_permission",
+	title = "Importing browser cookies is refused for permission",
+	run = function()
+		cookies_import:set("permission")
+	end,
+}
+ui.command {
+	id = "settings_stub.cookies_import_keychain",
+	title = "Importing browser cookies can't unlock the Keychain key",
+	run = function()
+		cookies_import:set("keychain")
+	end,
+}
+ui.command {
+	id = "settings_stub.cookies_import_not_found",
+	title = "Importing browser cookies finds none",
+	run = function()
+		cookies_import:set("not_found")
 	end,
 }
 
