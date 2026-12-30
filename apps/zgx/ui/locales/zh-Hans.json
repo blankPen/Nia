@@ -4650,6 +4650,7 @@
     "local_only": "仅本机记录",
     "loading": "正在读取使用数据…",
     "error": "读取使用数据失败",
+    "timeout": "读取使用数据超时",
     "retry": "重试",
     "metrics": {
       "lifetime": "生命周期 tokens",

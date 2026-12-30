@@ -24,6 +24,46 @@ local LEVELS = { 0.28, 0.45, 0.68, 0.95 }
 -- The rows a model list shows before "Show all".
 local MODEL_ROWS = 5
 
+-- The halo behind the avatar: a grid of rounded dots that thins out and
+-- fades with distance from its centre, the pixel-dissolve of the reference
+-- design. Its dots are laid out once: same shape every time the page draws.
+local HALO_DOT = 5
+local HALO_PITCH = 10
+local HALO_COLS = 31
+local HALO_ROWS = 11
+local HALO_W = HALO_COLS * HALO_PITCH - (HALO_PITCH - HALO_DOT)
+local HALO_H = HALO_ROWS * HALO_PITCH - (HALO_PITCH - HALO_DOT)
+-- The avatar's centre from the page's top: the scroll's pt ($space.6) plus
+-- half the avatar (64).
+local HALO_CENTER_Y = 64
+local HALO_TOP = HALO_CENTER_Y - HALO_H / 2
+-- The glow's box: from the page's top down past the halo, and where the
+-- avatar's centre sits in it (fractions of the box, as `radial` reads).
+local GLOW_H = 520
+local GLOW_CENTER_Y = HALO_CENTER_Y / GLOW_H
+
+type HaloDot = { x: number, y: number, alpha: number }
+local HALO: { HaloDot } = {}
+do
+	local cx = (HALO_COLS - 1) / 2
+	local cy = (HALO_ROWS - 1) / 2
+	for row = 0, HALO_ROWS - 1 do
+		for col = 0, HALO_COLS - 1 do
+			local dx = (col - cx) / (HALO_COLS / 2 + 0.5)
+			local dy = (row - cy) / (HALO_ROWS / 2 + 0.5)
+			local d = math.sqrt(dx * dx + dy * dy)
+			-- A deterministic speckle: breaks the ellipse's edge into pixels
+			-- and lets a few holes into its middle, as a dithered fade does.
+			local speckle = ((col * 73 + row * 151 + col * row * 7) % 23) / 23
+			if d + (speckle - 0.5) * 0.5 < 1 then
+				local fade = math.max(0, 1 - d)
+				local alpha = math.min(0.6, 0.05 + 0.48 * fade * fade)
+				table.insert(HALO, { x = col * HALO_PITCH, y = row * HALO_PITCH, alpha = alpha })
+			end
+		end
+	end
+end
+
 local function stats_key(s: usage.Stats?): string
 	if not s then
 		return ""
@@ -282,10 +322,320 @@ local function breakdown_column(kind: string, title: string, bd: model.Breakdown
 	return children
 end
 
+-- The halo's dots, as nodes in one box centred behind the avatar.
+local function halo(): Node
+	local dark = string.find(ui.theme.kind(), "dark", 1, true) ~= nil
+	-- (On the light theme's canvas the same pink reads stronger, so the dots
+	-- sit back a little.)
+	local strength = if dark then 1 else 0.55
+	local dots: { Node } = {}
+	for _, dot in HALO do
+		table.insert(dots, ui.div {
+			absolute = true,
+			left = dot.x,
+			top = dot.y,
+			w = HALO_DOT,
+			h = HALO_DOT,
+			rounded = ui.raw(1.5, "a halo dot's corner"),
+			bg = "$palette.pink.500",
+			opacity = ui.raw(dot.alpha * strength, "a halo dot fades with its distance from the avatar"),
+		})
+	end
+	return ui.div {
+		id = "usage-halo",
+		relative = true,
+		w = HALO_W,
+		h = HALO_H,
+		aria_hidden = true,
+		table.unpack(dots),
+	}
+end
+
+-- The page's ground: the near-black canvas with a soft pink glow behind the
+-- avatar and the dot halo dissolving around it (the reference design). In
+-- the light theme the canvas stays the theme's light ground, the glow only
+-- a blush and the dots the same pink at their own low strengths.
+local function backdrop(): (Node, string)
+	local dark = string.find(ui.theme.kind(), "dark", 1, true) ~= nil
+	local canvas = if dark then "#08080b" else "#fbfbfd"
+	local glow_in = if dark then "#ff4d8d38" else "#ff4d8d1f"
+	local glow_mid = if dark then "#ff4d8d14" else "#ff4d8d0a"
+	local glow_out = "#ff4d8d00"
+	return ui.column {
+		id = "usage-backdrop",
+		absolute = true,
+		relative = true,
+		top = 0,
+		left = 0,
+		right = 0,
+		bottom = 0,
+		overflow = "hidden",
+		pointer_events = "none",
+		aria_hidden = true,
+		ui.div {
+			id = "usage-glow",
+			absolute = true,
+			top = 0,
+			left = 0,
+			right = 0,
+			h = ui.raw(GLOW_H, "how far below the avatar the glow reaches"),
+			radial = {
+				center = { 0.5, GLOW_CENTER_Y },
+				radius = 0.72,
+				stops = {
+					{ 0, glow_in },
+					{ 0.5, glow_mid },
+					{ 1, glow_out },
+				},
+			},
+		},
+		ui.row {
+			absolute = true,
+			top = ui.raw(HALO_TOP, "centres the halo on the avatar"),
+			left = 0,
+			right = 0,
+			justify = "center",
+			halo(),
+		},
+	}, canvas
+end
+
+-- ── The page's skeleton: loading and no data keep every block in place ────
+
+local function pulse(animate: boolean): any
+	if animate then
+		return ui.loop { from = 0.45, to = 1, duration = 900, yoyo = true, ease = "inOut(2)", fps = 30 }
+	end
+	return ui.raw(0.55, "a resting placeholder, dimmer than a live figure")
+end
+
+local function placeholder(w: any, h: number?, animate: boolean): Node
+	return ui.div {
+		w = w,
+		h = h or 10,
+		shrink = 0,
+		rounded = "$radius.sm",
+		bg = "$nia.secondary.hover",
+		opacity = pulse(animate),
+		aria_hidden = true,
+	}
+end
+
+local function metrics_skeleton(animate: boolean): Node
+	local function card(value_w: number, label_w: number): Node
+		return ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = "$nia.space.hair",
+			px = "$space.3",
+			py = "$space.3",
+			rounded = "$radius.lg",
+			bg = "$surface.raised",
+			border = 1,
+			border_color = "$border.subtle",
+			placeholder(value_w, 20, animate),
+			placeholder(label_w, 9, animate),
+		}
+	end
+	return ui.row {
+		id = "usage-metrics",
+		w_full = true,
+		gap = "$space.2",
+		items = "stretch",
+		card(72, 88),
+		card(56, 64),
+		card(64, 84),
+		card(64, 96),
+		card(64, 96),
+	}
+end
+
+local function heatmap_skeleton(animate: boolean): Node
+	local columns: { Node } = {}
+	for _ = 1, WEEKS do
+		local cells: { Node } = {}
+		for _ = 1, 7 do
+			table.insert(cells, ui.div {
+				w = CELL,
+				h = CELL,
+				shrink = 0,
+				rounded = ui.raw(2, "a heatmap cell's corner"),
+				bg = "$nia.secondary.hover",
+			})
+		end
+		table.insert(columns, ui.column {
+			gap = ui.raw(GAP, "a heatmap's cell gap"),
+			table.unpack(cells),
+		})
+	end
+	local labels: { Node } = {}
+	for i = 1, 9 do
+		table.insert(labels, placeholder(20 + (i % 3) * 4, 9, animate))
+	end
+	return ui.column {
+		id = "usage-heatmap",
+		w_full = true,
+		gap = "$space.2",
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.5",
+			table.unpack(labels),
+		},
+		ui.row {
+			gap = ui.raw(GAP, "a heatmap's cell gap"),
+			items = "start",
+			opacity = pulse(animate),
+			aria_hidden = true,
+			table.unpack(columns),
+		},
+		placeholder(160, 10, animate),
+	}
+end
+
+local function entry_skeleton(index: number, animate: boolean): Node
+	return ui.row {
+		w_full = true,
+		items = "center",
+		gap = "$space.2",
+		min_h = ui.raw(22, "a breakdown row's height"),
+		ui.div {
+			w = 16,
+			h = 16,
+			shrink = 0,
+			rounded = ui.raw(5, "a breakdown mark's tile"),
+			bg = "$nia.secondary.hover",
+			opacity = pulse(animate),
+			aria_hidden = true,
+		},
+		placeholder(64 + (index * 29) % 56, 10, animate),
+		ui.div { grow = 1 },
+		placeholder(36, 10, animate),
+		placeholder(26, 10, animate),
+	}
+end
+
+local function list_skeleton(id: string, title: string, rows: number, animate: boolean): Node
+	local children: { Node } = {
+		block_title(title),
+		ui.div {
+			w_full = true,
+			h = 6,
+			shrink = 0,
+			rounded = "$radius.full",
+			bg = "$nia.secondary.hover",
+			opacity = pulse(animate),
+			aria_hidden = true,
+		},
+	}
+	for i = 1, rows do
+		table.insert(children, entry_skeleton(i, animate))
+	end
+	return ui.column {
+		id = id,
+		grow = 1,
+		min_w = 0,
+		gap = "$space.2",
+		table.unpack(children),
+	}
+end
+
+local function heading_skeleton(title: string, pill_w: number, animate: boolean): Node
+	return ui.row {
+		w_full = true,
+		items = "center",
+		gap = "$space.3",
+		ds.Text { title, style = "heading", grow = 1 },
+		ui.div {
+			w = pill_w,
+			h = 28,
+			shrink = 0,
+			rounded = "$radius.lg",
+			bg = "$surface.raised",
+			opacity = pulse(animate),
+			aria_hidden = true,
+		},
+	}
+end
+
+-- The whole page's shape with placeholders where the numbers go: the five
+-- figures, the activity heatmap and the Agents / Models breakdown. Loading
+-- breathes (`animate`); the empty page holds still under its message.
+local function skeleton_page(animate: boolean): Node
+	return ui.column {
+		id = "usage-skeleton",
+		w_full = true,
+		gap = "$space.5",
+		metrics_skeleton(animate),
+		ui.column {
+			id = "usage-body",
+			w_full = true,
+			gap = "$space.6",
+			ui.column {
+				id = "usage-activity",
+				w_full = true,
+				gap = "$space.3",
+				heading_skeleton(ui.t("usage.activity.title"):get(), 168, animate),
+				heatmap_skeleton(animate),
+			},
+			ui.column {
+				id = "usage-breakdown",
+				w_full = true,
+				gap = "$space.3",
+				heading_skeleton(ui.t("usage.breakdown.title"):get(), 192, animate),
+				ui.row {
+					w_full = true,
+					gap = "$space.6",
+					items = "start",
+					list_skeleton("usage-agents-list", ui.t("usage.breakdown.agents"):get(), 4, animate),
+					list_skeleton("usage-models-list", ui.t("usage.breakdown.models"):get(), 5, animate),
+				},
+			},
+		},
+	}
+end
+
+local function loading_page(): Node
+	return ui.column {
+		id = "usage-loading",
+		w_full = true,
+		gap = "$space.5",
+		ui.row {
+			w_full = true,
+			items = "center",
+			justify = "center",
+			gap = "$space.2",
+			ui.div {
+				w = 8,
+				h = 8,
+				shrink = 0,
+				rounded = "$radius.full",
+				bg = "$palette.pink.500",
+				opacity = ui.loop { from = 0.3, to = 1, duration = 700, yoyo = true, ease = "inOut(2)", fps = 30 },
+			},
+			ds.Text { ui.t("usage.loading"):get(), tone = "secondary" },
+		},
+		skeleton_page(true),
+	}
+end
+
+local function empty_page(): Node
+	return ui.column {
+		id = "usage-empty",
+		w_full = true,
+		gap = "$space.5",
+		ds.EmptyState {
+			icon = "widget",
+			title = ui.t("usage.empty.title") :: any,
+			body = ui.t("usage.empty.body") :: any,
+			size = "sm",
+			fill = false,
+		},
+		skeleton_page(false),
+	}
+end
+
 function M.view(): Node
-	-- (Read the local ledger again as the page opens: the host answers from
-	-- the engine, so a ledger changed while the page was away shows up.)
-	usage.refresh()
 	local stats = usage.stats
 	local mode = ui.state("usage_activity_mode", "daily")
 	local range = ui.state("usage_range", "all")
@@ -459,21 +809,14 @@ function M.view(): Node
 
 	local content = ui.presence(phase, function(kind: string): Node
 		if kind == "loading" then
-			return ui.row {
-				w_full = true,
-				items = "center",
-				py = "$space.7",
-				ds.Text { ui.t("usage.loading"):get(), tone = "secondary" },
-			}
+			return loading_page()
 		elseif kind == "empty" then
-			return ds.EmptyState {
-				icon = "widget",
-				title = ui.t("usage.empty.title") :: any,
-				body = ui.t("usage.empty.body") :: any,
-				fill = false,
-			}
+			return empty_page()
 		elseif kind == "error" then
 			local why = usage.now:get().error or ""
+			if why == "timed out" then
+				why = ui.t("usage.timeout"):get()
+			end
 			return ds.EmptyState {
 				icon = "danger-triangle",
 				title = ui.t("usage.error") :: any,
@@ -489,9 +832,22 @@ function M.view(): Node
 	end)
 
 	local measure = ui.theme.get("nia.settings.measure") :: number?
+	local ground, canvas = backdrop()
 	return ui.column {
+		id = "usage-page",
 		w_full = true,
 		h_full = true,
+		relative = true,
+		overflow = "hidden",
+		bg = ui.raw(canvas, "the usage page's own canvas, a near-black ground for the halo, independent of the pane's grey"),
+		-- (Read the local ledger again each time the page opens: the host
+		-- answers from the engine, so a ledger changed while the page was
+		-- away shows up. On mount, not in the view body: a call here would
+		-- run on every redraw and feed its own answer back in.)
+		on_mount = function()
+			usage.refresh()
+		end,
+		ground,
 		ui.scroll {
 			grow = 1,
 			min_h = 0,

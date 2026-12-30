@@ -10,7 +10,9 @@
 --                       records: { { day, agent, model, tokens,
 --                         inputTokens, outputTokens } } }
 --   usage.state:get() "loading" | "ready" | "error"
---   usage.refresh()   asks the host to read the ledger again
+--   usage.refresh()   asks the host to read the ledger again (a host
+--                     async action: `ui.call`, not `ui.invoke`, which only
+--                     reaches plain actions and would silently do nothing)
 
 local M = {}
 
@@ -46,9 +48,20 @@ M.stats = ui.computed(function(): Stats?
 end)
 
 function M.refresh()
-	-- (A test host has no such action: the screens read what the fixture
-	-- set, and that's enough there.)
-	pcall(ui.invoke, "usage.refresh")
+	-- (Retrying a failed read shows the loading skeleton again while the
+	-- host asks the engine.)
+	if M.now:peek().state == "error" then
+		M.now:set({ state = "loading" })
+	end
+	-- (The host registers `usage.refresh` as an async action, reached with
+	-- `ui.call`; a test host has none, and the screens read what the
+	-- fixture set. The promise's rejection is heard here: an unhandled one
+	-- is reported as a script error, and the host publishes failures as
+	-- the shared value's `error` state instead.)
+	local ok, promise = pcall(ui.call, "usage.refresh", nil)
+	if ok and promise and promise.after then
+		promise:after(function() end, function() end)
+	end
 end
 
 return M
