@@ -443,7 +443,8 @@ async fn heartbeat_submit_caps_dedupes_and_logs_without_sending_silent_runs() {
     assert_eq!(reply["sent"], false);
     assert_eq!(reply["suggestions"], 2);
     assert!(core.bot.store().due_outbox(chrono::Utc::now(), 10).unwrap().is_empty());
-    // Silent runs leave the main chat alone.
+    // Silent runs leave the main chat alone (the opening notice queued at
+    // creation is not a heartbeat).
     let home = bot["homeChatId"].as_str().unwrap().to_owned();
     let home_queue = || -> Vec<(String, String)> {
         core.doc_host
@@ -455,7 +456,11 @@ async fn heartbeat_submit_caps_dedupes_and_logs_without_sending_silent_runs() {
             .map(|row| (row.id.clone(), row.text.clone()))
             .collect()
     };
-    assert!(home_queue().is_empty());
+    assert!(
+        home_queue().iter().all(|(_, text)| !text.starts_with("[心跳]")),
+        "{:?}",
+        home_queue()
+    );
 
     // A repeated key inside the 7-day dedupe window is dropped even after the
     // first suggestion was dismissed; the pending cap also still holds.
@@ -501,7 +506,10 @@ async fn heartbeat_submit_caps_dedupes_and_logs_without_sending_silent_runs() {
     assert_eq!(runs.last().unwrap().summary, "NIA-1 在等审核");
     // The visible run leaves a lightweight tip in the main chat with when it
     // was triggered — never a raw heartbeat prompt or a person's bubble.
-    let tips = home_queue();
+    let tips: Vec<(String, String)> = home_queue()
+        .into_iter()
+        .filter(|(_, text)| text.starts_with("[心跳]"))
+        .collect();
     assert_eq!(tips.len(), 1, "{tips:?}");
     assert!(tips[0].0.starts_with("bot-notice-"), "{tips:?}");
     assert!(
@@ -568,7 +576,13 @@ async fn manual_heartbeat_queues_its_prompt_in_a_separate_session() {
         .expect("heartbeat session created");
     assert_ne!(heartbeat, home);
     let home_rows = core.doc_host.open(&home).unwrap().watch_queue().borrow().clone();
-    assert!(home_rows.is_empty(), "{:?}", home_rows.iter().map(|r| &r.text).collect::<Vec<_>>());
+    assert!(
+        home_rows
+            .iter()
+            .all(|r| !r.id.starts_with("bot-heartbeat-") && !r.text.contains("定时巡检")),
+        "{:?}",
+        home_rows.iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
     let hb_rows = core
         .doc_host
         .open(&heartbeat)
