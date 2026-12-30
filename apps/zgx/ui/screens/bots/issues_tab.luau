@@ -231,7 +231,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 	}
 end
 
-local function group_head(group: any, count: number, new_issue: () -> ()): Node
+local function group_head(group: any, count: number): Node
 	local title = title_of(group.key)
 	local open = not is_folded(group.key)
 	return ui.row {
@@ -274,16 +274,6 @@ local function group_head(group: any, count: number, new_issue: () -> ()): Node
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 			tabular = true,
-		},
-		ui.div { grow = 1 },
-		ds.IconButton {
-			label = ui.t("bots.issues.new"):get(),
-			icon = "plus",
-			size = "sm",
-			tone = "quiet",
-			on_click = function()
-				new_issue()
-			end,
 		},
 	}
 end
@@ -506,7 +496,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 					return ui.column {
 						w_full = true,
 						gap = "$space.1",
-						group_head(group, #group.items, new_issue),
+						group_head(group, #group.items),
 						ui.show(function(): boolean
 							return not is_folded(group.key)
 						end, function(): Node
