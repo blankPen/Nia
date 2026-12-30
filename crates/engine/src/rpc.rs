@@ -467,7 +467,7 @@ struct OpenTerminalParams {
 const CANVAS_TERMINAL_PREFIX: &str = "space-canvas:";
 
 /// The folder a chat with this `cwd` may show reply images from (see
-/// `chat_image_root`), as configured: the jail matches a reply's path against
+/// `chat_image_sources`), as configured: the jail matches a reply's path against
 /// it raw or canonical. Fails closed: no folder of its own (a legacy
 /// projectless chat runs in home), a relative or missing folder, and any
 /// folder that is `home` or above it, or holds one of `data` (Nia's own
@@ -1564,12 +1564,16 @@ impl EngineRpc {
         Ok((root, catalog))
     }
 
-    /// The one folder a chat's reply images (`![alt](path)`) may come from:
-    /// its working folder on this host. Refused, failing closed, when the chat
-    /// runs elsewhere, has no folder of its own, or works in the home folder,
-    /// above it, or around Nia's own data — so a reply can never show an
-    /// image from all of home, or another chat's attachments.
-    fn chat_image_root(&self, chat_id: &str) -> Result<std::path::PathBuf, RpcError> {
+    /// Where a local chat's reply images (`![alt](path)`) may come from: its
+    /// own working folder when that folder is usable, and always Nia's uploads
+    /// folder (where screenshots agents publish for replies live). The chat
+    /// itself must exist on this host, and never runs elsewhere or in/above
+    /// home or around Nia's own data — so a reply can never show an image from
+    /// all of home, or another chat's attachments.
+    fn chat_image_sources(
+        &self,
+        chat_id: &str,
+    ) -> Result<(Option<std::path::PathBuf>, std::path::PathBuf), RpcError> {
         let refused = |why: &str| RpcError::BadParams(why.into());
         let chat = self
             .workspace
@@ -1586,13 +1590,14 @@ impl EngineRpc {
             self.uploads.dir().to_path_buf(),
             self.repos.scratch_root(),
         ];
-        chat_image_folder(
+        let folder = chat_image_folder(
             chat.cwd.as_deref(),
             &self.repos.scratch_root(),
             &home,
             &data,
         )
-        .map_err(refused)
+        .ok();
+        Ok((folder, self.uploads.dir().to_path_buf()))
     }
 
     /// Accept only a checkout already named by a local chat or contained in a
@@ -8505,9 +8510,18 @@ impl RpcService for EngineRpc {
             }
             methods::READ_CHAT_IMAGE_CHUNK => {
                 let p: ReadChatImageChunkParams = parse_params(params)?;
-                let root = self.chat_image_root(&p.chat_id)?;
+                let (folder, uploads_root) = self.chat_image_sources(&p.chat_id)?;
+                // A synced reply may name the uploads path of the device that
+                // wrote it; the same upload usually exists here under the same
+                // name, and `local_copy` maps it into this host's uploads dir.
+                let path = self.uploads.local_copy(&p.path).unwrap_or(p.path);
                 let chunk = tokio::task::spawn_blocking(move || {
-                    crate::uploads::read_chat_image_chunk(&p.path, p.offset, &root)
+                    crate::uploads::read_chat_image_chunk(
+                        &path,
+                        p.offset,
+                        folder.as_deref().unwrap_or(&uploads_root),
+                        Some(&uploads_root),
+                    )
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?
@@ -8517,7 +8531,7 @@ impl RpcService for EngineRpc {
             methods::READ_TOOL_OUTPUT => {
                 let p: ReadToolOutputParams = parse_params(params)?;
                 // Only the host has the journal; the same chat check as a
-                // reply's pictures (`chat_image_root`). A subagent's doc is
+                // reply's pictures (`chat_image_sources`). A subagent's doc is
                 // its root chat's.
                 let chat_id = crate::tool_output::journal_chat(&p.chat_id);
                 let chat = self
