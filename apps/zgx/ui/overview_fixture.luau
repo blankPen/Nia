@@ -26,7 +26,7 @@ sessions.now:set({
 	chats = {
 		{
 			id = "chat-1",
-			title = "设计解耦的工单路由核心服务",
+			title = "设计解耦的 Issue 路由核心服务",
 			project = "p1",
 			device = "d",
 			branch = "t3/extract-core-ticket-router-service",
@@ -44,7 +44,7 @@ sessions.now:set({
 store.session:set({
 	id = "chat-1",
 	state = "ready",
-	title = "设计解耦的工单路由核心服务",
+	title = "设计解耦的 Issue 路由核心服务",
 	project = "p1",
 	device = "d",
 	branch = "t3/extract-core-ticket-router-service",

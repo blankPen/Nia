@@ -248,6 +248,9 @@ end }
 ui.command { id = "side_queue_one", title = "A message waits in its queue", run = function()
 	side_says({ queue = { { id = "q1", text = "Queued words" } } })
 end }
+ui.command { id = "side_queue_reconfigures", title = "A queued message that changes the chat's config waits in its queue", run = function()
+	side_says({ queue = { { id = "q1", text = "Queued words", reconfigures = true } } })
+end }
 -- The engine's copy of its steered message landing: the queued row's id is
 -- its prompt's, and it leaves the queue.
 ui.command { id = "side_steer_lands", title = "Its steered message joins its transcript", run = function()

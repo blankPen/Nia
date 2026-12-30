@@ -10,13 +10,18 @@ use super::wire::{ContentBlock, Frame, MessageFrame, ResultFrame};
 /// as a terse `error` field on an `assistant` frame — usually with NO text
 /// content and NOT as a `result` error — so a usage-limited or otherwise failed
 /// turn looks like the agent simply never replied unless we surface it.
-fn assistant_error_text(code: &str) -> String {
+fn assistant_error_text(code: &str, detail: &str) -> String {
     match code {
         "authentication_failed" => "Authentication failed — sign in to Claude again.".into(),
         "oauth_org_not_allowed" => "This organization isn't allowed to use Claude here.".into(),
         "billing_error" => "Billing error — check your Claude plan or payment method.".into(),
         "rate_limit" => "Claude usage limit reached — try again after the limit resets.".into(),
         "overloaded" => "Claude is overloaded right now — try again shortly.".into(),
+        // Claude's context overflow is a 400 `invalid_request_error` whose
+        // own text says "Prompt is too long: … tokens > … maximum". Showing
+        // the generic rejection for it hid the one thing the person can act
+        // on (compact or start a new chat).
+        "invalid_request" if is_prompt_too_long(detail) => CONTEXT_FULL.into(),
         "invalid_request" => "The request was rejected as invalid.".into(),
         "model_not_found" => "The selected model isn't available.".into(),
         "server_error" => "Claude had a server error — try again.".into(),
@@ -24,6 +29,24 @@ fn assistant_error_text(code: &str) -> String {
         "unknown" => "Claude returned an unspecified error.".into(),
         other => format!("Claude error: {other}"),
     }
+}
+
+/// An assistant frame's `text` blocks joined: the CLI's own wording of what
+/// went wrong.
+fn message_text(f: &MessageFrame) -> String {
+    f.message
+        .blocks()
+        .filter(|b| b.kind == "text")
+        .map(|b| b.text.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether an error's own wording says the prompt outgrew the context window.
+fn is_prompt_too_long(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("prompt is too long") || text.contains("prompt_too_long")
 }
 
 /// Which claude.ai usage window a `rate_limit_event` refers to.
@@ -125,9 +148,7 @@ fn api_failure(f: &ResultFrame) -> Option<String> {
             }
             r
         });
-    let too_long = detail
-        .as_deref()
-        .is_some_and(|d| d.to_ascii_lowercase().contains("prompt is too long"));
+    let too_long = detail.as_deref().is_some_and(is_prompt_too_long);
     let headline = match status {
         Some(429) => Some("Claude rate limit reached — try again after it resets."),
         Some(529) => Some("Claude is overloaded right now — try again shortly."),
@@ -301,7 +322,7 @@ fn subagent_message(
         out.push(tag(
             parent,
             AgentEvent::Error {
-                message: assistant_error_text(code),
+                message: assistant_error_text(code, &message_text(f)),
             },
         ));
     }
@@ -1429,26 +1450,19 @@ impl Normalizer {
                 // and no `result` error — so surface it visibly.
                 if let Some(code) = &f.error {
                     self.turn_error_shown = true;
+                    let text = message_text(&f);
                     let message = if code == "rate_limit" {
                         // The CLI's own text says which model ran out and
                         // when it resets; the window wording is the fallback.
                         let pending = self.pending_limit.take();
                         self.limit_shown = true;
-                        let text = f
-                            .message
-                            .blocks()
-                            .filter(|b| b.kind == "text")
-                            .map(|b| b.text.trim().to_owned())
-                            .filter(|t| !t.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n");
                         if !text.is_empty() {
                             text
                         } else {
-                            pending.unwrap_or_else(|| assistant_error_text(code))
+                            pending.unwrap_or_else(|| assistant_error_text(code, &text))
                         }
                     } else {
-                        assistant_error_text(code)
+                        assistant_error_text(code, &text)
                     };
                     out.push(AgentEvent::Error { message });
                 }
@@ -3404,6 +3418,50 @@ mod tests {
             assert_eq!(status, DoneStatus::Errored);
             assert!(error.unwrap().contains("/compact"), "{full}");
         }
+    }
+
+    #[test]
+    fn prompt_too_long_filed_as_invalid_request_shows_context_full() {
+        // Claude Code reports a context overflow as a 400
+        // `invalid_request_error`: the assistant frame's `error` is
+        // `invalid_request`, and its text carries the API's "prompt is too
+        // long: … tokens > … maximum". That must not read as a generic
+        // rejected request.
+        let too_long = r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 203456 tokens > 200000 maximum\"}}"}]},"error":"invalid_request","api_error_status":400}"#;
+        let mut norm = Normalizer::new();
+        let events = norm.normalize(
+            crate::claude::wire::parse_frame(too_long).unwrap(),
+            false,
+        );
+        let errors: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Error { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, vec![CONTEXT_FULL]);
+        assert!(errors[0].contains("/compact"));
+        assert!(!errors.iter().any(|m| m.contains("rejected as invalid")));
+
+        // The result that follows does not repeat a second, generic error.
+        let result = r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 203456 tokens > 200000 maximum\"}}","api_error_status":400,"session_id":"s"}"#;
+        let done = norm.normalize(
+            crate::claude::wire::parse_frame(result).unwrap(),
+            false,
+        );
+        assert_eq!(done_of(&done), (DoneStatus::Errored, None));
+
+        // Any other invalid request keeps the generic wording.
+        let plain = r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"max_tokens: must be positive\"}}"}]},"error":"invalid_request","api_error_status":400}"#;
+        let errors: Vec<String> = normalize_one(plain)
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::Error { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, vec!["The request was rejected as invalid.".to_owned()]);
     }
 
     #[test]

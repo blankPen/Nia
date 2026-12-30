@@ -2,12 +2,15 @@
 //!
 //! The wire types live in `nia-proto` (`nia_proto::bot`) — the UI and the
 //! engine both read them, so they are the shared truth. This module re-exports
-//! This module re-exports them and adds the internal types the engine needs.
+//! them and adds the internal types the engine needs.
 
 pub use nia_proto::bot::{
-    Bot, BotPolicy, BotSummary, CheckoutMode, InboxItem, Need, NeedKind, ProjectBinding, Ticket,
-    TicketCompletionPolicy, TicketEvent, TicketResult, TicketStatus, TicketSummary, WorktreeRef,
-    DEFAULT_MAX_CONCURRENT_TICKETS, MAX_CONCURRENT_TICKETS_LIMIT,
+    Bot, BotPolicy, BotSummary, BotTask, BotTaskStatus, BotTaskSummary, CheckoutMode,
+    ControlStage, HeartbeatPolicy, HeartbeatResult, HeartbeatSuggestion, InboxItem, Need, NeedKind,
+    NeedSource, ProjectBinding, ReportPolicy, SuggestionAction, Ticket, TicketCompletionPolicy,
+    TicketEvent, TicketResult, TicketStatus, TicketSummary, TicketView, WorkerView, WorktreeRef,
+    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_PROGRESS_QUIET_MS,
+    MAX_CONCURRENT_TICKETS_LIMIT,
 };
 
 use chrono::{DateTime, Utc};
@@ -48,4 +51,57 @@ pub struct WorkerSnapshot {
     pub pull_request: Option<String>,
     pub worktree: Option<String>,
     pub branch: Option<String>,
+    /// A previous Review gate was superseded by a new worker turn.
+    #[serde(default)]
+    pub review_pending: bool,
+}
+
+/// A persisted heartbeat suggestion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSuggestion {
+    pub id: String,
+    pub bot_id: String,
+    pub ticket_id: Option<String>,
+    pub title: String,
+    pub reason: String,
+    pub action: SuggestionAction,
+    pub dedupe_key: String,
+    /// `pending` | `accepted` | `dismissed` | `expired`.
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// One recorded heartbeat turn, for budgets and diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeartbeatRun {
+    pub id: i64,
+    pub bot_id: String,
+    pub trigger: String,
+    pub fingerprint: String,
+    pub silent: bool,
+    pub summary: String,
+    pub suggestions_json: String,
+    pub sent: bool,
+    pub tokens: u32,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A background task the Bot is starting, ready to be stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBotTask {
+    pub bot_id: String,
+    pub title: String,
+    /// The standalone instruction for the background agent.
+    pub prompt: String,
+    /// The person's original words.
+    pub request: String,
+    /// Project alias, when one was chosen.
+    pub project: Option<String>,
+    /// Project space id, when one was chosen.
+    pub space_id: Option<String>,
+    /// Working folder the background agent starts in.
+    pub cwd: String,
+    /// The chat the background agent runs in.
+    pub chat_id: String,
 }

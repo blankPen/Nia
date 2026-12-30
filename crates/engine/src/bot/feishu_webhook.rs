@@ -19,7 +19,7 @@ async fn process_event(
         forced_binding_id.to_owned()
     };
     match feishu::ingest_message(&deps.bot.store(), &binding_id, payload)? {
-        Some(event) => match feishu::forward_to_bot(deps, &event) {
+        Some(event) => match feishu::forward_to_bot(deps, &event).await {
             Ok(()) => {
                 let _ = deps.bot.store().finish_inbound_event(&event.event_id, "processed", None);
                 Ok(())

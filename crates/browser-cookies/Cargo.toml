@@ -1,0 +1,18 @@
+[package]
+name = "nia-browser-cookies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "读取本机浏览器（Chrome / Safari / Firefox / Edge / Arc）的 Cookie，供 Nia 内置浏览器导入登录态"
+
+[dependencies]
+rusqlite.workspace = true
+sha2.workspace = true
+aes = "0.8"
+cbc = "0.1"
+hmac = "0.12"
+sha1 = "0.10"
+
+[dev-dependencies]
+tempfile.workspace = true

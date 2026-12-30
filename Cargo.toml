@@ -12,6 +12,7 @@ members = [
     "crates/theme",
     "crates/proto",
     "crates/bot",
+    "crates/frontdesk",
     "crates/preview",
     "crates/preview-label",
     "crates/doc",
@@ -34,11 +35,12 @@ members = [
     "crates/visual-gpu",
     "crates/zatex",
     "crates/plugin-guard",
+    "crates/browser-cookies",
     "apps/nia",
 ]
 
 [workspace.package]
-version = "4.0.1"
+version = "4.4.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -52,6 +54,7 @@ nia-term = { path = "crates/term" }
 nia-term-link = { path = "crates/term-link" }
 nia-voice-media = { path = "crates/voice-media" }
 nia-bot = { path = "crates/bot" }
+nia-frontdesk = { path = "crates/frontdesk" }
 nia-proto = { path = "crates/proto" }
 nia-preview = { path = "crates/preview" }
 nia-preview-label = { path = "crates/preview-label" }

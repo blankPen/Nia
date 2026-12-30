@@ -21,6 +21,7 @@ local IconButton = require("@ds/icon_button").IconButton
 local prefs = require("@app/screens/settings/prefs")
 local search = require("@app/screens/settings/search")
 local data = require("@app/screens/panel/browser_data")
+local cookies = require("@app/screens/settings/browser_cookies")
 
 local M = {}
 
@@ -32,6 +33,7 @@ search.index(M.ID, ui.t("settings.browser.page_title"), ui.t("settings.browser.t
 	{ key = "search_engine", title = ui.t("settings.browser.search_engine.label"), terms = ui.t("settings.browser.search_engine.terms") },
 	{ key = "default_zoom", title = ui.t("settings.browser.default_zoom.label"), section = ui.t("settings.browser.zoom"), terms = ui.t("settings.browser.default_zoom.terms") },
 	{ key = "inspectable", title = ui.t("settings.browser.inspectable.label"), section = ui.t("settings.browser.developer"), terms = ui.t("settings.browser.inspectable.terms") },
+	{ key = "cookies", title = ui.t("settings.browser.cookies.section"), section = ui.t("settings.browser.cookies.section"), terms = ui.t("settings.browser.cookies.terms") },
 })
 
 local function row(key: string, props: any): Node
@@ -204,6 +206,7 @@ function M.view(): Node
 				}),
 			},
 		},
+		search.anchor("cookies", cookies.section()),
 	}
 end
 

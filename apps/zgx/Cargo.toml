@@ -131,6 +131,9 @@ nia-launch = { path = "../../crates/launch" }
 nia-notify = { path = "../../crates/notify" }
 # (A message between chats: its routing header, read as the engine writes it.)
 nia-proto = { path = "../../crates/proto" }
+# Importing cookies from this Mac's browsers (src/browser_cookies.rs):
+# Chrome/Safari/Firefox/Edge/Arc stores, read and decrypted.
+nia-browser-cookies = { path = "../../crates/browser-cookies" }
 # (Already in the build through nia-proto: its times are chrono's, and its
 # rows are read straight from the engine's JSON, not cloned first.)
 chrono = "0.4"
@@ -153,7 +156,10 @@ nia-zgx-pixels = { path = "pixels" }
 # The app's macOS appearance (`appearance`): the same objc2 zgx builds on.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSHTTPCookie", "NSObject", "NSUUID"] }
+# Writing imported cookies into the in-app browser's WKWebsiteDataStore
+# (src/browser_cookies.rs), the same store zgx-desktop opens for a profile.
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "WKHTTPCookieStore", "WKWebsiteDataStore"] }
 # A detent's trackpad tap (src/haptics.rs), as the shipping app's.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback"] }
 # Appshots (src/appshots/macos.rs, the shipping app's capture, ported): its

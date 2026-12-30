@@ -2,7 +2,7 @@
 //! of what waits on a person. The engine owns all of it — its ledger, the
 //! folders, the workers — and this carries its answers and streams.
 //!
-//! What scripts see, `bots`, `bot_tickets` and `bot_inbox`:
+//! What scripts see, `bots`, `bot_tickets`, `bot_inbox` and `bot_tasks`:
 //!
 //!   bots          { state = "waiting" | "ready", bots = { { id, name,
 //!                   folder, harness, model?, soulSummary, projectCount,
@@ -11,12 +11,15 @@
 //!                   alias, needKind?, updatedAt } } }
 //!   bot_inbox     { state, items = { { ticketId, botId, botName, number,
 //!                   title, need, updatedAt } } }
+//!   bot_tasks     { state, tasks = { { id, botId, number, title, status,
+//!                   project?, chatId?, resultSummary, updatedAt } } }
 //!
 //!   bots.call({ method, params })  one of the engine's Bot methods
 //!                                  (BOT_METHODS), its answer
 //!
-//! The three lists are watched once a connection (`WatchBots`,
-//! `WatchTickets`, `WatchBotInbox`) and kept as the engine sends them.
+//! The four lists are watched once a connection (`WatchBots`,
+//! `WatchTickets`, `WatchBotInbox`, `WatchBotTasks`) and kept as the engine
+//! sends them.
 
 use std::{
     cell::{Cell, RefCell},
@@ -46,24 +49,45 @@ const BOT_METHODS: &[&str] = &[
     "UpdateTicket",
     "CancelTicket",
     "RetryTicket",
+    "SetTicketStatus",
     "ArchiveTicket",
     "DeleteTicket",
+    "ControlOutcome",
+    "GetOutcomeGrant",
+    "SetOutcomeGrant",
     "ListBotInbox",
+    "ListBotTasks",
+    "GetBotTask",
+    "CancelBotTask",
     "RotateBotHomeChat",
     "ListBotChannels",
     "UpsertBotChannel",
     "DeleteBotChannel",
+    "SetBotChannelEnabled",
+    "DismissBotChannelHealth",
     "TestBotChannel",
     "GetLarkCliStatus",
+    "DetectFrontDeskProviders",
+    "ApplyFrontDeskProvider",
+    "ListFrontDeskModels",
+    "SaveFrontDeskCredential",
+    "GetFrontDeskUsage",
+    "ListBotMemory",
+    "EditBotMemory",
+    "DeleteBotMemory",
+    "ConsolidateBotMemory",
+    "ReviewBotMemory",
 ];
 
 struct Bots {
     shared_bots: RefCell<Vec<Shared>>,
     shared_tickets: RefCell<Vec<Shared>>,
     shared_inbox: RefCell<Vec<Shared>>,
+    shared_tasks: RefCell<Vec<Shared>>,
     bots: RefCell<Vec<Json>>,
     tickets: RefCell<Vec<Json>>,
     inbox: RefCell<Vec<Json>>,
+    tasks: RefCell<Vec<Json>>,
     /// Anything heard yet: before that, "waiting" (the screens show it as
     /// loading rather than as a Bot-less account).
     heard: Cell<bool>,
@@ -76,9 +100,11 @@ thread_local! {
         shared_bots: RefCell::default(),
         shared_tickets: RefCell::default(),
         shared_inbox: RefCell::default(),
+        shared_tasks: RefCell::default(),
         bots: RefCell::default(),
         tickets: RefCell::default(),
         inbox: RefCell::default(),
+        tasks: RefCell::default(),
         heard: Cell::new(false),
         watching: Cell::new(false),
         watches: RefCell::default(),
@@ -96,6 +122,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     bots.shared_inbox
         .borrow_mut()
         .push(host.shared("bot_inbox", bots.value_inbox()));
+    bots.shared_tasks
+        .borrow_mut()
+        .push(host.shared("bot_tasks", bots.value_tasks()));
 
     let b = bots.clone();
     crate::plugins::app_async_action(&host, "bots.call", move |args| {
@@ -111,7 +140,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             } else {
                 json!({})
             };
-            let answer = engine::get().call(&method, params).await.map_err(|error| {
+            let mut answer = engine::get().call(&method, params).await.map_err(|error| {
                 // An engine too old for bots: said as what to do.
                 if error.to_ascii_lowercase().contains("unknown method") {
                     "outdated".to_string()
@@ -119,6 +148,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                     error
                 }
             })?;
+            if method == "GetTicket" {
+                decorate_ticket_details(&mut answer);
+            }
             // A write: the engine's watchers say so a moment later, but the
             // screens shouldn't wait for a round trip to show their own
             // change. Reading the lists again is cheap and always right.
@@ -140,7 +172,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         engine::get().on_connect(move |rpc| {
             let Some(b) = weak.upgrade() else { return };
             let mut watches = Vec::new();
-            for method in ["WatchBots", "WatchTickets", "WatchBotInbox"] {
+            for method in ["WatchBots", "WatchTickets", "WatchBotInbox", "WatchBotTasks"] {
                 let heard = Rc::downgrade(&b);
                 let watched = method.to_string();
                 let heard_method = watched.clone();
@@ -185,8 +217,20 @@ impl Bots {
         ])
     }
 
+    fn value_tasks(&self) -> Value {
+        Value::record([
+            ("state", Value::from(self.state())),
+            ("tasks", to_value(&self.tasks.borrow())),
+        ])
+    }
+
     fn publish(&self) {
-        let (bots, tickets, inbox) = (self.value_bots(), self.value_tickets(), self.value_inbox());
+        let (bots, tickets, inbox, tasks) = (
+            self.value_bots(),
+            self.value_tickets(),
+            self.value_inbox(),
+            self.value_tasks(),
+        );
         for shared in self.shared_bots.borrow().iter() {
             shared.set(bots.clone());
         }
@@ -196,40 +240,95 @@ impl Bots {
         for shared in self.shared_inbox.borrow().iter() {
             shared.set(inbox.clone());
         }
+        for shared in self.shared_tasks.borrow().iter() {
+            shared.set(tasks.clone());
+        }
     }
 
     /// One watch frame: a whole list, which is what these watches send.
     fn take(&self, method: &str, item: &Json) {
-        let rows = item.as_array().cloned().or_else(|| item["list"].as_array().cloned()).unwrap_or_default();
+        let mut rows = item.as_array().cloned().or_else(|| item["list"].as_array().cloned()).unwrap_or_default();
+        if method == "WatchTickets" {
+            rows.iter_mut().for_each(decorate_ticket_summary);
+        }
         match method {
             "WatchBots" => *self.bots.borrow_mut() = rows,
             "WatchTickets" => *self.tickets.borrow_mut() = rows,
             "WatchBotInbox" => *self.inbox.borrow_mut() = rows,
+            "WatchBotTasks" => *self.tasks.borrow_mut() = rows,
             _ => return,
         }
         self.heard.set(true);
         self.publish();
     }
 
-    /// Reads the three lists once, for a refresh before a watch has come.
+    /// Reads the four lists once, for a refresh before a watch has come.
     async fn watch_once(self: Rc<Self>) {
         for (method, slot) in [
             ("ListBots", 0u8),
             ("ListTickets", 1),
             ("ListBotInbox", 2),
+            ("ListBotTasks", 3),
         ] {
             if let Ok(answer) = engine::get().call(method, json!({})).await {
-                let rows = answer.as_array().cloned().unwrap_or_default();
+                let mut rows = answer.as_array().cloned().unwrap_or_default();
+                if slot == 1 {
+                    rows.iter_mut().for_each(decorate_ticket_summary);
+                }
                 match slot {
                     0 => *self.bots.borrow_mut() = rows,
                     1 => *self.tickets.borrow_mut() = rows,
-                    _ => *self.inbox.borrow_mut() = rows,
+                    2 => *self.inbox.borrow_mut() = rows,
+                    _ => *self.tasks.borrow_mut() = rows,
                 }
             }
         }
         self.heard.set(true);
         self.publish();
     }
+}
+
+fn decorate_ticket_summary(row: &mut Json) {
+    if row["status"] == "waiting" && row["needKind"] == "external" {
+        row["displayState"] = json!("waiting-external");
+    }
+}
+
+fn decorate_ticket_details(answer: &mut Json) {
+    let (Some(ticket), Some(outcome)) = (
+        answer.get("ticket"),
+        answer.pointer("/view/outcome").filter(|value| value.is_object()),
+    ) else {
+        return;
+    };
+    let state = outcome["kind"].as_str().unwrap_or("unknown");
+    let actions: &[&str] = match state {
+        "cancelled" | "verified" => &["reopen"],
+        "paused" => &["resume", "cancel"],
+        "in-progress" | "waiting-external" | "needs-decision" => &["pause", "cancel"],
+        _ => &[],
+    };
+    let freshness = outcome["evidence"]["freshness"].as_str().unwrap_or("unknown");
+    let evidence_key = match freshness {
+        "fresh" => "bots.outcome.evidence_fresh",
+        "stale" => "bots.outcome.evidence_stale",
+        _ => "bots.outcome.evidence_unknown",
+    };
+    let status_key = match state {
+        "verified" => "bots.outcome.verified",
+        "paused" => "bots.outcome.paused",
+        "cancelled" => "bots.issues.status_cancelled",
+        "in-progress" if ticket["status"] == "todo" => "bots.issues.status_todo",
+        "in-progress" => "bots.board.running",
+        "waiting-external" => "bots.outcome.waiting_external",
+        "needs-decision" => "bots.issues.group_waiting",
+        _ => "bots.outcome.evidence_unknown",
+    };
+    answer["outcomeDisplay"] = json!({
+        "statusKey": status_key,
+        "evidenceKey": evidence_key,
+        "actions": actions,
+    });
 }
 
 fn to_value(rows: &[Json]) -> Value {

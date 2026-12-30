@@ -48,6 +48,11 @@ pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
 mod bot_tickets;
 pub use bot_tickets::{KIND_BOT_TICKETS, bot_ticket_row_id};
+mod usage;
+pub use usage::{
+    KIND_USAGE_DAYS, UsageDayTotal, UsageLedgerRecord, UsageRecord, UsageStats,
+    aggregate_usage, ledger_record, normalize_usage_records, usage_row_id,
+};
 mod bots;
 pub use bots::{KIND_BOTS, SyncedBot};
 mod repository_looks;
@@ -148,6 +153,10 @@ pub fn private_field(kind: &str, field: &str) -> bool {
         // A ticket's title is what the person asked for; its project alias
         // is a name they chose.
         KIND_BOT_TICKETS => matches!(field, "title" | "alias"),
+        KIND_USAGE_DAYS => matches!(
+            field,
+            "day" | "agent" | "model" | "inputTokens" | "outputTokens" | "tokens"
+        ),
         _ => false,
     }
 }

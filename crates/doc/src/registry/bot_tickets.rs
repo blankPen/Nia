@@ -4,8 +4,9 @@
 //!
 //! Only the board's summary travels: the ticket's brief, request, result and
 //! audit trail stay in the owning device's ledger, and so do its workers.
-//! The row is per-field LWW; the owning device writes it and peers show it
-//! read-only.
+//! The row is per-field LWW; only the owning device writes it. A peer edits
+//! the ticket by forwarding the call to that device (`targetDeviceId`), so
+//! the change lands in the ledger and comes back here as a new row.
 
 use super::*;
 
@@ -33,6 +34,7 @@ impl RegistryDoc {
         set.insert("status".into(), json!(ticket.status));
         set.insert("alias".into(), json!(ticket.alias));
         set.insert("needKind".into(), json!(ticket.need_kind));
+        set.insert("pullRequest".into(), json!(ticket.pull_request));
         set.insert("workerChatId".into(), json!(ticket.worker_chat_id));
         set.insert("archived".into(), json!(ticket.archived));
         set.insert("updatedAt".into(), json!(ticket.updated_at));

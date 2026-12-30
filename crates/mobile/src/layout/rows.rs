@@ -418,6 +418,27 @@ impl RowBuilder {
             if nia_proto::delegation::wake_notice(&text).is_some() {
                 return rows;
             }
+            // A hidden issue notice is the engine's status reminder to the\n            // Bot, not the person's message: one compact chip, never a bubble.
+            if let Some(head) = nia_proto::bot::ticket_notice_head(&text) {
+                use nia_proto::bot::TicketNoticeKind;
+                let (label, color) = match head.kind {
+                    TicketNoticeKind::Receipt => ("Issue receipt", ColorRole::Accent),
+                    TicketNoticeKind::Progress => ("Issue progress", ColorRole::TextSecondary),
+                    TicketNoticeKind::Waiting => ("Issue waiting", ColorRole::Warning),
+                    TicketNoticeKind::Blocked => ("Issue blocked", ColorRole::Warning),
+                    TicketNoticeKind::Failure => ("Issue failed", ColorRole::Danger),
+                };
+                let words = if head.title.is_empty() {
+                    format!("{label} · {}", head.ticket_id)
+                } else {
+                    format!("{label} · {} · {}", head.ticket_id, head.title)
+                };
+                rows.push(Placed {
+                    core: Arc::new(chip_row(ctx, &entry.id, "ticket", "bell", color, &words, WhiteSpace::Normal)),
+                    gap,
+                });
+                return rows;
+            }
             rows.push(Placed { core: Arc::new(self.user_row(ctx, &entry.id, &text, false, workspace)), gap });
             return rows;
         }

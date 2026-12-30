@@ -17,6 +17,8 @@ use super::{BotDeps, scheduler};
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const QUIET_NUDGE_AFTER: ChronoDuration = ChronoDuration::minutes(30);
 const QUIET_NUDGE_COOLDOWN: ChronoDuration = ChronoDuration::minutes(30);
+/// 记忆整理的后台周期：去重、归档低置信记忆、补任务摘要。
+const MEMORY_CONSOLIDATE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 /// A cancellable handle to the engine-owned supervisor: cancel + await ends
 /// the loop and aborts its delivery watchers, so nothing keeps holding `deps`
@@ -63,20 +65,41 @@ impl Supervisor {
 async fn run(deps: BotDeps, cancel: CancellationToken) {
     let mut nudged_at: HashMap<String, chrono::DateTime<Utc>> = HashMap::new();
     let mut delivery_watchers: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    let verified_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
     start_enabled_channels(&deps).await;
     // Recover and reconcile before accepting the next scheduler pass.
     // This is the restart boundary that prevents duplicate workers.
+    super::lease::recover_stale(deps.bot.store(), deps.bot.owner());
     super::reconcile::reconcile(&deps);
     restore_watchers(&deps);
-    ensure_delivery_watchers(&deps, &mut delivery_watchers);
+    super::tasks::restore_watchers(&deps);
+    ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
     scheduler::dispatch_queued(&deps).await;
-    // Safety net for auto-rotation missed by a turn-end hook.
-    super::rotate::auto_rotate_due(&deps).await;
     super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
     let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
+    let mut tickets_changed = deps.bot.watch_tickets();
+    // 启动时先整理一次，之后每 30 分钟一次；放到后台任务里不阻塞首轮调度。
+    let mut memory_ticker = tokio::time::interval(MEMORY_CONSOLIDATE_INTERVAL);
+    memory_ticker.tick().await; // 丢弃立刻到期的第一个 tick，由下面显式触发
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move {
+            super::memory::consolidate_all(&deps);
+        });
+    }
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
+            changed = tickets_changed.changed() => {
+                if changed.is_err() { break; }
+                ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
+            }
+            _ = memory_ticker.tick() => {
+                let deps = deps.clone();
+                tokio::spawn(async move {
+                    super::memory::consolidate_all(&deps);
+                });
+            }
             _ = ticker.tick() => {
                 // Re-read bindings so a channel added through the settings
                 // page becomes live without restarting the engine. Adapter
@@ -85,8 +108,9 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
                 super::reconcile::reconcile(&deps);
                 scheduler::dispatch_queued(&deps).await;
                 monitor_workers(&deps, &mut nudged_at).await;
-                ensure_delivery_watchers(&deps, &mut delivery_watchers);
-                super::rotate::auto_rotate_due(&deps).await;
+                super::heartbeat::maybe_run(&deps).await;
+                ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
+                super::verified::flush_notices(&deps).await;
                 super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
             }
         }
@@ -103,6 +127,11 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
 async fn start_enabled_channels(deps: &BotDeps) {
     if let Ok(bindings) = deps.bot.store().all_channel_bindings() {
         for binding in bindings.into_iter().filter(|binding| binding.enabled) {
+            if let Ok(Some(bot)) = deps.bot.store().bot(&binding.bot_id)
+                && let Err(error) = super::channel::ensure_channel_session(deps, &bot)
+            {
+                tracing::warn!(target: "nia::bot", bot = %bot.id, %error, "Channel session unavailable");
+            }
             if let Err(error) = deps.channels.start_binding(binding).await {
                 tracing::warn!(target: "nia::bot", %error, "channel startup failed");
             }
@@ -113,11 +142,14 @@ async fn start_enabled_channels(deps: &BotDeps) {
 fn ensure_delivery_watchers(
     deps: &BotDeps,
     watchers: &mut HashMap<String, tokio::task::JoinHandle<()>>,
+    verified_slots: &std::sync::Arc<tokio::sync::Semaphore>,
 ) {
     let Ok(tickets) = deps.bot.store().all_tickets() else { return; };
     let active_ids = tickets.iter().filter(|ticket| !ticket.status.is_closed()).map(|ticket| ticket.id.as_str()).collect::<std::collections::HashSet<_>>();
+    let verified_ids = tickets.iter().filter(|ticket| super::verified::enabled(ticket))
+        .map(|ticket| ticket.id.as_str()).collect::<std::collections::HashSet<_>>();
     watchers.retain(|ticket_id, task| {
-        if !active_ids.contains(ticket_id.as_str()) {
+        if !active_ids.contains(ticket_id.as_str()) && !verified_ids.contains(ticket_id.as_str()) {
             task.abort();
             false
         } else {
@@ -129,6 +161,12 @@ fn ensure_delivery_watchers(
         if watchers.contains_key(&ticket.id) { continue; }
         let deps = deps.clone();
         let ticket_id = ticket.id.clone();
+        if super::verified::enabled(&ticket) {
+            watchers.insert(ticket.id, tokio::spawn(super::verified::watch(
+                deps, ticket_id, verified_slots.clone(),
+            )));
+            continue;
+        }
         watchers.insert(ticket.id, tokio::spawn(async move {
             let mut stream = match deps.change_requests.watch_for_branch(
                 std::path::Path::new(&worktree.path), Some(&worktree.branch),
@@ -172,6 +210,9 @@ fn delivery_events_from_status(
         }
         None => Vec::new(),
         Some(change) => {
+            if nia_proto::bot::real_pull_request_url(&change.url).is_none() {
+                return Vec::new();
+            }
             if change.state == nia_proto::ChangeRequestState::Merged {
                 vec![make_event("pr_merged", "PR 已合并", Some(change.url.clone()), Some(change.provider.clone()))]
             } else if change.state == nia_proto::ChangeRequestState::Closed {
@@ -222,6 +263,11 @@ async fn monitor_workers(
     let now = Utc::now();
     let Ok(dispatches) = deps.bot.store().live_dispatches() else { return; };
     for dispatch in dispatches {
+        if deps.bot.store().ticket(&dispatch.ticket_id).ok().flatten().as_ref()
+            .is_some_and(super::verified::enabled)
+        {
+            continue;
+        }
         let Some(chat_id) = dispatch.worker_chat_id else { continue; };
         let Some(last_activity) = deps.bot.store().worker_snapshot(&dispatch.ticket_id)
             .ok().flatten().and_then(|snapshot| snapshot.last_activity_at) else { continue; };
@@ -231,7 +277,7 @@ async fn monitor_workers(
         if nudged_at.get(&chat_id).is_some_and(|at| now.signed_duration_since(*at) < QUIET_NUDGE_COOLDOWN) {
             continue;
         }
-        let prompt = "请汇报当前工单进展、最近完成的步骤、下一步计划和是否遇到阻塞。不要停止正在运行的测试或编译。";
+        let prompt = "请汇报当前 Issue 进展、最近完成的步骤、下一步计划和是否遇到阻塞。不要停止正在运行的测试或编译。";
         match deps.sessions.steer(&chat_id, prompt, None).await {
             Ok(_) => {
                 nudged_at.insert(chat_id, now);
@@ -243,17 +289,43 @@ async fn monitor_workers(
 }
 
 fn restore_watchers(deps: &BotDeps) {
-    let Ok(dispatches) = deps.bot.store().live_dispatches() else { return; };
-    for dispatch in dispatches {
-        let Some(chat_id) = dispatch.worker_chat_id else { continue; };
-        super::watcher::spawn(
-            deps.clone(),
-            dispatch.ticket_id,
-            chat_id,
-            dispatch.attempt_key,
-            None,
-            None,
-        );
+    let mut bound = std::collections::HashSet::new();
+    if let Ok(dispatches) = deps.bot.store().live_dispatches() {
+        for dispatch in dispatches {
+            if dispatch.is_outcome_action() {
+                continue;
+            }
+            let Some(chat_id) = dispatch.worker_chat_id else { continue; };
+            bound.insert(dispatch.ticket_id.clone());
+            super::watcher::spawn(
+                deps.clone(),
+                dispatch.ticket_id,
+                chat_id,
+                dispatch.attempt_key,
+                None,
+                None,
+            );
+        }
+    }
+    // Open tickets keep a resident binding even after their lease ended (the
+    // worker finished a turn and the ticket waits on review / a new round).
+    let Ok(tickets) = deps.bot.store().all_tickets() else { return; };
+    for ticket in tickets {
+        if ticket.status.is_closed()
+            || ticket.control_stage != nia_proto::bot::ControlStage::Open
+            || bound.contains(&ticket.id)
+        {
+            continue;
+        }
+        let Some(chat_id) = ticket
+            .worker_chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|chat_id| !chat_id.is_empty())
+        else {
+            continue;
+        };
+        super::watcher::spawn_binder(deps.clone(), ticket.id.clone(), chat_id.to_string());
     }
 }
 
@@ -272,7 +344,7 @@ mod tests {
     fn pr(signals: Option<ChangeRequestSignals>, state: ChangeRequestState) -> ChangeRequestSummary {
         ChangeRequestSummary {
             provider: "github".into(), number: 7, title: "Bot work".into(),
-            url: "https://github.com/example/repo/pull/7".into(), state,
+            url: "https://github.com/blankPen/Nia/pull/7".into(), state,
             base_ref: "main".into(), head_ref: "nia/NIA-1".into(), signals,
         }
     }
@@ -295,7 +367,7 @@ mod tests {
     fn a_closed_provider_request_is_reported_when_previous_delivery_exists() {
         let previous = nia_bot::DeliveryRecord {
             ticket_id: "NIA-1".into(), stage: nia_bot::DeliveryStage::Delivery,
-            pull_request: Some("https://github.com/example/repo/pull/7".into()),
+            pull_request: Some("https://github.com/blankPen/Nia/pull/7".into()),
             ci_passed: false, review_pending: false, merged: false, updated_at: Utc::now(),
         };
         let event = delivery_event_from_status(Some(previous), "NIA-1", &status(None)).expect("closed event");

@@ -35,10 +35,19 @@ local function open(): any
 		state = "ready",
 		tickets = {
 			ticket(1, "修复登录超时", "running", { workerChatId = "a2" }),
-			ticket(2, "补 relay 单测", "waiting", { alias = "relay", needKind = "input", workerChatId = "b1" }),
+			ticket(2, "补 relay 单测", "waiting", {
+				alias = "relay",
+				needKind = "input",
+				workerChatId = "b1",
+				pullRequest = "https://github.com/blankPen/Nia/pull/186",
+			}),
+			ticket(7, "占位 PR 链接不该显示", "done", {
+				workerChatId = "z1",
+				pullRequest = "https://github.com/example/repo/pull/7",
+			}),
 			ticket(3, "整理发布说明", "todo", { workerChatId = "a3" }),
 			ticket(4, "发布 3.2.0", "done", { workerChatId = "z1" }),
-			ticket(5, "旧的归档工单", "done", { archived = true, workerChatId = "z1" }),
+			ticket(5, "旧的归档 Issue", "done", { archived = true, workerChatId = "z1" }),
 		},
 	} :: any)
 	app:frames(10)
@@ -48,6 +57,16 @@ local function open(): any
 	app:command("shell.toggle_files")
 	app:frames(30)
 	return app
+end
+
+local function status_of(app: any, ticket_id: string): string?
+	local now = app:state("bot_tickets") :: any
+	for _, ticket in (now and now.tickets) or {} do
+		if ticket.id == ticket_id then
+			return ticket.status
+		end
+	end
+	return nil
 end
 
 test("a Bot's main chat panel has a fixed Issues tab with its groups", function()
@@ -68,6 +87,10 @@ test("a Bot's main chat panel has a fixed Issues tab with its groups", function(
 	expect(app:has("#bots-issues-group-archived")).to_be(true)
 	expect(app:has("#bots-issue-tk-1")).to_be(true)
 	expect(app:has("#bots-issue-tk-2")).to_be(true)
+	-- (The group headers carry no "New issue" plus: an issue is opened by
+	-- asking the Bot in its main chat.)
+	expect(app:has('#bots-issues-group-running >> role:button "New issue"')).to_be(false)
+	expect(app:has('#bots-issues-group-waiting >> role:button "New issue"')).to_be(false)
 	-- (Both actions are there at rest, no hover needed.)
 	expect(app:has('#bots-issue-tk-2 >> role:button "Archive issue"')).to_be(true)
 	expect(app:has('#bots-issue-tk-1 >> role:button "Delete issue"')).to_be(true)
@@ -102,7 +125,7 @@ test("clicking an issue opens its worker chat as a panel tab, keeping the main p
 	app:frames(30)
 	expect(app:state("shell_route_path")).to_be("/session/a1")
 	expect(app:has('#panel-strip >> role:tab "Issues"')).to_be(true)
-	expect(app:has('#panel-strip >> role:tab "tk-1 · 修复登录超时"')).to_be(true)
+	expect(app:has('#panel-strip >> role:tab "NIA-1 · 修复登录超时"')).to_be(true)
 	local sessions = app:state("panel_sessions") :: any
 	local tabs = sessions["chat:a1"].tabs or {}
 	local worker = false
@@ -145,7 +168,7 @@ test("worker chats stay out of the left sidebar", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("deleting an issue removes it, and a peer's issue stays read-only", function()
+test("deleting an issue removes it, and a peer's issue is deleted on its own device", function()
 	local app = open()
 	app:click('#panel-strip >> role:tab "Issues"')
 	app:frames(20)
@@ -153,16 +176,225 @@ test("deleting an issue removes it, and a peer's issue stays read-only", functio
 	app:frames(30)
 	expect(app:has("#bots-issue-tk-3")).to_be(false)
 	expect(app:has("#bots-issues-group-todo")).to_be(false)
-	-- (A peer's ticket shows in the list but carries no local actions.)
+	expect((app:state("bots_account.last") :: any).params.targetDeviceId).to_be(nil)
+	-- (A peer's ticket is deleted through the device that holds its ledger.)
 	app:set_state("bot_tickets", {
 		state = "ready",
 		tickets = {
-			ticket(6, "别的设备的工单", "running", { deviceId = "dev-other" }),
+			ticket(6, "别的设备的 Issue", "running", { deviceId = "dev-other" }),
 		},
 	} :: any)
 	app:frames(20)
 	expect(app:has("#bots-issue-tk-6")).to_be(true)
-	expect(app:has('#bots-issue-tk-6 >> role:button "Delete issue"')).to_be(false)
-	expect(app:has('#bots-issue-tk-6 >> role:button "Archive issue"')).to_be(false)
+	expect(app:has('#bots-issue-tk-6 >> role:button "Delete issue"')).to_be(true)
+	expect(app:has('#bots-issue-tk-6 >> role:button "Archive issue"')).to_be(true)
+	app:click('#bots-issue-tk-6 >> role:button "Delete issue"')
+	app:frames(30)
+	local last = app:state("bots_account.last") :: any
+	expect(last.method).to_be("DeleteTicket")
+	expect(last.params.ticketId).to_be("tk-6")
+	expect(last.params.targetDeviceId).to_be("dev-other")
+	expect(app:has("#bots-issue-tk-6")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a remote Bot's tickets are edited here, naming its device even without a deviceId on each row", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	-- (The Bot row says it lives on another device; its tickets may arrive
+	-- here without a deviceId of their own, and still take edits.)
+	app:set_state("bots", {
+		state = "ready",
+		bots = {
+			{ id = "bot-main", name = "Keeper", folder = "keeper", harness = "claude-code", soulSummary = "", homeChatId = "a1", projectCount = 1, runningTickets = 1, todoTickets = 1, paused = false, deviceId = "dev-other" },
+		},
+	} :: any)
+	app:frames(20)
+	for _, id in { "tk-1", "tk-2", "tk-3", "tk-4" } do
+		expect(app:has(`#bots-issue-{id}`)).to_be(true)
+		expect(app:has(`#bots-issue-{id} >> role:button "Delete issue"`)).to_be(true)
+		expect(app:has(`#bots-issue-{id} >> role:button "Archive issue"`)).to_be(true)
+		expect(app:has(`#bots-issue-{id} >> role:button "Change status"`)).to_be(true)
+	end
+	app:click("#bots-issue-status-tk-1")
+	app:frames(20)
+	expect(app:wait('role:option "Completed"', { timeout_ms = 3000 })).to_be(true)
+	app:click('role:option "Completed"')
+	app:frames(30)
+	local last = app:state("bots_account.last") :: any
+	expect(last.method).to_be("SetTicketStatus")
+	expect(last.params.ticketId).to_be("tk-1")
+	expect(last.params.targetDeviceId).to_be("dev-other")
+	expect(status_of(app, "tk-1")).to_be("done")
+	expect(app:error()).to_be(nil)
+end)
+
+test("an issue row shows its pull request and clicking it opens the link without opening the worker", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	expect(app:has('#bots-issue-tk-2 >> role:button "PR #186"')).to_be(true)
+	expect(app:has('#bots-issue-tk-1 >> role:button "PR #186"')).to_be(false)
+	app:click('#bots-issue-pr-tk-2')
+	app:frames(20)
+	expect(app:state("links_last")).to_be("app:https://github.com/blankPen/Nia/pull/186")
+	-- (The row underneath didn't open its worker tab.)
+	local panel = ((app:state("panel_sessions") :: any)["chat:a1"] or {}).tabs or {}
+	for _, tab in panel do
+		expect(tab.kind).never.to_be("worker")
+	end
+	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a placeholder pull request link is never shown on an issue row", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	expect(app:has("#bots-issue-tk-7")).to_be(true)
+	expect(app:has("#bots-issue-pr-tk-7")).to_be(false)
+	expect(app:has('#bots-issue-tk-7 >> "PR #7"')).to_be(false)
+	expect(app:has('#bots-issue-tk-7 >> "PR"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a ticket's status mark opens a menu that moves it by hand", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:click("#bots-issue-status-tk-2")
+	app:frames(20)
+	expect(app:wait('role:option "Completed"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:has('role:option "Todo"')).to_be(true)
+	expect(app:has('role:option "Cancelled"')).to_be(true)
+	-- (Its own status, and the worker's states, are not offered.)
+	expect(app:has('role:option "Awaiting decision"')).to_be(false)
+	expect(app:has('role:option "In progress"')).to_be(false)
+	app:click('role:option "Completed"')
+	app:frames(30)
+	expect(status_of(app, "tk-2")).to_be("done")
+	-- (The emptied waiting group folds away; the row is still listed.)
+	expect(app:has("#bots-issues-group-waiting")).to_be(false)
+	expect(app:has("#bots-issue-tk-2")).to_be(true)
+	-- (The main page stays the Bot's chat: the mark is not the row's click.)
+	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("dragging a ticket onto another status group changes its status", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:drag("#bots-issue-tk-2", "#bots-issues-group-done")
+	app:frames(40)
+	expect(status_of(app, "tk-2")).to_be("done")
+	expect(app:has("#bots-issues-group-waiting")).to_be(false)
+	expect(app:has("#bots-issue-tk-2")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a peer ticket's mark opens the status menu too, naming its device", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	expect(app:has('#bots-issue-tk-2 >> role:button "Change status"')).to_be(true)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = {
+			ticket(6, "别的设备的 Issue", "waiting", { deviceId = "dev-other" }),
+		},
+	} :: any)
+	app:frames(20)
+	expect(app:has("#bots-issue-tk-6")).to_be(true)
+	expect(app:has('#bots-issue-tk-6 >> role:button "Change status"')).to_be(true)
+	app:click("#bots-issue-status-tk-6")
+	app:frames(20)
+	expect(app:wait('role:option "Cancelled"', { timeout_ms = 3000 })).to_be(true)
+	app:click('role:option "Cancelled"')
+	app:frames(30)
+	local last = app:state("bots_account.last") :: any
+	expect(last.method).to_be("SetTicketStatus")
+	expect(last.params.ticketId).to_be("tk-6")
+	expect(last.params.targetDeviceId).to_be("dev-other")
+	expect(status_of(app, "tk-6")).to_be("cancelled")
+	expect(app:error()).to_be(nil)
+end)
+
+test("dragging a peer's ticket onto another status group changes its status there", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = {
+			ticket(6, "别的设备的 Issue", "waiting", { deviceId = "dev-other" }),
+			ticket(3, "整理发布说明", "todo", { workerChatId = "a3" }),
+			ticket(4, "发布 3.2.0", "done", { workerChatId = "z1" }),
+		},
+	} :: any)
+	app:frames(20)
+	app:drag("#bots-issue-tk-6", "#bots-issues-group-done")
+	app:frames(40)
+	local last = app:state("bots_account.last") :: any
+	expect(last.method).to_be("SetTicketStatus")
+	expect(last.params.ticketId).to_be("tk-6")
+	expect(last.params.status).to_be("done")
+	expect(last.params.targetDeviceId).to_be("dev-other")
+	expect(status_of(app, "tk-6")).to_be("done")
+	expect(app:has("#bots-issue-tk-6")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("clicking a stuck issue with no worker says why it is stuck", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = {
+			ticket(7, "检视 nia 项目近期变动", "waiting", {
+				needKind = "unblock",
+				needNote = "It failed 3 times and needs a decision: 项目「nia」还没有设置基分支",
+			}),
+		},
+	} :: any)
+	app:frames(20)
+	app:click("#bots-issue-tk-7")
+	for _ = 1, 20 do
+		app:frames(1)
+		if app:has("role:alert") then
+			break
+		end
+	end
+	expect(app:has('role:alert >> ~"Issue NIA-7 is stuck"')).to_be(true)
+	expect(app:has('role:alert >> ~"还没有设置基分支"')).to_be(true)
+	expect(app:has('role:alert >> ~"no worker chat"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("waiting on external checks is its own read-only group and opens outcome details", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = {
+			ticket(8, "等 CI 跑完", "waiting", {
+				needKind = "external",
+				displayState = "waiting-external",
+				needNote = "等待外部证据；无需你操作。",
+			}),
+		},
+	} :: any)
+	app:frames(20)
+	expect(app:has("#bots-issues-group-waiting-external")).to_be(true)
+	expect(app:has("#bots-issue-tk-8")).to_be(true)
+	expect(app:has('#bots-issue-tk-8 >> role:button "Change status"')).to_be(false)
+	expect(app:has('#bots-issue-tk-8 >> role:button "Outcome details"')).to_be(true)
+	app:click('#bots-issue-tk-8 >> role:button "Outcome details"')
+	app:frames(20)
+	expect(app:tree()).to_contain("Outcome details")
+	expect(app:tree()).to_contain("Waiting on external checks")
 	expect(app:error()).to_be(nil)
 end)

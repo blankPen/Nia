@@ -34,3 +34,36 @@ test("bots: the inbox says what a worker waits for", function()
 	expect(app:tree()).to_contain("用 node --test 还是 vitest？")
 	expect(app:tree()).to_contain("Question")
 end)
+
+test("bots: a remote ticket's Retry and Cancel name the device that owns it", function()
+	local app = open("Board")
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = {
+			{
+				id = "NIA-9",
+				botId = "bot_01",
+				number = 9,
+				title = "别的设备上的工单",
+				status = "waiting",
+				alias = "nia",
+				deviceId = "dev-other",
+				updatedAt = "2026-12-09T12:02:00Z",
+			},
+		},
+	} :: any)
+	app:frames(20)
+	expect(app:has('role:button "Retry"')).to_be(true)
+	app:click('role:button "Retry"')
+	app:frames(10)
+	local last = app:state("bots.last") :: any
+	expect(last.method).to_be("RetryTicket")
+	expect(last.params.ticketId).to_be("NIA-9")
+	expect(last.params.targetDeviceId).to_be("dev-other")
+	app:click('role:button "Cancel"')
+	app:frames(10)
+	last = app:state("bots.last")
+	expect(last.method).to_be("CancelTicket")
+	expect(last.params.ticketId).to_be("NIA-9")
+	expect(last.params.targetDeviceId).to_be("dev-other")
+end)

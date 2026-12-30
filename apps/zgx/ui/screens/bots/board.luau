@@ -7,10 +7,11 @@ local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local bots = require("@account/bots")
 local open_worker = require("@app/screens/bots/open_worker")
+local details = require("@app/screens/bots/ticket_details").new("board")
 
 local M = {}
 
-local ORDER = { "waiting", "running", "todo", "done" }
+local ORDER = { "waiting", "waiting-external", "running", "todo", "done" }
 
 -- The column's name, in the language shown.
 local function title_of(status: string): string
@@ -20,19 +21,24 @@ local function title_of(status: string): string
 		return ui.t("bots.board.running"):get()
 	elseif status == "waiting" then
 		return ui.t("bots.board.waiting"):get()
+	elseif status == "waiting-external" then
+		return ui.t("bots.outcome.waiting_external"):get()
 	else
 		return ui.t("bots.board.done"):get()
 	end
 end
 
 local function by_group(): { [string]: { bots.TicketSummary } }
+	-- (Read the Bot list too so the board follows a Bot that comes from
+	-- another device.)
+	local _bots = bots.bots:get()
 	local groups: { [string]: { bots.TicketSummary } } = {}
 	for _, status in ORDER do
 		groups[status] = {}
 	end
 	for _, ticket in bots.tickets:get() do
-		local group = groups[ticket.status]
-		if group then
+		local group = groups[bots.ticket_state(ticket)]
+		if group and not ticket.archived then
 			table.insert(group, ticket)
 		end
 	end
@@ -40,7 +46,12 @@ local function by_group(): { [string]: { bots.TicketSummary } }
 end
 
 local function act(ticket: bots.TicketSummary, method: string)
-	bots.call(method, { ticketId = ticket.id }):after(function()
+	-- (A ticket synced from another device names that device, so the call
+	-- forwards to the ledger it lives in.)
+	bots.call(method, {
+		ticketId = ticket.id,
+		targetDeviceId = bots.owner_device(ticket),
+	}):after(function()
 		bots.refresh()
 	end, function()
 		-- (The engine's words are the board's own line, next time it reads.)
@@ -50,15 +61,20 @@ end
 local function row(ticket: bots.TicketSummary): Node
 	local bot = bots.bot(ticket.botId)
 	local open_chat = ticket.workerChatId
-	-- A ticket synced from another device is read-only: its ledger lives
-	-- there, so retry/cancel are not offered here.
-	local remote = ticket.deviceId ~= nil and ticket.deviceId ~= ""
 	return ds.Settings.Row {
 		label = string.format("%s · %s", ticket.id, ticket.title),
-		description = string.format("%s · %s", if bot then bot.name else "Bot", ticket.alias),
+		description = ticket.needNote or string.format("%s · %s", if bot then bot.name else "Bot", ticket.alias),
 		control = ui.row {
 			gap = "$space.1",
 			items = "center",
+			ds.Button {
+				ui.t("bots.outcome.details"):get(),
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					details.open(ticket)
+				end,
+			},
 			ds.Button {
 				ui.t("bots.board.open"):get(),
 				tone = "ghost",
@@ -71,7 +87,7 @@ local function row(ticket: bots.TicketSummary): Node
 				end,
 			},
 			ui.show(function(): boolean
-				return not remote and ticket.status == "waiting"
+				return bots.ticket_state(ticket) == "waiting"
 			end, ds.Button {
 				ui.t("bots.board.retry"):get(),
 				tone = "ghost",
@@ -81,8 +97,7 @@ local function row(ticket: bots.TicketSummary): Node
 				end,
 			}),
 			ui.show(function(): boolean
-				return not remote
-					and (ticket.status == "todo" or ticket.status == "running" or ticket.status == "waiting")
+				return ticket.status == "todo" or ticket.status == "running" or ticket.status == "waiting"
 			end, ds.Button {
 				ui.t("bots.board.cancel"):get(),
 				tone = "ghost",
@@ -126,6 +141,7 @@ function M.view(): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.6",
+		details.dialog(),
 		ui.show(function(): boolean
 			return bots.tickets_now:get().state == "ready" and #bots.tickets:get() == 0
 		end, ds.EmptyState {

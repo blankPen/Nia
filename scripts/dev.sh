@@ -56,7 +56,7 @@ else
   nextest=0
 fi
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 # 新 worktree 第一次编译前，先从别的 worktree 播种依赖产物（reflink，秒级、
 # 0 额外磁盘）——否则 registry + git(zgx) 依赖要整个重编一遍。已经有产物就
@@ -78,7 +78,7 @@ case "${1:-}" in
     [ $# -gt 0 ] || usage
     prepare "$root"
     args=(); for c in "$@"; do args+=(-p "$c"); done
-    exec cargo check --locked "${args[@]}" --lib
+    nia_cargo_exec cargo check --locked "${args[@]}" --lib
     ;;
   test)
     shift
@@ -90,9 +90,9 @@ case "${1:-}" in
       args=(cargo nextest run --config-file scripts/ci/nextest.toml --profile ci
             -p "$crate" --lib)
       [ $# -gt 0 ] && args+=(-E "test($1)")
-      exec "${args[@]}"
+      nia_cargo_exec "${args[@]}"
     fi
-    exec cargo test --locked -p "$crate" --lib -- "${skip_args[@]}" "$@"
+    nia_cargo_exec cargo test --locked -p "$crate" --lib -- "${skip_args[@]}" "$@"
     ;;
   bin)
     shift
@@ -103,25 +103,25 @@ case "${1:-}" in
       args=(cargo nextest run --config-file scripts/ci/nextest.toml --profile ci
             -p "$crate" --test "$bin")
       [ $# -gt 0 ] && args+=(-E "test($1)")
-      exec "${args[@]}"
+      nia_cargo_exec "${args[@]}"
     fi
-    exec cargo test --locked -p "$crate" --test "$bin" -- "${skip_args[@]}" "$@"
+    nia_cargo_exec cargo test --locked -p "$crate" --test "$bin" -- "${skip_args[@]}" "$@"
     ;;
   check-test)
     shift
     [ $# -eq 2 ] || usage
     prepare "$root"
-    exec cargo check --locked -p "$1" --test "$2"
+    nia_cargo_exec cargo check --locked -p "$1" --test "$2"
     ;;
   warm)
     shift
     [ $# -eq 1 ] || usage
     prepare "$root"
-    exec cargo test --locked -p "$1" --lib --no-run
+    nia_cargo_exec cargo test --locked -p "$1" --lib --no-run
     ;;
   affected)
     prepare "$root"
-    exec python3 -I "$root/scripts/dev/affected.py" "$root"
+    nia_cargo_exec python3 -I "$root/scripts/dev/affected.py" "$root"
     ;;
   ui)
     shift
@@ -150,11 +150,11 @@ case "${1:-}" in
       local dest="$1" ui="${2:-}"
       mkdir -p "$dest"
       if [ -n "$ui" ]; then
-        ( cd "$root/apps/zgx" && NIA_ZGX_UI="$ui" AUDIT_OUT="$dest" AUDIT_SHOTS="$shots" \
-          cargo test --locked --bin nia-zgx audit_shots -- --ignored --nocapture )
+        ( cd "$root/apps/zgx" && export NIA_ZGX_UI="$ui" AUDIT_OUT="$dest" AUDIT_SHOTS="$shots" \
+          && nia_cargo_exec cargo test --locked --bin nia-zgx audit_shots -- --ignored --nocapture )
       else
-        ( cd "$root/apps/zgx" && AUDIT_OUT="$dest" AUDIT_SHOTS="$shots" \
-          cargo test --locked --bin nia-zgx audit_shots -- --ignored --nocapture )
+        ( cd "$root/apps/zgx" && export AUDIT_OUT="$dest" AUDIT_SHOTS="$shots" \
+          && nia_cargo_exec cargo test --locked --bin nia-zgx audit_shots -- --ignored --nocapture )
       fi
     }
     run_shots "$out/after"
@@ -175,13 +175,13 @@ case "${1:-}" in
   zgx-check)
     prepare "$root/apps/zgx"
     cd apps/zgx
-    exec cargo check --locked --bin nia-zgx
+    nia_cargo_exec cargo check --locked --bin nia-zgx
     ;;
   zgx-check-test)
     # 连 #[cfg(test)] 里的代码一起类型检查（桌面端的用例代码多，改它时用这个）
     prepare "$root/apps/zgx"
     cd apps/zgx
-    exec cargo check --locked --bin nia-zgx --tests
+    nia_cargo_exec cargo check --locked --bin nia-zgx --tests
     ;;
   relay)
     cd relay

@@ -39,8 +39,15 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
 
     // Attempts nobody is holding any more are recovered before anything new
     // starts: a ticket whose worker never existed goes back to the queue,
-    // and one whose worker may still be running waits for a person.
-    crate::bot::lease::recover_stale(store, deps.bot.owner());
+    // and one whose worker may still be running waits for a person. A lease
+    // whose session is still alive is renewed instead of recovered: the
+    // watcher may only have fallen behind its journal.
+    crate::bot::lease::recover_stale_while(store, deps.bot.owner(), |lease| {
+        lease
+            .worker_chat_id
+            .as_deref()
+            .is_some_and(|chat_id| crate::bot::binder::worker_chat_is_active(deps, chat_id))
+    });
 
     let bots = match store.bots() {
         Ok(bots) => bots,
@@ -70,6 +77,9 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
                 .into_iter()
                 .find(|ticket| {
                     !tried.contains(&ticket.id)
+                        && ticket.control_stage == nia_proto::bot::ControlStage::Queued
+                        && !ticket.paused
+                        && !crate::bot::binder::worker_is_active(deps, ticket)
                         && (ticket.project.checkout != CheckoutMode::Shared
                             || !busy_projects.contains(&ticket.project.space_id))
                 })
@@ -77,6 +87,7 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
                 break;
             };
             tried.insert(ticket.id.clone());
+            let attempt_before = ticket.attempt;
             match crate::bot::dispatch::dispatch_ticket_for(deps, &ticket.id, event_id).await {
                 Ok(DispatchOutcome::Started(_)) => {
                     running += 1;
@@ -97,11 +108,22 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
                         %error,
                         "dispatch failed"
                     );
-                    let _ = crate::bot::dispatch::note_failure(
-                        deps,
-                        &ticket.id,
-                        &error.to_string(),
-                    );
+                    // A dispatch that gave up already noted the failure (it
+                    // moved the ticket off Running and bumped the attempt);
+                    // only a failure that escaped before that — a missing
+                    // space, a store read, a lost ticket — or one after the
+                    // worker was claimed still needs counting here, or one
+                    // attempt is counted twice.
+                    let unaccounted = store.ticket(&ticket.id).ok().flatten().is_some_and(|current| {
+                        current.status == TicketStatus::Running || current.attempt == attempt_before
+                    });
+                    if unaccounted {
+                        let _ = crate::bot::dispatch::note_failure(
+                            deps,
+                            &ticket.id,
+                            &error.to_string(),
+                        );
+                    }
                 }
             }
         }

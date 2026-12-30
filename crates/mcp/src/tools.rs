@@ -55,8 +55,17 @@ pub const BOT_TICKET_LIST: &str = "bot_ticket_list";
 pub const BOT_TICKET_GET: &str = "bot_ticket_get";
 pub const BOT_PROJECT_LIST: &str = "bot_project_list";
 pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
+pub const BOT_RULE_REMEMBER: &str = "bot_rule_remember";
 pub const BOT_TICKET_STEER: &str = "bot_ticket_steer";
 pub const BOT_TICKET_ANSWER: &str = "bot_ticket_answer";
+pub const BOT_HEARTBEAT_SUBMIT: &str = "bot_heartbeat_submit";
+pub const BOT_TASK_START: &str = "bot_task_start";
+pub const BOT_TASK_LIST: &str = "bot_task_list";
+pub const BOT_TASK_GET: &str = "bot_task_get";
+pub const BOT_TASK_CANCEL: &str = "bot_task_cancel";
+pub const BOT_REQUEST_GET: &str = "bot_request_get";
+pub const BOT_REQUEST_PLAN: &str = "bot_request_plan";
+pub const BOT_REQUEST_MATERIALIZE: &str = "bot_request_materialize";
 
 /// The minimal toolkit a Bot's home chat keeps. It only converses, splits
 /// work, dispatches, checks progress and reports; reading code, editing,
@@ -65,13 +74,22 @@ pub const BOT_TICKET_ANSWER: &str = "bot_ticket_answer";
 pub fn bot_home_tools() -> &'static [&'static str] {
     &[
         BOT_TICKET_CREATE,
+        BOT_REQUEST_GET,
+        BOT_REQUEST_PLAN,
+        BOT_REQUEST_MATERIALIZE,
         BOT_TICKET_UPDATE,
         BOT_TICKET_LIST,
         BOT_TICKET_GET,
         BOT_TICKET_STEER,
         BOT_TICKET_ANSWER,
+        BOT_TASK_START,
+        BOT_TASK_LIST,
+        BOT_TASK_GET,
+        BOT_TASK_CANCEL,
         BOT_PROJECT_LIST,
         BOT_MEMORY_REMEMBER,
+        BOT_RULE_REMEMBER,
+        BOT_HEARTBEAT_SUBMIT,
         "get_chat",
         "read_chat",
         SHOW_IMAGE,
@@ -106,8 +124,17 @@ fn is_bot_tool(name: &str) -> bool {
             | BOT_TICKET_GET
             | BOT_PROJECT_LIST
             | BOT_MEMORY_REMEMBER
+            | BOT_RULE_REMEMBER
             | BOT_TICKET_STEER
             | BOT_TICKET_ANSWER
+            | BOT_HEARTBEAT_SUBMIT
+            | BOT_TASK_START
+            | BOT_REQUEST_GET
+            | BOT_REQUEST_PLAN
+            | BOT_REQUEST_MATERIALIZE
+            | BOT_TASK_LIST
+            | BOT_TASK_GET
+            | BOT_TASK_CANCEL
     )
 }
 
@@ -115,6 +142,33 @@ fn is_bot_tool(name: &str) -> bool {
 /// every other chat.
 fn bot_tools() -> Vec<ToolDef> {
     vec![
+        ToolDef {
+            name: BOT_REQUEST_GET,
+            description: "Read the durable request receipt for this turn: original text, plan revision, stable item ids, ticket bindings.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: BOT_REQUEST_PLAN,
+            description: "Submit the first structured plan for this turn's request. One transaction assigns stable item ids; later or concurrent submissions read back the first plan unchanged.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "requestId": { "type": "string" },
+                    "items": { "type": "array", "items": { "type": "object", "properties": {
+                        "goal": { "type": "string" }, "scope": { "type": "string" },
+                        "project": { "type": "string" }, "acceptance": { "type": "string" },
+                        "sourceRef": { "type": "string" }, "branchSlug": { "type": "string" },
+                        "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "Use verified-pull-request only when the user asked for a verified GitHub PR delivery; it requires an isolated worktree and acceptance. Investigation or read-only work stays worker-report." }
+                    }, "required": ["goal", "scope", "project", "acceptance", "sourceRef"] } }
+                },
+                "required": ["requestId", "items"]
+            }),
+        },
+        ToolDef {
+            name: BOT_REQUEST_MATERIALIZE,
+            description: "Create the ticket for one planned item and bind its item id in the same transaction. Repeating it returns the already-bound ticket.",
+            input_schema: json!({ "type": "object", "properties": { "requestId": { "type": "string" }, "itemId": { "type": "string" } }, "required": ["requestId", "itemId"] }),
+        },
         ToolDef {
             name: BOT_TICKET_CREATE,
             description: "Queue one background worker for the user's current execution request. Choose a project from the latest bot_board, look up missing projects only when necessary. Put context in brief, acceptance in doneMeans. Return the receipt immediately. reused=true means the existing ticket was returned without a new dispatch.",
@@ -125,26 +179,22 @@ fn bot_tools() -> Vec<ToolDef> {
                     "branchSlug": { "type": "string", "description": "Optional semantic English kebab-case slug naming the work itself, 2–5 words (`limit-bot-reply-length`). Lowercase ASCII letters, digits and single hyphens only. Do not add the `NIA-N` prefix (the engine adds it) or a `nia/` namespace. When omitted, the engine falls back to a slug of `title`." },
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
-                    "request": { "type": "string", "description": "Quote the current user message verbatim, without board or channel metadata. The engine verifies the quote and passes the entire original to the worker." },
+                    "request": { "type": "string", "description": "Quote verbatim the part of the current user message that states this request, without board or channel metadata. The engine verifies the quote and passes the entire original to the worker. When one message carries several independent requests, open one ticket per request and quote the matching passage for each; retrying the same request repeats the same quote." },
                     "project": { "type": "string", "description": "Project alias or spaceId from bot_board or bot_project_list. Omit only for a single project." },
-                    "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review", "pull-request-created", "pull-request-merged"], "description": "What evidence closing as `done` needs. Code changes should explicitly use `pull-request-merged` by default, or `command-pass` when no PR is required. `worker-report` remains for backwards-compatible non-code work. `command-pass` requires a passing check. `human-review` requires a person. `pull-request-created` requires a PR. `pull-request-merged` requires a merged PR with passing CI." }
+                    "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review", "pull-request-created", "verified-pull-request", "pull-request-merged"], "description": "Match the user's requested outcome. Use verified-pull-request for delivery of a non-draft GitHub PR with current CI passing and no conflicts, without requiring or authorizing merge. Requires an isolated worktree. Use pull-request-merged only when the requested outcome requires merge. Use command-pass when no PR is required but a check must pass, human-review when a person must accept, or worker-report for a report." }
                 },
                 "required": ["title", "request"]
             }),
         },
         ToolDef {
             name: BOT_TICKET_UPDATE,
-            description: "Update an existing ticket only on the current user's instruction. Include their words in request. Supplement queued work in brief, use bot_ticket_steer for an active worker. Leave dispatch to the supervisor. Cancellation requires the entire current request and an unambiguous target. A waiting ticket needs a note. Closing needs evidence meeting completionPolicy. Closed tickets stay closed.",
+            description: "Update an existing ticket only on the current user's instruction. Include their words in request. Supplement queued work in brief, use bot_ticket_steer for an active worker. Leave dispatch and running/waiting state to the engine's projection of the worker session and delivery evidence: running/waiting cannot be set by hand. Cancellation requires the entire current request and an unambiguous target. Closing as done needs evidence meeting completionPolicy and is refused while the worker is still active. Closed tickets stay closed.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string", "description": "`NIA-12`." },
                     "request": { "type": "string", "description": "Verbatim current user authorization. Cancellation requires the full message." },
-                    "status": { "type": "string", "enum": ["todo", "running", "waiting", "done", "cancelled"] },
-                    "note": { "type": "string", "description": "Required for `waiting`: what you need from the person, in one line." },
-                    "question": { "type": "string", "description": "The question itself, when it needs more than a line." },
-                    "options": { "type": "array", "items": { "type": "string" }, "description": "Answers the person can pick." },
-                    "kind": { "type": "string", "enum": ["input", "approval", "review", "unblock"], "description": "Why you are waiting (default input)." },
+                    "status": { "type": "string", "enum": ["todo", "done", "cancelled"], "description": "Only these manual transitions are allowed; running/waiting are derived by the engine and rejected if written." },
                     "title": { "type": "string" },
                     "brief": { "type": "string" },
                     "doneMeans": { "type": "string" },
@@ -164,7 +214,42 @@ fn bot_tools() -> Vec<ToolDef> {
                         }
                     }
                 },
-                "required": ["ticketId", "request"]
+                "required": ["ticketId"]
+            }),
+        },
+        ToolDef {
+            name: BOT_HEARTBEAT_SUBMIT,
+            description: "Submit the structured result of the current heartbeat turn. Call once per heartbeat with silent=true when there is nothing worth showing the person. Suggestions are capped, deduplicated, and never authorize opening/cancelling/approving tickets.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "silent": { "type": "boolean", "description": "True when there is no meaningful change to report." },
+                    "summary": { "type": "string", "description": "Short digest for the person; empty when silent." },
+                    "suggestions": {
+                        "type": "array",
+                        "description": "At most 3 actionable suggestions for the person.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "dedupeKey": { "type": "string" },
+                                "ticketId": { "type": "string" },
+                                "title": { "type": "string" },
+                                "reason": { "type": "string" },
+                                "action": {
+                                    "type": "object",
+                                    "properties": {
+                                        "kind": { "type": "string", "enum": ["open_chat", "retry_ticket", "answer_need", "view_pr", "custom"] },
+                                        "ticketId": { "type": "string" },
+                                        "label": { "type": "string" },
+                                        "payload": {}
+                                    }
+                                }
+                            },
+                            "required": ["title", "reason"]
+                        }
+                    }
+                },
+                "required": ["silent", "summary"]
             }),
         },
         ToolDef {
@@ -179,7 +264,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_GET,
-            description: "One ticket in full: what was asked, what done means, the project and worktree, the worker chat, and its event history (who moved it to what, when).",
+            description: "One ticket in full: what was asked, what done means, the project and worktree, the worker chat, the full result, the delivery state of its pull request (stage, CI, review, merged), and its event history (who moved it to what, when, including delivery events). Read this before reporting or acting on a failure, conflict, CI failure or review request — the board and wake notices only carry a short summary.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "ticketId": { "type": "string" } },
@@ -204,13 +289,26 @@ fn bot_tools() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: BOT_RULE_REMEMBER,
+            description: "Persist a standing rule from the user's correction or instruction into `SOUL.md` — the persona and rules that are loaded as instructions on every turn. Use this (not only `bot_memory_remember`, which writes data-only background facts to `MEMORY.md`) whenever the user corrects how you work or states a lasting constraint (`以后不要…`, `遇到 X 要…`, reporting style). Phrase it as one concrete, checkable rule that still makes sense a month later; a duplicate is not written twice. The rule takes effect on the next turn.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "rule": { "type": "string", "description": "One concrete rule, one line — at most 500 characters, imperative." },
+                    "section": { "type": "string", "enum": ["do", "dont", "report"], "description": "Where it goes in SOUL.md: `do` → 做什么, `dont` → 不做什么, `report` → 怎么汇报. Default `do`." }
+                },
+                "required": ["rule"]
+            }),
+        },
+        ToolDef {
             name: BOT_TICKET_STEER,
-            description: "Forward the current user’s correction to the existing worker. Do not send approvals or create another ticket on failure.",
+            description: "Send an instruction to the ticket's worker. Works in any ticket state (running, waiting, done, cancelled): a waiting or finished ticket resumes to running and is watched again. `text` is the Bot's instruction to the worker. On a turn with user words, also pass `request` quoting the user's words verbatim: the engine checks it and attaches the full user words as quoted context inside the same attributed message, never as a separate user message. On a turn without user words (patrol, worker report) `text` alone is sent. Do not send approvals or create another ticket on failure.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string", "description": "The ticket whose worker to talk to." },
-                    "text": { "type": "string", "description": "Quote the current user correction verbatim. The worker receives the full user message." }
+                    "text": { "type": "string", "description": "The Bot's instruction to the worker (not the user's words; do not just repeat a short reply like `ok`)." },
+                    "request": { "type": "string", "description": "Required on a turn with user words: the user's words verbatim; the engine verifies it and attaches them as context. Omit on turns without user words." }
                 },
                 "required": ["ticketId", "text"]
             }),
@@ -225,6 +323,48 @@ fn bot_tools() -> Vec<ToolDef> {
                     "answer": { "type": "string", "description": "Quote the user’s current answer verbatim. For a choice, ask the user to reply with the exact option." }
                 },
                 "required": ["ticketId", "answer"]
+            }),
+        },
+        ToolDef {
+            name: BOT_TASK_START,
+            description: "Start a background task for long non-ticket work (research, monitoring, checking something over time, compiling a list). It runs in its own chat like a subagent and does NOT create a ticket. Return the receipt right away and tell the person briefly that you are on it; never wait or poll. When it finishes, a [后台任务回报] notice arrives with a short summary and bot_task_get has the full result.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "One short line saying what the task is about." },
+                    "instructions": { "type": "string", "description": "Self-contained instructions for the background agent: goal, scope, what to deliver. Its final reply is the result; ask it to write `需要人：` when a human decision is required." },
+                    "request": { "type": "string", "description": "Quote the current user message verbatim; the engine verifies it." },
+                    "project": { "type": "string", "description": "Optional project alias or spaceId from bot_board when the task should work in that project's folder. Omit to use the Bot's own folder." }
+                },
+                "required": ["title", "instructions", "request"]
+            }),
+        },
+        ToolDef {
+            name: BOT_TASK_LIST,
+            description: "This Bot's background tasks, newest first: id, title, status (running/done/failed/cancelled), project, chatId and a short result excerpt. Use when the person asks about background task progress.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["running", "done", "failed", "cancelled"], "description": "Only tasks in this state." }
+                }
+            }),
+        },
+        ToolDef {
+            name: BOT_TASK_GET,
+            description: "One background task in full: what it was asked (prompt and the person's words), status, the chatId to open, and the complete result or failure reason.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "taskId": { "type": "string", "description": "`bg-1`." } },
+                "required": ["taskId"]
+            }),
+        },
+        ToolDef {
+            name: BOT_TASK_CANCEL,
+            description: "Stop a running background task the person explicitly asked to stop. Its chat is interrupted and the task becomes cancelled.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "taskId": { "type": "string", "description": "`bg-1`." } },
+                "required": ["taskId"]
             }),
         },
     ]
@@ -1491,12 +1631,34 @@ impl Tools {
             BOT_TICKET_GET => self.bot_ticket_get(args).await,
             BOT_PROJECT_LIST => self.bot_project_list().await,
             BOT_MEMORY_REMEMBER => self.bot_memory_remember(args).await,
+            BOT_RULE_REMEMBER => self.bot_rule_remember(args).await,
             // These two carry a whole delivery inside them, and this match's
             // future is already at the edge of the test harness's stack.
             BOT_TICKET_STEER => Box::pin(self.bot_ticket_steer(args)).await,
             BOT_TICKET_ANSWER => Box::pin(self.bot_ticket_answer(args)).await,
+            BOT_HEARTBEAT_SUBMIT => self.bot_heartbeat_submit(args).await,
+            BOT_TASK_START => Box::pin(self.bot_task_start(args)).await,
+            BOT_TASK_LIST => self.bot_task_list(args).await,
+            BOT_TASK_GET => self.bot_task_get(args).await,
+            BOT_TASK_CANCEL => self.bot_task_cancel(args).await,
+            BOT_REQUEST_GET => self.bot_call(nia_rpc::methods::BOT_REQUEST_GET, json!({})).await,
+            BOT_REQUEST_PLAN => self.bot_call(nia_rpc::methods::BOT_REQUEST_PLAN, args).await,
+            BOT_REQUEST_MATERIALIZE => self.bot_call(nia_rpc::methods::BOT_REQUEST_MATERIALIZE, args).await,
             other => anyhow::bail!("unknown tool: {other}"),
         }
+    }
+
+    async fn bot_heartbeat_submit(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let mut params = json!({ "botId": bot_id });
+        for key in ["silent", "summary", "suggestions"] {
+            if let Some(value) = args.get(key).cloned() {
+                if !value.is_null() {
+                    params[key] = value;
+                }
+            }
+        }
+        self.bot_call(nia_rpc::methods::HEARTBEAT_SUBMIT, params).await
     }
 
     async fn bot_ticket_create(&self, args: Value) -> anyhow::Result<Value> {
@@ -1549,29 +1711,18 @@ impl Tools {
             .ok_or_else(|| anyhow::anyhow!("ticketId is required"))?;
         let mut params = json!({ "ticketId": ticket_id });
         if let Some(status) = args.get("status").and_then(Value::as_str) {
+            if matches!(status, "running" | "waiting") {
+                anyhow::bail!(
+                    "status `{status}` is derived by the engine from the worker session and delivery evidence; bots cannot write it by hand"
+                );
+            }
             params["status"] = json!(status);
-            if status == "waiting" {
-                let note = args
-                    .get("note")
-                    .and_then(Value::as_str)
-                    .filter(|note| !note.trim().is_empty())
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("waiting needs a note: the person sees it in the inbox")
-                    })?;
-                params["need"] = json!({
-                    "kind": args.get("kind").and_then(Value::as_str).unwrap_or("input"),
-                    "note": note,
-                    "question": args.get("question").cloned().unwrap_or(Value::Null),
-                    "options": args.get("options").cloned().unwrap_or_else(|| json!([])),
-                });
-            }
-            if status == "done" {
-                // Closing as done needs an auditable result; pass whatever the
-                // Bot provides (the store refuses an empty one).
-                if let Some(result) = args.get("result").filter(|value| !value.is_null()) {
-                    params["result"] = result.clone();
-                }
-            }
+        }
+        // The result may come with `done` (the store writes both in one
+        // transaction) or with any other status / on its own as backfill.
+        // Pass whatever the Bot provides; the store refuses an empty one.
+        if let Some(result) = args.get("result").filter(|value| !value.is_null()) {
+            params["result"] = result.clone();
         }
         for key in ["title", "brief", "doneMeans", "request"] {
             if let Some(value) = args.get(key).cloned() {
@@ -1664,6 +1815,12 @@ impl Tools {
                 }
             }
         }
+        if let Some(delivery) = reply.get_mut("delivery").and_then(Value::as_object_mut)
+            && delivery.contains_key("updatedAt")
+        {
+            let local = local_time(delivery.get("updatedAt"));
+            delivery.insert("updatedAt".to_string(), local);
+        }
         if let Some(events) = reply.get_mut("events").and_then(Value::as_array_mut) {
             for event in events {
                 if let Some(object) = event.as_object_mut() {
@@ -1675,6 +1832,119 @@ impl Tools {
             }
         }
         Ok(reply)
+    }
+
+    async fn bot_task_start(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let title = args
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("title is required"))?;
+        let instructions = args
+            .get("instructions")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("instructions are required: what should the background agent do?"))?;
+        let request = args
+            .get("request")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("request is required: quote what the person asked for"))?;
+        let mut params = json!({
+            "botId": bot_id,
+            "title": title,
+            "instructions": instructions,
+            "request": request,
+        });
+        if let Some(project) = args
+            .get("project")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|project| !project.is_empty())
+        {
+            params["project"] = json!(project);
+        }
+        let task = self.bot_call(nia_rpc::methods::CREATE_BOT_TASK, params).await?;
+        Ok(json!({
+            "taskId": task.get("id").cloned().unwrap_or_default(),
+            "title": task.get("title").cloned().unwrap_or_default(),
+            "status": task.get("status").cloned().unwrap_or_default(),
+            "project": task.get("project").cloned().unwrap_or(Value::Null),
+            "chatId": task.get("chatId").cloned().unwrap_or(Value::Null),
+        }))
+    }
+
+    async fn bot_task_list(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let tasks = self
+            .bot_call(nia_rpc::methods::LIST_BOT_TASKS, json!({ "botId": bot_id }))
+            .await?;
+        let wanted = args.get("status").and_then(Value::as_str);
+        let local_time = |value: Option<&Value>| -> Value {
+            let Some(raw) = value.and_then(Value::as_str) else {
+                return value.cloned().unwrap_or(Value::Null);
+            };
+            match chrono::DateTime::parse_from_rfc3339(raw) {
+                Ok(at) => Value::String(nia_proto::local_time::local_rfc3339(
+                    at.with_timezone(&chrono::Utc),
+                )),
+                Err(_) => Value::String(raw.to_string()),
+            }
+        };
+        let rows: Vec<Value> = tasks
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| match wanted {
+                None => true,
+                Some(status) => row.get("status").and_then(Value::as_str) == Some(status),
+            })
+            .map(|row| {
+                json!({
+                    "taskId": row.get("id").cloned().unwrap_or_default(),
+                    "title": row.get("title").cloned().unwrap_or_default(),
+                    "status": row.get("status").cloned().unwrap_or_default(),
+                    "project": row.get("project").cloned().unwrap_or(Value::Null),
+                    "chatId": row.get("chatId").cloned().unwrap_or(Value::Null),
+                    "resultSummary": row.get("resultSummary").cloned().unwrap_or_default(),
+                    "updatedAt": local_time(row.get("updatedAt")),
+                })
+            })
+            .collect();
+        Ok(json!({ "tasks": rows }))
+    }
+
+    async fn bot_task_get(&self, args: Value) -> anyhow::Result<Value> {
+        let task_id = args
+            .get("taskId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("taskId is required"))?;
+        let task = self
+            .bot_call(nia_rpc::methods::GET_BOT_TASK, json!({ "taskId": task_id }))
+            .await?;
+        Ok(task)
+    }
+
+    async fn bot_task_cancel(&self, args: Value) -> anyhow::Result<Value> {
+        let task_id = args
+            .get("taskId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("taskId is required"))?;
+        let task = self
+            .bot_call(
+                nia_rpc::methods::CANCEL_BOT_TASK,
+                json!({ "taskId": task_id }),
+            )
+            .await?;
+        Ok(json!({
+            "taskId": task.get("id").cloned().unwrap_or_default(),
+            "status": task.get("status").cloned().unwrap_or_default(),
+        }))
     }
 
     async fn bot_project_list(&self) -> anyhow::Result<Value> {
@@ -1721,19 +1991,73 @@ impl Tools {
             .await
     }
 
+    async fn bot_rule_remember(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let rule = args
+            .get("rule")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("rule is required"))?;
+        let mut params = json!({ "botId": bot_id, "text": rule });
+        if let Some(section) = args.get("section").and_then(Value::as_str) {
+            params["section"] = json!(section);
+        }
+        self.bot_call(nia_rpc::methods::BOT_RULE_REMEMBER, params)
+            .await
+    }
+
     /// Say something to the worker running a ticket.
     async fn bot_ticket_steer(&self, args: Value) -> anyhow::Result<Value> {
         let ticket_id = ticket_id_of(&args)?;
-        let text = args
+        let instruction = args
             .get("text")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("text is required"))?
             .trim()
             .to_string();
-        if text.is_empty() {
+        if instruction.is_empty() {
             anyhow::bail!("text is empty");
         }
-        let (ticket, chat_id, text) = self.bot_worker_chat(&ticket_id, &text).await?;
+        let request = args
+            .get("request")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        // Always send userQuote: on a live user turn the engine checks it and
+        // refuses an empty or mismatched quote, while a notice/patrol turn
+        // returns no verifiedRequest and only the Bot's instruction is sent.
+        let (mut ticket, chat_id, verified) =
+            self.bot_worker_chat(&ticket_id, request, true).await?;
+        let verified_delivery = ticket["completionPolicy"] == "verified-pull-request";
+        let status = ticket.get("status").and_then(Value::as_str).unwrap_or("");
+        if verified_delivery
+            && (verified.is_none() || ticket["paused"] == true || matches!(status, "done" | "cancelled"))
+        {
+            anyhow::bail!("只有当前用户可向未停止的核验型工单补充要求；暂停后请用重试。");
+        }
+        // The worker sees one attributed message: the Bot's instruction, with
+        // the verified user words as quoted context under it. The user's short
+        // reply is never sent as a message of its own.
+        let text = match verified {
+            Some(words) => nia_proto::agent_messages::bot_steer_message(&instruction, &words),
+            None => instruction,
+        };
+        // Steering any state is allowed: a waiting or finished ticket is put
+        // back to running (and its idle worker watched again) before the
+        // message lands. Running tickets skip the extra write.
+        if status != "running" && !verified_delivery {
+            let updated = self
+                .bot_call(
+                    nia_rpc::methods::UPDATE_TICKET,
+                    json!({ "ticketId": ticket_id, "status": "running" }),
+                )
+                .await?;
+            if let Some(fields) = ticket.as_object_mut() {
+                fields.insert(
+                    "status".to_string(),
+                    updated.get("status").cloned().unwrap_or_else(|| json!("running")),
+                );
+            }
+        }
         // The worker is another agent, and this is its Bot talking to it:
         // the same chat the Bot would reach with `send_message`, minus the
         // reach check that a top-level worker's chat would fail.
@@ -1758,7 +2082,14 @@ impl Tools {
         if answer.is_empty() {
             anyhow::bail!("answer is empty");
         }
-        let (ticket, chat_id, answer) = self.bot_worker_chat(&ticket_id, &answer).await?;
+        let (ticket, chat_id, verified) = self.bot_worker_chat(&ticket_id, &answer, false).await?;
+        if ticket["completionPolicy"] == "verified-pull-request"
+            && (ticket["paused"] == true || matches!(ticket["status"].as_str(), Some("done" | "cancelled")))
+        {
+            anyhow::bail!("核验型工单已停止，不能替用户恢复 worker。");
+        }
+        let answer = verified
+            .ok_or_else(|| anyhow::anyhow!("无法校验本轮用户原话，未向 worker 发送消息。"))?;
         let chat = self.nia.resolve_chat(&chat_id).await?;
         let pending = self
             .nia
@@ -1829,35 +2160,50 @@ impl Tools {
     /// The worker chat of one of this Bot's tickets, with the guards a Bot
     /// needs before it talks to one: the ticket has to be its own, still
     /// open, and have a worker running.
+    ///
+    /// `allow_unquoted` is for steering: on a turn without user words the
+    /// engine returns no `verifiedRequest`, and the Bot's own text is sent.
+    /// Answering still requires a verified user quote. The third tuple member
+    /// is the verified full user words, if the caller's quote matched a live
+    /// user turn.
     async fn bot_worker_chat(
         &self,
         ticket_id: &str,
         quote: &str,
-    ) -> anyhow::Result<(Value, String, String)> {
+        allow_unquoted: bool,
+    ) -> anyhow::Result<(Value, String, Option<String>)> {
         let reply = self
             .bot_call(
                 nia_rpc::methods::GET_TICKET,
                 json!({ "ticketId": ticket_id, "userQuote": quote }),
             )
             .await?;
-        let words = reply
+        let verified = reply
             .get("verifiedRequest")
             .and_then(Value::as_str)
             .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("无法校验本轮用户原话，未向 worker 发送消息。"))?
-            .to_owned();
+            .map(str::to_owned);
+        if verified.is_none() && !allow_unquoted {
+            anyhow::bail!("无法校验本轮用户原话，未向 worker 发送消息。");
+        }
         let ticket = reply.get("ticket").cloned().unwrap_or(reply);
         let status = ticket.get("status").and_then(Value::as_str).unwrap_or("");
-        if matches!(
-            ticket.pointer("/need/kind").and_then(Value::as_str),
-            Some("approval" | "review")
-        ) {
-            anyhow::bail!("ticket {ticket_id} needs human approval or review");
-        }
-        if matches!(status, "done" | "cancelled") {
-            anyhow::bail!(
-                "ticket {ticket_id} is {status}; only open a new one on a fresh user request"
-            );
+        // Steering goes to any ticket that has a worker, in any state
+        // (including waiting for approval/review and finished tickets being
+        // reopened). Answering a worker's question still belongs to a live,
+        // open ticket and never to a human approval/review.
+        if !allow_unquoted {
+            if matches!(
+                ticket.pointer("/need/kind").and_then(Value::as_str),
+                Some("approval" | "review")
+            ) {
+                anyhow::bail!("ticket {ticket_id} needs human approval or review");
+            }
+            if matches!(status, "done" | "cancelled") {
+                anyhow::bail!(
+                    "ticket {ticket_id} is {status}; only open a new one on a fresh user request"
+                );
+            }
         }
         let chat_id = ticket
             .get("workerChatId")
@@ -1866,7 +2212,7 @@ impl Tools {
                 anyhow::anyhow!("ticket {ticket_id} has no worker running (it is {status})")
             })?
             .to_string();
-        Ok((ticket, chat_id, words))
+        Ok((ticket, chat_id, verified))
     }
 
     /// Deliver a message to a worker chat, the way `send_message` would.
@@ -1941,7 +2287,7 @@ impl Tools {
             && !matches!(name, NIA_DISCOVER | NIA_CALL)
             && !is_bot_home_tool(name)
         {
-            return Err("主会话只保留工单、会话查询、记忆与看图工具；复杂任务请交给 worker。".into());
+            return Err("主会话只保留 Issue、会话查询、记忆与看图工具；复杂任务请交给 worker。".into());
         }
         match name {
             mcp_servers::MCP_CALL => {
@@ -1988,7 +2334,7 @@ impl Tools {
             && !is_bot_home_tool(name)
         {
             return Err(
-                "主会话只保留工单、会话查询、记忆与看图工具；读代码、改代码、跑测试和排查分析请交给 worker。"
+                "主会话只保留 Issue、会话查询、记忆与看图工具；读代码、改代码、跑测试和排查分析请交给 worker。"
                     .into(),
             );
         }
@@ -2023,7 +2369,10 @@ impl Tools {
             // large enough that inlining seven more bodies overflows the
             // test harness's thread stack.
             BOT_TICKET_CREATE | BOT_TICKET_UPDATE | BOT_TICKET_LIST | BOT_TICKET_GET
-            | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_TICKET_STEER | BOT_TICKET_ANSWER
+            | BOT_PROJECT_LIST | BOT_MEMORY_REMEMBER | BOT_RULE_REMEMBER | BOT_TICKET_STEER
+            | BOT_TICKET_ANSWER | BOT_HEARTBEAT_SUBMIT
+            | BOT_TASK_START | BOT_TASK_LIST | BOT_TASK_GET | BOT_TASK_CANCEL
+            | BOT_REQUEST_GET | BOT_REQUEST_PLAN | BOT_REQUEST_MATERIALIZE
                 if self.is_bot() =>
             {
                 return Box::pin(self.bot_tool(name, args))
@@ -3139,12 +3488,7 @@ impl Tools {
             Ok(chat) => chat.title,
             Err(_) => None,
         };
-        let label = match title {
-            Some(title) if !title.trim().is_empty() => {
-                format!("{} ({})", title.trim(), short(origin_id))
-            }
-            _ => short(origin_id).to_owned(),
-        };
+        let label = nia_proto::agent_messages::chat_label(title.as_deref(), origin_id);
         nia_proto::agent_messages::agent_message(&label, origin_id, text)
     }
 
@@ -3446,6 +3790,11 @@ mod tests {
         accounts: Option<Value>,
         /// The ticket a Bot tool asks about (`GetTicket`).
         bot_ticket: Option<Value>,
+        /// Simulates a turn without user words: `GetTicket` verifies no quote.
+        no_user_turn: bool,
+        /// What `GetTicket` returns as the verified full user request; defaults
+        /// to the quote plus a tail.
+        verified_request: Option<String>,
         remote_accounts: Option<Value>,
         beta_remote: bool,
         /// `dev-remote` is asleep: every read addressed to it fails, the way
@@ -3624,11 +3973,19 @@ mod tests {
                     }
                     RpcReply::Value(json!({ "commandId": "cmd-1", "id": "q-1" }))
                 }
-                methods::GET_TICKET => RpcReply::Value(json!({
-                    "ticket": self.bot_ticket.clone().unwrap_or(Value::Null),
-                    "verifiedRequest": params["userQuote"].as_str().map(|s| format!("{s}，不要提交")),
-                    "events": []
-                })),
+                methods::GET_TICKET => {
+                    let mut reply = json!({ "ticket": self.bot_ticket.clone().unwrap_or(Value::Null), "events": [] });
+                    if !self.no_user_turn && let Some(quote) = params["userQuote"].as_str() {
+                        if quote.trim().is_empty() {
+                            return Err(RpcError::Failed("request 必须逐字引用本轮用户原话。".into()));
+                        }
+                        reply["verifiedRequest"] = json!(self
+                            .verified_request
+                            .clone()
+                            .unwrap_or_else(|| format!("{quote}，不要提交")));
+                    }
+                    RpcReply::Value(reply)
+                }
                 methods::DEVICE_STATS if self.stats.is_some() => {
                     self.reads
                         .lock()
@@ -3659,6 +4016,18 @@ mod tests {
                         "id": params["ticketId"],
                         "status": params.get("status").cloned().unwrap_or(json!("todo")),
                         "result": params.get("result").cloned(),
+                    }))
+                }
+                methods::HEARTBEAT_SUBMIT => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({
+                        "ok": true,
+                        "silent": params["silent"],
+                        "sent": !params["silent"].as_bool().unwrap_or(true),
+                        "suggestions": params.get("suggestions").and_then(Value::as_array).map_or(0, Vec::len),
                     }))
                 }
                 other => return Err(RpcError::UnknownMethod(other.into())),
@@ -4516,8 +4885,14 @@ mod tests {
         assert!(!desk.allows_external_pool_calls());
         assert!(desk.has(BOT_TICKET_CREATE));
         assert!(desk.has(BOT_MEMORY_REMEMBER));
-        assert_eq!(desk.list_for_mcp(false).await.len(), 8);
-        assert_eq!(desk.list_for_mcp(true).await.len(), 8);
+        assert!(desk.has(BOT_RULE_REMEMBER));
+        assert!(desk.has(BOT_HEARTBEAT_SUBMIT));
+        assert!(desk.has(BOT_TASK_START));
+        assert!(desk.has(BOT_REQUEST_GET));
+        assert!(desk.has(BOT_REQUEST_PLAN));
+        assert!(desk.has(BOT_REQUEST_MATERIALIZE));
+        assert_eq!(desk.list_for_mcp(false).await.len(), 17);
+        assert_eq!(desk.list_for_mcp(true).await.len(), 17);
         for name in [
             "create_chat",
             "list_chats",
@@ -4558,13 +4933,18 @@ mod tests {
         });
         let tools = bot_tools(&world);
 
+        let instruction = "先补测试，再按原要求改。";
         let sent = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "先跑测试再改" }))
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-1", "request": "先跑测试再改", "text": instruction }),
+            )
             .await
             .unwrap();
         assert_eq!(sent["chatId"], "chat-worker-9");
 
-        // The worker got the words, not a note about them.
+        // The worker got one attributed Bot message: the instruction, with
+        // the verified user words quoted as context under it.
         let writes = world.writes.lock().unwrap();
         let command = writes
             .iter()
@@ -4574,11 +4954,80 @@ mod tests {
         let prompt = command.1["command"]["request"]["prompt"]
             .as_str()
             .expect("a prompt for the worker");
-        assert!(prompt.contains("先跑测试再改，不要提交"), "{prompt}");
+        let (sender, body) = nia_proto::agent_messages::agent_message_sender(prompt)
+            .expect("the steer carries the Bot's routing header");
+        assert_eq!(sender.chat_id, "chat-bot-1");
+        assert_eq!(
+            body,
+            nia_proto::agent_messages::bot_steer_message(instruction, "先跑测试再改，不要提交")
+        );
     }
 
     #[tokio::test]
-    async fn a_bot_cannot_talk_to_a_finished_tickets_worker() {
+    async fn a_short_ok_reply_rides_as_context_not_a_user_message() {
+        let world = Arc::new(World {
+            extra_chats: vec![worker_chat()],
+            bot_ticket: Some(json!({
+                "id": "NIA-1", "status": "waiting", "workerChatId": "chat-worker-9"
+            })),
+            verified_request: Some("ok".into()),
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+        let instruction = "用户已确认合并 PR #212。请直接合并，并把结果和合并提交号回填，工单置为 done。";
+        let sent = tools
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-1", "request": "ok", "text": instruction }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent["chatId"], "chat-worker-9");
+
+        let writes = world.writes.lock().unwrap();
+        let commands: Vec<_> = writes
+            .iter()
+            .filter(|(method, _)| method == methods::QUEUE_COMMAND)
+            .collect();
+        assert_eq!(commands.len(), 1, "the short reply is not sent on its own: {writes:?}");
+        let prompt = commands[0].1["command"]["request"]["prompt"]
+            .as_str()
+            .expect("a prompt for the worker");
+        let (sender, body) = nia_proto::agent_messages::agent_message_sender(prompt)
+            .expect("the steer carries the Bot's routing header");
+        assert_eq!(sender.chat_id, "chat-bot-1");
+        assert_eq!(body, nia_proto::agent_messages::bot_steer_message(instruction, "ok"));
+        assert!(body.starts_with(instruction), "{body}");
+        assert!(body.contains("[用户原话]"), "{body}");
+        assert!(body.ends_with("\nok"), "{body}");
+        assert_ne!(body, "ok");
+    }
+
+    #[tokio::test]
+    async fn a_steer_on_a_live_user_turn_requires_the_users_quote() {
+        let world = Arc::new(World {
+            extra_chats: vec![worker_chat()],
+            bot_ticket: Some(json!({
+                "id": "NIA-1", "status": "running", "workerChatId": "chat-worker-9"
+            })),
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+        let refused = tools
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "先跑测试再改" }))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("request 必须逐字引用本轮用户原话"),
+            "{refused}"
+        );
+        let writes = world.writes.lock().unwrap();
+        assert!(!writes.iter().any(|(method, _)| method == methods::QUEUE_COMMAND));
+    }
+
+    #[tokio::test]
+    async fn a_bot_steers_any_ticket_state_and_reopens_it() {
+        // Steer works on a finished ticket and puts it back to running.
         let world = Arc::new(World {
             extra_chats: vec![worker_chat()],
             bot_ticket: Some(json!({
@@ -4587,16 +5036,60 @@ mod tests {
             ..Default::default()
         });
         let tools = bot_tools(&world);
-
-        let refused = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "再来一次" }))
+        let sent = tools
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-1", "request": "再按原要求做一次", "text": "重新执行一次，按原要求做完。" }),
+            )
             .await
-            .unwrap_err();
-        assert!(
-            refused.to_string().contains("open a new one"),
-            "{refused}"
+            .unwrap();
+        assert_eq!(sent["status"], "running", "{sent}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes
+                .iter()
+                .find(|(m, _)| m == methods::UPDATE_TICKET)
+                .expect("the ticket was reopened");
+            assert_eq!(params["status"], "running", "{params}");
+            assert!(params.get("request").is_none(), "{params}");
+            assert!(writes.iter().any(|(m, _)| m == methods::QUEUE_COMMAND));
+        }
+
+        // A waiting ticket needing review is no longer blocked from steering.
+        let world = Arc::new(World {
+            extra_chats: vec![worker_chat()],
+            bot_ticket: Some(json!({
+                "id": "NIA-1", "status": "waiting", "workerChatId": "chat-worker-9",
+                "need": { "kind": "review", "note": "PR 已创建，等待审核合入" }
+            })),
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+        let instruction = "用户已通过审核，请继续合并 PR 并回填结果。";
+        let sent = tools
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-1", "request": "审核通过，继续合并", "text": instruction }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent["status"], "running", "{sent}");
+        let writes = world.writes.lock().unwrap();
+        assert!(writes.iter().any(|(m, _)| m == methods::UPDATE_TICKET));
+        let command = writes
+            .iter()
+            .find(|(m, _)| m == methods::QUEUE_COMMAND)
+            .expect("the worker was sent something");
+        let prompt = command.1["command"]["request"]["prompt"]
+            .as_str()
+            .expect("a prompt for the worker");
+        let (sender, body) = nia_proto::agent_messages::agent_message_sender(prompt)
+            .expect("the steer carries the Bot's routing header");
+        assert_eq!(sender.chat_id, "chat-bot-1");
+        assert_eq!(
+            body,
+            nia_proto::agent_messages::bot_steer_message(instruction, "审核通过，继续合并，不要提交")
         );
-        assert!(!world.writes.lock().unwrap().iter().any(|(m, _)| m == methods::QUEUE_COMMAND));
     }
 
     #[tokio::test]
@@ -4608,7 +5101,10 @@ mod tests {
         let tools = bot_tools(&world);
 
         let refused = tools
-            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-2", "text": "开始吧" }))
+            .call(
+                BOT_TICKET_STEER,
+                json!({ "ticketId": "NIA-2", "request": "开始吧", "text": "开始吧" }),
+            )
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("no worker running"), "{refused}");
@@ -5825,7 +6321,7 @@ mod tests {
             .call(
                 BOT_TICKET_UPDATE,
                 json!({
-                    "ticketId": "NIA-1", "request": "验收工单",
+                    "ticketId": "NIA-1", "request": "验收 Issue",
                     "status": "done",
                     "result": {
                         "summary": "改好了，测试通过",
@@ -5843,7 +6339,7 @@ mod tests {
             let (method, params) = writes.last().unwrap();
             assert_eq!(method, methods::UPDATE_TICKET);
             assert_eq!(params["ticketId"], "NIA-1");
-            assert_eq!(params["request"], "验收工单");
+            assert_eq!(params["request"], "验收 Issue");
             assert_eq!(params["status"], "done");
             assert_eq!(params["result"]["summary"], "改好了，测试通过");
             assert_eq!(params["result"]["changedFiles"][0], "crates/bot/src/store.rs");
@@ -5855,7 +6351,7 @@ mod tests {
         tools
             .call(
                 BOT_TICKET_UPDATE,
-                json!({ "ticketId": "NIA-1", "request": "验收工单", "status": "done" }),
+                json!({ "ticketId": "NIA-1", "request": "验收 Issue", "status": "done" }),
             )
             .await
             .unwrap();
@@ -5866,6 +6362,157 @@ mod tests {
             assert!(params.get("result").is_none(), "{params}");
         }
     }
+
+    #[tokio::test]
+    async fn ticket_update_refuses_manual_runtime_states_and_heartbeat_submit_is_structured() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin { chat_id: Some("chat-bot".into()), bot_id: Some("bot_1".into()), ..Default::default() },
+        );
+        let schema = catalog()
+            .into_iter()
+            .find(|def| def.name == BOT_TICKET_UPDATE)
+            .expect("listed");
+        let values = schema.input_schema["properties"]["status"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(!values.iter().any(|value| value == "running" || value == "waiting"));
+        for status in ["running", "waiting"] {
+            let error = tools
+                .call(
+                    BOT_TICKET_UPDATE,
+                    json!({ "ticketId": "NIA-1", "request": "继续", "status": status }),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.contains("derived"), "{error}");
+        }
+        assert!(
+            world.writes.lock().unwrap().is_empty(),
+            "refused status must not reach the engine"
+        );
+
+        let out = tools
+            .call(
+                BOT_HEARTBEAT_SUBMIT,
+                json!({
+                    "silent": false,
+                    "summary": "NIA-1 在等审核",
+                    "suggestions": [{
+                        "dedupeKey": "review:NIA-1",
+                        "ticketId": "NIA-1",
+                        "title": "查看 NIA-1 的 PR",
+                        "reason": "PR 已创建，等待审核",
+                        "action": { "kind": "view_pr", "ticketId": "NIA-1", "label": "打开 PR" }
+                    }]
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["sent"], true);
+        assert_eq!(out["suggestions"], 1);
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes.last().unwrap();
+        assert_eq!(method, methods::HEARTBEAT_SUBMIT);
+        assert_eq!(params["botId"], "bot_1");
+        assert_eq!(params["silent"], false);
+        assert_eq!(params["summary"], "NIA-1 在等审核");
+        assert_eq!(params["suggestions"][0]["dedupeKey"], "review:NIA-1");
+        assert_eq!(params["suggestions"][0]["action"]["kind"], "view_pr");
+    }
+    #[tokio::test]
+    async fn a_bot_moves_a_ticket_without_user_words() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-bot".into()),
+                bot_id: Some("bot_1".into()),
+                ..Default::default()
+            },
+        );
+
+        // Closing a waiting ticket as done with its evidence, no `request`:
+        // status changes are the Bot's own call.
+        let out = tools
+            .call(
+                BOT_TICKET_UPDATE,
+                json!({
+                    "ticketId": "NIA-1", "status": "done",
+                    "result": { "summary": "waiting 单核对结果后关单" },
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["status"], "done", "{out}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::UPDATE_TICKET);
+            assert!(params.get("request").is_none(), "{params}");
+            assert_eq!(params["result"]["summary"], "waiting 单核对结果后关单");
+        }
+
+        // Result backfill on its own does not need a status or a quote.
+        tools
+            .call(
+                BOT_TICKET_UPDATE,
+                json!({ "ticketId": "NIA-1", "result": { "summary": "补录结果" } }),
+            )
+            .await
+            .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes.last().unwrap();
+            assert!(params.get("status").is_none(), "{params}");
+            assert_eq!(params["result"]["summary"], "补录结果");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bot_steers_without_user_words_but_does_not_answer() {
+        let world = Arc::new(World {
+            extra_chats: vec![worker_chat()],
+            bot_ticket: Some(json!({
+                "id": "NIA-1", "status": "running", "workerChatId": "chat-worker-9"
+            })),
+            no_user_turn: true,
+            ..Default::default()
+        });
+        let tools = bot_tools(&world);
+
+        let sent = tools
+            .call(BOT_TICKET_STEER, json!({ "ticketId": "NIA-1", "text": "先跑测试再改" }))
+            .await
+            .unwrap();
+        assert_eq!(sent["chatId"], "chat-worker-9");
+        {
+            let writes = world.writes.lock().unwrap();
+            let command = writes
+                .iter()
+                .find(|(method, _)| method == methods::QUEUE_COMMAND)
+                .expect("the worker was sent something");
+            let prompt = command.1["command"]["request"]["prompt"]
+                .as_str()
+                .expect("a prompt for the worker");
+            let (sender, body) = nia_proto::agent_messages::agent_message_sender(prompt)
+                .expect("the steer carries the Bot's routing header");
+            assert_eq!(sender.chat_id, "chat-bot-1");
+            assert_eq!(body, "先跑测试再改");
+            assert!(!prompt.contains("不要提交"), "{prompt}");
+            assert!(!prompt.contains("[用户原话]"), "{prompt}");
+        }
+
+        // Answering still needs a verified user quote.
+        let refused = tools
+            .call(BOT_TICKET_ANSWER, json!({ "ticketId": "NIA-1", "answer": "可以" }))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("无法校验本轮用户原话"), "{refused}");
+    }
+
 
     #[tokio::test]
     async fn bot_frontdesk_offers_receipts_instead_of_blocking_delegation() {
