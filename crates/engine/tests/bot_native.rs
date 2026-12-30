@@ -457,6 +457,154 @@ async fn notice_turn_moves_a_waiting_issue_to_done_with_result() {
 }
 
 #[tokio::test]
+async fn verified_ticket_closes_by_manual_confirmation_with_full_user_words() {
+    let fx = fixture();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c_open",
+            BOT_TICKET_CREATE,
+            json!({
+                "title": "交付核验 PR",
+                "request": "交付核验 PR",
+                "doneMeans": "PR 已通过 CI",
+                "project": "nia",
+                "completionPolicy": "verified-pull-request",
+            }),
+        ),
+        reply("NIA-1 已排队。"),
+    ]));
+    fx.frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_open", "msg_open", "交付核验 PR"),
+            None,
+        )
+        .await
+        .unwrap();
+    let store = fx.core.bot.store();
+    let ticket = store.ticket("NIA-1").unwrap().unwrap();
+    assert_eq!(
+        ticket.completion_policy,
+        nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest
+    );
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    store
+        .record_result(
+            "NIA-1",
+            &nia_proto::bot::TicketResult {
+                summary: "worker 交付了 PR".into(),
+                pull_request: Some("https://github.com/acme/nia/pull/12".into()),
+                ci_passed: true,
+                ..Default::default()
+            },
+            "worker",
+        )
+        .unwrap();
+    let need = nia_proto::bot::Need {
+        kind: nia_proto::bot::NeedKind::Review,
+        note: "引擎未记录可核验 PR，等人确认".into(),
+        ..Default::default()
+    };
+    store
+        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Waiting, Some(need), "worker")
+        .unwrap();
+
+    // 无用户原话的回报轮次不能人工收口核验型工单。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "u_notice",
+            BOT_TICKET_UPDATE,
+            json!({"ticketId": "NIA-1", "status": "done", "request": "标为 done"}),
+        ),
+        reply("不能。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("tn_1", "notice-1", "回报"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(
+        outcome.tool_calls[0].output.contains("人工完成"),
+        "{}",
+        outcome.tool_calls[0].output
+    );
+    assert_eq!(
+        store.ticket("NIA-1").unwrap().unwrap().status,
+        nia_proto::bot::TicketStatus::Waiting
+    );
+
+    // 截取片段也不算用户明确指示，必须是本轮完整原话。
+    let words = "请把这张工单标为 done";
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "u_frag",
+            BOT_TICKET_UPDATE,
+            json!({"ticketId": "NIA-1", "status": "done", "request": "标为 done"}),
+        ),
+        reply("需要完整原话。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_frag", "msg_frag", words), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(
+        outcome.tool_calls[0].output.contains("完整原话"),
+        "{}",
+        outcome.tool_calls[0].output
+    );
+
+    // 用户本轮完整原话授权后，工单置为 done 并合并现有 PR 证据，但标记为人工确认。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "u_done",
+            BOT_TICKET_UPDATE,
+            json!({
+                "ticketId": "NIA-1",
+                "status": "done",
+                "request": words,
+                "result": {
+                    "summary": "用户确认人工完成",
+                    "changedFiles": ["crates/bot/src/completion.rs"]
+                }
+            }),
+        ),
+        reply("NIA-1 已人工确认完成。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_done", "msg_done", words), None)
+        .await
+        .unwrap();
+    assert!(
+        !outcome.tool_calls[0].is_error,
+        "{}",
+        outcome.tool_calls[0].output
+    );
+    let closed = store.ticket("NIA-1").unwrap().unwrap();
+    assert_eq!(closed.status, nia_proto::bot::TicketStatus::Done);
+    let result = closed.result.as_ref().unwrap();
+    assert!(result.manual_confirmation);
+    assert_eq!(result.user_instruction.as_deref(), Some(words));
+    assert!(!result.ci_passed);
+    assert!(!result.merged);
+    assert_eq!(
+        result.pull_request.as_deref(),
+        Some("https://github.com/acme/nia/pull/12")
+    );
+    assert_eq!(result.changed_files, vec!["crates/bot/src/completion.rs".to_string()]);
+    assert_eq!(result.summary, "用户确认人工完成");
+}
+
+#[tokio::test]
 async fn notice_turn_update_keeps_closed_issues_and_quote_only_rules() {
     let fx = fixture();
     create_one_ticket(&fx).await;
