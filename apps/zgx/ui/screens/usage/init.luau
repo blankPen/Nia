@@ -27,10 +27,10 @@ local MODEL_ROWS = 5
 -- The halo behind the avatar: a grid of rounded dots that thins out and
 -- fades with distance from its centre, the pixel-dissolve of the reference
 -- design. Its dots are laid out once: same shape every time the page draws.
-local HALO_DOT = 5
-local HALO_PITCH = 10
-local HALO_COLS = 31
-local HALO_ROWS = 11
+local HALO_DOT = 12
+local HALO_PITCH = 17
+local HALO_COLS = 21
+local HALO_ROWS = 7
 local HALO_W = HALO_COLS * HALO_PITCH - (HALO_PITCH - HALO_DOT)
 local HALO_H = HALO_ROWS * HALO_PITCH - (HALO_PITCH - HALO_DOT)
 -- The avatar's centre from the page's top: the scroll's pt ($space.6) plus
@@ -55,9 +55,9 @@ do
 			-- A deterministic speckle: breaks the ellipse's edge into pixels
 			-- and lets a few holes into its middle, as a dithered fade does.
 			local speckle = ((col * 73 + row * 151 + col * row * 7) % 23) / 23
-			if d + (speckle - 0.5) * 0.5 < 1 then
+			if d + (speckle - 0.5) * 0.45 < 1 then
 				local fade = math.max(0, 1 - d)
-				local alpha = math.min(0.6, 0.05 + 0.48 * fade * fade)
+				local alpha = math.min(0.4, 0.06 + 0.36 * fade ^ 0.65)
 				table.insert(HALO, { x = col * HALO_PITCH, y = row * HALO_PITCH, alpha = alpha })
 			end
 		end
@@ -165,7 +165,7 @@ local function heatmap(a: model.Activity): Node
 				h = CELL,
 				shrink = 0,
 				rounded = ui.raw(2, "a heatmap cell's corner"),
-				bg = if painted then "$palette.pink.500" else "$surface.sunken",
+				bg = if painted then "$palette.pink.500" else "$nia.secondary.bg",
 				opacity = if painted then (LEVELS[level] or 1) else 1,
 			})
 		end
@@ -336,7 +336,7 @@ local function halo(): Node
 			top = dot.y,
 			w = HALO_DOT,
 			h = HALO_DOT,
-			rounded = ui.raw(1.5, "a halo dot's corner"),
+			rounded = ui.raw(3, "a halo dot's corner"),
 			bg = "$palette.pink.500",
 			opacity = ui.raw(dot.alpha * strength, "a halo dot fades with its distance from the avatar"),
 		})
@@ -357,10 +357,10 @@ end
 -- a blush and the dots the same pink at their own low strengths.
 local function backdrop(): (Node, string)
 	local dark = string.find(ui.theme.kind(), "dark", 1, true) ~= nil
-	local canvas = if dark then "#08080b" else "#fbfbfd"
-	local glow_in = if dark then "#ff4d8d38" else "#ff4d8d1f"
-	local glow_mid = if dark then "#ff4d8d14" else "#ff4d8d0a"
-	local glow_out = "#ff4d8d00"
+	local canvas = if dark then "#020202" else "#fbfbfd"
+	local glow_in = if dark then "#d6629e0a" else "#d6629e1f"
+	local glow_mid = if dark then "#d6629e03" else "#d6629e0a"
+	local glow_out = "#d6629e00"
 	return ui.column {
 		id = "usage-backdrop",
 		absolute = true,
@@ -372,6 +372,7 @@ local function backdrop(): (Node, string)
 		overflow = "hidden",
 		pointer_events = "none",
 		aria_hidden = true,
+		bg = ui.raw(canvas, "the usage page's own canvas, a near-black ground for the halo, independent of the pane's grey"),
 		ui.div {
 			id = "usage-glow",
 			absolute = true,
