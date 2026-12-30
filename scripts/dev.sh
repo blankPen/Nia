@@ -14,6 +14,10 @@
 #   scripts/dev.sh warm <crate>                 预编译 <crate> 的 lib 测试二进制
 #   scripts/dev.sh affected                     按工作区改动，check 受影响的 crate 与测试
 #   scripts/dev.sh ui <过滤>                    apps/zgx: zgx test ui <过滤>（必填，别跑全量）
+#   scripts/dev.sh shots <标签> <AUDIT_SHOTS> [基分支]
+#                                               apps/zgx: 离屏渲染截图到
+#                                               ignore/shots/<标签>/after（给了基分支
+#                                               再用基分支的 UI 渲一份 before/）
 #   scripts/dev.sh zgx-check                    apps/zgx: cargo check --locked --bin nia-zgx
 #   scripts/dev.sh zgx-check-test               apps/zgx: 连 #[cfg(test)] 里的代码一起检查
 #   scripts/dev.sh relay                        relay: npm test
@@ -52,7 +56,7 @@ else
   nextest=0
 fi
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 # 新 worktree 第一次编译前，先从别的 worktree 播种依赖产物（reflink，秒级、
 # 0 额外磁盘）——否则 registry + git(zgx) 依赖要整个重编一遍。已经有产物就
@@ -129,6 +133,44 @@ case "${1:-}" in
     fi
     cd apps/zgx
     exec "$cli" test ui "$1"
+    ;;
+  shots)
+    # 离屏截图（apps/zgx/src/audit_shots.rs）：不开窗口、不要录屏权限。
+    # 输出在 worktree 的 ignore/shots/<标签>/（/ignore/ 已 gitignore），
+    # 回复里用 ![说明](ignore/shots/<标签>/after/<名字>.png) 直接内嵌。
+    shift
+    [ $# -ge 2 ] && [ -n "$1" ] && [ -n "$2" ] || usage
+    label="$1"; shots="$2"; base="${3:-}"
+    case "$label" in
+      /*|*..*) echo "标签不能是绝对路径或含 ..：$label" >&2; exit 2 ;;
+    esac
+    prepare "$root/apps/zgx"
+    out="$root/ignore/shots/$label"
+    run_shots() {
+      local dest="$1" ui="${2:-}"
+      mkdir -p "$dest"
+      if [ -n "$ui" ]; then
+        ( cd "$root/apps/zgx" && NIA_ZGX_UI="$ui" AUDIT_OUT="$dest" AUDIT_SHOTS="$shots" \
+          cargo test --locked --bin nia-zgx audit_shots -- --ignored --nocapture )
+      else
+        ( cd "$root/apps/zgx" && AUDIT_OUT="$dest" AUDIT_SHOTS="$shots" \
+          cargo test --locked --bin nia-zgx audit_shots -- --ignored --nocapture )
+      fi
+    }
+    run_shots "$out/after"
+    if [ -n "$base" ]; then
+      tmp="$(mktemp -d "${TMPDIR:-/tmp}/nia-shots.XXXXXX")"
+      trap 'rm -rf "$tmp"' EXIT
+      if git -C "$root" archive "$base" apps/zgx/ui | tar -x -C "$tmp"; then
+        if ! run_shots "$out/before" "$tmp/apps/zgx/ui"; then
+          echo "shots: before 渲染失败（基分支 $base 的 UI 里可能没有这个 fixture）；after 已输出到 $out/after" >&2
+          exit 1
+        fi
+      else
+        echo "shots: 取不到基分支 $base 的 apps/zgx/ui" >&2
+        exit 1
+      fi
+    fi
     ;;
   zgx-check)
     prepare "$root/apps/zgx"

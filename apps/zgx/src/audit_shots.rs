@@ -51,8 +51,14 @@ enum Step {
     State(String, serde_json::Value),
 }
 
+/// The scripts the shots run: this folder's `ui/`, or `NIA_ZGX_UI` (a
+/// frozen copy — `scripts/dev.sh shots ... <base>` renders the base
+/// revision's UI for a Before picture with the same binary).
 fn ui_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui")
+    match crate::dev::smoke_switch("NIA_ZGX_UI") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"),
+    }
 }
 
 fn parse(spec: &str, dark: bool) -> Shot {

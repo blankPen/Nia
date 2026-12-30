@@ -133,6 +133,98 @@ diff -u apps/ios/Nia/Core/Generated/nia_core.swift <dir>/nia_core.swift
 
 重新生成用 `scripts/ios/build-core.sh`（会一并更新 Swift、头文件与 modulemap）。
 
+## 视觉验证（改界面必做）
+
+**任何影响 UI 布局、样式、文案、交互的工单都必须做视觉验证**——包括只改像素的纯样式改动（间距、颜色、圆角、字体、主题 token）、只改一个词的文案、只改悬停/焦点/点击态。动了 `apps/zgx/ui/` 的 Luau、`apps/zgx/src/` 里负责绘制/窗口的 Rust、移动端界面、Markdown/图片渲染，都算。没有截图就不能写「已验证」。
+
+### 最快路径：离屏渲染一张对比图
+
+不需要起引擎、不需要登录、不需要解锁屏幕或录屏权限：`audit_shots` 用 zgx 的 GPU renderer 把 fixture 挂载后离屏画成 PNG（实现：`apps/zgx/src/audit_shots.rs`）。第一次要编 `nia-zgx` 的测试二进制（`scripts/dev.sh` 自动播种依赖；改 Luau 之后不用重编）。
+
+```bash
+# 在 worktree 根目录；标签决定输出目录，第三个参数是基分支（出 before）
+scripts/dev.sh shots NIA-123 'shell@1200x800|!theme_light' main
+# 输出：
+#   ignore/shots/NIA-123/before/shell.png   （基分支的 apps/zgx/ui）
+#   ignore/shots/NIA-123/after/shell.png    （当前 worktree 的 apps/zgx/ui）
+```
+
+- 脚本：`scripts/dev.sh shots <标签> '<AUDIT_SHOTS>' [基分支]`。给了基分支时，它用 `git archive <基分支> apps/zgx/ui` 取一份基分支的 Luau 到临时目录，经 `NIA_ZGX_UI` 用**同一个二进制**再渲一遍 before——两次的渲染器、字体、视口、主题完全一致，只差 UI 代码。
+- `AUDIT_SHOTS` 逗号分隔多张，每张的写法（`|` 连接步骤）：
+  - `<fixture>`：`apps/zgx/ui/<fixture>_fixture.luau`（如 `shell`、`chat`、`bots`、`composer`）；或直接写 `.luau` 相对 `ui/` 的路径；`gallery:<page>` 是设计系统 workbench（如 `gallery:composer`、`gallery:sidebar`）。
+  - `@<宽>x<高>`：视口，默认 `1240x820`；`#<target>`：裁到某个节点；`!<command>`：跑 fixture 的命令（如 `!theme_light`）；`^<target>`：点一下；`*<target>`：悬停；`><键>`：按键；`=<state>:<json>`：设状态；`+<ms>`：等真实时间（网络/动画）；`~<label>`：给输出文件名加后缀。
+- 常用环境变量（before/after 必须同一套）：`AUDIT_LIGHT=1` 亮色（不设是暗色）；`AUDIT_SCALE=2`（默认）；`AUDIT_TEXT_LANGUAGE=zh-Hans`（中文用字形）；`AUDIT_WAIT_MS=<ms>`（等网络）；`AUDIT_BACKDROP=#rrggbb`（透明处垫的底色）。例：
+  ```bash
+  AUDIT_LIGHT=1 AUDIT_TEXT_LANGUAGE=zh-Hans \
+    scripts/dev.sh shots NIA-123 'shell@1200x800|!theme_light' main
+  ```
+- 选场景：找离改动最近的现有 fixture（`ls apps/zgx/ui/*_fixture.luau`）。改主窗口用 `shell`，改会话用 `chat`，改 Bot 工单页用 `bots` / `bots_tab`，改设计系统组件用 `gallery:<page>`。要点击/悬停/等待才能到的状态，把步骤写进 spec；要别的数据就在 fixture 里加（fixture 自己 stub host 调用，不连引擎）。改了一个新页面而基分支没有对应 fixture：before 渲染不出来，见下面「兜底」。
+- 输出固定放 `ignore/shots/<标签>/{before,after}/<名字>.png`：在 worktree 里、`/ignore/` 已被 `.gitignore` 忽略，**不要提交截图**；也不要用 `/tmp` 或 `~` 下的路径（聊天回复内嵌图片只读会话工作目录里的文件，且不跟符号链接）。
+
+### 只有离屏画不出来时才用真实窗口
+
+离屏只换 `apps/zgx/ui` 的 Luau；改动在 `apps/zgx/src/` 的 Rust（窗口 chrome、绘制、字体）或必须真实引擎/登录态时，离屏图证明不了，需要真实窗口：
+
+```bash
+# 单 fixture 窗口 + devtools（apps/zgx/src/main.rs 的 fixture= 参数）
+cd apps/zgx && cargo run --release -- fixture=shell_fixture.luau --inspect
+# 另开终端，macOS 才有像素；窗口必须可见、不被遮挡（被遮住不画帧）
+~/zgx-cli/bin/zgx inspect snapshot '#target' --out <worktree>/ignore/shots/<标签>/after/x.png
+~/zgx-cli/bin/zgx inspect tree   # 以及 state / click / command / wait 等
+```
+
+- 真实 app：`scripts/dev-app.sh`（引擎 + app 一起增量构建并起主窗口；dev 引擎端口 **28871**，数据目录 `~/.nia-staging`；发布版端口 28654，别碰）。也可 `cd apps/zgx && cargo run --release -- main`。窗口截图用 `screencapture` / cua-driver，需屏幕解锁和录屏权限。
+- `scripts/tauri-capture.sh` 只用于基线审计（校验源码必须等于 pin），**不适用于有改动的 worktree**。
+- `zgx inspect` 报 `no app is serving devtools`：app 没带 `--inspect` 或 `ZGX_INSPECT_SOCKET=1` 启动。报没有像素：非 macOS。
+
+### 交付：截图要跟着工单回报让用户直接看到
+
+1. **至少一对同场景、同视口、同主题、同语言的 Before / After**（或与设计稿对照）。真实 Before 拿不到时如实写缺什么，不要拿别的主题/尺寸冒充。
+2. **最终回复里直接内嵌图片**，不要只给路径或链接：Nia 的会话回复会把 `![说明](相对路径.png)` 画成图片，路径相对会话工作目录（worktree），只能是 PNG/JPEG/WebP/GIF、≤10MB、在会话目录内且不经符号链接：
+   ```markdown
+   改前（亮色，1200×800）：
+   ![改前：工单列表标题换行](ignore/shots/NIA-123/before/shell.png)
+   改后：
+   ![改后：标题单行省略](ignore/shots/NIA-123/after/shell.png)
+   ```
+3. **`result.artifacts`**：在最终回复里把每张图的绝对路径列进 `artifacts:`（worker 不直接调 `bot_ticket_update`，由 Bot 回填工单结果）：
+   ```
+   artifacts:
+   - /…/ignore/shots/NIA-123/before/shell.png
+   - /…/ignore/shots/NIA-123/after/shell.png
+   ```
+4. **`result.summary`**：逐张说明「这张图证明了什么」（例：`改前标题折成两行，改后单行省略；shell 亮/暗色均正常`）。Bot 只把 summary 的前 180 字转给主会话，所以最关键的一句放最前。
+5. 只改了行为、界面确实无变化：说明「无视觉变化」及理由，不算跳过视觉验证。
+
+### 常见失败与兜底
+
+| 情况 | 怎么办 |
+| --- | --- |
+| 无头/无显示器/Linux runner | 离屏 `audit_shots` 仍要 GPU renderer（wgpu）；GPU 初始化失败（CI runner 常见）就截不了，改用有 GPU 的本机或真实窗口。不要写「已验证」。 |
+| 字体/尺寸/像素误差 | 只比同一台机器、同一 `AUDIT_SCALE`、同一 `AUDIT_TEXT_LANGUAGE`、同一 fixture 与视口的 before/after；脚本对 before/after 用同一二进制和同一环境。别拿 macOS 和 Linux 的图逐像素比；同一台机器两次渲染也可能有几十个像素的抗锯齿/动画差（自检里 49/3,840,000 px），别拿「逐像素全等」当验收，看目标区域。 |
+| 需要登录态/真实数据 | 离屏 fixture 不连引擎、不用登录（host 调用被 stub）；必须真实数据的场景走 `scripts/dev-app.sh`（dev 引擎 28871、`~/.nia-staging`），没有登录/数据就写明卡在哪。 |
+| 屏幕锁着 | 离屏截图不受影响；`screencapture` / cua 会失败（`could not create image`），别在锁定期间走真实窗口。 |
+| 基分支没有新 fixture | before 渲染失败是预期：只交 after，在 summary 里写明「新增页面，基分支无此场景，缺真实 Before」。 |
+| 改动在 `apps/zgx/src` Rust | 脚本只换 Luau，before 仍是旧 Luau + 新 Rust，不能当真实 Before；要么在基分支单独编一份跑同一条 `AUDIT_SHOTS`（成本高），要么如实说明。 |
+| `audit_shots: FAILED …` | 看报错：fixture 名/路径错（`ui/<name>_fixture.luau` 是否存在）、target 不存在（用 `zgx inspect tree` 或 `apps/zgx/ui/tests` 里的选择器核对）、脚本报错（stderr 有 `script error`）。 |
+| 确实验证不了 | 最终回复写「视觉验证：未完成——原因」，状态按情况写「需要人」或「失败」；**不许跳过还写「已验证」/「已截图」**，也不许伪造或复用旧图。 |
+
+### 自检记录
+
+2026-12-30 在本 worktree 按上面「最快路径」实跑（macOS arm64，`main` 为基分支；本工单只改文档，前后 UI 相同）：
+
+```console
+$ scripts/dev.sh shots NIA-85-selfcheck 'shell@1200x800|!theme_light' main
+audit_shots: /…/NIA-85-agents-md-visual-verification-pl/ignore/shots/NIA-85-selfcheck/after/shell.png
+test audit_shots::audit_shots ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 864 filtered out; finished in 1.45s
+audit_shots: /…/NIA-85-agents-md-visual-verification-pl/ignore/shots/NIA-85-selfcheck/before/shell.png
+test audit_shots::audit_shots ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 864 filtered out; finished in 1.45s
+```
+
+产出两张 2400×1600 RGBA PNG（1200×800 @ `AUDIT_SCALE=2`，134 KB）：`ignore/shots/NIA-85-selfcheck/{before,after}/shell.png`。新 worktree 第一次要编 `nia-zgx` 测试二进制（本次十来分钟），编好后每次渲染约 1.5 秒；没有改 Luau 时 before/after 肉眼一致（解码后仅 49/3,840,000 像素有 ≤20 的抗锯齿/动画差）。
+
 ## 发布
 
 用户说「发布」时，**不在本地打包**：改版本号 → 打 tag → 推 tag，GitHub Actions 出包（桌面 dmg/zip/installer、Android APK、GitHub Release、npm 上的 `nia-relay`）。
