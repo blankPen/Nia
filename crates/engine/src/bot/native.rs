@@ -379,7 +379,7 @@ impl NativeToolbox {
         let result: nia_proto::bot::HeartbeatResult = serde_json::from_value(args.clone())
             .map_err(|error| ToolOutcome::error(format!("invalid heartbeat result: {error}")))?;
         let reply = crate::bot::heartbeat::submit(&self.deps, &self.bot.id, result, 0)
-            .map_err(ToolOutcome::error)?;
+            .map_err(|error| ToolOutcome::error(error.to_string()))?;
         Ok(ToolOutcome::ok(reply.to_string()))
     }
 
