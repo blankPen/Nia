@@ -19,6 +19,7 @@ pub const BOT_HISTORY_SEARCH: &str = "bot_history_search";
 pub const BOT_REQUEST_GET: &str = "bot_request_get";
 pub const BOT_REQUEST_PLAN: &str = "bot_request_plan";
 pub const BOT_REQUEST_MATERIALIZE: &str = "bot_request_materialize";
+pub const BOT_HEARTBEAT_SUBMIT: &str = "bot_heartbeat_submit";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
@@ -260,6 +261,41 @@ pub fn bot_tools() -> Vec<ToolSpec> {
                     "query": { "type": "string" }
                 },
                 "required": ["query"]
+            }),
+        ),
+        spec(
+            BOT_HEARTBEAT_SUBMIT,
+            "提交本轮心跳巡检的结构化结果。每次心跳调用一次；没有值得告诉用户的实质变化时传 silent=true。建议会去重并按上限截断，不能用来授权新建、取消或审批工单。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "silent": { "type": "boolean", "description": "没有实质变化时传 true。" },
+                    "summary": { "type": "string", "description": "给用户看的摘要；静默时留空。" },
+                    "suggestions": {
+                        "type": "array",
+                        "description": "最多 3 条可执行建议。",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "dedupeKey": { "type": "string" },
+                                "ticketId": { "type": "string" },
+                                "title": { "type": "string" },
+                                "reason": { "type": "string" },
+                                "action": {
+                                    "type": "object",
+                                    "properties": {
+                                        "kind": { "type": "string", "enum": ["open_chat", "retry_ticket", "answer_need", "view_pr", "custom"] },
+                                        "ticketId": { "type": "string" },
+                                        "label": { "type": "string" },
+                                        "payload": {}
+                                    }
+                                }
+                            },
+                            "required": ["title", "reason"]
+                        }
+                    }
+                },
+                "required": ["silent", "summary"]
             }),
         ),
     ]

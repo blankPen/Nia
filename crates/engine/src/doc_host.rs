@@ -4768,9 +4768,9 @@ impl DocHost {
         )
     }
 
-    /// Queue a heartbeat turn in the Bot's home chat. It carries its own
-    /// message id prefix (`bot-heartbeat-`), so it is never mistaken for a
-    /// user message and has no dispatch authority.
+    /// Queue a heartbeat turn in the Bot's dedicated heartbeat session. It
+    /// carries its own message id prefix (`bot-heartbeat-`), so it is never
+    /// mistaken for a user message and has no dispatch authority.
     pub(crate) fn queue_bot_heartbeat(
         &self,
         chat_id: &str,

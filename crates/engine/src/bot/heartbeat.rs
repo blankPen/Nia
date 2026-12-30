@@ -41,6 +41,39 @@ pub async fn trigger_manual(deps: &BotDeps, bot_id: &str) -> Result<bool, Engine
     run_for(deps, &bot, "manual", true).await
 }
 
+/// Get or lazily create the Bot's dedicated heartbeat session. It lives in
+/// the Bot's folder (same SOUL/MEMORY) but keeps its own transcript and model
+/// history, so the periodic inspection never mixes into the main chat.
+pub fn ensure_heartbeat_session(deps: &BotDeps, bot: &Bot) -> Result<String, EngineError> {
+    let store = deps.bot.store();
+    if let Some(chat_id) = store.heartbeat_session_for_bot(&bot.id)? {
+        return Ok(chat_id);
+    }
+    let chat_id = uuid::Uuid::new_v4().to_string();
+    let files = BotFiles::new(deps.bot.folder(&bot.folder));
+    let config = bot.home_config();
+    let cwd = files.root().to_string_lossy().to_string();
+    deps.workspace
+        .create_chat_hosted(
+            &chat_id,
+            None,
+            Some(&deps.doc_host.device_id()),
+            None,
+            Some(config),
+            Some(cwd),
+            None,
+            None,
+        )
+        .map_err(|error| EngineError::Other(format!("create heartbeat session chat: {error}")))?;
+    let _ = deps
+        .workspace
+        .rename_chat(&chat_id, &format!("{} · 心跳", bot.name));
+    let _ = deps.workspace.set_chat_bot(&chat_id, Some(&bot.id));
+    let chat_id = store.insert_heartbeat_session(&bot.id, &chat_id)?;
+    deps.bot.notify();
+    Ok(chat_id)
+}
+
 fn in_quiet_hours(start: u32, end: u32, hour: u32) -> bool {
     let start = start % 24;
     let end = end % 24;
@@ -163,6 +196,22 @@ async fn run_for(
         }
     }
     let prompt = compose_prompt(deps, bot, &open, &suggestions);
+    // The heartbeat runs in its own session: its prompt never enters the main
+    // chat's transcript or model history.
+    let heartbeat_chat = match ensure_heartbeat_session(deps, bot) {
+        Ok(chat_id) => chat_id,
+        Err(error) => {
+            tracing::warn!(target: "nia::heartbeat", bot = %bot.id, %error, "cannot open heartbeat session");
+            return Ok(false);
+        }
+    };
+    if let Some(session) = deps.sessions.session_status(&heartbeat_chat)
+        && session.status == nia_proto::SessionStatus::Working
+        && !manual
+    {
+        tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: heartbeat session busy");
+        return Ok(false);
+    }
     // A cheap upper-bound-ish estimate so budgets still move even when the
     // harness reports no token usage to the submit tool.
     let prompt_tokens = ((prompt.chars().count() / 3).min(u32::MAX as usize)) as u32;
@@ -177,7 +226,7 @@ async fn run_for(
         prompt_tokens,
         now,
     )?;
-    if let Err(error) = deps.doc_host.queue_bot_heartbeat(&home_chat, &prompt) {
+    if let Err(error) = deps.doc_host.queue_bot_heartbeat(&heartbeat_chat, &prompt) {
         tracing::warn!(target: "nia::heartbeat", bot = %bot.id, %error, "cannot queue heartbeat turn");
         // Do not keep retrying every tick: finish the placeholder as sent=false.
         let _ = store.update_heartbeat_run(run_id, true, "", "[]", false, 0);
@@ -404,20 +453,44 @@ pub fn submit(
     let silent = result.silent || summary.is_empty();
     let suggestions_json =
         serde_json::to_string(&result.suggestions).unwrap_or_else(|_| "[]".into());
+    // Finish the placeholder run created when the turn was queued; otherwise
+    // record a standalone submission. The placeholder's created_at is when the
+    // heartbeat was triggered, shown in the main chat's tip.
+    let last = store.last_heartbeat_run(&bot.id)?;
+    let triggered_at = match &last {
+        Some(run)
+            if run.trigger != "submit"
+                && run.summary.is_empty()
+                && now.signed_duration_since(run.created_at).num_minutes() < 15 =>
+        {
+            run.created_at
+        }
+        _ => now,
+    };
     let mut sent = false;
     if !silent {
-        let mut message = format!("[心跳] {}\n{}", bot.name, summary);
+        let mut body = summary.clone();
         if !inserted.is_empty() {
-            message.push_str("\n建议：");
+            body.push_str("\n建议：");
             for suggestion in &inserted {
-                message.push_str(&format!("\n- {}：{}", suggestion.title, suggestion.reason));
+                body.push_str(&format!("\n- {}：{}", suggestion.title, suggestion.reason));
             }
         }
+        // The main chat only gets a lightweight tip: when the heartbeat ran
+        // and what changed. The Bot decides whether the person needs to hear
+        // more in its own reply.
+        let tip = format!(
+            "[心跳] {}\n触发时间：{}\n{}",
+            bot.name,
+            local_time::local_display(triggered_at),
+            body
+        );
         if let Some(home) = bot.home_chat_id.as_deref() {
-            if let Err(error) = deps.doc_host.queue_bot_notice(home, &message) {
+            if let Err(error) = deps.doc_host.queue_bot_notice(home, &tip) {
                 tracing::warn!(target: "nia::heartbeat", bot = %bot.id, %error, "cannot post heartbeat summary");
             }
         }
+        let digest = format!("[心跳] {}\n{}", bot.name, body);
         if let Ok(bindings) = store.channel_bindings(&bot.id) {
             for binding in bindings.into_iter().filter(|binding| {
                 binding.enabled && binding.notify_delivery && report.notify_delivery
@@ -431,7 +504,7 @@ pub fn submit(
                         thread_id: None,
                         topic_id: None,
                     },
-                    text: message.clone(),
+                    text: digest.clone(),
                     attachments: Vec::new(),
                     content: None,
                     kind: "heartbeat".into(),
@@ -442,9 +515,6 @@ pub fn submit(
         }
         sent = true;
     }
-    // Finish the placeholder run created when the turn was queued; otherwise
-    // record a standalone submission.
-    let last = store.last_heartbeat_run(&bot.id)?;
     match last {
         Some(run)
             if run.trigger != "submit"
