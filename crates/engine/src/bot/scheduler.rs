@@ -1,6 +1,6 @@
 //! The concurrency gate: which queued ticket starts now.
 //!
-//! One Bot may run `max_concurrent_tickets` workers at once (5 by default).
+//! One Bot may run `max_concurrent_tickets` workers at once (10 by default).
 //! Tickets in worktree mode never collide, so the only other limit is a
 //! project bound in shared mode — those run in the project folder itself and
 //! are serialized per Space. Cross-project work is limited only by the Bot's

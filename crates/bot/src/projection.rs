@@ -303,6 +303,9 @@ fn policy_wait(ticket: &Ticket, need: Need) -> TicketView {
 ///
 /// 1. `closed` is frozen: later session activity never reopens it.
 /// 2. `queued` is `todo`: an old worker chat does not belong to the ticket.
+///    An open `running` ticket whose worker chat has not been attached yet
+///    (a fresh claim) stays `running`; other open tickets missing a worker
+///    still fall back to `todo`.
 /// 3. An open ticket whose worker asks a question or waits for approval is
 ///    `waiting` with a session-owned gate.
 /// 4. A worker that is working (or holds background work, or has queued
@@ -358,7 +361,50 @@ pub fn project(
     }
 
     // 2. Queued is todo.
-    if ticket.control_stage == ControlStage::Queued || ticket.worker_chat_id.is_none() {
+    if ticket.control_stage == ControlStage::Queued {
+        let mut queued = ticket.clone();
+        queued.status = TicketStatus::Todo;
+        queued.control_stage = ControlStage::Queued;
+        queued.need = None;
+        queued.paused = false;
+        queued.review_pending = false;
+        return TicketView {
+            status: TicketStatus::Todo,
+            control_stage: ControlStage::Queued,
+            need: None,
+            review_pending: false,
+            worker,
+            result_revision: ticket.result_revision,
+            ticket: queued,
+            outcome: None,
+        };
+    }
+    // 2b. A newly created ticket is claimed into Running before its worker
+    // chat exists. It is already running on the board; only a queued ticket
+    // counts as todo without a worker. Other open tickets still missing their
+    // worker keep the old fallback below.
+    if ticket.worker_chat_id.is_none()
+        && ticket.status == TicketStatus::Running
+        && ticket.control_stage == ControlStage::Open
+    {
+        let mut running = ticket.clone();
+        running.status = TicketStatus::Running;
+        running.control_stage = ControlStage::Open;
+        running.need = None;
+        running.paused = false;
+        running.review_pending = false;
+        return TicketView {
+            status: TicketStatus::Running,
+            control_stage: ControlStage::Open,
+            need: None,
+            review_pending: false,
+            worker: None,
+            result_revision: ticket.result_revision,
+            ticket: running,
+            outcome: None,
+        };
+    }
+    if ticket.worker_chat_id.is_none() {
         let mut queued = ticket.clone();
         queued.status = TicketStatus::Todo;
         queued.control_stage = ControlStage::Queued;
@@ -613,6 +659,26 @@ mod tests {
         assert_eq!(view.status, TicketStatus::Todo);
         assert_eq!(view.control_stage, ControlStage::Queued);
         assert!(view.need.is_none());
+    }
+
+    #[test]
+    fn a_fresh_claim_without_a_worker_stays_running() {
+        let mut fresh = ticket();
+        fresh.worker_chat_id = None;
+        fresh.status = TicketStatus::Running;
+        fresh.control_stage = ControlStage::Open;
+        let view = project(&fresh, None, None);
+        assert_eq!(view.status, TicketStatus::Running);
+        assert_eq!(view.control_stage, ControlStage::Open);
+        assert!(view.need.is_none());
+        assert!(view.worker.is_none());
+        // An open ticket missing its worker after it had one keeps the old
+        // fallback (closed/recovered paths use that to return to todo).
+        let mut waiting = fresh;
+        waiting.status = TicketStatus::Waiting;
+        let view = project(&waiting, None, None);
+        assert_eq!(view.status, TicketStatus::Todo);
+        assert_eq!(view.control_stage, ControlStage::Queued);
     }
 
     #[test]

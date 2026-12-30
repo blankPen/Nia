@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Default number of tickets a Bot may run at once.
-pub const DEFAULT_MAX_CONCURRENT_TICKETS: u8 = 5;
+pub const DEFAULT_MAX_CONCURRENT_TICKETS: u8 = 10;
 /// Default context-usage percentage at which the main chat offers to rotate.
 pub const DEFAULT_CONTEXT_ROTATE_PERCENT: u8 = 80;
 
@@ -23,7 +23,7 @@ fn default_context_rotate_percent() -> u8 {
     DEFAULT_CONTEXT_ROTATE_PERCENT
 }
 /// Ceiling on the per-bot concurrency dial (the wizard rejects more).
-pub const MAX_CONCURRENT_TICKETS_LIMIT: u8 = 8;
+pub const MAX_CONCURRENT_TICKETS_LIMIT: u8 = 10;
 
 /// Where a ticket's worker runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1344,7 +1344,7 @@ mod tests {
         assert_eq!(value["createdAt"].is_string(), true);
         assert_eq!(value["projects"][0]["baseBranch"], "main");
         assert_eq!(value["projects"][0]["checkout"], "worktree");
-        assert_eq!(value["policy"]["maxConcurrentTickets"], 5);
+        assert_eq!(value["policy"]["maxConcurrentTickets"], 10);
     }
 
     #[test]

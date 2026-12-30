@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use crate::store::{BotStore, Result, StoreError, insert_ticket};
+use crate::store::{BotStore, Result, StoreError, TicketReceipt, claim_queued_in_tx, insert_ticket};
 use crate::{InboundEvent, NewTicket, ProjectBinding, Ticket, TicketCompletionPolicy};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +370,77 @@ impl BotStore {
             )?;
             tx.commit()?;
             Ok((ticket, false))
+        })
+    }
+
+    /// Materialize a plan item and, when the Bot has capacity right now,
+    /// claim its dispatch in the same transaction. An item that already has
+    /// a ticket returns it as reused without a new claim.
+    pub fn materialize_request_item_and_claim(
+        &self,
+        request_id: &str,
+        item_id: &str,
+        original: &str,
+        owner: &str,
+        lease: std::time::Duration,
+    ) -> Result<TicketReceipt> {
+        self.with(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let request = load_by_id(&tx, request_id)?;
+            let item = tx.query_row(
+                "SELECT item_id, proposal, ticket_id FROM bot_request_items
+                 WHERE request_id = ?1 AND item_id = ?2",
+                params![request_id, item_id],
+                read_item,
+            )?;
+            if let Some(ticket_id) = &item.ticket_id {
+                return Ok(TicketReceipt {
+                    ticket: tx.query_row(
+                        "SELECT * FROM tickets WHERE id = ?1",
+                        [ticket_id],
+                        crate::store::read_ticket_row,
+                    )?,
+                    reused: true,
+                    lease: None,
+                });
+            }
+            let project = request.incoming.projects
+                .into_iter()
+                .find(|project| project.space_id == item.proposal.project)
+                .ok_or_else(|| StoreError::Invalid("item project is outside the request's scope".into()))?;
+            let new = NewTicket {
+                bot_id: request.incoming.bot_id,
+                title: item.proposal.goal,
+                branch_slug: item.proposal.branch_slug,
+                brief: item.proposal.scope,
+                done_means: item.proposal.acceptance,
+                request: original.to_string(),
+                project,
+                requester: Some(match request.incoming.origin {
+                    Origin::Desktop { device_id, .. } => format!("desktop:{device_id}"),
+                    Origin::Feishu(event) => format!("feishu:{}:{}", event.binding_id, event.sender.id),
+                }),
+                completion_policy: item.proposal.completion_policy,
+            };
+            let ticket = insert_ticket(&tx, &new)?;
+            let event_id = format!("create:{}", ticket.id);
+            let claimed =
+                claim_queued_in_tx(&tx, &ticket.id, &event_id, owner, lease, false)?;
+            let ticket = if claimed.is_some() {
+                tx.query_row("SELECT * FROM tickets WHERE id = ?1", [&ticket.id], crate::store::read_ticket_row)?
+            } else {
+                ticket
+            };
+            tx.execute(
+                "UPDATE bot_request_items SET ticket_id = ?2 WHERE item_id = ?1",
+                params![item_id, ticket.id],
+            )?;
+            tx.commit()?;
+            Ok(TicketReceipt {
+                ticket,
+                reused: false,
+                lease: claimed,
+            })
         })
     }
 }

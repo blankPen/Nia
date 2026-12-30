@@ -192,11 +192,28 @@ pub(crate) fn materialize(
     }
     validate_access(deps, bot, &request, &item.proposal.project)?;
     let (document_text, _) = original(deps, &request)?;
-    let (ticket, reused) = deps.bot.store().materialize_request_item(&request.id, item_id, &document_text)
+    let receipt = deps.bot.store().materialize_request_item_and_claim(
+        &request.id,
+        item_id,
+        &document_text,
+        deps.bot.owner(),
+        crate::bot::lease::LEASE,
+    )
         .map_err(failed)?;
+    let (ticket, reused) = (receipt.ticket.clone(), receipt.reused);
     if !reused {
         deps.bot.notify();
-        if !bot.paused {
+        if let Some(lease) = receipt.lease {
+            let deps = deps.clone();
+            let dispatch_ticket = ticket.clone();
+            tokio::spawn(async move {
+                if let Err(error) =
+                    crate::bot::dispatch::dispatch_with_lease(&deps, dispatch_ticket, lease).await
+                {
+                    tracing::warn!(target: "nia::bot", %error, "direct dispatch failed");
+                }
+            });
+        } else if !bot.paused {
             let deps = deps.clone();
             tokio::spawn(async move { super::scheduler::dispatch_queued(&deps).await });
         }

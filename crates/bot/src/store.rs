@@ -122,6 +122,9 @@ struct HomeTurn<'a> {
 pub struct TicketReceipt {
     pub ticket: Ticket,
     pub reused: bool,
+    /// The dispatch claim taken in the same transaction as the ticket, when
+    /// there was capacity to start it right away.
+    pub lease: Option<DispatchLease>,
 }
 
 /// Exact counts with only the most relevant rows for a home-chat turn.
@@ -675,6 +678,35 @@ impl BotStore {
         })
     }
 
+    /// Open a ticket and, when the Bot has capacity right now, claim its
+    /// dispatch in the same transaction. A Bot with no free slot (or one that
+    /// is paused, or whose shared project is busy) gets a queued ticket as
+    /// before; the scheduler starts it once a slot frees up.
+    pub fn create_ticket_and_claim(
+        &self,
+        new: &NewTicket,
+        owner: &str,
+        lease: std::time::Duration,
+    ) -> Result<TicketReceipt> {
+        self.with(|conn| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let ticket = insert_ticket(&tx, new)?;
+            let event_id = format!("create:{}", ticket.id);
+            let claimed = claim_queued_in_tx(&tx, &ticket.id, &event_id, owner, lease, false)?;
+            let ticket = if claimed.is_some() {
+                tx.query_row("SELECT * FROM tickets WHERE id = ?1", [&ticket.id], read_ticket_row)?
+            } else {
+                ticket
+            };
+            tx.commit()?;
+            Ok(TicketReceipt {
+                ticket,
+                reused: false,
+                lease: claimed,
+            })
+        })
+    }
+
     /// Open a ticket for a trigger, at most once per `(bot_id, event_id)`.
     ///
     /// The same external event delivered twice opens one ticket: the second
@@ -682,7 +714,20 @@ impl BotStore {
     /// first one opened. The trigger table is its own (`bot_triggers`), so
     /// nothing on `tickets` changes.
     pub fn create_ticket_with_trigger(&self, event_id: &str, new: &NewTicket) -> Result<Ticket> {
-        Ok(self.open_once(event_id, new, None)?.ticket)
+        Ok(self.open_once(event_id, new, None, None)?.ticket)
+    }
+
+    /// Like [`Self::create_ticket_with_trigger`], claiming the new ticket's
+    /// dispatch in the same transaction when there is capacity. A replayed
+    /// trigger returns the existing receipt without a new claim.
+    pub fn create_ticket_with_trigger_and_claim(
+        &self,
+        event_id: &str,
+        new: &NewTicket,
+        owner: &str,
+        lease: std::time::Duration,
+    ) -> Result<TicketReceipt> {
+        self.open_once(event_id, new, None, Some((owner, lease)))
     }
 
     /// Fast path for a retried tool call. Recheck under the writer lock
@@ -747,7 +792,34 @@ impl BotStore {
             intent,
         };
         let event_id = home_event_id(source, message_id, quote, &home.intent);
-        self.open_once(&event_id, new, Some(&home))
+        self.open_once(&event_id, new, Some(&home), None)
+    }
+
+    /// Like [`Self::create_ticket_for_turn`], claiming the new ticket's
+    /// dispatch in the same transaction when there is capacity.
+    pub fn create_ticket_for_turn_and_claim(
+        &self,
+        source: &str,
+        message_id: &str,
+        quote: &str,
+        new: &NewTicket,
+        owner: &str,
+        lease: std::time::Duration,
+    ) -> Result<TicketReceipt> {
+        let prefix = format!("home:{source}:");
+        let message_event_id = format!("{prefix}{message_id}");
+        let intent = new_ticket_intent(new);
+        let home = HomeTurn {
+            prefix: &prefix,
+            message_event_id: &message_event_id,
+            legacy_ids: vec![
+                home_quote_event_id(source, message_id, quote),
+                message_event_id.clone(),
+            ],
+            intent,
+        };
+        let event_id = home_event_id(source, message_id, quote, &home.intent);
+        self.open_once(&event_id, new, Some(&home), Some((owner, lease)))
     }
 
     fn open_once(
@@ -755,6 +827,7 @@ impl BotStore {
         event_id: &str,
         new: &NewTicket,
         home: Option<&HomeTurn>,
+        claim: Option<(&str, std::time::Duration)>,
     ) -> Result<TicketReceipt> {
         let intent = home
             .map(|turn| turn.intent.clone())
@@ -773,6 +846,7 @@ impl BotStore {
                 return Ok(TicketReceipt {
                     ticket,
                     reused: true,
+                    lease: None,
                 });
             }
             if let Some(turn) = home {
@@ -793,6 +867,7 @@ impl BotStore {
                         return Ok(TicketReceipt {
                             ticket,
                             reused: true,
+                            lease: None,
                         });
                     }
                 }
@@ -835,9 +910,23 @@ impl BotStore {
                 None
             };
             let reused = duplicate.is_some();
+            let mut lease = None;
             let ticket = match duplicate {
                 Some(ticket) => ticket,
-                None => insert_ticket(&tx, new)?,
+                None => {
+                    let inserted = insert_ticket(&tx, new)?;
+                    if let Some((owner, lease_for)) = claim {
+                        lease = claim_queued_in_tx(
+                            &tx,
+                            &inserted.id,
+                            event_id,
+                            owner,
+                            lease_for,
+                            false,
+                        )?;
+                    }
+                    inserted
+                }
             };
             tx.execute(
                 "INSERT INTO bot_triggers (bot_id, event_id, ticket_id, created_at)
@@ -846,8 +935,13 @@ impl BotStore {
                     ticket_id = excluded.ticket_id, created_at = excluded.created_at",
                 params![new.bot_id, event_id, ticket.id, now],
             )?;
+            let ticket = if lease.is_some() {
+                tx.query_row("SELECT * FROM tickets WHERE id = ?1", [&ticket.id], read_ticket_row)?
+            } else {
+                ticket
+            };
             tx.commit()?;
-            Ok(TicketReceipt { ticket, reused })
+            Ok(TicketReceipt { ticket, reused, lease })
         })
     }
 
@@ -2067,115 +2161,11 @@ impl BotStore {
         lease: std::time::Duration,
     ) -> Result<Option<DispatchLease>> {
         self.with(|conn| {
-            let transaction = conn.transaction()?;
-            // The same trigger already owns this ticket.
-            let live: Option<String> = transaction
-                .query_row(
-                    "SELECT state FROM ticket_dispatches
-                     WHERE ticket_id = ?1 AND event_id = ?2
-                     ORDER BY updated_at DESC LIMIT 1",
-                    params![ticket_id, event_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if live.as_deref().is_some_and(|state| {
-                state == DISPATCH_CLAIMED || state == DISPATCH_DISPATCHED
-            }) {
-                return Ok(None);
-            }
-            let now = Utc::now();
-            // A ticket that still has a live lease is not claimable, even
-            // when it is back in `todo`. A worker whose turn was interrupted
-            // (the engine's progress nudge aborts a turn exactly like a
-            // person stopping the chat does) puts the ticket back in the
-            // queue while the worker itself carries on; the lease is what
-            // says that worker is still there. Taking the ticket now would
-            // put a second worker on the same ticket.
-            let busy: Option<String> = transaction
-                .query_row(
-                    "SELECT attempt_key FROM ticket_dispatches
-                     WHERE ticket_id = ?1
-                       AND state IN (?2, ?3)
-                       AND lease_expires_at > ?4
-                     LIMIT 1",
-                    params![
-                        ticket_id,
-                        DISPATCH_CLAIMED,
-                        DISPATCH_DISPATCHED,
-                        now.timestamp()
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if busy.is_some() {
-                return Ok(None);
-            }
-            // The claim itself: only a ticket that is still queued may be
-            // taken, and only one writer wins this row.
-            let claimed = transaction.execute(
-                "UPDATE tickets SET status = 'running', control_stage = 'open',
-                     paused = 0, review_pending = 0, need_kind = NULL, need_note = NULL,
-                     need_question = NULL, need_options = NULL, updated_at = ?2
-                 WHERE id = ?1 AND status = 'todo' AND control_stage = 'queued'",
-                params![ticket_id, now.timestamp()],
-            )?;
-            if claimed == 0 {
-                return Ok(None);
-            }
-            let (bot_id, attempt): (String, i64) = transaction.query_row(
-                "SELECT bot_id, attempt FROM tickets WHERE id = ?1",
-                [ticket_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let attempt_key = format!("dp_{}", uuid::Uuid::new_v4());
-            let expires_at = now + lease_delta(lease);
-            transaction.execute(
-                "INSERT INTO ticket_dispatches (attempt_key, ticket_id, bot_id, event_id,
-                     attempt, owner, state, worker_chat_id, lease_expires_at, heartbeat_at,
-                     created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?10)",
-                params![
-                    attempt_key,
-                    ticket_id,
-                    bot_id,
-                    event_id,
-                    attempt,
-                    owner,
-                    DISPATCH_CLAIMED,
-                    expires_at.timestamp(),
-                    now.timestamp(),
-                    now.timestamp(),
-                ],
-            )?;
-            insert_event(
-                &transaction,
-                &TicketEvent {
-                    id: 0,
-                    ticket_id: ticket_id.to_string(),
-                    at: now,
-                    kind: "status".into(),
-                    actor: "bot".into(),
-                    data: serde_json::json!({
-                        "from": TicketStatus::Todo.as_str(),
-                        "to": TicketStatus::Running.as_str(),
-                        "attemptKey": attempt_key,
-                        "eventId": event_id,
-                    }),
-                },
-            )?;
+            let transaction =
+                conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let claimed = claim_queued_in_tx(&transaction, ticket_id, event_id, owner, lease, true)?;
             transaction.commit()?;
-            Ok(Some(DispatchLease {
-                attempt_key,
-                ticket_id: ticket_id.to_string(),
-                bot_id,
-                event_id: event_id.to_string(),
-                attempt: attempt as u8,
-                owner: owner.to_string(),
-                state: DISPATCH_CLAIMED.to_string(),
-                worker_chat_id: None,
-                lease_expires_at: expires_at,
-                heartbeat_at: now,
-            }))
+            Ok(claimed)
         })
     }
 
@@ -4051,7 +4041,7 @@ fn prepare(conn: &Connection) -> Result<()> {
             harness TEXT NOT NULL,
             model TEXT,
             home_chat_id TEXT,
-            max_concurrent_tickets INTEGER NOT NULL DEFAULT 5,
+            max_concurrent_tickets INTEGER NOT NULL DEFAULT 10,
             access TEXT NOT NULL DEFAULT 'full-access',
             sandbox TEXT NOT NULL DEFAULT 'workspace-write',
             paused INTEGER NOT NULL DEFAULT 0,
@@ -4414,6 +4404,40 @@ fn prepare(conn: &Connection) -> Result<()> {
     ensure_bot_policy_extra_columns(conn)?;
     outcome::prepare(conn)?;
     notices::prepare_notices(conn)?;
+    migrate_max_concurrency_default(conn)?;
+    Ok(())
+}
+
+/// The schema default for `max_concurrent_tickets` moved from 5 to 10.
+/// Existing Bots that still carry the old default are raised once, recorded
+/// in `bot_migrations` so a later explicit choice of 5 is never overwritten
+/// again. A Bot can only have been written with 5 before this migration ran
+/// by an explicit setting or an old default; both are upgraded once.
+const MAX_CONCURRENCY_DEFAULT_10: &str = "max_concurrent_tickets_default_10";
+
+fn migrate_max_concurrency_default(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS bot_migrations (
+            name TEXT PRIMARY KEY,
+            applied_at INTEGER NOT NULL
+        );",
+    )?;
+    let applied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bot_migrations WHERE name = ?1)",
+        [MAX_CONCURRENCY_DEFAULT_10],
+        |row| row.get(0),
+    )?;
+    if applied {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE bots SET max_concurrent_tickets = 10 WHERE max_concurrent_tickets = 5",
+        [],
+    )?;
+    conn.execute(
+        "INSERT INTO bot_migrations (name, applied_at) VALUES (?1, ?2)",
+        params![MAX_CONCURRENCY_DEFAULT_10, Utc::now().timestamp()],
+    )?;
     Ok(())
 }
 
@@ -4979,6 +5003,169 @@ fn home_event_id(source: &str, message_id: &str, quote: &str, intent: &str) -> S
     hasher.update(intent.as_bytes());
     let digest = hasher.finalize();
     format!("home:{source}:{message_id}:{digest:x}")
+}
+
+/// Claim a queued ticket inside the caller's write transaction.
+///
+/// The capacity check lives here, next to the conditional update, so a
+/// freshly opened ticket and a ticket picked up by the scheduler go through
+/// the same gate: two writers cannot both take the last slot, and a shared
+/// project stays serialized. The status event is written only for a ticket
+/// that actually moved out of `todo`; a ticket born running skips it.
+pub(crate) fn claim_queued_in_tx(
+    transaction: &rusqlite::Transaction<'_>,
+    ticket_id: &str,
+    event_id: &str,
+    owner: &str,
+    lease: std::time::Duration,
+    emit_status_event: bool,
+) -> Result<Option<DispatchLease>> {
+    // The same trigger already owns this ticket.
+    let live: Option<String> = transaction
+        .query_row(
+            "SELECT state FROM ticket_dispatches
+             WHERE ticket_id = ?1 AND event_id = ?2
+             ORDER BY updated_at DESC LIMIT 1",
+            params![ticket_id, event_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if live.as_deref().is_some_and(|state| {
+        state == DISPATCH_CLAIMED || state == DISPATCH_DISPATCHED
+    }) {
+        return Ok(None);
+    }
+    let current: Option<Ticket> = transaction
+        .query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)
+        .optional()?;
+    let Some(current) = current else {
+        return Ok(None);
+    };
+    if current.status != TicketStatus::Todo || current.control_stage != ControlStage::Queued {
+        return Ok(None);
+    }
+    if let Some(bot) = transaction
+        .query_row("SELECT * FROM bots WHERE id = ?1", [&current.bot_id], read_bot_row)
+        .optional()?
+    {
+        if bot.paused {
+            return Ok(None);
+        }
+        let running: u32 = transaction.query_row(
+            "SELECT COUNT(*) FROM tickets WHERE bot_id = ?1 AND status = 'running' AND id != ?2",
+            params![current.bot_id, ticket_id],
+            |row| row.get(0),
+        )?;
+        if running >= u32::from(bot.policy.max_concurrent_tickets) {
+            return Ok(None);
+        }
+        if current.project.checkout == nia_proto::bot::CheckoutMode::Shared {
+            let busy: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tickets
+                 WHERE bot_id = ?1 AND status = 'running' AND id != ?2
+                   AND checkout = 'shared' AND space_id = ?3)",
+                params![current.bot_id, ticket_id, current.project.space_id],
+                |row| row.get(0),
+            )?;
+            if busy {
+                return Ok(None);
+            }
+        }
+    }
+    let now = Utc::now();
+    // A ticket that still has a live lease is not claimable, even
+    // when it is back in `todo`. A worker whose turn was interrupted
+    // (the engine's progress nudge aborts a turn exactly like a
+    // person stopping the chat does) puts the ticket back in the
+    // queue while the worker itself carries on; the lease is what
+    // says that worker is still there. Taking the ticket now would
+    // put a second worker on the same ticket.
+    let busy: Option<String> = transaction
+        .query_row(
+            "SELECT attempt_key FROM ticket_dispatches
+             WHERE ticket_id = ?1
+               AND state IN (?2, ?3)
+               AND lease_expires_at > ?4
+             LIMIT 1",
+            params![
+                ticket_id,
+                DISPATCH_CLAIMED,
+                DISPATCH_DISPATCHED,
+                now.timestamp()
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if busy.is_some() {
+        return Ok(None);
+    }
+    // The claim itself: only a ticket that is still queued may be
+    // taken, and only one writer wins this row.
+    let claimed = transaction.execute(
+        "UPDATE tickets SET status = 'running', control_stage = 'open',
+             paused = 0, review_pending = 0, need_kind = NULL, need_note = NULL,
+             need_question = NULL, need_options = NULL, updated_at = ?2
+         WHERE id = ?1 AND status = 'todo' AND control_stage = 'queued'",
+        params![ticket_id, now.timestamp()],
+    )?;
+    if claimed == 0 {
+        return Ok(None);
+    }
+    let (bot_id, attempt): (String, i64) = transaction.query_row(
+        "SELECT bot_id, attempt FROM tickets WHERE id = ?1",
+        [ticket_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let attempt_key = format!("dp_{}", uuid::Uuid::new_v4());
+    let expires_at = now + lease_delta(lease);
+    transaction.execute(
+        "INSERT INTO ticket_dispatches (attempt_key, ticket_id, bot_id, event_id,
+             attempt, owner, state, worker_chat_id, lease_expires_at, heartbeat_at,
+             created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?10)",
+        params![
+            attempt_key,
+            ticket_id,
+            bot_id,
+            event_id,
+            attempt,
+            owner,
+            DISPATCH_CLAIMED,
+            expires_at.timestamp(),
+            now.timestamp(),
+            now.timestamp(),
+        ],
+    )?;
+    if emit_status_event {
+        insert_event(
+            transaction,
+            &TicketEvent {
+                id: 0,
+                ticket_id: ticket_id.to_string(),
+                at: now,
+                kind: "status".into(),
+                actor: "bot".into(),
+                data: serde_json::json!({
+                    "from": TicketStatus::Todo.as_str(),
+                    "to": TicketStatus::Running.as_str(),
+                    "attemptKey": attempt_key,
+                    "eventId": event_id,
+                }),
+            },
+        )?;
+    }
+    Ok(Some(DispatchLease {
+        attempt_key,
+        ticket_id: ticket_id.to_string(),
+        bot_id,
+        event_id: event_id.to_string(),
+        attempt: attempt as u8,
+        owner: owner.to_string(),
+        state: DISPATCH_CLAIMED.to_string(),
+        worker_chat_id: None,
+        lease_expires_at: expires_at,
+        heartbeat_at: now,
+    }))
 }
 
 /// Insert one ticket row (`todo`) and its `created` event, inside the
@@ -5708,7 +5895,7 @@ mod tests {
         let read = store.bot("bot_1").unwrap().unwrap();
         assert_eq!(read.name, "Code Steward");
         assert_eq!(read.harness, HarnessId::ClaudeCode);
-        assert_eq!(read.policy.max_concurrent_tickets, 5);
+        assert_eq!(read.policy.max_concurrent_tickets, 10);
         assert_eq!(read.projects.len(), 1);
         assert_eq!(read.projects[0].alias, "nia");
         assert_eq!(read.projects[0].instructions, "用 scripts/dev.sh");
@@ -6232,6 +6419,229 @@ mod tests {
         let other = store.create_ticket_with_trigger("evt-43", &new).unwrap();
         assert_ne!(other.id, first.id);
         assert_eq!(store.all_tickets().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_new_ticket_with_capacity_is_born_running_without_a_status_event() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let lease = std::time::Duration::from_secs(90);
+        let receipt = store
+            .create_ticket_and_claim(&ticket("直接起跑"), "engine_1", lease)
+            .unwrap();
+        assert!(!receipt.reused);
+        assert_eq!(receipt.ticket.status, TicketStatus::Running);
+        assert_eq!(receipt.ticket.control_stage, ControlStage::Open);
+        let claimed = receipt.lease.expect("the new ticket owns its dispatch");
+        assert_eq!(claimed.event_id, format!("create:{}", receipt.ticket.id));
+        assert_eq!(store.dispatch_count(&receipt.ticket.id).unwrap(), 1);
+        // The ticket was created running: only the `created` event is there,
+        // no todo -> running status event.
+        let events = store.events(&receipt.ticket.id).unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].kind, "created");
+        // Reading it back from the ledger keeps the same state.
+        let read = store.ticket(&receipt.ticket.id).unwrap().unwrap();
+        assert_eq!(read.status, TicketStatus::Running);
+        assert_eq!(read.control_stage, ControlStage::Open);
+    }
+
+    #[test]
+    fn a_full_bot_queues_new_tickets_until_a_slot_frees() {
+        let store = store();
+        let mut owner = bot("bot_1", "Code Steward");
+        owner.policy.max_concurrent_tickets = 1;
+        store.upsert_bot(&owner).unwrap();
+        let lease = std::time::Duration::from_secs(90);
+        let first = store
+            .create_ticket_and_claim(&ticket("第一张"), "engine_1", lease)
+            .unwrap();
+        assert_eq!(first.ticket.status, TicketStatus::Running);
+        let claimed = first.lease.expect("the free slot goes to the first ticket");
+
+        let second = store
+            .create_ticket_and_claim(&ticket("第二张"), "engine_2", lease)
+            .unwrap();
+        assert_eq!(second.ticket.status, TicketStatus::Todo);
+        assert_eq!(second.ticket.control_stage, ControlStage::Queued);
+        assert!(second.lease.is_none(), "no capacity: the ticket queues");
+        assert_eq!(store.dispatch_count(&second.ticket.id).unwrap(), 0);
+        // Even a later claim cannot squeeze past the running ticket.
+        assert!(store
+            .claim_ticket(&second.ticket.id, "retry", "engine_2", lease)
+            .unwrap()
+            .is_none());
+
+        // The running ticket finishes: the queued one is claimable now.
+        store.end_dispatch(&claimed.attempt_key, DISPATCH_FINISHED).unwrap();
+        store
+            .set_ticket_status(&first.ticket.id, TicketStatus::Cancelled, None, "owner")
+            .unwrap();
+        let started = store
+            .claim_ticket(&second.ticket.id, "retry", "engine_2", lease)
+            .unwrap()
+            .expect("the queued ticket starts once the slot is free");
+        assert_eq!(started.event_id, "retry");
+        let read = store.ticket(&second.ticket.id).unwrap().unwrap();
+        assert_eq!(read.status, TicketStatus::Running);
+        assert_eq!(read.control_stage, ControlStage::Open);
+    }
+
+    #[test]
+    fn concurrent_new_tickets_never_exceed_the_bot_capacity() {
+        let store = std::sync::Arc::new(store());
+        let mut owner = bot("bot_1", "Code Steward");
+        owner.policy.max_concurrent_tickets = 1;
+        store.upsert_bot(&owner).unwrap();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(6));
+        let mut handles = Vec::new();
+        for index in 0..6 {
+            let store = store.clone();
+            let start = start.clone();
+            handles.push(std::thread::spawn(move || {
+                start.wait();
+                store
+                    .create_ticket_and_claim(
+                        &ticket(&format!("并发 {index}")),
+                        "engine",
+                        std::time::Duration::from_secs(90),
+                    )
+                    .unwrap()
+            }));
+        }
+        let receipts: Vec<TicketReceipt> =
+            handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+        let running = receipts
+            .iter()
+            .filter(|receipt| receipt.ticket.status == TicketStatus::Running)
+            .count();
+        let claimed = receipts.iter().filter(|receipt| receipt.lease.is_some()).count();
+        assert_eq!(running, 1, "only one ticket may take the single slot");
+        assert_eq!(claimed, 1);
+        assert_eq!(store.running_count("bot_1").unwrap(), 1);
+        assert_eq!(
+            store.tickets("bot_1", Some(TicketStatus::Todo)).unwrap().len(),
+            5
+        );
+    }
+
+    #[test]
+    fn a_shared_project_queues_a_second_ticket_until_the_first_ends() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let lease = std::time::Duration::from_secs(90);
+        let mut shared = ticket("共享一");
+        shared.project.checkout = CheckoutMode::Shared;
+        let mut shared_again = ticket("共享二");
+        shared_again.project.checkout = CheckoutMode::Shared;
+
+        let first = store
+            .create_ticket_and_claim(&shared, "engine_1", lease)
+            .unwrap();
+        assert_eq!(first.ticket.status, TicketStatus::Running);
+        let second = store
+            .create_ticket_and_claim(&shared_again, "engine_2", lease)
+            .unwrap();
+        assert_eq!(second.ticket.status, TicketStatus::Todo);
+        assert!(second.lease.is_none());
+        assert!(
+            store
+                .claim_ticket(&second.ticket.id, "retry", "engine_2", lease)
+                .unwrap()
+                .is_none(),
+            "a shared project runs one ticket at a time"
+        );
+
+        store
+            .set_ticket_status(&first.ticket.id, TicketStatus::Cancelled, None, "owner")
+            .unwrap();
+        let started = store
+            .claim_ticket(&second.ticket.id, "retry", "engine_2", lease)
+            .unwrap();
+        assert!(started.is_some(), "the shared project is free again");
+    }
+
+    #[test]
+    fn a_paused_bot_queues_new_tickets_instead_of_running_them() {
+        let store = store();
+        let mut owner = bot("bot_1", "Code Steward");
+        owner.paused = true;
+        store.upsert_bot(&owner).unwrap();
+        let lease = std::time::Duration::from_secs(90);
+        let receipt = store
+            .create_ticket_and_claim(&ticket("暂停中"), "engine_1", lease)
+            .unwrap();
+        assert_eq!(receipt.ticket.status, TicketStatus::Todo);
+        assert!(receipt.lease.is_none());
+        assert!(store
+            .claim_ticket(&receipt.ticket.id, "retry", "engine_1", lease)
+            .unwrap()
+            .is_none());
+
+        owner.paused = false;
+        store.upsert_bot(&owner).unwrap();
+        assert!(store
+            .claim_ticket(&receipt.ticket.id, "retry", "engine_1", lease)
+            .unwrap()
+            .is_some(), "resuming the Bot makes the queued ticket claimable");
+    }
+
+    #[test]
+    fn a_replayed_trigger_returns_the_running_ticket_without_a_second_claim() {
+        let store = store();
+        store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        let lease = std::time::Duration::from_secs(90);
+        let new = ticket("事件派单");
+        let first = store
+            .create_ticket_with_trigger_and_claim("evt-1", &new, "engine_1", lease)
+            .unwrap();
+        assert_eq!(first.ticket.status, TicketStatus::Running);
+        assert!(first.lease.is_some());
+        let again = store
+            .create_ticket_with_trigger_and_claim("evt-1", &new, "engine_1", lease)
+            .unwrap();
+        assert!(again.reused);
+        assert_eq!(again.ticket.id, first.ticket.id);
+        assert_eq!(again.ticket.status, TicketStatus::Running);
+        assert!(again.lease.is_none(), "a replay never takes a second lease");
+        assert_eq!(store.dispatch_count(&first.ticket.id).unwrap(), 1);
+        assert_eq!(store.all_tickets().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_new_ledger_defaults_to_ten_and_an_old_five_is_raised_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite");
+        let mut old = bot("bot_1", "Code Steward");
+        old.policy.max_concurrent_tickets = 5;
+        {
+            let store = BotStore::open(&path).unwrap();
+            store.upsert_bot(&old).unwrap();
+            // Simulate a ledger written before the default moved to 10: no
+            // migration marker, a Bot still carrying the old default.
+            store
+                .with(|conn| {
+                    conn.execute("DELETE FROM bot_migrations", [])?;
+                    conn.execute("UPDATE bots SET max_concurrent_tickets = 5", [])?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        {
+            let store = BotStore::open(&path).unwrap();
+            let migrated = store.bot("bot_1").unwrap().unwrap();
+            assert_eq!(migrated.policy.max_concurrent_tickets, 10);
+            // A deliberate 5 set after the migration stays 5.
+            let mut chosen = migrated;
+            chosen.policy.max_concurrent_tickets = 5;
+            store.upsert_bot(&chosen).unwrap();
+        }
+        let reopened = BotStore::open(&path).unwrap();
+        assert_eq!(
+            reopened.bot("bot_1").unwrap().unwrap().policy.max_concurrent_tickets,
+            5,
+            "the one-time migration must not overwrite an explicit later choice"
+        );
     }
 
     #[test]

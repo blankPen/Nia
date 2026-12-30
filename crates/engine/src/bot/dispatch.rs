@@ -45,16 +45,18 @@ pub async fn dispatch_ticket_for(
     event_id: &str,
 ) -> Result<DispatchOutcome, EngineError> {
     let store = deps.bot.store();
-    let mut ticket = store
+    let ticket = store
         .ticket(ticket_id)?
         .ok_or_else(|| EngineError::Other(format!("no such ticket: {ticket_id}")))?;
-    let bot = store
-        .bot(&ticket.bot_id)?
-        .ok_or_else(|| EngineError::Other(format!("no such bot: {}", ticket.bot_id)))?;
-    let space = deps
-        .workspace
-        .space(&ticket.project.space_id)?
-        .ok_or_else(|| EngineError::Other(format!("no such space: {}", ticket.project.space_id)))?;
+    if store.bot(&ticket.bot_id)?.is_none() {
+        return Err(EngineError::Other(format!("no such bot: {}", ticket.bot_id)));
+    }
+    if deps.workspace.space(&ticket.project.space_id)?.is_none() {
+        return Err(EngineError::Other(format!(
+            "no such space: {}",
+            ticket.project.space_id
+        )));
+    }
 
     // Claim first. The ticket is `running` in the ledger before anything
     // exists in the world, so a crash from here on leaves a lease behind —
@@ -63,6 +65,29 @@ pub async fn dispatch_ticket_for(
     else {
         return Ok(DispatchOutcome::Taken);
     };
+    dispatch_with_lease(deps, ticket, lease).await
+}
+
+/// Build the worker for a ticket whose claim was already taken in the ledger.
+///
+/// Creating a ticket can claim it in the same transaction (when a slot is
+/// free), then call this directly with that lease instead of waiting for the
+/// scheduler to pick it up after a fruitless `todo` stopover.
+pub async fn dispatch_with_lease(
+    deps: &BotDeps,
+    mut ticket: Ticket,
+    lease: DispatchLease,
+) -> Result<DispatchOutcome, EngineError> {
+    let store = deps.bot.store();
+    let ticket_id = ticket.id.clone();
+    let event_id = lease.event_id.clone();
+    let bot = store
+        .bot(&ticket.bot_id)?
+        .ok_or_else(|| EngineError::Other(format!("no such bot: {}", ticket.bot_id)))?;
+    let space = deps
+        .workspace
+        .space(&ticket.project.space_id)?
+        .ok_or_else(|| EngineError::Other(format!("no such space: {}", ticket.project.space_id)))?;
 
     // A ticket can be opened without a base branch: a project binding not
     // chosen yet (for one picked from this device's spaces) leaves it empty,
@@ -72,8 +97,8 @@ pub async fn dispatch_ticket_for(
     if ticket.project.base_branch.trim().is_empty() {
         match deps.repos.default_branch(Path::new(&space.path)).await {
             Some(branch) if !branch.trim().is_empty() => {
-                if let Err(error) = store.set_ticket_base_branch(ticket_id, &branch) {
-                    give_up(deps, ticket_id, &lease, None, &error.to_string());
+                if let Err(error) = store.set_ticket_base_branch(&ticket_id, &branch) {
+                    give_up(deps, &ticket_id, &lease, None, &error.to_string());
                     return Err(EngineError::Other(error.to_string()));
                 }
                 ticket.project.base_branch = branch;
@@ -94,7 +119,7 @@ pub async fn dispatch_ticket_for(
             &lease,
             &space.path,
             &chat_id,
-            event_id,
+            &event_id,
             claimed_at,
         );
     }
@@ -113,7 +138,7 @@ pub async fn dispatch_ticket_for(
                 )
                 .await
             {
-                give_up(deps, ticket_id, &lease, None, &problem);
+                give_up(deps, &ticket_id, &lease, None, &problem);
                 return Err(EngineError::Other(problem));
             }
             let name = BranchName {
@@ -127,7 +152,7 @@ pub async fn dispatch_ticket_for(
             {
                 Ok(made) => made,
                 Err(error) => {
-                    give_up(deps, ticket_id, &lease, None, &error.to_string());
+                    give_up(deps, &ticket_id, &lease, None, &error.to_string());
                     return Err(error);
                 }
             };
@@ -138,7 +163,7 @@ pub async fn dispatch_ticket_for(
             // Write the checkout down before anything else can use it: a
             // crash from here on leaves a ledger row the cleanup can find.
             if let Err(error) = store.record_worktree(
-                ticket_id,
+                &ticket_id,
                 Some(&lease.attempt_key),
                 &space.path,
                 &worktree,
@@ -148,7 +173,7 @@ pub async fn dispatch_ticket_for(
                     .repos
                     .delete_worktree(Path::new(&space.path), Path::new(&made.path))
                     .await;
-                give_up(deps, ticket_id, &lease, None, &error.to_string());
+                give_up(deps, &ticket_id, &lease, None, &error.to_string());
                 return Err(EngineError::Other(error.to_string()));
             }
             (made.path, made.branch, Some(worktree))
@@ -172,7 +197,7 @@ pub async fn dispatch_ticket_for(
         None,
         None,
     ) {
-        give_up(deps, ticket_id, &lease, worktree.as_ref(), &error.to_string());
+        give_up(deps, &ticket_id, &lease, worktree.as_ref(), &error.to_string());
         return Err(error);
     }
     let _ = deps
@@ -181,10 +206,10 @@ pub async fn dispatch_ticket_for(
     let _ = deps.workspace.set_chat_branch(&chat_id, &branch);
 
     if let Err(error) =
-        store.set_ticket_dispatch(ticket_id, &chat_id, worktree.as_ref(), ticket.attempt)
+        store.set_ticket_dispatch(&ticket_id, &chat_id, worktree.as_ref(), ticket.attempt)
     {
         let _ = deps.workspace.delete_chat(&chat_id);
-        give_up(deps, ticket_id, &lease, worktree.as_ref(), &error.to_string());
+        give_up(deps, &ticket_id, &lease, worktree.as_ref(), &error.to_string());
         return Err(EngineError::Other(error.to_string()));
     }
     // The lease now knows the worker, so recovery can tell "no worker was
@@ -210,12 +235,12 @@ pub async fn dispatch_ticket_for(
         let _ = deps
             .workspace
             .delete_chat(&chat_id);
-        give_up(deps, ticket_id, &lease, worktree.as_ref(), &error.to_string());
+        give_up(deps, &ticket_id, &lease, worktree.as_ref(), &error.to_string());
         return Err(error);
     }
     crate::bot::watcher::spawn(
         deps.clone(),
-        ticket_id.to_string(),
+        ticket_id.clone(),
         chat_id.clone(),
         lease.attempt_key.clone(),
         Some(claimed_at),
@@ -223,7 +248,7 @@ pub async fn dispatch_ticket_for(
     );
     store.append_event(&nia_proto::bot::TicketEvent {
         id: 0,
-        ticket_id: ticket_id.to_string(),
+        ticket_id: ticket_id.clone(),
         at: chrono::Utc::now(),
         kind: "dispatched".into(),
         actor: "bot".into(),
@@ -237,7 +262,7 @@ pub async fn dispatch_ticket_for(
     })?;
     deps.bot.notify();
     let ticket = store
-        .ticket(ticket_id)?
+        .ticket(&ticket_id)?
         .ok_or_else(|| EngineError::Other(format!("ticket {ticket_id} vanished mid-dispatch")))?;
     Ok(DispatchOutcome::Started(ticket))
 }
