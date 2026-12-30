@@ -1331,8 +1331,15 @@
       },
       "conversation_width": {
         "label": "Conversation width",
-        "terms": "transcript messages composer column maximum wide narrow",
-        "description": "Maximum width for messages and the composer."
+        "terms": "transcript messages composer column maximum wide narrow preset custom",
+        "description": "Maximum width for messages and the composer.",
+        "preset_default": "Default",
+        "preset_wide": "Wide",
+        "preset_full": "Full",
+        "custom": "Custom",
+        "custom_description": "When on, the slider below sets the width; when off, the preset above applies.",
+        "custom_active": "Using the custom width.",
+        "value_label": "Custom width"
       },
       "render_math": {
         "label": "Render math",
