@@ -53,8 +53,8 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 }
 
 fn is_worker_prompt(prompt: &str) -> bool {
-    prompt.starts_with("工单：")
-        || prompt.starts_with("[工单续作]")
+    prompt.starts_with("Issue：")
+        || prompt.starts_with("[Issue 续作]")
         || prompt.starts_with("继续评审")
 }
 
@@ -315,9 +315,9 @@ async fn worker_review_stop_retry_and_manual_status_rules() {
     assert_eq!(dispatches.len(), dispatches_before + 1, "{dispatches:?}");
     let prompts = prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 3, "{prompts:?}");
-    assert!(prompts[0].starts_with("工单："), "{}", prompts[0]);
+    assert!(prompts[0].starts_with("Issue："), "{}", prompts[0]);
     assert!(prompts[1].starts_with("继续评审"), "{}", prompts[1]);
-    assert!(prompts[2].starts_with("[工单续作]"), "{}", prompts[2]);
+    assert!(prompts[2].starts_with("[Issue 续作]"), "{}", prompts[2]);
 
     // 6. Ending the resumed round re-evaluates the policy and waits on the
     // review gate again (no stale done).
@@ -596,8 +596,8 @@ async fn manual_heartbeat_queues_its_prompt_in_a_separate_session() {
 
     // The session is a Bot chat (hidden from the sidebar) and is reused.
     assert_eq!(
-        core.bot.store().bot_for_chat(&heartbeat).unwrap().as_deref(),
-        Some(bot_id.as_str())
+        core.bot.store().bot_for_chat(&heartbeat).unwrap().map(|b| b.id),
+        Some(bot_id.clone())
     );
     let stored = core.bot.store().bot(&bot_id).unwrap().unwrap();
     assert_eq!(
