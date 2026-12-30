@@ -726,6 +726,21 @@
       "earlier": "Earlier messages",
       "later": "Later messages"
     },
+    "mark": {
+      "title": "Marked comment",
+      "on_who": "on {who}",
+      "on_who_at": "on {who} · {at}",
+      "card_label": "Marked comment on a passage from {who}: {comment}",
+      "bubble_title": "Mark a passage",
+      "locate": "Locate",
+      "locate_hint": "Go to the original passage",
+      "placeholder": "Write a comment about this passage…",
+      "input_name": "Comment on the passage",
+      "send_hint": "{key} to send",
+      "submit": "Send",
+      "sending": "Sending…",
+      "failed": "Not sent"
+    },
     "transcript": {
       "copy_message": "Copy message",
       "ticket_receipt": "Issue receipt",
@@ -753,6 +768,8 @@
       "n_messages": "{n} messages",
       "attach": "Quote",
       "attach_hint": "Quote the selection in your message",
+      "mark": "Mark",
+      "mark_hint": "Comment on this passage in the conversation",
       "conversation": "Conversation",
       "jump_to_latest": "Jump to latest",
       "new_reply": "New reply",

@@ -10,6 +10,7 @@
 
 local ds = require("@ds")
 local T = require("@ds/transcript")
+local Marks = require("@ds/marks")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 -- Its side chats and subagents, in a card at the top right (the title
@@ -470,6 +471,35 @@ local function Session(id: Id?): Node
 							end
 						end,
 						on_attach = shared.attach_quote,
+						-- A mark: its passage and comment go to the Bot at once,
+						-- as a message of its own (the host splits it back into
+						-- a card row, role "mark").
+						on_mark = function(mk: any)
+							local sid = which()
+							if not sid then
+								return
+							end
+							local prompt = Marks.with_marks("", { mk })
+							local s = store.session:peek()
+							-- (While a turn runs it waits in the queue, as a typed
+							-- message does.)
+							if s and s.running then
+								store.send({ session = sid, text = prompt, attachments = {} })
+								return
+							end
+							local mid = store.new_id()
+							local req: { [string]: any } = { session = sid, text = prompt, attachments = {}, message_id = mid }
+							-- (Its card joins the conversation at once, as a
+							-- typed prompt does; the host's copy arrives with the
+							-- same id, the same row.)
+							T.send(function()
+								local list = store.messages
+								if list:index_of("id", mid) == nil then
+									list:push { id = mid, role = "mark", text = "", marks = { mk }, waiting = "sending" }
+								end
+								store.send(req):after(function() end, function() end)
+							end, mid)
+						end,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
 						-- A subagent's spawn opens its lane, a panel tab

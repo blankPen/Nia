@@ -726,6 +726,21 @@
       "earlier": "更早的消息",
       "later": "更新的消息"
     },
+    "mark": {
+      "title": "标记评论",
+      "on_who": "针对 {who}",
+      "on_who_at": "针对 {who} · {at}",
+      "card_label": "针对 {who} 的标记评论：{comment}",
+      "bubble_title": "标记所选内容",
+      "locate": "定位原文",
+      "locate_hint": "跳回原文位置",
+      "placeholder": "写下对这段话的评论…",
+      "input_name": "评论所选内容",
+      "send_hint": "{key} 发送",
+      "submit": "发送",
+      "sending": "发送中…",
+      "failed": "未发送"
+    },
     "transcript": {
       "copy_message": "拷贝消息",
       "ticket_receipt": "Issue 回执",
@@ -753,6 +768,8 @@
       "n_messages": "{n} 条消息",
       "attach": "引用",
       "attach_hint": "引用所选内容",
+      "mark": "标记",
+      "mark_hint": "在对话中针对这段话写评论",
       "conversation": "对话",
       "jump_to_latest": "跳至最新",
       "new_reply": "新回复",
