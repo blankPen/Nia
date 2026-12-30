@@ -303,7 +303,7 @@ fn decorate_ticket_details(answer: &mut Json) {
     };
     let state = outcome["kind"].as_str().unwrap_or("unknown");
     let actions: &[&str] = match state {
-        "cancelled" | "verified" => &["reopen"],
+        "cancelled" | "verified" | "manually-accepted" => &["reopen"],
         "paused" => &["resume", "cancel"],
         "in-progress" | "waiting-external" | "needs-decision" => &["pause", "cancel"],
         _ => &[],
@@ -316,6 +316,7 @@ fn decorate_ticket_details(answer: &mut Json) {
     };
     let status_key = match state {
         "verified" => "bots.outcome.verified",
+        "manually-accepted" => "bots.outcome.manually_accepted",
         "paused" => "bots.outcome.paused",
         "cancelled" => "bots.issues.status_cancelled",
         "in-progress" if ticket["status"] == "todo" => "bots.issues.status_todo",

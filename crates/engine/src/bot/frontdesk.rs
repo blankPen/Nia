@@ -12,6 +12,14 @@ use super::BotHost;
 const NOTICE: &str = "bot-notice-";
 pub(crate) const FEISHU: &str = "bot-feishu-";
 const HEARTBEAT: &str = "bot-heartbeat-";
+pub(crate) const WORKER_PACKET: &str = "bot-ticket-dispatch-";
+pub(crate) const OUTCOME_WAKE: &str = "bot-delivery-action-";
+pub(crate) const WORKER_CONTROL: &str = "bot-ticket-control-";
+
+pub(crate) fn worker_control_prefix(ticket: &Ticket) -> String {
+    format!("{WORKER_CONTROL}{}:{}:{}:{}:{}:", ticket.id, ticket.goal_revision,
+        ticket.control_revision, ticket.result_revision, ticket.attempt)
+}
 
 pub(crate) fn notice_id() -> String {
     format!("{NOTICE}{}", crate::new_id())
@@ -30,7 +38,8 @@ pub(crate) fn is_notice_id(id: &str) -> bool {
 }
 
 pub(crate) fn is_internal_id(id: &str) -> bool {
-    [NOTICE, HEARTBEAT, FEISHU].iter().any(|prefix| id.starts_with(prefix))
+    [NOTICE, HEARTBEAT, FEISHU, WORKER_PACKET, OUTCOME_WAKE]
+        .iter().any(|prefix| id.starts_with(prefix))
 }
 
 /// Keep the trusted body offset outside the editable prompt, including
@@ -69,7 +78,9 @@ pub(crate) enum MessageOrigin {
 /// 只看消息 ID 前缀与可信头部长度，不信模型转述。`feishu_id` 里的头部长度
 /// 在入队时写入，排队/重启后仍能切出真正的用户原话。
 pub(crate) fn message_origin(chat_id: &str, id: &str, prompt: &str) -> MessageOrigin {
-    if id.starts_with(NOTICE) || id.starts_with(HEARTBEAT) {
+    if [NOTICE, HEARTBEAT, WORKER_PACKET, OUTCOME_WAKE]
+        .iter().any(|prefix| id.starts_with(prefix))
+    {
         return MessageOrigin::Notice;
     }
     if let Some(meta) = id.strip_prefix(FEISHU) {

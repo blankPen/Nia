@@ -336,7 +336,7 @@ pub(crate) fn reconcile_ticket_status(
     }
     let need = nia_bot::state::pr_review_need(Some(pull_request), merged);
     store
-        .set_ticket_status(&ticket.id, TicketStatus::Waiting, Some(need), "auto")
+        .set_current_ticket_status(ticket, TicketStatus::Waiting, Some(need), "auto")
         .is_ok()
 }
 
@@ -423,7 +423,9 @@ pub fn apply_delivery_event(
             // The delivery observation requests another round; fail the
             // current attempt and let the scheduler continue in the same
             // worker. A worker that is still executing is never disturbed.
-            let _ = crate::bot::dispatch::note_worker_failure(deps, &ticket.id, &event.summary);
+            let _ = crate::bot::dispatch::note_worker_failure(
+                deps, &ticket.id, ticket.worker_chat_id.as_deref(), None, &event.summary,
+            );
             action = format!(
                 "已自动在同一 worker 会话续作修复（第 {} 次）",
                 ticket.attempt.saturating_add(1)

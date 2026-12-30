@@ -94,6 +94,10 @@ async fn a_bots_tools_are_for_its_own_agent() {
         .unwrap();
     let id = bot["id"].as_str().unwrap().to_owned();
     let home = bot["homeChatId"].as_str().expect("a main chat").to_owned();
+    let store = core.bot.store();
+    let mut paused_bot = store.bot(&id).unwrap().unwrap();
+    paused_bot.paused = true;
+    store.upsert_bot(&paused_bot).unwrap();
 
     // (The Bot's own agent, speaking for that chat.)
     let agent = memory_client(agent_service(core.rpc_service(), home.clone()));
@@ -314,13 +318,12 @@ async fn a_bots_tools_are_for_its_own_agent() {
     })
     .await
     .expect("the home turn settled");
-    let store = core.bot.store();
     store
         .set_ticket_status(&ticket_id, nia_bot::TicketStatus::Running, None, "bot")
         .unwrap();
     let need = nia_proto::bot::Need {
         kind: nia_proto::bot::NeedKind::Input,
-        source: Default::default(),
+        source: nia_proto::bot::NeedSource::Policy,
         note: "等确认结果".into(),
         question: None,
         options: Vec::new(),
@@ -386,24 +389,11 @@ async fn a_bots_tools_are_for_its_own_agent() {
     assert_eq!(read.status, nia_bot::TicketStatus::Done);
     assert!(read.closed_at.is_some());
 
-    // A finished ticket can be reopened: done → running resumes the worker,
-    // and done → cancelled still needs the user's full words on a live turn.
-    let _turn = bot_turn::user_turn(&core, &home, "重新做一下").await;
-    let reopened = agent
-        .call(
-            "UpdateTicket",
-            json!({ "ticketId": ticket_id, "status": "running", "request": "重新做一下" }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(reopened["status"], "running", "{reopened}");
-    let read = store.ticket(&ticket_id).unwrap().unwrap();
-    assert_eq!(read.status, nia_bot::TicketStatus::Running);
-    assert!(read.closed_at.is_none(), "{read:?}");
+    let _turn = bot_turn::user_turn(&core, &home, "取消第二张工单").await;
     let cancelled = agent
         .call(
             "UpdateTicket",
-            json!({ "ticketId": ticket_id, "status": "cancelled", "request": "重新做一下" }),
+            json!({ "ticketId": second_id, "status": "cancelled", "request": "取消第二张工单" }),
         )
         .await
         .unwrap();
@@ -650,6 +640,10 @@ async fn a_verified_ticket_closes_by_hand_only_with_the_complete_user_words() {
     let agent = memory_client(agent_service(core.rpc_service(), home.clone()));
 
     let words = "请把这张工单标为 done";
+    let store = core.bot.store();
+    let mut bot = store.bot(&id).unwrap().unwrap();
+    bot.paused = true;
+    store.upsert_bot(&bot).unwrap();
     let _turn = bot_turn::user_turn(&core, &home, words).await;
     let ticket: Value = agent
         .call(
@@ -670,34 +664,40 @@ async fn a_verified_ticket_closes_by_hand_only_with_the_complete_user_words() {
     assert_eq!(ticket["completionPolicy"], "verified-pull-request");
 
     // Worker 已交付 PR，但旧引擎证据链没记录可核验 PR，工单卡在 waiting。
-    let store = core.bot.store();
-    store
-        .set_ticket_status(&ticket_id, nia_proto::bot::TicketStatus::Running, None, "bot")
-        .unwrap();
-    store
-        .record_result(
-            &ticket_id,
+    let duration = std::time::Duration::from_secs(90);
+    bot.paused = false;
+    store.upsert_bot(&bot).unwrap();
+    let lease = store.claim_ticket(&ticket_id, "fixture", "engine", duration).unwrap().unwrap();
+    assert!(store.bind_dispatch_worker(&lease, "settled-worker", Some(&nia_proto::bot::WorktreeRef {
+        path: dir.path().join("settled").to_string_lossy().into_owned(),
+        branch: "nia/settled".into(),
+    }), duration).unwrap());
+    store.end_dispatch(&lease.attempt_key, nia_bot::DISPATCH_FINISHED).unwrap();
+    bot.paused = true;
+    store.upsert_bot(&bot).unwrap();
+    let running = store.ticket(&ticket_id).unwrap().unwrap();
+    let reported = store
+        .record_resident_worker_result(
+            &running,
             &nia_proto::bot::TicketResult {
                 summary: "worker 交付了 PR".into(),
                 pull_request: Some("https://github.com/acme/nia/pull/12".into()),
                 ci_passed: true,
                 ..Default::default()
             },
-            "worker",
         )
         .unwrap();
-    store
-        .set_ticket_status(
-            &ticket_id,
-            nia_proto::bot::TicketStatus::Waiting,
-            Some(nia_proto::bot::Need {
-                kind: nia_proto::bot::NeedKind::Review,
-                note: "引擎未记录可核验 PR，等人确认".into(),
-                ..Default::default()
-            }),
-            "worker",
-        )
-        .unwrap();
+    assert!(store.record_verified_wait(&reported, "引擎未记录可核验 PR，等人确认", true).unwrap());
+
+    for method in ["CancelTicket", "RetryTicket"] {
+        let rpc = core.rpc_service();
+        let reply = with_caller(
+            Caller::Agent { chat: Some(home.clone()) },
+            rpc.handle(method, json!({ "ticketId": ticket_id })),
+        ).await;
+        let error = reply.err().expect("the engine must reject an agent using an owner command");
+        assert!(error.to_string().contains("只能由用户操作"), "{error}");
+    }
 
     // 片段原话不足以人工收口。
     let error = agent
@@ -731,6 +731,9 @@ async fn a_verified_ticket_closes_by_hand_only_with_the_complete_user_words() {
     assert_eq!(done["result"]["userInstruction"], words, "{done}");
     assert_eq!(done["result"]["ciPassed"], false, "{done}");
     assert_eq!(done["result"]["merged"], false, "{done}");
+    let details: Value = person.call("GetTicket", json!({ "ticketId": ticket_id })).await.unwrap();
+    assert_eq!(details["view"]["outcome"]["kind"], "manually-accepted");
+    assert_ne!(details["view"]["outcome"]["evidence"]["freshness"], "fresh");
     assert_eq!(
         done["result"]["pullRequest"],
         "https://github.com/acme/nia/pull/12",

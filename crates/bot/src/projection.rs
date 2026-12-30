@@ -358,7 +358,7 @@ pub fn project(
     }
 
     // 2. Queued is todo.
-    if ticket.control_stage == ControlStage::Queued || ticket.worker_chat_id.is_none() {
+    if ticket.control_stage == ControlStage::Queued {
         let mut queued = ticket.clone();
         queued.status = TicketStatus::Todo;
         queued.control_stage = ControlStage::Queued;
@@ -386,6 +386,11 @@ pub fn project(
 
     // 3/4/5/6: open.
     let Some(fact) = session else {
+        if ticket.status == TicketStatus::Waiting
+            && let Some(need) = ticket.need.as_ref()
+        {
+            return policy_wait(ticket, need.clone());
+        }
         // Rule 6: a session we cannot see is not "running".
         let need = Need {
             kind: NeedKind::Unblock,
@@ -466,6 +471,16 @@ pub fn project(
             ticket: running,
             outcome: None,
         };
+    }
+
+    if ticket.status == TicketStatus::Waiting
+        && let Some(need) = ticket.need.as_ref().filter(|need| {
+            need.source == NeedSource::Policy && !need.note.trim().is_empty()
+        })
+    {
+        let mut view = policy_wait(ticket, need.clone());
+        view.worker = worker;
+        return view;
     }
 
     // Idle / errored / ended.
@@ -646,6 +661,23 @@ mod tests {
         let view = project(&t, Some(&fact), None);
         assert_eq!(view.status, TicketStatus::Waiting);
         assert_eq!(view.need.unwrap().kind, NeedKind::Approval);
+    }
+
+    #[test]
+    fn an_idle_worker_with_an_old_result_does_not_clear_a_policy_wait() {
+        let mut waiting = ticket();
+        waiting.status = TicketStatus::Waiting;
+        waiting.result = Some(result("old turn reported completion"));
+        let gate = Need {
+            kind: NeedKind::Input,
+            source: NeedSource::Policy,
+            note: "等人决定是否接受旧结果".into(),
+            ..Default::default()
+        };
+        waiting.need = Some(gate.clone());
+        let view = project(&waiting, Some(&idle()), None);
+        assert_eq!(view.status, TicketStatus::Waiting);
+        assert_eq!(view.need, Some(gate));
     }
 
     #[test]

@@ -374,7 +374,7 @@ pub fn update_ticket(
             &instruction,
         )?;
         let mut updated = store
-            .complete_ticket(&ticket.id, &manual, "bot")
+            .complete_manual_verified(&ticket, &manual)
             .map_err(|error| error.to_string())?;
         if text_change {
             updated = store
@@ -434,7 +434,7 @@ pub fn update_ticket(
                 None
             };
             updated = store
-                .set_ticket_status(&updated.id, status, need, actor_name)
+                .set_current_ticket_status(&updated, status, need, actor_name)
                 .map_err(|error| error.to_string())?;
             if let Some(result) = result {
                 updated = store
@@ -504,17 +504,32 @@ pub fn cancel_ticket(
             ticket.status.as_str()
         ));
     }
-    let updated = deps
-        .bot
-        .store()
-        .set_ticket_status(&ticket.id, TicketStatus::Cancelled, None, "bot")
+    let updated = cancel_current_ticket(deps, &ticket, "bot")
         .map_err(|error| error.to_string())?;
-    if super::verified::enabled(&ticket) && let Some(chat_id) = ticket.worker_chat_id {
+    if let Some(chat_id) = updated.worker_chat_id.clone().filter(|chat| !chat.trim().is_empty()) {
         let deps = deps.clone();
         tokio::spawn(async move { let _ = deps.sessions.interrupt(&chat_id).await; });
     }
     deps.bot.notify();
     Ok(updated)
+}
+
+pub(crate) fn cancel_current_ticket(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    actor: &str,
+) -> Result<Ticket, nia_bot::store::StoreError> {
+    let store = deps.bot.store();
+    if super::verified::enabled(ticket) {
+        store.control_outcome(
+            &ticket.id,
+            ticket.goal_revision,
+            ticket.control_revision,
+            nia_proto::bot::OutcomeControl::Cancel,
+        )
+    } else {
+        store.set_current_ticket_status(ticket, TicketStatus::Cancelled, None, actor)
+    }
 }
 
 /// Address a steer message from the Bot's home chat, the way `send_message`
@@ -570,15 +585,17 @@ pub fn steer_ticket(
         instruction
     };
     let ticket = ticket_of(deps, bot, ticket_id)?;
+    if ticket.status.is_closed() {
+        return Err("这张工单已经结束，不能再向原 worker 发指令；需要继续请新开一张工单。".into());
+    }
+    if deps.bot.store().unresolved_outcome_action(ticket_id).map_err(|error| error.to_string())?.is_some() {
+        return Err("先核对上一条自动指令的结果，再给 worker 发新指令。".into());
+    }
     if super::verified::enabled(&ticket)
         && (ticket.status.is_closed() || ticket.paused || !(actor.is_owner() || actor.has_user_words()))
     {
         return Err("这张核验型工单不能自动恢复；暂停后请明确重试，关闭后请新开任务。".into());
     }
-    // Steering is allowed in any state: a waiting ticket (including one
-    // waiting for review), a finished one being reopened, even a queued one
-    // that already has a worker chat. Only a ticket that never started a
-    // worker has nowhere to send the message.
     let chat_id = ticket
         .worker_chat_id
         .clone()
@@ -592,7 +609,8 @@ pub fn steer_ticket(
     // 才会显示为「来自 Bot」的消息，而不是一条没有来源的用户气泡。
     let text = steer_message_for_worker(deps, bot, &chat_id, &text);
     deps.doc_host
-        .queue_command(
+        .queue_ticket_control(
+            &ticket,
             &chat_id,
             SessionCommandPayload::Steer {
                 prompt: text,
@@ -609,11 +627,11 @@ pub fn steer_ticket(
         .ticket(&ticket.id)
         .map_err(|error| error.to_string())?
         .unwrap_or(ticket);
-    if ticket.status != TicketStatus::Running {
+    if ticket.status != TicketStatus::Running && !super::verified::enabled(&ticket) {
         ticket = deps
             .bot
             .store()
-            .set_ticket_status(&ticket.id, TicketStatus::Running, None, "bot")
+            .set_current_ticket_status(&ticket, TicketStatus::Running, None, "bot")
             .map_err(|error| error.to_string())?;
     }
     deps.bot.notify();
@@ -630,6 +648,12 @@ pub fn answer_ticket(
 ) -> Result<AnswerReceipt, String> {
     actor.verified_quote(quote)?;
     let ticket = ticket_of(deps, bot, ticket_id)?;
+    if ticket.status.is_closed() || ticket.paused || ticket.archived {
+        return Err("这张工单不再接受转发回答，请先核对它的当前状态。".into());
+    }
+    if deps.bot.store().unresolved_outcome_action(ticket_id).map_err(|error| error.to_string())?.is_some() {
+        return Err("先核对上一条自动指令的结果，再给 worker 转发回答。".into());
+    }
     let chat_id = ticket
         .worker_chat_id
         .clone()
@@ -667,7 +691,8 @@ pub fn answer_ticket(
     }
     let question_id = question.id.clone();
     deps.doc_host
-        .queue_command(
+        .queue_ticket_control(
+            &ticket,
             &chat_id,
             SessionCommandPayload::RespondInput {
                 request_id: request_id.clone(),

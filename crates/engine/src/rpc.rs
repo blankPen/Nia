@@ -5356,11 +5356,24 @@ impl RpcService for EngineRpc {
                 let delivery = store
                     .delivery_record(&ticket_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let unresolved_action = if view.outcome.is_some() {
+                    store.unresolved_outcome_action(&ticket_id)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?
+                        .map(|(attempt_key, delivered)| serde_json::json!({
+                            "attemptKey": attempt_key,
+                            "delivered": delivered,
+                            "canResolve": !crate::bot::binder::worker_is_active(&deps, &stored)
+                                && matches!(store.live_dispatch(&ticket_id), Ok(None)),
+                        }))
+                } else {
+                    None
+                };
                 RpcReply::value(&serde_json::json!({
                     "ticket": ticket,
                     "view": view,
                     "events": events,
                     "delivery": delivery,
+                    "unresolvedAction": unresolved_action,
                 }))
             }
             methods::CREATE_TICKET => {
@@ -5642,8 +5655,8 @@ impl RpcService for EngineRpc {
                 }
                 if ticket.completion_policy == nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest {
                     if requested_status == Some("cancelled") {
-                        let cancelled = store.set_ticket_status(
-                            &ticket_id, nia_proto::bot::TicketStatus::Cancelled, None, "bot",
+                        let cancelled = crate::bot::service::cancel_current_ticket(
+                            &deps, &ticket, "bot",
                         ).map_err(|error| RpcError::Failed(error.to_string()))?;
                         if let Some(chat) = cancelled.worker_chat_id.as_deref() {
                             let _ = deps.sessions.interrupt(chat).await;
@@ -5701,7 +5714,7 @@ impl RpcService for EngineRpc {
                         )
                         .map_err(RpcError::Failed)?;
                         let completed = store
-                            .complete_ticket(&ticket_id, &manual, "bot")
+                            .complete_manual_verified(&ticket, &manual)
                             .map_err(|error| RpcError::Failed(error.to_string()))?;
                         deps.bot.notify();
                         return RpcReply::value(&serde_json::json!(completed));
@@ -5752,8 +5765,8 @@ impl RpcService for EngineRpc {
                                         review_pending: false,
                                     };
                                     store
-                                        .apply_projection(
-                                            &ticket_id,
+                                        .apply_current_projection(
+                                            &ticket,
                                             &projection,
                                             None,
                                             actor,
@@ -5780,8 +5793,8 @@ impl RpcService for EngineRpc {
                                 review_pending: false,
                             };
                             ticket = store
-                                .apply_projection(
-                                    &ticket_id,
+                                .apply_current_projection(
+                                    &ticket,
                                     &projection,
                                     None,
                                     actor,
@@ -5808,8 +5821,8 @@ impl RpcService for EngineRpc {
                                 review_pending: false,
                             };
                             ticket = store
-                                .apply_projection(
-                                    &ticket_id,
+                                .apply_current_projection(
+                                    &ticket,
                                     &projection,
                                     None,
                                     actor,
@@ -6564,6 +6577,96 @@ impl RpcService for EngineRpc {
                 }
                 RpcReply::value(&serde_json::json!({ "changed": changed }))
             }
+            methods::LIST_BOT_SKILLS => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let store = deps.bot.store();
+                let candidates = store.skill_candidates(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let revisions = store.active_skill_revisions(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "candidates": candidates, "revisions": revisions }))
+            }
+            methods::PROPOSE_BOT_SKILL => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                deps.bot.store().bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                let evidence: Vec<String> = params.get("evidence")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|items| items.iter().filter_map(serde_json::Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
+                let candidate = nia_bot::skill::SkillCandidate {
+                    id: params.get("id").and_then(serde_json::Value::as_str)
+                        .map(str::to_string).unwrap_or_else(|| nia_bot::new_ulid()),
+                    bot_id: bot_id.clone(),
+                    name: bot_str(&params, "name")?,
+                    text: bot_str(&params, "text")?,
+                    evidence,
+                    source_ticket: params.get("sourceTicket").and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                    review: nia_bot::skill::SkillReview::Pending,
+                    created_at: chrono::Utc::now(),
+                };
+                let added = deps.bot.store().add_skill_candidate(&candidate)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "candidate": candidate, "added": added }))
+            }
+            methods::REVIEW_BOT_SKILL => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let candidate_id = bot_str(&params, "candidateId")?;
+                let candidate = deps.bot.store().skill_candidate(&candidate_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed("skill candidate not found".into()))?;
+                if candidate.bot_id != bot_id {
+                    return Err(RpcError::Failed("skill candidate does not belong to Bot".into()));
+                }
+                if bot_str(&params, "review")? != "accepted" {
+                    let changed = deps.bot.store().reject_skill_candidate(&candidate_id)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    return RpcReply::value(&serde_json::json!({ "changed": changed }));
+                }
+                let revision = deps.bot.store().accept_skill_candidate(&candidate_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "changed": revision.is_some(), "revision": revision }))
+            }
+            methods::ROLLBACK_BOT_SKILL => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let name = bot_str(&params, "name")?;
+                let to_revision = params
+                    .get("toRevision")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| RpcError::Failed("missing toRevision".into()))?
+                    as u32;
+                let revision = deps.bot.store()
+                    .rollback_skill_revision(&bot_id, &name, to_revision)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "changed": revision.is_some(),
+                    "revision": revision,
+                }))
+            }
+            methods::RETIRE_BOT_SKILL => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let name = bot_str(&params, "name")?;
+                let retired = params
+                    .get("retired")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let changed = deps.bot.store()
+                    .set_skill_retired(&bot_id, &name, retired)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "changed": changed, "retired": retired }))
+            }
             methods::ROTATE_BOT_HOME_CHAT => {
                 let deps = self.bot_deps()?;
                 let bot_id = bot_str(&params, "botId")?;
@@ -6600,8 +6703,12 @@ impl RpcService for EngineRpc {
                     .get("archived")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(true);
+                let current = store
+                    .ticket(&ticket_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such ticket: {ticket_id}")))?;
                 let ticket = store
-                    .set_ticket_archived(&ticket_id, archived)
+                    .set_ticket_archived(&current, archived)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!(ticket))
@@ -6665,7 +6772,7 @@ impl RpcService for EngineRpc {
                     if status != nia_proto::bot::TicketStatus::Cancelled {
                         return Err(RpcError::Failed("Use Retry or Cancel; only verified delivery can close this ticket as done".into()));
                     }
-                    let ticket = store.set_ticket_status(&ticket_id, status, None, "owner")
+                    let ticket = crate::bot::service::cancel_current_ticket(&deps, &current, "owner")
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                     if let Some(chat) = current.worker_chat_id.as_deref() {
                         let _ = deps.sessions.interrupt(chat).await;
@@ -6776,8 +6883,8 @@ impl RpcService for EngineRpc {
                 let deps = self.bot_deps()?;
                 let ticket_id = bot_str(&params, "ticketId")?;
                 self.bot_scope_for_ticket(&ticket_id)?;
-                if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
-                    return Err(RpcError::Failed("outcome controls need the person, not an agent".into()));
+                if !matches!(nia_rpc::caller(), nia_rpc::Caller::Local) {
+                    return Err(RpcError::Failed("outcome controls need the local owner".into()));
                 }
                 use nia_proto::bot::OutcomeControl;
                 let command = params.get("command").cloned().unwrap_or_default();
@@ -6792,15 +6899,29 @@ impl RpcService for EngineRpc {
                         done_means: command.get("doneMeans").and_then(serde_json::Value::as_str)
                             .unwrap_or_default().to_string(),
                     },
+                    Some("resolve-action") => OutcomeControl::ResolveAction {
+                        attempt_key: command.get("attemptKey").and_then(serde_json::Value::as_str)
+                            .unwrap_or_default().to_string(),
+                        note: command.get("note").and_then(serde_json::Value::as_str)
+                            .unwrap_or_default().to_string(),
+                    },
                     _ => return Err(RpcError::Failed("unknown outcome control".into())),
                 };
+                if matches!(command, OutcomeControl::Reopen | OutcomeControl::AmendGoal { .. }
+                    | OutcomeControl::Resume | OutcomeControl::ResolveAction { .. })
+                    && let Some(current) = deps.bot.store().ticket(&ticket_id)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?
+                    && crate::bot::binder::worker_is_active(&deps, &current)
+                {
+                    return Err(RpcError::Failed("先等原 worker 停稳，再继续这项操作".into()));
+                }
                 let ticket = deps.bot.store().control_outcome(
                     &ticket_id,
                     params.get("goalRevision").and_then(serde_json::Value::as_u64).unwrap_or(u64::MAX),
                     params.get("controlRevision").and_then(serde_json::Value::as_u64).unwrap_or(u64::MAX),
                     command.clone(),
                 ).map_err(|error| RpcError::Failed(error.to_string()))?;
-                if matches!(command, OutcomeControl::Cancel)
+                if matches!(command, OutcomeControl::Cancel | OutcomeControl::Pause)
                     && let Some(chat) = ticket.worker_chat_id.as_deref() {
                     let _ = deps.sessions.interrupt(chat).await;
                 }
@@ -6812,12 +6933,16 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!(ticket))
             }
             methods::CANCEL_TICKET | methods::RETRY_TICKET => {
-                use nia_bot::projection::TicketProjection;
-                use nia_proto::bot::{ControlStage, TicketStatus};
+                use nia_proto::bot::TicketStatus;
                 let deps = self.bot_deps()?;
                 let store = deps.bot.store();
                 let ticket_id = bot_str(&params, "ticketId")?;
                 self.bot_scope_for_ticket(&ticket_id)?;
+                if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed(
+                        "取消和重试按钮只能由用户操作；Bot 取消时须带本轮完整用户原话。".into(),
+                    ));
+                }
                 let current = store
                     .ticket(&ticket_id)
                     .map_err(|error| RpcError::Failed(error.to_string()))?
@@ -6829,15 +6954,7 @@ impl RpcService for EngineRpc {
                     .filter(|chat| !chat.is_empty())
                     .map(str::to_owned);
                 let ticket = if method == methods::CANCEL_TICKET {
-                    let projection = TicketProjection {
-                        status: TicketStatus::Cancelled,
-                        control_stage: ControlStage::Closed,
-                        need: None,
-                        paused: false,
-                        review_pending: false,
-                    };
-                    let ticket = store
-                        .apply_projection(&ticket_id, &projection, None, "owner", "cancel")
+                    let ticket = crate::bot::service::cancel_current_ticket(&deps, &current, "owner")
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                     if ticket.status == TicketStatus::Cancelled
                         && let Some(chat) = worker_chat.as_deref()
@@ -6853,6 +6970,9 @@ impl RpcService for EngineRpc {
                     }
                     if let Some(chat) = worker_chat.as_deref() {
                         if crate::bot::binder::worker_is_active(&deps, &current) {
+                            if current.completion_policy == nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest {
+                                return Err(RpcError::Failed("先暂停并等原 worker 停稳，再重试。".into()));
+                            }
                             let _ = deps.sessions.interrupt(chat).await;
                         }
                     }
@@ -6860,17 +6980,8 @@ impl RpcService for EngineRpc {
                     // stop / exhausted attempts) and requeues it; the worker
                     // session and worktree are kept so the dispatcher can
                     // continue in the same place.
-                    let _ = store.set_ticket_attempt(&ticket_id, 0);
-                    let projection = TicketProjection {
-                        status: TicketStatus::Todo,
-                        control_stage: ControlStage::Queued,
-                        need: None,
-                        paused: false,
-                        review_pending: false,
-                    };
-                    let ticket = store
-                        .apply_projection(&ticket_id, &projection, None, "owner", "retry")
-                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    let ticket = store.retry_current_ticket(&current)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
                     let deps_for_tick = deps.clone();
                     tokio::spawn(async move {
                         crate::bot::scheduler::dispatch_queued(&deps_for_tick).await;
