@@ -114,6 +114,14 @@ pub fn worker_is_active(deps: &BotDeps, ticket: &Ticket) -> bool {
     else {
         return false;
     };
+    worker_chat_is_active(deps, chat_id)
+}
+
+/// Whether the session behind `chat_id` still has work in flight.
+///
+/// The same liveness test as [`worker_is_active`], for callers that only
+/// have the chat id (lease recovery holding a `DispatchLease`).
+pub fn worker_chat_is_active(deps: &BotDeps, chat_id: &str) -> bool {
     deps.sessions.turn_in_flight(chat_id)
         || deps.sessions.session_status(chat_id).is_some_and(|session| {
             matches!(

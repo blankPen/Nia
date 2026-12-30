@@ -39,8 +39,15 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
 
     // Attempts nobody is holding any more are recovered before anything new
     // starts: a ticket whose worker never existed goes back to the queue,
-    // and one whose worker may still be running waits for a person.
-    crate::bot::lease::recover_stale(store, deps.bot.owner());
+    // and one whose worker may still be running waits for a person. A lease
+    // whose session is still alive is renewed instead of recovered: the
+    // watcher may only have fallen behind its journal.
+    crate::bot::lease::recover_stale_while(store, deps.bot.owner(), |lease| {
+        lease
+            .worker_chat_id
+            .as_deref()
+            .is_some_and(|chat_id| crate::bot::binder::worker_chat_is_active(deps, chat_id))
+    });
 
     let bots = match store.bots() {
         Ok(bots) => bots,
