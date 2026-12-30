@@ -123,8 +123,9 @@ export type Message = {
 	to_mark: Mark.Name?,
 	-- A person's that another chat sent: which, and its title when it was sent.
 	sender: { chat: string, title: string }?,
-	-- A ticket notice marker's ticket: which ticket and what happened.
-	ticket: { kind: string, id: string, title: string, detail: string? }?,
+	-- A ticket notice marker's ticket: which ticket and what happened
+	-- (`at`: when a heartbeat was triggered, for its quiet tip).
+	ticket: { kind: string, id: string, title: string, detail: string?, at: string? }?,
 }
 
 export type Props = {
@@ -491,20 +492,28 @@ local function ticket_notice(m: Message, max_w: number): Node
 	local kind = t.kind or "receipt"
 	local tone = if kind == "waiting" or kind == "blocked" or kind == "needs_decision"
 		then "warning"
-		elseif kind == "failure" then "danger"
+		elseif kind == "failure" or kind == "exception" or kind == "warning" then "danger"
 		elseif kind == "verified" then "success"
-		elseif kind == "progress" then "neutral"
+		elseif kind == "progress" or kind == "delivery" or kind == "task" then "neutral"
 		else "info"
 	local key = if kind == "waiting"
 		then "ds.transcript.ticket_waiting"
 		elseif kind == "blocked" then "ds.transcript.ticket_blocked"
 		elseif kind == "failure" then "ds.transcript.ticket_failure"
+		elseif kind == "exception" then "ds.transcript.ticket_exception"
+		elseif kind == "delivery" then "ds.transcript.ticket_delivery"
+		elseif kind == "task" then "ds.transcript.ticket_task"
+		elseif kind == "warning" then "ds.transcript.ticket_warning"
+		elseif kind == "heartbeat" then "ds.transcript.ticket_heartbeat"
+		elseif kind == "notice" then "ds.transcript.ticket_notice"
 		elseif kind == "progress" then "ds.transcript.ticket_progress"
 		elseif kind == "verified" then "ds.transcript.ticket_verified"
 		elseif kind == "needs_decision" then "ds.transcript.ticket_needs_decision"
 		else "ds.transcript.ticket_receipt"
 	local heading = t.id or ""
-	if t.title and t.title ~= "" then
+	if kind == "heartbeat" and t.at and t.at ~= "" then
+		heading = locale.s("ds.transcript.ticket_heartbeat_at", { at = t.at })
+	elseif t.title and t.title ~= "" then
 		heading = if heading ~= "" then `{heading} · {t.title}` else t.title
 	end
 	return ui.row {

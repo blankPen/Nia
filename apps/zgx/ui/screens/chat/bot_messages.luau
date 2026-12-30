@@ -24,14 +24,24 @@ local PREFIXES = {
 	{ prefix = "[Issue 等待]", kind = "waiting" },
 	{ prefix = "[Issue 卡住]", kind = "blocked" },
 	{ prefix = "[Issue 失败]", kind = "failure" },
+	{ prefix = "[Issue 异常]", kind = "exception" },
+	{ prefix = "[Issue 交付]", kind = "delivery" },
+	{ prefix = "[工单等待]", kind = "waiting" },
+	{ prefix = "[工单进展]", kind = "progress" },
+	{ prefix = "[后台任务回报]", kind = "task" },
 	{ prefix = "[交付已核验]", kind = "verified" },
 	{ prefix = "[交付需要确认]", kind = "needs_decision" },
 	{ prefix = "[工单需要确认]", kind = "needs_decision" },
+	{ prefix = "[Channel 投递失败]", kind = "warning" },
+	{ prefix = "[心跳]", kind = "heartbeat" },
+	-- Context rotation handover packet: model context, not a person's words.
+	{ prefix = "[换脑]", kind = "internal" },
 }
 
 -- Notice kinds the person is not shown at all (no marker, no placeholder).
 local HIDDEN_KINDS = {
 	receipt = true,
+	internal = true,
 }
 
 local function trim(text: string): string
@@ -57,6 +67,37 @@ local function parse_notice(text: any): any?
 	end
 	local first, body = string.match(rest, "^([^\n]*)\n?(.*)$")
 	first = trim(first or "")
+	body = body or ""
+	if kind == "heartbeat" then
+		-- `[心跳] {bot}\n触发时间：{at}\n{summary}\n建议：\n- ...`
+		-- Older rows had no trigger time line.
+		local at = nil
+		local summary = {}
+		for line in string.gmatch(body, "[^\n]+") do
+			local l = trim(line)
+			local hit = string.match(l, "^触发时间：(.*)$")
+			if hit then
+				at = trim(hit)
+			elseif l ~= "" and not string.match(l, "^建议：") and not string.match(l, "^%- ") then
+				table.insert(summary, l)
+			end
+		end
+		local text_summary = trim(table.concat(summary, " "))
+		return {
+			kind = "heartbeat",
+			id = first,
+			title = "",
+			detail = if text_summary ~= "" then text_summary else nil,
+			at = at,
+		}
+	end
+	if kind == "warning" then
+		local line = if first ~= "" then first else trim(body)
+		if line == "" then
+			return nil
+		end
+		return { kind = kind, id = "", title = line, detail = nil }
+	end
 	local at = string.find(first, " · ", 1, true)
 	local id, title
 	if at then
@@ -70,15 +111,35 @@ local function parse_notice(text: any): any?
 		return nil
 	end
 	local detail = nil
-	for line in string.gmatch(body or "", "[^\n]+") do
-		local hit = string.match(trim(line), "^简述：(.*)$")
-			or string.match(trim(line), "^原因：(.*)$")
-			or string.match(trim(line), "^Issue 没能开工：(.*)$")
-			or string.match(trim(line), "^PR：(.*)$")
+	local fallback = nil
+	for line in string.gmatch(body, "[^\n]+") do
+		local l = trim(line)
+		local hit = string.match(l, "^简述：(.*)$")
+			or string.match(l, "^原因：(.*)$")
+			or string.match(l, "^Issue 没能开工：(.*)$")
+			or string.match(l, "^PR：(.+)$")
+			or string.match(l, "^PR [^：]+：(.*)$")
+			or string.match(l, "^正在执行：(.*)$")
 		if hit then
 			detail = trim(hit)
 			break
 		end
+		if fallback == nil and l ~= ""
+			and not string.match(l, "^worker 会话")
+			and not string.match(l, "^完整证据见")
+			and not string.match(l, "^Issue 状态变化")
+			and not string.match(l, "^Issue 有新的回执")
+			and not string.match(l, "^进展与最终结论")
+			and not string.match(l, "^请在 Bot")
+			and not string.match(l, "^Bot 会按")
+			and not string.match(l, "^已在 Issue")
+			and not string.match(l, "^后台任务")
+		then
+			fallback = l
+		end
+	end
+	if detail == nil then
+		detail = fallback
 	end
 	return { kind = kind, id = id, title = title, detail = detail }
 end
@@ -95,17 +156,51 @@ function M.is_hidden_queue_row(item: any): boolean
 	end
 	local id = item.id
 	return type(id) == "string"
-		and string.match(id, "^bot%-notice%-") ~= nil
+		and (string.match(id, "^bot%-notice%-") ~= nil or string.match(id, "^bot%-heartbeat%-") ~= nil)
 		and parse_notice(item.text) ~= nil
 end
 
+local function is_notice_id(id: any): boolean
+	return type(id) == "string"
+		and (string.match(id, "^bot%-notice%-") ~= nil or string.match(id, "^bot%-heartbeat%-") ~= nil)
+end
+
 local function copy_without_worker_parts(message: any): any?
+	-- Heartbeat prompt rows (`bot-heartbeat-*`) are engine instructions for
+	-- the model. New heartbeat turns run in their own session, and old rows
+	-- already in the history are skipped here, never shown as the person's.
+	if type(message.id) == "string" and string.match(message.id, "^bot%-heartbeat%-") ~= nil then
+		return nil
+	end
+	if type(message.text) == "string"
+		and (string.find(message.text, "这是 Bot 的定时巡检", 1, true) ~= nil
+			or string.find(message.text, "我刚刚建好你", 1, true) ~= nil)
+	then
+		return nil
+	end
 	local notice = parse_notice(message.text)
 	if notice then
 		if HIDDEN_KINDS[notice.kind] then
 			return nil
 		end
 		return { id = message.id, role = "ticket", text = "", ticket = notice }
+	end
+	if is_notice_id(message.id) then
+		-- Any other engine notice (model switch, channel delivery warning…)
+		-- is never drawn as a message the person wrote; keep it as a quiet tip.
+		local text = trim(type(message.text) == "string" and message.text or "")
+		if text == "" then
+			return nil
+		end
+		local first, rest = string.match(text, "^([^\n]*)\n?(.*)$")
+		first = trim(first or "")
+		rest = trim(rest or "")
+		return {
+			id = message.id,
+			role = "ticket",
+			text = "",
+			ticket = { kind = "notice", id = "", title = first, detail = if rest ~= "" then rest else nil },
+		}
 	end
 	if message.role == "user" then
 		return message
