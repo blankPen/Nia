@@ -349,28 +349,21 @@ async fn a_person_moves_a_ticket_by_hand_through_rpc_and_it_persists() {
         .await
         .unwrap();
     let ticket_id = ticket["id"].as_str().unwrap().to_owned();
-    // Put it in the worker's hands without a worker, then wait on a person.
     for status in ["running", "waiting"] {
-        if status == "waiting" {
-            rpc.call(
-                "UpdateTicket",
-                json!({
-                    "ticketId": ticket_id,
-                    "status": "waiting",
-                    "need": { "kind": "input", "note": "which one?", "question": "A or B?" },
-                }),
-            )
-            .await
-            .unwrap();
-        } else {
-            rpc.call(
-                "UpdateTicket",
-                json!({ "ticketId": ticket_id, "status": "running" }),
-            )
-            .await
-            .unwrap();
-        }
+        let error = rpc.call("UpdateTicket", json!({ "ticketId": ticket_id, "status": status }))
+            .await.unwrap_err();
+        assert!(error.to_string().contains("工单投影"), "{error}");
     }
+    let store = core.bot.store();
+    let queued = store.ticket(&ticket_id).unwrap().unwrap();
+    let running = store.set_current_ticket_status(&queued, nia_bot::TicketStatus::Running, None, "worker")
+        .unwrap();
+    store.set_current_ticket_status(&running, nia_bot::TicketStatus::Waiting, Some(nia_proto::bot::Need {
+        kind: nia_proto::bot::NeedKind::Input,
+        note: "which one?".into(),
+        question: Some("A or B?".into()),
+        ..Default::default()
+    }), "worker").unwrap();
 
     // A person cancels a waiting ticket by hand.
     let cancelled: Value = rpc

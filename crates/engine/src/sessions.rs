@@ -3111,6 +3111,13 @@ impl SessionsEngine {
             let request = prompt
                 .as_ref()
                 .and_then(|(_, text)| self.revival_request(&chat_id, text));
+            let automatic_worker_turn = prompt.as_ref().is_some_and(|(message_id, _)| {
+                message_id.starts_with(crate::bot::frontdesk::OUTCOME_WAKE)
+                    || message_id.starts_with(crate::bot::frontdesk::WORKER_PACKET)
+            });
+            let attached_worker = lock(&self.inner.bot_host).as_ref().is_some_and(|host| {
+                !matches!(host.store().ticket_for_worker_chat(&chat_id), Ok(None))
+            });
             if fresh && prompt.is_some() && request.is_none() {
                 tracing::warn!(chat = %chat_id, "auto-resume skipped: no run config");
             }
@@ -3121,6 +3128,8 @@ impl SessionsEngine {
                 Some((_, harness_id))
                     if fresh
                         && !stopped
+                        && !automatic_worker_turn
+                        && !attached_worker
                         && !(crashed && tail.finished)
                         && prompt
                             .as_ref()

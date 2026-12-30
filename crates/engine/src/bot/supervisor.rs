@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::collections::HashMap;
 use chrono::{Duration as ChronoDuration, Utc};
 use futures::StreamExt;
+use nia_proto::bot::TicketStatus;
 use std::hash::{Hash, Hasher};
 
 use tokio_util::sync::CancellationToken;
@@ -70,11 +71,13 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
     // Recover and reconcile before accepting the next scheduler pass.
     // This is the restart boundary that prevents duplicate workers.
     super::lease::recover_stale(deps.bot.store(), deps.bot.owner());
+    recover_outcome_receipts(&deps);
     super::reconcile::reconcile(&deps);
     restore_watchers(&deps);
     super::tasks::restore_watchers(&deps);
     ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
     scheduler::dispatch_queued(&deps).await;
+    super::reporter::flush_task_notices(&deps).await;
     super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
     let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
     let mut tickets_changed = deps.bot.watch_tickets();
@@ -111,6 +114,7 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
                 super::heartbeat::maybe_run(&deps).await;
                 ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
                 super::verified::flush_notices(&deps).await;
+                super::reporter::flush_task_notices(&deps).await;
                 super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
             }
         }
@@ -121,6 +125,16 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
     for (_, watcher) in delivery_watchers {
         watcher.abort();
         let _ = watcher.await;
+    }
+}
+
+pub(super) fn recover_outcome_receipts(deps: &BotDeps) {
+    let Ok(pending) = deps.bot.store().pending_outcome_receipts() else { return; };
+    for (attempt_key, chat_id, message_id) in pending {
+        let recorded = deps.doc_host.outcome_wake_recorded(&chat_id, &message_id).unwrap_or(false);
+        if recorded && deps.bot.store().confirm_outcome_receipt(&attempt_key).unwrap_or(false) {
+            tracing::info!(target: "nia::bot", %attempt_key, "outcome action wake is in the transcript; follow it instead of resending");
+        }
     }
 }
 
@@ -263,15 +277,20 @@ async fn monitor_workers(
     let now = Utc::now();
     let Ok(dispatches) = deps.bot.store().live_dispatches() else { return; };
     for dispatch in dispatches {
-        if deps.bot.store().ticket(&dispatch.ticket_id).ok().flatten().as_ref()
-            .is_some_and(super::verified::enabled)
-        {
+        let Ok(Some(ticket)) = deps.bot.store().ticket(&dispatch.ticket_id) else { continue; };
+        if ticket.paused || ticket.archived || ticket.status != TicketStatus::Running {
             continue;
         }
         let Some(chat_id) = dispatch.worker_chat_id else { continue; };
-        let Some(last_activity) = deps.bot.store().worker_snapshot(&dispatch.ticket_id)
-            .ok().flatten().and_then(|snapshot| snapshot.last_activity_at) else { continue; };
+        let last_activity = deps.bot.store().worker_snapshot(&dispatch.ticket_id)
+            .ok().flatten().and_then(|snapshot| snapshot.last_activity_at)
+            .unwrap_or(ticket.updated_at)
+            .max(ticket.updated_at);
         if now.signed_duration_since(last_activity) < QUIET_NUDGE_AFTER {
+            continue;
+        }
+        if super::verified::enabled(&ticket) {
+            let _ = deps.bot.store().queue_quiet_worker_notice(&dispatch.attempt_key);
             continue;
         }
         if nudged_at.get(&chat_id).is_some_and(|at| now.signed_duration_since(*at) < QUIET_NUDGE_COOLDOWN) {

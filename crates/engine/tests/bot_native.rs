@@ -489,29 +489,30 @@ async fn verified_ticket_closes_by_manual_confirmation_with_full_user_words() {
         ticket.completion_policy,
         nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest
     );
-    store
-        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Running, None, "bot")
-        .unwrap();
-    store
-        .record_result(
-            "NIA-1",
+    let duration = std::time::Duration::from_secs(90);
+    let mut bot = fx.bot.clone();
+    bot.paused = false;
+    store.upsert_bot(&bot).unwrap();
+    let lease = store.claim_ticket(&ticket.id, "fixture", "engine", duration).unwrap().unwrap();
+    assert!(store.bind_dispatch_worker(&lease, "settled-worker", Some(&nia_proto::bot::WorktreeRef {
+        path: "/worktrees/settled-worker".into(),
+        branch: "nia/settled".into(),
+    }), duration).unwrap());
+    store.end_dispatch(&lease.attempt_key, nia_bot::DISPATCH_FINISHED).unwrap();
+    store.upsert_bot(&fx.bot).unwrap();
+    let running = store.ticket("NIA-1").unwrap().unwrap();
+    let reported = store
+        .record_resident_worker_result(
+            &running,
             &nia_proto::bot::TicketResult {
                 summary: "worker 交付了 PR".into(),
                 pull_request: Some("https://github.com/acme/nia/pull/12".into()),
                 ci_passed: true,
                 ..Default::default()
             },
-            "worker",
         )
         .unwrap();
-    let need = nia_proto::bot::Need {
-        kind: nia_proto::bot::NeedKind::Review,
-        note: "引擎未记录可核验 PR，等人确认".into(),
-        ..Default::default()
-    };
-    store
-        .set_ticket_status("NIA-1", nia_proto::bot::TicketStatus::Waiting, Some(need), "worker")
-        .unwrap();
+    assert!(store.record_verified_wait(&reported, "引擎未记录可核验 PR，等人确认", true).unwrap());
 
     // 无用户原话的回报轮次不能人工收口核验型工单。
     let model = Arc::new(ScriptedModel::new(vec![

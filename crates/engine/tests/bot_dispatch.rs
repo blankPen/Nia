@@ -183,7 +183,7 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
     let path = ticket["worktree"]["path"].as_str().expect("a worktree").to_owned();
     let branch = ticket["worktree"]["branch"].as_str().expect("a branch").to_owned();
     assert!(
-        path.starts_with(worktrees.to_string_lossy().as_ref()),
+        std::path::Path::new(&path).starts_with(worktrees.canonicalize().unwrap()),
         "the worktree is not the test's: {path}"
     );
     assert!(branch.starts_with("nia/NIA-"), "{branch}");
@@ -421,4 +421,64 @@ async fn a_ticket_that_cannot_be_dispatched_waits_and_tells_the_main_chat_why() 
             && heard.contains("no-such-branch"),
         "the main chat was not told why {ticket_id} is stuck: {heard}"
     );
+}
+
+#[tokio::test]
+async fn a_full_bot_leaves_the_next_ticket_queued_without_counting_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    let bot_id = repo_bot(&core, dir.path(), repo.path()).await;
+    let mut bot = core.bot.store().bot(&bot_id).unwrap().unwrap();
+    bot.policy.max_concurrent_tickets = 1;
+    core.bot.store().upsert_bot(&bot).unwrap();
+    let first = ledger_ticket(&core, &bot_id, "main");
+    let second = ledger_ticket(&core, &bot_id, "main");
+    let started = nia_engine::bot::scheduler::dispatch_queued(&deps(&core)).await;
+    assert_eq!(started, vec![first.clone()]);
+    let queued = core.bot.store().ticket(&second).unwrap().unwrap();
+    assert_eq!(queued.status, nia_proto::bot::TicketStatus::Todo);
+    assert_eq!(queued.attempt, 0, "waiting for capacity is not a failed attempt");
+    assert_eq!(core.bot.store().dispatch_count(&second).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn an_accepted_skill_reaches_only_the_next_dispatch_packet() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    let bot_id = repo_bot(&core, dir.path(), repo.path()).await;
+    let candidate = nia_bot::skill::SkillCandidate {
+        id: "skill-1".into(),
+        bot_id: bot_id.clone(),
+        name: "check-before-push".into(),
+        text: "推送前先运行项目自己的检查命令，把失败日志和通过的检查名写进最终回复。".into(),
+        evidence: vec!["ticket:NIA-1".into()],
+        source_ticket: Some("NIA-1".into()),
+        review: nia_bot::skill::SkillReview::Pending,
+        created_at: chrono::Utc::now(),
+    };
+    assert!(core.bot.store().add_skill_candidate(&candidate).unwrap());
+    assert!(core.bot.store().accept_skill_candidate("skill-1").unwrap().is_some());
+    let ticket_id = ledger_ticket(&core, &bot_id, "main");
+    let started = nia_engine::bot::scheduler::dispatch_queued(&deps(&core)).await;
+    assert_eq!(started, vec![ticket_id.clone()]);
+    let ticket = core.bot.store().ticket(&ticket_id).unwrap().unwrap();
+    let chat = core.doc_host.open(ticket.worker_chat_id.as_deref().unwrap()).unwrap();
+    let mut packet = chat.doc().read_entries_shared().unwrap().iter()
+        .flat_map(|entry| entry.parts.iter())
+        .filter_map(|part| match part {
+            nia_doc::parts::MessagePart::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    for item in chat.doc().read_queue().unwrap_or_default() {
+        packet.push_str(&item.text);
+    }
+    assert!(packet.contains("check-before-push") && packet.contains("推送前先运行"), "{packet}");
+    assert!(packet.contains("revision 1"), "{packet}");
+    let events = core.bot.store().events(&ticket_id).unwrap();
+    let dispatched = events.iter().find(|event| event.kind == "dispatched").unwrap();
+    assert_eq!(dispatched.data["skills"][0]["name"], "check-before-push");
+    assert_eq!(dispatched.data["skills"][0]["revision"], 1);
 }

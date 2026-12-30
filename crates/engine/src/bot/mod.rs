@@ -26,6 +26,7 @@ pub mod lease;
 pub mod memory;
 pub mod model_sync;
 pub mod native;
+mod outcome_action;
 pub mod outbox;
 pub mod prompt;
 pub mod provider_sources;
@@ -37,6 +38,7 @@ pub mod service;
 pub mod skills;
 pub mod supervisor;
 pub mod tasks;
+mod triage;
 mod verified;
 pub mod watcher;
 pub mod worktrees;
@@ -62,6 +64,7 @@ pub struct BotHost {
     /// This engine's name for itself in the ledger. Dispatches are leased to
     /// it, so a lease held by another name belongs to an engine that is gone.
     owner: String,
+    triage_slot: Arc<tokio::sync::Semaphore>,
     /// The ledger as lists, for the three watch streams. Every mutation calls
     /// [`BotHost::notify`]; a watcher that missed a frame still reads the
     /// whole list next time, so a lost send only costs a refresh.
@@ -122,6 +125,7 @@ impl BotHost {
             root,
             avatar_dir,
             owner,
+            triage_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             bots,
             tickets,
             tasks,

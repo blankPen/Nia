@@ -327,22 +327,35 @@ fn compose_delivery_message(
 }
 
 
-/// Tell the Bot main chat (and bound Channels) that a background task ended.
-/// The main chat wakes with a short summary and fetches the full result with
-/// `bot_task_get`; the background task is not a ticket and never touches the
-/// ticket board.
+/// Display a result without starting another model turn or touching the board.
 pub fn report_task(deps: &BotDeps, task: &nia_proto::bot::BotTask) {
+    let cloned = deps.clone();
+    tokio::spawn(async move { flush_task_notices(&cloned).await; });
+    queue_task_channel_updates(deps, &task.bot_id, task, &compose_task_message(task));
+}
+
+pub(super) async fn flush_task_notices(deps: &BotDeps) {
     let store = deps.bot.store();
-    let Ok(Some(bot)) = store.bot(&task.bot_id) else {
-        return;
-    };
-    let message = compose_task_message(task);
-    if let Some(home_chat_id) = bot.home_chat_id.clone()
-        && let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message)
-    {
-        tracing::warn!(target: "nia::bot", task = %task.id, %error, "reporter: cannot reach main chat");
+    let Ok(notices) = store.due_task_notices() else { return; };
+    for (task, chat_id) in notices {
+        let delivered = match deps.workspace.chat(&chat_id) {
+            Ok(None) => Ok(()),
+            Ok(Some(chat)) if chat.device_id == deps.workspace.device_id() => {
+                let message_id = format!("bot-task-result-{}-{}", task.bot_id, task.id);
+                deps.doc_host.append_bot_delivery_notice(
+                    &chat_id, &message_id, &compose_task_message(&task),
+                ).await
+            }
+            Ok(Some(_)) => Ok(()),
+            Err(error) => Err(error.into()),
+        };
+        if let Err(error) = &delivered {
+            tracing::warn!(target: "nia::bot", task = %task.id, %error, "reporter: task notice will retry");
+        }
+        if let Err(error) = store.finish_task_notice(&task.id, delivered.is_err()) {
+            tracing::warn!(target: "nia::bot", task = %task.id, %error, "reporter: cannot settle task notice");
+        }
     }
-    queue_task_channel_updates(deps, &task.bot_id, task, &message);
 }
 
 fn queue_task_channel_updates(
@@ -811,7 +824,8 @@ pub async fn flush_verified_notices(deps: &BotDeps) {
                 }
             }
         }
-        if let Some((binding, target)) = verified_dm_target(store, &notice)
+        if !notice.channel_message.is_empty()
+            && let Some((binding, target)) = verified_dm_target(store, &notice)
             && store.current_verified_notice(id).ok().flatten().is_some()
         {
             let outbound = nia_bot::OutboundMessage {

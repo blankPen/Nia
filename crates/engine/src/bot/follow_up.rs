@@ -5,19 +5,17 @@
 //! bounded action, ask a person, or hand the remaining question to the
 //! read-only triage budget. The watcher owns fetching, claiming and sending.
 
-// The read-only triage budget and the protected-outcome guard are tested
-// policy contracts; this batch has no model runner or merge path to call them.
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use nia_bot::MAX_REPAIR_ATTEMPTS_PER_GOAL;
 use nia_proto::bot::{OutcomeAutomation, OutcomeGrant, Ticket};
 
 use crate::source_control::{CiClassification, DeliveryObservation};
 
-pub const MAX_REPAIR_ATTEMPTS_PER_GOAL: u32 = 2;
 pub const PROBE_INITIAL: Duration = Duration::from_secs(30);
 pub const PROBE_MAX: Duration = Duration::from_secs(10 * 60);
 pub const PROBE_RATE_LIMITED: Duration = Duration::from_secs(15 * 60);
@@ -43,6 +41,7 @@ pub enum Freshness {
 pub struct Observation {
     pub ticket_id: String,
     pub goal_revision: u64,
+    pub control_revision: u64,
     pub result_revision: u64,
     pub source: EvidenceSource,
     pub freshness: Freshness,
@@ -55,13 +54,13 @@ pub struct Observation {
 pub enum FollowUpAction {
     RepairConflicts,
     RepairChecks,
-    RerunChecks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FollowUpDecision {
     /// No action is needed (already satisfied, or another path owns it).
     Wait,
+    Complete { head: String, base: String },
     /// Read the same source again later; never turns into an action by itself.
     Verify,
     /// Ask the existing action service to propose this bounded action.
@@ -78,6 +77,7 @@ fn observation_matches(ticket: &Ticket, observation: &Observation) -> bool {
         && !ticket.archived
         && observation.ticket_id == ticket.id
         && observation.goal_revision == ticket.goal_revision
+        && observation.control_revision == ticket.control_revision
         && observation.result_revision == ticket.result_revision
 }
 
@@ -96,7 +96,7 @@ pub fn grant_allows(
     if grant.bot_id != ticket.bot_id
         || grant.space_id != ticket.project.space_id
         || grant.base_branch != ticket.project.base_branch
-        || grant.expires_at.is_some_and(|expires| expires <= now)
+        || grant.expires_at.is_none_or(|expires| expires <= now)
     {
         return false;
     }
@@ -110,13 +110,11 @@ pub fn grant_allows(
         (OutcomeAutomation::RepairConflicts, FollowUpAction::RepairConflicts) => true,
         (
             OutcomeAutomation::RepairChecks,
-            FollowUpAction::RepairChecks | FollowUpAction::RerunChecks,
+            FollowUpAction::RepairChecks,
         ) => true,
         (
             OutcomeAutomation::RepairBlockers,
-            FollowUpAction::RepairConflicts
-            | FollowUpAction::RepairChecks
-            | FollowUpAction::RerunChecks,
+            FollowUpAction::RepairConflicts | FollowUpAction::RepairChecks,
         ) => true,
         _ => false,
     }
@@ -132,8 +130,8 @@ pub fn protected_outcome_permitted(
     separate_grant && provider_condition_guarantee
 }
 
-/// The M5 table, with all inputs supplied. `prior_attempts` is the count for
-/// the same goal revision and fault class across head changes and restarts;
+/// The M5 table, with all inputs supplied. `prior_attempts` is the shared count
+/// for the same goal revision across fault classes, head changes and restarts;
 /// a new head alone never resets it. No I/O, model call or worker start here.
 pub fn decide(
     ticket: &Ticket,
@@ -156,21 +154,17 @@ pub fn decide(
     }
     if observation.source == EvidenceSource::Checks {
         return match observation.ci {
-            CiClassification::Passing => FollowUpDecision::Wait,
+            CiClassification::Passing => match observation.delivery.as_ref() {
+                Some(DeliveryObservation::Ready { head, base }) => {
+                    FollowUpDecision::Complete { head: head.clone(), base: base.clone() }
+                }
+                _ => FollowUpDecision::Verify,
+            },
             CiClassification::Pending => FollowUpDecision::Verify,
             CiClassification::StaleRevision => FollowUpDecision::Verify,
             CiClassification::Missing => FollowUpDecision::NeedDecision("项目必需检查缺失或未配置"),
-            CiClassification::InfrastructureFailure => {
-                if grant_allows(grant, ticket, repository, FollowUpAction::RerunChecks, now) {
-                    if prior_attempts < MAX_REPAIR_ATTEMPTS_PER_GOAL {
-                        FollowUpDecision::Propose(FollowUpAction::RerunChecks)
-                    } else {
-                        FollowUpDecision::NeedDecision("环境/偶发失败已达到自动重跑上限")
-                    }
-                } else {
-                    FollowUpDecision::NeedDecision("CI 被取消或超时；该项目未授权自动重跑检查")
-                }
-            }
+            CiClassification::InfrastructureFailure =>
+                FollowUpDecision::NeedDecision("检查被取消、超时或未能启动，请确认实际阻塞原因"),
             CiClassification::CodeFailure => {
                 if !grant_allows(grant, ticket, repository, FollowUpAction::RepairChecks, now) {
                     FollowUpDecision::NeedDecision(
@@ -186,7 +180,7 @@ pub fn decide(
         };
     }
     match observation.delivery.as_ref() {
-        Some(DeliveryObservation::Ready { .. }) => FollowUpDecision::Wait,
+        Some(DeliveryObservation::Ready { .. }) => FollowUpDecision::Verify,
         Some(DeliveryObservation::Conflict { .. }) => {
             if !grant_allows(
                 grant,
@@ -202,9 +196,9 @@ pub fn decide(
                 FollowUpDecision::Propose(FollowUpAction::RepairConflicts)
             }
         }
-        Some(DeliveryObservation::Waiting(note)) => FollowUpDecision::Triage(note),
+        Some(DeliveryObservation::Waiting(_)) => FollowUpDecision::Verify,
         Some(DeliveryObservation::Blocked(note)) => FollowUpDecision::NeedDecision(note),
-        None => FollowUpDecision::Triage("没有可用的 PR 观察"),
+        None => FollowUpDecision::Verify,
     }
 }
 
@@ -485,7 +479,7 @@ mod tests {
             base_branch: "main".into(),
             mode,
             revision: 1,
-            expires_at: None,
+            expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
         }
     }
 
@@ -493,6 +487,7 @@ mod tests {
         Observation {
             ticket_id: "NIA-1".into(),
             goal_revision: 2,
+            control_revision: ticket().control_revision,
             result_revision: 3,
             source: EvidenceSource::Checks,
             freshness: Freshness::Fresh,
@@ -540,7 +535,7 @@ mod tests {
             Some(&grant(OutcomeAutomation::RepairChecks)),
             &ticket,
             Some("ACME/NIA"),
-            FollowUpAction::RerunChecks,
+            FollowUpAction::RepairChecks,
             now
         ));
     }
@@ -592,6 +587,28 @@ mod tests {
             ),
             FollowUpDecision::Triage("CI 结果无法安全归类")
         );
+    }
+
+    #[test]
+    fn only_current_passing_checks_with_ready_evidence_can_complete() {
+        let ticket = ticket();
+        let now = Utc::now();
+        let mut reading = observation(CiClassification::Passing);
+        assert_eq!(decide(&ticket, &reading, 0, None, None, now), FollowUpDecision::Verify);
+        let (head, base) = ("a".repeat(40), "b".repeat(40));
+        reading.delivery = Some(DeliveryObservation::Ready { head: head.clone(), base: base.clone() });
+        assert_eq!(decide(&ticket, &reading, 0, None, None, now), FollowUpDecision::Complete { head, base });
+        reading.control_revision += 1;
+        assert_eq!(decide(&ticket, &reading, 0, None, None, now), FollowUpDecision::Wait);
+    }
+
+    #[test]
+    fn a_draft_or_other_pr_wait_does_not_start_triage() {
+        let ticket = ticket();
+        let mut reading = observation(CiClassification::Unknown);
+        reading.source = EvidenceSource::PullRequest;
+        reading.delivery = Some(DeliveryObservation::Waiting("草稿"));
+        assert_eq!(decide(&ticket, &reading, 0, None, None, Utc::now()), FollowUpDecision::Verify);
     }
 
     #[test]

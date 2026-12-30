@@ -1256,6 +1256,18 @@ pub fn model_for_bot(bot: &Bot, host: &BotHost) -> Result<Arc<dyn ChatModel>, St
     model_for_bot_with_callback(bot, host, None)
 }
 
+pub(super) fn pinned_model_for_bot(bot: &Bot, host: &BotHost) -> Option<Arc<dyn ChatModel>> {
+    let FrontDeskRuntime::Native { provider, model, base_url, credential, .. } =
+        bot.policy.runtime.frontdesk.as_ref()? else { return None; };
+    let model = model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let url = base_url.as_deref().map(str::trim).filter(|url| !url.is_empty());
+    let key = resolve_credential(host, credential.as_deref(), *provider);
+    build_provider_model(*provider, model, url, key).ok()
+}
+
 pub fn model_for_bot_with_callback(
     bot: &Bot,
     host: &BotHost,

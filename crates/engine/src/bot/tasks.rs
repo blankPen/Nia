@@ -5,8 +5,8 @@
 //! ordinary chat in a background folder (the Bot's own folder or a project
 //! folder), hands it a self-contained instruction and returns at once. A
 //! watcher follows that chat; when its turn ends the task records the
-//! conclusion and the Bot's main chat is told, so the Bot can report to the
-//! person. Nothing here creates a ticket or touches the ticket scheduler.
+//! conclusion. The notice appears in the main chat without running its Bot.
+//! Nothing here creates a ticket or touches the ticket scheduler.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -181,16 +181,16 @@ pub async fn cancel_task(deps: &BotDeps, task_id: &str) -> Result<BotTask, Engin
         .task(task_id)
         .map_err(|error| EngineError::Other(error.to_string()))?
         .ok_or_else(|| EngineError::Other(format!("no such background task: {task_id}")))?;
-    if task.status.is_running()
-        && let Some(chat_id) = task.chat_id.as_deref()
+    let cancelled = store
+        .cancel_task(task_id)
+        .map_err(|error| EngineError::Other(error.to_string()))?;
+    if task.status.is_running() && cancelled.status == BotTaskStatus::Cancelled
+        && let Some(chat_id) = cancelled.chat_id.as_deref()
     {
         let _ = deps.sessions.interrupt(chat_id).await;
     }
-    let task = store
-        .cancel_task(task_id)
-        .map_err(|error| EngineError::Other(error.to_string()))?;
     deps.bot.notify();
-    Ok(task)
+    Ok(cancelled)
 }
 
 /// Follow one background task chat until its current turn ends.

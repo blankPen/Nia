@@ -15,8 +15,7 @@ use std::path::Path;
 
 use nia_bot::BotFiles;
 use nia_bot::{DISPATCH_FAILED, DispatchLease};
-use nia_bot::TicketProjection;
-use nia_proto::bot::{CheckoutMode, ControlStage, TicketStatus, WorktreeRef};
+use nia_proto::bot::{CheckoutMode, WorktreeRef};
 use nia_proto::Ticket;
 
 use crate::EngineError;
@@ -32,6 +31,8 @@ pub enum DispatchOutcome {
     /// Somebody else got the ticket first: another scheduler, or the same
     /// trigger arriving twice. Nothing was created.
     Taken,
+    /// There is no worker capacity now. The ticket stays queued untouched.
+    Deferred,
 }
 
 /// Dispatch one ticket for one trigger.
@@ -59,10 +60,22 @@ pub async fn dispatch_ticket_for(
     // Claim first. The ticket is `running` in the ledger before anything
     // exists in the world, so a crash from here on leaves a lease behind —
     // something recovery can act on — instead of a worker nobody owns.
-    let Some(lease) = store.claim_ticket(ticket_id, event_id, deps.bot.owner(), lease::LEASE)?
-    else {
+    let lease = match store.claim_ticket(ticket_id, event_id, deps.bot.owner(), lease::LEASE) {
+        Ok(Some(lease)) => lease,
+        Ok(None) => return Ok(DispatchOutcome::Taken),
+        Err(nia_bot::store::StoreError::DispatchAtCapacity) => {
+            return Ok(DispatchOutcome::Deferred);
+        }
+        Err(error) => return Err(EngineError::Other(error.to_string())),
+    };
+    let Some(claimed_ticket) = store.ticket(ticket_id)? else {
         return Ok(DispatchOutcome::Taken);
     };
+    if ticket.project != claimed_ticket.project {
+        give_up(deps, ticket_id, &lease, None, "项目绑定已变化，请重新派发");
+        return Ok(DispatchOutcome::Taken);
+    }
+    ticket = claimed_ticket;
 
     // A ticket can be opened without a base branch: a project binding not
     // chosen yet (for one picked from this device's spaces) leaves it empty,
@@ -72,9 +85,16 @@ pub async fn dispatch_ticket_for(
     if ticket.project.base_branch.trim().is_empty() {
         match deps.repos.default_branch(Path::new(&space.path)).await {
             Some(branch) if !branch.trim().is_empty() => {
-                if let Err(error) = store.set_ticket_base_branch(ticket_id, &branch) {
-                    give_up(deps, ticket_id, &lease, None, &error.to_string());
-                    return Err(EngineError::Other(error.to_string()));
+                match store.set_dispatch_base_branch(&lease, &branch) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        release_stopped_claim(store, &lease)?;
+                        return Ok(DispatchOutcome::Taken);
+                    }
+                    Err(error) => {
+                        give_up(deps, ticket_id, &lease, None, &error.to_string());
+                        return Err(error.into());
+                    }
                 }
                 ticket.project.base_branch = branch;
             }
@@ -101,6 +121,12 @@ pub async fn dispatch_ticket_for(
     // Worktree mode isolates the ticket from every other one; shared mode runs
     // in the project folder itself (and the scheduler keeps it alone there).
     let (path, branch, worktree) = match ticket.project.checkout {
+        CheckoutMode::Worktree if super::verified::enabled(&ticket)
+            && let Some(worktree) = ticket.worktree.as_ref()
+            && Path::new(&worktree.path).is_dir() =>
+        {
+            (worktree.path.clone(), worktree.branch.clone(), Some(worktree.clone()))
+        }
         CheckoutMode::Worktree => {
             // The ticket's base branch may have been renamed or deleted since
             // it was opened: say so in the person's words before git does.
@@ -180,31 +206,57 @@ pub async fn dispatch_ticket_for(
         .rename_chat(&chat_id, &format!("{} · {}", ticket.id, ticket.title));
     let _ = deps.workspace.set_chat_branch(&chat_id, &branch);
 
-    if let Err(error) =
-        store.set_ticket_dispatch(ticket_id, &chat_id, worktree.as_ref(), ticket.attempt)
-    {
-        let _ = deps.workspace.delete_chat(&chat_id);
-        give_up(deps, ticket_id, &lease, worktree.as_ref(), &error.to_string());
-        return Err(EngineError::Other(error.to_string()));
+    match store.bind_dispatch_worker(&lease, &chat_id, worktree.as_ref(), lease::LEASE) {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = deps.workspace.delete_chat(&chat_id);
+            release_stopped_claim(store, &lease)?;
+            return Ok(DispatchOutcome::Taken);
+        }
+        Err(error) => {
+            let _ = deps.workspace.delete_chat(&chat_id);
+            give_up(deps, ticket_id, &lease, worktree.as_ref(), &error.to_string());
+            return Err(error.into());
+        }
     }
-    // The lease now knows the worker, so recovery can tell "no worker was
-    // ever built" from "a worker may still be running".
-    store.attach_worker(&lease.attempt_key, &chat_id, lease::LEASE)?;
 
     let files = BotFiles::new(deps.bot.folder(&bot.folder));
     // Bots created before `worker.md` existed get the template here, before
     // the packet points the worker at it. A customized file is left alone.
     let _ = files.write_bot_guide();
-    let packet = crate::bot::prompt::dispatch_packet(&bot, &ticket, &files, &path, &branch);
+    let mut packet = crate::bot::prompt::dispatch_packet(&bot, &ticket, &files, &path, &branch);
+    let skills = store.active_skill_revisions(&bot.id).unwrap_or_default();
+    let skill_refs: Vec<_> = skills
+        .iter()
+        .map(|skill| serde_json::json!({ "name": skill.name, "revision": skill.revision }))
+        .collect();
+    if !skills.is_empty() {
+        packet.push_str("\n\n[已批准的工作技能：只适用于新尝试，不改变权限或验收]\n");
+        for skill in &skills {
+            packet.push_str(&format!("\n### {}（revision {}）\n{}\n", skill.name, skill.revision, skill.text.trim()));
+        }
+    }
+    if let Some(checkpoint) = store.worker_snapshot(&ticket.id).ok().flatten()
+        .filter(|snapshot| snapshot.worktree.as_deref() == Some(path.as_str()))
+    {
+        let files: Vec<_> = checkpoint.changed_files.iter().take(12).collect();
+        if !files.is_empty() {
+            packet.push_str(&format!(
+                "\n原会话不可用，已保留工作树。先核对 Git 状态、未提交改动和以下旧会话记录的文件路径，再按本次任务继续。路径只是待核对线索，不代表验收或授权：{}",
+                serde_json::json!(files),
+            ));
+        }
+    }
     // Queued before the status moves: a packet that never lands is a ticket
     // back in `todo`, not one that looks running with an empty chat.
     if let Err(error) = deps
         .doc_host
-        .queue_message_with_behavior(
+        .queue_message_with_id(
             &chat_id,
             &packet,
             crate::bot::prompt::ticket_attachments(&ticket),
             false,
+            format!("{}{}", super::frontdesk::WORKER_PACKET, lease.attempt_key),
         )
     {
         let _ = deps
@@ -233,6 +285,7 @@ pub async fn dispatch_ticket_for(
             "branch": branch,
             "attemptKey": lease.attempt_key,
             "eventId": event_id,
+            "skills": skill_refs,
         }),
     })?;
     deps.bot.notify();
@@ -348,18 +401,16 @@ fn continue_worker(
         .unwrap_or_else(|| "上一轮没有产出可交付的结果".to_owned());
     let packet = crate::bot::prompt::continuation_packet(ticket, &reason, path);
 
-    if let Err(error) = store.set_ticket_dispatch(
-        ticket_id,
-        chat_id,
-        worktree,
-        ticket.attempt,
-    ) {
-        give_up_keeping_worker(deps, ticket_id, lease, &error.to_string());
-        return Err(EngineError::Other(error.to_string()));
-    }
-    if let Err(error) = store.attach_worker(&lease.attempt_key, chat_id, lease::LEASE) {
-        give_up_keeping_worker(deps, ticket_id, lease, &error.to_string());
-        return Err(EngineError::Other(error.to_string()));
+    match store.bind_dispatch_worker(lease, chat_id, worktree, lease::LEASE) {
+        Ok(true) => {}
+        Ok(false) => {
+            release_stopped_claim(store, lease)?;
+            return Ok(DispatchOutcome::Taken);
+        }
+        Err(error) => {
+            give_up_keeping_worker(deps, ticket_id, lease, &error.to_string());
+            return Err(error.into());
+        }
     }
     // Everything the worker journals from here on belongs to this
     // continuation. Capture the baseline before queuing so a fast reply that
@@ -371,11 +422,12 @@ fn continue_worker(
     // in this same worker.
     if let Err(error) = deps
         .doc_host
-        .queue_message_with_behavior(
+        .queue_message_with_id(
             chat_id,
             &packet,
             crate::bot::prompt::ticket_attachments(ticket),
             false,
+            format!("{}{}", super::frontdesk::WORKER_PACKET, lease.attempt_key),
         )
     {
         give_up_keeping_worker(deps, ticket_id, lease, &error.to_string());
@@ -444,16 +496,9 @@ fn give_up(
     worktree: Option<&WorktreeRef>,
     reason: &str,
 ) {
-    let store = deps.bot.store();
-    // The worktree, if one was made, is remembered on the ticket even now:
-    // the cleanup has to be able to find it.
-    if worktree.is_some()
-        && let Ok(Some(ticket)) = store.ticket(ticket_id)
-    {
-        let _ = store.set_ticket_dispatch(ticket_id, "", worktree, ticket.attempt);
+    if let Err(error) = note_dispatch_failure(deps, ticket_id, Some(&lease.attempt_key), worktree, reason) {
+        tracing::warn!(target: "nia::bot", %ticket_id, %error, "dispatch: failure not recorded");
     }
-    let _ = store.end_dispatch(&lease.attempt_key, DISPATCH_FAILED);
-    let _ = note_failure(deps, ticket_id, reason);
 }
 
 /// The continuation dispatch could not be recorded or queued: release the
@@ -465,8 +510,18 @@ fn give_up_keeping_worker(
     lease: &DispatchLease,
     reason: &str,
 ) {
-    let _ = deps.bot.store().end_dispatch(&lease.attempt_key, DISPATCH_FAILED);
-    let _ = note_worker_failure(deps, ticket_id, reason);
+    if let Err(error) = note_worker_failure(deps, ticket_id, None, Some(&lease.attempt_key), reason) {
+        tracing::warn!(target: "nia::bot", %ticket_id, %error, "dispatch: continuation failure not recorded");
+    }
+}
+
+fn release_stopped_claim(store: &nia_bot::BotStore, lease: &DispatchLease) -> Result<(), EngineError> {
+    if store.ticket(&lease.ticket_id)?.is_none_or(|ticket| {
+        ticket.status.is_closed() || ticket.paused || ticket.archived
+    }) {
+        store.end_dispatch(&lease.attempt_key, nia_bot::DISPATCH_RELEASED)?;
+    }
+    Ok(())
 }
 
 /// The branch leaf for a ticket: `NIA-12-login-timeout`.
@@ -491,36 +546,19 @@ fn worker_slug(ticket: &Ticket) -> String {
 
 /// Put a ticket back in the queue after its dispatch failed: one more
 /// attempt, or a question for the person once the attempts run out.
-pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), EngineError> {
-    let store = deps.bot.store();
-    let Some(ticket) = store.ticket(ticket_id)? else {
-        return Ok(());
-    };
-    let attempt = ticket.attempt.saturating_add(1);
-    store.set_ticket_dispatch(ticket_id, "", ticket.worktree.as_ref(), attempt)?;
-    let status = nia_bot::state::after_failure(attempt);
-    // Out of attempts: the ticket stops retrying and waits on a person. It
-    // needs a note — a waiting ticket without one is invisible, because the
-    // inbox only lists the ones that carry a need.
-    let projection = failure_projection(attempt, status, error);
-    let waiting_need = projection.need.clone();
-    store.apply_projection(ticket_id, &projection, None, "auto", "dispatch-failure")?;
-    store.append_event(&nia_proto::bot::TicketEvent {
-        id: 0,
-        ticket_id: ticket_id.to_string(),
-        at: chrono::Utc::now(),
-        kind: "note".into(),
-        actor: "auto".into(),
-        data: serde_json::json!({ "dispatchFailed": error, "attempt": attempt }),
-    })?;
-    deps.bot.notify();
-    if let Some(need) = waiting_need {
-        // The ticket just stopped retrying and is now waiting on a person:
-        // tell the Bot's main chat (and bound channels) why, not only the
-        // ledger — otherwise the person sees "stuck" with no explanation.
-        crate::bot::reporter::report_blocked(deps, ticket_id, &need);
-    }
+pub fn note_failure(deps: &BotDeps, expected: &Ticket, error: &str) -> Result<(), EngineError> {
+    let updated = deps.bot.store().record_dispatch_failure(expected, None, None, error)?;
+    report_recorded_failure(deps, updated);
     Ok(())
+}
+
+fn note_dispatch_failure(
+    deps: &BotDeps, ticket_id: &str, attempt_key: Option<&str>, worktree: Option<&WorktreeRef>,
+    error: &str,
+) -> Result<(), EngineError> {
+    note_failure_with(deps, ticket_id, None, attempt_key, |store, ticket, lease| {
+        store.record_dispatch_failure(ticket, lease, worktree, error)
+    })
 }
 
 /// Put a ticket back in the queue after a worker-side failure (failed
@@ -531,69 +569,56 @@ pub fn note_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), 
 /// The next dispatch sees that worker and continues in it (same chat, same
 /// worktree, same branch) instead of creating a second one. The attempt
 /// counter and the waiting-on-exhaustion rule match [`note_failure`].
-pub fn note_worker_failure(deps: &BotDeps, ticket_id: &str, error: &str) -> Result<(), EngineError> {
+pub fn note_worker_failure(
+    deps: &BotDeps, ticket_id: &str, chat_id: Option<&str>, attempt_key: Option<&str>, error: &str,
+) -> Result<(), EngineError> {
+    note_failure_with(deps, ticket_id, chat_id, attempt_key, |store, ticket, lease| {
+        store.record_worker_failure(ticket, lease, error)
+    })
+}
+
+fn note_failure_with(
+    deps: &BotDeps,
+    ticket_id: &str,
+    chat_id: Option<&str>,
+    attempt_key: Option<&str>,
+    record: impl FnOnce(&nia_bot::BotStore, &Ticket, Option<&DispatchLease>)
+        -> nia_bot::store::Result<Option<Ticket>>,
+) -> Result<(), EngineError> {
     let store = deps.bot.store();
-    let Some(ticket) = store.ticket(ticket_id)? else {
+    let Some(ticket) = store.ticket(ticket_id)? else { return Ok(()); };
+    if chat_id.is_some() && ticket.worker_chat_id.as_deref() != chat_id {
         return Ok(());
-    };
-    let attempt = ticket.attempt.saturating_add(1);
-    store.set_ticket_attempt(ticket_id, attempt)?;
-    let status = if super::verified::enabled(&ticket) {
-        TicketStatus::Waiting
-    } else {
-        nia_bot::state::after_failure(attempt)
-    };
-    let projection = failure_projection(attempt, status, error);
-    let waiting_need = projection.need.clone();
-    store.apply_projection(ticket_id, &projection, None, "auto", "worker-failure")?;
-    store.append_event(&nia_proto::bot::TicketEvent {
-        id: 0,
-        ticket_id: ticket_id.to_string(),
-        at: chrono::Utc::now(),
-        kind: "note".into(),
-        actor: "auto".into(),
-        data: serde_json::json!({
-            "dispatchFailed": error,
-            "attempt": attempt,
-            "reuseWorker": true,
-        }),
-    })?;
-    deps.bot.notify();
-    if let Some(need) = waiting_need {
-        crate::bot::reporter::report_blocked(deps, ticket_id, &need);
     }
+    let lease = if let Some(key) = attempt_key {
+        let Some(lease) = store.dispatch_by_key(key)? else { return Ok(()); };
+        Some(lease)
+    } else {
+        None
+    };
+    let updated = record(store, &ticket, lease.as_ref())?;
+    if updated.is_none() && (ticket.status.is_closed() || ticket.paused || ticket.archived)
+        && let Some(lease) = lease
+    {
+        store.end_dispatch(&lease.attempt_key, DISPATCH_FAILED)?;
+    }
+    report_recorded_failure(deps, updated);
     Ok(())
 }
 
-/// The control-plane projection for a failed attempt: back to the queue
-/// while attempts remain, otherwise a policy-owned Unblock gate.
-fn failure_projection(
-    attempt: u8,
-    status: TicketStatus,
-    error: &str,
-) -> TicketProjection {
-    let (status, control_stage, need) = if status == TicketStatus::Waiting {
-        (
-            TicketStatus::Waiting,
-            ControlStage::Open,
-            Some(nia_bot::state::unblock_need(attempt, error)),
-        )
-    } else {
-        (TicketStatus::Todo, ControlStage::Queued, None)
-    };
-    TicketProjection {
-        status,
-        control_stage,
-        need,
-        paused: false,
-        review_pending: false,
+fn report_recorded_failure(deps: &BotDeps, updated: Option<Ticket>) {
+    if let Some(ticket) = updated {
+        deps.bot.notify();
+        if let Some(need) = ticket.need {
+            crate::bot::reporter::report_blocked(deps, &ticket.id, &need);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nia_proto::bot::TicketCompletionPolicy;
+    use nia_proto::bot::{ControlStage, TicketCompletionPolicy, TicketStatus};
 
     fn ticket(number: u32, title: &str) -> Ticket {
         Ticket {
