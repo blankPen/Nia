@@ -8,9 +8,12 @@
 //! the worker conversation and in the channel delivery; the wake carries
 //! only the status, a short summary, and the `bot_ticket_get` pointer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use nia_doc::MessagePart;
+use sha2::{Digest, Sha256};
 
 use nia_proto::bot::{
     Need, NeedSource, ReportPolicy, TICKET_NOTICE_BLOCKED, TICKET_NOTICE_FAILURE,
@@ -170,6 +173,7 @@ pub fn report_result(
         if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
             tracing::warn!(target: "nia::bot", %ticket_id, %error, "reporter: cannot reach main chat");
         }
+        share_report_images(deps, &ticket, worker_chat_id, &home_chat_id, result);
     } else {
         tracing::debug!(target: "bot.report", ticket = %ticket.id, kind = "done", "wake disabled");
     }
@@ -737,6 +741,9 @@ pub fn report_transition(
             if let Err(error) = deps.doc_host.queue_bot_notice(&home_chat_id, &message) {
                 tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "reporter: cannot reach main chat");
             }
+            if matches!(kind, ReportKind::Completed | ReportKind::ReviewReady) {
+                share_report_images(deps, ticket, worker_chat_id, &home_chat_id, None);
+            }
         }
     }
     // Channel policy: actionable waits and terminal results follow
@@ -753,6 +760,159 @@ pub fn report_transition(
         queue_channel_updates_inner(deps, ticket, &message, channel_kind, Some(&policy));
     }
     true
+}
+
+/// At most this many screenshots ride one report; the ticket and worker
+/// chat keep the full set.
+const MAX_REPORT_IMAGES: usize = 6;
+
+fn is_raster_path(path: &str) -> bool {
+    let Some(ext) = std::path::Path::new(path).extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+}
+
+fn is_absolute_file_path(path: &str) -> bool {
+    if path.starts_with('/') {
+        return true;
+    }
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+/// Image paths a report text mentions: markdown targets `![alt](path)` and
+/// bare absolute paths ending in a raster extension.
+fn image_paths_in(text: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut push = |candidate: &str| {
+        let candidate = candidate.trim().trim_matches(|c| matches!(c, '"' | '\'' | '<' | '>'));
+        let candidate = candidate.strip_prefix("file://").unwrap_or(candidate);
+        if candidate.len() > 4
+            && is_absolute_file_path(candidate)
+            && is_raster_path(candidate)
+            && !paths.iter().any(|existing: &String| existing == candidate)
+        {
+            paths.push(candidate.to_owned());
+        }
+    };
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        let after = &rest[at + 2..];
+        let Some(end) = after.find(')') else { break; };
+        let raw = after[..end].trim();
+        let target = match raw.split_once(char::is_whitespace) {
+            Some((head, tail)) if tail.trim_start().starts_with(['"', '\'']) => head,
+            _ => raw,
+        };
+        push(target);
+        rest = &after[end + 1..];
+    }
+    for token in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`' | '|' | ',')
+    }) {
+        let token = token.trim_end_matches([';', ':', '.', '!', '?', '。', '，', '、', '；', '：']);
+        push(token);
+    }
+    paths
+}
+
+/// Where a worker report points at images: the image parts of its chat doc
+/// and the paths in its result summary/artifacts (or raw text).
+fn report_image_candidates(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    worker_chat_id: &str,
+    raw: Option<&str>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if !worker_chat_id.is_empty()
+        && let Ok(handle) = deps.doc_host.open(worker_chat_id)
+        && let Ok(entries) = handle.doc().read_entries_shared()
+    {
+        let mut from_chat = Vec::new();
+        for entry in entries.iter().rev() {
+            for part in entry.parts.iter().rev() {
+                if let MessagePart::Image { path, .. } = part {
+                    from_chat.push(path.clone());
+                }
+            }
+        }
+        from_chat.reverse();
+        out.extend(from_chat);
+    }
+    if let Some(result) = ticket.result.as_ref() {
+        out.extend(image_paths_in(&result.summary));
+        for artifact in &result.artifacts {
+            out.extend(image_paths_in(artifact));
+        }
+    }
+    if let Some(raw) = raw {
+        out.extend(image_paths_in(raw));
+    }
+    let mut seen = HashSet::new();
+    out.into_iter().filter(|path| seen.insert(path.clone())).collect()
+}
+
+/// Copy the images a worker report mentions into this host's uploads dir and
+/// post them into the Bot main chat as an assistant entry with real image
+/// parts, so the person sees the screenshots on any device instead of having
+/// to open a bare path.
+fn share_report_images(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    worker_chat_id: &str,
+    home_chat_id: &str,
+    raw: Option<&str>,
+) {
+    let Some(uploads) = deps.doc_host.uploads() else { return; };
+    let mut images: Vec<crate::uploads::ImportedImage> = Vec::new();
+    let mut seen = HashSet::new();
+    for path in report_image_candidates(deps, ticket, worker_chat_id, raw) {
+        if images.len() >= MAX_REPORT_IMAGES {
+            break;
+        }
+        let local = uploads.localize(&path).unwrap_or(path);
+        let file = std::path::Path::new(&local);
+        let Ok(metadata) = std::fs::metadata(file) else { continue; };
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > nia_proto::IMAGE_MAX_BYTES as u64 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(file) else { continue; };
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let id = format!("bot-report-{}", &digest[..16]);
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("image")
+            .to_owned();
+        match uploads.store_shown_image(&id, &name, &bytes) {
+            Ok(image) => images.push(image),
+            Err(error) => {
+                tracing::debug!(target: "nia::bot", ticket = %ticket.id, %local, %error, "reporter: image not shared");
+            }
+        }
+    }
+    if images.is_empty() {
+        return;
+    }
+    let signature = images.iter().map(|image| image.path.as_str()).collect::<Vec<_>>().join("\n");
+    let message_id = format!("bot-report-images-{}-{:016x}", ticket.id, stable_hash(&signature));
+    let text = format!("{} · {}：worker 汇报里的截图", ticket.id, ticket.title);
+    let refs: Vec<(&str, &str, &str)> = images
+        .iter()
+        .map(|image| (image.path.as_str(), image.name.as_str(), image.mime_type.as_str()))
+        .collect();
+    if let Err(error) = deps.doc_host.append_bot_images_if(home_chat_id, &message_id, &text, &refs) {
+        tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "reporter: cannot post report images");
+    }
 }
 
 /// Build the short main-chat / Channel notice: status + one or two
@@ -1217,5 +1377,20 @@ mod tests {
         );
         queue_channel_updates_to(&store, &ticket, "[Channel 投递失败] 又一条", "ticket-waiting", None);
         assert!(store.due_outbox(chrono::Utc::now() + chrono::Duration::seconds(1), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn report_image_paths_are_found_in_markdown_and_prose() {
+        let text = "看 ![对比](/Users/pz/.nia/workspace/uploads/NIA-76-ready.png)，\
+            或 /Users/pz/.nia/workspace/uploads/NIA-76-empty.png. \
+            还有 `file:///tmp/shot.jpg` 和 ![带空格](/tmp/Clipboard 10.59.40 AM.png) \
+            以及 [链接](/Users/pz/.nia/workspace/uploads/notes.txt) 不算。";
+        let paths = image_paths_in(text);
+        assert_eq!(paths, vec![
+            "/Users/pz/.nia/workspace/uploads/NIA-76-ready.png",
+            "/tmp/Clipboard 10.59.40 AM.png",
+            "/Users/pz/.nia/workspace/uploads/NIA-76-empty.png",
+            "/tmp/shot.jpg",
+        ].into_iter().map(String::from).collect::<Vec<_>>());
     }
 }
