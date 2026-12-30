@@ -33,6 +33,9 @@ local PREFIXES = {
 	{ prefix = "[交付需要确认]", kind = "needs_decision" },
 	{ prefix = "[工单需要确认]", kind = "needs_decision" },
 	{ prefix = "[Channel 投递失败]", kind = "warning" },
+	-- A frontdesk tool call was rejected/failed: the engine's visible error
+	-- marker (which action, why, what to do next), not the Bot's words.
+	{ prefix = "[工具调用失败]", kind = "tool_failure" },
 	{ prefix = "[心跳]", kind = "heartbeat" },
 	-- Context rotation handover packet: model context, not a person's words.
 	{ prefix = "[换脑]", kind = "internal" },
@@ -97,6 +100,24 @@ local function parse_notice(text: any): any?
 			return nil
 		end
 		return { kind = kind, id = "", title = line, detail = nil }
+	end
+	if kind == "tool_failure" then
+		-- `[工具调用失败] {动作}\n原因：{错误原文}\n下一步：{建议}`
+		if first == "" then
+			return nil
+		end
+		local reason, hint = nil, nil
+		for line in string.gmatch(body, "[^\n]+") do
+			local l = trim(line)
+			local r = string.match(l, "^原因：(.*)$")
+			local h = string.match(l, "^下一步：(.*)$")
+			if r then
+				reason = trim(r)
+			elseif h then
+				hint = trim(h)
+			end
+		end
+		return { kind = "tool_failure", id = "", title = first, detail = reason, hint = hint }
 	end
 	local at = string.find(first, " · ", 1, true)
 	local id, title

@@ -742,6 +742,7 @@
       "ticket_heartbeat": "心跳",
       "ticket_heartbeat_at": "触发于 {at}",
       "ticket_notice": "提示",
+      "ticket_tool_failure": "工具调用失败",
       "switched": "已从 {from} 切换到 {to}",
       "message_from": "消息来自",
       "not_delivered": "未送达——重新发送",
