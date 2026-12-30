@@ -32,6 +32,7 @@ const GITHUB_REPOSITORY_QUERY: &str =
     "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }";
 const GITHUB_OUTPUT_LIMIT: usize = 1024 * 1024;
 const GITHUB_RESULT_LIMIT: &str = "20";
+const GITHUB_DELIVERY_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { id nameWithOwner pullRequest(number: $number) { id url state isDraft headRefName baseRefName headRefOid baseRefOid headRepository { id } mergeable changedFiles reviewDecision statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
 
@@ -171,6 +172,17 @@ pub trait CheckoutChangeRequestLookup: Send + Sync {
         &self,
         source: &CheckoutSourceContext,
     ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError>;
+
+    async fn read_bound_delivery(
+        &self,
+        _cwd: &Path,
+        _url: &str,
+        _branch: &str,
+        _base_branch: &str,
+        _worktree: bool,
+    ) -> Result<DeliveryReading, ChangeRequestError> {
+        Err(ChangeRequestError::UnsupportedRepository)
+    }
 }
 
 /// Host-side resolver. All subprocesses run on the device that owns `cwd`.
@@ -322,6 +334,224 @@ impl ChangeRequestResolver {
         }
         self.github.find_for_branch(source).await
     }
+
+    #[cfg(test)]
+    async fn observe_delivery(
+        &self,
+        cwd: &Path,
+        url: &str,
+        branch: &str,
+        base_branch: &str,
+    ) -> Result<DeliveryObservation, ChangeRequestError> {
+        self.observe_delivery_reading(cwd, url, branch, base_branch, true)
+            .await
+            .map(|reading| reading.observation)
+    }
+
+    async fn observe_delivery_reading(
+        &self,
+        cwd: &Path,
+        url: &str,
+        branch: &str,
+        base_branch: &str,
+        worktree: bool,
+    ) -> Result<DeliveryReading, ChangeRequestError> {
+        let url = validated_pull_request_url(url)?;
+        let parts: Vec<_> = url.split('/').collect();
+        let [_, _, _, owner, repository, _, number] = parts.as_slice() else {
+            return Err(ChangeRequestError::Decode);
+        };
+        let source = self.inspect_checkout(cwd).await?;
+        let expected_repo = format!("{owner}/{repository}");
+        if source.branch.host.as_deref() != Some("github.com")
+            || (worktree && source.branch.local_branch != branch)
+            || !same_file::is_same_file(cwd, &source.checkout_root).unwrap_or(false)
+            || !source.branch.repository.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(repository))
+            || !source.branch.owner.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(owner))
+        {
+            return Err(ChangeRequestError::RepositoryUnavailable);
+        }
+        let value = self.github.graphql_request_at(
+            GITHUB_DELIVERY_QUERY,
+            serde_json::json!({
+                "owner": owner, "name": repository,
+                "number": number.parse::<i32>().map_err(|_| ChangeRequestError::Decode)?,
+            }),
+            Some("github.com"),
+        ).await?;
+        decode_delivery_reading(&value, &url, &expected_repo, branch, base_branch)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryObservation {
+    Ready { head: String, base: String },
+    Conflict { head: String, base: String },
+    Waiting(&'static str),
+    Blocked(&'static str),
+}
+
+/// How a CI result relates to the exact commit it is supposed to attest.
+/// Only `Passing` with the current head is delivery evidence. A green rollup
+/// for an older commit is not (GitHub reuses the previous rollup while a new
+/// commit waits for checks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CiClassification {
+    Passing,
+    Pending,
+    Missing,
+    CodeFailure,
+    InfrastructureFailure,
+    StaleRevision,
+    Unknown,
+}
+
+/// One provider read, keeping the observation and its CI classification
+/// together. `head`/`base` belong to the reading's PR snapshot; callers that
+/// act must also pin the ticket revision they started from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryReading {
+    pub repository_id: String,
+    pub pull_request_id: String,
+    pub observation: DeliveryObservation,
+    pub ci: CiClassification,
+    pub head: Option<String>,
+    pub base: Option<String>,
+}
+
+#[cfg(test)]
+fn decode_delivery(
+    value: &serde_json::Value,
+    url: &str,
+    repository: &str,
+    branch: &str,
+    base_branch: &str,
+) -> Result<DeliveryObservation, ChangeRequestError> {
+    decode_delivery_reading(value, url, repository, branch, base_branch)
+        .map(|reading| reading.observation)
+}
+
+fn decode_delivery_reading(
+    value: &serde_json::Value,
+    url: &str,
+    repository: &str,
+    branch: &str,
+    base_branch: &str,
+) -> Result<DeliveryReading, ChangeRequestError> {
+    use DeliveryObservation::{Blocked, Conflict, Ready, Waiting};
+    use nia_proto::change_request_assessment::valid_head_oid;
+
+    let repo = &value["data"]["repository"];
+    let pr = &repo["pullRequest"];
+    if !repo["nameWithOwner"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(repository))
+        || !pr["url"].as_str().is_some_and(|actual| actual.eq_ignore_ascii_case(url))
+    {
+        return Err(ChangeRequestError::Decode);
+    }
+    let repo_id = repo["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 256)
+        .ok_or(ChangeRequestError::Decode)?;
+    let pr_id = pr["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 256)
+        .ok_or(ChangeRequestError::Decode)?;
+    let reading = |observation: DeliveryObservation, ci: CiClassification,
+                   head: Option<&str>, base: Option<&str>| DeliveryReading {
+        repository_id: repo_id.to_owned(),
+        pull_request_id: pr_id.to_owned(),
+        observation,
+        ci,
+        head: head.map(str::to_owned),
+        base: base.map(str::to_owned),
+    };
+    let head_oid = pr["headRefOid"].as_str().filter(|oid| valid_head_oid(oid));
+    let base_oid = pr["baseRefOid"].as_str().filter(|oid| valid_head_oid(oid));
+    if !repo["id"].as_str().is_some_and(|id| !id.is_empty() && pr["headRepository"]["id"].as_str() == Some(id))
+        || pr["headRefName"].as_str() != Some(branch)
+        || pr["baseRefName"].as_str() != Some(base_branch)
+        || base_branch.is_empty()
+    {
+        return Ok(reading(Blocked("PR 的来源仓库、分支或目标分支与任务不符"),
+            CiClassification::Unknown, None, None));
+    }
+    match pr["state"].as_str() {
+        Some("OPEN") => {}
+        Some("CLOSED") => return Ok(reading(Blocked("PR 已关闭，未达到验收条件"),
+            CiClassification::Unknown, head_oid, base_oid)),
+        Some("MERGED") => return Ok(reading(Blocked("PR 已在外部合入，本试点未核验合入结果"),
+            CiClassification::Unknown, head_oid, base_oid)),
+        _ => return Err(ChangeRequestError::Decode),
+    }
+    if pr["isDraft"].as_bool().ok_or(ChangeRequestError::Decode)? {
+        return Ok(reading(Waiting("等待 PR 退出草稿状态"), CiClassification::Unknown, head_oid, base_oid));
+    }
+    if pr["reviewDecision"].as_str() == Some("CHANGES_REQUESTED") {
+        return Ok(reading(Blocked("PR 审核要求修改，需要确认如何处理"),
+            CiClassification::Unknown, head_oid, base_oid));
+    }
+    let oid = |key: &str| {
+        pr[key].as_str().filter(|oid| valid_head_oid(oid)).map(str::to_owned)
+            .ok_or(ChangeRequestError::Decode)
+    };
+    let (head, base) = (oid("headRefOid")?, oid("baseRefOid")?);
+    let checks = &pr["statusCheckRollup"];
+    let ci = classify_ci(checks, &head);
+    match pr["mergeable"].as_str() {
+        Some("CONFLICTING") => return Ok(reading(Conflict { head, base }, CiClassification::Unknown, head_oid, base_oid)),
+        Some("MERGEABLE") => {}
+        _ => return Ok(reading(Waiting("等待 GitHub 确认当前提交是否有冲突"),
+            CiClassification::Unknown, head_oid, base_oid)),
+    }
+    if !pr["changedFiles"].as_u64().is_some_and(|count| count > 0) {
+        return Ok(reading(Blocked("PR 没有可确认的改动"), CiClassification::Unknown, head_oid, base_oid));
+    }
+    let observation = match ci {
+        CiClassification::Passing => Ready { head, base },
+        CiClassification::StaleRevision => Waiting("CI 结果属于旧提交，等待当前提交的检查"),
+        CiClassification::Pending => Waiting("等待当前 PR 提交的 CI"),
+        CiClassification::Missing => Waiting("当前提交还没有可核验的 CI 检查"),
+        CiClassification::InfrastructureFailure => Blocked("当前 PR 提交的 CI 被取消或超时"),
+        CiClassification::CodeFailure => Blocked("当前 PR 提交的 CI 未通过"),
+        CiClassification::Unknown if matches!(checks["state"].as_str(), Some("ERROR" | "FAILURE")) =>
+            Blocked("当前 PR 提交的 CI 未通过，但原因无法确认"),
+        CiClassification::Unknown => Waiting("当前提交没有实际通过的 CI 检查"),
+    };
+    Ok(reading(observation, ci, head_oid, base_oid))
+}
+
+/// Classify a GitHub `statusCheckRollup` against the exact `head` it names.
+/// This is a pure reading of provider facts: fetching rerun/retry actions or
+/// changing worker state is follow_up's decision, not this layer's.
+pub fn classify_ci(checks: &serde_json::Value, head: &str) -> CiClassification {
+    use CiClassification::*;
+    if checks.is_null() {
+        return Missing;
+    }
+    let Some(check_oid) = checks["commit"]["oid"].as_str() else { return Unknown; };
+    if check_oid != head {
+        return StaleRevision;
+    }
+    let Some(total) = checks["contexts"]["totalCount"].as_u64() else { return Unknown; };
+    if total == 0 {
+        return Missing;
+    }
+    let count = |key: &str, state: &str| -> u64 {
+        checks["contexts"][key].as_array().and_then(|items| {
+            items.iter().find(|item| item["state"].as_str() == Some(state))
+        }).and_then(|item| item["count"].as_u64()).unwrap_or(0)
+    };
+    match checks["state"].as_str() {
+        Some("SUCCESS") => {
+            if count("checkRunCountsByState", "SUCCESS") > 0
+                || count("statusContextCountsByState", "SUCCESS") > 0 { Passing } else { Unknown }
+        }
+        Some("PENDING" | "EXPECTED") => Pending,
+        Some("ERROR" | "FAILURE") => {
+            let infrastructure = ["TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"].iter()
+                .map(|state| count("checkRunCountsByState", state)).fold(0, u64::saturating_add);
+            if infrastructure == total { InfrastructureFailure }
+            else if count("checkRunCountsByState", "FAILURE") == total { CodeFailure }
+            else { Unknown }
+        }
+        _ => Unknown,
+    }
 }
 
 impl Default for ChangeRequestResolver {
@@ -344,6 +574,17 @@ impl CheckoutChangeRequestLookup for ChangeRequestResolver {
         source: &CheckoutSourceContext,
     ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
         ChangeRequestResolver::resolve_github_source(self, source).await
+    }
+
+    async fn read_bound_delivery(
+        &self,
+        cwd: &Path,
+        url: &str,
+        branch: &str,
+        base_branch: &str,
+        worktree: bool,
+    ) -> Result<DeliveryReading, ChangeRequestError> {
+        self.observe_delivery_reading(cwd, url, branch, base_branch, worktree).await
     }
 }
 
@@ -538,6 +779,7 @@ impl GitHubCli {
 
     /// The pull request's detail no longer as cached (a write changed it).
     async fn evict_detail(&self, url: &str) {
+        crate::change_requests::hint_delivery(url);
         let key = format!("false:{url}:");
         let mut cache = self.pr_cache.lock().await;
         cache.entries.retain(|entry| !entry.0.starts_with(&key));
@@ -603,7 +845,7 @@ impl GitHubCli {
             return Err(ChangeRequestError::Decode);
         }
         let value = self
-            .graphql_write(
+            .graphql_request(
                 "mutation($thread:ID!,$body:String!) { addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}) { comment { id url body createdAt author { login } } } }",
                 serde_json::json!({ "thread": thread, "body": body }),
             )
@@ -632,7 +874,7 @@ impl GitHubCli {
         }
         let mutation = if resolved { "resolveReviewThread" } else { "unresolveReviewThread" };
         let value = self
-            .graphql_write(
+            .graphql_request(
                 &format!("mutation($thread:ID!) {{ {mutation}(input:{{threadId:$thread}}) {{ thread {{ isResolved }} }} }}"),
                 serde_json::json!({ "thread": thread }),
             )
@@ -641,12 +883,19 @@ impl GitHubCli {
         value?["data"][mutation]["thread"]["isResolved"].as_bool().ok_or(ChangeRequestError::Decode)
     }
 
-    /// One GraphQL write, its body on stdin.
-    async fn graphql_write(&self, query: &str, variables: serde_json::Value) -> PrResult {
+    async fn graphql_request(&self, query: &str, variables: serde_json::Value) -> PrResult {
+        self.graphql_request_at(query, variables, None).await
+    }
+
+    async fn graphql_request_at(&self, query: &str, variables: serde_json::Value, host: Option<&str>) -> PrResult {
+        let mut args = vec!["api".into(), "graphql".into(), "--input".into(), "-".into()];
+        if let Some(host) = host {
+            args.extend(["--hostname".into(), host.into()]);
+        }
         let output = self
             .runner
             .run(ProcessRequest {
-                args: vec!["api".into(), "graphql".into(), "--input".into(), "-".into()],
+                args,
                 stdin: Some(
                     serde_json::to_vec(&serde_json::json!({ "query": query, "variables": variables }))
                         .map_err(|_| ChangeRequestError::Decode)?,
@@ -2049,7 +2298,12 @@ pub(crate) fn signals_from(value: &serde_json::Value, viewer: Option<&str>) -> n
         "CONFLICTING" => nia_proto::ChangeRequestMergeability::Conflicting,
         _ => nia_proto::ChangeRequestMergeability::Unknown,
     };
-    nia_proto::ChangeRequestSignals { review_decision, mergeability, review_requested_of_viewer, ci }
+    nia_proto::ChangeRequestSignals {
+        review_decision,
+        mergeability,
+        review_requested_of_viewer,
+        ci,
+    }
 }
 
 fn to_summary(
@@ -2414,6 +2668,114 @@ mod tests {
     }
 
     const PR: &str = "https://github.com/acme/nia/pull/7";
+
+    fn verified_delivery_fixture(head: &str, base: &str) -> serde_json::Value {
+        serde_json::json!({"data": {"repository": {
+            "id": "repo-id", "nameWithOwner": "acme/nia", "pullRequest": {
+                "id": "pr-id", "url": PR, "state": "OPEN", "isDraft": false, "headRefName": "nia/fix",
+                "baseRefName": "main", "headRefOid": head, "baseRefOid": base,
+                "headRepository": {"id": "repo-id"}, "mergeable": "MERGEABLE", "changedFiles": 1, "reviewDecision": null,
+                "statusCheckRollup": {"commit": {"oid": head}, "state": "SUCCESS",
+                    "contexts": {"totalCount": 1, "checkRunCountsByState": [{"state": "SUCCESS", "count": 1}]}}
+            }
+        }}})
+    }
+
+    #[test]
+    fn verified_delivery_checks_current_commit_and_exact_pr_identity() {
+        use DeliveryObservation::{Blocked, Conflict, Ready, Waiting};
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        let input = verified_delivery_fixture(&head, &base);
+        let observe = |value: &serde_json::Value| decode_delivery(value, PR, "acme/nia", "nia/fix", "main").unwrap();
+        assert_eq!(observe(&input), Ready { head: head.clone(), base: base.clone() });
+        let mut changed = input.clone();
+        changed["data"]["repository"]["pullRequest"]["headRefOid"] = "c".repeat(40).into();
+        assert!(matches!(observe(&changed), Waiting(_)));
+        changed["data"]["repository"]["pullRequest"]["mergeable"] = "CONFLICTING".into();
+        assert_eq!(observe(&changed), Conflict { head: "c".repeat(40), base });
+        for (path, value, blocked) in [
+            ("/baseRefName", "other".into(), true),
+            ("/headRefName", "other".into(), true),
+            ("/headRepository/id", "fork-id".into(), true),
+            ("/state", "CLOSED".into(), true),
+            ("/state", "MERGED".into(), true),
+            ("/reviewDecision", "CHANGES_REQUESTED".into(), true),
+            ("/changedFiles", 0.into(), true),
+            ("/isDraft", true.into(), false),
+            ("/mergeable", "UNKNOWN".into(), false),
+            ("/statusCheckRollup/state", "FAILURE".into(), true),
+            ("/statusCheckRollup/contexts/totalCount", 0.into(), false),
+            ("/statusCheckRollup/contexts/checkRunCountsByState/0/state", "SKIPPED".into(), false),
+        ] {
+            let mut changed = input.clone();
+            *changed["data"]["repository"]["pullRequest"].pointer_mut(path).unwrap_or_else(|| panic!("{path}")) = value;
+            let result = observe(&changed);
+            if blocked {
+                assert!(matches!(result, Blocked(_)), "{path}: {result:?}");
+            } else {
+                assert!(matches!(result, Waiting(_)), "{path}: {result:?}");
+            }
+        }
+        assert!(decode_delivery(&input, "https://github.com/acme/nia/pull/12", "acme/nia", "nia/fix", "main").is_err());
+    }
+
+    #[test]
+    fn ci_classification_rejects_a_rollup_for_another_commit_and_separates_failure_kinds() {
+        use CiClassification::*;
+        let head = "a".repeat(40);
+        let input = verified_delivery_fixture(&head, &"b".repeat(40));
+        let checks = &input["data"]["repository"]["pullRequest"]["statusCheckRollup"];
+        assert_eq!(classify_ci(checks, &head), Passing);
+        assert_eq!(classify_ci(checks, &"c".repeat(40)), StaleRevision);
+
+        let mut pending = input.clone();
+        pending["data"]["repository"]["pullRequest"]["statusCheckRollup"]["state"] = "PENDING".into();
+        assert_eq!(classify_ci(&pending["data"]["repository"]["pullRequest"]["statusCheckRollup"], &head), Pending);
+        let mut missing = input.clone();
+        missing["data"]["repository"]["pullRequest"]["statusCheckRollup"]["contexts"]["totalCount"] = 0.into();
+        assert_eq!(classify_ci(&missing["data"]["repository"]["pullRequest"]["statusCheckRollup"], &head), Missing);
+        let mut failed = input.clone();
+        failed["data"]["repository"]["pullRequest"]["statusCheckRollup"]["state"] = "FAILURE".into();
+        failed["data"]["repository"]["pullRequest"]["statusCheckRollup"]["contexts"]["checkRunCountsByState"] = serde_json::json!([
+            {"state": "FAILURE", "count": 1}
+        ]);
+        assert_eq!(classify_ci(&failed["data"]["repository"]["pullRequest"]["statusCheckRollup"], &head), CodeFailure);
+        let mut timed_out = failed.clone();
+        timed_out["data"]["repository"]["pullRequest"]["statusCheckRollup"]["contexts"]["checkRunCountsByState"] = serde_json::json!([
+            {"state": "TIMED_OUT", "count": 1}
+        ]);
+        assert_eq!(classify_ci(&timed_out["data"]["repository"]["pullRequest"]["statusCheckRollup"], &head), InfrastructureFailure);
+    }
+
+    #[tokio::test]
+    async fn verified_delivery_reads_the_bound_pr_and_never_queries_a_mismatched_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        run_git(dir.path(), &["init", "-b", "nia/fix"]);
+        run_git(dir.path(), &["remote", "add", "origin", "https://github.com/acme/nia.git"]);
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        let runner = FakeProcessRunner::with_responses([
+            command_success(serde_json::to_vec(&verified_delivery_fixture(&head, &base)).unwrap()),
+            command_failure("HTTP 429: rate limit exceeded"),
+        ]);
+        let resolver = ChangeRequestResolver {
+            inspector: GitCheckoutInspector::new(Arc::new(SystemProcessRunner)),
+            github: GitHubCli::with_runner(runner.clone()),
+        };
+        assert!(resolver.observe_delivery(dir.path(), PR, "nia/other", "main").await.is_err());
+        assert!(resolver.observe_delivery(dir.path(), "https://github.com/other/nia/pull/7", "nia/fix", "main").await.is_err());
+        assert!(runner.requests().is_empty());
+        assert_eq!(resolver.observe_delivery(dir.path(), PR, "nia/fix", "main").await.unwrap(),
+            DeliveryObservation::Ready { head, base });
+        assert!(resolver.observe_delivery(dir.path(), PR, "nia/fix", "main").await.is_err());
+        let requests = runner.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].args, ["api", "graphql", "--input", "-", "--hostname", "github.com"]);
+        assert_eq!(stdin_json(&requests[0])["variables"], serde_json::json!({
+            "owner": "acme", "name": "nia", "number": 7
+        }));
+    }
 
     fn line(path: &str, line: u64, side: &str, commit: &str) -> ReviewLine {
         ReviewLine { path: path.into(), line, side: side.into(), commit_id: commit.into() }

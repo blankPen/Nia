@@ -415,7 +415,7 @@ async fn ticket_opened_after_rotation_runs_and_reports_to_new_home() {
     );
 
     // Its report now lands in the new home chat, not the old one.
-    let new_text = wait_for_text(&core, &new_home, "[工单回报]").await;
+    let new_text = wait_for_text(&core, &new_home, "[Issue 回报]").await;
     assert!(new_text.contains(&before_id), "{new_text}");
     wait_idle(&core, &new_home).await;
 
@@ -454,10 +454,10 @@ async fn ticket_opened_after_rotation_runs_and_reports_to_new_home() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let new_text = wait_for_text(&core, &new_home, &after_id).await;
-    assert!(new_text.contains("[工单回报]"), "{new_text}");
+    assert!(new_text.contains("[Issue 回报]"), "{new_text}");
     let old_text = chat_text(&core, &old_home);
     assert!(
-        !old_text.contains("[工单回报]"),
+        !old_text.contains("[Issue 回报]"),
         "old home must not receive new ticket reports: {old_text}"
     );
     unsafe { std::env::remove_var("NIA_MOCK_DELAY_MS") };

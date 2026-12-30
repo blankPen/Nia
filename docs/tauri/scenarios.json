@@ -4,7 +4,7 @@
     "owner": "Bot",
     "entry": "Bot 主会话",
     "action": "打开主会话面板",
-    "expected": "工单标签固定，显示分组",
+    "expected": "Issue 标签固定，显示分组",
     "sources": [
       "apps/zgx/ui/screens/bots/issues_tab.luau",
       "apps/zgx/ui/tests/bot_issues.test.luau"
@@ -24,7 +24,7 @@
     "owner": "Bot",
     "entry": "Bot 主会话",
     "action": "搜索并按状态筛选",
-    "expected": "仅展示匹配工单",
+    "expected": "仅展示匹配 Issue",
     "sources": [
       "apps/zgx/ui/screens/bots/issues_tab.luau",
       "apps/zgx/ui/tests/bot_issues.test.luau"
@@ -43,7 +43,7 @@
     "id": "BOT-03",
     "owner": "Bot",
     "entry": "Bot 主会话",
-    "action": "点击工单",
+    "action": "点击 Issue",
     "expected": "在面板标签打开工作会话，主页不变",
     "sources": [
       "apps/zgx/ui/screens/bots/issues_tab.luau",
@@ -103,8 +103,8 @@
     "id": "BOT-06",
     "owner": "Bot",
     "entry": "Bot 主会话",
-    "action": "删除本机工单，再检查对端工单",
-    "expected": "本机工单消失，对端只读",
+    "action": "删除本机 Issue，再检查对端 Issue",
+    "expected": "本机 Issue 消失，对端只读",
     "sources": [
       "apps/zgx/ui/screens/bots/issues_tab.luau",
       "apps/zgx/ui/tests/bot_issues.test.luau"

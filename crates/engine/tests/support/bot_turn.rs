@@ -99,6 +99,11 @@ pub async fn user_turn(core: &EngineCore, home: &str, words: &str) -> HomeTurn {
         original: core.registry.resolve(HarnessId::Mock).unwrap(),
         prompts,
     }));
+    // The assembly installs the native front desk factory for every Bot home
+    // chat; these tests drive the harness path, so fall back to the registered
+    // mock harness instead of the in-process model loop.
+    core.sessions
+        .set_native_frontdesk_factory(Arc::new(|_, _, _, _| None));
     core.doc_host
         .queue_message_with_behavior(home, words, vec![], true)
         .unwrap();

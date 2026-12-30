@@ -256,13 +256,12 @@ pub async fn archive_ticket(
     ticket_id: String,
     archived: bool,
 ) -> Result<(), String> {
-    let connection = editable_ticket(&state, &ticket_id)?;
-    let request = connection.rpc.call(
-        methods::ARCHIVE_TICKET,
-        json!({
-            "ticketId": ticket_id, "archived": archived,
-        }),
-    );
+    let (connection, target) = editable_ticket(&state, &ticket_id)?;
+    let mut params = json!({ "ticketId": ticket_id, "archived": archived });
+    if let Some(device) = target {
+        params["targetDeviceId"] = device.into();
+    }
+    let request = connection.rpc.call(methods::ARCHIVE_TICKET, params);
     tokio::time::timeout(Duration::from_secs(10), request)
         .await
         .map_err(|_| "Archive response timed out".to_owned())?
@@ -275,10 +274,12 @@ pub async fn delete_ticket(
     state: State<'_, Arc<Monitor>>,
     ticket_id: String,
 ) -> Result<(), String> {
-    let connection = editable_ticket(&state, &ticket_id)?;
-    let request = connection
-        .rpc
-        .call(methods::DELETE_TICKET, json!({ "ticketId": ticket_id }));
+    let (connection, target) = editable_ticket(&state, &ticket_id)?;
+    let mut params = json!({ "ticketId": ticket_id });
+    if let Some(device) = target {
+        params["targetDeviceId"] = device.into();
+    }
+    let request = connection.rpc.call(methods::DELETE_TICKET, params);
     tokio::time::timeout(Duration::from_secs(10), request)
         .await
         .map_err(|_| "Delete response timed out".to_owned())?
@@ -286,17 +287,22 @@ pub async fn delete_ticket(
     Ok(())
 }
 
-fn editable_ticket(monitor: &Monitor, id: &str) -> Result<Arc<Connection>, String> {
+/// The connection to send a ticket edit on, and the device that owns the
+/// ticket's ledger when it is a mirror row synced from another device: the
+/// engine forwards the call there (`targetDeviceId`).
+fn editable_ticket(monitor: &Monitor, id: &str) -> Result<(Arc<Connection>, Option<String>), String> {
     let connection = monitor.connection.read().unwrap();
     let snapshot = monitor.bots.borrow();
-    if !snapshot.tickets.as_ref().is_some_and(|tickets| {
-        tickets
-            .iter()
-            .any(|ticket| ticket.id == id && ticket.device_id.as_deref().unwrap_or("").is_empty())
-    }) {
-        return Err("Ticket is unavailable or read-only".into());
-    }
-    connection
+    let target = snapshot
+        .tickets
+        .as_ref()
+        .and_then(|tickets| tickets.iter().find(|ticket| ticket.id == id))
+        .ok_or_else(|| "Ticket is unavailable".to_owned())?
+        .device_id
         .clone()
-        .ok_or_else(|| "Nia Engine is disconnected".into())
+        .filter(|device| !device.is_empty());
+    let connection = connection
+        .clone()
+        .ok_or_else(|| "Nia Engine is disconnected".to_owned())?;
+    Ok((connection, target))
 }

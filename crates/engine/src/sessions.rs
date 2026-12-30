@@ -60,7 +60,12 @@ pub enum SteerOutcome {
     NotSteerable,
 }
 
-type PendingInputs = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<UserInputAnswer>>>>>;
+struct PendingInput {
+    answer: oneshot::Sender<Vec<UserInputAnswer>>,
+    questions: Vec<UserInputQuestion>,
+}
+
+type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
 
 /// A harness-native session id plus the cwd it was created under. Harness
 /// session stores are cwd-scoped (claude keys conversations by project
@@ -386,6 +391,13 @@ struct Revival {
     continuation: Option<String>,
 }
 
+/// Builds the in-process harness for a Bot home chat running the native
+/// front desk: `(bot, chat_id, user_message_id, requested_harness_id)`.
+/// Returning `None` falls back to the requested harness (e.g. no API key yet).
+pub type NativeFrontdeskFactory = Arc<
+    dyn Fn(&nia_proto::Bot, &str, &str, HarnessId) -> Option<Arc<dyn Harness>> + Send + Sync,
+>;
+
 struct Inner {
     voice: crate::voice::VoiceManager,
     device_id: String,
@@ -442,8 +454,12 @@ struct Inner {
     /// The Bots on this device (wired at assembly): a Bot's main chat carries
     /// its persona, which is read from the folder on every instruction build.
     bot_host: Mutex<Option<crate::bot::BotHost>>,
+    /// Native front desk construction (wired at assembly): for a Bot whose
+    /// front desk runtime is `Native`, dispatch builds an in-process harness
+    /// around the configured model instead of spawning a CLI agent.
+    native_frontdesk: Mutex<Option<NativeFrontdeskFactory>>,
     /// Called with the chat id whenever a turn settles to Idle/Errored; the
-    /// Bot assembly uses it to check whether a home chat should auto-rotate.
+    /// Bot assembly uses it to send Channel replies through the Outbox.
     bot_turn_end_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     /// chat_id → live run.
     runs: Mutex<HashMap<String, RunHandle>>,
@@ -714,7 +730,12 @@ impl SessionsEngine {
         self.inner.attach_bot_host(host);
     }
 
-    /// Register the assembly's hook for turn-end checks on Bot home chats.
+    /// Install the native front desk harness factory (engine assembly).
+    pub fn set_native_frontdesk_factory(&self, factory: NativeFrontdeskFactory) {
+        *lock(&self.inner.native_frontdesk) = Some(factory);
+    }
+
+    /// Register the assembly's hook for turn-end checks (Channel replies).
     pub(crate) fn set_bot_turn_end_hook(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
         *lock(&self.inner.bot_turn_end_hook) = Some(hook);
     }
@@ -756,6 +777,7 @@ impl SessionsEngine {
                 registry,
                 doc_host: Mutex::new(None),
                 bot_host: Mutex::new(None),
+                native_frontdesk: Mutex::new(None),
                 bot_turn_end_hook: Mutex::new(None),
                 runs: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
@@ -1187,6 +1209,30 @@ impl SessionsEngine {
     ///
     /// Used as a baseline before queuing a continuation: anything the worker
     /// journals after this point must be seen by the new watcher.
+    /// How many times the person explicitly stopped this chat (Stop /
+    /// interrupt). Engine nudges do not count, so a binder can tell a user
+    /// stop from an internal turn abort.
+    pub fn user_stop_count(&self, chat_id: &str) -> u64 {
+        self.inner.user_stop_count(chat_id)
+    }
+
+    /// Whether a queued user input is waiting to be taken by this chat's run.
+    pub fn queued_input(&self, chat_id: &str) -> bool {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .is_some_and(|handle| !lock(&handle.pending_inputs).is_empty())
+    }
+
+    /// The questions of the oldest live input request for this chat, if any.
+    pub fn pending_input_questions(&self, chat_id: &str) -> Option<Vec<UserInputQuestion>> {
+        lock(&self.inner.runs).get(chat_id).and_then(|handle| {
+            lock(&handle.pending_inputs)
+                .values()
+                .next()
+                .map(|entry| entry.questions.clone())
+        })
+    }
+
     pub fn journal_seq(&self, chat_id: &str) -> u64 {
         self.inner
             .journal
@@ -1937,9 +1983,13 @@ impl SessionsEngine {
             return Ok(String::new());
         }
         tracing::debug!(target: "first_word", chat = %chat_id, "dispatch: fresh run");
-        let harness = self.inner.registry.resolve(harness_id)?;
+        let fallback_harness = self.inner.registry.resolve(harness_id)?;
         let handle = self.doc_handle(chat_id)?;
         let user_id = message_id.unwrap_or_else(new_id);
+        let harness = self
+            .inner
+            .native_harness_for(chat_id, &user_id, harness_id)
+            .unwrap_or(fallback_harness);
         let revival = {
             let mut revivals = lock(&self.inner.revivals);
             match revivals.get(chat_id) {
@@ -2018,7 +2068,13 @@ impl SessionsEngine {
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
-                lock(&pending).insert(request_id.clone(), answer_tx);
+                lock(&pending).insert(
+                    request_id.clone(),
+                    PendingInput {
+                        answer: answer_tx,
+                        questions: questions.clone(),
+                    },
+                );
                 let _ = engine_tx.send(AgentEvent::InputRequested {
                     request_id: request_id.clone(),
                     questions,
@@ -2463,6 +2519,48 @@ impl SessionsEngine {
         self.steer_at(chat_id, prompt, message_id, now_ms()).await
     }
 
+    /// An engine-originated steer (the bot supervisor's progress nudge): it
+    /// may stop an in-flight turn in place like a steer, but is never counted
+    /// as a person stopping the worker.
+    pub async fn engine_nudge(
+        &self,
+        chat_id: &str,
+        prompt: &str,
+    ) -> Result<SteerOutcome, EngineError> {
+        let from_another_chat = nia_proto::agent_messages::agent_message_sender(prompt).is_some();
+        if !from_another_chat
+            && self.steer_stops_tool(chat_id)
+            && self.stop_turn_keeping_runtime_as(chat_id, false).await
+        {
+            // same redelivery handling as steer_now
+            let earlier = lock(&self.inner.runs)
+                .get(chat_id)
+                .map(|h| std::mem::take(&mut *lock(&h.redeliver)))
+                .unwrap_or_default();
+            for steer in earlier {
+                let attachments = steer
+                    .request
+                    .as_ref()
+                    .map(|r| r.attachments.clone())
+                    .unwrap_or_default();
+                let outcome = self
+                    .steer_with(
+                        chat_id,
+                        &steer.prompt,
+                        attachments,
+                        Some(steer.message_id),
+                        now_ms(),
+                    )
+                    .await?;
+                if outcome != SteerOutcome::Accepted {
+                    tracing::warn!(chat = %chat_id, ?outcome, "an earlier steer didn't go again after the stop");
+                }
+            }
+        }
+        self.steer_with(chat_id, prompt, Vec::new(), None, now_ms())
+            .await
+    }
+
     pub(crate) async fn steer_at(
         &self,
         chat_id: &str,
@@ -2667,6 +2765,10 @@ impl SessionsEngine {
     /// to tearing the runtime down: false when the run can't stop in place
     /// or the stop doesn't settle, and the steer then waits its turn.
     async fn stop_turn_keeping_runtime(&self, chat_id: &str) -> bool {
+        self.stop_turn_keeping_runtime_as(chat_id, true).await
+    }
+
+    async fn stop_turn_keeping_runtime_as(&self, chat_id: &str, user_stop: bool) -> bool {
         use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         let target = lock(&self.inner.runs)
@@ -2688,7 +2790,7 @@ impl SessionsEngine {
             return false;
         }
         // The stopped turn is replaced, not crashed: never revived.
-        self.note_user_stop(chat_id);
+        self.note_stop(chat_id, user_stop);
         redeliver_on_stop.store(true, Release);
         turn.stop_turn();
         let deadline = tokio::time::Instant::now() + STOP_SETTLE;
@@ -2738,9 +2840,22 @@ impl SessionsEngine {
     /// ([`RunJournal::note_user_stop`]; cleared when the journal closes the
     /// turn, or the next turn starts).
     fn note_user_stop(&self, chat_id: &str) {
-        *lock(&self.inner.user_stops)
-            .entry(chat_id.to_string())
-            .or_default() += 1;
+        self.note_stop(chat_id, true);
+    }
+
+    fn note_stop(&self, chat_id: &str, user_stop: bool) {
+        if user_stop {
+            *lock(&self.inner.user_stops)
+                .entry(chat_id.to_string())
+                .or_default() += 1;
+            if let Some(bot) = lock(&self.inner.bot_host).clone() {
+                match bot.store().pause_verified_worker(chat_id) {
+                    Ok(true) => bot.notify(),
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!(%chat_id, %error, "cannot persist worker stop"),
+                }
+            }
+        }
         let live = if let Some(run) = lock(&self.inner.runs).get(chat_id) {
             run.shutdown_cut
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -2780,7 +2895,7 @@ impl SessionsEngine {
             return Ok(false); // parked between turns: nothing to stop
         }
         // Unpark questions first: the stopped turn can never be answered.
-        let parked: Vec<_> = lock(&pending).drain().map(|(_, tx)| tx).collect();
+        let parked: Vec<_> = lock(&pending).drain().map(|(_, entry)| entry.answer).collect();
         for tx in parked {
             let _ = tx.send(Vec::new());
         }
@@ -2825,7 +2940,7 @@ impl SessionsEngine {
         // classified as an error instead of an interrupted turn.
         let _ = cancel.send(true);
         // Unpark questions before harness teardown, which can await them.
-        let parked: Vec<_> = lock(&pending).drain().map(|(_, tx)| tx).collect();
+        let parked: Vec<_> = lock(&pending).drain().map(|(_, entry)| entry.answer).collect();
         for tx in parked {
             let _ = tx.send(Vec::new());
         }
@@ -2871,10 +2986,10 @@ impl SessionsEngine {
         let Some((pending, engine_tx)) = target else {
             return Ok(false);
         };
-        let Some(resolver) = lock(&pending).remove(request_id) else {
+        let Some(entry) = lock(&pending).remove(request_id) else {
             return Ok(false);
         };
-        let _ = resolver.send(answers.clone());
+        let _ = entry.answer.send(answers.clone());
         let _ = engine_tx.send(AgentEvent::InputResolved {
             request_id: request_id.to_string(),
             answers: Some(answers),
@@ -3259,6 +3374,26 @@ impl SessionsEngine {
         }
         // Lines still waiting to be written (`run_journal`'s batching).
         self.inner.journal.flush_all();
+        // The native front desk factory closes over `BotDeps`, which holds
+        // this `SessionsEngine` and the `DocHost`. Left installed, it is a
+        // reference cycle that keeps the whole engine graph alive after the
+        // runtime is dropped.
+        let factory = self
+            .inner
+            .native_frontdesk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(factory);
+        // The turn-end hook closes over `BotDeps` too, for the same reason:
+        // left installed, it is another cycle that keeps the engine alive.
+        let hook = self
+            .inner
+            .bot_turn_end_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(hook);
     }
 
     /// The engine is going down because its account signed out: the turns
@@ -3547,6 +3682,18 @@ impl Inner {
                 event: event.clone(),
             });
         }
+        // A worker chat can be continued by hand after its dispatch watcher
+        // has ended; a real PR link in that turn still belongs on the ticket.
+        if matches!(event, AgentEvent::ToolResult { .. } | AgentEvent::Done { .. }) {
+            let host = self
+                .bot_host
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(host) = host {
+                crate::bot::watcher::backfill_pull_request(&host, chat_id, event);
+            }
+        }
         seq
     }
 
@@ -3818,8 +3965,8 @@ impl Inner {
         {
             tracing::warn!(chat = %chat_id, %error, "couldn't wake a sleeping chat");
         }
-        // A settled turn is the safe point for an automatic Bot home-chat
-        // swap: the hook runs off-thread and re-checks the chat's state.
+        // A settled turn is the safe point for Channel replies: the hook runs
+        // off-thread and re-checks the chat's state.
         if status != was
             && matches!(status, SessionStatus::Idle | SessionStatus::Errored)
             && let Some(hook) = lock(&self.bot_turn_end_hook).clone()
@@ -4209,12 +4356,9 @@ impl Inner {
         harness_id: HarnessId,
         access: nia_proto::AccessMode,
     ) -> NiaToolsMode {
-        if harness_id == HarnessId::ClaudeCode
-            && self
-                .bot_for_chat(chat_id)
-                .is_some_and(|bot| bot.policy.runtime.slim_claude)
-        {
-            return NiaToolsMode::FrontDesk;
+        // Bot 主会话一律走原生前台，工具在进程内执行，不需要 MCP/CLI 工具桥。
+        if self.bot_for_chat(chat_id).is_some() {
+            return NiaToolsMode::None;
         }
         if let Some(endpoint) = lock(&self.mcp_endpoint).as_ref() {
             if legacy_mcp_enabled() {
@@ -4326,7 +4470,29 @@ impl Inner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()?;
-        host.store().bot_for_home_chat(chat_id).ok().flatten()
+        host.store().bot_for_chat(chat_id).ok().flatten()
+    }
+
+    /// The native front desk harness for this Bot home chat, when the Bot is
+    /// configured for `Native` and the model is constructable.
+    fn native_harness_for(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        harness_id: HarnessId,
+    ) -> Option<Arc<dyn Harness>> {
+        let factory = self
+            .native_frontdesk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        let host = self
+            .bot_host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        let bot = host.store().bot_for_chat(chat_id).ok().flatten()?;
+        factory(&bot, chat_id, message_id, harness_id)
     }
 
     fn bot_persona(&self, chat_id: &str) -> Option<String> {
@@ -4339,7 +4505,7 @@ impl Inner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()?;
-        let bot = host.store().bot_for_home_chat(chat_id).ok().flatten()?;
+        let bot = host.store().bot_for_chat(chat_id).ok().flatten()?;
         let files = nia_bot::BotFiles::new(host.folder(&bot.folder));
         if slim {
             return Some(crate::bot::prompt::frontdesk_prompt(&bot, &files));
@@ -7346,6 +7512,20 @@ async fn drive_run(
     let user_prompt = request.prompt.clone();
     let run_cwd = request.cwd.clone();
     let resumed_session = request.resume.clone();
+    // Which model this run's usage belongs to: the request's pick, else the
+    // chat's saved config, else the harness's own default.
+    let usage_model = request
+        .model
+        .clone()
+        .or_else(|| {
+            inner
+                .workspace()
+                .and_then(|ws| ws.chat(&chat_id).ok().flatten())
+                .and_then(|chat| chat.config)
+                .and_then(|config| config.model)
+        })
+        .filter(|model| !model.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string());
     if request.resume.is_none() {
         let _ = doc.clear_context_usage();
     }
@@ -7695,11 +7875,14 @@ async fn drive_run(
                     listener(&chat_id, &request.cwd);
                 }
                 let mut wire_request = request;
-                if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
+                let native_frontdesk = harness.is_native_frontdesk();
+                if !native_frontdesk
+                    && !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode)
+                {
                     wire_request.prompt =
                         nia_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
                 }
-                if !resume_state.idle {
+                if !resume_state.idle && !native_frontdesk {
                     let bot_turn = inner.prepare_bot_turn(
                         resume_state.dispatched_at,
                         &chat_id,
@@ -8949,6 +9132,23 @@ async fn drive_run(
                 continue;
             }
         }
+        // Billing usage from the harness: record it in this device's local
+        // ledger (the usage page's source of truth). The relay later carries
+        // the resulting row to paired devices; nothing is aggregated remotely.
+        if let AgentEvent::Usage {
+            input_tokens,
+            output_tokens,
+        } = &event
+        {
+            if let Some(workspace) = inner.workspace() {
+                workspace.record_usage(
+                    harness_id.as_str(),
+                    &usage_model,
+                    *input_tokens,
+                    *output_tokens,
+                );
+            }
+        }
         // The subscription's usage, reported mid-run: it belongs to the account
         // the run started with, never to the transcript or the turn.
         if let AgentEvent::PlanUsage {
@@ -9058,8 +9258,8 @@ async fn drive_run(
                         let resolver = lock(&inner.runs)
                             .get(&chat_id)
                             .and_then(|h| lock(&h.pending_inputs).remove(request_id));
-                        if let Some(tx) = resolver {
-                            let _ = tx.send(Vec::new());
+                        if let Some(entry) = resolver {
+                            let _ = entry.answer.send(Vec::new());
                         }
                         tracing::debug!(chat = %chat_id, "parked session: post-turn input request auto-declined");
                         continue;
@@ -9509,8 +9709,8 @@ async fn drive_run(
                     h.pending_inputs.clone()
                 });
             if let Some(pending) = pending {
-                for (_, tx) in lock(&pending).drain() {
-                    let _ = tx.send(Vec::new());
+                for (_, entry) in lock(&pending).drain() {
+                    let _ = entry.answer.send(Vec::new());
                 }
             }
             let message_status = match status {
@@ -11599,7 +11799,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bot_frontdesk_only_applies_to_the_claude_home_and_replaces_parked_modes() {
+    async fn bot_home_chats_use_native_frontdesk_tools_mode_and_workers_keep_their_own() {
         let dir = tempfile::tempdir().unwrap();
         let sessions = SessionsEngine::new(
             "host".into(),
@@ -11609,36 +11809,22 @@ mod tests {
         let host = crate::bot::BotHost::open(dir.path()).unwrap();
         sessions.set_bot_host(host.clone());
         sessions.set_ipc_port(27699);
-        let mut bot: nia_proto::Bot = serde_json::from_value(serde_json::json!({
+        let bot: nia_proto::Bot = serde_json::from_value(serde_json::json!({
             "id": "bot_1", "name": "Desk", "folder": "desk", "homeChatId": "home",
             "harness": "claude-code", "createdAt": chrono::Utc::now(), "updatedAt": chrono::Utc::now()
         })).unwrap();
         host.store().upsert_bot(&bot).unwrap();
         let build = |chat, harness| sessions.inner.build_nia_tools(chat, harness, &request(), true, true);
-        let old = build("home", HarnessId::ClaudeCode);
-        assert_eq!(old.mode, NiaToolsMode::LegacyMcp);
-        bot.policy.runtime.slim_claude = true;
-        host.store().upsert_bot(&bot).unwrap();
-        assert!(sessions.tools_mode_changed("home", HarnessId::ClaudeCode, &request(), old.mode));
-        let setup = build("home", HarnessId::ClaudeCode);
-        assert_eq!(setup.mode, NiaToolsMode::FrontDesk);
-        assert!(setup.disable_native_subagents);
-        assert!(!setup.include_managed_external_mcp && setup.run_file.is_none());
-        let server = setup.mcp.unwrap();
-        assert!(server.frontdesk());
-        assert!(!server.side_chats_only() && !server.waits_on_background());
-        assert_eq!(server.bot_id(), Some("bot_1"));
-        assert!(
-            setup
-                .system_instructions
-                .unwrap()
-                .contains("mcp__nia__bot_")
-        );
-        assert_ne!(build("worker", HarnessId::ClaudeCode).mode, setup.mode);
-        assert_ne!(build("home", HarnessId::Pi).mode, setup.mode);
-        bot.policy.runtime.slim_claude = false;
-        host.store().upsert_bot(&bot).unwrap();
-        assert!(sessions.tools_mode_changed("home", HarnessId::ClaudeCode, &request(), setup.mode));
+        // Every Bot main chat runs the in-process native frontdesk: no MCP or
+        // CLI tool bridge is installed for it, regardless of harness or slim flag.
+        for harness in [HarnessId::ClaudeCode, HarnessId::Pi, HarnessId::Codex] {
+            let home = build("home", harness);
+            assert_eq!(home.mode, NiaToolsMode::None);
+            assert!(home.mcp.is_none());
+        }
+        // A worker chat is not the home chat, so it keeps the ordinary bridge.
+        assert_ne!(build("worker", HarnessId::ClaudeCode).mode, NiaToolsMode::None);
+        assert_ne!(build("other", HarnessId::Pi).mode, NiaToolsMode::None);
     }
 
     /// What a turn revived on boot waits on before it dispatches: the port its

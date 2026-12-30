@@ -186,6 +186,10 @@ pub mod methods {
     /// `{botId}` → the projects this Bot may work in: the device's
     /// spaces, with what it needs to choose one by meaning.
     pub const LIST_BOT_PROJECTS: &str = "ListBotProjects";
+    /// `{botId, spaceId}` → the Bot's remaining project rows. Drops the
+    /// binding (alias + base branch mapping) and hides the space from this
+    /// Bot until it is bound again.
+    pub const REMOVE_BOT_PROJECT: &str = "RemoveBotProject";
     /// `{name, soul, harness, model?, policy?, projects?}` → the new `Bot`,
     /// with its folder written and its main chat opened.
     pub const CREATE_BOT: &str = "CreateBot";
@@ -199,17 +203,47 @@ pub mod methods {
     pub const WATCH_TICKETS: &str = "WatchTickets";
     /// `{botId?}` → `TicketSummary` rows.
     pub const LIST_TICKETS: &str = "ListTickets";
-    /// `{ticketId}` → the whole `Ticket` plus its events.
+    /// `{ticketId}` → the whole `Ticket`, its derived `view` (`TicketView`)
+    /// plus its events.
     pub const GET_TICKET: &str = "GetTicket";
     /// `{botId, title, request, brief?, doneMeans?, spaceId?, alias?}` → the
     /// new `Ticket` (status `todo`).
     pub const CREATE_TICKET: &str = "CreateTicket";
+    /// `{}` → the current turn's durable intake request and stable plan.
+    pub const BOT_REQUEST_GET: &str = "BotRequestGet";
+    /// `{items:[{goal,scope,project,acceptance,sourceRef,branchSlug?}]}` →
+    /// the first accepted plan; later submissions read it back unchanged.
+    pub const BOT_REQUEST_PLAN: &str = "BotRequestPlan";
+    /// `{itemId}` → create one ticket and bind its item in one transaction.
+    pub const BOT_REQUEST_MATERIALIZE: &str = "BotRequestMaterialize";
     /// `{ticketId, status?, need?, title?, brief?, doneMeans?}` → the `Ticket`.
     pub const UPDATE_TICKET: &str = "UpdateTicket";
     /// `{ticketId}` → `Ticket`. Stops the worker if it is running.
     pub const CANCEL_TICKET: &str = "CancelTicket";
-    /// `{ticketId}` → `Ticket`. Puts a closed or stuck ticket back in `todo`.
+    /// `{ticketId}` → `Ticket`. Puts a closed or stuck ticket back in `todo`
+    /// and clears a manual pause so the supervisor dispatches it again.
     pub const RETRY_TICKET: &str = "RetryTicket";
+    /// `{botId, silent, summary, suggestions}` → `{ok, silent, sent,
+    /// suggestions}`. Records a heartbeat turn's structured result (only a
+    /// Bot's own agent or the person may call it).
+    pub const HEARTBEAT_SUBMIT: &str = "HeartbeatSubmit";
+    /// `{botId}` → `{queued}`. Runs one heartbeat now, bypassing interval,
+    /// quiet hours and fingerprint (still recorded in history and budgets).
+    pub const TRIGGER_BOT_HEARTBEAT: &str = "TriggerBotHeartbeat";
+    /// `{ticketId, status}` → `Ticket`. A person moves a ticket by hand among
+    /// `todo`, `done` and `cancelled` (`running` and `waiting` are a worker's
+    /// states and are refused). A live worker is interrupted; `todo` is
+    /// queued for dispatch again. Caller must not be an Agent.
+    pub const SET_TICKET_STATUS: &str = "SetTicketStatus";
+    /// `{botId, spaceId}` → current bounded automation grant (never an authority by itself).
+    pub const GET_OUTCOME_GRANT: &str = "GetOutcomeGrant";
+    /// Owner-only. `{botId, spaceId, expectedRevision, mode, repository,
+    /// baseBranch, expiresAt}`. Observe withdraws every write capability;
+    /// writes need an exact repository, bound worktree project and future expiry.
+    pub const SET_OUTCOME_GRANT: &str = "SetOutcomeGrant";
+    /// `{ticketId, goalRevision, controlRevision, command}`. A person may pause,
+    /// resume, cancel, reopen or amend a goal; revision conflicts refuse.
+    pub const CONTROL_OUTCOME: &str = "ControlOutcome";
     /// `{ticketId, archived}` → `Ticket`. Puts a ticket away in the archive
     /// (or brings it back); no status changes.
     pub const ARCHIVE_TICKET: &str = "ArchiveTicket";
@@ -221,19 +255,66 @@ pub mod methods {
     pub const WATCH_BOT_INBOX: &str = "WatchBotInbox";
     /// One snapshot of the inbox.
     pub const LIST_BOT_INBOX: &str = "ListBotInbox";
+    /// A Bot's background tasks (subagent-like long work, not tickets):
+    /// `{botId?}` → `BotTaskSummary` rows, current list first then changes.
+    pub const WATCH_BOT_TASKS: &str = "WatchBotTasks";
+    /// `{botId?}` → `BotTaskSummary` rows.
+    pub const LIST_BOT_TASKS: &str = "ListBotTasks";
+    /// `{taskId}` → the whole `BotTask`.
+    pub const GET_BOT_TASK: &str = "GetBotTask";
+    /// `{title, instructions, request, project?}` → the new `BotTask`
+    /// (status `running`). Does not create a ticket.
+    pub const CREATE_BOT_TASK: &str = "CreateBotTask";
+    /// `{taskId}` → `BotTask`. Stops the background chat if it is running.
+    pub const CANCEL_BOT_TASK: &str = "CancelBotTask";
     /// `{botId, text, topic?}` → `{stored}`. Writes one line into `MEMORY.md`
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
     pub const BOT_MEMORY_REMEMBER: &str = "BotMemoryRemember";
+    /// `{botId, text, section?}` → `{stored, section}`. Appends one standing
+    /// rule to `SOUL.md` (`do` / `dont` / `report`), the part of the Bot that
+    /// is read as instructions every turn; duplicates are not written twice.
+    pub const BOT_RULE_REMEMBER: &str = "BotRuleRemember";
+    /// `{botId, candidateId, review: "accepted"|"rejected"|"archived"}`：
+    /// 人工审核一条待确认记忆候选（accepted 会写入长期记忆）。
+    pub const REVIEW_BOT_MEMORY: &str = "ReviewBotMemory";
     pub const UPSERT_BOT_CHANNEL: &str = "UpsertBotChannel";
     pub const LIST_BOT_CHANNELS: &str = "ListBotChannels";
     pub const DELETE_BOT_CHANNEL: &str = "DeleteBotChannel";
+    /// `{botId, bindingId, enabled}` → `{enabled, updated}`. Pause or resume
+    /// a configured Channel without removing its stored settings.
+    pub const SET_BOT_CHANNEL_ENABLED: &str = "SetBotChannelEnabled";
+    /// `{botId, bindingId}` → `{dismissed: true}`. Closes one persisted
+    /// Channel delivery-health notice and stops its queued retries.
+    pub const DISMISS_BOT_CHANNEL_HEALTH: &str = "DismissBotChannelHealth";
     pub const TEST_BOT_CHANNEL: &str = "TestBotChannel";
     /// Built-in lark-cli readiness: `{state: "ready"|"downloading"|"failed",
     /// version, error?}`. Triggers a background download when missing.
     pub const GET_LARK_CLI_STATUS: &str = "GetLarkCliStatus";
     /// Swap a Bot's home chat for a fresh one, on the person's click.
     pub const ROTATE_BOT_HOME_CHAT: &str = "RotateBotHomeChat";
+    /// 本机已有的代理 API 配置（Claude Code / Codex / CCSwitch / Magpie）
+    /// → `{candidates: [{id, source, label, provider, model, baseUrl,
+    /// hasCredential, credentialHint}]}`，只回 hint 不回密钥。
+    pub const DETECT_FRONTDESK_PROVIDERS: &str = "DetectFrontDeskProviders";
+    /// `{botId, candidateId, model?, maxRounds?}`：把检测到的候选（含凭据）
+    /// 应用到 Bot 的原生前台配置；凭据只写入本机 0600 槽位。
+    pub const APPLY_FRONTDESK_PROVIDER: &str = "ApplyFrontDeskProvider";
+    /// `{botId?, provider?, baseUrl?, credential?}`：查询原生前台当前配置对应
+    /// 供应商的在线模型目录，附带当前模型是否失效与建议替换项。
+    pub const LIST_FRONTDESK_MODELS: &str = "ListFrontDeskModels";
+    /// `{name, secret}`：手动保存一个原生前台凭据槽位（只接受本人调用）。
+    pub const SAVE_FRONTDESK_CREDENTIAL: &str = "SaveFrontDeskCredential";
+    /// `{botId}`：原生前台用量与估算费用（轮次、token、延迟分位、总费用）。
+    pub const GET_FRONTDESK_USAGE: &str = "GetFrontDeskUsage";
+    /// `{botId}`：记忆条目、候选、任务摘要与统计。
+    pub const LIST_BOT_MEMORY: &str = "ListBotMemory";
+    /// `{botId, id, text?, kind?, scope?, pinned?}`：编辑记忆或切换置顶。
+    pub const EDIT_BOT_MEMORY: &str = "EditBotMemory";
+    /// `{botId, id}`：忘掉一条记忆（移入 archive）。
+    pub const DELETE_BOT_MEMORY: &str = "DeleteBotMemory";
+    /// `{botId}`：立即整理记忆（去重、归档低置信记忆、补任务摘要）。
+    pub const CONSOLIDATE_BOT_MEMORY: &str = "ConsolidateBotMemory";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -254,6 +335,9 @@ pub mod methods {
     /// `DeviceStats`. Another of the account's devices answers through its
     /// relay within a few seconds, or the call says it's offline or too old.
     pub const DEVICE_STATS: &str = "DeviceStats";
+    /// Local usage dashboard (`UsageStats`): aggregated on this device from
+    /// its usage ledger (this device's records plus synced peers' rows).
+    pub const GET_USAGE_STATS: &str = "GetUsageStats";
     /// Readiness barrier for the engine runtime. The call completes once stores
     /// and journals are assembled, or fails with the assembly error.
     pub const ENGINE_READY: &str = "EngineReady";
@@ -816,8 +900,19 @@ pub fn local_only(method: &str) -> bool {
             | methods::UPSERT_BOT_CHANNEL
             | methods::LIST_BOT_CHANNELS
             | methods::DELETE_BOT_CHANNEL
+            | methods::SET_BOT_CHANNEL_ENABLED
+            | methods::DISMISS_BOT_CHANNEL_HEALTH
             | methods::TEST_BOT_CHANNEL
             | methods::GET_LARK_CLI_STATUS
+            | methods::DETECT_FRONTDESK_PROVIDERS
+            | methods::APPLY_FRONTDESK_PROVIDER
+            | methods::SAVE_FRONTDESK_CREDENTIAL
+            | methods::GET_FRONTDESK_USAGE
+            | methods::LIST_BOT_MEMORY
+            | methods::EDIT_BOT_MEMORY
+            | methods::DELETE_BOT_MEMORY
+            | methods::CONSOLIDATE_BOT_MEMORY
+            | methods::REVIEW_BOT_MEMORY
     )
 }
 
@@ -959,8 +1054,17 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_TICKETS
             | methods::GET_TICKET
             | methods::CREATE_TICKET
+            | methods::BOT_REQUEST_GET
+            | methods::BOT_REQUEST_PLAN
+            | methods::BOT_REQUEST_MATERIALIZE
             | methods::UPDATE_TICKET
+            | methods::LIST_BOT_TASKS
+            | methods::GET_BOT_TASK
+            | methods::CREATE_BOT_TASK
+            | methods::CANCEL_BOT_TASK
             | methods::BOT_MEMORY_REMEMBER
+            | methods::BOT_RULE_REMEMBER
+            | methods::HEARTBEAT_SUBMIT
     )
 }
 

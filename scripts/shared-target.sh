@@ -31,6 +31,14 @@ nia_cache_root() {
   fi
 }
 
+# 仓库哈希：git common dir 的 sha256 前 12 位（同一仓库所有 worktree 相同）。
+nia_repo_hash() {
+  local common
+  common="$(git -C "${1:-.}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$common" ] && [ -d "$common" ] || return 1
+  printf '%s' "$common" | shasum -a 256 | cut -c1-12
+}
+
 nia_worktree_hash() {
   local top
   top="$(git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null)" || return 1
@@ -53,7 +61,7 @@ nia_target_dir() {
   rel="${rel%/Cargo.toml}"
   rel="${rel#/}"
   [ -n "$rel" ] || rel="root"
-  repo="$(printf '%s' "$common" | shasum -a 256 | cut -c1-12)"
+  repo="$(nia_repo_hash "${1:-.}")" || return 1
   wt="$(nia_worktree_hash "${1:-.}")" || return 1
 
   printf '%s/cargo-target/%s/%s/%s' "$(nia_cache_root)" "$repo" "$rel" "$wt"
@@ -64,4 +72,51 @@ nia_use_target() {
   dir="$(nia_target_dir "${1:-.}")" || return 0
   mkdir -p "$dir" 2>/dev/null || return 0
   export CARGO_TARGET_DIR="$dir"
+}
+
+# 同一 target 目录上的 cargo 调用用排他锁串行（scripts/target-lock.py）：
+# 多个 worker 万一指向同一个 target（或用户自己设了 CARGO_TARGET_DIR），
+# 后来的先在锁上排队等待、定期输出心跳，拿到锁再 exec，不会因抢锁直接失败。
+# 锁文件 <target>/.nia-cargo.lock 与 cargo 自己的 build 锁分开，不打架。
+#
+#   nia_target_lock_file          打印当前 target 的锁文件路径
+#   nia_cargo_exec <cmd> [args]   在锁下 exec 命令（取代裸 exec cargo）
+#
+# NIA_CARGO_LOCK_TIMEOUT=秒 设等锁上限（默认 0 = 一直等）；进程退出锁自动释放。
+#
+# 锁的落点要看 cargo 实际往哪儿写：
+#   * 标准 cargo：CARGO_TARGET_DIR（或 <worktree>/target）下一个 .nia-cargo.lock；
+#   * huacnlee/cargo fork（本机装了，$CARGO_HOME/targets/shared-deps 是标志）：
+#     fork 忽略 CARGO_TARGET_DIR，所有 worktree 都编进 $CARGO_HOME/targets/nia-*
+#     和 shared-deps，所以锁必须放在那里、按仓库哈希分，才串得住同一仓库的
+#     worker；否则每个 worktree 各算各的锁，等于没锁。
+nia_target_lock_file() {
+  local cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+  if [ -d "$cargo_home/targets/shared-deps" ]; then
+    local repo
+    repo="$(nia_repo_hash "${1:-.}" 2>/dev/null)" || repo=""
+    [ -n "$repo" ] || repo="global"
+    printf '%s/targets/.nia-cargo-lock-%s' "$cargo_home" "$repo"
+    return
+  fi
+  local dir="${CARGO_TARGET_DIR:-${1:-$PWD}/target}"
+  printf '%s/.nia-cargo.lock' "$dir"
+}
+
+nia_cargo_exec() {
+  local lock="${NIA_CARGO_LOCK_FILE:-$(nia_target_lock_file)}"
+  mkdir -p "$(dirname "$lock")" 2>/dev/null || true
+  local timeout="${NIA_CARGO_LOCK_TIMEOUT:-0}"
+  if command -v python3 >/dev/null 2>&1; then
+    NIA_CARGO_LOCK_FILE="$lock" exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/target-lock.py" \
+      --lock "$lock" --timeout "$timeout" -- "$@"
+  elif command -v flock >/dev/null 2>&1; then
+    if [ "$timeout" != 0 ]; then
+      exec flock -w "$timeout" "$lock" "$@"
+    fi
+    exec flock "$lock" "$@"
+  else
+    echo "target-lock: 没有 python3/flock，跳过排队直接执行" >&2
+    exec "$@"
+  fi
 }

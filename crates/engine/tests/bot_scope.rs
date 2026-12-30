@@ -9,7 +9,23 @@ mod bot_turn;
 use std::sync::Arc;
 
 use nia_engine::{default_registry, EngineCore, EngineProfile, HarnessId};
-use nia_rpc::{agent_service, memory_client};
+use nia_rpc::{Caller, RpcError, RpcReply, RpcService, agent_service, memory_client, with_caller};
+
+/// What the relay's guard does to a peer's calls: serve them as
+/// `Caller::Peer`, in the same task as the engine's `handle` (a task-local
+/// set around an in-memory client's `call` would not cross the connection's
+/// spawned task).
+struct PeerService(Arc<dyn RpcService>);
+
+#[async_trait::async_trait]
+impl RpcService for PeerService {
+    async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+        let peer = Caller::Peer {
+            device: Some("dev-other".into()),
+        };
+        with_caller(peer, self.0.handle(method, params)).await
+    }
+}
 use serde_json::{Value, json};
 
 fn open(dir: &std::path::Path) -> EngineCore {
@@ -119,11 +135,73 @@ async fn a_bots_tools_are_for_its_own_agent() {
     let ticket_id = ticket["id"].as_str().expect("a ticket").to_owned();
     assert_eq!(ticket["request"], words);
     assert_eq!(ticket["reused"], false);
-    let mut retry = create(words);
+    let mut retry = json!({
+        "botId": id,
+        "title": "Keep the relay's tests green",
+        "brief": "The relay's test suite fails on a lost row.",
+        "doneMeans": "node --test passes.",
+        "request": "relay's tests",
+    });
     retry["project"] = "wrong-repository".into();
     let replay: Value = agent.call("CreateTicket", retry).await.unwrap();
     assert_eq!(replay["id"], ticket_id);
+    assert_eq!(replay["request"], words);
     assert_eq!(replay["reused"], true);
+
+    // A second quote from the same message is a separate request: it must
+    // open its own ticket instead of reusing the first one, while still
+    // storing the whole original message as the worker's request.
+    let second: Value = agent
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "Keep the no-push rule",
+                "request": "Do not push.",
+                "brief": "Second independent ask in the same message.",
+                "doneMeans": "The rule is documented.",
+            }),
+        )
+        .await
+        .unwrap();
+    let second_id = second["id"].as_str().expect("a second ticket").to_owned();
+    assert_ne!(second_id, ticket_id);
+    assert_eq!(second["reused"], false);
+    assert_eq!(second["request"], words);
+
+    // Two distinct asks that quote the same user words each get their own
+    // ticket too, instead of the second one collapsing into the first.
+    let first_ask: Value = agent
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "Fix cargo lock contention",
+                "request": "relay's tests",
+                "brief": "Parallel workers block on the cargo target lock.",
+                "doneMeans": "Two workers verify at once.",
+            }),
+        )
+        .await
+        .unwrap();
+    let second_ask: Value = agent
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "Hide placeholder pull request links",
+                "request": "relay's tests",
+                "brief": "The result must not show the placeholder PR URL.",
+                "doneMeans": "No placeholder pull request in result.",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first_ask["reused"], false);
+    assert_eq!(second_ask["reused"], false);
+    assert_ne!(first_ask["id"], second_ask["id"]);
+    assert_eq!(first_ask["request"], words);
+    assert_eq!(second_ask["request"], words);
     let verified: Value = agent
         .call(
             "GetTicket",
@@ -211,6 +289,126 @@ async fn a_bots_tools_are_for_its_own_agent() {
         "{listed}"
     );
 
+    // A quote that does not match the live turn is still refused.
+    assert!(
+        agent
+            .call(
+                "UpdateTicket",
+                json!({ "ticketId": ticket_id, "status": "done", "request": "编的原话" })
+            )
+            .await
+            .is_err()
+    );
+
+    // Let the turn finish: a patrol / worker-report notice turn has no user
+    // words at all now.
+    drop(turn);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while core
+            .sessions
+            .session_status(&home)
+            .is_some_and(|session| session.status != nia_proto::SessionStatus::Idle)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the home turn settled");
+    let store = core.bot.store();
+    store
+        .set_ticket_status(&ticket_id, nia_bot::TicketStatus::Running, None, "bot")
+        .unwrap();
+    let need = nia_proto::bot::Need {
+        kind: nia_proto::bot::NeedKind::Input,
+        source: Default::default(),
+        note: "等确认结果".into(),
+        question: None,
+        options: Vec::new(),
+        responsible: "owner".into(),
+        wake_condition: "supervisor patrol".into(),
+        expires_at: None,
+    };
+    store
+        .set_ticket_status(&ticket_id, nia_bot::TicketStatus::Waiting, Some(need), "worker")
+        .unwrap();
+
+    // No user words this turn: GetTicket hands back the ticket alone.
+    let unquoted: Value = agent
+        .call(
+            "GetTicket",
+            json!({ "ticketId": ticket_id, "userQuote": "随便什么" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unquoted["ticket"]["status"], "waiting");
+    assert!(unquoted.get("verifiedRequest").is_none(), "{unquoted}");
+
+    // Cancelling without user words is still refused.
+    assert!(
+        agent
+            .call(
+                "UpdateTicket",
+                json!({ "ticketId": ticket_id, "status": "cancelled" })
+            )
+            .await
+            .is_err()
+    );
+
+    // The Bot closes the waiting ticket without a quote — but done still
+    // needs its result evidence.
+    let missing = agent
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "status": "done" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("needs a result"), "{missing}");
+    let closed: Value = agent
+        .call(
+            "UpdateTicket",
+            json!({
+                "ticketId": ticket_id,
+                "status": "done",
+                "result": {
+                    "summary": "waiting 单核对证据后完成",
+                    "changedFiles": ["crates/bot/src/state.rs"],
+                    "checks": ["cargo test -p nia-bot: passed"],
+                },
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed["status"], "done", "{closed}");
+    assert_eq!(closed["result"]["summary"], "waiting 单核对证据后完成");
+    let read = store.ticket(&ticket_id).unwrap().unwrap();
+    assert_eq!(read.status, nia_bot::TicketStatus::Done);
+    assert!(read.closed_at.is_some());
+
+    // A finished ticket can be reopened: done → running resumes the worker,
+    // and done → cancelled still needs the user's full words on a live turn.
+    let _turn = bot_turn::user_turn(&core, &home, "重新做一下").await;
+    let reopened = agent
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "status": "running", "request": "重新做一下" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reopened["status"], "running", "{reopened}");
+    let read = store.ticket(&ticket_id).unwrap().unwrap();
+    assert_eq!(read.status, nia_bot::TicketStatus::Running);
+    assert!(read.closed_at.is_none(), "{read:?}");
+    let cancelled = agent
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "status": "cancelled", "request": "重新做一下" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+
     // (Another chat's agent: none of that Bot is reachable.)
     let other = memory_client(agent_service(
         core.rpc_service(),
@@ -240,5 +438,157 @@ async fn a_bots_tools_are_for_its_own_agent() {
     assert!(
         agent.call("CreateBot", json!({ "name": "Another" })).await.is_err(),
         "an agent made a Bot"
+    );
+}
+
+/// A paired device (the person's app on another device, forwarded over the
+/// relay as `Caller::Peer`) edits this device's tickets: status by hand,
+/// title, cancel/retry, archive and delete all land in the ledger here. The
+/// Bot's own settings stay out of its reach, and an agent may not reach
+/// another device's ledger by naming it.
+#[tokio::test]
+async fn a_peer_edits_tickets_but_not_the_bot_and_an_agent_cannot_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["add", "."][..],
+        &["commit", "-m", "first"][..],
+    ] {
+        if args[0] == "add" {
+            std::fs::write(repo.path().join("README.md"), "the repo\n").unwrap();
+        }
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .env("GIT_AUTHOR_NAME", "Nia")
+            .env("GIT_AUTHOR_EMAIL", "nia@example.com")
+            .env("GIT_COMMITTER_NAME", "Nia")
+            .env("GIT_COMMITTER_EMAIL", "nia@example.com")
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+    let core = open(dir.path());
+    core.workspace
+        .create_space(
+            "space-1",
+            &core.device_id,
+            repo.path().to_string_lossy().as_ref(),
+            Some("repo".into()),
+            true,
+        )
+        .unwrap();
+    let person = memory_client(core.rpc_service());
+    let bot: Value = person
+        .call(
+            "CreateBot",
+            json!({
+                "name": "Repo keeper",
+                "soul": "Keeps the relay's tests green.",
+                "harness": "mock",
+                "policy": { "maxConcurrentTickets": 3 },
+                "projects": [{
+                    "spaceId": "space-1",
+                    "alias": "nia",
+                    "baseBranch": "main",
+                    "checkout": "worktree",
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    let ticket: Value = person
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": bot_id,
+                "title": "Keep the relay's tests green",
+                "request": "Keep the relay's tests green.",
+            }),
+        )
+        .await
+        .unwrap();
+    let ticket_id = ticket["id"].as_str().expect("a ticket").to_owned();
+
+    let peer_service: Arc<dyn RpcService> = Arc::new(PeerService(core.rpc_service()));
+    let as_peer = |method: &'static str, params: Value| {
+        let client = memory_client(peer_service.clone());
+        async move { client.call(method, params).await }
+    };
+
+    let read: Value = as_peer("GetTicket", json!({ "ticketId": ticket_id }))
+        .await
+        .unwrap();
+    assert_eq!(read["ticket"]["id"].as_str(), Some(ticket_id.as_str()));
+
+    let renamed: Value = as_peer(
+        "UpdateTicket",
+        json!({ "ticketId": ticket_id, "title": "Renamed from the laptop" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(renamed["title"], "Renamed from the laptop", "{renamed}");
+
+    let retried: Value = as_peer("RetryTicket", json!({ "ticketId": ticket_id }))
+        .await
+        .unwrap();
+    assert_eq!(retried["status"], "todo", "{retried}");
+
+    let cancelled: Value = as_peer("CancelTicket", json!({ "ticketId": ticket_id }))
+        .await
+        .unwrap();
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+
+    let done: Value = as_peer(
+        "SetTicketStatus",
+        json!({ "ticketId": ticket_id, "status": "done" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+
+    let archived: Value = as_peer("ArchiveTicket", json!({ "ticketId": ticket_id, "archived": true }))
+        .await
+        .unwrap();
+    assert_eq!(archived["archived"], true, "{archived}");
+
+    // (The Bot's settings are still its own device's to change.)
+    assert!(
+        as_peer("GetBot", json!({ "botId": bot_id })).await.is_err(),
+        "a peer read the Bot's settings"
+    );
+    assert!(
+        as_peer("UpdateBot", json!({ "botId": bot_id, "name": "x" }))
+            .await
+            .is_err(),
+        "a peer changed the Bot's settings"
+    );
+
+    // (An agent may not route a ticket edit to another device's ledger.)
+    let home = bot["homeChatId"].as_str().expect("a main chat").to_owned();
+    let agent = memory_client(agent_service(core.rpc_service(), home));
+    let forwarded = agent
+        .call(
+            "UpdateTicket",
+            json!({ "ticketId": ticket_id, "title": "x", "targetDeviceId": "dev-other" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        forwarded.to_string().contains("another device's tickets are the person's to edit from here"),
+        "{forwarded}"
+    );
+
+    let deleted: Value = as_peer("DeleteTicket", json!({ "ticketId": ticket_id }))
+        .await
+        .unwrap();
+    assert_eq!(deleted["deleted"], true, "{deleted}");
+    assert!(
+        as_peer("GetTicket", json!({ "ticketId": ticket_id }))
+            .await
+            .is_err(),
+        "the deleted ticket is still there"
     );
 }

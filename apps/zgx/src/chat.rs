@@ -1376,9 +1376,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let allowed = if access { crate::plugins::preview::refuse("chat.configure") } else { Ok(()) };
         async move { allowed?; v.configure(args).await.map(|_| Value::Nil).map_err(String::from) }
     });
-    let v = view.clone();
+    // (The view that has this chat open: a panel lane's chat — a side chat or
+    // a Bot worker — has its own open chat and queue there, never the page's.)
+    let pick = which.clone();
     crate::plugins::app_async_action(&host, "chat.queue", move |args| {
-        let v = v.clone();
+        let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.queue"); async move { allowed?; v.queue_op(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
     let pick = which.clone();
@@ -3636,19 +3638,21 @@ impl View {
         let (method, params) = match args.field("op").map(text).as_deref() {
             Some("remove") => ("RemoveQueuedMessage", routed(params)),
             Some("send") => {
-                let row_reconfigures = self
+                let queue = self
                     .open
                     .borrow()
                     .as_ref()
                     .filter(|o| o.id == id)
-                    .and_then(|o| o.queue.iter().find(|q| q["id"].as_str() == Some(item.as_str())))
-                    .is_some_and(|q| !q["config"].is_null() && runs_otherwise(&chat["config"], &q["config"]));
+                    .map(|o| o.queue.clone())
+                    .unwrap_or_default();
                 let harness = chat["config"]["harness"].as_str().unwrap_or_default();
-                let method = if chats.running(&id) && chats.steers(harness) && !row_reconfigures {
-                    "SteerQueuedMessageNow"
-                } else {
-                    "SendQueuedMessageNow"
-                };
+                let method = queued_send_method(
+                    &chat["config"],
+                    &queue,
+                    &item,
+                    chats.running(&id),
+                    chats.steers(harness),
+                );
                 (method, routed(params))
             }
             Some("move") => {
@@ -3663,6 +3667,27 @@ impl View {
             .await
             .map(|_| ())
             .map_err(|e| engine::outcome(&e))
+    }
+}
+
+/// The RPC a queued row's send takes: steer into the live turn only when the
+/// agent takes a word mid-turn and the row does not change the chat's config;
+/// otherwise send now, interrupting the turn.
+fn queued_send_method(
+    chat_config: &Json,
+    queue: &[Json],
+    item: &str,
+    running: bool,
+    steers: bool,
+) -> &'static str {
+    let row_reconfigures = queue
+        .iter()
+        .find(|q| q["id"].as_str() == Some(item))
+        .is_some_and(|q| !q["config"].is_null() && runs_otherwise(chat_config, &q["config"]));
+    if running && steers && !row_reconfigures {
+        "SteerQueuedMessageNow"
+    } else {
+        "SendQueuedMessageNow"
     }
 }
 
@@ -7189,6 +7214,38 @@ mod tests {
         // Milliseconds, as the doc keeps them.
         let ms = json!({ "lastMessageAt": 1_794_000_000_500_i64, "lastSeenAt": 1_794_000_000_400_i64 });
         assert!(would(&ms, &none, now));
+    }
+
+    /// A worker chat created from a Bot has no model named in its chat row;
+    /// a row queued from its panel composer picks the catalog's model, so it
+    /// reconfigures the chat: sending it now must interrupt the live turn,
+    /// not steer (which the engine would only defer to the turn's end).
+    #[test]
+    fn a_queued_row_that_changes_config_sends_now() {
+        let chat = json!({ "harness": "claude-code", "model": null, "modelOptions": {} });
+        let switched = json!({
+            "id": "q1",
+            "config": { "harness": "claude-code", "model": "claude-code/opus-5.5", "modelOptions": {} },
+        });
+        assert_eq!(
+            super::queued_send_method(&chat, &[switched.clone()], "q1", true, true),
+            "SendQueuedMessageNow"
+        );
+        // A row on the chat's own agent and model still steers mid-turn.
+        let same = json!({ "id": "q2", "config": null });
+        assert_eq!(
+            super::queued_send_method(&chat, &[same], "q2", true, true),
+            "SteerQueuedMessageNow"
+        );
+        // Idle, or a turn-boundary agent: send now as before.
+        assert_eq!(
+            super::queued_send_method(&chat, &[switched.clone()], "q1", false, true),
+            "SendQueuedMessageNow"
+        );
+        assert_eq!(
+            super::queued_send_method(&chat, &[switched], "q1", true, false),
+            "SendQueuedMessageNow"
+        );
     }
 
     /// A queued message's files come back to an edit as chips named as they

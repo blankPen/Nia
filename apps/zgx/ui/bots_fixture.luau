@@ -5,7 +5,11 @@
 require("@app/test_english")
 
 local bots = require("@account/bots")
+-- The last call the screens made (`bots.last`), params and all, so a test
+-- can check what was sent where.
+local bots_last = ui.state("bots.last", {} :: any)
 bots.call = function(method: string, params: any?): any
+	bots_last:set({ method = method, params = params })
 	-- (The engine answers GetBot; everything else stays on its way, as the
 	-- engine's would while the screens are drawn.)
 	if method == "GetBot" and params and params.botId == "bot_01" then

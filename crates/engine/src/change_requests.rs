@@ -15,7 +15,7 @@ use std::time::Duration;
 use futures::future::{BoxFuture, Shared};
 use futures::stream::BoxStream;
 use futures::{FutureExt, StreamExt};
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -25,7 +25,7 @@ use crate::fs_watch::{FsWatch, FsWatchHub};
 use crate::repos::{CheckoutIdentity, Repos};
 use crate::source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestResolver, CheckoutChangeRequestLookup,
-    CheckoutSourceContext, parse_git_remote,
+    CheckoutSourceContext, DeliveryReading, parse_git_remote,
 };
 
 const WITH_CHANGE_REQUEST_TTL: Duration = Duration::from_secs(2 * 60);
@@ -43,6 +43,21 @@ const GIT_EVENT_SETTLE: Duration = Duration::from_millis(250);
 /// seldom. Every chat started in a project's main folder sits there, and each
 /// was asking GitHub every 45 s.
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(10 * 60);
+const DELIVERY_PROJECT_SPACING: Duration = Duration::from_secs(3);
+const DELIVERY_RATE_LIMIT_FALLBACK: Duration = Duration::from_secs(15 * 60);
+
+fn delivery_hints() -> &'static broadcast::Sender<String> {
+    static HINTS: std::sync::OnceLock<broadcast::Sender<String>> = std::sync::OnceLock::new();
+    HINTS.get_or_init(|| broadcast::channel(64).0)
+}
+
+pub(crate) fn hint_delivery(url: &str) {
+    let _ = delivery_hints().send(url.to_ascii_lowercase());
+}
+
+pub(crate) fn subscribe_delivery_hints() -> broadcast::Receiver<String> {
+    delivery_hints().subscribe()
+}
 
 /// What one provider question is of. Checkouts of one repository on one
 /// branch ask GitHub the same thing, so they share the answer: `scope` is
@@ -129,6 +144,9 @@ struct Inner {
     inspections: Mutex<HashMap<PathBuf, Inspection>>,
     /// Each watched git dir's events, shared by its subscriptions.
     git_watches: Mutex<HashMap<PathBuf, Weak<GitWatch>>>,
+    delivery_probes: tokio::sync::Semaphore,
+    delivery_projects: Mutex<HashMap<String, Weak<AsyncMutex<Instant>>>>,
+    delivery_cooldown: Mutex<Option<Instant>>,
     timing: Timing,
     shutdown: CancellationToken,
 }
@@ -297,6 +315,9 @@ impl CheckoutChangeRequests {
                 entries: Mutex::new(HashMap::new()),
                 inspections: Mutex::new(HashMap::new()),
                 git_watches: Mutex::new(HashMap::new()),
+                delivery_probes: tokio::sync::Semaphore::new(2),
+                delivery_projects: Mutex::new(HashMap::new()),
+                delivery_cooldown: Mutex::new(None),
                 timing,
                 shutdown: CancellationToken::new(),
             }),
@@ -326,6 +347,50 @@ impl CheckoutChangeRequests {
             .map_err(|_| ChangeRequestError::RepositoryUnavailable)?;
         Ok(self.watch_checkout_for_branch(cwd.to_owned(), identity, branch.map(str::to_owned)))
     }
+
+    /// One bounded, read-only delivery read for an already bound target PR.
+    /// This shares the provider boundary used by the checkout badge and
+    /// works whether or not a UI subscription exists.
+    pub(crate) async fn read_bound_delivery(
+        &self,
+        project: &AsyncMutex<Instant>,
+        cwd: &Path,
+        url: &str,
+        branch: &str,
+        base_branch: &str,
+        worktree: bool,
+    ) -> Result<DeliveryReading, ChangeRequestError> {
+        let mut next = project.lock().await;
+        tokio::time::sleep_until(*next).await;
+        let _permit = self.inner.delivery_probes.acquire().await
+            .map_err(|_| ChangeRequestError::CommandFailed)?;
+        if self.inner.delivery_cooldown.lock().unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return Err(ChangeRequestError::RateLimited);
+        }
+        let result = self.inner.lookup.read_bound_delivery(cwd, url, branch, base_branch, worktree).await;
+        let now = Instant::now();
+        *next = now + DELIVERY_PROJECT_SPACING;
+        if matches!(result, Err(ChangeRequestError::RateLimited)) {
+            *self.inner.delivery_cooldown.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(now + DELIVERY_RATE_LIMIT_FALLBACK);
+        }
+        result
+    }
+
+    pub(crate) fn delivery_project(&self, repository: &str) -> Arc<AsyncMutex<Instant>> {
+        let mut projects = self.inner.delivery_projects.lock().unwrap_or_else(PoisonError::into_inner);
+        projects.retain(|_, slot| slot.strong_count() > 0);
+        let key = repository.to_ascii_lowercase();
+        if let Some(slot) = projects.get(&key).and_then(Weak::upgrade) {
+            return slot;
+        }
+        let slot = Arc::new(AsyncMutex::new(Instant::now()));
+        projects.insert(key, Arc::downgrade(&slot));
+        slot
+    }
+
 
     #[cfg(test)]
     fn watch_checkout(

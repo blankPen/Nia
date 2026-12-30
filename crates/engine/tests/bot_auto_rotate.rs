@@ -205,13 +205,13 @@ async fn a_full_home_chat_rotates_itself_and_hands_over_the_digest() {
     assert!(packet.contains("换脑原因："), "{packet}");
     assert!(packet.contains("近期脉络（旧会话压缩摘要）"), "{packet}");
     assert!(packet.contains("最后确认一下"), "{packet}");
-    assert!(packet.contains("涉及工单：NIA-8"), "{packet}");
+    assert!(packet.contains("涉及 Issue：NIA-8"), "{packet}");
     assert!(packet.contains("NIA-1 · 慢活"), "{packet}");
     // The digest is bounded: it doesn't carry all 105 seeded messages whole.
     assert!(packet.chars().count() < 12_000, "packet too long: {}", packet.chars().count());
 
     // The worker's report lands in the new home, not the old one.
-    let reported = wait_for_text(&core, &new_home, "[工单回报]").await;
+    let reported = wait_for_text(&core, &new_home, "[Issue 回报]").await;
     assert!(reported.contains(&ticket_id), "{reported}");
-    assert!(!chat_text(&core, &old_home).contains("[工单回报]"));
+    assert!(!chat_text(&core, &old_home).contains("[Issue 回报]"));
 }
