@@ -40,6 +40,7 @@ pub mod service;
 pub mod skills;
 pub mod supervisor;
 pub mod tasks;
+pub(crate) mod tool_notice;
 mod triage;
 mod verified;
 pub mod watcher;

@@ -762,6 +762,7 @@
       "ticket_heartbeat": "Heartbeat",
       "ticket_heartbeat_at": "Triggered {at}",
       "ticket_notice": "Notice",
+      "ticket_tool_failure": "Tool call failed",
       "switched": "Switched from {from} to {to}",
       "message_from": "Message from",
       "not_delivered": "Not delivered — send again",

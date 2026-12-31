@@ -1788,6 +1788,101 @@ async fn native_session_interrupt_aborts_turn_and_next_message_works() {
     core.shutdown().await;
 }
 
+/// 主会话工具调用被校验拒绝（逐字引用不匹配）：会话流里出现一条可见的
+/// 工具失败提示（哪个动作、真实原因、下一步），而不是只剩 Bot 的含糊一句。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_session_surfaces_tool_failure_notice_in_main_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    core.sessions.set_no_ipc_port();
+    let chat = "chat_native_tool_failure";
+    create_chat(&core, chat).await;
+    let bot = make_native_bot(&core, chat, "scripted", None, None, NativeProvider::Anthropic);
+    let calls = Arc::new(AtomicUsize::new(0));
+    install_test_factory(&core, calls.clone(), |_| {
+        Arc::new(ScriptedModel::new(vec![
+            tool_turn(
+                "我来开单。",
+                "create_rejected",
+                BOT_TICKET_CREATE,
+                json!({
+                    "title": "主会话工具调用失败做成工单",
+                    "request": "把主会话工具调用失败做成工单",
+                    "project": "nia",
+                }),
+            ),
+            reply("抱歉，刚才那一下我没接住。"),
+        ]))
+    });
+
+    core.doc_host
+        .queue_message(chat, "开", Vec::new())
+        .expect("queue message");
+    wait_for(
+        || {
+            entries(&core, chat)
+                .iter()
+                .any(|entry| entry.id.starts_with("bot-tool-failure-"))
+        },
+        "tool failure notice appended to the chat doc",
+    )
+    .await;
+    wait_for(|| idle(&core, chat), "session to settle Idle").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 校验拒绝：没有建出工单，Bot 的口头回复照旧。
+    let tickets = core.bot.store().tickets("bot_native_session", None).unwrap();
+    assert!(tickets.is_empty(), "rejected call must not create a ticket: {tickets:?}");
+    let rows = entries(&core, chat);
+    assert!(
+        assistant_text(&rows).contains("抱歉，刚才那一下我没接住"),
+        "{}",
+        assistant_text(&rows)
+    );
+
+    // 会话流里多了一条独立的可见提示：动作 + 原因原文 + 下一步。
+    let notices: Vec<&SessionMessageEntry> = rows
+        .iter()
+        .filter(|entry| entry.id.starts_with("bot-tool-failure-"))
+        .collect();
+    assert_eq!(notices.len(), 1, "{rows:?}");
+    let notice = notices[0];
+    assert_eq!(
+        notice.role,
+        MessageRole::Assistant,
+        "the notice is its own assistant marker, never a user bubble"
+    );
+    let text = assistant_text(std::slice::from_ref(notice));
+    assert!(
+        text.starts_with("[工具调用失败] 新建 Issue「主会话工具调用失败做成工单」"),
+        "{text}"
+    );
+    assert!(text.contains("原因：request 必须逐字引用本轮用户原话"), "{text}");
+    assert!(text.contains("下一步："), "{text}");
+    assert!(!text.contains("bot_ticket_create"), "internal tool names stay off the transcript: {text}");
+    assert_eq!(
+        user_texts(&rows),
+        vec!["开".to_owned()],
+        "the notice never impersonates the person"
+    );
+
+    // 文档里的工具 part 标成失败，模型侧历史照常收着错误原文、但不含提示。
+    assert!(
+        rows.iter().any(|entry| entry.parts.iter().any(|part| matches!(
+            part,
+            MessagePart::Tool { is_error: true, .. }
+        ))),
+        "tool part marked failed: {rows:?}"
+    );
+    let log = TurnLog::new(&nia_bot::BotFiles::new(core.bot.folder(&bot.folder)));
+    let history = format!("{:?}", log.history());
+    assert!(
+        !history.contains("[工具调用失败]"),
+        "the visible notice is not fed back into the model history"
+    );
+    core.shutdown().await;
+}
+
 /// 崩溃恢复：引擎在原生轮次中途退出，重启后自动接回同一轮并完成派单，不重复开单。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_turn_revives_after_restart_without_duplicate_ticket() {

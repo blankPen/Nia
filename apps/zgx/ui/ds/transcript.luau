@@ -133,7 +133,7 @@ export type Message = {
 	sender: { chat: string, title: string }?,
 	-- A ticket notice marker's ticket: which ticket and what happened
 	-- (`at`: when a heartbeat was triggered, for its quiet tip).
-	ticket: { kind: string, id: string, title: string, detail: string?, at: string? }?,
+	ticket: { kind: string, id: string, title: string, detail: string?, hint: string?, at: string? }?,
 }
 
 export type Props = {
@@ -511,6 +511,70 @@ end
 local function ticket_notice(m: Message, max_w: number): Node
 	local t = m.ticket or {}
 	local kind = t.kind or "receipt"
+	-- A failed tool call says three things (which action, why, what next), so
+	-- it gets a small multi-line card instead of the one-line pill: still a
+	-- quiet marker of its own, never a bubble from the person.
+	if kind == "tool_failure" then
+		return ui.row {
+			role = "group",
+			label = locale.t("ds.transcript.ticket_tool_failure"),
+			w_full = true,
+			justify = "center",
+			ui.column {
+				class = "message message-ticket message-tool-failure",
+				provide = { message = m.id },
+				align = "start",
+				gap = "$space.1",
+				py = "$space.2",
+				px = "$space.3",
+				max_w = max_w,
+				rounded = "$radius.lg",
+				bg = "$nia.tone.danger.wash",
+				border = 1,
+				border_color = "$nia.tone.danger.edge",
+				selectable = false,
+				ui.row {
+					gap = "$space.2",
+					items = "center",
+					min_w = 0,
+					Badge { locale.t("ds.transcript.ticket_tool_failure"), tone = "danger", size = "sm" },
+					ui.text {
+						t.title or "",
+						literal = true,
+						wrap = true,
+						min_w = 0,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.secondary",
+					},
+				},
+				if t.detail and t.detail ~= "" then
+					ui.text {
+						`原因：{t.detail}`,
+						literal = true,
+						wrap = true,
+						min_w = 0,
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$text.secondary",
+					}
+				else
+					nil,
+				if t.hint and t.hint ~= "" then
+					ui.text {
+						`下一步：{t.hint}`,
+						literal = true,
+						wrap = true,
+						min_w = 0,
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$text.tertiary",
+					}
+				else
+					nil,
+			},
+		}
+	end
 	local tone = if kind == "waiting" or kind == "blocked" or kind == "needs_decision"
 		then "warning"
 		elseif kind == "failure" or kind == "exception" or kind == "warning" then "danger"

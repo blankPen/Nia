@@ -499,6 +499,49 @@ ui.command {
 		route.open_session(id)
 	end,
 }
+-- A failed frontdesk tool call (the quote check rejected it): the engine
+-- appended a visible error marker naming the action, the real reason and the
+-- next step, next to the Bot's own vague reply.
+ui.command {
+	id = "bot_tool_failure",
+	title = "Open a Bot main chat with a failed tool call",
+	run = function()
+		local id = "bot-tool-fail-home"
+		META[id] = { title = "Bot project", project = "atlas", model = "opus", effort = "high", access = "full", plan = false }
+		TRANSCRIPTS[id] = {
+			{ id = "tool-fail-u1", role = "user", text = "开" },
+			{ id = "tool-fail-a1", role = "assistant", text = "抱歉，刚才那一下我没接住", model = "Opus" },
+			{
+				id = "bot-tool-failure-turn1-0",
+				role = "assistant",
+				text = "[工具调用失败] 新建 Issue「把主会话工具调用失败做成工单」\n原因：request 必须逐字引用本轮用户原话。请复制完整原文，把你的理解写进 brief，无法确认时先询问用户。\n下一步：把你的要求按原话完整重发一次，或直接说「重试」；Bot 下一轮会按你的原话重新执行。",
+				model = "Opus",
+			},
+		}
+		bots.now:set({
+			state = "ready",
+			bots = {
+				{ id = "bot-main", name = "Repo keeper", folder = "repo-keeper", harness = "claude-code", soulSummary = "Keeps the relay's tests green.", homeChatId = id, projectCount = 1, runningTickets = 0, todoTickets = 0, paused = false, avatar = "preset:orbit" },
+			},
+		})
+		bots.tickets_now:set({ state = "ready", tickets = {} })
+		local now = table.clone(sessions.now:peek() :: any)
+		local chats = table.clone(now.chats or {})
+		local found = false
+		for _, existing in chats do
+			if existing.id == id then
+				found = true
+			end
+		end
+		if not found then
+			table.insert(chats, { id = id, title = "Bot project", project = "atlas", device = "mac", updated = 0, created = 0, bot_id = "bot-main" })
+		end
+		now.chats = chats
+		sessions.now:set(now)
+		route.open_session(id)
+	end,
+}
+
 -- Run in the app itself (its Rust host installed, as `zgx inspect` drives
 -- it), the host writes `chat.session` too: it never opened this chat (the
 -- stub above did), so an engine frame (WatchSessions, WatchChats, the engine
