@@ -9,9 +9,11 @@
 --                                   enabled, nextRunAt?, lastRunAt?,
 --                                   lastRunStatus?, lastRunSummary?,
 --                                   runCount, createdAt, updatedAt } } }
---   A schedule is `{ kind = "interval", everyMinutes }` or
+--   A schedule is `{ kind = "interval", everyMinutes }`,
 --   `{ kind = "daily", time = "HH:MM", days = { 0..6 } }` (0 = Monday;
---   empty = every day).
+--   empty = every day), `{ kind = "once", runAt }` or
+--   `{ kind = "webhook", endpointToken, signature?, maxDeliveryAgeMinutes?,
+--   dedupe?, filters }`.
 --   scheduled.call(method, params)  one of the engine's scheduled methods,
 --                                 as a promise (`:after(ok, err)`)
 --   scheduled.refresh()         reads the lists again (in case a watch
@@ -21,8 +23,25 @@ local locale = require("@ds/locale")
 
 local M = {}
 
+export type WebhookSignature = { header: string, prefix: string?, encoding: string }
+export type WebhookDedupe = { replayKey: string?, coalesceKey: string?, coalesceWindowSeconds: number? }
+export type WebhookFilter = { path: string, op: string, value: any? }
 export type Schedule =
-	{ kind: "interval", everyMinutes: number } | { kind: "daily", time: string, days: { number }? }
+	{ kind: "interval", everyMinutes: number }
+	| { kind: "daily", time: string, days: { number }? }
+	| { kind: "once", runAt: string }
+	| {
+		kind: "webhook",
+		endpointToken: string?,
+		signature: WebhookSignature?,
+		maxDeliveryAgeMinutes: number?,
+		dedupe: WebhookDedupe?,
+		filters: { WebhookFilter }?,
+	}
+export type Workspace =
+	{ kind: "root" } | { kind: "existingWorktree", worktreePath: string } | { kind: "worktree", baseRef: string?, startFromOrigin: boolean? }
+export type ModelSelection = { harness: string, model: string }
+export type WebhookEndpoint = { path: string, url: string, hasSecret: boolean? }
 
 export type Task = {
 	id: string,
@@ -31,6 +50,13 @@ export type Task = {
 	projectSpaceId: string?,
 	projectName: string?,
 	projectPath: string?,
+	deviceId: string?,
+	deviceName: string?,
+	threadMode: string?,
+	chatId: string?,
+	workspace: Workspace?,
+	model: ModelSelection?,
+	webhook: WebhookEndpoint?,
 	schedule: Schedule,
 	enabled: boolean,
 	nextRunAt: string?,
@@ -176,7 +202,11 @@ function M.describe(schedule: Schedule?): string
 	if schedule == nil then
 		return ""
 	end
-	if schedule.kind == "interval" then
+	if schedule.kind == "once" then
+		return ui.t("scheduled.once_at", { when = M.when(schedule.runAt) }):get()
+	elseif schedule.kind == "webhook" then
+		return ui.t("scheduled.on_webhook"):get()
+	elseif schedule.kind == "interval" then
 		local every = math.max(1, math.floor(schedule.everyMinutes or 1))
 		if every % 60 == 0 then
 			local hours = every // 60
@@ -202,6 +232,25 @@ function M.describe(schedule: Schedule?): string
 		table.insert(names, M.weekday_name(day))
 	end
 	return ui.t("scheduled.weekly_at", { days = table.concat(names, "、"), time = time }):get()
+end
+
+function M.thread_mode_name(mode: string?): string
+	if mode == "continue" then
+		return ui.t("scheduled.form.destination_continue"):get()
+	elseif mode == "fresh_session" then
+		return ui.t("scheduled.form.destination_fresh"):get()
+	end
+	return ui.t("scheduled.form.destination_new"):get()
+end
+
+function M.workspace_name(workspace: any?): string
+	local kind = if type(workspace) == "table" then workspace.kind else nil
+	if kind == "root" then
+		return ui.t("scheduled.form.workspace_root"):get()
+	elseif kind == "existingWorktree" then
+		return ui.t("scheduled.form.workspace_existing"):get()
+	end
+	return ui.t("scheduled.form.workspace_worktree"):get()
 end
 
 function M.status_name(status: string?): string
