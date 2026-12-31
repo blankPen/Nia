@@ -63,7 +63,7 @@ local function create()
 		name = name:get(),
 		soul = soul:get(),
 		policy = {
-			maxConcurrentTickets = 5,
+			maxConcurrentTickets = 10,
 			access = "full-access",
 			sandbox = "workspace-write",
 		},

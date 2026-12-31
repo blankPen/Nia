@@ -15,15 +15,13 @@ use crate::{
 };
 
 /// Default number of tickets a Bot may run at once.
-pub const DEFAULT_MAX_CONCURRENT_TICKETS: u8 = 5;
+pub const DEFAULT_MAX_CONCURRENT_TICKETS: u32 = 10;
 /// Default context-usage percentage at which the main chat offers to rotate.
 pub const DEFAULT_CONTEXT_ROTATE_PERCENT: u8 = 80;
 
 fn default_context_rotate_percent() -> u8 {
     DEFAULT_CONTEXT_ROTATE_PERCENT
 }
-/// Ceiling on the per-bot concurrency dial (the wizard rejects more).
-pub const MAX_CONCURRENT_TICKETS_LIMIT: u8 = 8;
 
 /// Where a ticket's worker runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -495,7 +493,7 @@ pub struct BotPolicy {
     #[serde(default, skip_serializing_if = "ReportPolicy::is_default")]
     pub report_policy: ReportPolicy,
     #[serde(default = "default_max_concurrent_tickets")]
-    pub max_concurrent_tickets: u8,
+    pub max_concurrent_tickets: u32,
     #[serde(default)]
     pub access: AccessMode,
     #[serde(default = "default_sandbox")]
@@ -652,7 +650,7 @@ fn default_sandbox() -> SandboxLevel {
     SandboxLevel::WorkspaceWrite
 }
 
-fn default_max_concurrent_tickets() -> u8 {
+fn default_max_concurrent_tickets() -> u32 {
     DEFAULT_MAX_CONCURRENT_TICKETS
 }
 
@@ -1979,7 +1977,7 @@ mod tests {
         assert_eq!(value["createdAt"].is_string(), true);
         assert_eq!(value["projects"][0]["baseBranch"], "main");
         assert_eq!(value["projects"][0]["checkout"], "worktree");
-        assert_eq!(value["policy"]["maxConcurrentTickets"], 5);
+        assert_eq!(value["policy"]["maxConcurrentTickets"], 10);
     }
 
     #[test]

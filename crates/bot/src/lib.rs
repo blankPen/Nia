@@ -53,7 +53,6 @@ pub use model::{
     StoredSuggestion, SuggestionAction, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult,
     TicketStatus, TicketSummary, TicketView, WorkerSnapshot, WorkerView, WorktreeRef,
     DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_PROGRESS_QUIET_MS,
-    MAX_CONCURRENT_TICKETS_LIMIT,
 };
 pub use projection::{SessionFact, TicketProjection, completion_met, project};
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
