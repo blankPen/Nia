@@ -402,7 +402,8 @@ fn queue_task_channel_updates(
                     task.updated_at.timestamp()
                 ),
             };
-            if let Err(error) = store.enqueue_outbox(&outbound) {
+            let trace = format!("task-{}", task.id);
+            if let Err(error) = store.enqueue_traced_outbox(&outbound, Some(&trace), None) {
                 tracing::warn!(target: "nia::bot", task = %task.id, %error, "reporter: cannot enqueue Channel task update");
             }
         }
@@ -514,7 +515,8 @@ fn queue_channel_updates_to(
                 ticket.updated_at.timestamp()
             ),
         };
-        if let Err(error) = store.enqueue_outbox(&outbound) {
+        let trace = super::dispatch::ticket_trace(store, &ticket.id);
+        if let Err(error) = store.enqueue_traced_outbox(&outbound, Some(&trace), Some(&ticket.id)) {
             tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "reporter: cannot enqueue topic update");
         }
         return;
@@ -553,7 +555,8 @@ fn queue_channel_updates_to(
                 kind: kind.into(),
                 idempotency_key: format!("{kind}:{}:{}:{}", binding.id, ticket.id, ticket.updated_at.timestamp()),
             };
-            if let Err(error) = store.enqueue_outbox(&outbound) {
+            let trace = super::dispatch::ticket_trace(store, &ticket.id);
+            if let Err(error) = store.enqueue_traced_outbox(&outbound, Some(&trace), Some(&ticket.id)) {
                 tracing::warn!(target: "nia::bot", ticket = %ticket.id, %error, "reporter: cannot enqueue Channel update");
             }
         }
@@ -838,7 +841,8 @@ pub async fn flush_verified_notices(deps: &BotDeps) {
                 kind: "verified-delivery".into(),
                 idempotency_key: format!("verified-delivery:{id}:{}", notice.notice_key),
             };
-            if let Err(error) = store.enqueue_outbox(&outbound) {
+            let trace = super::dispatch::ticket_trace(store, &notice.ticket_id);
+            if let Err(error) = store.enqueue_traced_outbox(&outbound, Some(&trace), Some(&notice.ticket_id)) {
                 tracing::warn!(target: "nia::bot", ticket = %notice.ticket_id, %error, "reporter: cannot enqueue verified notice");
                 continue;
             }

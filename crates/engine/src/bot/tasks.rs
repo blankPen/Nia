@@ -147,6 +147,14 @@ pub async fn start_task(
             return Err(EngineError::Other(error.to_string()));
         }
     };
+    let trace = format!("task-{}", task.id);
+    crate::activity::info("bot", "task.created", "后台任务已建立")
+        .trace(&trace)
+        .bot(bot_id)
+        .chat(&chat_id)
+        .ok(true)
+        .data(serde_json::json!({"taskId": task.id, "title": task.title}))
+        .emit();
     let _ = deps
         .workspace
         .rename_chat(&chat_id, &format!("{} · {}", task.id, task.title));
@@ -156,6 +164,13 @@ pub async fn start_task(
         .queue_message_with_behavior(&chat_id, &packet, Vec::new(), false)
     {
         let reason = error.to_string();
+        crate::activity::error("bot", "task.queue_failed", "后台任务入队失败")
+            .trace(&trace)
+            .bot(bot_id)
+            .chat(&chat_id)
+            .ok(false)
+            .error(&reason)
+            .emit();
         let _ = store.finish_task(
             &task.id,
             BotTaskStatus::Failed,
@@ -188,6 +203,7 @@ pub async fn cancel_task(deps: &BotDeps, task_id: &str) -> Result<BotTask, Engin
         && let Some(chat_id) = cancelled.chat_id.as_deref()
     {
         let _ = deps.sessions.interrupt(chat_id).await;
+        log_task_outcome(&cancelled, "info", "task.cancelled", "后台任务已取消");
     }
     deps.bot.notify();
     Ok(cancelled)
@@ -404,6 +420,7 @@ fn complete(deps: &BotDeps, task_id: &str, result: Option<&str>, all_text: &str)
     };
     deps.bot.notify();
     if task.status == BotTaskStatus::Done {
+        log_task_outcome(&task, "info", "task.completed", "后台任务已完成");
         crate::bot::reporter::report_task(deps, &task);
     }
 }
@@ -415,8 +432,24 @@ fn fail(deps: &BotDeps, task_id: &str, reason: &str) {
     };
     deps.bot.notify();
     if task.status == BotTaskStatus::Failed {
+        log_task_outcome(&task, "error", "task.failed", "后台任务失败");
         crate::bot::reporter::report_task(deps, &task);
     }
+}
+
+fn log_task_outcome(task: &BotTask, level: &str, action: &str, summary: &str) {
+    let mut event = crate::activity::event(level, "bot", action, summary)
+        .trace(format!("task-{}", task.id))
+        .bot(&task.bot_id)
+        .ok(task.status == BotTaskStatus::Done)
+        .data(serde_json::json!({"taskId": task.id, "status": task.status}));
+    if let Some(chat) = &task.chat_id {
+        event = event.chat(chat);
+    }
+    if let Some(error) = &task.error {
+        event = event.error(error);
+    }
+    event.emit();
 }
 
 /// Reattach watchers to background tasks that were still running when the

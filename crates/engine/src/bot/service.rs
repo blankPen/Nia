@@ -285,6 +285,14 @@ pub fn create_ticket(
         TicketReceipt { ticket: receipt.ticket, reused: receipt.reused }
     };
     bind_channel_topic(store, &bot.id, actor, &receipt.ticket.id)?;
+    let ticket_trace = super::dispatch::ticket_trace(store, &receipt.ticket.id);
+    crate::activity::info("bot", "ticket.created", "工单已写入账本")
+        .trace(ticket_trace)
+        .bot(&bot.id)
+        .ticket(&receipt.ticket.id)
+        .ok(true)
+        .data(serde_json::json!({"reused": receipt.reused, "source": actor.source}))
+        .emit();
     if !receipt.reused {
         deps.bot.notify();
         if !bot.paused {

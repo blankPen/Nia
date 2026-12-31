@@ -3735,19 +3735,30 @@ impl BotStore {
 
     /// Queue an outbound message exactly once by its idempotency key.
     pub fn enqueue_outbox(&self, message: &crate::channel::OutboundMessage) -> Result<bool> {
+        self.enqueue_traced_outbox(message, None, None)
+    }
+
+    pub fn enqueue_traced_outbox(
+        &self,
+        message: &crate::channel::OutboundMessage,
+        trace: Option<&str>,
+        ticket: Option<&str>,
+    ) -> Result<bool> {
         let payload = serde_json::to_string(message)
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
         let changed = self.with(|conn| {
             Ok(conn.execute(
                 "INSERT OR IGNORE INTO bot_outbox
-                 (binding_id, idempotency_key, kind, payload, created_at, next_attempt_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                 (binding_id, idempotency_key, kind, payload, created_at, next_attempt_at, activity_trace, activity_ticket)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
                 params![
                     message.binding_id,
                     message.idempotency_key,
                     message.kind,
                     payload,
                     Utc::now().timestamp(),
+                    trace,
+                    ticket,
                 ],
             )?)
         })?;
@@ -3872,7 +3883,7 @@ impl BotStore {
     pub fn due_outbox(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<crate::channel::OutboxItem>> {
         self.with(|conn| {
             let mut statement = conn.prepare(
-                "SELECT id, payload, attempts FROM bot_outbox
+                "SELECT id, payload, attempts, activity_trace, activity_ticket FROM bot_outbox
                  WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND next_attempt_at <= ?1
                    AND (claimed_until IS NULL OR claimed_until <= ?1)
                    AND NOT EXISTS (
@@ -3888,7 +3899,11 @@ impl BotStore {
                     .map_err(|error| rusqlite::Error::FromSqlConversionFailure(
                         payload.len(), rusqlite::types::Type::Text, Box::new(error)))?;
                 Ok(crate::channel::OutboxItem {
-                    id: row.get(0)?, message, attempts: row.get(2)?,
+                    id: row.get(0)?,
+                    message,
+                    attempts: row.get(2)?,
+                    activity_trace: row.get(3)?,
+                    activity_ticket: row.get(4)?,
                 })
             })?;
             Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -4986,6 +5001,12 @@ fn ensure_outbox_claim_columns(conn: &Connection) -> Result<()> {
     }
     if !columns.iter().any(|name| name == "dead_lettered_at") {
         conn.execute("ALTER TABLE bot_outbox ADD COLUMN dead_lettered_at INTEGER", [])?;
+    }
+    if !columns.iter().any(|name| name == "activity_trace") {
+        conn.execute("ALTER TABLE bot_outbox ADD COLUMN activity_trace TEXT", [])?;
+    }
+    if !columns.iter().any(|name| name == "activity_ticket") {
+        conn.execute("ALTER TABLE bot_outbox ADD COLUMN activity_ticket TEXT", [])?;
     }
     Ok(())
 }
@@ -8107,10 +8128,12 @@ mod tests {
             kind: "ack".into(),
             idempotency_key: "msg-1".into(),
         };
-        assert!(store.enqueue_outbox(&message).unwrap());
+        assert!(store.enqueue_traced_outbox(&message, Some("channel-trace"), Some("NIA-1")).unwrap());
         assert!(!store.enqueue_outbox(&message).unwrap());
         let due = store.due_outbox(now, 10).unwrap();
         assert_eq!(due.len(), 1);
+        assert_eq!(due[0].activity_trace.as_deref(), Some("channel-trace"));
+        assert_eq!(due[0].activity_ticket.as_deref(), Some("NIA-1"));
         assert!(store.claim_outbox(due[0].id, "claim-1", now + chrono::Duration::minutes(2)).unwrap());
         assert!(!store.claim_outbox(due[0].id, "claim-2", now + chrono::Duration::minutes(2)).unwrap());
         store.mark_outbox_delivered(due[0].id, now).unwrap();

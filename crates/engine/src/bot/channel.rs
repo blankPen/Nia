@@ -106,6 +106,29 @@ fn record_reply_route(
 /// precedence; otherwise the Bot's Channel session answers. Both paths first
 /// leave one durable intake request under the transport's stable message id.
 pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<RouteOutcome, ChannelError> {
+    let trace = inbound_trace(event);
+    let started = std::time::Instant::now();
+    let result = crate::activity::in_trace(trace.clone(), route_inbound_inner(deps, event)).await;
+    if let Err(error) = &result {
+        crate::activity::error("bot", "channel.route_failed", "飞书消息未能投递给 BOT")
+            .trace(trace)
+            .ok(false)
+            .duration(started.elapsed())
+            .error(error.to_string())
+            .data(serde_json::json!({"bindingId": event.binding_id, "eventId": event.event_id}))
+            .emit();
+    }
+    result
+}
+
+pub(super) fn inbound_trace(event: &InboundEvent) -> String {
+    crate::activity::channel_trace(
+        &event.binding_id,
+        event.reply_target.message_id.as_deref().unwrap_or(&event.event_id),
+    )
+}
+
+async fn route_inbound_inner(deps: &BotDeps, event: &InboundEvent) -> Result<RouteOutcome, ChannelError> {
     let store = deps.bot.store();
     if !store.admits_inbound_event(event).map_err(|error| failed("admit Feishu event", error))? {
         return Err(ChannelError::Failed("sender is not admitted by this binding".into()));
@@ -138,6 +161,27 @@ pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<Route
         event
     };
     let external_message_id = event.reply_target.message_id.clone().unwrap_or_else(|| event.event_id.clone());
+    crate::activity::info(
+        "bot",
+        "channel.inbound",
+        format!(
+            "收到飞书消息（{}）：{}",
+            event.sender.id,
+            crate::activity::truncate_chars(&event.text.split_whitespace().collect::<Vec<_>>().join(" "), 120)
+        ),
+    )
+    .trace(inbound_trace(event))
+    .bot(bot.id.clone())
+    .data(serde_json::json!({
+        "sender": event.sender.id,
+        "bindingId": event.binding_id,
+        "conversationId": event.reply_target.conversation_id,
+        "eventId": event.event_id,
+        "messageId": event.reply_target.message_id,
+        "text": crate::activity::truncate_chars(&event.text, 2000),
+        "duplicate": existing.is_some(),
+    }))
+    .emit();
     if let Some(existing) = &existing && existing.handed_off {
         return Ok(match &existing.incoming.worker {
             Some(worker) => RouteOutcome::Worker {
@@ -199,6 +243,14 @@ pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<Route
             record_reply_route(store, &request.incoming.message_id, event, anchor.as_deref());
             Ok(())
         }).await.map_err(|error| failed("queue worker message", error))?;
+        crate::activity::info("bot", "channel.routed", format!("飞书消息已投递到工单 {} 的执行会话", ticket.id))
+            .trace(inbound_trace(event))
+            .bot(bot.id.clone())
+            .ticket(ticket.id.clone())
+            .chat(worker_chat.clone())
+            .ok(true)
+            .data(serde_json::json!({"route": "worker", "queuedId": request.incoming.message_id}))
+            .emit();
         return Ok(RouteOutcome::Worker {
             ticket_id: ticket.id, chat_id: worker_chat, queued_id: request.incoming.message_id,
         });
@@ -241,6 +293,13 @@ pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<Route
             Ok(())
         },
     ).await.map_err(|error| failed("queue Channel session message", error))?;
+    crate::activity::info("bot", "channel.routed", "飞书消息已投递到 BOT 渠道会话")
+        .trace(inbound_trace(event))
+        .bot(bot.id.clone())
+        .chat(session.chat_id.clone())
+        .ok(true)
+        .data(serde_json::json!({"route": "channel_session", "queuedId": queued_id}))
+        .emit();
     Ok(RouteOutcome::ChannelSession { chat_id: session.chat_id, queued_id })
 }
 
@@ -331,6 +390,8 @@ pub async fn on_turn_end(deps: &BotDeps, chat_id: &str) -> Result<bool, ChannelE
     if turn.chat_id != chat_id || turn.replied_at.is_some() {
         return Ok(false);
     }
+    let trace = crate::activity::channel_trace(&turn.binding_id, &turn.external_message_id);
+    let ticket = store.ticket_for_worker_chat(chat_id).ok().flatten().map(|ticket| ticket.id);
     let mut texts = Vec::new();
     let mut last_assistant_id: Option<String> = None;
     for entry in &entries[last_user_index + 1..] {
@@ -376,12 +437,42 @@ pub async fn on_turn_end(deps: &BotDeps, chat_id: &str) -> Result<bool, ChannelE
             idempotency_key: format!("feishu-reply:{}:{}:{index}", turn.chat_id, last_assistant_id),
         };
         queued |= store
-            .enqueue_outbox(&outbound)
-            .map_err(|error| failed("queue Feishu reply", error))?;
+            .enqueue_traced_outbox(&outbound, Some(&trace), ticket.as_deref())
+            .map_err(|error| {
+                crate::activity::error("bot", "channel.reply_failed", "飞书回复未能入队")
+                    .trace(&trace)
+                    .chat(chat_id)
+                    .bot(&turn.bot_id)
+                    .ok(false)
+                    .error(error.to_string())
+                    .emit();
+                failed("queue Feishu reply", error)
+            })?;
     }
     store
         .mark_channel_turn_replied(&turn.queued_id)
         .map_err(|error| failed("mark Channel turn replied", error))?;
+    let chunks = chunk_reply(&reply, REPLY_CHUNK_CHARS).len();
+    crate::activity::info(
+        "bot",
+        "channel.reply",
+        format!(
+            "BOT 准备回复飞书消息：{}",
+            crate::activity::truncate_chars(&reply.split_whitespace().collect::<Vec<_>>().join(" "), 120)
+        ),
+    )
+    .trace(trace)
+    .bot(turn.bot_id.clone())
+    .chat(chat_id)
+    .ok(true)
+    .data(serde_json::json!({
+        "reply": crate::activity::truncate_chars(&reply, 4000),
+        "chunks": chunks,
+        "queued": queued,
+        "conversationId": turn.conversation_id,
+        "bindingId": turn.binding_id,
+    }))
+    .emit();
     if queued {
         super::outbox::flush(store, &deps.channels, &deps.doc_host).await;
     }

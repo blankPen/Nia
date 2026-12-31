@@ -3786,6 +3786,63 @@ impl RpcService for EngineRpc {
         // An agent's chats: capped at its own access, runs as the chat is
         // set, attributed by Nia (rpc/agent_gate.rs). Before forwarding.
         let params = self.agent_gate(method, params)?;
+        // Activity log, its local viewer page and the error-feedback switch:
+        // this device's own diagnostics, answered here and never forwarded.
+        if matches!(
+            method,
+            methods::GET_LOG_VIEWER_URL | methods::GET_FEEDBACK_SETTINGS | methods::SET_FEEDBACK_SETTINGS
+        ) && !matches!(nia_rpc::caller(), nia_rpc::Caller::Local)
+        {
+            return Err(RpcError::Failed("Diagnostics settings require a local client".into()));
+        }
+        match method {
+            methods::QUERY_ACTIVITY_LOGS => {
+                let mut query: crate::activity::LogQuery = serde_json::from_value(params)
+                    .map_err(|err| RpcError::BadParams(format!("activity log query: {err}")))?;
+                match nia_rpc::caller() {
+                    nia_rpc::Caller::Local => {}
+                    nia_rpc::Caller::Agent { chat: Some(chat) } if !chat.trim().is_empty() => {
+                        query.chat = Some(chat);
+                        query.limit = Some(query.limit.unwrap_or(100).clamp(1, 500));
+                    }
+                    _ => return Err(RpcError::Failed("Activity logs require a local client or a Nia chat".into())),
+                }
+                let dir = self.repos.data_dir().to_path_buf();
+                let logs = tokio::task::spawn_blocking(move || crate::activity::query(&dir, &query))
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                return RpcReply::value(&logs);
+            }
+            methods::GET_LOG_VIEWER_URL => {
+                let url = crate::log_viewer::ensure_started(self.repos.data_dir());
+                return RpcReply::value(&serde_json::json!({ "url": url }));
+            }
+            methods::GET_FEEDBACK_SETTINGS => {
+                return RpcReply::value(&crate::feedback::status(self.repos.data_dir()));
+            }
+            methods::SET_FEEDBACK_SETTINGS => {
+                let enabled = params
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .ok_or_else(|| RpcError::BadParams("enabled must be a boolean".into()))?;
+                let settings = crate::feedback::FeedbackSettings { enabled };
+                crate::feedback::save_settings(self.repos.data_dir(), &settings)
+                    .map_err(|err| RpcError::Failed(format!("couldn't save feedback settings: {err}")))?;
+                crate::activity::info(
+                    "user",
+                    "feedback.toggled",
+                    if enabled { "开启反馈错误日志" } else { "关闭反馈错误日志" },
+                )
+                .actor("settings")
+                .data(serde_json::json!({ "enabled": enabled }))
+                .emit();
+                if enabled {
+                    crate::feedback::on_enabled(self.repos.data_dir());
+                }
+                return RpcReply::value(&crate::feedback::status(self.repos.data_dir()));
+            }
+            _ => {}
+        }
         // Machine stats: answered here, or asked of another of the
         // account's devices with its own deadline and error words.
         if method == methods::DEVICE_STATS {

@@ -36,6 +36,8 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "async_delegation", title = ui.t("settings.general.async_delegation.label"), terms = ui.t("settings.general.async_delegation.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
 	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
+	{ key = "view_logs", title = ui.t("settings.general.logs.view.label"), section = ui.t("settings.general.logs.title"), terms = ui.t("settings.general.logs.view.terms") },
+	{ key = "feedback_errors", title = ui.t("settings.general.logs.feedback.label"), section = ui.t("settings.general.logs.title"), terms = ui.t("settings.general.logs.feedback.terms") },
 })
 
 -- The engine's settings for this Mac, as last heard: nil until asked.
@@ -47,6 +49,8 @@ type Worktrees = {
 	environmentOverride: string?,
 }
 type Titles = { harness: string?, model: string? }
+type Feedback = { enabled: boolean, configured: boolean, target: string, repo: string, pending: number }
+local feedback = ui.state("settings_feedback", nil :: Feedback?)
 local delegation = ui.state("settings_async_delegation", nil :: { enabled: boolean, chosen: boolean }?)
 local credit = ui.state("settings_commit_credit", nil :: Credit?)
 local worktrees = ui.state("settings_worktrees", nil :: Worktrees?)
@@ -112,6 +116,20 @@ local function load_all()
 	load("worktrees", "GetWorktreeSettings", worktrees)
 	load("titles", "GetTitleSettings", titles)
 	load("background", "GetBackgroundSettings", background)
+	load("feedback", "GetFeedbackSettings", feedback)
+end
+
+-- Open the engine's local activity-log page in the browser.
+local function open_logs()
+	engine("GetLogViewerUrl"):after(function(v: any)
+		if type(v) == "table" and type(v.url) == "string" then
+			pcall(ui.invoke, "open_url", v.url)
+		else
+			toast.show { title = ui.t("settings.general.logs.view.failed"):get(), tone = "danger" }
+		end
+	end, function(err: any)
+		toast.show { title = ui.t("settings.general.logs.view.failed"):get(), body = says(err.message):get(), tone = "danger" }
+	end)
 end
 
 -- A change to the engine's: shown now, back as it was if refused.
@@ -391,6 +409,45 @@ function M.view(): Node
 						change("delegation", delegation, { enabled = on, chosen = true }, "SetAsyncDelegation", { enabled = on })
 					end, function()
 						return delegation:get() == nil
+					end),
+				}),
+			},
+		},
+		ds.Settings.Section {
+			title = ui.t("settings.general.logs.title"),
+			ds.Settings.Group {
+				row("view_logs", {
+					label = ui.t("settings.general.logs.view.label"),
+					description = ui.t("settings.general.logs.view.description"),
+					on_click = open_logs,
+				}),
+				row("feedback_errors", {
+					label = ui.t("settings.general.logs.feedback.label"),
+					description = function()
+						local f = feedback:get()
+						if not f then
+							return ui.t("common.loading"):get()
+						end
+						if not f.configured then
+							return ui.t("settings.general.logs.feedback.not_configured"):get()
+						end
+						return if f.enabled
+							then ui.t("settings.general.logs.feedback.on"):get()
+							else ui.t("settings.general.logs.feedback.off"):get()
+					end,
+					control = engine_switch(ui.t("settings.general.logs.feedback.label"), function()
+						local f = feedback:get()
+						return if f then f.enabled else nil
+					end, function(on: boolean)
+						local f = feedback:peek()
+						if not f then
+							return
+						end
+						local next = table.clone(f) :: any
+						next.enabled = on
+						change("feedback", feedback, next, "SetFeedbackSettings", { enabled = on })
+					end, function()
+						return feedback:get() == nil
 					end),
 				}),
 			},

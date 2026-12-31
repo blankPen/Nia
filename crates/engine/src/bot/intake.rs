@@ -194,6 +194,14 @@ pub(crate) fn materialize(
     let (document_text, _) = original(deps, &request)?;
     let (ticket, reused) = deps.bot.store().materialize_request_item(&request.id, item_id, &document_text)
         .map_err(failed)?;
+    crate::activity::info("bot", "ticket.materialized", "BOT 已将请求落实为工单")
+        .trace(deps.doc_host.activity_turn_trace(chat_id, message_id))
+        .bot(&bot.id)
+        .chat(chat_id)
+        .ticket(&ticket.id)
+        .ok(true)
+        .data(serde_json::json!({"requestId": request.id, "itemId": item_id, "reused": reused}))
+        .emit();
     if !reused {
         deps.bot.notify();
         if !bot.paused {
