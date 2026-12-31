@@ -6142,6 +6142,37 @@ impl RpcService for EngineRpc {
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!(ticket))
             }
+            methods::BOT_ASK_QUESTION => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let bot = deps
+                    .bot
+                    .store()
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                let chat_id = bot
+                    .home_chat_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| RpcError::Failed("这个 Bot 还没有主会话。".to_string()))?;
+                let id = nia_proto::next_question_id();
+                let question = nia_proto::AskQuestion::from_tool_args(&id, &params)
+                    .map_err(RpcError::Failed)?;
+                let notice_id = format!("bot-question-{id}");
+                deps.doc_host
+                    .append_bot_notice(&chat_id, &notice_id, &question.render_notice())
+                    .await
+                    .map_err(|error| RpcError::Failed(format!("无法把提问写入会话：{error}")))?;
+                RpcReply::value(&serde_json::json!({
+                    "shown": true,
+                    "questionId": question.id,
+                    "status": "waiting_for_user",
+                    "options": question.options.iter().map(|option| option.label.clone()).collect::<Vec<_>>(),
+                    "note": "提问卡片已展示给用户，正在等待用户点选或直接回复。不要自己替用户回答，也不要在用户回复前重复提问或把问题视为已同意。"
+                }))
+            }
             methods::HEARTBEAT_SUBMIT => {
                 let deps = self.bot_deps()?;
                 let bot_id = bot_str(&params, "botId")?;

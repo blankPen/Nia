@@ -227,6 +227,12 @@ pub mod methods {
     /// suggestions}`. Records a heartbeat turn's structured result (only a
     /// Bot's own agent or the person may call it).
     pub const HEARTBEAT_SUBMIT: &str = "HeartbeatSubmit";
+    /// `{botId, question, options, multiSelect?, allowCustom?, header?}` →
+    /// `{shown, questionId, status}`. Persists a structured `[提问]` card
+    /// notice in the Bot's home chat; only the Bot's own main-session agent
+    /// may call it. There is no answer field: only a later user message
+    /// answers a question.
+    pub const BOT_ASK_QUESTION: &str = "BotAskQuestion";
     /// `{botId}` → `{queued}`. Runs one heartbeat now, bypassing interval,
     /// quiet hours and fingerprint (still recorded in history and budgets).
     pub const TRIGGER_BOT_HEARTBEAT: &str = "TriggerBotHeartbeat";
@@ -1129,6 +1135,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_BOT_SKILLS
             | methods::PROPOSE_BOT_SKILL
             | methods::HEARTBEAT_SUBMIT
+            | methods::BOT_ASK_QUESTION
             // Reading the activity log for troubleshooting (read-only).
             | methods::QUERY_ACTIVITY_LOGS
     )

@@ -22,9 +22,9 @@ use nia_frontdesk::model::{
     ChatModel, Message, ModelError, ModelRequest, ModelStream, StreamEvent,
 };
 use nia_frontdesk::tools::{
-    BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH, BOT_SKILL_INSTALL, BOT_SKILL_LIST,
-    BOT_SKILL_READ, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_STEER,
-    BOT_TICKET_UPDATE,
+    BOT_ASK_QUESTION, BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH,
+    BOT_SKILL_INSTALL, BOT_SKILL_LIST, BOT_SKILL_READ, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL,
+    BOT_TICKET_CREATE, BOT_TICKET_STEER, BOT_TICKET_UPDATE,
 };
 use nia_frontdesk::testing::{ScriptedModel, reply, tool_turn};
 use futures::StreamExt;
@@ -2594,4 +2594,97 @@ async fn skill_install_needs_a_verbatim_user_request_and_lands_in_both_roots() {
     let user_text = request.messages.last().unwrap().text();
     assert!(user_text.contains("<invoked_skill name=\"bro\">"), "{user_text}");
     assert!(user_text.contains("Restate simply."), "{user_text}");
+}
+
+#[tokio::test]
+async fn ask_question_persists_a_structured_card_notice_in_the_home_chat() {
+    let fx = fixture();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "ask1",
+            BOT_ASK_QUESTION,
+            json!({
+                "header": "合并确认",
+                "question": "PR #231 检查全过，要合并吗？",
+                "options": [
+                    { "label": "合并 PR", "effect": "把 PR #231 合入 main，仅此一步" },
+                    { "label": "先不合并", "effect": "保持 PR 打开" }
+                ],
+                "allowCustom": true
+            }),
+        ),
+        reply("检查都过了。要合并吗？"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_ask", "msg_ask", "PR 看完可以合吗"),
+            None,
+        )
+        .await
+        .unwrap();
+    let call = &outcome.tool_calls[0];
+    assert!(!call.is_error, "{call:?}");
+    assert!(call.output.contains("\"status\":\"waiting_for_user\""), "{}", call.output);
+    assert!(call.receipt.as_deref().unwrap_or("").contains("等待选择"), "{call:?}");
+
+    // 问题以一条独立的 assistant 状态消息落在主会话文档里（随聊天文档
+    // 同步与持久化），不是用户气泡，也没有第二个账本。
+    let rows = entries(&fx.core, "home");
+    let notice = rows
+        .iter()
+        .find(|entry| entry.id.starts_with("bot-question-"))
+        .expect("question notice in chat doc");
+    assert_eq!(notice.role, MessageRole::Assistant);
+    let text = assistant_text(std::slice::from_ref(notice));
+    let parsed = nia_proto::AskQuestion::parse_notice(&text).expect("structured payload");
+    assert_eq!(parsed.question, "PR #231 检查全过，要合并吗？");
+    assert_eq!(parsed.options.len(), 2);
+    assert_eq!(parsed.options[0].label, "合并 PR");
+    assert_eq!(parsed.options[0].effect.as_deref(), Some("把 PR #231 合入 main，仅此一步"));
+    assert!(parsed.allow_custom);
+    assert!(!parsed.multi_select);
+    // 提问回合不写任何用户消息：回答只能来自后续真正的用户输入。
+    assert!(user_texts(&rows).is_empty(), "{:?}", user_texts(&rows));
+
+    // 一轮里的非法参数被拒绝，不写任何卡片。
+    let bad = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "ask_bad",
+            BOT_ASK_QUESTION,
+            json!({ "question": "选哪个？", "options": [{ "label": "只有一个" }] }),
+        ),
+        reply("抱歉。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(bad, NativeTurnInput::user("turn_bad", "msg_bad", "帮我选"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(outcome.tool_calls[0].output.contains("2~3"), "{}", outcome.tool_calls[0].output);
+    let questions = entries(&fx.core, "home")
+        .into_iter()
+        .filter(|entry| entry.id.starts_with("bot-question-"))
+        .count();
+    assert_eq!(questions, 1);
+
+    // 心跳轮次不能提问（那里没有可点击的人）。
+    let heartbeat = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "ask_hb",
+            BOT_ASK_QUESTION,
+            json!({ "question": "要清理吗？", "options": [{ "label": "清理" }, { "label": "先不动" }] }),
+        ),
+        reply("无异常。"),
+    ]));
+    let mut hb_input = NativeTurnInput::notice("turn_hb", "msg_hb", "巡检");
+    hb_input.source = "heartbeat".into();
+    let outcome = fx.frontdesk.run_turn(heartbeat, hb_input, None).await.unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(outcome.tool_calls[0].output.contains("心跳"), "{}", outcome.tool_calls[0].output);
 }

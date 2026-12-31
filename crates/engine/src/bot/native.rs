@@ -24,11 +24,11 @@ use nia_frontdesk::model::{ChatModel, InlineImage, Message};
 use nia_frontdesk::provider::{AnthropicModel, OpenAiCompatModel};
 use nia_frontdesk::retry::RetryingModel;
 use nia_frontdesk::tools::{
-    BOT_HISTORY_SEARCH, BOT_MEMORY_FORGET, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH,
-    BOT_PROJECT_LIST, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_GET,
-    BOT_TICKET_LIST, BOT_TICKET_STEER, BOT_TICKET_UPDATE, BOT_REQUEST_GET, BOT_REQUEST_PLAN,
-    BOT_REQUEST_MATERIALIZE, BOT_HEARTBEAT_SUBMIT, BOT_SKILL_INSTALL, BOT_SKILL_LIST,
-    BOT_SKILL_READ, ToolCall,
+    BOT_ASK_QUESTION, BOT_HISTORY_SEARCH, BOT_MEMORY_FORGET, BOT_MEMORY_REMEMBER,
+    BOT_MEMORY_SEARCH, BOT_PROJECT_LIST, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL,
+    BOT_TICKET_CREATE, BOT_TICKET_GET, BOT_TICKET_LIST, BOT_TICKET_STEER, BOT_TICKET_UPDATE,
+    BOT_REQUEST_GET, BOT_REQUEST_PLAN, BOT_REQUEST_MATERIALIZE, BOT_HEARTBEAT_SUBMIT,
+    BOT_SKILL_INSTALL, BOT_SKILL_LIST, BOT_SKILL_READ, ToolCall,
 };
 use nia_harness::{Harness, HarnessError, RunControls};
 use nia_proto::bot::{
@@ -315,6 +315,11 @@ impl ToolExecutor for NativeToolbox {
                 Ok(outcome) => outcome,
                 Err(outcome) => outcome,
             }
+        } else if call.name == BOT_ASK_QUESTION {
+            match self.ask_question(&call.input, ctx).await {
+                Ok(outcome) => outcome,
+                Err(outcome) => outcome,
+            }
         } else {
             match self.execute_inner(call, ctx) {
                 Ok(outcome) => outcome,
@@ -483,6 +488,45 @@ impl NativeToolbox {
             .to_string(),
         )
         .with_receipt(format!("已安装 skill「{}」", installed.name)))
+    }
+
+    /// 向用户展示一张结构化提问卡片（2~3 个互斥选项，可多选/可自定义）。
+    /// 问题作为一条 `[提问]` 状态消息写进当前会话的聊天文档（随文档同步与
+    /// 持久化），卡片状态由后续的用户消息派生；这里不接收任何「答案」参数，
+    /// 用户点选或直接打字回复才是唯一的回答来源，Bot 不能自问自答。
+    async fn ask_question(
+        &self,
+        args: &Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutcome, ToolOutcome> {
+        if ctx.source == "heartbeat" {
+            return Err(ToolOutcome::error(
+                "心跳巡检不能向用户提问：只汇总进展与建议，需要决定的事项写进建议里。",
+            ));
+        }
+        let id = nia_proto::next_question_id();
+        let question = nia_proto::AskQuestion::from_tool_args(&id, args).map_err(ToolOutcome::error)?;
+        let notice_id = format!("bot-question-{id}");
+        let notice = question.render_notice();
+        self.deps
+            .doc_host
+            .append_bot_notice(&self.chat_id, &notice_id, &notice)
+            .await
+            .map_err(|error| ToolOutcome::error(format!("无法把提问写入会话：{error}")))?;
+        Ok(ToolOutcome::ok(
+            json!({
+                "shown": true,
+                "questionId": question.id,
+                "status": "waiting_for_user",
+                "options": question.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>(),
+                "note": "提问卡片已展示给用户，正在等待用户点选或直接回复。不要自己替用户回答，也不要在用户回复前重复提问或把问题视为已同意。"
+            })
+            .to_string(),
+        )
+        .with_receipt(format!(
+            "已向用户提问，等待选择：{}",
+            excerpt(&question.question, 40)
+        )))
     }
 
     fn ticket_create(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
