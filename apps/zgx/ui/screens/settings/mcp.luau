@@ -1184,168 +1184,157 @@ local function form_dialog(): Node
 			end,
 			on_click = submit_form,
 		},
-		ds.TextField {
-			value = form_name,
-			label = ui.t("settings.mcp.form.name"),
-			placeholder = ui.t("settings.mcp.form.name_placeholder"),
-			w_full = true,
-		},
-		ds.Reveal { open = function(): boolean
-			return custom() and editing:get() == nil
-		end, ds.Segmented {
-			value = form_kind,
-			fill = true,
-			label = ui.t("settings.mcp.form.kind"),
-			options = {
-				{ value = "remote", label = ui.t("settings.mcp.form.kind_remote") },
-				{ value = "local", label = ui.t("settings.mcp.form.kind_local") },
-			},
-		} },
-		-- A remote server: its address and how it signs in.
-		ds.Reveal { open = remote, ui.column {
-			w_full = true,
-			gap = "$space.3",
+		ds.Form {
 			ds.TextField {
-				value = form_url,
-				label = ui.t("settings.mcp.form.url"),
-				placeholder = "https://mcp.example.com/mcp",
-				inputmode = "url",
+				value = form_name,
+				label = ui.t("settings.mcp.form.name"),
+				placeholder = ui.t("settings.mcp.form.name_placeholder"),
 				w_full = true,
 			},
-			ds.Select {
-				value = form_auth,
-				label = ui.t("settings.mcp.form.auth"),
-				w_full = true,
-				options = function(): { ds_select.Option }
-					return {
-						{ value = "oauth", label = ui.t("settings.mcp.form.auth_oauth"):get() },
-						{ value = "bearer", label = ui.t("settings.mcp.form.auth_bearer"):get() },
-						{ value = "headers", label = ui.t("settings.mcp.form.auth_headers"):get() },
-						{ value = "none", label = ui.t("settings.mcp.form.auth_none"):get() },
-					}
-				end,
-			},
 			ds.Reveal { open = function(): boolean
-				return form_auth:get() == "bearer"
-			end, ds.TextField {
-				value = form_bearer,
-				label = ui.t("settings.mcp.form.token"),
-				hint = function(): string
-					local s = editing_server()
-					return if s and s.authKind == "bearer" then ui.t("settings.mcp.form.token_kept"):get() else ""
-				end,
-				password = true,
-				w_full = true,
+				return custom() and editing:get() == nil
+			end, ds.Segmented {
+				value = form_kind,
+				fill = true,
+				label = ui.t("settings.mcp.form.kind"),
+				options = {
+					{ value = "remote", label = ui.t("settings.mcp.form.kind_remote") },
+					{ value = "local", label = ui.t("settings.mcp.form.kind_local") },
+				},
 			} },
-			ds.Reveal { open = function(): boolean
-				return form_auth:get() == "headers"
-			end, ds.TextArea {
-				value = form_headers,
-				label = ui.t("settings.mcp.form.headers"),
-				placeholder = "X-Api-Key: …",
-				hint = function(): string
-					local s = editing_server()
-					local keys = if s then s.headerKeys or {} else {}
-					return if #keys > 0
-						then ui.t("settings.mcp.form.headers_kept", { keys = table.concat(keys, ", ") }):get()
-						else ui.t("settings.mcp.form.headers_hint"):get()
-				end,
-				rows = 2,
-				max_rows = 6,
-				mono = true,
-				w_full = true,
-			} },
-			-- Your own OAuth app, for a server that registers none itself.
-			ds.Reveal { open = function(): boolean
-				return form_auth:get() == "oauth"
-			end, ui.column {
-				w_full = true,
-				gap = "$space.3",
-				ds.Reveal { open = function(): boolean
-					return not form_own_client:get()
-				end, ds.Button {
-					tone = "ghost",
-					size = "sm",
-					self = "start",
-					on_click = function()
-						form_own_client:set(true)
-					end,
-					ui.t("settings.mcp.form.own_client"),
-				} },
-				ds.Reveal { open = form_own_client, ui.column {
+			-- A remote server: its address and how it signs in.
+			ds.Reveal { open = remote, ds.FormSection {
+				ds.TextField {
+					value = form_url,
+					label = ui.t("settings.mcp.form.url"),
+					placeholder = "https://mcp.example.com/mcp",
+					inputmode = "url",
 					w_full = true,
-					gap = "$space.3",
-					label_text(ui.t("settings.mcp.form.own_client_hint")),
-					copy_line(function(): string
-						local uri = (mcp.now:get() :: any).clientRedirectUri
-						return if type(uri) == "string" and uri ~= "" then uri else "http://localhost:38417/callback"
-					end),
-					ds.TextField { value = form_client_id, label = ui.t("settings.mcp.client.id"), w_full = true },
-					ds.TextField { value = form_client_secret, label = ui.t("settings.mcp.client.secret"), password = true, w_full = true },
-					ds.TextField {
-						value = form_scopes,
-						label = ui.t("settings.mcp.form.scopes"),
-						placeholder = ui.t("settings.mcp.form.scopes_placeholder"),
-						w_full = true,
-					},
+				},
+				ds.Select {
+					value = form_auth,
+					label = ui.t("settings.mcp.form.auth"),
+					w_full = true,
+					options = function(): { ds_select.Option }
+						return {
+							{ value = "oauth", label = ui.t("settings.mcp.form.auth_oauth"):get() },
+							{ value = "bearer", label = ui.t("settings.mcp.form.auth_bearer"):get() },
+							{ value = "headers", label = ui.t("settings.mcp.form.auth_headers"):get() },
+							{ value = "none", label = ui.t("settings.mcp.form.auth_none"):get() },
+						}
+					end,
+				},
+				ds.Reveal { open = function(): boolean
+					return form_auth:get() == "bearer"
+				end, ds.TextField {
+					value = form_bearer,
+					label = ui.t("settings.mcp.form.token"),
+					hint = function(): string
+						local s = editing_server()
+						return if s and s.authKind == "bearer" then ui.t("settings.mcp.form.token_kept"):get() else ""
+					end,
+					password = true,
+					w_full = true,
+				} },
+				ds.Reveal { open = function(): boolean
+					return form_auth:get() == "headers"
+				end, ds.TextArea {
+					value = form_headers,
+					label = ui.t("settings.mcp.form.headers"),
+					placeholder = "X-Api-Key: …",
+					hint = function(): string
+						local s = editing_server()
+						local keys = if s then s.headerKeys or {} else {}
+						return if #keys > 0
+							then ui.t("settings.mcp.form.headers_kept", { keys = table.concat(keys, ", ") }):get()
+							else ui.t("settings.mcp.form.headers_hint"):get()
+					end,
+					rows = 2,
+					max_rows = 6,
+					mono = true,
+					w_full = true,
+				} },
+				-- Your own OAuth app, for a server that registers none itself.
+				ds.Reveal { open = function(): boolean
+					return form_auth:get() == "oauth"
+				end, ds.FormSection {
+					ds.Reveal { open = function(): boolean
+						return not form_own_client:get()
+					end, ds.Button {
+						tone = "ghost",
+						size = "sm",
+						self = "start",
+						on_click = function()
+							form_own_client:set(true)
+						end,
+						ui.t("settings.mcp.form.own_client"),
+					} },
+					ds.Reveal { open = form_own_client, ds.FormSection {
+						label_text(ui.t("settings.mcp.form.own_client_hint")),
+						copy_line(function(): string
+							local uri = (mcp.now:get() :: any).clientRedirectUri
+							return if type(uri) == "string" and uri ~= "" then uri else "http://localhost:38417/callback"
+						end),
+						ds.TextField { value = form_client_id, label = ui.t("settings.mcp.client.id"), w_full = true },
+						ds.TextField { value = form_client_secret, label = ui.t("settings.mcp.client.secret"), password = true, w_full = true },
+						ds.TextField {
+							value = form_scopes,
+							label = ui.t("settings.mcp.form.scopes"),
+							placeholder = ui.t("settings.mcp.form.scopes_placeholder"),
+							w_full = true,
+						},
+					} },
 				} },
 			} },
-		} },
-		-- A command on this computer: what runs, with what.
-		ds.Reveal { open = function(): boolean
-			return custom() and form_kind:get() == "local"
-		end, ui.column {
-			w_full = true,
-			gap = "$space.3",
-			ds.TextField {
-				value = form_command,
-				label = ui.t("settings.mcp.form.command"),
-				placeholder = "npx",
-				w_full = true,
+			-- A command on this computer: what runs, with what.
+			ds.Reveal { open = function(): boolean
+				return custom() and form_kind:get() == "local"
+			end, ds.FormSection {
+				ds.TextField {
+					value = form_command,
+					label = ui.t("settings.mcp.form.command"),
+					placeholder = "npx",
+					w_full = true,
+				},
+				ds.TextField {
+					value = form_args,
+					label = ui.t("settings.mcp.form.args"),
+					placeholder = "-y @modelcontextprotocol/server-filesystem ~/Documents",
+					w_full = true,
+				},
+				ds.TextArea {
+					value = form_env,
+					label = ui.t("settings.mcp.form.env"),
+					placeholder = "API_KEY=…",
+					hint = function(): string
+						local s = editing_server()
+						local keys = if s then s.envKeys or {} else {}
+						return if #keys > 0 then ui.t("settings.mcp.form.env_kept", { keys = table.concat(keys, ", ") }):get() else ""
+					end,
+					rows = 2,
+					max_rows = 6,
+					mono = true,
+					w_full = true,
+				},
+				label_text(ui.t("settings.mcp.form.local_note")),
+			} },
+			-- Where it's kept (signing in, more accounts and removing are the
+			-- server's card's, on the page).
+			ds.Reveal {
+				open = syncable,
+				ds.Checkbox {
+					value = form_sync,
+					label = ui.t("settings.mcp.form.sync"),
+					description = ui.t("settings.mcp.form.sync_description"),
+				},
 			},
-			ds.TextField {
-				value = form_args,
-				label = ui.t("settings.mcp.form.args"),
-				placeholder = "-y @modelcontextprotocol/server-filesystem ~/Documents",
-				w_full = true,
-			},
-			ds.TextArea {
-				value = form_env,
-				label = ui.t("settings.mcp.form.env"),
-				placeholder = "API_KEY=…",
-				hint = function(): string
-					local s = editing_server()
-					local keys = if s then s.envKeys or {} else {}
-					return if #keys > 0 then ui.t("settings.mcp.form.env_kept", { keys = table.concat(keys, ", ") }):get() else ""
+			ds.FormError {
+				id = "mcp-form-error",
+				message = function(): string
+					return form_error:get()
 				end,
-				rows = 2,
-				max_rows = 6,
-				mono = true,
-				w_full = true,
-			},
-			label_text(ui.t("settings.mcp.form.local_note")),
-		} },
-		-- Where it's kept (signing in, more accounts and removing are the
-		-- server's card's, on the page).
-		ds.Reveal {
-			open = syncable,
-			ds.Checkbox {
-				value = form_sync,
-				label = ui.t("settings.mcp.form.sync"),
-				description = ui.t("settings.mcp.form.sync_description"),
 			},
 		},
-		ds.Reveal { open = function(): boolean
-			return form_error:get() ~= ""
-		end, ui.text {
-			function(): string
-				return form_error:get()
-			end,
-			text_size = "$font.size.sm",
-			line_height = "$font.line.sm",
-			color = "$nia.tone.danger.ink",
-			wrap = true,
-		} },
 	}
 end
 
@@ -1471,34 +1460,36 @@ local function rename_dialog(): Node
 			on_click = save_rename,
 		},
 		build = function(): Node
-			return ds.TextField {
-				value = rename_value,
-				label = ui.t("settings.mcp.account.name"),
-				placeholder = ui.t("settings.mcp.account.name_placeholder"),
-				autofocus = true,
-				select_on_focus = true,
-				hint = function(): string
-					local s = server_by_id(rename_id:get())
-					local typed = trim(rename_value:get())
-					if not s then
-						return ""
-					end
-					-- (What it'll be: alone, a service keeps its own name.)
-					local agent = if #accounts_of(s) < 2 then (s.agentName or "") else agent_preview(s, typed)
-					return if typed == "" and #accounts_of(s) > 1
-						then ui.t("settings.mcp.rename.unnamed_hint"):get()
-						elseif agent ~= "" then ui.t("settings.mcp.account.agents_see_one", { agent = agent }):get()
-						else ""
-				end,
-				error = function(): string?
-					local problem = rename_problem()
-					if problem then
-						return problem
-					end
-					local e = rename_error:get()
-					return if e ~= "" then e else nil
-				end,
-				w_full = true,
+			return ds.Form {
+				ds.TextField {
+					value = rename_value,
+					label = ui.t("settings.mcp.account.name"),
+					placeholder = ui.t("settings.mcp.account.name_placeholder"),
+					autofocus = true,
+					select_on_focus = true,
+					hint = function(): string
+						local s = server_by_id(rename_id:get())
+						local typed = trim(rename_value:get())
+						if not s then
+							return ""
+						end
+						-- (What it'll be: alone, a service keeps its own name.)
+						local agent = if #accounts_of(s) < 2 then (s.agentName or "") else agent_preview(s, typed)
+						return if typed == "" and #accounts_of(s) > 1
+							then ui.t("settings.mcp.rename.unnamed_hint"):get()
+							elseif agent ~= "" then ui.t("settings.mcp.account.agents_see_one", { agent = agent }):get()
+							else ""
+					end,
+					error = function(): string?
+						local problem = rename_problem()
+						if problem then
+							return problem
+						end
+						local e = rename_error:get()
+						return if e ~= "" then e else nil
+					end,
+					w_full = true,
+				},
 			}
 		end,
 	}

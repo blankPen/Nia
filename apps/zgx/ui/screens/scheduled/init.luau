@@ -1950,9 +1950,7 @@ local function form_dialog(): Node
 			end,
 		},
 		cancel = ui.t("scheduled.form.cancel"):get(),
-		ui.column {
-			w_full = true,
-			gap = "$space.3",
+		ds.Form {
 			ds.Select {
 				id = "scheduled-form-device",
 				value = f_device,
@@ -1978,35 +1976,22 @@ local function form_dialog(): Node
 				hint = destination_hint,
 				w_full = true,
 			},
-			ui.row {
-				w_full = true,
-				gap = "$space.4",
-				items = "start",
-				ui.column {
-					grow = 1,
-					basis = 0,
-					min_w = 0,
-					ds.Select {
-						id = "scheduled-form-project",
-						value = f_project,
-						options = project_options,
-						label = ui.t("scheduled.form.project_label"):get(),
-						placeholder = ui.t("scheduled.form.project_placeholder"):get(),
-						on_change = project_changed,
-						w_full = true,
-					},
+			ds.FormRow {
+				ds.Select {
+					id = "scheduled-form-project",
+					value = f_project,
+					options = project_options,
+					label = ui.t("scheduled.form.project_label"):get(),
+					placeholder = ui.t("scheduled.form.project_placeholder"):get(),
+					on_change = project_changed,
+					w_full = true,
 				},
-				ui.column {
-					grow = 1,
-					basis = 0,
-					min_w = 0,
-					ds.Select {
-						id = "scheduled-form-workspace",
-						value = f_workspace,
-						options = workspace_options,
-						label = ui.t("scheduled.form.workspace_label"):get(),
-						w_full = true,
-					},
+				ds.Select {
+					id = "scheduled-form-workspace",
+					value = f_workspace,
+					options = workspace_options,
+					label = ui.t("scheduled.form.workspace_label"):get(),
+					w_full = true,
 				},
 			},
 			ui.show(function(): boolean
@@ -2098,15 +2083,13 @@ local function form_dialog(): Node
 			schedule_controls(),
 			ui.div { w_full = true, h = 1, bg = "$nia.group.rule" },
 			enabled_row(),
-			ui.show(function(): boolean
-				return form_error:get() ~= ""
-			end, ds.Callout {
-				tone = "danger",
+			ds.FormError {
+				id = "scheduled-form-error",
 				title = ui.t("scheduled.form.failed_title"):get(),
-				body = function(): string
+				message = function(): string
 					return form_error:get()
 				end,
-			}),
+			},
 		},
 	}
 end

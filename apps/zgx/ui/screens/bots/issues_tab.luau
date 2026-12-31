@@ -189,13 +189,22 @@ local function manual_dialog(): Node
 		id = "bots-issue-manual-completion",
 		open = manual_open,
 		title = ui.t("bots.issues.manual_title"):get(),
+		body = ui.t("bots.issues.manual_hint"):get(),
 		size = "sm",
-		ui.column {
-			gap = "$space.2",
-			ds.Text { ui.t("bots.issues.manual_hint"):get(), wrap = true },
-			ds.TextField { value = manual_pr, placeholder = ui.t("bots.issues.manual_pr"):get(), w_full = true },
-			ds.TextArea { value = manual_note, placeholder = ui.t("bots.issues.manual_note"):get(), rows = 2, w_full = true },
-			ds.Text { manual_error, tone = "danger", wrap = true },
+		ds.Form {
+			ds.TextField {
+				value = manual_pr,
+				label = ui.t("bots.issues.manual_pr"):get(),
+				autofocus = true,
+				w_full = true,
+			},
+			ds.TextArea {
+				value = manual_note,
+				label = ui.t("bots.issues.manual_note"):get(),
+				rows = 2,
+				w_full = true,
+			},
+			ds.FormError { id = "bots-issue-manual-error", message = manual_error },
 		},
 		confirm = {
 			label = ui.t("bots.issues.manual_confirm"):get(),

@@ -1926,9 +1926,11 @@ local function rename_dialog(): Node
 		title = ui.t("shell.sidebar.session.rename_title") :: any,
 		size = "sm",
 		confirm = { label = ui.t("common.rename") :: any, on_click = done },
-		ds.TextField { value = new_title, label = ui.t("shell.sidebar.session.name"), placeholder = function(): string
-			return locale.s("shell.sidebar.session.name_placeholder")
-		end, select_on_focus = true, w_full = true },
+		ds.Form {
+			ds.TextField { value = new_title, label = ui.t("shell.sidebar.session.name"), placeholder = function(): string
+				return locale.s("shell.sidebar.session.name_placeholder")
+			end, autofocus = true, select_on_focus = true, w_full = true },
+		},
 	}
 end
 

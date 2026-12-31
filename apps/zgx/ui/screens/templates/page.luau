@@ -521,22 +521,28 @@ local function dialogs(): { Node }
 					end
 				end,
 			},
-			ds.TextField {
-				value = install_link,
-				label = ui.t("templates.page.link"),
-				placeholder = "github.com/owner/template",
-				select_on_focus = true,
-				w_full = true,
-			},
-			ds.Button {
-				id = "templates-choose-file",
-				tone = "secondary",
-				size = "sm",
-				disabled = function(): boolean
-					return install_busy:get()
-				end,
-				on_click = choose_file,
-				ui.t("templates.page.choose_file"),
+			ds.Form {
+				gap = "$space.3",
+				ds.TextField {
+					value = install_link,
+					label = ui.t("templates.page.link"),
+					placeholder = "github.com/owner/template",
+					autofocus = true,
+					select_on_focus = true,
+					w_full = true,
+				},
+				ui.row {
+					ds.Button {
+						id = "templates-choose-file",
+						tone = "secondary",
+						size = "sm",
+						disabled = function(): boolean
+							return install_busy:get()
+						end,
+						on_click = choose_file,
+						ui.t("templates.page.choose_file"),
+					},
+				},
 			},
 		},
 		ds.Dialog {
@@ -570,12 +576,15 @@ local function dialogs(): { Node }
 					end
 				end,
 			},
-			ds.TextField {
-				value = new_name,
-				label = ui.t("templates.page.name"),
-				placeholder = ui.t("templates.page.name_placeholder"),
-				w_full = true,
-				select_on_focus = true,
+			ds.Form {
+				ds.TextField {
+					value = new_name,
+					label = ui.t("templates.page.name"),
+					placeholder = ui.t("templates.page.name_placeholder"),
+					w_full = true,
+					autofocus = true,
+					select_on_focus = true,
+				},
 			},
 		},
 	}
