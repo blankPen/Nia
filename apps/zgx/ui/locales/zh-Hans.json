@@ -555,6 +555,7 @@
       "position": "第 {i} 张，共 {n} 张"
     },
     "composer": {
+      "heartbeat_read_only": "心跳执行记录 · 只读",
       "access": {
         "label": "访问权限",
         "supervised": "需批准",
@@ -4188,6 +4189,12 @@
       "group_done": "已完成",
       "group_cancelled": "已取消",
       "group_archived": "已归档",
+      "archived_status": "归档前：{status}",
+      "manual_title": "人工确认交付",
+      "manual_hint": "确认后关闭工单，不会标记 CI 已通过或 PR 已合并。",
+      "manual_pr": "PR 链接",
+      "manual_note": "你核对或接受了什么？",
+      "manual_confirm": "确认并关闭",
       "status_waiting": "等你决定",
       "status_running": "进行中",
       "status_todo": "待办",
@@ -4543,6 +4550,9 @@
       "heartbeat_max_suggestions": "待处理建议上限",
       "heartbeat_max_suggestions_hint": "同时保留的待处理建议最多几条。",
       "heartbeat_open": "配置心跳",
+      "heartbeat_history": "查看执行记录",
+      "heartbeat_no_history": "还没有心跳执行记录",
+      "heartbeat_history_failed": "无法打开心跳执行记录",
       "heartbeat_quiet_end": "静默结束",
       "heartbeat_quiet_end_hint": "本地时间，静默时段到这一小时结束（不含）。",
       "heartbeat_quiet_start": "静默开始",

@@ -6709,6 +6709,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("id", Value::from(open.id.as_str())),
         ("state", Value::from(state)),
         ("title", s(&chat["title"])),
+        ("bot_heartbeat", Value::Bool(chat["botHeartbeat"] == true)),
         ("project", s(&chat["spaceId"])),
         ("device", s(&chat["deviceId"])),
         // Its folder on that device (a reply's pictures resolve by it).

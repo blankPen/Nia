@@ -91,9 +91,8 @@ test("a Bot's main chat panel has a fixed Issues tab with its groups", function(
 	-- asking the Bot in its main chat.)
 	expect(app:has('#bots-issues-group-running >> role:button "New issue"')).to_be(false)
 	expect(app:has('#bots-issues-group-waiting >> role:button "New issue"')).to_be(false)
-	-- (Both actions are there at rest, no hover needed.)
 	expect(app:has('#bots-issue-tk-2 >> role:button "Archive issue"')).to_be(true)
-	expect(app:has('#bots-issue-tk-1 >> role:button "Delete issue"')).to_be(true)
+	expect(app:has('#bots-issue-tk-1 >> role:button "Delete issue"')).to_be(false)
 	-- (The archived group starts folded.)
 	expect(app:has("#bots-issue-tk-5")).to_be(false)
 	app:click("#bots-issues-group-archived")
@@ -168,16 +167,16 @@ test("worker chats stay out of the left sidebar", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("deleting an issue removes it, and a peer's issue is deleted on its own device", function()
+test("archiving an issue keeps its record, and a peer archives on its own device", function()
 	local app = open()
 	app:click('#panel-strip >> role:tab "Issues"')
 	app:frames(20)
-	app:click('#bots-issue-tk-3 >> role:button "Delete issue"')
+	app:click('#bots-issue-tk-3 >> role:button "Archive issue"')
 	app:frames(30)
 	expect(app:has("#bots-issue-tk-3")).to_be(false)
 	expect(app:has("#bots-issues-group-todo")).to_be(false)
 	expect((app:state("bots_account.last") :: any).params.targetDeviceId).to_be(nil)
-	-- (A peer's ticket is deleted through the device that holds its ledger.)
+	expect(status_of(app, "tk-3")).to_be("todo")
 	app:set_state("bot_tickets", {
 		state = "ready",
 		tickets = {
@@ -186,12 +185,12 @@ test("deleting an issue removes it, and a peer's issue is deleted on its own dev
 	} :: any)
 	app:frames(20)
 	expect(app:has("#bots-issue-tk-6")).to_be(true)
-	expect(app:has('#bots-issue-tk-6 >> role:button "Delete issue"')).to_be(true)
+	expect(app:has('#bots-issue-tk-6 >> role:button "Delete issue"')).to_be(false)
 	expect(app:has('#bots-issue-tk-6 >> role:button "Archive issue"')).to_be(true)
-	app:click('#bots-issue-tk-6 >> role:button "Delete issue"')
+	app:click('#bots-issue-tk-6 >> role:button "Archive issue"')
 	app:frames(30)
 	local last = app:state("bots_account.last") :: any
-	expect(last.method).to_be("DeleteTicket")
+	expect(last.method).to_be("ArchiveTicket")
 	expect(last.params.ticketId).to_be("tk-6")
 	expect(last.params.targetDeviceId).to_be("dev-other")
 	expect(app:has("#bots-issue-tk-6")).to_be(false)
@@ -213,7 +212,7 @@ test("a remote Bot's tickets are edited here, naming its device even without a d
 	app:frames(20)
 	for _, id in { "tk-1", "tk-2", "tk-3", "tk-4" } do
 		expect(app:has(`#bots-issue-{id}`)).to_be(true)
-		expect(app:has(`#bots-issue-{id} >> role:button "Delete issue"`)).to_be(true)
+		expect(app:has(`#bots-issue-{id} >> role:button "Delete issue"`)).to_be(false)
 		expect(app:has(`#bots-issue-{id} >> role:button "Archive issue"`)).to_be(true)
 		expect(app:has(`#bots-issue-{id} >> role:button "Change status"`)).to_be(true)
 	end
@@ -291,6 +290,25 @@ test("dragging a ticket onto another status group changes its status", function(
 	expect(status_of(app, "tk-2")).to_be("done")
 	expect(app:has("#bots-issues-group-waiting")).to_be(false)
 	expect(app:has("#bots-issue-tk-2")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("marking a verified issue done opens manual confirmation without changing status", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = { ticket(6, "Legacy delivery", "waiting", { completionPolicy = "verified-pull-request" }) },
+	} :: any)
+	app:frames(20)
+	app:click("#bots-issue-status-tk-6")
+	app:frames(15)
+	app:click('role:option "Completed"')
+	app:frames(20)
+	expect(app:tree()).to_contain("Confirm delivery by hand")
+	expect(app:tree()).to_contain("Pull request URL")
+	expect(status_of(app, "tk-6")).to_be("waiting")
 	expect(app:error()).to_be(nil)
 end)
 
