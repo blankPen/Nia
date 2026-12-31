@@ -68,6 +68,10 @@ const ENGINE_METHODS: &[&str] = &[
     "PairingUnpair",
     // The name this device goes by, as the group's other devices see it.
     "PairingSetName",
+    // Local activity logs: the viewer URL, and the error-feedback switch.
+    "GetLogViewerUrl",
+    "GetFeedbackSettings",
+    "SetFeedbackSettings",
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {

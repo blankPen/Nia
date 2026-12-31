@@ -727,6 +727,25 @@
       "earlier": "Earlier messages",
       "later": "Later messages"
     },
+    "mark": {
+      "title": "Marked comment",
+      "on_who": "on {who}",
+      "on_who_at": "on {who} · {at}",
+      "card_label": "Marked comment on a passage from {who}: {comment}",
+      "bubble_title": "Mark a passage",
+      "locate": "Locate",
+      "locate_hint": "Go to the original passage",
+      "placeholder": "Write a comment about this passage…",
+      "input_name": "Comment on the passage",
+      "send_hint": "{key} to send",
+      "submit": "Send",
+      "sending": "Sending…",
+      "failed": "Not sent"
+,
+      "mark": "Mark",
+      "mark_hint": "Comment on the selected text",
+      "send_failed": "Mark not sent"
+    },
     "transcript": {
       "copy_message": "Copy message",
       "ticket_receipt": "Issue receipt",
@@ -754,6 +773,8 @@
       "n_messages": "{n} messages",
       "attach": "Quote",
       "attach_hint": "Quote the selection in your message",
+      "mark": "Mark",
+      "mark_hint": "Comment on this passage in the conversation",
       "conversation": "Conversation",
       "jump_to_latest": "Jump to latest",
       "new_reply": "New reply",
@@ -822,19 +843,6 @@
       "look_up": "Look Up “{text}”",
       "select_all": "Select All",
       "selection": "Selection"
-    },
-    "selection_mark": {
-      "title": "Marked comment",
-      "card_label": "Comment on {source}: {comment}",
-      "bubble_title": "Mark selection",
-      "mark": "Mark",
-      "mark_hint": "Comment on the selected text",
-      "placeholder": "Write a comment on this selection…",
-      "input_name": "Comment on selection",
-      "send_hint": "{key} to send",
-      "submit": "Send",
-      "send_failed": "Mark not sent",
-      "draft_only": "Added to the composer"
     },
     "composer_ask": {
       "question": "Question",
@@ -1258,6 +1266,22 @@
         "label": "Delegate in the background",
         "description": "Agents hand work to subagents on any provider or device, end their turn, and are woken with the results. Off, they wait for each one. Applies to each chat's next turn.",
         "terms": "subagents, orchestration, waiting, async"
+      },
+      "logs": {
+        "title": "Logs & Diagnostics",
+        "view": {
+          "label": "View logs",
+          "description": "Open the local log page in your browser to inspect activity, chats, Bot turns and errors with their full trace.",
+          "terms": "logs debug diagnose activity viewer trace",
+          "failed": "Couldn't open the log page"
+        },
+        "feedback": {
+          "label": "Automatically report error logs",
+          "on": "When something fails, Nia creates a feedback chat where the feedback skill submits a scrubbed report with your local gh CLI.",
+          "off": "When off, errors stay in the local log only.",
+          "not_configured": "Local gh CLI not found: errors are saved to the pending list. Install gh and run gh auth login, then retry.",
+          "terms": "feedback report error github issue bug report"
+        }
       }
     },
     "engine": {

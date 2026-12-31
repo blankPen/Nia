@@ -510,17 +510,50 @@ ui.command {
 -- stand-in for dragging with the pointer): `test_code_sel` as "a,f" (the
 -- file's bytes, as ds/code_editor.demo_selection takes them).
 local code_sel = ui.state("test_code_sel", "")
+local code_seq = 0
 ui.command {
 	id = "test.select_code",
 	title = "Select a range of the open file",
 	run = function()
 		local a, f = string.match(code_sel:peek(), "^%s*(%d+)%s*,%s*(%d+)%s*$")
 		local demo = ui.shared("ds.code_editor.demo_selection", nil)
+		code_seq = code_seq + 1
 		if a and f then
-			demo:set({ a = tonumber(a), f = tonumber(f) })
+			demo:set({ a = tonumber(a), f = tonumber(f), seq = code_seq })
 		else
-			demo:set({ clear = true })
+			demo:set({ clear = true, seq = code_seq })
 		end
+	end,
+}
+-- A selection in the open Markdown preview, for the offscreen pictures: its
+-- text (`test_md_text`), where it stands in the preview's points
+-- (`test_md_y`, `test_md_h`, `test_md_right` from the preview's right
+-- edge), and "bar" or "bubble" (`test_md_mode`, with `test_md_draft` in the
+-- bubble's field).
+local md_text = ui.state("test_md_text", "")
+local md_y = ui.state("test_md_y", 120)
+local md_h = ui.state("test_md_h", 22)
+local md_right = ui.state("test_md_right", 80)
+local md_mode = ui.state("test_md_mode", "bar")
+local md_draft = ui.state("test_md_draft", "")
+ui.command {
+	id = "test.select_markdown",
+	title = "Select text in the Markdown preview",
+	run = function()
+		local text = md_text:peek()
+		local demo = ui.shared("ds.file_viewer.demo_selection", nil)
+		if type(text) ~= "string" or text == "" then
+			demo:set({ clear = true })
+			return
+		end
+		demo:set {
+			text = text,
+			y = md_y:peek(),
+			h = md_h:peek(),
+			right = md_right:peek(),
+			mode = md_mode:peek(),
+			draft = if md_mode:peek() == "bubble" then md_draft:peek() else nil,
+		}
 	end,
 }
 -- A selection in the terminal, for the offscreen pictures: its text
@@ -545,7 +578,7 @@ ui.command {
 				s.title = title
 			end
 		end
-		ui.shared("ds.selection_mark.terminal_demo", nil):set {
+		ui.shared("ds.marks.terminal_demo", nil):set {
 			text = term_text:peek(),
 			x = term_x:peek(),
 			y = term_y:peek(),

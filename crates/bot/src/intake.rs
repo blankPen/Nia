@@ -204,6 +204,18 @@ fn load_items(conn: &Connection, id: &str) -> Result<Vec<Item>> {
 }
 
 impl BotStore {
+    pub fn request_for_ticket(&self, ticket_id: &str) -> Result<Option<Request>> {
+        self.with(|conn| {
+            Ok(conn.query_row(
+                "SELECT r.id, r.incoming, r.plan_rev, r.handed_off, r.error
+                 FROM bot_request_items i JOIN bot_requests r ON r.id = i.request_id
+                 WHERE i.ticket_id = ?1",
+                [ticket_id],
+                read_request,
+            ).optional()?)
+        })
+    }
+
     pub fn accept_request(&self, incoming: &Incoming) -> Result<Request> {
         let key = incoming.source_key();
         self.with(|conn| {
@@ -519,6 +531,9 @@ mod tests {
             store.finish_request_handoff(&request.id, None).unwrap();
             let items = store.submit_request_plan(&request.id, "修一", &[proposal("修一", "修一")]).unwrap();
             let (ticket, _) = store.materialize_request_item(&request.id, &items[0].item_id, &request.incoming.text).unwrap();
+            let origin = store.request_for_ticket(&ticket.id).unwrap().unwrap();
+            assert_eq!(origin.id, request.id);
+            assert_eq!(origin.incoming, request.incoming);
             let (repeat, reused) = store.materialize_request_item(&request.id, &items[0].item_id, &request.incoming.text).unwrap();
             assert!(reused);
             assert_eq!(ticket.id, repeat.id);

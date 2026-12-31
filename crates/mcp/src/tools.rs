@@ -54,6 +54,8 @@ pub const BOT_TICKET_UPDATE: &str = "bot_ticket_update";
 pub const BOT_TICKET_LIST: &str = "bot_ticket_list";
 pub const BOT_TICKET_GET: &str = "bot_ticket_get";
 pub const BOT_PROJECT_LIST: &str = "bot_project_list";
+/// Activity log reader (the engine's structured user / chat / Bot log).
+pub const QUERY_LOGS: &str = "query_logs";
 pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
 pub const BOT_RULE_REMEMBER: &str = "bot_rule_remember";
 pub const BOT_TICKET_STEER: &str = "bot_ticket_steer";
@@ -92,6 +94,7 @@ pub fn bot_home_tools() -> &'static [&'static str] {
         BOT_HEARTBEAT_SUBMIT,
         "get_chat",
         "read_chat",
+        QUERY_LOGS,
         SHOW_IMAGE,
     ]
 }
@@ -501,6 +504,30 @@ fn catalog() -> Vec<ToolDef> {
             name: DEVICE_STATS,
             description: "One device's machine stats, asked live of that device (local when omitted): OS (name, version, kernel, architecture), CPU (model, physical and logical cores), memory (total and available bytes), storage (the volumes holding Nia's data and the home folder, plus every local volume: mount point, filesystem, total/available/used bytes), GPU names where the platform says them cheaply, uptime, load average (Unix), battery, and the Nia engine version. Any field is null when that machine can't say. Another device answers within about 5 s, or the error says it's offline (with when it was last seen) or its Nia is too old. Reports are cached for 5 s.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
+        },
+        ToolDef {
+            name: QUERY_LOGS,
+            description: "Query Nia's structured activity log for troubleshooting. Nia's chat-scoped tools can read events in their own chat; a trusted local client can query all local logs. Filter by bot, ticket, trace or action (e.g. image or tool); set errorsOnly to find failures and status codes, then query their trace with order='asc'. Returns newest first by default.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "q": { "type": "string", "description": "Case-insensitive keyword (including status code, ticket ID, summary and error details)." },
+                    "level": { "type": "string", "enum": ["debug", "info", "warn", "error"], "description": "Minimum severity." },
+                    "category": { "type": "string", "description": "user | chat | bot | agent | rpc | error | feedback | system (comma-separated allowed)." },
+                    "action": { "type": "string", "description": "Action name or prefix, e.g. turn or outbox (comma-separated allowed)." },
+                    "trace": { "type": "string", "description": "Exact trace id: every event of one user action / Bot turn." },
+                    "chat": { "type": "string", "description": "Exact chat id." },
+                    "bot": { "type": "string", "description": "Exact Bot id." },
+                    "ticket": { "type": "string", "description": "Exact ticket id." },
+                    "ok": { "type": "boolean", "description": "true: only successful events; false: only failed ones." },
+                    "errorsOnly": { "type": "boolean", "description": "Only error-level events (alias: errors_only)." },
+                    "since": { "type": "integer", "description": "Only events at or after this Unix epoch millisecond." },
+                    "until": { "type": "integer", "description": "Only events at or before this Unix epoch millisecond." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 5000, "default": 300 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 },
+                    "order": { "type": "string", "enum": ["desc", "asc"], "default": "desc", "description": "desc: newest first; asc: chronological (trace chains)." }
+                }
+            }),
         },
         ToolDef {
             name: "list_projects",
@@ -2355,6 +2382,7 @@ impl Tools {
             "create_chats" => Box::pin(self.batch(parse(args)?, true)).await,
             "send_messages" => Box::pin(self.batch(parse(args)?, false)).await,
             "read_chat" => self.read_chat(parse(args)?).await,
+            QUERY_LOGS => Box::pin(self.query_logs(args)).await,
             "send_message" => Box::pin(self.send_message(parse(args)?, 0)).await,
             "wait_for_turn" => Box::pin(self.wait_for_turn(parse(args)?)).await,
             "interrupt_chat" => self.interrupt_chat(parse(args)?).await,
@@ -3159,6 +3187,26 @@ impl Tools {
             }
         }
         Ok(result)
+    }
+
+    async fn query_logs(&self, args: Value) -> anyhow::Result<Value> {
+        let mut params = match args {
+            Value::Object(map) => Value::Object(map),
+            _ => json!({}),
+        };
+        // Accept snake_case aliases from hand-written calls too.
+        if let Some(map) = params.as_object_mut() {
+            if let Some(v) = map.remove("errors_only") {
+                map.entry("errorsOnly").or_insert(v);
+            }
+        }
+        match self.nia.call_rpc(nia_rpc::methods::QUERY_ACTIVITY_LOGS, params).await {
+            Ok(value) => Ok(value),
+            Err(nia_rpc::RpcError::UnknownMethod(_)) => {
+                anyhow::bail!("This device's Nia is too old for the activity log: update Nia and restart it")
+            }
+            Err(error) => anyhow::bail!("{error}"),
+        }
     }
 
     async fn read_chat(&self, args: ReadChatArgs) -> anyhow::Result<Value> {

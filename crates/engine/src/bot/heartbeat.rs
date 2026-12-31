@@ -130,11 +130,18 @@ async fn run_for(
 ) -> Result<bool, EngineError> {
     let store = deps.bot.store();
     let policy = &bot.policy.heartbeat;
+    let skipped = |reason| {
+        crate::activity::event("debug", "bot", "heartbeat.skipped", "本轮未运行 BOT 心跳巡检")
+            .bot(&bot.id)
+            .data(serde_json::json!({"trigger": trigger, "reason": reason}))
+            .emit();
+        Ok(false)
+    };
     let Some(home_chat) = bot.home_chat_id.clone() else {
-        return Ok(false);
+        return skipped("no_home_session");
     };
     if bot.paused && !manual {
-        return Ok(false);
+        return skipped("paused");
     }
     if !manual
         && in_quiet_hours(
@@ -144,14 +151,14 @@ async fn run_for(
         )
     {
         tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: quiet hours");
-        return Ok(false);
+        return skipped("quiet_hours");
     }
     let now = Utc::now();
     // Yield to the user: an active home turn, or one that just ran.
     if let Some(session) = deps.sessions.session_status(&home_chat) {
         if session.status == nia_proto::SessionStatus::Working && !manual {
             tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: home session busy");
-            return Ok(false);
+            return skipped("home_session_busy");
         }
         if !manual
             && policy.min_interval_after_user_ms > 0
@@ -159,7 +166,7 @@ async fn run_for(
                 < policy.min_interval_after_user_ms as i64
         {
             tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: recent user activity");
-            return Ok(false);
+            return skipped("recent_user_activity");
         }
     }
     let last = store.last_heartbeat_run(&bot.id)?;
@@ -169,7 +176,7 @@ async fn run_for(
                 < policy.interval_ms as i64
             {
                 tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: interval");
-                return Ok(false);
+                return skipped("interval");
             }
         }
     }
@@ -179,7 +186,7 @@ async fn run_for(
         .len();
     if !manual && hour_runs >= policy.max_runs_per_hour as usize {
         tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: hourly run budget");
-        return Ok(false);
+        return skipped("hourly_run_budget");
     }
     let daily_tokens: u64 = store
         .heartbeat_runs_since(&bot.id, local_day_start_utc())?
@@ -188,7 +195,7 @@ async fn run_for(
         .sum();
     if !manual && daily_tokens >= u64::from(policy.daily_token_budget) {
         tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: daily token budget");
-        return Ok(false);
+        return skipped("daily_token_budget");
     }
     let tickets: Vec<Ticket> = store
         .all_tickets()
@@ -211,14 +218,14 @@ async fn run_for(
         .count();
     if open.is_empty() && pending_suggestions == 0 && !manual {
         tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: nothing open");
-        return Ok(false);
+        return skipped("no_open_work");
     }
     let fingerprint = fingerprint(&bot.id, &open, pending_suggestions);
     if !manual {
         if let Some(last) = &last {
             if last.fingerprint == fingerprint {
                 tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: unchanged fingerprint");
-                return Ok(false);
+                return skipped("unchanged_state");
             }
         }
     }
@@ -228,7 +235,12 @@ async fn run_for(
     let heartbeat_chat = match ensure_heartbeat_session(deps, bot) {
         Ok(chat_id) => chat_id,
         Err(error) => {
-            tracing::warn!(target: "nia::heartbeat", bot = %bot.id, %error, "cannot open heartbeat session");
+            crate::activity::error("bot", "heartbeat.failed", "无法打开 BOT 心跳巡检会话")
+                .bot(&bot.id)
+                .ok(false)
+                .error(error.to_string())
+                .data(serde_json::json!({"trigger": trigger, "stage": "open_session"}))
+                .emit();
             return Ok(false);
         }
     };
@@ -237,7 +249,7 @@ async fn run_for(
         && !manual
     {
         tracing::debug!(target: "nia::heartbeat", bot = %bot.id, "skip: heartbeat session busy");
-        return Ok(false);
+        return skipped("heartbeat_session_busy");
     }
     // A cheap upper-bound-ish estimate so budgets still move even when the
     // harness reports no token usage to the submit tool.
@@ -253,13 +265,37 @@ async fn run_for(
         prompt_tokens,
         now,
     )?;
-    if let Err(error) = deps.doc_host.queue_bot_heartbeat(&heartbeat_chat, &prompt) {
+    let message_id = super::frontdesk::heartbeat_id();
+    let trace = deps.doc_host.activity_turn_trace(&heartbeat_chat, &message_id);
+    if let Err(error) = deps.doc_host.queue_bot_heartbeat(&heartbeat_chat, &prompt, message_id) {
         tracing::warn!(target: "nia::heartbeat", bot = %bot.id, %error, "cannot queue heartbeat turn");
         // Do not keep retrying every tick: finish the placeholder as sent=false.
         let _ = store.update_heartbeat_run(run_id, true, "", "[]", false, 0);
+        crate::activity::error("bot", "heartbeat.failed", format!("BOT 心跳巡检入队失败：{}", crate::activity::truncate_chars(&error.to_string(), 120)))
+            .trace(trace)
+            .bot(bot.id.clone())
+            .chat(heartbeat_chat.clone())
+            .ok(false)
+            .error(error.to_string())
+            .data(serde_json::json!({"trigger": trigger, "runId": run_id}))
+            .emit();
         return Ok(false);
     }
     tracing::info!(target: "nia::heartbeat", bot = %bot.id, trigger, run_id, "heartbeat queued");
+    crate::activity::info("bot", "heartbeat.started", format!("BOT 心跳巡检已入队（{trigger}，{} 个未结工单）", open.len()))
+        .trace(trace)
+        .bot(bot.id.clone())
+        .chat(heartbeat_chat)
+        .ok(true)
+        .data(serde_json::json!({
+            "trigger": trigger,
+            "manual": manual,
+            "runId": run_id,
+            "openTickets": open.len(),
+            "pendingSuggestions": pending_suggestions,
+            "promptTokens": prompt_tokens,
+        }))
+        .emit();
     Ok(true)
 }
 
@@ -512,7 +548,18 @@ pub fn submit(
                     kind: "heartbeat".into(),
                     idempotency_key: format!("heartbeat:{}:{}", bot.id, now.timestamp_millis()),
                 };
-                sent |= store.enqueue_outbox(&outbound).is_ok();
+                let trace = crate::activity::current_trace();
+                match store.enqueue_traced_outbox(&outbound, trace.as_deref(), None) {
+                    Ok(changed) => sent |= changed,
+                    Err(error) => {
+                        crate::activity::error("bot", "heartbeat.failed", "BOT 心跳通知未能入队")
+                            .bot(bot_id)
+                            .ok(false)
+                            .error(error.to_string())
+                            .data(serde_json::json!({"stage": "queue_delivery", "bindingId": binding.id}))
+                            .emit();
+                    }
+                }
             }
         }
     }
@@ -556,6 +603,14 @@ pub fn submit(
         "tokens": tokens,
     }));
     deps.bot.notify();
+    let mut event = crate::activity::info("bot", "heartbeat.reported", "BOT 心跳巡检已提交结果")
+        .bot(bot_id)
+        .ok(true)
+        .data(serde_json::json!({"silent": silent, "sent": sent, "suggestions": inserted.len()}));
+    if let Ok(Some(chat_id)) = store.heartbeat_session_for_bot(bot_id) {
+        event = event.chat(chat_id);
+    }
+    event.emit();
     Ok(serde_json::json!({
         "ok": true,
         "silent": silent,

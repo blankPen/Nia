@@ -51,7 +51,24 @@ for i = 1, 30 do
 	disk[string.format("src/deep/d%02d.txt", i)] = `d{i}\n`
 end
 disk["long.txt"] = lines("long", 400)
-disk["notes.md"] = "# Notes\n"
+disk["notes.md"] = table.concat({
+	"# Notes",
+	"",
+	"A short working note on the relay retry loop: when a reconnect fails, the client backs off and tries again instead of dropping the session.",
+	"",
+	"## Steps",
+	"",
+	"- [x] Keep the last good cursor in memory",
+	"- [ ] Show the retry count in the status bar",
+	"- [ ] Ask before reconnecting to a different relay",
+	"",
+	"## Open questions",
+	"",
+	"> Should a failed retry keep the local cache warm while the relay is away?",
+	"",
+	"See `relay/retry.js` for the backoff schedule.",
+	"",
+}, "\n")
 -- Code, coloured as it shows.
 do
 	local out = table.create(400)

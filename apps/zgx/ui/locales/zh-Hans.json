@@ -727,6 +727,25 @@
       "earlier": "更早的消息",
       "later": "更新的消息"
     },
+    "mark": {
+      "title": "标记评论",
+      "on_who": "针对 {who}",
+      "on_who_at": "针对 {who} · {at}",
+      "card_label": "针对 {who} 的标记评论：{comment}",
+      "bubble_title": "标记所选内容",
+      "locate": "定位原文",
+      "locate_hint": "跳回原文位置",
+      "placeholder": "写下对这段话的评论…",
+      "input_name": "评论所选内容",
+      "send_hint": "{key} 发送",
+      "submit": "发送",
+      "sending": "发送中…",
+      "failed": "未发送"
+,
+      "mark": "标记",
+      "mark_hint": "针对所选内容写评论",
+      "send_failed": "标记未发送"
+    },
     "transcript": {
       "copy_message": "拷贝消息",
       "ticket_receipt": "Issue 回执",
@@ -754,6 +773,8 @@
       "n_messages": "{n} 条消息",
       "attach": "引用",
       "attach_hint": "引用所选内容",
+      "mark": "标记",
+      "mark_hint": "在对话中针对这段话写评论",
       "conversation": "对话",
       "jump_to_latest": "跳至最新",
       "new_reply": "新回复",
@@ -822,19 +843,6 @@
       "look_up": "查询“{text}”",
       "select_all": "全选",
       "selection": "所选内容"
-    },
-    "selection_mark": {
-      "title": "标记评论",
-      "card_label": "针对 {source} 的标记评论：{comment}",
-      "bubble_title": "标记所选内容",
-      "mark": "标记",
-      "mark_hint": "针对所选内容写评论",
-      "placeholder": "写下对所选的评论…",
-      "input_name": "评论所选内容",
-      "send_hint": "{key} 发送",
-      "submit": "发送",
-      "send_failed": "标记未发送",
-      "draft_only": "已放入输入框"
     },
     "composer_ask": {
       "question": "问题",
@@ -1258,6 +1266,22 @@
         "label": "在后台委派",
         "description": "代理将工作交给任意提供方或设备上的子代理，结束自己的回合，并在有结果时被唤醒。关闭后，代理会逐个等待。对每个对话的下一回合生效。",
         "terms": "子代理, 编排, 等待, 异步"
+      },
+      "logs": {
+        "title": "日志与诊断",
+        "view": {
+          "label": "查看日志",
+          "description": "在浏览器中打开本地日志页面，查看操作、会话、BOT 与错误的完整链路。",
+          "terms": "日志 排查 诊断 调试 活动 记录 logs debug diagnose activity viewer",
+          "failed": "无法打开日志页面"
+        },
+        "feedback": {
+          "label": "自动反馈错误日志",
+          "on": "出错时自动创建一个反馈会话，由 feedback skill 调用本机 gh CLI 提交 GitHub Issue。",
+          "off": "关闭时错误只保留在本机日志中。",
+          "not_configured": "未找到本机 gh CLI：错误会保存在待上报列表，安装并运行 gh auth login 后可重试。",
+          "terms": "反馈 上报 错误 报告 github issue bug report feedback error"
+        }
       }
     },
     "engine": {

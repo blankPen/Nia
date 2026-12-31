@@ -118,9 +118,6 @@ fn telemetry_url() -> Option<String> {
 /// Install the process-wide engine panic spool hook and `tracing::error!` sink
 /// (idempotent). Spawns zero threads and allocates zero buffers at idle.
 pub fn install_panic_hook() {
-    if reporting_disabled() {
-        return;
-    }
     if INSTALLED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -129,6 +126,9 @@ pub fn install_panic_hook() {
     let _ = CRASH_DIR.set(crash_dir.clone());
     let _ = ENGINE_SOURCE.set("engine");
 
+    // Always bridge `tracing::error!` and panics into the local activity log
+    // (the log viewer and AI log query see them); the remote crash spool
+    // below stays gated on the telemetry collector being configured.
     nia_cli::set_error_log_sink(on_tracing_error);
 
     let prev = std::panic::take_hook();
@@ -140,11 +140,19 @@ pub fn install_panic_hook() {
                 let location = info
                     .location()
                     .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()));
+                let backtrace = Backtrace::force_capture().to_string();
+                nia_engine::activity::record_panic(
+                    &message,
+                    location.as_deref(),
+                    Some(&backtrace),
+                );
+                if reporting_disabled() {
+                    return;
+                }
                 let thread_name = std::thread::current()
                     .name()
                     .map(String::from)
                     .unwrap_or_else(|| "unnamed".into());
-                let backtrace = Backtrace::force_capture().to_string();
                 let event = build_engine_panic_event(
                     "engine",
                     &message,
@@ -170,6 +178,15 @@ fn on_tracing_error(record: &ErrorLogRecord<'_>) {
         return;
     }
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        nia_engine::activity::record_tracing_error(
+            record.target,
+            record.message,
+            record.file,
+            record.line,
+        );
+        if reporting_disabled() {
+            return;
+        }
         let Some(crash_dir) = CRASH_DIR.get() else {
             return;
         };

@@ -279,6 +279,8 @@ pub struct OutboxItem {
     pub id: i64,
     pub message: OutboundMessage,
     pub attempts: u32,
+    pub activity_trace: Option<String>,
+    pub activity_ticket: Option<String>,
 }
 
 impl ChannelBinding {

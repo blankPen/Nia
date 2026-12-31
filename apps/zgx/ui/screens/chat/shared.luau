@@ -10,6 +10,7 @@
 -- the next one's (empty if none), in place: the composer stays one node.
 
 local Quote = require("@ds/quote")
+local Marks = require("@ds/marks")
 local Annotation = require("@ds/annotation")
 local sessions = require("@account/sessions")
 local agents = require("@account/agents")
@@ -527,6 +528,29 @@ function M.attach_quote(q: Quote.Quote, key: string?)
 		end
 	end
 	M.push_cargo(key, Quote.chip(q, chip_id("quote")))
+	if key == nil then
+		M.focus:add(1)
+	end
+end
+
+-- Two marks of the same passage with the same comment are one mark.
+local function same_mark(a: Marks.Mark, b: Marks.Mark): boolean
+	return a.text == b.text and a.comment == b.comment and a.who == b.who and a.kind == b.kind and a.from == b.from
+end
+
+-- A mark (a passage and its comment) carried into the draft as a chip, to go
+-- with the message when it is sent (as a quote does). Any number of them;
+-- the same one again is one chip.
+function M.attach_mark(mk: Marks.Mark, key: string?)
+	for _, item in M.peek_cargo(key) do
+		if item.kind == "mark" and item.mark and same_mark(item.mark, mk) then
+			if key == nil then
+				M.focus:add(1)
+			end
+			return
+		end
+	end
+	M.push_cargo(key, Marks.chip(mk, chip_id("mark")))
 	if key == nil then
 		M.focus:add(1)
 	end

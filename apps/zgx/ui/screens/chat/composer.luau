@@ -1040,15 +1040,9 @@ local function Composer(): Node
 								list:push(sw)
 							end
 						end
-						list:push {
-							id = mid,
-							role = "user",
-							text = words,
-							attachments = Carried.shown(pack),
-							-- On its way from this moment: the line under it
-							-- says so at once.
-							waiting = "sending",
-						}
+						-- (On its way from this moment: the line under it
+						-- says so at once; its marks show as cards under it.)
+						list:push(Carried.optimistic(mid, words, pack))
 					end
 				end
 				deliver(mid)
