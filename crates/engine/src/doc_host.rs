@@ -1809,6 +1809,11 @@ impl DocHost {
         let _ = self.inner.uploads.set(uploads);
     }
 
+    /// The uploads store, once the engine assembly has wired it.
+    pub(crate) fn uploads(&self) -> Option<crate::uploads::Uploads> {
+        self.inner.uploads.get().cloned()
+    }
+
     /// Wire the peer-link cache (engine assembly, edge runtimes only) — the
     /// transport for queued attachment transfers to a remote host.
     pub fn set_links(&self, links: Arc<nia_rpc::LinkCache>) {
@@ -6024,6 +6029,50 @@ impl DocHost {
         text: &str,
     ) -> Result<(), EngineError> {
         self.append_bot_delivery_notice_if(chat_id, message_id, text, || true).await.map(|_| ())
+    }
+
+    /// Append an assistant entry that carries images (a worker report's
+    /// screenshots) into `chat_id`, at most once per `message_id`. Sync so
+    /// the reporter can call it from a projection; the images already sit in
+    /// this host's uploads dir, so every device reads them as attachments.
+    pub(crate) fn append_bot_images_if(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        text: &str,
+        images: &[(&str, &str, &str)],
+    ) -> Result<bool, EngineError> {
+        if images.is_empty() {
+            return Ok(false);
+        }
+        let handle = self.open(chat_id)?;
+        if handle.doc.read_entries_shared()?.iter().any(|entry| entry.id == message_id) {
+            return Ok(false);
+        }
+        let mut parts: Vec<MessagePart> = Vec::with_capacity(images.len() + 1);
+        if !text.is_empty() {
+            parts.push(MessagePart::Text { id: "t0".into(), text: text.to_owned() });
+        }
+        for (index, (path, name, mime_type)) in images.iter().enumerate() {
+            parts.push(MessagePart::Image {
+                id: format!("img{index}"),
+                path: (*path).to_owned(),
+                name: (*name).to_owned(),
+                mime_type: (*mime_type).to_owned(),
+            });
+        }
+        handle.doc.push_message(&SessionMessageEntry {
+            id: message_id.to_owned(),
+            role: MessageRole::Assistant,
+            parts,
+            created_at: now_ms(),
+            device_id: handle.device_id.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })?;
+        self.persist_fork(&handle)?;
+        Ok(true)
     }
 
     /// Append a Bot-session status notice to the chat's transcript as its own
