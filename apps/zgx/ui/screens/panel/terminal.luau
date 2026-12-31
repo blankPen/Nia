@@ -569,7 +569,7 @@ M.Terminal = ui.component(function(props: Props): Node
 						local source = source_for(cur)
 						local mark = Marks.make(source, cur.text, comment)
 						local target = target_of(props.project, props.session)
-						ChatMarks.send(mark, target and target.chat)
+						ChatMarks.attach_mark(mark, target and target.chat)
 					end,
 					on_cancel = back,
 				}

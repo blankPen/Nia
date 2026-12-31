@@ -966,15 +966,9 @@ local function Composer(): Node
 							store.messages:push(sw)
 						end
 					end
-					store.messages:push {
-						id = mid,
-						role = "user",
-						text = words,
-						attachments = Carried.shown(pack),
-						-- On its way from this moment: the line under it
-						-- says so at once.
-						waiting = "sending",
-					}
+					-- (On its way from this moment: the line under it
+					-- says so at once; its marks show as cards under it.)
+					store.messages:push(Carried.optimistic(mid, words, pack))
 				end
 				deliver(mid)
 			end, mid)

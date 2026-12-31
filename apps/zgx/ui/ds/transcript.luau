@@ -3243,6 +3243,30 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
+						-- (The marks it carried, as cards under it.)
+						ui.show(function(): boolean
+							local now = state:get()
+							return #(now.marks or m.marks or {}) > 0
+						end, ui.column {
+							hook = "chat.message.marks",
+							class = "message-marks",
+							w_full = true,
+							gap = "$space.2",
+							ui.each(ui.computed(function(): { MarkCard.Mark }
+								local now = state:get()
+								return now.marks or m.marks or {}
+							end), function(mk: MarkCard.Mark, i: number): Node
+								return MarkCard.Card {
+									mark = mk,
+									waiting = function(): string?
+										return state:get().waiting
+									end,
+									on_locate = locate,
+								}
+							end, { key = function(_mk: any, i: number): string
+								return tostring(i)
+							end, w_full = true, gap = "$space.2" }),
+						}),
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}

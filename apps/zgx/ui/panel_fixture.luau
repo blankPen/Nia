@@ -510,16 +510,18 @@ ui.command {
 -- stand-in for dragging with the pointer): `test_code_sel` as "a,f" (the
 -- file's bytes, as ds/code_editor.demo_selection takes them).
 local code_sel = ui.state("test_code_sel", "")
+local code_seq = 0
 ui.command {
 	id = "test.select_code",
 	title = "Select a range of the open file",
 	run = function()
 		local a, f = string.match(code_sel:peek(), "^%s*(%d+)%s*,%s*(%d+)%s*$")
 		local demo = ui.shared("ds.code_editor.demo_selection", nil)
+		code_seq = code_seq + 1
 		if a and f then
-			demo:set({ a = tonumber(a), f = tonumber(f) })
+			demo:set({ a = tonumber(a), f = tonumber(f), seq = code_seq })
 		else
-			demo:set({ clear = true })
+			demo:set({ clear = true, seq = code_seq })
 		end
 	end,
 }

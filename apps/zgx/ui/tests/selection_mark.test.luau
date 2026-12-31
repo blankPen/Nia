@@ -3,10 +3,11 @@
 -- MarkdownPreview) and in a terminal's output (screens/panel/terminal):
 -- the same floating bar ("Quote" / "Mark", ds/mark_card) opens on a
 -- selection, quote puts the passage in the composer, mark opens the bubble
--- for a comment and sends it as a mark -- the same message format the
--- conversation's own marks use (ds/marks) -- whose card (ds/mark_card)
--- names its source (`path:line` or `terminal:<id> · <title>`), quotes the
--- passage and shows the comment. On ui/panel_fixture.luau (its stub
+-- for a comment and puts the mark on the composer's strip as a chip, to go
+-- with the next message -- the same mark format the conversation's own
+-- marks use (ds/marks) -- whose card (ds/mark_card) names its source
+-- (`path:line` or `terminal:<id> · <title>`), quotes the passage and shows
+-- the comment. On ui/panel_fixture.luau (its stub
 -- terminal and commands for the offscreen pictures) and
 -- ui/selection_mark_fixture.luau (the cards as the conversation draws them).
 
@@ -27,6 +28,8 @@ end
 
 local function open_panel(): any
 	local app = mount("panel_fixture.luau")
+	-- (The panel's chat is the one the composer shows, as in the app.)
+	app:set_state("chat.composer.here", "chat-1")
 	app:resize(900, 640)
 	app:frames(10)
 	expect(app:error()).to_be(nil)
@@ -131,6 +134,41 @@ test("selection mark: a mark is labeled by its source and written in the convers
 	-- The quote carries the source as who said it.
 	expect(c.quote.who).to_be("src/app.rs:3")
 	expect(c.quote.text).to_be("let z = 0;")
+	-- Marks wait on the composer's strip as chips: the passage's excerpt over
+	-- the comment, any number of them.
+	expect(c.chip_kind).to_be("mark")
+	expect(c.chip_name).to_be("let x = 1; let y = 2;")
+	expect(c.chip_meta).to_be("why this?")
+	expect(c.mark_count).to_be(2)
+	-- Sent with the words: both marks in one block after them, the words
+	-- first; nothing of the marks as chips on the sent message.
+	expect(c.multi_message).to_be("看下这两个问题\n\n" .. table.concat({
+		"Comments on passages of this conversation:",
+		"- who: src/app.rs:12-14",
+		"  kind: file",
+		"  quoted:",
+		"    let x = 1;",
+		"    let y = 2;",
+		"  comment:",
+		"    why this?",
+		"- who: terminal:term-1 · dev server",
+		"  kind: terminal",
+		"  quoted:",
+		"    error",
+		"    again",
+		"  comment:",
+		"    cache first?",
+	}, "\n"))
+	expect(c.multi_shown).to_be(0)
+	-- The row shown while sending: with words, the person's message with the
+	-- marks under it; with only marks, a row of marks.
+	expect(c.words_role).to_be("user")
+	expect(c.words_marks).to_be(2)
+	expect(c.words_text).to_be("看下这两个问题")
+	expect(c.only_role).to_be("mark")
+	expect(c.only_marks).to_be(2)
+	expect(c.only_text).to_be("")
+	expect(c.only_attachments).to_be("nil")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -178,24 +216,33 @@ test("selection mark: Mark in a file opens the comment bubble and sends the card
 		return not app:has("#code-selection-mark-bubble")
 	end)).to_be(true)
 	expect(app:has("#code-selection-mark-bar")).to_be(false)
-	-- The mark went to the composer (the last-resort draft in a panel
-	-- without a chat page): the message the agent reads, and the card reads.
-	local text = app:state("chat.composer.text") or ""
-	expect(text).to_contain("Comments on passages of this conversation:")
-	expect(text).to_contain("- who: code.luau:2-3")
-	expect(text).to_contain("  kind: file")
-	expect(text).to_contain("function(x: number): number return x * 2 end -- line 2")
-	expect(text).to_contain("local value3 = function(x: number): number return x * 3 end -- line 3")
-	expect(text).to_contain("    为什么这里要包一个函数？")
-	expect(text).to_be(table.concat({
-		"Comments on passages of this conversation:",
-		"- who: code.luau:2-3",
-		"  kind: file",
-		"  quoted:",
-		"    " .. string.gsub(CODE, "\n", "\n    "),
-		"  comment:",
-		"    为什么这里要包一个函数？",
-	}, "\n"))
+	-- The mark waits on the composer's strip as a chip: the passage and the
+	-- comment, to go with the next message (not sent on its own, the words
+	-- left as they were).
+	local cargo = app:state("chat.composer.cargo") or {}
+	expect(#cargo).to_be(1)
+	expect(cargo[1].kind).to_be("mark")
+	expect(cargo[1].mark.kind).to_be("file")
+	expect(cargo[1].mark.who).to_be("code.luau:2-3")
+	expect(cargo[1].mark.text).to_be(CODE)
+	expect(cargo[1].mark.comment).to_be("为什么这里要包一个函数？")
+	expect(app:state("chat.composer.text") or "").to_be("")
+	-- A second mark joins the first: both wait together.
+	select_code(app, "85,209")
+	app:click("#selection-mark-mark")
+	expect(app:wait("#code-selection-mark-bubble", { timeout_ms = 5000 })).to_be(true)
+	app:set_state("ds.mark.draft", "这段能合并成一行吗？")
+	app:frames(3)
+	app:click('#code-selection-mark-bubble >> role:button "Send"')
+	expect(eventually(app, function(): boolean
+		return not app:has("#code-selection-mark-bubble")
+	end)).to_be(true)
+	cargo = app:state("chat.composer.cargo") or {}
+	expect(#cargo).to_be(2)
+	expect(cargo[2].kind).to_be("mark")
+	expect(cargo[2].mark.comment).to_be("这段能合并成一行吗？")
+	expect(cargo[2].mark.text).to_be(CODE)
+	expect(app:state("chat.composer.text") or "").to_be("")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -245,16 +292,16 @@ test("selection mark: Mark in a Markdown preview opens the comment bubble and se
 		return not app:has("#preview-mark-bubble")
 	end)).to_be(true)
 	expect(app:has("#preview-mark-bar")).to_be(false)
-	local text = app:state("chat.composer.text") or ""
-	expect(text).to_be(table.concat({
-		"Comments on passages of this conversation:",
-		"- who: notes.md",
-		"  kind: file",
-		"  quoted:",
-		"    relay retry loop",
-		"  comment:",
-		"    为什么退避不直接读配置？",
-	}, "\n"))
+	local cargo = app:state("chat.composer.cargo") or {}
+	expect(#cargo).to_be(1)
+	expect(cargo[1].kind).to_be("mark")
+	expect(cargo[1].mark.kind).to_be("file")
+	expect(cargo[1].mark.who).to_be("notes.md")
+	expect(cargo[1].mark.text).to_be("relay retry loop")
+	expect(cargo[1].mark.comment).to_be("为什么退避不直接读配置？")
+	expect(cargo[1].name).to_be("relay retry loop")
+	expect(cargo[1].meta).to_be("为什么退避不直接读配置？")
+	expect(app:state("chat.composer.text") or "").to_be("")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -313,21 +360,16 @@ test("selection mark: streaming output keeps the terminal bubble where it is, an
 	expect(eventually(app, function(): boolean
 		return not app:has("#terminal-selection-mark-bubble")
 	end)).to_be(true)
-	local text = app:state("chat.composer.text") or ""
-	expect(text).to_contain("Comments on passages of this conversation:")
-	expect(text).to_contain("- who: terminal:term-1 · dev server")
-	expect(text).to_contain("  kind: terminal")
-	expect(text).to_contain("    failed to connect to relay")
-	expect(text).to_contain("    重连为什么先打日志再回退？")
-	expect(text).to_be(table.concat({
-		"Comments on passages of this conversation:",
-		"- who: terminal:term-1 · dev server",
-		"  kind: terminal",
-		"  quoted:",
-		"    failed to connect to relay",
-		"  comment:",
-		"    重连为什么先打日志再回退？",
-	}, "\n"))
+	local cargo = app:state("chat.composer.cargo") or {}
+	expect(#cargo).to_be(1)
+	expect(cargo[1].kind).to_be("mark")
+	expect(cargo[1].mark.kind).to_be("terminal")
+	expect(cargo[1].mark.who).to_be("terminal:term-1 · dev server")
+	expect(cargo[1].mark.text).to_be("failed to connect to relay")
+	expect(cargo[1].mark.comment).to_be("重连为什么先打日志再回退？")
+	expect(cargo[1].name).to_be("failed to connect to relay")
+	expect(cargo[1].meta).to_be("重连为什么先打日志再回退？")
+	expect(app:state("chat.composer.text") or "").to_be("")
 	expect(app:state("ds.marks.terminal").tab1).to_be_nil()
 	expect(app:error()).to_be(nil)
 end)

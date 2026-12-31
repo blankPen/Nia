@@ -904,7 +904,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 						end
 					end
 					-- (On its way from this moment: the line under it says so.)
-					view.messages:push { id = mid, role = "user", text = typed, attachments = Carried.shown(pack), waiting = "sending" }
+					view.messages:push(Carried.optimistic(mid, typed, pack))
 				end
 			end, mid, name)
 			-- Its first message makes it (New side chat), then sends.

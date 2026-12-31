@@ -31,6 +31,7 @@
 local Icon = require("@self/icon")
 local HoverCard = require("@self/hover_card")
 local Mark = require("@self/mark")
+local MarkCard = require("@self/mark_card")
 local FileIcon = require("@self/file_icons")
 local FadeText = require("@self/fade_text")
 local control = require("@self/control")
@@ -39,8 +40,9 @@ local motion = require("@self/motion")
 
 local M = {}
 
--- ("comment": a review comment left on a file.)
-export type Kind = "image" | "file" | "text" | "annotation" | "comment" | "appshot"
+-- ("comment": a review comment left on a file; "mark": a passage marked
+-- with a comment, to go with the message when it is sent.)
+export type Kind = "image" | "file" | "text" | "annotation" | "comment" | "appshot" | "mark"
 export type Item = {
 	id: string,
 	kind: Kind,
@@ -61,6 +63,9 @@ export type Item = {
 	html: string?,
 	-- A quoted passage, whole: its card shows it.
 	quote: string?,
+	-- A mark (ds/marks `Mark`): the passage and the comment on it, whole,
+	-- for its card under the pointer.
+	mark: any?,
 	-- An Appshot (screens/chat/appshots): its picture is `src`, its app's
 	-- icon `icon`; what the host writes of it rides in `appshot`.
 	icon: string?,
@@ -452,6 +457,104 @@ local function comment_card(c: any): Node?
 	}
 end
 
+-- A mark's card, as it hovers: what it is, where the passage is from (or
+-- whose words it is on), the passage behind its rule, and the comment, all
+-- of both so nothing reaches the agent unseen.
+local function mark_card(mk: any): Node?
+	if type(mk) ~= "table" then
+		return nil
+	end
+	local source = mk.kind ~= nil and mk.kind ~= ""
+	return HoverCard.Card {
+		w = CARD_W,
+		p = "$space.3",
+		gap = "$space.2",
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			ui.div {
+				w = 20,
+				h = 20,
+				shrink = 0,
+				items = "center",
+				justify = "center",
+				rounded = "$radius.full",
+				bg = "$accent",
+				Icon { name = "tag", size = 12, color = "$accent.text" },
+			},
+			ui.text {
+				locale.t("ds.mark.title"),
+				shrink = 0,
+				text_size = "$font.size.sm",
+				weight = "$font.weight.semibold",
+				color = "$accent",
+			},
+			if source
+				then ui.row {
+					grow = 1,
+					min_w = 0,
+					items = "center",
+					justify = "end",
+					gap = "$space.1",
+					Icon { name = if mk.kind == "terminal" then "terminal" else "document", size = 12, color = "$text.tertiary" },
+					ui.text {
+						mk.who or "",
+						literal = true,
+						truncate = true,
+						min_w = 0,
+						font = "$font.mono",
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
+				}
+				else ui.row {
+					grow = 1,
+					min_w = 0,
+					items = "center",
+					justify = "end",
+					ui.text {
+						MarkCard.on(mk),
+						truncate = true,
+						min_w = 0,
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
+				},
+		},
+		ui.row {
+			w_full = true,
+			gap = "$space.2",
+			items = "stretch",
+			ui.div {
+				w = 2,
+				shrink = 0,
+				rounded = "$radius.full",
+				bg = "$accent",
+				opacity = ui.raw(0.55, "Nia's mark rule: the accent at 55%"),
+			},
+			ui.text {
+				mk.text or "",
+				literal = true,
+				wrap = true,
+				grow = 1,
+				min_w = 0,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.secondary",
+			},
+		},
+		ui.text {
+			mk.comment or "",
+			literal = true,
+			wrap = true,
+			text_size = "$font.size.sm",
+			line_height = "$font.line.sm",
+			color = "$text.primary",
+		},
+	}
+end
+
 -- A page's address as a chip names it: no scheme, no "www.", no lone
 -- trailing slash.
 local function page_of(url: any): string?
@@ -489,6 +592,8 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 		glyph = Icon { name = "cursor", size = glyph_size - 2 }
 	elseif item.kind == "comment" then
 		glyph = Icon { name = "chat-round-line", size = glyph_size - 2 }
+	elseif item.kind == "mark" then
+		glyph = Icon { name = "tag", size = glyph_size - 2 }
 	elseif item.kind == "appshot" then
 		-- An Appshot: a small picture of the window, its app's icon on its
 		-- corner (the shipping app's tile, at a chip's size).
@@ -528,7 +633,7 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 	-- An element picked on a page (the browser panel's): its number and
 	-- page over its note or words, its card under the pointer, no click.
 	local pick = item.kind == "annotation" and item.element ~= nil
-	local opens = props.on_open ~= nil and not pick
+	local opens = props.on_open ~= nil and not pick and item.kind ~= "mark"
 	-- The slot: the glyph, or the ring, or the warning.
 	local slot = ui.div {
 		w = if item.kind == "appshot" then APPSHOT_W else SLOT,
@@ -554,7 +659,11 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 		end
 		return now.meta or ""
 	end
-	local card: Node? = if pick then pick_card(item.annotation) elseif item.kind == "comment" then comment_card(item) else nil
+	local card: Node? = if pick
+		then pick_card(item.annotation)
+		elseif item.kind == "comment" then comment_card(item)
+		elseif item.kind == "mark" then mark_card(item.mark)
+		else nil
 	local function title(): string
 		local now = row:get()
 		if pick then

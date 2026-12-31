@@ -471,11 +471,11 @@ local function Session(id: Id?): Node
 							end
 						end,
 						on_attach = shared.attach_quote,
-						-- A mark: its passage and comment go to the Bot at once,
-						-- as a message of its own (the host splits it back into
-						-- a card row, role "mark").
+						-- A mark: its passage and comment go on the composer's
+						-- strip as a chip, to send with the next message (the
+						-- host splits it back into a card under it).
 						on_mark = function(mk: any)
-							ChatMarks.send(mk, which())
+							ChatMarks.attach_mark(mk, which())
 						end,
 						pictures = pictures,
 						sent_pictures = sent_pictures,

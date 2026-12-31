@@ -9,9 +9,13 @@
 -- file/terminal it came from) and when, a file/terminal mark's kind, the
 -- message a conversation mark was selected in, then the passage and the
 -- comment, each under its own key, a further line of either of them set in
--- two. The host splits the block back out (apps/zgx/src/chat.rs
--- `split_marks`) and shows the message as a card row (role "mark") rather
--- than as the person's words.
+-- two. Marks go with the person's message: attached to the composer's strip
+-- as chips (like a quote), any number of them, and sent together when they
+-- send the message. The host splits the block back out (apps/zgx/src/chat.rs
+-- `split_marks`) and shows each as a card (ds/mark_card) under the message,
+-- or as a row of their own (role "mark") when there were no words with them.
+
+local Quote = require("@self/quote")
 
 local M = {}
 
@@ -77,6 +81,20 @@ end
 -- are.
 function M.quote(source: Source, text: string): { text: string, who: string }
 	return { text = text, who = M.label(source) }
+end
+
+-- A mark carried on the composer's strip before it is sent: the passage's
+-- excerpt over the comment (one line), the mark itself kept for its hover
+-- card. Sending adds it to the prompt (M.with_marks), and the sent message
+-- shows it again as its card (ds/transcript, ds/mark_card).
+function M.chip(mk: Mark, id: string): { [string]: any }
+	return {
+		id = id,
+		kind = "mark",
+		name = Quote.excerpt(mk.text),
+		meta = Quote.excerpt(mk.comment),
+		mark = mk,
+	}
 end
 
 local function lines_of(s: string): { string }

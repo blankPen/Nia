@@ -549,14 +549,15 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				end
 			end,
 			-- A selection in the file: "引用" puts it on the chat's
-			-- composer; "标记" sends it, with its comment, to the chat (its
-			-- source: the file's path and lines).
+			-- composer; "标记" puts it there too, as a chip with its
+			-- comment, sent with the next message (its source: the
+			-- file's path and lines).
 			on_quote = function(path: string, sel: any)
 				ChatMarks.attach_quote({ kind = "file", path = path, line = sel.line, to = sel.to }, sel.text)
 			end,
 			on_mark = function(path: string, sel: any, comment: string)
 				local mark = Marks.make({ kind = "file", path = path, line = sel.line, to = sel.to }, sel.text, comment)
-				ChatMarks.send(mark, w.target.chat)
+				ChatMarks.attach_mark(mark, w.target.chat)
 			end,
 			-- A Markdown preview's pictures (the folder's files) and links to
 			-- its files: one opens here, a folder shows in the tree.

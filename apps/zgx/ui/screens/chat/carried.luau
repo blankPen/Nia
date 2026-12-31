@@ -6,6 +6,7 @@
 --   Carried.shown(p)                             its chips on the sent prompt
 
 local Quote = require("@ds/quote")
+local Marks = require("@ds/marks")
 local Comments = require("@app/screens/chat/comments")
 local Annotation = require("@ds/annotation")
 local ChatLinks = require("@app/screens/chat/chat_links")
@@ -28,6 +29,11 @@ export type Pack = {
 	-- Review comments left on files: a block after the words
 	-- (screens/chat/comments), each its file and line.
 	comments: { Comments.Comment },
+	-- Marks (a passage from the conversation, a file or a terminal and the
+	-- comment written on it): a block after the words (ds/marks
+	-- `with_marks`), each shown as a card under the sent message
+	-- (src/chat.rs `split_marks`).
+	marks: { Marks.Mark },
 	-- Other chats attached (a session dropped from the sidebar): a block
 	-- after the words (`with_chats`), each its link, which the engine reads
 	-- out to the agent; the sent message shows each as a card, as the
@@ -82,10 +88,12 @@ end
 -- `typed`: the words taken from the draft. `text`: what the composer sent, if
 -- that's nothing.
 function M.pack(chips: { any }, typed: string, text: string): Pack
-	local p: Pack = { typed = typed, attachments = {}, quotes = {}, picks = {}, comments = {}, chats = {} }
+	local p: Pack = { typed = typed, attachments = {}, quotes = {}, picks = {}, comments = {}, marks = {}, chats = {} }
 	for _, item in chips do
 		if item.kind == "comment" then
 			table.insert(p.comments, { file = item.file, line = item.line, body = item.body, to = item.to, side = item.side, snippet = item.snippet })
+		elseif item.kind == "mark" and item.mark then
+			table.insert(p.marks, item.mark)
 		elseif item.path then
 			-- (A project's file: on the session's computer already.)
 			-- (An Appshot goes as its picture; what it shows of the app, below.)
@@ -120,8 +128,9 @@ function M.text(words: string, p: Pack): string
 			table.insert(picks, item)
 		end
 	end
-	-- (The chats' block last: the host takes it off first, src/chat.rs.)
-	return with_chats(Comments.with_comments(Annotation.with_annotations(Quote.with_quotes(words, p.quotes), picks), p.comments), p.chats)
+	-- (The chats' block last: the host takes it off first, src/chat.rs. The
+	-- marks' block innermost, its header follows the words.)
+	return with_chats(Comments.with_comments(Annotation.with_annotations(Quote.with_quotes(Marks.with_marks(words, p.marks), p.quotes), picks), p.comments), p.chats)
 end
 
 -- An attached item's name, as what the message carries says it (its
@@ -148,6 +157,8 @@ function M.kind(item: any): (string, string)
 		return "comment", "chat-round-line"
 	elseif item.kind == "annotation" and item.quote then
 		return "quote", "cursor"
+	elseif item.kind == "mark" then
+		return "mark", "tag"
 	elseif item.kind == "annotation" then
 		return "annotation", "cursor"
 	elseif item.kind == "chat" then
@@ -204,6 +215,24 @@ function M.chip_spec(item: any): ComposerAtoms.ChipSpec?
 	local what, icon = M.kind(item)
 	local label = M.mention_name(item) or name
 	return ComposerAtoms.from_cargo(item, label, link, what, icon)
+end
+
+-- The row a message shows as from the moment it is sent, until the host's
+-- copy arrives with the same id: the person's prompt with its chips, and
+-- the marks it carries as their cards under it (ds/transcript). With only
+-- marks (no words, nothing else attached) it is a row of marks, as the
+-- host makes it (src/chat.rs).
+function M.optimistic(id: string, words: string, p: Pack): any
+	local shown = M.shown(p)
+	local mark_only = #p.marks > 0 and string.match(words, "%S") == nil and #shown == 0
+	return {
+		id = id,
+		role = if mark_only then "mark" else "user",
+		text = if mark_only then "" else words,
+		attachments = if mark_only then nil else shown,
+		marks = if #p.marks > 0 then p.marks else nil,
+		waiting = "sending",
+	}
 end
 
 -- What a sent message shows of what it carries.

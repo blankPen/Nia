@@ -11,6 +11,7 @@ local ds = require("@ds")
 ds.setup()
 local Marks = require("@ds/marks")
 local MarkCard = require("@ds/mark_card")
+local Carried = require("@app/screens/chat/carried")
 
 ui.command { id = "theme_light", title = "Light theme", run = function()
 	ui.theme.follow_system(false)
@@ -46,6 +47,12 @@ ui.command {
 	run = function()
 		local file = Marks.make(FILE_SOURCE, "let x = 1;\nlet y = 2;", "why this?")
 		local term = Marks.make(TERM_SOURCE, "error\nagain", "cache first?")
+		-- Marks wait on the composer's strip as chips (any number) and go
+		-- with the words when the message is sent, as one block after them.
+		local chips = { Marks.chip(file, "mark1"), Marks.chip(term, "mark2") }
+		local pack = Carried.pack(chips, "看下这两个问题", "看下这两个问题")
+		local mark_only = Carried.optimistic("m1", "", Carried.pack(chips, "", ""))
+		local with_words = Carried.optimistic("m2", "看下这两个问题", pack)
 		checks:set {
 			file_label = Marks.label(FILE_SOURCE),
 			term_label = Marks.label(TERM_SOURCE),
@@ -57,6 +64,19 @@ ui.command {
 			term_message = Marks.with_marks("", { term }),
 			empty = Marks.with_marks("hi", {}),
 			quote = Marks.quote({ kind = "file", path = "src/app.rs", line = 3 }, "let z = 0;"),
+			chip_kind = chips[1].kind,
+			chip_name = chips[1].name,
+			chip_meta = chips[1].meta,
+			mark_count = #pack.marks,
+			multi_message = Carried.text("看下这两个问题", pack),
+			multi_shown = #Carried.shown(pack),
+			only_role = mark_only.role,
+			only_marks = #(mark_only.marks or {}),
+			only_text = mark_only.text,
+			only_attachments = if mark_only.attachments == nil then "nil" else #mark_only.attachments,
+			words_role = with_words.role,
+			words_marks = #(with_words.marks or {}),
+			words_text = with_words.text,
 		}
 	end,
 }

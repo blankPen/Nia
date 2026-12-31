@@ -1191,6 +1191,7 @@ local MARK_TURN = {
 	},
 }
 local MARK_SELECTED = "先把退避的初始间隔和最大间隔写成配置项，然后让 transport 层在重连失败时按指数退避重试。"
+local mark_demo_seq = 0
 ui.command {
 	id = "mark_thread",
 	title = "A short Bot exchange to mark",
@@ -1240,10 +1241,58 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "mark_composer",
+	title = "Marks waiting on the composer's strip",
+	run = function()
+		chat.shared.attach_mark {
+			text = "先保留现有会话，断线期间不销毁它，重连成功后继续复用。",
+			comment = "断线期间用户还在输入怎么办？旧会话里的待发送内容会丢吗？",
+			who = "Opus",
+			from = "Sep 8, 1:43 PM",
+			msg = "x2",
+		}
+		chat.shared.attach_mark {
+			text = "let mut backoff = Duration::from_secs(1);",
+			comment = "退避上限为什么放在这里？放到配置文件里是不是更好调？",
+			who = "src/app.rs:12-14",
+			kind = "file",
+		}
+	end,
+}
+ui.command {
+	id = "mark_sent",
+	title = "A message sent with its marks under it",
+	run = function()
+		store.messages:push {
+			id = "mk3",
+			role = "user",
+			text = "看下这两个问题",
+			at = "Sep 8, 1:47 PM",
+			copy = "看下这两个问题",
+			marks = {
+				{
+					text = "let mut backoff = Duration::from_secs(1);",
+					comment = "退避上限为什么放在这里？放到配置文件里是不是更好调？",
+					who = "src/app.rs:12-14",
+					kind = "file",
+				},
+				{
+					text = "error: failed to connect to relay at 127.0.0.1:28654",
+					comment = "重连失败时是不是应该先回退到本地缓存？",
+					who = "terminal:term-1 · dev server",
+					kind = "terminal",
+				},
+			},
+		}
+	end,
+}
+ui.command {
 	id = "mark_bar",
 	title = "A passage selected: the bar offers Quote and Mark",
 	run = function()
+		mark_demo_seq += 1
 		ui.shared("transcript.selection_demo", nil):set {
+			seq = mark_demo_seq,
 			mode = "bar",
 			row = "x3",
 			inset = 24,
@@ -1259,7 +1308,9 @@ ui.command {
 	id = "mark_bubble",
 	title = "The comment bubble open beside the selection",
 	run = function()
+		mark_demo_seq += 1
 		ui.shared("transcript.selection_demo", nil):set {
+			seq = mark_demo_seq,
 			mode = "bubble",
 			row = "x3",
 			inset = 24,
