@@ -51,7 +51,8 @@ pub use model::{
     ControlStage, HeartbeatPolicy, HeartbeatResult, HeartbeatRun, HeartbeatSuggestion, InboxItem,
     Need, NeedKind, NeedSource, NewBotTask, NewTicket, ProjectBinding, ReportPolicy,
     StoredSuggestion, SuggestionAction, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult,
-    TicketStatus, TicketSummary, TicketView, WorkerSnapshot, WorkerView, WorktreeRef,
+    TicketStatus, TicketSummary, TicketView, VerifyRetryState, VerifyRetryUpdate,
+    WorkerSnapshot, WorkerView, WorktreeRef,
     DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_PROGRESS_QUIET_MS,
 };
 pub use projection::{SessionFact, TicketProjection, completion_met, project};

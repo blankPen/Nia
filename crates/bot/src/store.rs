@@ -21,7 +21,7 @@ use nia_proto::bot::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{NewBotTask, NewTicket};
+use crate::model::{NewBotTask, NewTicket, VerifyRetryState, VerifyRetryUpdate};
 use crate::state::TransitionError;
 
 mod outcome;
@@ -2651,6 +2651,22 @@ impl BotStore {
         note: &str,
         decision_needed: bool,
     ) -> Result<bool> {
+        self.record_verified_gate(expected, note, decision_needed, "owner", "supervisor patrol")
+    }
+
+    /// Like [`Self::record_verified_wait`], with an explicit owner and wake
+    /// condition for the wait. Used when the reason decides who must act
+    /// (the engine while retrying, a person once escalated or blocked).
+    pub fn record_verified_gate(
+        &self,
+        expected: &Ticket,
+        note: &str,
+        decision_needed: bool,
+        responsible: &str,
+        wake_condition: &str,
+    ) -> Result<bool> {
+        let responsible = if responsible.trim().is_empty() { "owner" } else { responsible };
+        let wake_condition = if wake_condition.trim().is_empty() { "supervisor patrol" } else { wake_condition };
         self.with(|conn| {
             let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let current = transaction.query_row(
@@ -2663,17 +2679,28 @@ impl BotStore {
                 return Ok(false);
             }
             let kind = if decision_needed { NeedKind::Review } else { NeedKind::External };
-            if current.status == TicketStatus::Waiting && current.need.as_ref().is_some_and(|need| {
-                need.source == NeedSource::Delivery && need.kind == kind && need.note == note
-            }) {
+            if current.status == TicketStatus::Waiting
+                && current.control_stage == ControlStage::Open
+                && current.need.as_ref().is_some_and(|need| {
+                    need.source == NeedSource::Delivery
+                        && need.kind == kind
+                        && need.note == note
+                        && need.responsible == responsible
+                        && need.wake_condition == wake_condition
+                        && need.question.is_none()
+                        && need.options.is_empty()
+                        && need.expires_at.is_none()
+                })
+            {
                 return Ok(false);
             }
             transaction.execute(
                 "UPDATE tickets SET status = 'waiting', control_stage = 'open',
                      need_kind = ?2, need_source = 'delivery',
-                     need_note = ?3, need_question = NULL, need_options = NULL, need_expires_at = NULL,
-                     updated_at = ?4 WHERE id = ?1",
-                params![current.id, kind.as_str(), note, Utc::now().timestamp()],
+                     need_note = ?3, need_question = NULL, need_options = NULL,
+                     need_responsible = ?4, need_wake_condition = ?5, need_expires_at = NULL,
+                     updated_at = ?6 WHERE id = ?1",
+                params![current.id, kind.as_str(), note, responsible, wake_condition, Utc::now().timestamp()],
             )?;
             if decision_needed {
                 let waiting = transaction.query_row(
@@ -2681,6 +2708,155 @@ impl BotStore {
                 )?;
                 notices::insert_verified_notice(&transaction, &waiting)?;
             }
+            transaction.commit()?;
+            Ok(true)
+        })
+    }
+
+    pub fn verify_retry_state(&self, ticket_id: &str) -> Result<Option<VerifyRetryState>> {
+        self.with(|conn| read_verify_retry(conn, ticket_id))
+    }
+
+    /// Record one retryable probe result for a verified ticket in a single
+    /// transaction: the durable streak and next retry, the ticket's wait note
+    /// (external while retrying, review once escalated), and an audit event in
+    /// the ticket's event stream. `None` when the ticket moved on under us.
+    pub fn record_verify_retry(
+        &self,
+        expected: &Ticket,
+        update: &VerifyRetryUpdate,
+    ) -> Result<Option<VerifyRetryState>> {
+        self.with(|conn| {
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let current = transaction.query_row(
+                "SELECT * FROM tickets WHERE id = ?1", [&expected.id], read_ticket_row,
+            ).optional()?;
+            let Some(current) = current.filter(|ticket| verified_target_matches(ticket, expected)) else {
+                return Ok(None);
+            };
+            if update.note.trim().is_empty() || has_unsettled_dispatch(&transaction, &current.id)? {
+                return Ok(None);
+            }
+            let now = Utc::now();
+            let previous = read_verify_retry(&transaction, &current.id)?;
+            let escalated_at = if update.escalated {
+                previous.as_ref().and_then(|state| state.escalated_at).or(Some(now))
+            } else {
+                None
+            };
+            transaction.execute(
+                "INSERT INTO bot_verify_retries
+                     (ticket_id, goal_revision, streak, escalated, last_reason, last_detail,
+                      next_retry_at, escalated_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(ticket_id) DO UPDATE SET
+                     goal_revision = excluded.goal_revision,
+                     streak = excluded.streak,
+                     escalated = excluded.escalated,
+                     last_reason = excluded.last_reason,
+                     last_detail = excluded.last_detail,
+                     next_retry_at = excluded.next_retry_at,
+                     escalated_at = excluded.escalated_at,
+                     updated_at = excluded.updated_at",
+                params![
+                    current.id,
+                    update.goal_revision as i64,
+                    update.streak as i64,
+                    update.escalated as i64,
+                    update.reason,
+                    update.detail,
+                    update.next_retry_at.map(|at| at.timestamp()),
+                    escalated_at.map(|at| at.timestamp()),
+                    now.timestamp(),
+                ],
+            )?;
+            let kind = if update.decision_needed { NeedKind::Review } else { NeedKind::External };
+            let need_changed = current.status != TicketStatus::Waiting
+                || current.control_stage != ControlStage::Open
+                || current.need.as_ref().is_none_or(|need| {
+                    need.kind != kind
+                        || need.source != NeedSource::Delivery
+                        || need.note != update.note
+                        || need.responsible != update.responsible
+                        || need.wake_condition != update.wake_condition
+                        || need.question.is_some()
+                        || !need.options.is_empty()
+                        || need.expires_at.is_some()
+                });
+            if need_changed {
+                transaction.execute(
+                    "UPDATE tickets SET status = 'waiting', control_stage = 'open',
+                         need_kind = ?2, need_source = 'delivery',
+                         need_note = ?3, need_question = NULL, need_options = NULL,
+                         need_responsible = ?4, need_wake_condition = ?5, need_expires_at = NULL,
+                         updated_at = ?6 WHERE id = ?1",
+                    params![
+                        current.id,
+                        kind.as_str(),
+                        update.note,
+                        update.responsible,
+                        update.wake_condition,
+                        now.timestamp(),
+                    ],
+                )?;
+            }
+            insert_event(&transaction, &TicketEvent {
+                id: 0,
+                ticket_id: current.id.clone(),
+                at: now,
+                kind: "verified-retry".into(),
+                actor: "engine".into(),
+                data: serde_json::json!({
+                    "outcome": update.event_outcome,
+                    "attempt": update.streak,
+                    "reason": update.reason,
+                    "detail": update.detail,
+                    "escalated": update.escalated,
+                    "nextRetryAt": update.next_retry_at.map(nia_proto::local_time::local_rfc3339),
+                    "responsible": update.responsible,
+                    "wakeCondition": update.wake_condition,
+                    "note": update.note,
+                    "goalRevision": update.goal_revision,
+                }),
+            })?;
+            if update.decision_needed {
+                let waiting = transaction.query_row(
+                    "SELECT * FROM tickets WHERE id = ?1", [&current.id], read_ticket_row,
+                )?;
+                notices::insert_verified_notice(&transaction, &waiting)?;
+            }
+            let state = read_verify_retry(&transaction, &current.id)?;
+            transaction.commit()?;
+            Ok(state)
+        })
+    }
+
+    /// Drop the durable retry state (the ticket recovered, closed, was
+    /// retried by its owner, or left waiting) and leave a closing event so the
+    /// streak's end is visible in the ticket stream too.
+    pub fn clear_verify_retry(&self, ticket_id: &str, reason: &str) -> Result<bool> {
+        self.with(|conn| {
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let Some(previous) = read_verify_retry(&transaction, ticket_id)? else {
+                return Ok(false);
+            };
+            transaction.execute("DELETE FROM bot_verify_retries WHERE ticket_id = ?1", [ticket_id])?;
+            insert_event(&transaction, &TicketEvent {
+                id: 0,
+                ticket_id: ticket_id.to_string(),
+                at: Utc::now(),
+                kind: "verified-retry".into(),
+                actor: "engine".into(),
+                data: serde_json::json!({
+                    "outcome": if reason == "recovered" { "recovered" } else { "reset" },
+                    "reason": reason,
+                    "previousStreak": previous.streak,
+                    "previousEscalated": previous.escalated,
+                    "lastReason": previous.last_reason,
+                    "lastDetail": previous.last_detail,
+                    "goalRevision": previous.goal_revision,
+                }),
+            })?;
             transaction.commit()?;
             Ok(true)
         })
@@ -4895,6 +5071,48 @@ fn prepare_legacy_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Durable retry state for verified tickets whose PR cannot be checked right
+/// now. Additive table created on every open so existing ledgers pick it up.
+pub(super) fn prepare_verify_retries(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS bot_verify_retries (
+            ticket_id TEXT PRIMARY KEY,
+            goal_revision INTEGER NOT NULL DEFAULT 0,
+            streak INTEGER NOT NULL DEFAULT 0,
+            escalated INTEGER NOT NULL DEFAULT 0,
+            last_reason TEXT NOT NULL DEFAULT '',
+            last_detail TEXT NOT NULL DEFAULT '',
+            next_retry_at INTEGER,
+            escalated_at INTEGER,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );",
+    )?;
+    Ok(())
+}
+
+fn read_verify_retry(conn: &Connection, ticket_id: &str) -> Result<Option<VerifyRetryState>> {
+    conn.query_row(
+        "SELECT ticket_id, goal_revision, streak, escalated, last_reason, last_detail,
+                next_retry_at, escalated_at
+         FROM bot_verify_retries WHERE ticket_id = ?1",
+        [ticket_id],
+        |row| {
+            Ok(VerifyRetryState {
+                ticket_id: row.get(0)?,
+                goal_revision: row.get::<_, i64>(1)?.max(0) as u64,
+                streak: row.get::<_, i64>(2)?.max(0) as u32,
+                escalated: row.get::<_, i64>(3)? != 0,
+                last_reason: row.get(4)?,
+                last_detail: row.get(5)?,
+                next_retry_at: row.get::<_, Option<i64>>(6)?.map(timestamp),
+                escalated_at: row.get::<_, Option<i64>>(7)?.map(timestamp),
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 /// Add the control-plane columns (`control_stage`, cursor, result revision,
 /// paused, need source) to a ledger created before them. Old rows are
 /// backfilled from their display status so a finished ticket stays frozen,
@@ -5844,6 +6062,112 @@ mod tests {
         });
         assert!(store.bind_dispatch_worker(&lease, chat, Some(&worktree), duration).unwrap());
         store.end_dispatch(&lease.attempt_key, DISPATCH_FINISHED).unwrap();
+    }
+
+    #[test]
+    fn verified_retries_persist_streak_notes_and_stream_events_until_cleared() {
+        let store = store();
+        let ticket = verified_ticket(&store);
+        let update = |streak: u32, escalated: bool, outcome: &str, note: &str| VerifyRetryUpdate {
+            goal_revision: ticket.goal_revision,
+            streak,
+            escalated,
+            reason: "github-timeout".into(),
+            detail: "GitHub 请求超时".into(),
+            next_retry_at: Some(Utc::now() + chrono::Duration::seconds(30)),
+            event_outcome: outcome.into(),
+            note: note.into(),
+            decision_needed: escalated,
+            responsible: if escalated { "owner".into() } else { "engine".into() },
+            wake_condition: if escalated {
+                "owner 重试、PR 状态变化或 supervisor patrol 自动重查".into()
+            } else {
+                "下次自动重查、PR observation 或 supervisor patrol".into()
+            },
+        };
+
+        // Below the cap: external wait owned by the engine, event recorded,
+        // no owner notice yet.
+        let state = store.record_verify_retry(&ticket, &update(1, false, "retrying", "暂时无法核验 PR：GitHub 请求超时（第 1/8 次重查）")).unwrap().unwrap();
+        assert_eq!(state.streak, 1);
+        assert!(!state.escalated);
+        assert!(state.escalated_at.is_none());
+        let waiting = store.ticket(&ticket.id).unwrap().unwrap();
+        assert_eq!(waiting.status, TicketStatus::Waiting);
+        let need = waiting.need.as_ref().unwrap();
+        assert_eq!(need.kind, NeedKind::External);
+        assert_eq!(need.source, NeedSource::Delivery);
+        assert_eq!(need.responsible, "engine");
+        assert!(need.note.contains("第 1/8 次重查"));
+        assert!(store.pending_verified_notices().unwrap().is_empty());
+        let events = store.events(&ticket.id).unwrap();
+        let retry_events: Vec<_> = events.iter().filter(|event| event.kind == "verified-retry").collect();
+        assert_eq!(retry_events.len(), 1);
+        assert_eq!(retry_events[0].data["outcome"], "retrying");
+        assert_eq!(retry_events[0].data["reason"], "github-timeout");
+        assert_eq!(retry_events[0].data["attempt"], 1);
+        assert!(retry_events[0].data["nextRetryAt"].as_str().is_some());
+        assert_eq!(retry_events[0].data["responsible"], "engine");
+
+        // A second attempt reuses the ticket snapshot from before the note
+        // changed (the note is not part of the identity) and appends an event.
+        let second = store.record_verify_retry(&ticket, &update(2, false, "retrying", "暂时无法核验 PR：GitHub 请求超时（第 2/8 次重查）")).unwrap().unwrap();
+        assert_eq!(second.streak, 2);
+        assert_eq!(store.verify_retry_state(&ticket.id).unwrap().unwrap().streak, 2);
+        assert_eq!(store.events(&ticket.id).unwrap().iter().filter(|event| event.kind == "verified-retry").count(), 2);
+
+        // At the cap: escalated review gate with owner/wake condition and a
+        // notice to the owner; a patrol recheck records an event without
+        // churning the note.
+        let escalated = store.record_verify_retry(&ticket, &update(8, true, "escalated", "暂时无法核验 PR：GitHub 请求超时；已连续重查 8 次仍无法确认，已停止自动重查")).unwrap().unwrap();
+        assert!(escalated.escalated);
+        assert!(escalated.escalated_at.is_some());
+        let waiting = store.ticket(&ticket.id).unwrap().unwrap();
+        let need = waiting.need.as_ref().unwrap();
+        assert_eq!(need.kind, NeedKind::Review);
+        assert_eq!(need.responsible, "owner");
+        assert_eq!(need.wake_condition, "owner 重试、PR 状态变化或 supervisor patrol 自动重查");
+        assert_eq!(store.pending_verified_notices().unwrap().len(), 1);
+        let escalated_event = store.events(&ticket.id).unwrap().into_iter().filter(|event| event.kind == "verified-retry").next_back().unwrap();
+        assert_eq!(escalated_event.data["outcome"], "escalated");
+        assert_eq!(escalated_event.data["responsible"], "owner");
+        let before = store.ticket(&ticket.id).unwrap().unwrap().updated_at;
+        let patrol = store.record_verify_retry(&ticket, &update(9, true, "patrol-recheck-failed", "暂时无法核验 PR：GitHub 请求超时；已连续重查 8 次仍无法确认，已停止自动重查")).unwrap().unwrap();
+        assert_eq!(patrol.streak, 9);
+        assert_eq!(patrol.escalated_at, escalated.escalated_at);
+        assert_eq!(store.ticket(&ticket.id).unwrap().unwrap().updated_at, before);
+        assert_eq!(store.events(&ticket.id).unwrap().iter().filter(|event| event.kind == "verified-retry").count(), 4);
+
+        // Recovery clears the durable state and leaves a closing event.
+        assert!(store.clear_verify_retry(&ticket.id, "recovered").unwrap());
+        assert!(!store.clear_verify_retry(&ticket.id, "recovered").unwrap());
+        assert!(store.verify_retry_state(&ticket.id).unwrap().is_none());
+        let closing = store.events(&ticket.id).unwrap().into_iter().filter(|event| event.kind == "verified-retry").next_back().unwrap();
+        assert_eq!(closing.data["outcome"], "recovered");
+        assert_eq!(closing.data["previousStreak"], 9);
+        assert_eq!(closing.data["previousEscalated"], true);
+        assert_eq!(closing.data["lastReason"], "github-timeout");
+    }
+
+    #[test]
+    fn verified_gate_carries_explicit_responsible_and_wake_condition() {
+        let store = store();
+        let ticket = verified_ticket(&store);
+        assert!(store.record_verified_gate(
+            &ticket, "无法核验 PR：gh 未登录或凭据失效；需要先修复后再重试或取消；未确认交付",
+            true, "owner", "owner 修复 GitHub 连接或认证后重试，或 supervisor patrol 重新评估",
+        ).unwrap());
+        let waiting = store.ticket(&ticket.id).unwrap().unwrap();
+        let need = waiting.need.as_ref().unwrap();
+        assert_eq!(need.kind, NeedKind::Review);
+        assert_eq!(need.responsible, "owner");
+        assert!(need.wake_condition.contains("修复 GitHub 连接或认证"));
+        assert_eq!(store.pending_verified_notices().unwrap().len(), 1);
+        // Identical gate is not rewritten.
+        assert!(!store.record_verified_gate(
+            &ticket, "无法核验 PR：gh 未登录或凭据失效；需要先修复后再重试或取消；未确认交付",
+            true, "owner", "owner 修复 GitHub 连接或认证后重试，或 supervisor patrol 重新评估",
+        ).unwrap());
     }
 
     #[test]

@@ -71,6 +71,43 @@ pub struct StoredSuggestion {
     pub expires_at: DateTime<Utc>,
 }
 
+/// Durable retry bookkeeping for a `verified-pull-request` ticket whose PR
+/// cannot be checked right now (a transient GitHub failure, or a PR/CI state
+/// that has not settled yet). It survives engine restarts and is the source
+/// of truth for the bounded retry streak and the escalated gate.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyRetryState {
+    pub ticket_id: String,
+    pub goal_revision: u64,
+    /// Consecutive retryable probe results since the last concrete outcome.
+    pub streak: u32,
+    /// True once automatic retrying stopped and the ticket waits for a person.
+    pub escalated: bool,
+    pub last_reason: String,
+    pub last_detail: String,
+    pub next_retry_at: Option<DateTime<Utc>>,
+    pub escalated_at: Option<DateTime<Utc>>,
+}
+
+/// One retryable probe result to persist: the new retry state, the ticket's
+/// wait note, and the audit event, written in one transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyRetryUpdate {
+    pub goal_revision: u64,
+    pub streak: u32,
+    pub escalated: bool,
+    pub reason: String,
+    pub detail: String,
+    pub next_retry_at: Option<DateTime<Utc>>,
+    /// `retrying` | `escalated` | `patrol-recheck-failed`.
+    pub event_outcome: String,
+    pub note: String,
+    pub decision_needed: bool,
+    pub responsible: String,
+    pub wake_condition: String,
+}
+
 /// One recorded heartbeat turn, for budgets and diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeartbeatRun {

@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use nia_bot::{MergeReviewClaim, MergeReviewRecord};
-use nia_proto::bot::{ControlStage, Ticket, TicketCompletionPolicy};
+use nia_proto::bot::{ControlStage, NeedKind, NeedSource, Ticket, TicketCompletionPolicy, TicketEvent, TicketStatus};
 use tokio::sync::Semaphore;
 
 use crate::source_control::{
@@ -16,6 +16,20 @@ const MERGE_REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn enabled(ticket: &Ticket) -> bool {
     ticket.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
+}
+
+/// A verified ticket whose delivery gate is waiting for a person: retries
+/// were exhausted and escalated, CI needs a decision, or a repair grant is
+/// missing. Heartbeat and patrol must see these instead of skipping every
+/// verified ticket as engine-driven.
+pub(super) fn awaiting_person(ticket: &Ticket) -> bool {
+    enabled(ticket)
+        && ticket.status == TicketStatus::Waiting
+        && !ticket.paused
+        && !ticket.archived
+        && ticket.need.as_ref().is_some_and(|need| {
+            need.kind == NeedKind::Review && need.source == NeedSource::Delivery
+        })
 }
 
 fn eligible(deps: &BotDeps, ticket: &Ticket) -> bool {
@@ -40,14 +54,54 @@ fn eligible(deps: &BotDeps, ticket: &Ticket) -> bool {
 pub(super) async fn watch(deps: BotDeps, ticket_id: String, slots: Arc<Semaphore>) {
     let mut probes = follow_up::ProbeTracker::new();
     let mut last_reading: Option<DeliveryReading> = None;
+    let mut retries: Option<nia_bot::VerifyRetryState> = None;
+    let mut restored = false;
     let mut changes = deps.bot.watch_tickets();
     let mut delivery_hints = crate::change_requests::subscribe_delivery_hints();
     loop {
         let store = deps.bot.store();
         let ticket = match store.ticket(&ticket_id) {
             Ok(Some(ticket)) if enabled(&ticket) && !ticket.status.is_closed() => ticket,
-            _ => break,
+            _ => {
+                let _ = store.clear_verify_retry(&ticket_id, "closed");
+                break;
+            }
         };
+        if !restored {
+            restored = true;
+            // A restart resumes the durable streak and pacing instead of
+            // starting a fresh retry budget or a fresh backoff.
+            match store.verify_retry_state(&ticket_id) {
+                Ok(Some(state))
+                    if state.goal_revision == ticket.goal_revision
+                        && ticket.status == TicketStatus::Waiting =>
+                {
+                    let delay = if state.escalated {
+                        follow_up::VERIFY_PATROL_INTERVAL
+                    } else {
+                        state
+                            .next_retry_at
+                            .map(|at| (at - chrono::Utc::now()).to_std().unwrap_or(Duration::ZERO))
+                            .unwrap_or(Duration::ZERO)
+                    };
+                    probes.defer_until(std::time::Instant::now() + delay);
+                    retries = Some(state);
+                }
+                Ok(Some(_)) => {
+                    let _ = store.clear_verify_retry(&ticket_id, "stale");
+                }
+                _ => {}
+            }
+        }
+        if let Some(state) = retries.as_ref() {
+            if state.goal_revision != ticket.goal_revision {
+                let _ = store.clear_verify_retry(&ticket_id, "goal-changed");
+                retries = None;
+            } else if ticket.status != TicketStatus::Waiting {
+                let _ = store.clear_verify_retry(&ticket_id, "left-waiting");
+                retries = None;
+            }
+        }
         let due = probes.due_in(std::time::Instant::now());
         if let Some(due) = due.filter(|due| !due.is_zero()) {
             let ready = match ticket.result.as_ref().and_then(|result| result.pull_request.as_deref()) {
@@ -108,22 +162,226 @@ pub(super) async fn watch(deps: BotDeps, ticket_id: String, slots: Arc<Semaphore
         if let Ok(reading) = &reading {
             last_reading = Some(reading.clone());
         }
-        let result = match reading {
-            Ok(reading) => apply_reading(&deps, &ticket, reading).await,
+        let mut delay_override: Option<Duration> = None;
+        let mut apply_error: Option<EngineError> = None;
+        match &reading {
             Err(error) => {
                 tracing::debug!(target: "nia::bot", %ticket_id, %error, "verified delivery unavailable");
-                wait(&deps, &ticket, "暂时无法核验 PR，等待重新查询；未确认交付", false)
+                match follow_up::classify_verify_failure(error) {
+                    follow_up::VerifyDisposition::Retry { hold, rate_limited } => {
+                        delay_override = Some(record_retry_attempt(
+                            &deps, &ticket, &mut retries, &hold, rate_limited, chrono::Utc::now(),
+                        ));
+                    }
+                    follow_up::VerifyDisposition::Human { reason, detail } => {
+                        block_for_person(&deps, &ticket, &mut retries, reason, detail);
+                    }
+                    follow_up::VerifyDisposition::Settled => {}
+                }
             }
-        };
-        probes.complete(token, outcome, std::time::Instant::now());
-        if let Err(error) = result {
+            Ok(reading) => match follow_up::classify_verify_reading(reading) {
+                follow_up::VerifyDisposition::Retry { hold, rate_limited } => {
+                    delay_override = Some(record_retry_attempt(
+                        &deps, &ticket, &mut retries, &hold, rate_limited, chrono::Utc::now(),
+                    ));
+                }
+                _ => {
+                    // A concrete observation ends the retry streak: the
+                    // follow-up table now decides complete, repair or ask.
+                    if retries.take().is_some() || store.verify_retry_state(&ticket_id).ok().flatten().is_some() {
+                        let _ = store.clear_verify_retry(&ticket_id, "recovered");
+                    }
+                    if let Err(error) = apply_reading(&deps, &ticket, reading.clone()).await {
+                        apply_error = Some(error);
+                    }
+                }
+            },
+        }
+        match delay_override {
+            Some(delay) => {
+                probes.complete_after(token, outcome, delay, std::time::Instant::now());
+            }
+            None => {
+                probes.complete(token, outcome, std::time::Instant::now());
+            }
+        }
+        if let Some(error) = apply_error {
             tracing::debug!(target: "nia::bot", %ticket_id, %error, "verified delivery changed or unavailable");
         }
         flush_notices(&deps).await;
         if store.ticket(&ticket_id).ok().flatten().is_some_and(|ticket| ticket.status.is_closed()) {
+            let _ = store.clear_verify_retry(&ticket_id, "closed");
             break;
         }
     }
+}
+
+const RETRY_RESPONSIBLE: &str = "engine";
+const RETRY_WAKE_CONDITION: &str = "下次自动重查、PR observation 或 supervisor patrol";
+const ESCALATED_RESPONSIBLE: &str = "owner";
+const ESCALATED_WAKE_CONDITION: &str = "owner 重试、PR 状态变化或 supervisor patrol 自动重查";
+
+/// What one retryable probe result means for the ticket's wait gate.
+struct RetryPlan {
+    streak: u32,
+    escalated: bool,
+    event_outcome: &'static str,
+    note: String,
+    decision_needed: bool,
+    responsible: &'static str,
+    wake_condition: &'static str,
+    delay: Duration,
+}
+
+fn escalation_note(hold: &follow_up::VerifyHold, shown: u32) -> String {
+    format!(
+        "暂时无法核验 PR：{}；已连续重查 {shown} 次仍无法确认，已停止自动重查，改为每 {} 分钟由巡逻复查。请检查 GitHub 连接、PR 状态或 CI 结果后重试或取消；未确认交付",
+        hold.detail,
+        follow_up::VERIFY_PATROL_INTERVAL.as_secs() / 60,
+    )
+}
+
+/// Pure retry policy: grow the consecutive streak, retry with backoff below
+/// the cap, escalate to a person at the cap, then keep only the slow patrol
+/// re-check while escalated.
+fn plan_retry(
+    goal_revision: u64,
+    previous: Option<&nia_bot::VerifyRetryState>,
+    hold: &follow_up::VerifyHold,
+    rate_limited: bool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> RetryPlan {
+    let same_goal = previous.filter(|state| state.goal_revision == goal_revision);
+    let streak = same_goal.map(|state| state.streak).unwrap_or(0).saturating_add(1);
+    let shown = streak.min(follow_up::VERIFY_MAX_ATTEMPTS);
+    if same_goal.is_some_and(|state| state.escalated) {
+        return RetryPlan {
+            streak,
+            escalated: true,
+            event_outcome: "patrol-recheck-failed",
+            note: escalation_note(hold, shown),
+            decision_needed: true,
+            responsible: ESCALATED_RESPONSIBLE,
+            wake_condition: ESCALATED_WAKE_CONDITION,
+            delay: follow_up::VERIFY_PATROL_INTERVAL,
+        };
+    }
+    if streak >= follow_up::VERIFY_MAX_ATTEMPTS {
+        return RetryPlan {
+            streak,
+            escalated: true,
+            event_outcome: "escalated",
+            note: escalation_note(hold, shown),
+            decision_needed: true,
+            responsible: ESCALATED_RESPONSIBLE,
+            wake_condition: ESCALATED_WAKE_CONDITION,
+            delay: follow_up::VERIFY_PATROL_INTERVAL,
+        };
+    }
+    let delay = follow_up::verify_retry_delay(streak, rate_limited);
+    let next = now + chrono::Duration::from_std(delay).unwrap_or_else(|_| chrono::Duration::zero());
+    RetryPlan {
+        streak,
+        escalated: false,
+        event_outcome: "retrying",
+        note: format!(
+            "暂时无法核验 PR：{}（第 {streak}/{} 次重查，下次 {}）；未确认交付",
+            hold.detail,
+            follow_up::VERIFY_MAX_ATTEMPTS,
+            nia_proto::local_time::local_display(next),
+        ),
+        decision_needed: false,
+        responsible: RETRY_RESPONSIBLE,
+        wake_condition: RETRY_WAKE_CONDITION,
+        delay,
+    }
+}
+
+/// Persist one retryable attempt (state, wait note and event) and return the
+/// delay until the next probe.
+fn record_retry_attempt(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    retries: &mut Option<nia_bot::VerifyRetryState>,
+    hold: &follow_up::VerifyHold,
+    rate_limited: bool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Duration {
+    let plan = plan_retry(ticket.goal_revision, retries.as_ref(), hold, rate_limited, now);
+    let next_retry_at =
+        Some(now + chrono::Duration::from_std(plan.delay).unwrap_or_else(|_| chrono::Duration::zero()));
+    let update = nia_bot::VerifyRetryUpdate {
+        goal_revision: ticket.goal_revision,
+        streak: plan.streak,
+        escalated: plan.escalated,
+        reason: hold.reason.to_string(),
+        detail: hold.detail.to_string(),
+        next_retry_at,
+        event_outcome: plan.event_outcome.to_string(),
+        note: plan.note,
+        decision_needed: plan.decision_needed,
+        responsible: plan.responsible.to_string(),
+        wake_condition: plan.wake_condition.to_string(),
+    };
+    let store = deps.bot.store();
+    match store.record_verify_retry(ticket, &update) {
+        Ok(Some(state)) => {
+            *retries = Some(state);
+            deps.bot.notify();
+        }
+        Ok(None) => {
+            if let Ok(state) = store.verify_retry_state(&ticket.id) {
+                *retries = state;
+            }
+        }
+        Err(error) => {
+            tracing::debug!(target: "nia::bot", ticket = %ticket.id, %error, "verified retry state not recorded");
+        }
+    }
+    plan.delay
+}
+
+/// A configuration/credential/binding failure a retry cannot fix: hand the
+/// wait straight to a person with an explicit reason, owner and wake
+/// condition instead of burning the retry budget.
+fn block_for_person(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    retries: &mut Option<nia_bot::VerifyRetryState>,
+    reason: &'static str,
+    detail: &'static str,
+) {
+    let store = deps.bot.store();
+    *retries = None;
+    let _ = store.clear_verify_retry(&ticket.id, "blocked-human");
+    let note = format!("无法核验 PR：{detail}；需要先修复后再重试或取消；未确认交付");
+    let responsible = "owner";
+    let wake_condition = "owner 修复 GitHub 连接或认证后重试，或 supervisor patrol 重新评估";
+    let Ok(changed) = store.record_verified_gate(ticket, &note, true, responsible, wake_condition) else {
+        return;
+    };
+    if !changed {
+        return;
+    }
+    let _ = store.append_event(&TicketEvent {
+        id: 0,
+        ticket_id: ticket.id.clone(),
+        at: chrono::Utc::now(),
+        kind: "verified-retry".into(),
+        actor: "engine".into(),
+        data: serde_json::json!({
+            "outcome": "blocked-human",
+            "attempt": 0,
+            "reason": reason,
+            "detail": detail,
+            "escalated": true,
+            "responsible": responsible,
+            "wakeCondition": wake_condition,
+            "note": note,
+            "goalRevision": ticket.goal_revision,
+        }),
+    });
+    deps.bot.notify();
 }
 
 fn delivery_project(deps: &BotDeps, url: &str) -> Arc<tokio::sync::Mutex<tokio::time::Instant>> {
@@ -466,6 +724,74 @@ mod tests {
     use nia_proto::bot::TicketStatus;
     use nia_proto::{AgentEvent, DoneStatus};
     use serde_json::{Value, json};
+
+    #[test]
+    fn retry_plan_backs_off_escalates_at_the_cap_and_then_only_patrols() {
+        let now = chrono::Utc::now();
+        let timeout = follow_up::VerifyHold { reason: "github-timeout", detail: "GitHub 请求超时" };
+        let state = |streak: u32, escalated: bool| nia_bot::VerifyRetryState {
+            ticket_id: "NIA-1".into(),
+            goal_revision: 3,
+            streak,
+            escalated,
+            last_reason: "github-timeout".into(),
+            last_detail: "GitHub 请求超时".into(),
+            next_retry_at: None,
+            escalated_at: None,
+        };
+
+        // Below the cap: retryable external wait owned by the engine, with a
+        // note that names the reason, the attempt count and the next probe.
+        let first = plan_retry(3, None, &timeout, false, now);
+        assert_eq!(first.streak, 1);
+        assert!(!first.escalated);
+        assert_eq!(first.event_outcome, "retrying");
+        assert!(!first.decision_needed);
+        assert_eq!(first.responsible, RETRY_RESPONSIBLE);
+        assert_eq!(first.delay, Duration::from_secs(30));
+        assert!(first.note.contains("GitHub 请求超时"));
+        assert!(first.note.contains("第 1/8 次重查"));
+        assert!(first.note.contains("未确认交付"));
+
+        let second = plan_retry(3, Some(&state(1, false)), &timeout, false, now);
+        assert_eq!(second.streak, 2);
+        assert_eq!(second.delay, Duration::from_secs(60));
+        assert!(!second.escalated);
+
+        // A different goal revision starts a fresh budget.
+        let fresh = plan_retry(4, Some(&state(7, false)), &timeout, false, now);
+        assert_eq!(fresh.streak, 1);
+        assert!(!fresh.escalated);
+
+        // At the cap: stop automatic retrying, wait on a person with an
+        // explicit owner and wake condition, and notify.
+        let capped = plan_retry(3, Some(&state(7, false)), &timeout, false, now);
+        assert_eq!(capped.streak, 8);
+        assert!(capped.escalated);
+        assert_eq!(capped.event_outcome, "escalated");
+        assert!(capped.decision_needed);
+        assert_eq!(capped.responsible, ESCALATED_RESPONSIBLE);
+        assert_eq!(capped.wake_condition, ESCALATED_WAKE_CONDITION);
+        assert_eq!(capped.delay, follow_up::VERIFY_PATROL_INTERVAL);
+        assert!(capped.note.contains("已连续重查 8 次"));
+        assert!(capped.note.contains("停止自动重查"));
+        assert!(capped.note.contains("巡逻复查"));
+
+        // Escalated: the patrol re-check stays escalated with the same note
+        // and only records the failed recheck, never restarting fast retries.
+        let patrol = plan_retry(3, Some(&state(8, true)), &timeout, false, now);
+        assert_eq!(patrol.streak, 9);
+        assert!(patrol.escalated);
+        assert_eq!(patrol.event_outcome, "patrol-recheck-failed");
+        assert_eq!(patrol.note, capped.note);
+        assert!(patrol.decision_needed);
+        assert_eq!(patrol.delay, follow_up::VERIFY_PATROL_INTERVAL);
+
+        // Rate limiting waits out the provider cooldown but still counts.
+        let limited = plan_retry(3, None, &timeout, true, now);
+        assert_eq!(limited.delay, follow_up::PROBE_RATE_LIMITED);
+        assert!(!limited.escalated);
+    }
 
     async fn settled(deps: &BotDeps, id: &str, revision: u64) -> Ticket {
         tokio::time::timeout(Duration::from_secs(15), async {

@@ -14,11 +14,112 @@ use chrono::{DateTime, Utc};
 use nia_bot::MAX_REPAIR_ATTEMPTS_PER_GOAL;
 use nia_proto::bot::Ticket;
 
-use crate::source_control::{CiClassification, DeliveryObservation};
+use crate::source_control::{
+    ChangeRequestError, CiClassification, DeliveryObservation, DeliveryReading,
+};
 
 pub const PROBE_INITIAL: Duration = Duration::from_secs(30);
 pub const PROBE_MAX: Duration = Duration::from_secs(10 * 60);
 pub const PROBE_RATE_LIMITED: Duration = Duration::from_secs(15 * 60);
+
+/// How many consecutive retryable probe results (provider failures or an
+/// unsettled PR/CI state) a verified ticket tolerates before automatic
+/// retrying stops and the wait is handed to a person.
+pub const VERIFY_MAX_ATTEMPTS: u32 = 8;
+/// Once escalated, the patrol re-checks the same source at this slow cadence
+/// so a recovered GitHub or a settled PR can still close the ticket.
+pub const VERIFY_PATROL_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Why a verified probe could not confirm delivery right now, in the words
+/// shown on the ticket and in its event stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyHold {
+    pub reason: &'static str,
+    pub detail: &'static str,
+}
+
+/// How one probe result should be treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyDisposition {
+    /// Transient: retry with backoff. `rate_limited` selects the longer,
+    /// fixed provider cooldown.
+    Retry { hold: VerifyHold, rate_limited: bool },
+    /// A configuration, credential or binding problem a retry cannot fix;
+    /// a person has to act first.
+    Human { reason: &'static str, detail: &'static str },
+    /// A concrete observation (Ready, Conflict, Blocked, a code failure, a
+    /// missing required check...). The follow-up table decides it: complete,
+    /// propose a bounded repair, or ask a person. Never auto-retried here.
+    Settled,
+}
+
+/// Classify a failed GitHub read. Timeouts, request failures, malformed
+/// responses and rate limits are transient; a missing `gh`, bad credentials
+/// or a worktree bound to another repository need a person.
+pub fn classify_verify_failure(error: &ChangeRequestError) -> VerifyDisposition {
+    use ChangeRequestError::*;
+    match error {
+        RateLimited => VerifyDisposition::Retry {
+            hold: VerifyHold { reason: "github-rate-limited", detail: "GitHub API 限流，等待冷却后重试" },
+            rate_limited: true,
+        },
+        Timeout => VerifyDisposition::Retry {
+            hold: VerifyHold { reason: "github-timeout", detail: "GitHub 请求超时" },
+            rate_limited: false,
+        },
+        CommandFailed => VerifyDisposition::Retry {
+            hold: VerifyHold { reason: "github-request-failed", detail: "GitHub API 请求失败" },
+            rate_limited: false,
+        },
+        Decode => VerifyDisposition::Retry {
+            hold: VerifyHold { reason: "github-invalid-response", detail: "GitHub 返回了无法解析的响应" },
+            rate_limited: false,
+        },
+        CliUnavailable => VerifyDisposition::Human {
+            reason: "gh-unavailable", detail: "本机未安装或无法运行 gh CLI",
+        },
+        Authentication => VerifyDisposition::Human {
+            reason: "gh-unauthenticated", detail: "gh 未登录或凭据失效",
+        },
+        UnsupportedRepository => VerifyDisposition::Human {
+            reason: "repository-unsupported", detail: "该仓库不支持通过 GitHub 核验",
+        },
+        RepositoryUnavailable => VerifyDisposition::Human {
+            reason: "worktree-repository-mismatch", detail: "工作树与 PR 的仓库或分支绑定不一致",
+        },
+    }
+}
+
+/// Classify a successful provider read. Only an explicitly unsettled state
+/// (draft PR, mergeability still unknown, CI pending or a stale rollup) is
+/// retryable "not updated yet". A missing check, conflict, blocked PR or CI
+/// failure is a concrete outcome and goes to the follow-up table.
+pub fn classify_verify_reading(reading: &DeliveryReading) -> VerifyDisposition {
+    match &reading.observation {
+        DeliveryObservation::Waiting(detail) => match reading.ci {
+            Some(CiClassification::Passing | CiClassification::Missing
+                | CiClassification::CodeFailure | CiClassification::InfrastructureFailure) =>
+                VerifyDisposition::Settled,
+            _ => VerifyDisposition::Retry {
+                hold: VerifyHold { reason: "pr-not-updated", detail },
+                rate_limited: false,
+            },
+        },
+        _ => VerifyDisposition::Settled,
+    }
+}
+
+/// Backoff for the `streak`-th consecutive retryable probe (1-based):
+/// 30s doubling up to 10 minutes, or the fixed 15 minute rate-limit cooldown.
+pub fn verify_retry_delay(streak: u32, rate_limited: bool) -> Duration {
+    if rate_limited {
+        PROBE_RATE_LIMITED
+    } else {
+        PROBE_INITIAL
+            .saturating_mul(1u32 << streak.saturating_sub(1).min(8))
+            .min(PROBE_MAX)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceSource {
@@ -211,36 +312,68 @@ impl ProbeTracker {
         if token.epoch != self.epoch || self.in_flight != Some(token.generation) {
             return false;
         }
+        let delay = self.delay_for(outcome);
+        self.complete_after(token, outcome, delay, now)
+    }
+
+    /// Account one completion with a delay chosen by the caller (the durable
+    /// verified-retry policy), keeping the same token/epoch guards.
+    pub fn complete_after(
+        &mut self,
+        token: ProbeToken,
+        outcome: ProbeOutcome,
+        delay: Duration,
+        now: Instant,
+    ) -> bool {
+        if token.epoch != self.epoch || self.in_flight != Some(token.generation) {
+            return false;
+        }
         self.in_flight = None;
         self.applied = token.generation;
-        let delay = match outcome {
+        self.observe(outcome);
+        self.next_at = Some(now + delay);
+        true
+    }
+
+    /// Resume pacing after a restart: the next probe is due at `at`.
+    pub fn defer_until(&mut self, at: Instant) {
+        self.next_at = Some(at);
+    }
+
+    fn delay_for(&self, outcome: ProbeOutcome) -> Duration {
+        match outcome {
+            ProbeOutcome::Changed => self.initial,
+            ProbeOutcome::Unchanged => self
+                .initial
+                .saturating_mul(1u32 << self.unchanged.min(8))
+                .min(self.maximum),
+            ProbeOutcome::Failed => self
+                .initial
+                .saturating_mul(1u32 << self.failures.min(8))
+                .min(self.maximum),
+            ProbeOutcome::RateLimited => PROBE_RATE_LIMITED,
+        }
+    }
+
+    fn observe(&mut self, outcome: ProbeOutcome) {
+        match outcome {
             ProbeOutcome::Changed => {
                 self.failures = 0;
                 self.unchanged = 0;
-                self.initial
             }
             ProbeOutcome::Unchanged => {
                 self.failures = 0;
                 self.unchanged = self.unchanged.saturating_add(1);
-                self.initial
-                    .saturating_mul(1u32 << self.unchanged.saturating_sub(1).min(8))
-                    .min(self.maximum)
             }
             ProbeOutcome::Failed => {
                 self.failures = self.failures.saturating_add(1);
                 self.unchanged = 0;
-                self.initial
-                    .saturating_mul(1u32 << self.failures.saturating_sub(1).min(8))
-                    .min(self.maximum)
             }
             ProbeOutcome::RateLimited => {
                 self.failures = self.failures.saturating_add(1);
                 self.unchanged = 0;
-                PROBE_RATE_LIMITED
             }
-        };
-        self.next_at = Some(now + delay);
-        true
+        }
     }
 
     pub fn due_in(&self, now: Instant) -> Option<Duration> {
@@ -538,6 +671,99 @@ mod tests {
         assert!(!after.complete(old, ProbeOutcome::Changed, now));
         assert!(after.complete(fresh, ProbeOutcome::Changed, now));
         assert!(!before.complete(fresh, ProbeOutcome::Changed, now));
+    }
+
+    #[test]
+    fn verified_retry_policy_separates_transient_failures_from_human_blockers() {
+        use ChangeRequestError::*;
+        for (error, reason) in [
+            (Timeout, "github-timeout"),
+            (CommandFailed, "github-request-failed"),
+            (Decode, "github-invalid-response"),
+            (RateLimited, "github-rate-limited"),
+        ] {
+            match classify_verify_failure(&error) {
+                VerifyDisposition::Retry { hold, rate_limited } => {
+                    assert_eq!(hold.reason, reason);
+                    assert_eq!(rate_limited, matches!(error, RateLimited));
+                }
+                other => panic!("{error} should be retryable, got {other:?}"),
+            }
+        }
+        for (error, reason) in [
+            (CliUnavailable, "gh-unavailable"),
+            (Authentication, "gh-unauthenticated"),
+            (UnsupportedRepository, "repository-unsupported"),
+            (RepositoryUnavailable, "worktree-repository-mismatch"),
+        ] {
+            match classify_verify_failure(&error) {
+                VerifyDisposition::Human { reason: actual, detail } => {
+                    assert_eq!(actual, reason);
+                    assert!(!detail.is_empty());
+                }
+                other => panic!("{error} needs a person, got {other:?}"),
+            }
+        }
+        // Backoff grows 30s → 10 min and never exceeds the cap; a rate limit
+        // waits out the provider cooldown instead.
+        assert_eq!(verify_retry_delay(1, false), Duration::from_secs(30));
+        assert_eq!(verify_retry_delay(2, false), Duration::from_secs(60));
+        assert_eq!(verify_retry_delay(3, false), Duration::from_secs(120));
+        assert_eq!(verify_retry_delay(6, false), PROBE_MAX);
+        assert_eq!(verify_retry_delay(1, true), PROBE_RATE_LIMITED);
+        assert_eq!(verify_retry_delay(7, true), PROBE_RATE_LIMITED);
+        assert!(verify_retry_delay(VERIFY_MAX_ATTEMPTS, false) <= PROBE_MAX);
+    }
+
+    #[test]
+    fn verified_reading_retries_only_unsettled_states_not_real_conflicts_or_failures() {
+        let reading = |observation: DeliveryObservation, ci: Option<CiClassification>| DeliveryReading {
+            repository_id: "R".into(),
+            pull_request_id: "PR".into(),
+            observation,
+            ci,
+            head: None,
+            base: None,
+            check_counts: Default::default(),
+            check_signals: vec![],
+        };
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        // Not updated yet: pending CI, stale rollup, draft, unknown mergeability.
+        for pending in [
+            reading(DeliveryObservation::Waiting("等待当前 PR 提交的 CI"), Some(CiClassification::Pending)),
+            reading(DeliveryObservation::Waiting("CI 结果属于旧提交，等待当前提交的检查"), Some(CiClassification::StaleRevision)),
+            reading(DeliveryObservation::Waiting("等待 PR 退出草稿状态"), Some(CiClassification::Unknown)),
+            reading(DeliveryObservation::Waiting("等待 GitHub 确认当前提交是否有冲突"), Some(CiClassification::Unknown)),
+        ] {
+            assert!(matches!(
+                classify_verify_reading(&pending),
+                VerifyDisposition::Retry { hold: VerifyHold { reason: "pr-not-updated", .. }, rate_limited: false }
+            ));
+        }
+        // Concrete outcomes are never auto-retried here.
+        for settled in [
+            reading(DeliveryObservation::Ready { head: head.clone(), base: base.clone() }, Some(CiClassification::Passing)),
+            reading(DeliveryObservation::Conflict { head: head.clone(), base: base.clone() }, None),
+            reading(DeliveryObservation::Blocked("当前 PR 提交的 CI 未通过"), Some(CiClassification::CodeFailure)),
+            reading(DeliveryObservation::Waiting("当前提交还没有可核验的 CI 检查"), Some(CiClassification::Missing)),
+        ] {
+            assert_eq!(classify_verify_reading(&settled), VerifyDisposition::Settled, "{settled:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_probe_delay_and_defer_keep_the_tracker_guards() {
+        let now = Instant::now();
+        let mut tracker = ProbeTracker::new();
+        tracker.defer_until(now + Duration::from_secs(90));
+        assert!(tracker.try_begin(now).is_none());
+        let due = tracker.try_begin(now + Duration::from_secs(90)).unwrap();
+        assert!(tracker.complete_after(due, ProbeOutcome::Failed, Duration::from_secs(600), now + Duration::from_secs(90)));
+        assert_eq!(tracker.due_in(now + Duration::from_secs(90)), Some(Duration::from_secs(600)));
+        let again = tracker.try_begin(now + Duration::from_secs(690)).unwrap();
+        assert!(!tracker.complete_after(due, ProbeOutcome::Failed, Duration::ZERO, now + Duration::from_secs(690)));
+        assert!(tracker.complete_after(again, ProbeOutcome::Failed, Duration::from_secs(600), now + Duration::from_secs(690)));
     }
 
     #[test]
