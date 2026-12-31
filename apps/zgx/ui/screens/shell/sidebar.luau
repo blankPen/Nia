@@ -1935,11 +1935,19 @@ end
 -- The Bots screens' own row in the sidebar, over the plugins' pages: one
 -- line to the Bots (their list, board and inbox are tabs of it).
 local BOTS_PAGE = "bots"
+-- Pages kept out of the sidebar (NIA-100): the Bots tickets row ("Issues")
+-- and the GitHub plugin's pull requests page. Their pages and routes stay,
+-- only the sidebar entries are hidden.
+local HIDDEN_PAGES: { [string]: { [string]: boolean } } = {
+	[BOTS_PAGE] = { board = true },
+	github = { pulls = true },
+}
 local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local sidebar_pages = ui.computed(function(): { any }
-	local out: { any } = { { plugin = BOTS_PAGE, id = "board", class = "bots-page-row", title = ui.t("bots.tickets_row"):get(), icon = "list" } }
+	local out: { any } = {}
 	for _, page in plugin_pages:get() do
-		if page.plugin ~= BOTS_PAGE then
+		local hidden = HIDDEN_PAGES[page.plugin]
+		if page.plugin ~= BOTS_PAGE and not (hidden and hidden[page.id]) then
 			table.insert(out, page)
 		end
 	end

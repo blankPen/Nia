@@ -27,6 +27,15 @@ test("a plugin's page is a row in the sidebar that opens it over the chats", fun
 	expect(app:has(".plugin-page.plugin-prs")).to_be(false)
 end)
 
+test("the GitHub plugin's pull requests page stays out of the sidebar, other plugins' pages show", function()
+	local app = open()
+	app:command("github_page")
+	app:frames(20)
+	-- (NIA-100: the github "pulls" page is hidden; other pages keep their rows.)
+	expect(app:has('.plugin-page-row >> "Pull requests"')).to_be(false)
+	expect(app:has('.plugin-page-row >> "Notes"')).to_be(true)
+end)
+
 test("a plugin's tab opens in the session's panel, once", function()
 	local app = open()
 	app:click('#shell-sidebar >> role:button "Fix the build"')

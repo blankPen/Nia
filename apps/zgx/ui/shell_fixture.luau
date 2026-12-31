@@ -524,6 +524,13 @@ end
 ui.command { id = "fixture.lowercase_project", title = "Fixture: a lowercase project name", menu = "Fixture", run = function()
 	stub.rename_project("atlas", "ai-code-review-workspace")
 end }
+-- (The GitHub plugin's own page, as the plugin lists it in the sidebar.)
+ui.command { id = "fixture.github_pulls", title = "Fixture: the GitHub plugin's pull requests page", menu = "Fixture", run = function()
+	local title = if ui.locale.current == "zh-Hans" then "拉取请求" else "Pull requests"
+	ui.shared("plugins.pages", {} :: { any }):set({
+		{ plugin = "github", plugin_name = "GitHub", id = "pulls", title = title, icon = "pull-request" },
+	})
+end }
 -- (`fixture.icons_outdated`: refused as an engine from before project
 -- icons refuses it.)
 local icons_refused: string? = nil
