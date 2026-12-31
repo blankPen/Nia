@@ -26,6 +26,7 @@ pub mod lease;
 pub mod memory;
 pub mod model_sync;
 pub mod native;
+mod merge_risk;
 mod outcome_action;
 pub mod outbox;
 pub mod prompt;
