@@ -36,6 +36,21 @@ pub fn task_id(number: u32) -> String {
     format!("bg-{number}")
 }
 
+/// A fresh scheduled task id: `st_<ulid>`.
+pub fn new_scheduled_task_id() -> String {
+    format!("st_{}", new_ulid())
+}
+
+/// A fresh scheduled task run id: `sr_<ulid>`.
+pub fn new_scheduled_run_id() -> String {
+    format!("sr_{}", new_ulid())
+}
+
+/// A fresh webhook endpoint token: `wh_<32 hex>` — URL-safe, unguessable.
+pub fn new_webhook_token() -> String {
+    format!("wh_{}", uuid::Uuid::new_v4().simple())
+}
+
 /// The slug a Bot's folder takes, before collision handling.
 ///
 /// NFKD first, so `café` folds to `cafe`; Han characters transliterate to

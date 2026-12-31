@@ -2,7 +2,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::{Result, StoreError, prepare_legacy_schema};
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 pub(super) fn prepare(conn: &Connection) -> Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -39,8 +39,8 @@ pub(super) fn prepare(conn: &Connection) -> Result<()> {
                     SELECT RAISE(ABORT, 'ticket status and control stage disagree');
                  END;",
             )?;
-            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
+        1 => {}
         SCHEMA_VERSION => {}
         _ => {
             return Err(StoreError::Invalid(format!(
@@ -48,7 +48,48 @@ pub(super) fn prepare(conn: &Connection) -> Result<()> {
             )));
         }
     }
+    if version < 2 {
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS bot_ticket_sequence (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                last_number INTEGER NOT NULL
+             );
+             INSERT OR IGNORE INTO bot_ticket_sequence
+                SELECT 1, COALESCE(MAX(number), 0)
+                FROM (
+                    SELECT number FROM tickets
+                    UNION ALL
+                    SELECT CAST(substr(ticket_id, 5) AS INTEGER) FROM (
+                        SELECT ticket_id FROM bot_suggestions
+                        UNION ALL SELECT ticket_id FROM bot_request_items
+                        UNION ALL SELECT ticket_id FROM bot_reports
+                        UNION ALL SELECT ticket_id FROM ticket_events
+                        UNION ALL SELECT ticket_id FROM ticket_dispatches
+                        UNION ALL SELECT ticket_id FROM bot_worktrees
+                        UNION ALL SELECT ticket_id FROM bot_triggers
+                        UNION ALL SELECT ticket_id FROM bot_delivery
+                        UNION ALL SELECT ticket_id FROM bot_delivery_events
+                    ) WHERE ticket_id GLOB 'NIA-[0-9]*'
+                );
+             UPDATE bot_suggestions SET status = 'expired'
+             WHERE status = 'pending' AND ticket_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM tickets
+                WHERE tickets.id = bot_suggestions.ticket_id AND tickets.bot_id = bot_suggestions.bot_id
+             );",
+        )?;
+        let has_base_sha = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_worktrees') WHERE name = 'base_sha')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !has_base_sha {
+            transaction.execute_batch("ALTER TABLE bot_worktrees ADD COLUMN base_sha TEXT;")?;
+        }
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
     transaction.commit()?;
+    // Additive tables (scheduled tasks) are created on every open.
+    super::scheduled::prepare(conn)?;
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
     Ok(())
 }
@@ -131,6 +172,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables, 0);
+    }
+
+    #[test]
+    fn missing_legacy_ticket_keeps_its_number_reserved_without_live_suggestions() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("bots.sqlite3");
+        drop(BotStore::open(&path).unwrap());
+        let legacy = Connection::open(&path).unwrap();
+        legacy.pragma_update(None, "user_version", 1).unwrap();
+        legacy.execute_batch(
+            "DROP TABLE bot_ticket_sequence;
+             INSERT INTO bot_suggestions
+                (id, bot_id, ticket_id, title, reason, dedupe_key, created_at, expires_at, updated_at)
+             VALUES ('stale', 'bot_1', 'NIA-95', 'missing', '', 'old', 1, 9999999999, 1);",
+        ).unwrap();
+        drop(legacy);
+        let upgraded = BotStore::open(&path).unwrap();
+        upgraded.upsert_bot(&bot("bot_1", "Desk")).unwrap();
+        assert_eq!(upgraded.create_ticket(&ticket("new")).unwrap().number, 96);
+        assert_eq!(upgraded.suggestions("bot_1").unwrap()[0].status, "expired");
     }
 
     #[test]

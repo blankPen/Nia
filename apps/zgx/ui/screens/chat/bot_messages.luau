@@ -223,7 +223,7 @@ local function copy_without_worker_parts(message: any): any?
 			ticket = { kind = "notice", id = "", title = first, detail = if rest ~= "" then rest else nil },
 		}
 	end
-	if message.role == "user" then
+	if message.role == "user" or message.role == "mark" then
 		return message
 	end
 	if message.role ~= "assistant" then

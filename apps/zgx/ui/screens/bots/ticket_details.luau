@@ -11,6 +11,12 @@ function M.new(scope: string): any
 	local error_key = ui.state(`bot_ticket_details_error_{scope}`, "")
 	local busy = ui.state(`bot_ticket_details_busy_{scope}`, false)
 	local checked_note = ui.state(`bot_ticket_details_checked_note_{scope}`, "")
+	local manual_open = ui.state(`bot_ticket_details_manual_open_{scope}`, false)
+	local manual_preview = ui.state(`bot_ticket_details_manual_preview_{scope}`, nil :: any)
+	local manual_pr = ui.state(`bot_ticket_details_manual_pr_{scope}`, "")
+	local manual_note = ui.state(`bot_ticket_details_manual_note_{scope}`, "")
+	local manual_error = ui.state(`bot_ticket_details_manual_error_{scope}`, "")
+	local manual_busy = ui.state(`bot_ticket_details_manual_busy_{scope}`, false)
 	local generation = 0
 
 	local function load(ticket: any)
@@ -19,6 +25,9 @@ function M.new(scope: string): any
 		selected:set(ticket)
 		detail:set(nil)
 		error_key:set("")
+		manual_open:set(false)
+		manual_preview:set(nil)
+		manual_error:set("")
 		opened:set(true)
 		bots.call("GetTicket", { ticketId = ticket.id, targetDeviceId = bots.owner_device(ticket) }):after(function(value: any)
 			if request == generation then
@@ -36,6 +45,7 @@ function M.new(scope: string): any
 		busy:set(true)
 		bots.call("ControlOutcome", {
 			ticketId = ticket.id,
+			targetDeviceId = bots.owner_device(ticket),
 			goalRevision = ticket.goalRevision,
 			controlRevision = ticket.controlRevision,
 			command = command,
@@ -55,9 +65,70 @@ function M.new(scope: string): any
 		end)
 	end
 
+	local function begin_manual(ticket: any)
+		local request = generation
+		busy:set(true)
+		manual_error:set("")
+		bots.call("SetTicketStatus", {
+			ticketId = ticket.id,
+			status = "done",
+			targetDeviceId = bots.owner_device(ticket),
+			prepareManual = true,
+		}):after(function(result: any)
+			busy:set(false)
+			if request ~= generation then return end
+			if result and result.manualConfirmationRequired then
+				manual_preview:set(result)
+				manual_pr:set(result.pullRequest or "")
+				manual_note:set("")
+				manual_open:set(true)
+			end
+		end, function()
+			busy:set(false)
+			if request == generation then
+				error_key:set("bots.outcome.control_failed")
+			end
+		end)
+	end
+
+	local function confirm_manual(ticket: any)
+		local preview = manual_preview:get()
+		if not preview then return end
+		local request = generation
+		manual_busy:set(true)
+		manual_error:set("")
+		bots.call("SetTicketStatus", {
+			ticketId = ticket.id,
+			targetDeviceId = bots.owner_device(ticket),
+			status = "done",
+			goalRevision = preview.goalRevision,
+			controlRevision = preview.controlRevision,
+			resultRevision = preview.resultRevision,
+			pullRequest = manual_pr:get(),
+			note = manual_note:get(),
+		}):after(function()
+			manual_busy:set(false)
+			manual_open:set(false)
+			manual_preview:set(nil)
+			bots.refresh()
+			if request == generation then load(ticket) end
+		end, function(err: any)
+			manual_busy:set(false)
+			if request == generation then
+				manual_error:set(if type(err) == "string" and err ~= "" then err else ui.t("bots.outcome.control_failed"):get())
+			end
+		end)
+	end
+
 	local function dialog(): Node
 		local values = ui.computed(function(): { any }
-			return { { summary = selected:get(), reply = detail:get(), error = error_key:get() } }
+			return { {
+				summary = selected:get(),
+				reply = detail:get(),
+				error = error_key:get(),
+				manual = manual_open:get(),
+				manualError = manual_error:get(),
+			} }
 		end)
 		return ds.Dialog {
 			open = opened,
@@ -126,6 +197,25 @@ function M.new(scope: string): any
 								end,
 							},
 						} elseif local_ticket then ds.Text { ui.t("bots.outcome.wait_to_check"):get(), tone = "secondary", wrap = true } else nil,
+					} else nil,
+					if reply and reply.manualConfirmation and not value.manual then ds.Button {
+						ui.t("bots.issues.manual_title"):get(), tone = "ghost", size = "sm",
+						disabled = busy,
+						on_click = function() begin_manual(ticket) end,
+					} else nil,
+					if value.manual then ui.column {
+						gap = "$space.2",
+						ds.Text { ui.t("bots.issues.manual_hint"):get(), wrap = true },
+						ds.TextField { value = manual_pr, placeholder = ui.t("bots.issues.manual_pr"):get(), w_full = true },
+						ds.TextArea { value = manual_note, placeholder = ui.t("bots.issues.manual_note"):get(), rows = 2, w_full = true },
+						if value.manualError ~= "" then ds.Text { value.manualError, tone = "danger", wrap = true } else nil,
+						ds.Button {
+							ui.t("bots.issues.manual_confirm"):get(), size = "sm",
+							disabled = ui.computed(function(): boolean
+								return manual_busy:get() or manual_pr:get():match("%S") == nil or manual_note:get():match("%S") == nil
+							end),
+							on_click = function() confirm_manual(ticket) end,
+						},
 					} else nil,
 					if error ~= "" then ds.Text { ui.t(error):get(), tone = "danger" } else nil,
 					ui.row {

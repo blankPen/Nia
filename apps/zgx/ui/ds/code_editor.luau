@@ -59,7 +59,8 @@ local ToggleButton = require("@self/toggle_button")
 local Button = require("@self/button")
 local TextField = require("@self/text_field")
 local ContextMenu = require("@self/context_menu")
-local SelectionMark = require("@self/selection_mark")
+local Marks = require("@self/marks")
+local MarkCard = require("@self/mark_card")
 
 local Folds = require("@self/code_folds")
 local View = require("@self/code_view")
@@ -109,7 +110,7 @@ export type Props = {
 	-- the bubble by it.
 	on_mark: ((sel: { text: string, line: number, to: number? }, comment: string) -> ())?,
 	-- Where the selection is from, for the bubble's label (a file's path
-	-- and the lines the selection is on; ds/selection_mark's Source).
+	-- and the lines the selection is on; ds/marks' Source).
 	mark_source: { [any]: any }?,
 	dirty: State<boolean>?,
 	-- The text saved, if it is kept outside (a file's, kept as files change
@@ -3140,17 +3141,17 @@ return ui.component(function(props: Props): Node
 		local src: { [any]: any } = table.clone(props.mark_source or { kind = "file", path = props.label or "" })
 		src.line = sel.line
 		src.to = sel.to
-		return SelectionMark.label(src)
+		return Marks.label(src)
 	end
 	local function open_mark(sel: any)
-		SelectionMark.draft:set("")
+		Marks.reset_draft()
 		pending:set(sel)
 		mark_open:set(true)
 	end
 	local function close_mark()
 		mark_open:set(false)
 		pending:set(nil)
-		SelectionMark.draft:set("")
+		Marks.reset_draft()
 	end
 	local function submit_mark(comment: string)
 		local sel = pending:peek()
@@ -3179,7 +3180,7 @@ return ui.component(function(props: Props): Node
 			return ui.div { w = 0, h = 0 }
 		end
 		local top, left = bar_pos(sel)
-		return SelectionMark.Bar {
+		return MarkCard.Bar {
 			id = "code-selection-mark-bar",
 			top = top,
 			left = left,
@@ -3195,7 +3196,7 @@ return ui.component(function(props: Props): Node
 			return ui.div { w = 0, h = 0 }
 		end
 		local top, left, w = bubble_pos(sel)
-		return SelectionMark.Bubble {
+		return MarkCard.Bubble {
 			id = "code-selection-mark-bubble",
 			top = top,
 			left = left,
@@ -3203,7 +3204,7 @@ return ui.component(function(props: Props): Node
 			kind = "file",
 			label = mark_label(sel),
 			text = sel.text,
-			value = SelectionMark.draft,
+			value = Marks.draft,
 			on_submit = submit_mark,
 			on_cancel = close_mark,
 		}
@@ -3647,7 +3648,7 @@ return ui.component(function(props: Props): Node
 				end
 				if props.on_mark then
 					table.insert(entries, {
-						label = locale.s("ds.selection_mark.mark"),
+						label = locale.s("ds.mark.mark"),
 						icon = "tag" :: Icon.Name,
 						on_select = function()
 							open_mark(sel)

@@ -19,9 +19,10 @@
 
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
+local MarkCard = require("@self/mark_card")
 local Lightbox = require("@self/lightbox")
+local Quote = require("@self/quote")
 local ReplyPicture = require("@self/reply_picture")
-local SelectionMark = require("@self/selection_mark")
 local Markdown = require("@self/markdown")
 local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
@@ -48,6 +49,11 @@ export type Now = { attachments: { Attachment }?, here: boolean? }
 export type Props = {
 	text: string,
 	attachments: { Attachment }?,
+	-- Marks the prompt carried (ds/marks): each a chip above the words, as
+	-- the composer showed it (the passage's excerpt over its comment), the
+	-- full card under the pointer.
+	marks: { any }?,
+	on_locate: ((any) -> ())?,
 	now: (() -> Now?)?,
 	id: string?,
 	open: ((target: string) -> ())?,
@@ -220,6 +226,57 @@ end
 local LINES = 5
 local FADE_LINES = 1.5
 
+-- A mark the prompt carried: the chip the composer showed, its tag on a
+-- tile, the passage's excerpt over the comment's, each on one line. Under
+-- the pointer the full card; a press goes back to the passage (a conversation
+-- mark) or shows where it came from (a file or terminal mark).
+local function mark_chip(mk: any, i: number, locate: ((any) -> ())?): Node
+	local title = Quote.excerpt(mk.text or "")
+	local meta = Quote.excerpt(mk.comment or "")
+	local card = MarkCard.Hover(mk)
+	return ui.row {
+		class = "mark-chip",
+		role = if locate then "button" else nil,
+		cursor = if locate then "pointer" else nil,
+		on_press = if locate
+			then function()
+				(locate :: (any) -> ())(mk)
+			end
+			else nil,
+		h = 56,
+		max_w = 260,
+		pl = "$space.3",
+		pr = "$space.4",
+		gap = "$space.3",
+		items = "center",
+		rounded = "$nia.prose.thumb.radius",
+		bg = "$nia.prose.bubble.bg",
+		label = locale.s("ds.mark.card_label", { who = mk.who or "", comment = mk.comment or "" }),
+		tooltip = card,
+		tooltip_placement = if card then { side = "top", align = "end", offset = 8 } else nil,
+		ui.row {
+			w = 36,
+			h = 36,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			rounded = "$radius.lg",
+			bg = "$hover",
+			color = "$text.secondary",
+			Icon { name = "tag", size = 18 },
+		},
+		ui.column {
+			min_w = 0,
+			grow = 1,
+			gap = "$nia.space.hair",
+			FadeText { title, literal = true, grow = 1, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary", weight = "$font.weight.medium" },
+			if meta ~= ""
+				then FadeText { meta, literal = true, grow = 1, text_size = "$font.size.xs", line_height = "$font.line.xs", color = "$text.tertiary" }
+				else nil,
+		},
+	}
+end
+
 return ui.component(function(props: Props): Node
 	-- Open: kept by id when it has one (else this bubble's own).
 	local own = ui.use_state(false)
@@ -253,23 +310,6 @@ return ui.component(function(props: Props): Node
 		return (body.height or 0) <= 0 or long:get()
 	end
 	local attachments: { Node } = {}
-	-- A mark (a selection in a file or terminal, with its comment): the
-	-- card (ds/selection_mark) in the person's column, not a bubble of
-	-- words. (A mark sent by NIA-92's transcript has a row of its own.)
-	local mark = SelectionMark.parse(props.text)
-	if mark then
-		return ui.column {
-			w_full = true,
-			items = "end",
-			role = "article",
-			label = locale.s("ds.selection_mark.card_label", { source = mark.label, comment = mark.comment }),
-			ui.column {
-				w_full = true,
-				max_w = "80%",
-				SelectionMark.Card { mark = mark },
-			},
-		}
-	end
 	-- The pictures it carries, a set in the lightbox (named by its id).
 	-- (Where each shows from as it opens: a picture read from another
 	-- device is its file here.)
@@ -313,6 +353,11 @@ return ui.component(function(props: Props): Node
 		unnamed += 1
 	end
 	local group = `message:{id or `unnamed{unnamed}`}`
+	-- (Its marks first, then what else came with it: both ride above the
+	-- words, at the right.)
+	for i, mk in props.marks or {} do
+		table.insert(attachments, mark_chip(mk, i, props.on_locate))
+	end
 	local shown = 0
 	for _, a in props.attachments or {} do
 		if a.kind == "image" and a.src and a.src ~= "" then

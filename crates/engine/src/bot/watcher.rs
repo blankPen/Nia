@@ -453,7 +453,8 @@ fn spawn_inner(
     claimed_at: Option<std::time::Instant>,
     apply_after: Option<u64>,
 ) {
-    tokio::spawn(async move {
+    let trace = super::dispatch::ticket_trace(deps.bot.store(), &ticket_id);
+    tokio::spawn(crate::activity::in_trace(trace, async move {
         let cursor = apply_after.unwrap_or(0);
         let (replay, mut rx) = match deps.sessions.subscribe(&chat_id, cursor) {
             Ok(subscription) => subscription,
@@ -485,6 +486,12 @@ fn spawn_inner(
             {
                 tracing::debug!(target: "first_word", ticket = %ticket_id, chat = %chat_id,
                     elapsed_ms = started.elapsed().as_millis() as u64, "bot.worker_started");
+                crate::activity::info("bot", "worker.started", "执行器已开始产生会话事件")
+                    .ticket(&ticket_id)
+                    .chat(&chat_id)
+                    .duration(started.elapsed())
+                    .ok(true)
+                    .emit();
             }
         };
         let mut replayed = false;
@@ -657,7 +664,7 @@ fn spawn_inner(
                 }
             }
         }
-    });
+    }));
 }
 
 impl WatchState {
@@ -773,6 +780,26 @@ fn sync_state_as(
         "binder",
         trigger,
     );
+    if let Some(applied) = &applied
+        && (applied.ticket.status != ticket.status || applied.ticket.control_stage != ticket.control_stage)
+    {
+        crate::activity::info("bot", "worker.state_changed", "会话事实触发工单状态更新")
+            .bot(&ticket.bot_id)
+            .ticket(ticket_id)
+            .chat(chat_id)
+            .ok(true)
+            .data(serde_json::json!({
+                "trigger": trigger,
+                "statusBefore": ticket.status,
+                "statusAfter": applied.ticket.status,
+                "stageBefore": ticket.control_stage,
+                "stageAfter": applied.ticket.control_stage,
+                "workerStatus": fact.status_label(),
+                "attemptKey": state.active.as_deref(),
+                "journalSeq": state.last_seq,
+            }))
+            .emit();
+    }
     if let Some(applied) = &applied
         && applied.ticket.status.is_closed()
     {

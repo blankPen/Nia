@@ -70,6 +70,15 @@ end
 local engine: { [string]: any } = {
 	GetCommitCredit = { enabled = false },
 	GetAsyncDelegation = { enabled = false, chosen = false },
+	GetLogViewerUrl = { url = "http://127.0.0.1:18999/" },
+	GetFeedbackSettings = {
+		enabled = false,
+		configured = true,
+		target = "feedback-skill",
+		repo = "blankPen/Nia",
+		pending = 0,
+		pendingReports = {},
+	},
 	GetWorktreeSettings = {
 		settings = { useCustomDirectory = false },
 		defaultDirectory = "~/.nia/worktrees",
@@ -357,6 +366,10 @@ local answers: { [string]: (arg: any) -> any } = {
 				engine[get] = w
 			elseif m == "SetTitleSettings" or m == "SetBackgroundSettings" then
 				engine[get] = arg.params
+			elseif m == "SetFeedbackSettings" then
+				local cur = table.clone(engine[get])
+				cur.enabled = arg.params.enabled == true
+				engine[get] = cur
 			elseif m == "SetNiaMcpOnly" then
 				local cur = engine[get]
 				local on = table.clone(cur.on)

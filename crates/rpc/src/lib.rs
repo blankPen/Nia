@@ -267,6 +267,32 @@ pub mod methods {
     pub const CREATE_BOT_TASK: &str = "CreateBotTask";
     /// `{taskId}` → `BotTask`. Stops the background chat if it is running.
     pub const CANCEL_BOT_TASK: &str = "CancelBotTask";
+
+    /// Scheduled tasks as `ScheduledTask` rows: current list first, then
+    /// every change. `{changes:true}` gets keyed diffs (`id`).
+    pub const WATCH_SCHEDULED_TASKS: &str = "WatchScheduledTasks";
+    /// One snapshot of the scheduled task list.
+    pub const LIST_SCHEDULED_TASKS: &str = "ListScheduledTasks";
+    /// `{taskId}` → the whole `ScheduledTask`.
+    pub const GET_SCHEDULED_TASK: &str = "GetScheduledTask";
+    /// `{name, prompt, projectSpaceId?, projectName?, projectPath?,
+    /// schedule, enabled?}` → the new `ScheduledTask`.
+    pub const CREATE_SCHEDULED_TASK: &str = "CreateScheduledTask";
+    /// `{taskId, name, prompt, projectSpaceId?, projectName?, projectPath?,
+    /// schedule}` → the updated `ScheduledTask`.
+    pub const UPDATE_SCHEDULED_TASK: &str = "UpdateScheduledTask";
+    /// `{taskId}` → `{deleted}`. Removes the task and its run history.
+    pub const DELETE_SCHEDULED_TASK: &str = "DeleteScheduledTask";
+    /// `{taskId, enabled}` → the `ScheduledTask`.
+    pub const SET_SCHEDULED_TASK_ENABLED: &str = "SetScheduledTaskEnabled";
+    /// `{taskId}` → the started `ScheduledTaskRun` (status `running`).
+    /// Bypasses the schedule; does not move the next scheduled slot.
+    pub const RUN_SCHEDULED_TASK: &str = "RunScheduledTask";
+    /// `{taskId?, limit?}` → `ScheduledTaskRun` rows, newest first.
+    pub const LIST_SCHEDULED_TASK_RUNS: &str = "ListScheduledTaskRuns";
+    /// `{runId}` → `ScheduledTaskRun`. Interrupts its chat and marks the run
+    /// cancelled.
+    pub const CANCEL_SCHEDULED_TASK_RUN: &str = "CancelScheduledTaskRun";
     /// `{botId, text, topic?}` → `{stored}`. Writes one line into `MEMORY.md`
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
@@ -823,6 +849,18 @@ pub mod methods {
     pub const CANCEL_MCP_AUTH: &str = "CancelMcpAuth";
     pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
+
+    // ── Activity log, viewer and error feedback ──────────────────────────────
+    /// `LogQuery` → `LogQueryResult`: one page of the structured activity log.
+    pub const QUERY_ACTIVITY_LOGS: &str = "QueryActivityLogs";
+    /// `{}` → `{url}`: the loopback URL of the engine's log viewer page (started
+    /// on demand). Only this device's app asks; it opens the URL in a browser.
+    pub const GET_LOG_VIEWER_URL: &str = "GetLogViewerUrl";
+    /// `{}` → `FeedbackStatus`: whether automatic error feedback is on, where
+    /// it would go and what is waiting to be reported.
+    pub const GET_FEEDBACK_SETTINGS: &str = "GetFeedbackSettings";
+    /// `{enabled}` → `FeedbackStatus`: turn "反馈错误日志" on or off.
+    pub const SET_FEEDBACK_SETTINGS: &str = "SetFeedbackSettings";
 }
 
 /// Methods answered only over this device's own local IPC, never to a peer
@@ -844,6 +882,12 @@ pub fn local_only(method: &str) -> bool {
             // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
+            // This device's activity log and the error-feedback switch: local
+            // data, never forwarded to or read from another device.
+            | methods::QUERY_ACTIVITY_LOGS
+            | methods::GET_LOG_VIEWER_URL
+            | methods::GET_FEEDBACK_SETTINGS
+            | methods::SET_FEEDBACK_SETTINGS
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // The worktree cleanup deletes folders on THIS device's disk: a
@@ -1085,6 +1129,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_BOT_SKILLS
             | methods::PROPOSE_BOT_SKILL
             | methods::HEARTBEAT_SUBMIT
+            // Reading the activity log for troubleshooting (read-only).
+            | methods::QUERY_ACTIVITY_LOGS
     )
 }
 

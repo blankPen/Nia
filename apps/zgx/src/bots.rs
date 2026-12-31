@@ -37,6 +37,7 @@ use crate::plugins::{json_value, value_json};
 /// The engine's methods the Bots screens may call. Everything the ledger
 /// holds goes through here; nothing else of the engine's does.
 const BOT_METHODS: &[&str] = &[
+    "ListBranches",
     "ListBots",
     "GetBot",
     "ListBotProjects",
@@ -77,6 +78,15 @@ const BOT_METHODS: &[&str] = &[
     "DeleteBotMemory",
     "ConsolidateBotMemory",
     "ReviewBotMemory",
+    "ListScheduledTasks",
+    "GetScheduledTask",
+    "CreateScheduledTask",
+    "UpdateScheduledTask",
+    "DeleteScheduledTask",
+    "SetScheduledTaskEnabled",
+    "RunScheduledTask",
+    "ListScheduledTaskRuns",
+    "CancelScheduledTaskRun",
 ];
 
 struct Bots {
@@ -84,10 +94,12 @@ struct Bots {
     shared_tickets: RefCell<Vec<Shared>>,
     shared_inbox: RefCell<Vec<Shared>>,
     shared_tasks: RefCell<Vec<Shared>>,
+    shared_scheduled: RefCell<Vec<Shared>>,
     bots: RefCell<Vec<Json>>,
     tickets: RefCell<Vec<Json>>,
     inbox: RefCell<Vec<Json>>,
     tasks: RefCell<Vec<Json>>,
+    scheduled: RefCell<Vec<Json>>,
     /// Anything heard yet: before that, "waiting" (the screens show it as
     /// loading rather than as a Bot-less account).
     heard: Cell<bool>,
@@ -101,10 +113,12 @@ thread_local! {
         shared_tickets: RefCell::default(),
         shared_inbox: RefCell::default(),
         shared_tasks: RefCell::default(),
+        shared_scheduled: RefCell::default(),
         bots: RefCell::default(),
         tickets: RefCell::default(),
         inbox: RefCell::default(),
         tasks: RefCell::default(),
+        scheduled: RefCell::default(),
         heard: Cell::new(false),
         watching: Cell::new(false),
         watches: RefCell::default(),
@@ -125,6 +139,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     bots.shared_tasks
         .borrow_mut()
         .push(host.shared("bot_tasks", bots.value_tasks()));
+    bots.shared_scheduled
+        .borrow_mut()
+        .push(host.shared("scheduled_tasks", bots.value_scheduled()));
 
     let b = bots.clone();
     crate::plugins::app_async_action(&host, "bots.call", move |args| {
@@ -172,7 +189,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         engine::get().on_connect(move |rpc| {
             let Some(b) = weak.upgrade() else { return };
             let mut watches = Vec::new();
-            for method in ["WatchBots", "WatchTickets", "WatchBotInbox", "WatchBotTasks"] {
+            for method in [
+                "WatchBots",
+                "WatchTickets",
+                "WatchBotInbox",
+                "WatchBotTasks",
+                "WatchScheduledTasks",
+            ] {
                 let heard = Rc::downgrade(&b);
                 let watched = method.to_string();
                 let heard_method = watched.clone();
@@ -224,12 +247,20 @@ impl Bots {
         ])
     }
 
+    fn value_scheduled(&self) -> Value {
+        Value::record([
+            ("state", Value::from(self.state())),
+            ("tasks", to_value(&self.scheduled.borrow())),
+        ])
+    }
+
     fn publish(&self) {
-        let (bots, tickets, inbox, tasks) = (
+        let (bots, tickets, inbox, tasks, scheduled) = (
             self.value_bots(),
             self.value_tickets(),
             self.value_inbox(),
             self.value_tasks(),
+            self.value_scheduled(),
         );
         for shared in self.shared_bots.borrow().iter() {
             shared.set(bots.clone());
@@ -242,6 +273,9 @@ impl Bots {
         }
         for shared in self.shared_tasks.borrow().iter() {
             shared.set(tasks.clone());
+        }
+        for shared in self.shared_scheduled.borrow().iter() {
+            shared.set(scheduled.clone());
         }
     }
 
@@ -256,6 +290,7 @@ impl Bots {
             "WatchTickets" => *self.tickets.borrow_mut() = rows,
             "WatchBotInbox" => *self.inbox.borrow_mut() = rows,
             "WatchBotTasks" => *self.tasks.borrow_mut() = rows,
+            "WatchScheduledTasks" => *self.scheduled.borrow_mut() = rows,
             _ => return,
         }
         self.heard.set(true);
@@ -269,6 +304,7 @@ impl Bots {
             ("ListTickets", 1),
             ("ListBotInbox", 2),
             ("ListBotTasks", 3),
+            ("ListScheduledTasks", 4),
         ] {
             if let Ok(answer) = engine::get().call(method, json!({})).await {
                 let mut rows = answer.as_array().cloned().unwrap_or_default();
@@ -279,7 +315,8 @@ impl Bots {
                     0 => *self.bots.borrow_mut() = rows,
                     1 => *self.tickets.borrow_mut() = rows,
                     2 => *self.inbox.borrow_mut() = rows,
-                    _ => *self.tasks.borrow_mut() = rows,
+                    3 => *self.tasks.borrow_mut() = rows,
+                    _ => *self.scheduled.borrow_mut() = rows,
                 }
             }
         }
@@ -325,11 +362,31 @@ fn decorate_ticket_details(answer: &mut Json) {
         "needs-decision" => "bots.issues.group_waiting",
         _ => "bots.outcome.evidence_unknown",
     };
+    let manual_confirmation = answer.get("manualConfirmation").is_none().then(|| {
+        let closed = matches!(ticket["status"].as_str(), Some("done" | "cancelled"));
+        let archived = ticket["archived"].as_bool().unwrap_or(false);
+        let blocked = answer
+            .get("unresolvedAction")
+            .is_some_and(|value| !value.is_null());
+        let turn_active = answer
+            .pointer("/view/worker/turnInFlight")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        ticket["completionPolicy"].as_str() == Some("verified-pull-request")
+            && !closed
+            && !archived
+            && !blocked
+            && !turn_active
+            && matches!(state, "waiting-external" | "needs-decision" | "unknown" | "paused")
+    });
     answer["outcomeDisplay"] = json!({
         "statusKey": status_key,
         "evidenceKey": evidence_key,
         "actions": actions,
     });
+    if let Some(manual_confirmation) = manual_confirmation {
+        answer["manualConfirmation"] = json!(manual_confirmation);
+    }
 }
 
 fn to_value(rows: &[Json]) -> Value {

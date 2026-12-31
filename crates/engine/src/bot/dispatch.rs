@@ -35,12 +35,71 @@ pub enum DispatchOutcome {
     Deferred,
 }
 
+pub(super) fn ticket_trace(store: &nia_bot::BotStore, ticket_id: &str) -> String {
+    if let Ok(Some(request)) = store.request_for_ticket(ticket_id) {
+        let incoming = request.incoming;
+        return match incoming.origin {
+            nia_bot::intake::Origin::Feishu(event) => super::channel::inbound_trace(&event),
+            nia_bot::intake::Origin::Desktop { .. } => {
+                crate::activity::message_trace(&incoming.chat_id, &incoming.message_id)
+            }
+        };
+    }
+    if let Ok(Some(topic)) = store.topic_binding_for_ticket(ticket_id) {
+        return crate::activity::channel_trace(&topic.binding_id, &topic.origin_message_id);
+    }
+    format!("ticket-{ticket_id}")
+}
+
+pub(crate) fn attempt_trace(store: &nia_bot::BotStore, attempt_key: &str) -> String {
+    match store.dispatch_by_key(attempt_key) {
+        Ok(Some(lease)) => ticket_trace(store, &lease.ticket_id),
+        _ => crate::activity::dispatch_trace(attempt_key),
+    }
+}
+
 /// Dispatch one ticket for one trigger.
 ///
 /// `event_id` names the trigger that asked for the dispatch. The same
 /// trigger twice is the same dispatch: while the first attempt is alive the
 /// second one is refused, so a repeated trigger never makes a second worker.
 pub async fn dispatch_ticket_for(
+    deps: &BotDeps,
+    ticket_id: &str,
+    event_id: &str,
+) -> Result<DispatchOutcome, EngineError> {
+    let trace = ticket_trace(deps.bot.store(), ticket_id);
+    let started = std::time::Instant::now();
+    let result = crate::activity::in_trace(
+        trace.clone(),
+        dispatch_ticket_inner(deps, ticket_id, event_id),
+    )
+    .await;
+    let (event, decision) = match &result {
+        Ok(DispatchOutcome::Started(_)) => return result,
+        Ok(DispatchOutcome::Taken) => (
+            crate::activity::debug("bot", "dispatch.skipped", "工单已被领取或不再可执行"),
+            "taken",
+        ),
+        Ok(DispatchOutcome::Deferred) => (
+            crate::activity::info("bot", "dispatch.deferred", "没有空闲执行器，工单继续排队"),
+            "capacity",
+        ),
+        Err(error) => (
+            crate::activity::error("bot", "dispatch.failed", "工单派发失败").error(error.to_string()),
+            "failed",
+        ),
+    };
+    event.trace(trace)
+        .ticket(ticket_id)
+        .ok(result.is_ok())
+        .duration(started.elapsed())
+        .data(serde_json::json!({"eventId": event_id, "decision": decision}))
+        .emit();
+    result
+}
+
+async fn dispatch_ticket_inner(
     deps: &BotDeps,
     ticket_id: &str,
     event_id: &str,
@@ -68,6 +127,12 @@ pub async fn dispatch_ticket_for(
         }
         Err(error) => return Err(EngineError::Other(error.to_string())),
     };
+    crate::activity::info("bot", "dispatch.claimed", "调度器已领取工单，准备执行器")
+        .bot(&bot.id)
+        .ticket(ticket_id)
+        .ok(true)
+        .data(serde_json::json!({"eventId": event_id, "attemptKey": lease.attempt_key, "attempt": lease.attempt}))
+        .emit();
     let Some(claimed_ticket) = store.ticket(ticket_id)? else {
         return Ok(DispatchOutcome::Taken);
     };
@@ -128,27 +193,24 @@ pub async fn dispatch_ticket_for(
             (worktree.path.clone(), worktree.branch.clone(), Some(worktree.clone()))
         }
         CheckoutMode::Worktree => {
-            // The ticket's base branch may have been renamed or deleted since
-            // it was opened: say so in the person's words before git does.
-            if let Some(problem) = deps
-                .repos
-                .base_branch_problem(
-                    Path::new(&space.path),
-                    &ticket.project.alias,
-                    &ticket.project.base_branch,
-                )
-                .await
-            {
-                give_up(deps, ticket_id, &lease, None, &problem);
-                return Err(EngineError::Other(problem));
-            }
+            let base_sha = match deps.repos.bot_worktree_base(
+                Path::new(&space.path), &ticket.project.base_branch,
+            ).await {
+                Ok(sha) => sha,
+                Err(error) => {
+                    let note = format!("项目「{}」的基分支「{}」不可用：{error}",
+                        ticket.project.alias, ticket.project.base_branch);
+                    give_up(deps, ticket_id, &lease, None, &note);
+                    return Err(EngineError::Other(note));
+                }
+            };
             let name = BranchName {
                 namespace: "nia".to_string(),
                 slug: worker_slug(&ticket),
             };
             let made = match deps
                 .repos
-                .create_worktree_named(Path::new(&space.path), &ticket.project.base_branch, &name)
+                .create_worktree_named(Path::new(&space.path), &base_sha, &name)
                 .await
             {
                 Ok(made) => made,
@@ -169,6 +231,7 @@ pub async fn dispatch_ticket_for(
                 &space.path,
                 &worktree,
                 &ticket.project.base_branch,
+                Some(&base_sha),
             ) {
                 let _ = deps
                     .repos
@@ -292,6 +355,24 @@ pub async fn dispatch_ticket_for(
     let ticket = store
         .ticket(ticket_id)?
         .ok_or_else(|| EngineError::Other(format!("ticket {ticket_id} vanished mid-dispatch")))?;
+    crate::activity::info(
+        "bot",
+        "dispatch.started",
+        format!("工单 {} 已派发执行器：{}", ticket_id, ticket.title),
+    )
+    .trace(ticket_trace(store, ticket_id))
+    .bot(bot.id.clone())
+    .ticket(ticket_id)
+    .chat(&chat_id)
+    .ok(true)
+    .data(serde_json::json!({
+        "attemptKey": lease.attempt_key,
+        "eventId": event_id,
+        "worktree": worktree.as_ref().map(|w| w.path.clone()),
+        "branch": branch,
+        "continued": false,
+    }))
+    .emit();
     Ok(DispatchOutcome::Started(ticket))
 }
 
@@ -460,6 +541,25 @@ fn continue_worker(
     let ticket = store
         .ticket(ticket_id)?
         .ok_or_else(|| EngineError::Other(format!("ticket {ticket_id} vanished mid-dispatch")))?;
+    crate::activity::info(
+        "bot",
+        "dispatch.continued",
+        format!("工单 {} 继续在已有执行会话中运行：{}", ticket_id, ticket.title),
+    )
+    .trace(ticket_trace(store, &ticket.id))
+    .bot(ticket.bot_id.clone())
+    .ticket(ticket_id)
+    .chat(chat_id)
+    .ok(true)
+    .data(serde_json::json!({
+        "attemptKey": lease.attempt_key,
+        "eventId": event_id,
+        "worktree": worktree.map(|w| w.path.clone()),
+        "branch": branch,
+        "reason": reason,
+        "continued": true,
+    }))
+    .emit();
     Ok(DispatchOutcome::Started(ticket))
 }
 
@@ -548,6 +648,19 @@ fn worker_slug(ticket: &Ticket) -> String {
 /// attempt, or a question for the person once the attempts run out.
 pub fn note_failure(deps: &BotDeps, expected: &Ticket, error: &str) -> Result<(), EngineError> {
     let updated = deps.bot.store().record_dispatch_failure(expected, None, None, error)?;
+    let status = updated.as_ref().map(|ticket| ticket.status.as_str().to_string());
+    crate::activity::error(
+        "bot",
+        "dispatch.failed",
+        format!("工单 {} 派发失败：{}", expected.id, crate::activity::truncate_chars(error, 140)),
+    )
+    .bot(expected.bot_id.clone())
+    .ticket(expected.id.clone())
+    .trace(ticket_trace(deps.bot.store(), &expected.id))
+    .ok(false)
+    .error(error)
+    .data(serde_json::json!({"statusAfter": status}))
+    .emit();
     report_recorded_failure(deps, updated);
     Ok(())
 }
@@ -556,7 +669,7 @@ fn note_dispatch_failure(
     deps: &BotDeps, ticket_id: &str, attempt_key: Option<&str>, worktree: Option<&WorktreeRef>,
     error: &str,
 ) -> Result<(), EngineError> {
-    note_failure_with(deps, ticket_id, None, attempt_key, |store, ticket, lease| {
+    note_failure_with(deps, ticket_id, None, attempt_key, error, |store, ticket, lease| {
         store.record_dispatch_failure(ticket, lease, worktree, error)
     })
 }
@@ -572,7 +685,7 @@ fn note_dispatch_failure(
 pub fn note_worker_failure(
     deps: &BotDeps, ticket_id: &str, chat_id: Option<&str>, attempt_key: Option<&str>, error: &str,
 ) -> Result<(), EngineError> {
-    note_failure_with(deps, ticket_id, chat_id, attempt_key, |store, ticket, lease| {
+    note_failure_with(deps, ticket_id, chat_id, attempt_key, error, |store, ticket, lease| {
         store.record_worker_failure(ticket, lease, error)
     })
 }
@@ -582,6 +695,7 @@ fn note_failure_with(
     ticket_id: &str,
     chat_id: Option<&str>,
     attempt_key: Option<&str>,
+    error: &str,
     record: impl FnOnce(&nia_bot::BotStore, &Ticket, Option<&DispatchLease>)
         -> nia_bot::store::Result<Option<Ticket>>,
 ) -> Result<(), EngineError> {
@@ -597,6 +711,27 @@ fn note_failure_with(
         None
     };
     let updated = record(store, &ticket, lease.as_ref())?;
+    if chat_id.is_some() || attempt_key.is_some() {
+        let mut failed = crate::activity::error(
+            "bot",
+            "dispatch.failed",
+            format!("工单 {} 执行失败：{}", ticket.id, crate::activity::truncate_chars(error, 140)),
+        )
+        .bot(ticket.bot_id.clone())
+        .ticket(ticket.id.clone())
+        .ok(false)
+        .error(error)
+        .trace(ticket_trace(store, ticket_id))
+        .data(serde_json::json!({
+            "statusAfter": updated.as_ref().map(|t| t.status.as_str()),
+            "attemptKey": attempt_key,
+            "chatId": chat_id,
+        }));
+        if let Some(chat) = chat_id {
+            failed = failed.chat(chat);
+        }
+        failed.emit();
+    }
     if updated.is_none() && (ticket.status.is_closed() || ticket.paused || ticket.archived)
         && let Some(lease) = lease
     {

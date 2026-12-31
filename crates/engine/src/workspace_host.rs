@@ -1315,6 +1315,7 @@ impl WorkspaceHost {
                 parent_chat_id: parent,
                 sleep: None,
                 bot_id: None,
+                bot_heartbeat: false,
             })
         })?;
         Ok(())
@@ -1458,6 +1459,11 @@ impl WorkspaceHost {
     /// Mark a chat as a Bot's home chat (synced with the chat row).
     pub fn set_chat_bot(&self, chat_id: &str, bot_id: Option<&str>) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_bot(chat_id, bot_id))?)
+    }
+
+    pub(crate) fn mark_bot_heartbeat_chat(&self, chat_id: &str, bot_id: &str) -> Result<(), EngineError> {
+        self.mutate(|doc| doc.mark_bot_heartbeat_chat(chat_id, bot_id))?;
+        Ok(())
     }
 
     /// Publish (or update) a local Bot row in the synced registry.

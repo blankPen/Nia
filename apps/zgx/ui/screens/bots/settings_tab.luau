@@ -3133,6 +3133,27 @@ local function agent_rows(): Node
 						policy_extras.heartbeat_dialog:set(true)
 					end,
 				},
+				ds.Button {
+					id = "bots-heartbeat-history",
+					ui.t("bots.settings.heartbeat_history"):get(),
+					tone = "ghost",
+					size = "sm",
+					on_click = function()
+						local bot_id = id:get()
+						bots.call("GetBot", { botId = bot_id }):after(function(bot: any)
+							if id:get() ~= bot_id then
+								return
+							end
+							if bot and bot.heartbeatChatId and bot.heartbeatChatId ~= "" then
+								require("@app/screens/shell/route").open_session(bot.heartbeatChatId)
+							else
+								toast.show { title = ui.t("bots.settings.heartbeat_no_history"):get() }
+							end
+						end, function()
+							toast.show { title = ui.t("bots.settings.heartbeat_history_failed"):get(), tone = "danger" }
+						end)
+					end,
+				},
 			},
 		},
 		ds.Settings.Row {

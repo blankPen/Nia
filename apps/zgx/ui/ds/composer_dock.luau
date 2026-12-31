@@ -830,7 +830,7 @@ local function thumbs(items: { cargo.Item }, narrow: () -> boolean): Node?
 						-- (Its file gone since: the glyph a file has.)
 						fallback = ui.div { color = "$text.secondary", Icon { name = "paperclip", size = 14 } },
 					}
-					else ui.div { color = "$text.secondary", Icon { name = if it.kind == "annotation" then "cursor" else "paperclip", size = 14 } },
+					else ui.div { color = "$text.secondary", Icon { name = if it.kind == "annotation" then "cursor" elseif it.kind == "mark" then "tag" else "paperclip", size = 14 } },
 			}
 		)
 	end

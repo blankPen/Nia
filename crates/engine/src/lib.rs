@@ -14,6 +14,7 @@ use nia_rpc::{RpcError, RpcReply, RpcService, methods};
 use nia_sync::DocsStore;
 
 pub mod acp_registry;
+pub mod activity;
 pub mod agent_accounts;
 
 /// Which build this engine is: its git commit and when its executable was
@@ -51,6 +52,7 @@ pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
 pub mod doc_host;
+pub mod feedback;
 mod fs_watch;
 mod git_tree;
 pub mod harness_updates;
@@ -58,6 +60,7 @@ pub(crate) mod home_index;
 mod http_error;
 pub mod instance_lock;
 pub mod keep_running;
+pub mod log_viewer;
 pub mod heap;
 pub mod managed;
 pub mod mcp_servers;
@@ -205,6 +208,7 @@ pub struct EngineCore {
     bot_supervisor: bot::supervisor::Supervisor,
     /// The Feishu lark-cli event consumer, sharing the supervisor's cancel token.
     bot_feishu_webhook: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    bot_scheduled_webhook: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub previews: nia_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
@@ -229,11 +233,25 @@ pub struct EngineCore {
     updater: std::sync::Mutex<Option<nia_update::Updater>>,
     /// The updater's token-change wake forwarder — owned so shutdown can end it.
     updater_wake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Engine-owned error-feedback controller: turns pending reports into
+    /// background agent runs (no Nia chat). Kept here so shutdown can cancel
+    /// and await it.
+    feedback_runtime: std::sync::OnceLock<Arc<feedback::FeedbackRuntime>>,
     /// Exclusive data-dir lock — held for the engine's lifetime (single-instance).
     /// This process's agents, recorded in the data dir so that whatever
     /// a killed engine leaves running is ended by the next one.
     _agent_ledger: nia_harness::process::registry::Attachment,
     _instance_lock: InstanceLock,
+}
+
+/// The engine's IPC port when `NIA_IPC_PORT` says nothing: the release
+/// default. (The listener is started later with the configured port; the
+/// webhook listener only needs the same neighbourhood to pick its own port.)
+fn default_ipc_port() -> u16 {
+    std::env::var("NIA_IPC_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(28654)
 }
 
 impl EngineCore {
@@ -448,6 +466,9 @@ impl EngineCore {
             channels: std::sync::Arc::new(bot::channel_host::from_env()),
             change_requests: change_requests.clone(),
         };
+        // Repair heartbeat sessions written before the hidden marker existed
+        // before the supervisor (and UI watches) can publish the chat list.
+        bot::heartbeat::mark_existing_sessions(&bot_deps);
         // Native front desk is the only main-session runtime: every Bot home
         // chat goes through this in-process harness. Worker chats still use the
         // Bot's configured coding-agent harness.
@@ -507,7 +528,14 @@ impl EngineCore {
         let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
         // The optional Feishu webhook listener shares the supervisor's cancel
         // token, so shutdown ends both loops together.
-        let bot_feishu_webhook = Some(bot::feishu_webhook::spawn_from_lark_cli(bot_deps, bot_supervisor.cancel_token()));
+        let bot_feishu_webhook = Some(bot::feishu_webhook::spawn_from_lark_cli(bot_deps.clone(), bot_supervisor.cancel_token()));
+        // Scheduled-task webhooks listen on the port just above the IPC port
+        // (never on the IPC port itself); same cancel token as the supervisor.
+        let bot_scheduled_webhook = Some(bot::scheduled_webhook::spawn(
+            bot_deps.clone(),
+            default_ipc_port().saturating_add(1),
+            bot_supervisor.cancel_token(),
+        ));
         // Channel messages answer through the Outbox when their turn settles:
         // Channel-session and topic-bound worker chats send replies back to
         // their original Feishu conversation/topic.
@@ -603,6 +631,7 @@ impl EngineCore {
             bot,
             bot_supervisor,
             bot_feishu_webhook: std::sync::Mutex::new(bot_feishu_webhook),
+            bot_scheduled_webhook: std::sync::Mutex::new(bot_scheduled_webhook),
             previews,
             change_requests,
             diff_sync,
@@ -618,6 +647,7 @@ impl EngineCore {
             links: std::sync::Mutex::new(None),
             updater: std::sync::Mutex::new(None),
             updater_wake: std::sync::Mutex::new(None),
+            feedback_runtime: std::sync::OnceLock::new(),
             viewport_focus,
             _agent_ledger: agent_ledger,
             _instance_lock: lock,
@@ -626,6 +656,28 @@ impl EngineCore {
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
         self.workspace_scope
+    }
+
+    /// Start the error-feedback controller once the runtime is assembled.
+    pub(crate) fn start_feedback_runtime(&self, default_harness: HarnessId) {
+        self.start_feedback_runtime_with_locator(
+            default_harness,
+            std::sync::Arc::new(feedback::locate_gh),
+        );
+    }
+
+    pub(crate) fn start_feedback_runtime_with_locator(
+        &self,
+        default_harness: HarnessId,
+        gh_locator: std::sync::Arc<dyn Fn() -> Option<std::path::PathBuf> + Send + Sync>,
+    ) {
+        let runtime = feedback::FeedbackRuntime::start(
+            self.repos.data_dir().to_path_buf(),
+            default_harness,
+            self.registry.clone(),
+            gh_locator,
+        );
+        let _ = self.feedback_runtime.set(runtime);
     }
 
     /// When an update may restart this engine: never under a live run, an open
@@ -797,6 +849,9 @@ impl EngineCore {
     /// kill live PTYs, stamp our workspace `lastSeenAt`, and flush every open doc
     /// snapshot.
     pub async fn shutdown(&self) {
+        if let Some(runtime) = self.feedback_runtime.get() {
+            runtime.shutdown().await;
+        }
         self.plugins.shutdown();
         self.mcp_servers.shutdown();
         self.previews.shutdown().await;
@@ -808,6 +863,15 @@ impl EngineCore {
         self.bot_supervisor.shutdown().await;
         if let Some(listener) = self
             .bot_feishu_webhook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            listener.abort();
+            let _ = listener.await;
+        }
+        if let Some(listener) = self
+            .bot_scheduled_webhook
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
@@ -973,6 +1037,9 @@ impl EngineRuntime {
 
 impl Drop for EngineRuntime {
     fn drop(&mut self) {
+        if let Some(runtime) = self.core.feedback_runtime.get() {
+            runtime.cancel();
+        }
         self.stop_notifier();
         self.host_relay
             .lock()
@@ -1143,6 +1210,13 @@ impl Engine {
         profile: EngineProfile,
         lock: Option<InstanceLock>,
     ) -> anyhow::Result<EngineRuntime> {
+        // Structured activity logs power the local log viewer, the AI log
+        // query tool and the optional error feedback; initialize once per
+        // process here so every runtime path (headless, managed, deferred)
+        // records.
+        std::fs::create_dir_all(&config.data_dir)?;
+        activity::init(&config.data_dir);
+        let _ = log_viewer::ensure_started(&config.data_dir);
         let edge_enabled = match profile.scope() {
             WorkspaceScope::Local => false,
             WorkspaceScope::Synced => {
@@ -1326,6 +1400,7 @@ impl Engine {
             core.set_updater_wake(wake);
         }
         core.set_updater(updater);
+        core.start_feedback_runtime(config.default_harness);
         tracing::info!(device_id = %core.device_id, "engine core assembled");
         // Managed ACP adapters install in the background at boot (agents
         // whose CLI is present but whose adapter isn't yet), so a first chat
@@ -1380,6 +1455,8 @@ impl Engine {
         sessions::expect_ipc_port(true);
 
         std::fs::create_dir_all(&config.data_dir)?;
+        activity::init(&config.data_dir);
+        let _ = log_viewer::ensure_started(&config.data_dir);
         update_trial::boot(&config.data_dir)?;
         let auth = Self::build_auth(&config).await;
         let pairing_watch = watch_pairing_handover(auth.clone());
@@ -1613,6 +1690,7 @@ pub async fn serve_ipc(
     service: std::sync::Arc<dyn nia_rpc::RpcService>,
 ) -> std::io::Result<(u16, tokio::task::JoinHandle<()>)> {
     let tokens = nia_rpc::ipc_auth::issue_tokens(data_dir)?;
+    let service = activity::observe(service);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!(port, "IPC server listening");
     // Which port it ended up on, said in its data dir: whoever talks to
@@ -1640,6 +1718,7 @@ pub async fn serve_ipc_or_next(
     // open must find the new token already published (the caller holds
     // the data dir, so rotating the file strands nobody).
     let tokens = nia_rpc::ipc_auth::issue_tokens(data_dir)?;
+    let service = activity::observe(service);
     let mut last = std::io::Error::other("no free IPC port");
     for candidate in port..port.saturating_add(nia_launch::PORT_SEARCH) {
         match tokio::net::TcpListener::bind(("127.0.0.1", candidate)).await {

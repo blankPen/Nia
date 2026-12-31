@@ -1473,6 +1473,8 @@ impl Engine {
         let config = self.config;
         tracing::info!(data_dir = %config.data_dir.display(), port = config.ipc_port, "background engine starting");
         std::fs::create_dir_all(&config.data_dir)?;
+        crate::activity::init(&config.data_dir);
+        let _ = crate::log_viewer::ensure_started(&config.data_dir);
         crate::update_trial::boot(&config.data_dir)?;
         let lock = acquire_lock(&config.data_dir).await?;
         desktop_notify::enable();

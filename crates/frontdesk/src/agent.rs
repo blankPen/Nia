@@ -1,15 +1,16 @@
 //! 有限轮次的 Agent Loop。
 //!
-//! 一轮用户输入最多触发 `max_rounds` 次模型调用。模型可以直接流式回答，
+//! 一轮用户输入最多触发 `max_rounds` 次可调用工具的模型请求，另有一次只读收尾。模型可以直接流式回答，
 //! 也可以调用前台工具（进程内执行，拿到回执后立刻产出事件）。若模型空口
 //! 承诺「已开单」却一个工具都没调，追加一次纠偏再给它一轮。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::executor::{ToolContext, ToolExecutor};
+use crate::executor::{ToolContext, ToolExecutor, ToolOutcome};
 use crate::follow_through::{CORRECTION_PROMPT, promised_dispatch};
 use crate::model::{
     Block, ChatModel, InlineImage, Message, ModelError, ModelRequest, Role, StreamEvent, Usage,
@@ -24,6 +25,7 @@ const TRUNCATED_TOOL_PROMPT: &str = "[系统纠偏] 上一条回复在调用工�
 
 /// 一轮内因工具参数截断最多自动重试几次；仍截断就返回可恢复的错误。
 const MAX_TRUNCATED_RETRIES: u8 = 2;
+const MODEL_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Clone, Copy)]
 pub struct AgentLimits {
@@ -109,6 +111,7 @@ pub struct TurnResult {
     pub usage: Usage,
     pub corrected: bool,
     pub tool_calls: Vec<ToolRecord>,
+    pub fallback_reply: bool,
 }
 
 pub struct Agent {
@@ -180,7 +183,10 @@ impl Agent {
             }
         };
         let mut messages = messages;
-        let tools = bot_tools();
+        let mut tools = bot_tools();
+        if context.source != "heartbeat" {
+            tools.retain(|tool| tool.name != crate::tools::BOT_HEARTBEAT_SUBMIT);
+        }
         let mut transcript: Vec<Message> = Vec::new();
         let mut usage = Usage::default();
         let mut reply = String::new();
@@ -189,8 +195,10 @@ impl Agent {
         let mut tool_calls_so_far = 0usize;
         let mut rounds = 0u8;
         let mut truncated_retries = 0u8;
+        let mut needs_reply = true;
+        let mut fallback_reply = false;
 
-        for round in 0..self.limits.max_rounds {
+        'tool_rounds: for round in 0..self.limits.max_rounds {
             rounds = round + 1;
             let request = ModelRequest {
                 system: system.clone(),
@@ -199,12 +207,26 @@ impl Agent {
                 max_tokens: self.limits.max_tokens,
                 temperature: self.limits.temperature,
             };
-            let mut stream = self.model.stream(request).await?;
+            let stream = tokio::time::timeout(MODEL_IDLE_TIMEOUT, self.model.stream(request)).await
+                .unwrap_or(Err(ModelError::ResponseTimeout));
+            let mut stream = match stream {
+                Ok(stream) => stream,
+                Err(error) if records.is_empty() => return Err(error),
+                Err(_) => break,
+            };
             let mut round_text = String::new();
             let mut calls: Vec<ToolCall> = Vec::new();
             let mut truncated: Vec<String> = Vec::new();
-            while let Some(event) = stream.next().await {
-                match event? {
+            loop {
+                let next = tokio::time::timeout(MODEL_IDLE_TIMEOUT, stream.next()).await;
+                let event = match next {
+                    Ok(None) => break,
+                    Ok(Some(Ok(event))) => event,
+                    Ok(Some(Err(error))) if records.is_empty() => return Err(error),
+                    Err(_) if records.is_empty() => return Err(ModelError::ResponseTimeout),
+                    _ => break 'tool_rounds,
+                };
+                match event {
                     StreamEvent::TextDelta(delta) => {
                         round_text.push_str(&delta);
                         emit(AgentEvent::TextDelta(delta));
@@ -264,7 +286,10 @@ impl Agent {
                     transcript.push(correction);
                     continue;
                 }
-                return Err(ModelError::TruncatedToolCall { tools });
+                if records.is_empty() {
+                    return Err(ModelError::TruncatedToolCall { tools });
+                }
+                break;
             }
 
             if calls.is_empty() {
@@ -280,22 +305,34 @@ impl Agent {
                     transcript.push(correction);
                     continue;
                 }
+                needs_reply = round_text.trim().is_empty();
                 break;
             }
 
+            needs_reply = true;
             tool_calls_so_far += calls.len();
             let mut result_blocks = Vec::new();
+            let mut fresh_calls = 0;
             for call in calls {
                 emit(AgentEvent::ToolStarted {
                     id: call.id.clone(),
                     name: call.name.clone(),
                     input: call.input.clone(),
                 });
-                let outcome = self.tools.execute(&call, &context).await;
+                let outcome = if !tools.iter().any(|tool| tool.name == call.name) {
+                    ToolOutcome::error("这个工具不适用于当前会话。")
+                } else if let Some(failed) = records.iter().find(|record| {
+                    record.is_error && record.name == call.name && record.input == call.input
+                }) {
+                    ToolOutcome::error(failed.output.clone())
+                } else {
+                    fresh_calls += 1;
+                    self.tools.execute(&call, &context).await
+                };
                 emit(AgentEvent::ToolFinished {
                     id: call.id.clone(),
                     name: call.name.clone(),
-                    receipt: outcome.receipt.clone(),
+                    receipt: outcome.receipt.clone().or_else(|| outcome.is_error.then(|| outcome.content.clone())),
                     is_error: outcome.is_error,
                     error: if outcome.is_error {
                         Some(outcome.content.clone())
@@ -323,6 +360,69 @@ impl Agent {
                 messages.push(results.clone());
                 transcript.push(results);
             }
+            if fresh_calls == 0 {
+                break;
+            }
+        }
+
+        if needs_reply {
+            let mut closing_messages = messages.into_iter().map(|mut message| {
+                for block in &mut message.content {
+                    match block {
+                        Block::ToolUse { name, .. } => *block = Block::Text(format!("[调用工具 {name}]")),
+                        Block::ToolResult { name, content, is_error, .. } => {
+                            let status = if *is_error { "失败" } else { "返回" };
+                            *block = Block::Text(format!("[工具 {name} {status}]\n{content}"));
+                        }
+                        _ => {}
+                    }
+                }
+                message
+            }).collect::<Vec<_>>();
+            closing_messages.push(Message::user(
+                "[系统收尾] 本轮已不能再执行工具。请直接用文字答复用户，基于工具回执说明已完成和未完成的事项；不要将失败写成成功，也不要承诺稍后执行。",
+            ));
+            let closing = ModelRequest {
+                system,
+                messages: closing_messages,
+                tools: Vec::new(),
+                max_tokens: self.limits.max_tokens.min(1024),
+                temperature: self.limits.temperature,
+            };
+            rounds = rounds.saturating_add(1);
+            let answer = tokio::time::timeout(Duration::from_secs(15), async {
+                let mut stream = self.model.stream(closing).await?;
+                let mut text = String::new();
+                while let Some(event) = stream.next().await {
+                    match event? {
+                        StreamEvent::TextDelta(delta) => text.push_str(&delta),
+                        StreamEvent::Usage(round_usage) => {
+                            usage.add(round_usage);
+                            emit(AgentEvent::Usage(round_usage));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok::<_, ModelError>(text)
+            }).await;
+            reply = match answer {
+                Ok(Ok(text)) if !text.trim().is_empty() => text,
+                _ if records.is_empty() => return Err(ModelError::NoReply),
+                _ => {
+                    fallback_reply = true;
+                    let mut text = "本轮未生成完整答复，以下是已执行的工具回执；未确认的操作请先核对，不要重复提交。".to_string();
+                    for record in &records {
+                        if let Some(receipt) = &record.receipt {
+                            text.push_str(&format!("\n- {receipt}"));
+                        } else if record.is_error {
+                            text.push_str(&format!("\n- {}：执行失败", record.name));
+                        }
+                    }
+                    text
+                }
+            };
+            emit(AgentEvent::TextDelta(reply.clone()));
+            transcript.push(Message::assistant(reply.clone()));
         }
 
         Ok(TurnResult {
@@ -332,6 +432,7 @@ impl Agent {
             usage,
             corrected,
             tool_calls: records,
+            fallback_reply,
         })
     }
 }
@@ -366,7 +467,7 @@ mod tests {
         assert_eq!(request.messages.len(), 1);
         assert!(request.messages[0].text().contains("tk-1 running"));
         assert!(request.messages[0].text().contains("修一下导出失败，别提交"));
-        assert_eq!(request.tools.len(), crate::tools::bot_tools().len());
+        assert_eq!(request.tools.len(), crate::tools::bot_tools().len() - 1);
         let mut deltas = Vec::new();
         while let Ok(event) = rx.try_recv() {
             if let AgentEvent::TextDelta(text) = event {
@@ -559,8 +660,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stops_at_max_rounds() {
-        let turns: Vec<_> = (0..4)
+    async fn closes_without_tools_after_the_tool_budget() {
+        let mut turns: Vec<_> = (0..3)
             .map(|n| {
                 tool_turn(
                     "",
@@ -570,10 +671,11 @@ mod tests {
                 )
             })
             .collect();
-        let model: Arc<dyn ChatModel> = Arc::new(ScriptedModel::new(turns));
+        turns.push(reply("已查完，当前没有新工单。"));
+        let model = Arc::new(ScriptedModel::new(turns));
         let tools: Arc<dyn ToolExecutor> = Arc::new(ScriptedTools::echo());
         let agent = Agent::new(
-            model,
+            model.clone(),
             tools,
             AgentLimits {
                 max_rounds: 3,
@@ -581,7 +683,35 @@ mod tests {
             },
         );
         let result = agent.run(user_turn(), None).await.unwrap();
-        assert_eq!(result.rounds, 3);
+        assert_eq!(result.rounds, 4);
         assert_eq!(result.tool_calls.len(), 3);
+        assert_eq!(result.reply, "已查完，当前没有新工单。");
+        assert!(model.requests()[3].tools.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rejected_tool_call_is_not_executed_again_and_has_a_reply() {
+        let model = Arc::new(ScriptedModel::new(vec![
+            tool_turn("", "first", "bot_ticket_create", json!({ "request": "old text" })),
+            tool_turn("", "again", "bot_ticket_create", json!({ "request": "old text" })),
+            reply("没能建单，请确认这次要做什么。"),
+        ]));
+        let tools = Arc::new(ScriptedTools::new(|_, _, _| ToolOutcome::error("缺少本轮授权")));
+        let result = Agent::with_defaults(model.clone(), tools.clone()).run(user_turn(), None).await.unwrap();
+        assert_eq!(tools.calls.lock().unwrap().len(), 1);
+        assert_eq!(result.reply, "没能建单，请确认这次要做什么。");
+        assert!(model.requests()[2].tools.is_empty());
+    }
+
+    #[tokio::test]
+    async fn closing_failure_keeps_the_tool_receipt_and_reports_a_fallback() {
+        let model = Arc::new(ScriptedModel::new(vec![
+            tool_turn("", "created", "bot_ticket_create", json!({})),
+        ]));
+        let tools = Arc::new(ScriptedTools::new(|_, _, _| ToolOutcome::ok("{}").with_receipt("NIA-96 已建单")));
+        let result = Agent::new(model, tools, AgentLimits { max_rounds: 1, ..Default::default() })
+            .run(user_turn(), None).await.unwrap();
+        assert!(result.fallback_reply);
+        assert!(result.reply.contains("NIA-96 已建单"));
     }
 }
