@@ -15,7 +15,9 @@
 local ds = require("@ds")
 local ContextMenu = require("@ds/context_menu")
 local locale = require("@ds/locale")
-local SelectionMark = require("@ds/selection_mark")
+local Marks = require("@ds/marks")
+local MarkCard = require("@ds/mark_card")
+local ChatMarks = require("@app/screens/chat/marks")
 local state = require("@app/screens/panel/state")
 local api = require("@app/screens/panel/terminal_api")
 local Find = require("@app/screens/panel/terminal_find")
@@ -30,11 +32,19 @@ local M = {}
 -- the tab showing again never drops them: `{ text, x, y, dx, dy, mode =
 -- "bar" | "bubble", terminal }`. (`x`/`y` are the release point, `dx`/`dy`
 -- the press's, in the pane's own points.)
-local SELECTIONS = ui.shared("ds.selection_mark.terminal", {} :: { [string]: any })
-local DEMO = ui.shared("ds.selection_mark.terminal_demo", nil :: any)
+local SELECTIONS = ui.shared("ds.marks.terminal", {} :: { [string]: any })
+local DEMO = ui.shared("ds.marks.terminal_demo", nil :: any)
+-- (A primary drag over a terminal's native view ended: `{ seq, moved }`,
+-- written by the host (src/terminal.rs) where zgx draws the terminal
+-- itself, as the pane's pointer handlers never hear it there.)
+local DRAG_EVENTS = ui.shared("terminal.drag_select", nil :: any)
 local DRAGS: { [string]: any } = {}
 local LAST_AT: { [string]: any } = {}
+local DRAG_SEEN: { [string]: number } = {}
 local DEMO_APPLIED: { [string]: any } = {}
+-- The pane's padding round the terminal (`$space.2`), where its node starts
+-- in the pane: the terminal's own pointer is from its node's corner.
+local PAD = 8
 
 local function set_selection(tab_id: string, entry: any?)
 	local all = table.clone(SELECTIONS:peek())
@@ -153,20 +163,21 @@ local function menu_entries(term: any, tab: Tab?): { any }
 			on_select = function()
 				local text = selected_text(term)
 				if text then
-					SelectionMark.attach_quote(terminal_source(tab), text)
+					ChatMarks.attach_quote(terminal_source(tab), text)
 				end
 			end,
 		},
 		{
-			label = locale.s("ds.selection_mark.mark"),
+			label = locale.s("ds.mark.mark"),
 			icon = "tag",
 			on_select = function()
 				local text = selected_text(term)
 				if not text or not tab then
 					return
 				end
-				SelectionMark.reset_draft()
-				local at = LAST_AT[tab.id] or { x = 64, y = 64 }
+				Marks.reset_draft()
+				local p = term.pointer
+				local at = if type(p) == "table" then { x = PAD + (p.x or 0), y = PAD + (p.y or 0) } else LAST_AT[tab.id] or { x = 64, y = 64 }
 				set_selection(tab.id, {
 					text = text,
 					x = at.x,
@@ -279,11 +290,11 @@ M.Terminal = ui.component(function(props: Props): Node
 		DEMO_APPLIED[id] = d
 		if d.clear then
 			set_selection(id, nil)
-			SelectionMark.reset_draft()
+			Marks.reset_draft()
 		elseif type(d.text) == "string" then
-			SelectionMark.reset_draft()
+			Marks.reset_draft()
 			if type(d.draft) == "string" then
-				SelectionMark.draft:set(d.draft)
+				Marks.draft:set(d.draft)
 			end
 			set_selection(id, {
 				text = d.text,
@@ -432,6 +443,58 @@ M.Terminal = ui.component(function(props: Props): Node
 			ui.on_cleanup(function()
 				Find.forget(id)
 			end)
+			-- (The same drag over the terminal's native view: the host saw
+			-- it end and says so here; the selection is read through the
+			-- terminal's own copy binding, and the bar stands by where the
+			-- pointer left off. Only the terminal under the pointer answers.)
+			ui.effect(function()
+				local ev = DRAG_EVENTS:get()
+				local seq = if type(ev) == "table" then ev.seq else 0
+				local seen = DRAG_SEEN[id]
+				if seen == nil then
+					DRAG_SEEN[id] = seq
+					return
+				end
+				if seq == seen then
+					return
+				end
+				DRAG_SEEN[id] = seq
+				local p = term.pointer
+				if type(p) ~= "table" then
+					return
+				end
+				local x, y = PAD + (p.x or 0), PAD + (p.y or 0)
+				local cur = SELECTIONS:peek()[id]
+				if cur and in_overlay(cur, x, y, room:peek()) then
+					return
+				end
+				LAST_AT[id] = { x = x, y = y }
+				if ev.moved == false then
+					if cur then
+						set_selection(id, nil)
+						Marks.reset_draft()
+					end
+					return
+				end
+				if type(term.binding) ~= "function" then
+					return
+				end
+				local text = selected_text(term)
+				if not text then
+					return
+				end
+				Marks.reset_draft()
+				local now = tab()
+				set_selection(id, {
+					text = text,
+					x = x,
+					y = y,
+					dx = x,
+					dy = y,
+					mode = "bar",
+					terminal = (now and now.terminal) or id,
+				})
+			end)
 			local function source_for(e: any): any
 				local now = tab() or t
 				local title = if now then M.title(now) else nil
@@ -447,7 +510,7 @@ M.Terminal = ui.component(function(props: Props): Node
 					return ui.div { w = 0, h = 0 }
 				end
 				local x, y = bar_pos(e, room:get())
-				return SelectionMark.Bar {
+				return MarkCard.Bar {
 					id = "terminal-selection-mark-bar",
 					top = y,
 					left = x,
@@ -456,7 +519,7 @@ M.Terminal = ui.component(function(props: Props): Node
 						if not cur then
 							return
 						end
-						SelectionMark.attach_quote(source_for(cur), cur.text)
+						ChatMarks.attach_quote(source_for(cur), cur.text)
 						set_selection(id, nil)
 					end,
 					on_mark = function()
@@ -464,7 +527,7 @@ M.Terminal = ui.component(function(props: Props): Node
 						if not cur then
 							return
 						end
-						SelectionMark.reset_draft()
+						Marks.reset_draft()
 						local nxt = table.clone(cur)
 						nxt.mode = "bubble"
 						set_selection(id, nxt)
@@ -479,7 +542,7 @@ M.Terminal = ui.component(function(props: Props): Node
 				local x, y, w = bubble_pos(e, room:get())
 				local src = source_for(e)
 				local function back()
-					SelectionMark.reset_draft()
+					Marks.reset_draft()
 					local cur = SELECTIONS:peek()[id]
 					if cur then
 						local nxt = table.clone(cur)
@@ -487,26 +550,26 @@ M.Terminal = ui.component(function(props: Props): Node
 						set_selection(id, nxt)
 					end
 				end
-				return SelectionMark.Bubble {
+				return MarkCard.Bubble {
 					id = "terminal-selection-mark-bubble",
 					top = y,
 					left = x,
 					w = w,
 					kind = "terminal",
-					label = SelectionMark.label(src),
+					label = Marks.label(src),
 					text = e.text,
-					value = SelectionMark.draft,
+					value = Marks.draft,
 					on_submit = function(comment: string)
 						local cur = SELECTIONS:peek()[id]
-						SelectionMark.reset_draft()
+						Marks.reset_draft()
 						set_selection(id, nil)
 						if not cur then
 							return
 						end
 						local source = source_for(cur)
-						local mark = SelectionMark.make(source, cur.text, comment)
+						local mark = Marks.make(source, cur.text, comment)
 						local target = target_of(props.project, props.session)
-						SelectionMark.send(mark, target and target.chat)
+						ChatMarks.attach_mark(mark, target and target.chat)
 					end,
 					on_cancel = back,
 				}
@@ -570,7 +633,7 @@ M.Terminal = ui.component(function(props: Props): Node
 					if not d.moved then
 						if cur then
 							set_selection(id, nil)
-							SelectionMark.reset_draft()
+							Marks.reset_draft()
 						end
 						return
 					end
@@ -581,7 +644,7 @@ M.Terminal = ui.component(function(props: Props): Node
 					if not text then
 						return
 					end
-					SelectionMark.reset_draft()
+					Marks.reset_draft()
 					local now = tab()
 					set_selection(id, {
 						text = text,
