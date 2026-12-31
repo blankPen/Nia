@@ -201,16 +201,37 @@ pub fn find(files: &BotFiles, name: &str) -> Option<BotSkill> {
     discover(files).into_iter().find(|skill| skill.name == name)
 }
 
-/// The skill the user explicitly invoked with a leading `/name` in this
-/// turn, if any. Only user-invocable skills match, and the name must be the
-/// whole first token (`/bro` or `/bro 请简单点`).
+/// The skill the user explicitly invoked in this turn, if any. Only
+/// user-invocable skills match, and the name must be the whole first token.
+/// Two spellings count as explicit invocation:
+///
+/// - literal leading `/name` text (`/bro`, `/bro 请简单点`);
+/// - the canonical composer link (`[/bro](nia-invoke:…)` / `[$bro](…)`)
+///   the desktop writes when the skill is picked from the slash menu.
 pub fn parse_invocation(text: &str, skills: &[BotSkill]) -> Option<BotSkill> {
-    let rest = text.trim_start().strip_prefix('/')?;
-    let name = rest.split_whitespace().next()?;
+    let name = match typed_invocation_name(text) {
+        Some(name) => name.to_string(),
+        None => linked_invocation_name(text)?,
+    };
     skills
         .iter()
         .find(|skill| skill.user_invocable && skill.name == name)
         .cloned()
+}
+
+fn typed_invocation_name(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix('/')?;
+    rest.split_whitespace().next()
+}
+
+/// Name of a canonical `nia-invoke:` link leading the message. Links picked
+/// by completion are the only accepted form; ordinary slash text stays text.
+fn linked_invocation_name(text: &str) -> Option<String> {
+    let (range, invocation) = nia_proto::invocation::invocation_links(text).into_iter().next()?;
+    if !text[..range.start].trim().is_empty() {
+        return None;
+    }
+    Some(invocation.name().to_string())
 }
 
 /// Install a skill directory into the Bot folder: the canonical copy under
@@ -469,6 +490,26 @@ mod tests {
         assert!(parse_invocation("/brother", &skills).is_none());
         assert!(parse_invocation("/hidden", &skills).is_none());
         assert!(parse_invocation("hello", &skills).is_none());
+
+        // 桌面端从 `/` 菜单点选 skill 时，消息里写的是规范链接而不是裸 `/bro`。
+        let picked_command = nia_proto::invocation::Invocation::Command { name: "bro".into() }.link();
+        assert_eq!(parse_invocation(&picked_command, &skills).unwrap().name, "bro");
+        let picked_skill = nia_proto::invocation::Invocation::Skill {
+            name: "bro".into(),
+            path: "/bot/.agents/skills/bro/SKILL.md".into(),
+            command: None,
+        }
+        .link();
+        assert_eq!(parse_invocation(&picked_skill, &skills).unwrap().name, "bro");
+        assert_eq!(
+            parse_invocation(&format!("{picked_command} 换个说法"), &skills).unwrap().name,
+            "bro"
+        );
+        // 链接不在开头只是正文里的引用，不算显式调用。
+        assert!(parse_invocation(&format!("请用 {picked_command} 说"), &skills).is_none());
+        // user-invocable: false 的 skill 即使用链接点选也不匹配。
+        let hidden = nia_proto::invocation::Invocation::Command { name: "hidden".into() }.link();
+        assert!(parse_invocation(&hidden, &skills).is_none());
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub(crate) fn notices_for(attempts: &[ToolAttempt]) -> Vec<String> {
         let recovered = attempts[ix + 1..]
             .iter()
             .any(|later| later.name == attempt.name && later.error.is_none());
-        if recovered {
+        if recovered || is_model_internal_refusal(&attempt.name, error) {
             continue;
         }
         let notice = failure_notice(&attempt.name, &attempt.input, error);
@@ -47,6 +47,18 @@ pub(crate) fn notices_for(attempts: &[ToolAttempt]) -> Vec<String> {
         }
     }
     out
+}
+
+/// 模型自己能消化、用户无事可做的拒绝：错误原文仍回给模型（它下一轮
+/// 可以照常继续），但不渲染成主会话里红色的「工具调用失败」卡片和
+/// 「让 Bot 再试一次」的误导引导。
+///
+/// 典型是 `bot_skill_read` 读取 `disable-model-invocation` 的 skill：这是
+/// 模型侧的越权尝试，用户并不需要重试或补信息。用户本轮确实 `/名称`
+/// 调用过时工具本身会直接返回正文，根本走不到这里。
+fn is_model_internal_refusal(name: &str, error: &str) -> bool {
+    name == "bot_skill_read"
+        && (error.contains("disable-model-invocation") || error.contains("既不可由模型也不可由用户调用"))
 }
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -270,5 +282,42 @@ mod tests {
         assert_eq!(notices.len(), 2, "{notices:?}");
         assert!(notices[0].starts_with("[工具调用失败] 给 NIA-1 的 worker 追加要求"));
         assert!(notices[1].starts_with("[工具调用失败] 忘掉一条记忆"));
+    }
+
+    #[test]
+    fn skill_read_policy_refusals_stay_internal_without_a_user_facing_card() {
+        let attempts = vec![
+            // disable-model-invocation 拒绝是模型侧越权，不给用户弹红卡。
+            attempt(
+                "bot_skill_read",
+                json!({"name": "bro"}),
+                Some("skill「bro」设置了 disable-model-invocation：只有用户本轮输入 /bro 时才能按它执行，现在不要主动使用。"),
+            ),
+            attempt(
+                "bot_skill_read",
+                json!({"name": "mute"}),
+                Some("skill「mute」既不可由模型也不可由用户调用。"),
+            ),
+            // 其他 skill 读取失败（名字写错等）照旧提示用户。
+            attempt(
+                "bot_skill_read",
+                json!({"name": "nope"}),
+                Some("没有名为「nope」的 skill，可用的有：bro"),
+            ),
+            // 其他工具含同样字样也不受这条静默规则影响。
+            attempt(
+                "bot_ticket_create",
+                json!({"title": "x"}),
+                Some("disable-model-invocation 字样的无关失败"),
+            ),
+        ];
+        let notices = notices_for(&attempts);
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].starts_with("[工具调用失败] 读取 skill「nope」"), "{notices:?}");
+        assert!(notices[1].starts_with("[工具调用失败] 新建 Issue「x」"), "{notices:?}");
+        assert!(
+            notices.iter().all(|notice| !notice.starts_with("[工具调用失败] 读取 skill「bro」")),
+            "{notices:?}"
+        );
     }
 }
