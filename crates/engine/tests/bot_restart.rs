@@ -93,3 +93,60 @@ async fn the_bot_its_memory_and_its_soul_survive_a_restart() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0].id, bot_id);
 }
+
+#[tokio::test]
+async fn a_legacy_heartbeat_session_is_marked_hidden_on_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bot_id, heartbeat) = {
+        let core = open(dir.path());
+        let person = memory_client(core.rpc_service());
+        let bot: Value = person
+            .call(
+                "CreateBot",
+                json!({
+                    "name": "Legacy heartbeat",
+                    "soul": "Watch open work.",
+                    "harness": "mock",
+                }),
+            )
+            .await
+            .unwrap();
+        let bot_id = bot["id"].as_str().unwrap().to_owned();
+        let heartbeat = "legacy-heartbeat-chat".to_owned();
+        core.workspace
+            .create_chat(&heartbeat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.workspace.set_chat_bot(&heartbeat, Some(&bot_id)).unwrap();
+        core.bot
+            .store()
+            .insert_heartbeat_session(&bot_id, &heartbeat)
+            .unwrap();
+        assert!(
+            !core.workspace.chat(&heartbeat).unwrap().unwrap().bot_heartbeat,
+            "the fixture must model a pre-marker heartbeat session"
+        );
+        drop(person);
+        core.shutdown().await;
+        core.workspace.flush();
+        drop(core);
+        (bot_id, heartbeat)
+    };
+
+    let core = open(dir.path());
+    let chat = core.workspace.chat(&heartbeat).unwrap().unwrap();
+    assert_eq!(chat.bot_id.as_deref(), Some(bot_id.as_str()));
+    assert!(
+        chat.bot_heartbeat,
+        "startup must repair legacy heartbeat rows before the UI lists chats"
+    );
+    assert_eq!(
+        core.bot
+            .store()
+            .all_heartbeat_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|(chat_id, _)| chat_id == &heartbeat)
+            .map(|(_, owner)| owner),
+        Some(bot_id)
+    );
+}

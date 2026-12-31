@@ -448,6 +448,9 @@ impl EngineCore {
             channels: std::sync::Arc::new(bot::channel_host::from_env()),
             change_requests: change_requests.clone(),
         };
+        // Repair heartbeat sessions written before the hidden marker existed
+        // before the supervisor (and UI watches) can publish the chat list.
+        bot::heartbeat::mark_existing_sessions(&bot_deps);
         // Native front desk is the only main-session runtime: every Bot home
         // chat goes through this in-process harness. Worker chats still use the
         // Bot's configured coding-agent harness.

@@ -122,7 +122,7 @@ fn current_request(
         .filter(|request| {
             request.authorizes(&bot.id, chat_id, message_id) && request.handed_off && request.error.is_none()
         })
-        .ok_or_else(|| "本轮用户消息没有可靠的接收记录".to_string())
+        .ok_or_else(|| "本轮用户消息没有可靠的接收记录，不能据此新建工单。不要重复调用工具；请用户重新发送明确的任务原话。".to_string())
 }
 
 fn original(deps: &BotDeps, request: &Request) -> Result<(String, String), String> {

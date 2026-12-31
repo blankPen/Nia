@@ -71,6 +71,16 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
     std::fs::write(repo.path().join("README.md"), "the repo\n").unwrap();
     git(repo.path(), &["add", "."]);
     git(repo.path(), &["commit", "-m", "first"]);
+    let upstream = tempfile::tempdir().unwrap();
+    git(upstream.path(), &["init", "--bare", "-b", "main"]);
+    git(repo.path(), &["remote", "add", "origin", upstream.path().to_str().unwrap()]);
+    git(repo.path(), &["push", "-u", "origin", "main"]);
+    let writer = tempfile::tempdir().unwrap();
+    git(writer.path(), &["clone", upstream.path().to_str().unwrap(), "."]);
+    std::fs::write(writer.path().join("upstream.txt"), "only on the refreshed base\n").unwrap();
+    git(writer.path(), &["add", "."]);
+    git(writer.path(), &["commit", "-m", "upstream-only change"]);
+    git(writer.path(), &["push", "origin", "main"]);
 
     let core = open(dir.path());
     // The worktrees are the test's own, not the person's.
@@ -182,6 +192,10 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
         .to_owned();
     let path = ticket["worktree"]["path"].as_str().expect("a worktree").to_owned();
     let branch = ticket["worktree"]["branch"].as_str().expect("a branch").to_owned();
+    assert!(!repo.path().join("upstream.txt").exists(), "dispatch must not change the local checkout");
+    assert!(std::path::Path::new(&path).join("upstream.txt").exists(), "worker must see the fetched base");
+    let actual = core.repos.head_sha(std::path::Path::new(&path)).await.unwrap();
+    assert_eq!(core.bot.store().worktree(&path).unwrap().unwrap().base_sha, actual);
     assert!(
         std::path::Path::new(&path).starts_with(worktrees.canonicalize().unwrap()),
         "the worktree is not the test's: {path}"
@@ -234,6 +248,10 @@ async fn a_ticket_gets_a_worker_in_its_own_worktree() {
     // It ends: the worker finishes, the ticket is done.
     let ticket = status_of(&person, core.bot.store(), &ticket_id, &["done"]).await;
     assert_eq!(ticket["status"].as_str(), Some("done"), "{ticket}");
+    let wrong_turn = person.call(
+        "QueueMessage", json!({ "chatId": worker, "text": "Start more work" }),
+    ).await.unwrap_err();
+    assert!(wrong_turn.to_string().contains("已结束"), "{wrong_turn}");
 
     // (And the Bot's main chat heard about it.)
     let entries = core

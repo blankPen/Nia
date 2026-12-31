@@ -115,6 +115,7 @@ pub struct NativeTurnOutcome {
     pub corrected: bool,
     pub usage: nia_frontdesk::model::Usage,
     pub tool_calls: Vec<nia_frontdesk::tools::ToolRecord>,
+    pub fallback_reply: bool,
     pub context: ContextStats,
     pub recalled_ids: Vec<String>,
     pub memory_tokens: u32,
@@ -334,7 +335,7 @@ impl NativeToolbox {
             n if n == BOT_REQUEST_GET => self.request_get(ctx),
             n if n == BOT_REQUEST_PLAN => self.request_plan(&call.input, ctx),
             n if n == BOT_REQUEST_MATERIALIZE => self.request_materialize(&call.input, ctx),
-            n if n == BOT_HEARTBEAT_SUBMIT => self.heartbeat_submit(&call.input),
+            n if n == BOT_HEARTBEAT_SUBMIT => self.heartbeat_submit(&call.input, ctx),
             n if n == BOT_SKILL_LIST => self.skill_list(),
             n if n == BOT_SKILL_READ => self.skill_read(&call.input, ctx),
             other => Err(ToolOutcome::error(format!("unknown tool: {other}"))),
@@ -477,9 +478,9 @@ impl NativeToolbox {
 
     /// 心跳会话专用的结构化提交入口：心跳回合没有用户原话，不能走 `allow`，
     /// 但只允许在 Bot 的独立心跳会话里调用。
-    fn heartbeat_submit(&self, args: &Value) -> Result<ToolOutcome, ToolOutcome> {
+    fn heartbeat_submit(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
         let store = self.deps.bot.store();
-        if store.heartbeat_session(&self.chat_id).ok().flatten().is_none() {
+        if ctx.source != "heartbeat" || store.heartbeat_session(&self.chat_id).ok().flatten().is_none() {
             return Err(ToolOutcome::error(
                 "bot_heartbeat_submit 只能在 Bot 的独立心跳会话中调用",
             ));
@@ -1053,6 +1054,7 @@ impl NativeFrontDesk {
             corrected: result.corrected,
             usage: result.usage,
             tool_calls: result.tool_calls,
+            fallback_reply: result.fallback_reply,
             context: stats,
             recalled_ids,
             memory_tokens,
@@ -1697,11 +1699,17 @@ impl NativeHarness {
     fn turn_input(&self, prompt: &str) -> NativeTurnInput {
         use crate::bot::frontdesk::{MessageOrigin, message_origin};
         match message_origin(&self.chat_id, &self.message_id, prompt) {
-            MessageOrigin::Notice => NativeTurnInput::notice(
-                self.message_id.clone(),
-                self.message_id.clone(),
-                prompt.to_string(),
-            ),
+            MessageOrigin::Notice => {
+                let mut input = NativeTurnInput::notice(
+                    self.message_id.clone(), self.message_id.clone(), prompt.to_string(),
+                );
+                if self.message_id.starts_with("bot-heartbeat-")
+                    && self.deps.bot.store().heartbeat_session(&self.chat_id).ok().flatten().is_some()
+                {
+                    input.source = "heartbeat".into();
+                }
+                input
+            }
             MessageOrigin::User { source, words, note } => {
                 let shared = if source.starts_with("feishu-") {
                     self.deps
@@ -1792,6 +1800,7 @@ impl Harness for NativeHarness {
         let bot_id = self.bot.id.clone();
         let tools: Vec<String> = nia_frontdesk::tools::bot_tools()
             .into_iter()
+            .filter(|tool| input.source == "heartbeat" || tool.name != BOT_HEARTBEAT_SUBMIT)
             .map(|tool| tool.name)
             .collect();
         let cwd = request.cwd.clone();
@@ -2009,7 +2018,7 @@ impl Harness for NativeHarness {
                         "bot.turn_metrics"
                     );
                     let _ = tx.send(ProtoAgentEvent::Done {
-                        status: DoneStatus::Completed,
+                        status: if outcome.fallback_reply { DoneStatus::Errored } else { DoneStatus::Completed },
                         result: None,
                         error: None,
                         session_id: None,
@@ -2017,6 +2026,9 @@ impl Harness for NativeHarness {
                 }
                 Some(Err(error)) => {
                     let message = error.to_string();
+                    if matches!(error, nia_frontdesk::ModelError::NoReply | nia_frontdesk::ModelError::ResponseTimeout) {
+                        deliver_channel_reply(&auto_deps, &turn_id, &message);
+                    }
                     tracing::warn!(
                         target: "first_word",
                         chat = %chat_id,

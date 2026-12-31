@@ -53,6 +53,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         room_gen: None,
         sleep: None,
         bot_id: None,
+        bot_heartbeat: false,
     }
 }
 

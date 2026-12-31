@@ -356,26 +356,7 @@ pub fn update_ticket(
                     .into(),
             );
         };
-        if super::binder::worker_is_active(deps, &ticket) {
-            return Err(
-                "worker 仍在执行，不能直接把工单标为 done；等本轮结算或先停止 worker。".into(),
-            );
-        }
-        let delivery_pr = store
-            .delivery_record(&ticket.id)
-            .ok()
-            .flatten()
-            .and_then(|record| record.pull_request);
-        let manual = nia_bot::completion::manual_verified_result(
-            ticket.result.as_ref(),
-            delivery_pr.as_deref(),
-            ticket.worktree.as_ref(),
-            params.result.as_ref(),
-            &instruction,
-        )?;
-        let mut updated = store
-            .complete_manual_verified(&ticket, &manual)
-            .map_err(|error| error.to_string())?;
+        let mut updated = complete_verified_manually(deps, &ticket, params.result.as_ref(), &instruction)?;
         if text_change {
             updated = store
                 .update_ticket_text(
@@ -480,6 +461,31 @@ pub fn update_ticket(
     }
     deps.bot.notify();
     Ok(updated)
+}
+
+pub(crate) fn complete_verified_manually(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    provided: Option<&TicketResult>,
+    instruction: &str,
+) -> Result<Ticket, String> {
+    if super::binder::worker_is_active(deps, ticket) {
+        return Err("worker 仍在执行，请等待本轮结束或先停止 worker。".into());
+    }
+    let store = deps.bot.store();
+    let delivery_pr = store.delivery_record(&ticket.id)
+        .map_err(|error| error.to_string())?
+        .and_then(|record| record.pull_request);
+    let manual = nia_bot::completion::manual_verified_result(
+        ticket.result.as_ref(),
+        delivery_pr.as_deref(),
+        ticket.worktree.as_ref(),
+        provided,
+        instruction,
+    )?;
+    let completed = store.complete_manual_verified(ticket, &manual).map_err(|error| error.to_string())?;
+    deps.bot.notify();
+    Ok(completed)
 }
 
 pub fn cancel_ticket(
