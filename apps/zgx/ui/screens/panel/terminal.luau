@@ -106,8 +106,11 @@ end
 
 -- The words selected in a terminal, if any: Ghostty has no call that
 -- hands a selection back, so copy it through the clipboard (putting back
--- what was on it) and read it. Nothing new on the clipboard means nothing
--- was selected.
+-- what was on it) and read it. Ghostty's copy-on-select (on by default on
+-- macOS) and a right click's own copy may already have put the selection
+-- there, so a change on the clipboard says nothing: a mark of our own is
+-- put on it first, and whatever copy leaves in its place is the selection.
+local COPY_SEQ = 0
 local function selected_text(term: any): string?
 	local clip = ui.clipboard
 	if not clip or type(clip.read) ~= "function" or type(term.binding) ~= "function" then
@@ -115,18 +118,36 @@ local function selected_text(term: any): string?
 	end
 	local ok_before, before = pcall(clip.read)
 	before = if ok_before and type(before) == "string" then before :: string else ""
+	local can_write = type(clip.write) == "function"
+	local sentinel: string? = nil
+	if can_write then
+		COPY_SEQ += 1
+		sentinel = `\0nia-terminal-copy-{COPY_SEQ}-{ui.now()}`
+		local ok, wrote = pcall(clip.write, sentinel)
+		if not ok or wrote == false then
+			sentinel = nil
+		end
+	end
 	local copied = pcall(function()
 		term:binding("copy_to_clipboard")
 	end)
-	if not copied then
-		return nil
-	end
 	local ok_after, after = pcall(clip.read)
-	if not ok_after or type(after) ~= "string" or after == "" or after == before then
+	if can_write then
+		pcall(clip.write, before)
+	end
+	if not copied or not ok_after or type(after) ~= "string" or after == "" then
 		return nil
 	end
-	if type(clip.write) == "function" then
-		pcall(clip.write, before)
+	if sentinel ~= nil then
+		-- (Nothing was selected: copy wrote nothing, so our mark stays.)
+		if after == sentinel then
+			return nil
+		end
+		return after
+	end
+	-- (No clipboard to write a mark on: only a change says what was copied.)
+	if after == before then
+		return nil
 	end
 	return after
 end

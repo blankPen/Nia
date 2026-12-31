@@ -385,6 +385,103 @@ test("selection mark: a terminal bubble cancelled returns to the bar", function(
 	expect(app:error()).to_be(nil)
 end)
 
+-- The terminal's own right-click menu (ContextMenu over the terminal): its
+-- Quote and Mark read the words selected through the terminal's copy
+-- binding. Ghostty's copy-on-select and its right click have usually put the
+-- selection on the clipboard already, so the menu must not depend on the
+-- clipboard changing.
+local function terminal_with_selection(app: any, selected: string, title: string?)
+	app:set_state("test_term_title", title or "dev server")
+	app:command("test.title_terminal")
+	app:set_state("test_term_selected", selected)
+	app:set_state("test_term_pointer_x", 260)
+	app:set_state("test_term_pointer_y", 52)
+	-- (As copy-on-select / right click leaves it: the selection on the
+	-- clipboard before the menu item is clicked.)
+	app:copy(selected)
+	app:frames(3)
+end
+
+local function open_terminal_menu(app: any, item: string)
+	app:right_click("#stub-terminal")
+	expect(app:wait(`role:menuitem "{item}"`, { timeout_ms = 5000 })).to_be(true)
+	-- (A menu takes no pick in its first moments: time passes.)
+	app:wait('"nothing"', { timeout_ms = 400 })
+	app:click(`role:menuitem "{item}"`)
+end
+
+test("selection mark: terminal right-click menu Quote quotes the selection already on the clipboard", function()
+	local app = open_terminal()
+	local selected = "failed to connect to relay"
+	terminal_with_selection(app, selected)
+	expect(app:clipboard()).to_be(selected)
+	open_terminal_menu(app, "Quote")
+	expect(eventually(app, function(): boolean
+		return #(app:state("chat.composer.cargo") or {}) == 1
+	end)).to_be(true)
+	local cargo = app:state("chat.composer.cargo") or {}
+	expect(cargo[1].kind).to_be("annotation")
+	expect(cargo[1].who).to_be("terminal:term-1 · dev server")
+	expect(cargo[1].quote).to_be(selected)
+	-- (What was on the clipboard before is put back.)
+	expect(app:clipboard()).to_be(selected)
+	expect(app:has("#terminal-selection-mark-bubble")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: terminal right-click menu Mark opens the bubble and sends a mark card for the terminal", function()
+	local app = open_terminal()
+	local selected = "failed to connect to relay"
+	terminal_with_selection(app, selected)
+	open_terminal_menu(app, "Mark")
+	expect(app:wait("#terminal-selection-mark-bubble", { timeout_ms = 5000 })).to_be(true)
+	app:frames(3)
+	local bubble = app:tree("#terminal-selection-mark-bubble")
+	expect(bubble).to_contain("Marked comment")
+	expect(bubble).to_contain("terminal:term-1 · dev server")
+	expect(bubble).to_contain(selected)
+	app:set_state("ds.mark.draft", "为什么重连不先走本地缓存？")
+	app:frames(3)
+	app:click('#terminal-selection-mark-bubble >> role:button "Send"')
+	expect(eventually(app, function(): boolean
+		return not app:has("#terminal-selection-mark-bubble")
+	end)).to_be(true)
+	local cargo = app:state("chat.composer.cargo") or {}
+	expect(#cargo).to_be(1)
+	expect(cargo[1].kind).to_be("mark")
+	expect(cargo[1].mark.kind).to_be("terminal")
+	expect(cargo[1].mark.who).to_be("terminal:term-1 · dev server")
+	expect(cargo[1].mark.text).to_be(selected)
+	expect(cargo[1].mark.comment).to_be("为什么重连不先走本地缓存？")
+	expect(app:clipboard()).to_be(selected)
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: a drag over the terminal shows the bar even when copy-on-select already copied the selection", function()
+	local app = open_terminal()
+	local selected = "retrying in 2s (attempt 3 of 5)"
+	app:set_state("test_term_title", "dev server")
+	app:command("test.title_terminal")
+	app:set_state("test_term_selected", selected)
+	app:set_state("test_term_pointer_x", 300)
+	app:set_state("test_term_pointer_y", 80)
+	app:copy(selected)
+	app:frames(3)
+	app:command("test.drag_terminal")
+	expect(app:wait("#terminal-selection-mark-bar", { timeout_ms = 5000 })).to_be(true)
+	expect(app:tree("#terminal-selection-mark-bar")).to_contain('button "Quote the selection in your message"')
+	expect(app:tree("#terminal-selection-mark-bar")).to_contain('button "Comment on the selected text"')
+	app:click("#selection-mark-quote")
+	expect(eventually(app, function(): boolean
+		return #(app:state("chat.composer.cargo") or {}) == 1
+	end)).to_be(true)
+	local cargo = app:state("chat.composer.cargo") or {}
+	expect(cargo[1].who).to_be("terminal:term-1 · dev server")
+	expect(cargo[1].quote).to_be(selected)
+	expect(app:has("#terminal-selection-mark-bar")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
 test("selection mark: sent marks draw as chips with their excerpt and comment", function()
 	local app = mount("selection_mark_fixture.luau")
 	app:resize(900, 700)
