@@ -45,6 +45,7 @@ export type Props = {
 	-- The Bots screens stand in the page's place, in the chat's.
 	bots: (() -> Node)?,
 	usage: (() -> Node)?,
+	scheduled: (() -> Node)?,
 }
 
 -- The title bar's height (Nia's): the pages start under it, the
@@ -112,6 +113,10 @@ return function(props: Props): Node
 	-- The usage page open: a page of its own in the chat's place.
 	local function on_usage(): boolean
 		return route.current:get().name == "usage"
+	end
+	-- The scheduled tasks page open: a page of its own in the chat's place.
+	local function on_scheduled(): boolean
+		return route.current:get().name == "scheduled"
 	end
 
 	-- What the chat route shows, under the title bar: a new chat, or a
@@ -1922,7 +1927,7 @@ return function(props: Props): Node
 		h_full = true,
 		relative = true,
 		hidden = function(): boolean
-			return away() or on_bots() or on_usage()
+			return away() or on_bots() or on_usage() or on_scheduled()
 		end,
 		on_mount = function(el: any)
 			splits.set_area(el)
@@ -2093,6 +2098,24 @@ return function(props: Props): Node
 					return not on_usage()
 				end,
 				props.usage(),
+			}
+			else nil,
+		-- (The scheduled tasks page, in the page's place, like the usage one.)
+		if props.scheduled
+			then ui.column {
+				grow = 1,
+				min_w = 0,
+				h_full = true,
+				overflow = "hidden",
+				pointer_events = "auto",
+				bg = ds.material.pick("$nia.pane.tint", "$nia.pane.solid"),
+				border = 1,
+				border_color = "$nia.inset.edge",
+				rounded = "$nia.inset.radius",
+				hidden = function(): boolean
+					return not on_scheduled()
+				end,
+				props.scheduled(),
 			}
 			else nil,
 		beside,

@@ -69,6 +69,7 @@ local ROUTES = {
 	plugin = "/plugin/:plugin/:page",
 	bots = "/bots/:tab",
 	usage = "/usage",
+	scheduled = "/scheduled",
 }
 -- The router, made by the shell as it's built (`M.make`, from the app's
 -- script, which runs again on every reload) rather than as this module
@@ -101,6 +102,9 @@ local function parse(path: string): Route
 	if path == "/usage" then
 		return { name = "usage", params = {}, path = path }
 	end
+	if path == "/scheduled" then
+		return { name = "scheduled", params = {}, path = path }
+	end
 	return { name = "home", params = {}, path = "/" }
 end
 -- Where it was left, across a relaunch: the chats' route as a path (a
@@ -116,7 +120,7 @@ local function saved(): string?
 		return nil
 	end
 	local r = parse(p)
-	return if r.name == "settings" or r.name == "bots" or r.name == "usage" then nil else r.path
+	return if r.name == "settings" or r.name == "bots" or r.name == "usage" or r.name == "scheduled" then nil else r.path
 end
 local start = ui.state("shell_launch_start", saved() or "")
 -- Where it is, across a reload of the scripts; a launch starts where it
@@ -321,6 +325,8 @@ local where = steady(function(): Current
 		return { name = "bots", tab = r.params.tab }
 	elseif r.name == "usage" then
 		return { name = "usage" }
+	elseif r.name == "scheduled" then
+		return { name = "scheduled" }
 	end
 	local p = chosen:get()
 	-- A chosen project since deleted: none chosen.
@@ -334,7 +340,7 @@ M.current = where
 -- A route over the chats (settings' pages, the Bots screens): a page of its
 -- own, its chat route held under it.
 local function over(r: Current): boolean
-	return r.name == "settings" or r.name == "bots" or r.name == "usage"
+	return r.name == "settings" or r.name == "bots" or r.name == "usage" or r.name == "scheduled"
 end
 -- Where the chats are: the route's, or, while settings shows (a page of
 -- its own over the window), the chat route it was opened from, held, so
@@ -831,6 +837,32 @@ function M.usage()
 		return
 	end
 	go("usage")
+end
+
+-- To the scheduled tasks page, over the chats (the sidebar stays beside it):
+-- one page, a step back from it is back to the chats.
+function M.scheduled()
+	if at().name == "scheduled" then
+		return
+	end
+	go("scheduled")
+end
+
+-- Out of the scheduled tasks page, back where the chats were.
+function M.leave_scheduled()
+	if at().name ~= "scheduled" then
+		return
+	end
+	if router and router.can_back:peek() then
+		router.back()
+		return
+	end
+	local c = M.chat:peek()
+	if c.name == "session" and c.session then
+		go("session", { id = c.session })
+	else
+		go("home")
+	end
 end
 
 -- Out of the usage page, back where the chats were (a step back, so forward
