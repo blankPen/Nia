@@ -4480,7 +4480,6 @@
       "frontdesk_dialog_title": "原生前台",
       "frontdesk_harness_saved": "已改回 CLI 本地代理",
       "frontdesk_manual": "手动配置",
-      "frontdesk_max_rounds": "最多工具轮次",
       "frontdesk_model": "模型",
       "frontdesk_model_unavailable": "{model}（不在在线目录中）",
       "frontdesk_model_stale": "当前模型 {model} 不在在线模型目录中。",

@@ -1,8 +1,9 @@
-//! 有限轮次的 Agent Loop。
+//! Agent Loop。
 //!
-//! 一轮用户输入最多触发 `max_rounds` 次可调用工具的模型请求，另有一次只读收尾。模型可以直接流式回答，
-//! 也可以调用前台工具（进程内执行，拿到回执后立刻产出事件）。若模型空口
-//! 承诺「已开单」却一个工具都没调，追加一次纠偏再给它一轮。
+//! 模型可以直接流式回答，也可以调用前台工具（进程内执行，拿到回执后立刻产出事件）。
+//! 工具循环不设固定轮次上限：模型不再调用工具、或整轮没有任何新的有效调用时自行结束；
+//! 出错或整轮无新调用时另有一次只读收尾。若模型空口承诺「已开单」却一个工具都没调，
+//! 追加一次纠偏再给它一轮。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +30,6 @@ const MODEL_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Clone, Copy)]
 pub struct AgentLimits {
-    pub max_rounds: u8,
     pub max_tokens: u32,
     pub temperature: Option<f32>,
 }
@@ -37,7 +37,6 @@ pub struct AgentLimits {
 impl Default for AgentLimits {
     fn default() -> Self {
         Self {
-            max_rounds: 4,
             max_tokens: 8192,
             temperature: None,
         }
@@ -199,8 +198,8 @@ impl Agent {
         let mut needs_reply = true;
         let mut fallback_reply = false;
 
-        'tool_rounds: for round in 0..self.limits.max_rounds {
-            rounds = round + 1;
+        'tool_rounds: loop {
+            rounds = rounds.saturating_add(1);
             let request = ModelRequest {
                 system: system.clone(),
                 messages: messages.clone(),
@@ -276,9 +275,7 @@ impl Agent {
 
             if cut_off {
                 let tools = truncated.join("、");
-                if truncated_retries < MAX_TRUNCATED_RETRIES
-                    && round + 1 < self.limits.max_rounds
-                {
+                if truncated_retries < MAX_TRUNCATED_RETRIES {
                     truncated_retries += 1;
                     let correction = Message::user(format!(
                         "{TRUNCATED_TOOL_PROMPT}\n（被截断的工具：{tools}）"
@@ -294,11 +291,7 @@ impl Agent {
             }
 
             if calls.is_empty() {
-                if !corrected
-                    && tool_calls_so_far == 0
-                    && promised_dispatch(&round_text)
-                    && round + 1 < self.limits.max_rounds
-                {
+                if !corrected && tool_calls_so_far == 0 && promised_dispatch(&round_text) {
                     corrected = true;
                     emit(AgentEvent::FollowThroughCorrection);
                     let correction = Message::user(CORRECTION_PROMPT);
@@ -661,33 +654,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closes_without_tools_after_the_tool_budget() {
-        let mut turns: Vec<_> = (0..3)
+    async fn keeps_calling_tools_past_the_old_round_budget() {
+        let mut turns: Vec<_> = (0..6)
             .map(|n| {
                 tool_turn(
                     "",
                     &format!("call_{n}"),
                     "bot_ticket_list",
-                    json!({}),
+                    json!({"n": n}),
                 )
             })
             .collect();
         turns.push(reply("已查完，当前没有新工单。"));
         let model = Arc::new(ScriptedModel::new(turns));
-        let tools: Arc<dyn ToolExecutor> = Arc::new(ScriptedTools::echo());
-        let agent = Agent::new(
-            model.clone(),
-            tools,
-            AgentLimits {
-                max_rounds: 3,
-                ..Default::default()
-            },
-        );
+        let tools = Arc::new(ScriptedTools::echo());
+        let agent = Agent::with_defaults(model.clone(), tools.clone());
         let result = agent.run(user_turn(), None).await.unwrap();
-        assert_eq!(result.rounds, 4);
-        assert_eq!(result.tool_calls.len(), 3);
+        assert_eq!(result.rounds, 7);
+        assert_eq!(result.tool_calls.len(), 6);
+        assert_eq!(tools.calls.lock().unwrap().len(), 6);
         assert_eq!(result.reply, "已查完，当前没有新工单。");
-        assert!(model.requests()[3].tools.is_empty());
+        // 全程都带着工具继续跑，没有因为旧的四轮上限被迫收尾。
+        assert!(model.requests().iter().all(|request| !request.tools.is_empty()));
     }
 
     #[tokio::test]
@@ -708,10 +696,12 @@ mod tests {
     async fn closing_failure_keeps_the_tool_receipt_and_reports_a_fallback() {
         let model = Arc::new(ScriptedModel::new(vec![
             tool_turn("", "created", "bot_ticket_create", json!({})),
+            // 整轮只有无效工具调用：fresh_calls == 0 触发自我终止与只读收尾，
+            // 但脚本里没有收尾答复，走回执兜底。
+            tool_turn("", "bogus", "not_a_real_tool", json!({})),
         ]));
         let tools = Arc::new(ScriptedTools::new(|_, _, _| ToolOutcome::ok("{}").with_receipt("NIA-96 已建单")));
-        let result = Agent::new(model, tools, AgentLimits { max_rounds: 1, ..Default::default() })
-            .run(user_turn(), None).await.unwrap();
+        let result = Agent::with_defaults(model, tools).run(user_turn(), None).await.unwrap();
         assert!(result.fallback_reply);
         assert!(result.reply.contains("NIA-96 已建单"));
     }

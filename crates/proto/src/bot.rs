@@ -419,14 +419,13 @@ pub enum NativeProvider {
     Local,
 }
 
-fn default_native_rounds() -> u8 {
-    4
-}
-
 /// 驱动 Bot 主会话的运行时。缺省（`None`）走 `Harness`，旧 Bot 行为不变。
 ///
 /// `Harness` 复用本机安装的编码代理（精简模式由 `slim_claude` 控制）；
 /// `Native` 由引擎内的轻量 Agent Loop 直接调用模型 API。
+///
+/// 旧版本曾有 `maxRounds` 字段限制工具轮次；现已取消该上限，反序列化时
+/// 会忽略残留的 `maxRounds`，不影响旧配置解析。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FrontDeskRuntime {
@@ -443,8 +442,6 @@ pub enum FrontDeskRuntime {
         /// 凭据槽位的名字，不是密钥本身；密钥存在本机 0600 存储里。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         credential: Option<String>,
-        #[serde(default = "default_native_rounds")]
-        max_rounds: u8,
     },
 }
 
@@ -1998,7 +1995,6 @@ mod tests {
                 base_url: Some("https://example.test/v1".into()),
                 reasoning: Some(ReasoningLevel::Low),
                 credential: Some("frontdesk".into()),
-                max_rounds: 4,
             }),
             ..Default::default()
         };
@@ -2007,7 +2003,7 @@ mod tests {
         assert_eq!(value["frontdesk"]["provider"], "openAiCompat");
         assert_eq!(value["frontdesk"]["model"], "gpt-fast");
         assert_eq!(value["frontdesk"]["baseUrl"], "https://example.test/v1");
-        assert_eq!(value["frontdesk"]["maxRounds"], 4);
+        assert!(value["frontdesk"].get("maxRounds").is_none());
         let back: BotRuntime = serde_json::from_value(value).unwrap();
         assert_eq!(back, runtime);
         assert!(back.frontdesk.as_ref().unwrap().is_native());
@@ -2017,17 +2013,25 @@ mod tests {
     }
 
     #[test]
-    fn native_frontdesk_defaults_max_rounds_to_four() {
-        let runtime: FrontDeskRuntime =
-            serde_json::from_str("{\"kind\":\"native\",\"provider\":\"anthropic\",\"model\":\"claude-fast\"}")
-                .unwrap();
-        match runtime {
-            FrontDeskRuntime::Native { max_rounds, base_url, .. } => {
-                assert_eq!(max_rounds, 4);
+    fn legacy_native_frontdesk_with_max_rounds_still_parses() {
+        let runtime: FrontDeskRuntime = serde_json::from_str(
+            "{\"kind\":\"native\",\"provider\":\"anthropic\",\"model\":\"claude-fast\",\"maxRounds\":4}",
+        )
+        .unwrap();
+        match &runtime {
+            FrontDeskRuntime::Native { model, base_url, .. } => {
+                assert_eq!(model, "claude-fast");
                 assert!(base_url.is_none());
             }
             _ => panic!("expected native"),
         }
+        let value = serde_json::to_value(&runtime).unwrap();
+        assert!(value.get("maxRounds").is_none());
+
+        let bare: FrontDeskRuntime =
+            serde_json::from_str("{\"kind\":\"native\",\"provider\":\"anthropic\",\"model\":\"claude-fast\"}")
+                .unwrap();
+        assert_eq!(bare, runtime);
     }
 
     #[test]

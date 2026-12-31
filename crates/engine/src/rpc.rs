@@ -6697,17 +6697,10 @@ impl RpcService for EngineRpc {
                     }
                     None => requested_model,
                 };
-                let (previous_rounds, previous_reasoning) = match bot.policy.runtime.frontdesk.as_ref() {
-                    Some(nia_proto::bot::FrontDeskRuntime::Native { max_rounds, reasoning, .. }) => {
-                        (*max_rounds, reasoning.clone())
-                    }
-                    _ => (4, None),
+                let previous_reasoning = match bot.policy.runtime.frontdesk.as_ref() {
+                    Some(nia_proto::bot::FrontDeskRuntime::Native { reasoning, .. }) => reasoning.clone(),
+                    _ => None,
                 };
-                let max_rounds = params
-                    .get("maxRounds")
-                    .and_then(serde_json::Value::as_u64)
-                    .map(|rounds| rounds.clamp(1, 8) as u8)
-                    .unwrap_or(previous_rounds.clamp(1, 8));
                 let credential = match candidate.credential.as_deref() {
                     Some(secret) => {
                         let slot = candidate.credential_slot();
@@ -6723,7 +6716,6 @@ impl RpcService for EngineRpc {
                     base_url: candidate.base_url.clone(),
                     reasoning: previous_reasoning,
                     credential,
-                    max_rounds,
                 });
                 bot.updated_at = chrono::Utc::now();
                 host.store()

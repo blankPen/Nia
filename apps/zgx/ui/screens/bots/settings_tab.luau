@@ -100,7 +100,6 @@ local native_provider = ui.state("bots_tab_native_provider", "anthropic")
 local native_model = ui.state("bots_tab_native_model", "")
 local native_base_url = ui.state("bots_tab_native_base_url", "")
 local native_credential = ui.state("bots_tab_native_credential", "")
-local native_rounds = ui.state("bots_tab_native_rounds", 4)
 local native_reasoning = ui.state("bots_tab_native_reasoning", "default")
 local native_secret = ui.state("bots_tab_native_secret", "")
 local native_busy = ui.state("bots_tab_native_busy", false)
@@ -177,14 +176,6 @@ local function access_options(): { { value: string, label: string } }
 	local out = {}
 	for _, option in ACCESS do
 		table.insert(out, { value = option.value, label = ui.t(option.label):get() })
-	end
-	return out
-end
-
-local function counted(from: number, to: number): { { value: any, label: string } }
-	local out = {}
-	for n = from, to do
-		table.insert(out, { value = n, label = tostring(n) })
 	end
 	return out
 end
@@ -348,7 +339,6 @@ function M.load(bot_id: string)
 				native_model:set(fd.model or "")
 				native_base_url:set(fd.baseUrl or "")
 				native_credential:set(fd.credential or "")
-				native_rounds:set(fd.maxRounds or 4)
 				native_reasoning:set(fd.reasoning or "default")
 			else
 				frontdesk_mode:set("harness")
@@ -356,7 +346,6 @@ function M.load(bot_id: string)
 				native_model:set("")
 				native_base_url:set("")
 				native_credential:set("")
-				native_rounds:set(4)
 				native_reasoning:set("default")
 			end
 		end)
@@ -1599,7 +1588,6 @@ local function apply_native_runtime(fd: any)
 	native_model:set(fd.model or "")
 	native_base_url:set(fd.baseUrl or "")
 	native_credential:set(fd.credential or "")
-	native_rounds:set(fd.maxRounds or 4)
 	native_reasoning:set(fd.reasoning or "default")
 end
 
@@ -1669,7 +1657,6 @@ local function save_native()
 		kind = "native",
 		provider = native_provider:peek(),
 		model = model,
-		maxRounds = native_rounds:get(),
 	}
 	if base_url ~= "" then
 		fd.baseUrl = base_url
@@ -1931,15 +1918,6 @@ local function frontdesk_dialog_view(): Node
 							value = native_reasoning,
 							options = reasoning_options(),
 							label = ui.t("bots.settings.effort"):get(),
-							w_full = true,
-						},
-					},
-					ui.column {
-						w = 150,
-						ds.Select {
-							value = native_rounds,
-							options = counted(1, 8),
-							label = ui.t("bots.settings.frontdesk_max_rounds"):get(),
 							w_full = true,
 						},
 					},
