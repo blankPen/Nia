@@ -4225,10 +4225,14 @@ fn split_quotes(words: &str) -> (String, Vec<(String, String)>) {
 /// under `quoted:` and `comment:`.
 const MARKS_HEADER: &str = "Comments on passages of this conversation:";
 
-/// A mark on a passage of the conversation, as it was sent to the agent.
+/// A mark on a passage of the conversation, a file or a terminal, as it was
+/// sent to the agent. `who` is who said the passage, or for a file/terminal
+/// mark the source's label (`path:lines`, `terminal:<id> · <title>`), with
+/// `kind` saying which ("file"/"terminal"; empty for the conversation).
 #[derive(Clone, Debug, PartialEq)]
 struct Mark {
     who: String,
+    kind: String,
     from: String,
     msg: String,
     text: String,
@@ -4261,6 +4265,7 @@ fn parse_mark(bullet: &str) -> Option<Mark> {
     }
     let mut lines = bullet.lines();
     let who = lines.next()?.strip_prefix("who: ")?.to_owned();
+    let mut kind = String::new();
     let mut from = String::new();
     let mut msg = String::new();
     let mut text: Vec<String> = Vec::new();
@@ -4270,6 +4275,10 @@ fn parse_mark(bullet: &str) -> Option<Mark> {
     let mut saw_comment = false;
     for line in lines {
         if part == Part::Head {
+            if let Some(v) = line.strip_prefix("kind: ") {
+                kind = v.to_owned();
+                continue;
+            }
             if let Some(v) = line.strip_prefix("at: ") {
                 from = v.to_owned();
                 continue;
@@ -4309,7 +4318,10 @@ fn parse_mark(bullet: &str) -> Option<Mark> {
     if who.is_empty() || !saw_quoted || !saw_comment || text.is_empty() || comment.is_empty() {
         return None;
     }
-    Some(Mark { who, from, msg, text: text.join("\n"), comment: comment.join("\n") })
+    if !kind.is_empty() && kind != "file" && kind != "terminal" {
+        return None;
+    }
+    Some(Mark { who, kind, from, msg, text: text.join("\n"), comment: comment.join("\n") })
 }
 
 /// A mark's card fields, as ds/mark_card.luau reads them.
@@ -4322,6 +4334,7 @@ fn marks_value(marks: &[Mark]) -> Value {
                     ("text", Value::from(m.text.as_str())),
                     ("comment", Value::from(m.comment.as_str())),
                     ("who", Value::from(m.who.as_str())),
+                    ("kind", Value::from(m.kind.as_str())),
                     ("from", Value::from(m.from.as_str())),
                     ("msg", Value::from(m.msg.as_str())),
                 ])
@@ -8579,7 +8592,23 @@ mod tests {
         assert!(matches!(marks[0].field("text"), Some(Value::Str(s)) if s.as_ref() == "Layout dominates on both machines,\nso that is where the work goes."));
         assert!(matches!(marks[0].field("comment"), Some(Value::Str(s)) if s.as_ref() == "Why is this first?\n- and what about paint?"));
         assert!(matches!(marks[0].field("who"), Some(Value::Str(s)) if s.as_ref() == "Opus"));
+        assert!(matches!(marks[0].field("kind"), Some(Value::Str(s)) if s.is_empty()));
         assert!(matches!(marks[0].field("msg"), Some(Value::Str(s)) if s.as_ref() == "a1"));
+        // A mark on a file or a terminal's output (ds/marks.luau `make`)
+        // carries its kind and its source as `who`, as its own row too.
+        let file = "Comments on passages of this conversation:\n- who: code.luau:2-3\n  kind: file\n  quoted:\n    local x = f()\n  comment:\n    Why a helper?\n";
+        let entry = json!({ "id": "m2", "role": "user", "createdAt": 1_788_900_000_000_i64,
+            "parts": [{ "id": "t", "kind": "text", "text": file }] });
+        let row = message(&entry, None).expect("a file mark shows");
+        assert!(matches!(row.field("role"), Some(Value::Str(s)) if s.as_ref() == "mark"));
+        let Some(Value::List(marks)) = row.field("marks") else { panic!("no marks") };
+        assert!(matches!(marks[0].field("kind"), Some(Value::Str(s)) if s.as_ref() == "file"));
+        assert!(matches!(marks[0].field("who"), Some(Value::Str(s)) if s.as_ref() == "code.luau:2-3"));
+        assert!(matches!(marks[0].field("text"), Some(Value::Str(s)) if s.as_ref() == "local x = f()"));
+        assert!(matches!(marks[0].field("comment"), Some(Value::Str(s)) if s.as_ref() == "Why a helper?"));
+        // An unknown kind is not a mark.
+        let bad = "Comments on passages of this conversation:\n- who: x\n  kind: chat\n  quoted:\n    a\n  comment:\n    b\n";
+        assert_eq!(split_marks(bad).0, bad);
         // Words before a mark block are still the person's words.
         let (words, marks) = split_marks(&format!("look here\n\n{prompt}"));
         assert_eq!((words.as_str(), marks.len()), ("look here", 1));
