@@ -449,3 +449,120 @@ test("a new side chat's tab, not made yet, has only the tab's own menu", functio
 	app:command("tab_menu")
 	expect(tostring(app:state("test_menu_labels"))).to_be("")
 end)
+
+-- A lane's selection (NIA-98): as on the chat page, the bar offers Quote and
+-- Mark; Mark opens the comment bubble, and Send puts a mark chip on the
+-- draft that goes with its chat's next message (a subagent, read only, has
+-- none of its own: it goes on its parent's, where it was spawned).
+
+-- The chips on chat `key`'s draft, wherever the draft is kept (the window
+-- composer's, or kept for the chat while another is shown).
+local function cargo_of(app: any, key: string): { any }
+	if (app:state("chat.composer.here") or "") == key then
+		return app:state("chat.composer.cargo") or {}
+	end
+	local drafts = app:state("chat.composer.drafts") or {}
+	local d = drafts[key]
+	return if type(d) == "table" and type(d.cargo) == "table" then d.cargo else {}
+end
+
+local function select_lane(app: any, row: string, text: string)
+	app:set_state("test_lane_row", row)
+	app:set_state("test_lane_text", text)
+	app:set_state("test_lane_mode", "bar")
+	app:command("lane_select")
+	app:frames(30)
+end
+
+local function mark_in_lane(app: any, comment: string)
+	app:click("#transcript-mark")
+	app:frames(30)
+	expect(app:has("#mark-bubble")).to_be(true)
+	app:set_state("ds.mark.draft", comment)
+	app:frames(20)
+	app:click("#mark-send")
+	app:frames(40)
+	expect(app:has("#mark-bubble")).to_be(false)
+end
+
+test("lane mark: a side chat's selection offers Quote and Mark; its mark goes on its composer and with its message", function()
+	local app = open()
+	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:frames(30)
+	expect(app:tree()).to_contain("This is side-a")
+	select_lane(app, "side-a-m", "This is side-a")
+	expect(app:has("#transcript-quote")).to_be(true)
+	expect(app:has("#transcript-mark")).to_be(true)
+	expect(app:tree("#transcript-quote")).to_contain("Quote")
+	expect(app:tree("#transcript-mark")).to_contain("Mark")
+	mark_in_lane(app, "Where is the test for this?")
+	local cargo = cargo_of(app, "side-a")
+	expect(#cargo).to_be(1)
+	expect(cargo[1].kind).to_be("mark")
+	expect(cargo[1].mark.text).to_be("This is side-a")
+	expect(cargo[1].mark.comment).to_be("Where is the test for this?")
+	-- Sent with its next message: the mark's block after the words.
+	app:type('.side-chat-tab >> role:textbox', "please check")
+	app:key("Enter")
+	app:frames(40)
+	local said = calls(app)
+	expect(said).to_contain("send:side-a:please check")
+	expect(said).to_contain("Where is the test for this?")
+	expect(said).to_contain("This is side-a")
+	expect(#cargo_of(app, "side-a")).to_be(0)
+end)
+
+test("lane mark: a side chat's selection Quote puts the passage on its composer", function()
+	local app = open()
+	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:frames(30)
+	select_lane(app, "side-a-m", "This is side-a")
+	app:click("#transcript-quote")
+	app:frames(30)
+	local cargo = cargo_of(app, "side-a")
+	expect(#cargo).to_be(1)
+	expect(cargo[1].kind).to_be("annotation")
+	expect(cargo[1].quote).to_be("This is side-a")
+end)
+
+test("lane mark: a worker tab's selection offers Quote and Mark; its mark goes on its composer", function()
+	local app = open()
+	app:command("open_worker")
+	app:frames(40)
+	expect(calls(app)).to_contain("watch:side-a")
+	expect(app:tree()).to_contain("This is side-a")
+	expect(app:has(".side-chat-tab")).to_be(true)
+	select_lane(app, "side-a-m", "This is side-a")
+	expect(app:has("#transcript-quote")).to_be(true)
+	expect(app:has("#transcript-mark")).to_be(true)
+	mark_in_lane(app, "Does this cover the worker?")
+	local cargo = cargo_of(app, "side-a")
+	expect(#cargo).to_be(1)
+	expect(cargo[1].kind).to_be("mark")
+	expect(cargo[1].mark.comment).to_be("Does this cover the worker?")
+	app:type('.side-chat-tab >> role:textbox', "worker follow-up")
+	app:key("Enter")
+	app:frames(40)
+	expect(calls(app)).to_contain("send:side-a:worker follow-up")
+	expect(calls(app)).to_contain("Does this cover the worker?")
+	expect(#cargo_of(app, "side-a")).to_be(0)
+end)
+
+test("lane mark: a subagent's selection offers Quote and Mark; its mark goes on its parent's composer", function()
+	local app = open()
+	app:click('#session-lanes >> role:button "Open subagent scan the repo"')
+	app:frames(30)
+	expect(app:has(".subagent-tab")).to_be(true)
+	expect(app:tree()).to_contain("This is chat-1--sub--1")
+	select_lane(app, "chat-1--sub--1-m", "This is chat-1--sub--1")
+	expect(app:has("#transcript-quote")).to_be(true)
+	expect(app:has("#transcript-mark")).to_be(true)
+	mark_in_lane(app, "Is this still running?")
+	local cargo = cargo_of(app, "chat-1")
+	expect(#cargo).to_be(1)
+	expect(cargo[1].kind).to_be("mark")
+	expect(cargo[1].mark.text).to_be("This is chat-1--sub--1")
+	expect(cargo[1].mark.comment).to_be("Is this still running?")
+	-- Nothing lands on the subagent's own id (it has no draft).
+	expect(#cargo_of(app, "chat-1--sub--1")).to_be(0)
+end)
