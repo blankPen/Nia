@@ -3779,6 +3779,7 @@ dependencies = [
  "flate2",
  "futures",
  "gethostname",
+ "hmac",
  "http-body-util",
  "hyper",
  "ignore",

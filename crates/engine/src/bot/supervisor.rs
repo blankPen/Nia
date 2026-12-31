@@ -75,6 +75,7 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
     super::reconcile::reconcile(&deps);
     restore_watchers(&deps);
     super::tasks::restore_watchers(&deps);
+    super::scheduled::restore_watchers(&deps);
     ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
     scheduler::dispatch_queued(&deps).await;
     super::reporter::flush_task_notices(&deps).await;
@@ -115,6 +116,7 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
                 scheduler::dispatch_queued(&deps).await;
                 monitor_workers(&deps, &mut nudged_at).await;
                 super::heartbeat::maybe_run(&deps).await;
+                super::scheduled::tick(&deps).await;
                 ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
                 super::verified::flush_notices(&deps).await;
                 super::reporter::flush_task_notices(&deps).await;

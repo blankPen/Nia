@@ -88,6 +88,8 @@ pub(super) fn prepare(conn: &Connection) -> Result<()> {
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     transaction.commit()?;
+    // Additive tables (scheduled tasks) are created on every open.
+    super::scheduled::prepare(conn)?;
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
     Ok(())
 }

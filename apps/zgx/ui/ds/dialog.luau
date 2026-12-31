@@ -55,6 +55,13 @@ export type DialogProps = {
 	-- Its width, where a size's own doesn't fit (a list made wider than a
 	-- line's measure).
 	w: number?,
+	-- How tall what's between the words and the buttons may stand at most,
+	-- whatever the window leaves; past that it scrolls. (Titles, bodies and
+	-- feet keep their own height.)
+	max_h: number?,
+	-- Where the scrolling content stands (points), for a caller that
+	-- wants to control or follow it.
+	scroll_offset: State<number>?,
 	confirm: Action?,
 	cancel: (string | Message | false)?,
 	-- A third way out, set apart at the foot's start ("Skip these updates").
@@ -279,8 +286,10 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 	end
 	local function content_height(): number?
 		local h = content_h:get()
-		-- (Unmeasured yet: as tall as it is.)
-		return if h > 0 then math.min(h, room()) else nil
+		-- (Unmeasured yet: as tall as it is. `max_h` caps the room it takes
+		-- even in a tall window, so a long form scrolls within it.)
+		local cap = if type(props.max_h) == "number" then props.max_h else math.huge
+		return if h > 0 then math.min(h, room(), cap) else nil
 	end
 	return ui.column(panel {
 		w_full = true,
@@ -324,6 +333,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 				-- (As tall as what's in it, up to what the window leaves once
 				-- its words, its buttons and its margins are placed.)
 				h = content_height,
+				offset = props.scroll_offset,
 				m = ui.raw(-RING, "a focus ring's reach, given back"),
 				fade = { 12, 12 },
 				fade_overflow = true,

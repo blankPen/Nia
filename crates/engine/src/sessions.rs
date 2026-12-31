@@ -1606,6 +1606,16 @@ impl SessionsEngine {
     /// Subscribe to a chat's live event stream: returns the journal replay after
     /// `after_seq` plus a live receiver. Subscribe-then-replay ordering means overlap
     /// (dedupe by seq) rather than gaps.
+    /// The last journal sequence number issued for a chat (0 when empty).
+    pub fn latest_event_seq(&self, chat_id: &str) -> Result<u64, EngineError> {
+        Ok(self
+            .inner
+            .journal
+            .last_event(chat_id)?
+            .map(|(seq, _)| seq)
+            .unwrap_or(0))
+    }
+
     pub fn subscribe(
         &self,
         chat_id: &str,
