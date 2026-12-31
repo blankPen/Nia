@@ -1115,16 +1115,21 @@ impl NativeFrontDesk {
         let skills = nia_bot::skills::discover(&files);
         let invoked = nia_bot::skills::parse_invocation(&input.user_text, &skills);
         let model_user_text = match &invoked {
-            Some(skill) => match skill.read_body() {
-                Ok(body) => format!(
-                    "{}\n\n<invoked_skill name=\"{}\">\n用户本轮显式调用了 /{}。不要复述这段说明，直接按下面这个 skill 的要求执行：\n\n{}\n</invoked_skill>",
-                    input.user_text, skill.name, skill.name, body
-                ),
-                Err(error) => format!(
-                    "{}\n\n<invoked_skill name=\"{}\">\n用户本轮显式调用了 /{}，但读取 skill 正文失败：{}\n</invoked_skill>",
-                    input.user_text, skill.name, skill.name, error
-                ),
-            },
+            // 桌面端点选时原话是 `[/bro](nia-invoke:…)` 链接，给模型看的是
+            // 还原后的 `/bro`；`ctx.user_text` 仍保留原始原话。
+            Some(skill) => {
+                let shown = nia_proto::invocation::invocation_prompt(&input.user_text);
+                match skill.read_body() {
+                    Ok(body) => format!(
+                        "{}\n\n<invoked_skill name=\"{}\">\n用户本轮显式调用了 /{}。不要复述这段说明，直接按下面这个 skill 的要求执行：\n\n{}\n</invoked_skill>",
+                        shown, skill.name, skill.name, body
+                    ),
+                    Err(error) => format!(
+                        "{}\n\n<invoked_skill name=\"{}\">\n用户本轮显式调用了 /{}，但读取 skill 正文失败：{}\n</invoked_skill>",
+                        shown, skill.name, skill.name, error
+                    ),
+                }
+            }
             None => input.user_text.clone(),
         };
         let anchors = extract_anchors(&full_history);

@@ -2666,6 +2666,29 @@ async fn own_skills_are_listed_read_and_slash_invocation_injects_the_body() {
     assert!(user_text.contains("<invoked_skill name=\"bro\">"), "{user_text}");
     assert!(user_text.contains("Restate your last message simply."), "{user_text}");
     assert!(user_text.contains("/bro 换个说法"), "{user_text}");
+
+    // 4) 桌面端从 `/` 菜单点选 skill 时，本轮原话是规范调用链接而不是
+    //    裸 `/bro`：同样算显式调用，正文照常注入，模型再读也幂等返回。
+    let picked = nia_proto::invocation::Invocation::Command { name: "bro".into() }.link();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c4", BOT_SKILL_READ, json!({"name": "bro"})),
+        reply("我简单说：刚才那步失败了，重试一次就好。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model.clone(),
+            NativeTurnInput::user("turn_s4", "msg_s4", picked.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("Restate your last message simply."));
+    let user_text = model.requests()[0].messages.last().unwrap().text();
+    assert!(user_text.contains("<invoked_skill name=\"bro\">"), "{user_text}");
+    assert!(user_text.contains("/bro"), "{user_text}");
+    assert!(!user_text.contains("nia-invoke:"), "composer link is shown as /bro: {user_text}");
 }
 
 #[tokio::test]
