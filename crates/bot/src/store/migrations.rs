@@ -88,8 +88,10 @@ pub(super) fn prepare(conn: &Connection) -> Result<()> {
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     transaction.commit()?;
-    // Additive tables (scheduled tasks, verified retry bookkeeping) are
-    // created on every open.
+    // Additive columns and tables (scheduled tasks, verified retry
+    // bookkeeping) are applied on every open: an already-current ledger
+    // still lacks columns added since its last migration.
+    super::ensure_additive_columns(conn)?;
     super::scheduled::prepare(conn)?;
     super::prepare_verify_retries(conn)?;
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
@@ -194,6 +196,47 @@ mod tests {
         upgraded.upsert_bot(&bot("bot_1", "Desk")).unwrap();
         assert_eq!(upgraded.create_ticket(&ticket("new")).unwrap().number, 96);
         assert_eq!(upgraded.suggestions("bot_1").unwrap()[0].status, "expired");
+    }
+
+    #[test]
+    fn current_version_ledger_picks_up_additive_changes_on_open() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("bots.sqlite3");
+        drop(BotStore::open(&path).unwrap());
+        let raw = Connection::open(&path).unwrap();
+        let version: u32 = raw
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        raw.execute_batch(
+            "ALTER TABLE bot_outbox DROP COLUMN activity_trace;
+             ALTER TABLE bot_outbox DROP COLUMN activity_ticket;
+             ALTER TABLE bots DROP COLUMN auto_merge_pr;
+             DROP TABLE bot_merge_reviews;",
+        )
+        .unwrap();
+        let missing: i64 = raw
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'bot_merge_reviews'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(missing, 0);
+        drop(raw);
+        let reopened = BotStore::open(&path).unwrap();
+        assert!(reopened.due_outbox(chrono::Utc::now(), 10).unwrap().is_empty());
+        assert!(reopened.bots().unwrap().is_empty());
+        let restored: i64 = reopened
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE name = 'bot_merge_reviews'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(restored, 1);
     }
 
     #[test]

@@ -187,6 +187,26 @@ local function Session(id: Id?): Node
 		local panel: any = boundary.load("@app/screens/panel")
 		local id = which()
 		local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
+		-- A file on the chat's own (another) device: an upload attachment is
+		-- read from there and kept here, then opened here; anything else, or
+		-- one that can't be read, says it is on another device.
+		local function elsewhere(path: string, on_local: (string) -> ())
+			local function unavailable()
+				ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
+			end
+			if not (files.attachment and s) then
+				unavailable()
+				return
+			end
+			files.attachment({ chat = s.id, device = s.device }, path):after(function(got: any)
+				local src = if type(got) == "table" and type(got.src) == "string" and got.src ~= "" then got.src else nil
+				if src then
+					on_local(src)
+				else
+					unavailable()
+				end
+			end, unavailable)
+		end
 		local function opened(path: string)
 			local name = string.match(path, "([^/]+)/?$") or path
 			local html = FileLinks.is_html(path)
@@ -195,7 +215,11 @@ local function Session(id: Id?): Node
 				-- the system's own app on this Mac; another device's, or one
 				-- that can't be, says so.)
 				if not (here and s) then
-					ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
+					elsewhere(path, function(src)
+						files.open_path({ chat = s.id, device = sessions.now:peek().here }, src):after(function() end, function()
+							ds.toast.show { title = ui.t("files.workspace.not_opened", { name = name }), tone = "danger" }
+						end)
+					end)
 					return
 				end
 				local opening = if r.outside
@@ -207,7 +231,14 @@ local function Session(id: Id?): Node
 				return
 			end
 			if r.outside and not here then
-				ds.toast.show { title = ui.t("ds.links.file_elsewhere"), tone = "warning" }
+				elsewhere(path, function(src)
+					if panel and id then
+						local open = panel.open_link or panel.open_file
+						if open then
+							open(id, src, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line }, true)
+						end
+					end
+				end)
 				return
 			end
 			if panel and id then

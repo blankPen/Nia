@@ -5031,8 +5031,14 @@ fn prepare_legacy_schema(conn: &Connection) -> Result<()> {
             created_at TEXT NOT NULL
         );",
     )?;
-    // A ledger opened before the result columns existed still opens: add the
-    // columns it is missing so reads never trip over an absent column.
+    Ok(())
+}
+
+/// A ledger created before these columns existed still opens: add the
+/// columns it is missing so reads never trip over an absent column. Runs on
+/// every open, not only when the schema version changes — additive columns
+/// do not bump `SCHEMA_VERSION`.
+pub(super) fn ensure_additive_columns(conn: &Connection) -> Result<()> {
     ensure_ticket_result_columns(conn)?;
     ensure_ticket_need_columns(conn)?;
     ensure_ticket_branch_slug_column(conn)?;

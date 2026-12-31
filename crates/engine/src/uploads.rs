@@ -559,20 +559,23 @@ fn is_windows_device_name(name: &std::ffi::OsStr) -> bool {
 }
 
 /// One chunk of an image an agent's reply names in Markdown (`![alt](path)`),
-/// read from strictly inside `root`, the chat's working folder as configured
-/// (the RPC layer resolves it and refuses home and anything above it), with
-/// no link on the way ([`jail_without_links`]). Only a PNG, JPEG, WebP, or
-/// GIF by its extension AND its first bytes, of at most
-/// [`nia_proto::IMAGE_MAX_BYTES`]: not the uploads dir, not another chat's
-/// folder, not any other file type.
+/// read from strictly inside `root` (the chat's working folder as configured;
+/// the RPC layer resolves it and refuses home and anything above it) or inside
+/// `uploads` (Nia's own uploads folder, where agents put screenshots they want
+/// to show), with no link on the way ([`jail_without_links`]). Only a PNG,
+/// JPEG, WebP, or GIF by its extension AND its first bytes, of at most
+/// [`nia_proto::IMAGE_MAX_BYTES`]: not another chat's folder, not any other
+/// file type.
 pub fn read_chat_image_chunk(
     path: &str,
     offset: u64,
     root: &Path,
+    uploads: Option<&Path>,
 ) -> Result<AttachmentChunk, EngineError> {
     use std::io::{Read, Seek};
     let refused = |why: &str| EngineError::Other(why.into());
     let resolved = jail_without_links(path, root)
+        .or_else(|| uploads.and_then(|dir| jail_without_links(path, dir)))
         .ok_or_else(|| refused("Image is outside the chat's folder, or behind a link"))?;
     let meta = std::fs::metadata(&resolved)?;
     if !meta.is_file() {
@@ -1098,7 +1101,7 @@ mod tests {
         std::fs::create_dir(folder.path().join("shots")).unwrap();
         let inside = folder.path().join("shots").join("before.png");
         std::fs::write(&inside, &png).unwrap();
-        let chunk = read_chat_image_chunk(inside.to_str().unwrap(), 0, folder.path()).unwrap();
+        let chunk = read_chat_image_chunk(inside.to_str().unwrap(), 0, folder.path(), None).unwrap();
         assert_eq!(BASE64.decode(&chunk.data).unwrap(), png);
         assert!(chunk.done && chunk.mime_type == "image/png" && chunk.name == "before.png");
 
@@ -1110,7 +1113,7 @@ mod tests {
         let (mut offset, mut read) = (0, Vec::new());
         loop {
             let chunk =
-                read_chat_image_chunk(long_path.to_str().unwrap(), offset, folder.path()).unwrap();
+                read_chat_image_chunk(long_path.to_str().unwrap(), offset, folder.path(), None).unwrap();
             read.extend(BASE64.decode(&chunk.data).unwrap());
             if chunk.done {
                 break;
@@ -1188,7 +1191,7 @@ mod tests {
             }
         }
         for (path, why) in refused {
-            let error = read_chat_image_chunk(&path.to_string_lossy(), 0, folder.path())
+            let error = read_chat_image_chunk(&path.to_string_lossy(), 0, folder.path(), None)
                 .expect_err(&format!("read {path:?}"))
                 .to_string();
             assert!(error.contains(why), "{path:?}: {error}");
@@ -1208,10 +1211,33 @@ mod tests {
                 (via.as_path(), via.join("shots").join("before.png")),
                 (via.as_path(), real.clone()),
             ] {
-                let chunk = read_chat_image_chunk(path.to_str().unwrap(), 0, root)
+                let chunk = read_chat_image_chunk(path.to_str().unwrap(), 0, root, None)
                     .unwrap_or_else(|e| panic!("{path:?} in {root:?}: {e}"));
                 assert_eq!(BASE64.decode(&chunk.data).unwrap(), png);
             }
+        }
+
+        // Nia's uploads folder is a second, equally strict source: a bot or
+        // agent that published a screenshot there can show it in a reply.
+        let uploads = tempfile::tempdir().unwrap();
+        let uploaded = uploads.path().join("abc-image.png");
+        std::fs::write(&uploaded, &png).unwrap();
+        std::fs::write(uploads.path().join("notes.txt"), b"secret").unwrap();
+        let chunk =
+            read_chat_image_chunk(uploaded.to_str().unwrap(), 0, folder.path(), Some(uploads.path()))
+                .unwrap();
+        assert_eq!(BASE64.decode(&chunk.data).unwrap(), png);
+        for path in [uploads.path().join("notes.txt"), elsewhere.path().join("x.png")] {
+            assert!(
+                read_chat_image_chunk(
+                    &path.to_string_lossy(),
+                    0,
+                    folder.path(),
+                    Some(uploads.path())
+                )
+                .is_err(),
+                "accepted {path:?}"
+            );
         }
     }
 
