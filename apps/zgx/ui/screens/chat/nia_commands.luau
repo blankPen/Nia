@@ -28,6 +28,8 @@ M.CATALOG = {
 	-- (#347's built-in precedence), and listed even before a chat.
 	{ name = "btw", detail = "Nia: ask a side question with this chat's context", chat = true, args = true, reserved = true },
 	{ name = "side", detail = "Nia: ask a side question (/btw's alias)", chat = true, args = true, reserved = true },
+	-- User-initiated error report: Nia's own, listed in or out of a chat.
+	{ name = "feedback", detail = "Nia: report a problem with recent logs (/feedback <description>)", chat = false, args = true, reserved = true },
 } :: { Command }
 
 -- The rows the `/` list ends with: Nia's commands, named clear of the
