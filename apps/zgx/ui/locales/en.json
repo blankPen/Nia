@@ -4480,7 +4480,6 @@
       "frontdesk_dialog_title": "Native frontdesk",
       "frontdesk_harness_saved": "Switched back to the CLI harness",
       "frontdesk_manual": "Manual configuration",
-      "frontdesk_max_rounds": "Max tool rounds",
       "frontdesk_model": "Model",
       "frontdesk_model_unavailable": "{model} (not in online catalog)",
       "frontdesk_model_stale": "Current model {model} is not in the online model catalog.",

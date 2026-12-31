@@ -59,7 +59,6 @@ pub struct NativeTurnInput {
     /// 只有带用户原话授权的轮次能开单/改单/取消/steer/answer。
     pub authorized: bool,
     pub user_text: String,
-    pub max_rounds: Option<u8>,
     /// 测试或外部调用额外提供的较早历史，拼在持久日志之后。
     pub extra_history: Vec<Message>,
     /// 群聊/共享场景：召回记忆时不带私人偏好。
@@ -82,7 +81,6 @@ impl NativeTurnInput {
             source: "chat".into(),
             authorized: true,
             user_text: user_text.into(),
-            max_rounds: None,
             extra_history: Vec::new(),
             shared: false,
             note: None,
@@ -98,7 +96,6 @@ impl NativeTurnInput {
             source: "notice".into(),
             authorized: false,
             user_text: text.into(),
-            max_rounds: None,
             extra_history: Vec::new(),
             shared: false,
             note: None,
@@ -1020,14 +1017,6 @@ impl NativeFrontDesk {
         }
     }
 
-    /// 默认的上下文预算；如果 Bot 配置了原生前台，沿用它的轮数上限。
-    pub fn max_rounds(&self) -> u8 {
-        match &self.bot.policy.runtime.frontdesk {
-            Some(FrontDeskRuntime::Native { max_rounds, .. }) => (*max_rounds).clamp(1, 8),
-            _ => 4,
-        }
-    }
-
     /// 本轮的动态尾注：任务板 + 按原话召回的记忆（带范围/共享过滤与预算）
     /// + 渠道可信头部。
     fn tail_and_recall(&self, input: &NativeTurnInput) -> (String, Vec<String>, u32) {
@@ -1163,7 +1152,6 @@ impl NativeFrontDesk {
             input: self.ask_user.clone().map(InputBridge::new),
         };
         let limits = AgentLimits {
-            max_rounds: input.max_rounds.unwrap_or_else(|| self.max_rounds()),
             // 前台开单要写 brief / request / doneMeans，2048 的输出上限会把
             // 长参数的 tool_use JSON 从中间截断（model protocol error:
             // input is not JSON: EOF）。给足余量；真被截断时 frontdesk 的
@@ -1751,7 +1739,6 @@ pub fn auto_configure_from_local(host: &BotHost, runtime: &mut nia_proto::bot::B
         base_url: candidate.base_url,
         reasoning: None,
         credential,
-        max_rounds: 4,
     });
     true
 }

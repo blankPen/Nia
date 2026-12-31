@@ -987,7 +987,6 @@ mod tests {
                         base_url: Some("https://gw.example/anthropic".into()),
                         reasoning: None,
                         credential: None,
-                        max_rounds: 4,
                     }),
                     ..Default::default()
                 },

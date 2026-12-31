@@ -337,7 +337,7 @@ pub mod methods {
     /// → `{candidates: [{id, source, label, provider, model, baseUrl,
     /// hasCredential, credentialHint}]}`，只回 hint 不回密钥。
     pub const DETECT_FRONTDESK_PROVIDERS: &str = "DetectFrontDeskProviders";
-    /// `{botId, candidateId, model?, maxRounds?}`：把检测到的候选（含凭据）
+    /// `{botId, candidateId, model?}`：把检测到的候选（含凭据）
     /// 应用到 Bot 的原生前台配置；凭据只写入本机 0600 槽位。
     pub const APPLY_FRONTDESK_PROVIDER: &str = "ApplyFrontDeskProvider";
     /// `{botId?, provider?, baseUrl?, credential?}`：查询原生前台当前配置对应

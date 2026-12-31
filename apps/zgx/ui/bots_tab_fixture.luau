@@ -167,7 +167,6 @@ bots.call = function(method: string, params: any?): any
 								kind = "native",
 								provider = "anthropic",
 								model = "claude-sonnet-4-5",
-								maxRounds = 4,
 							},
 						},
 					},
@@ -339,7 +338,6 @@ bots.call = function(method: string, params: any?): any
 			model = picked.model,
 			baseUrl = picked.baseUrl,
 			credential = "frontdesk-" .. string.gsub(picked.id, "^prov_", ""),
-			maxRounds = 4,
 		}
 		saved_native:set({ candidateId = picked.id, frontdesk = fd })
 		return {

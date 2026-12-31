@@ -1194,22 +1194,6 @@ async fn history_search_finds_earlier_turns_and_tickets() {
     assert!(output.contains("turns"), "{output}");
 }
 
-#[tokio::test]
-async fn max_rounds_comes_from_bot_runtime() {
-    let mut fx = fixture();
-    fx.bot.policy.runtime.frontdesk = Some(FrontDeskRuntime::Native {
-        provider: nia_proto::bot::NativeProvider::Anthropic,
-        model: "claude-fast".into(),
-        base_url: None,
-        reasoning: None,
-        credential: None,
-        max_rounds: 3,
-    });
-    let frontdesk = NativeFrontDesk::new(deps(&fx.core), fx.bot.clone());
-    assert_eq!(frontdesk.max_rounds(), 3);
-    let _ = &fx.frontdesk;
-}
-
 
 // ---------------------------------------------------------------------------
 // 真实会话接线：doc_host 收件队列 → 工厂 → 凭据/模型 → 原生前台 → 流式聊天文档
@@ -1282,7 +1266,6 @@ fn make_native_bot(
         base_url,
         reasoning: None,
         credential,
-        max_rounds: 4,
     });
     core.bot.store().upsert_bot(&bot).unwrap();
     let files = nia_bot::BotFiles::new(core.bot.folder(&bot.folder));
