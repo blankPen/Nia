@@ -900,9 +900,16 @@ impl Pending {
         let (words, quotes) = split_quotes(&words);
         let (words, picks) = split_annotations(&words);
         let (words, marks) = split_marks(&words);
-        // A mark is sent as a message of its own: it shows as its card, not
-        // as the person's bubble.
-        if !marks.is_empty() && words.trim().is_empty() && self.paths.is_empty() {
+        // Marks with nothing else said or carried: a row of their own, the
+        // cards under no bubble (a mark's message without words).
+        if !marks.is_empty()
+            && words.trim().is_empty()
+            && self.paths.is_empty()
+            && quotes.is_empty()
+            && picks.is_empty()
+            && comments.is_empty()
+            && chats.is_empty()
+        {
             return Value::record([
                 ("id", Value::from(self.id.as_str())),
                 ("role", Value::from("mark")),
@@ -913,7 +920,7 @@ impl Pending {
                 ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
             ]);
         }
-        Value::record([
+        let mut fields = vec![
             ("id", Value::from(self.id.as_str())),
             ("role", Value::from("user")),
             ("text", Value::from(words.as_str())),
@@ -926,7 +933,12 @@ impl Pending {
             ("here", Value::Bool(true)),
             ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
             ("copy", copy_value(&words)),
-        ])
+        ];
+        // (Its marks, shown as cards under it.)
+        if !marks.is_empty() {
+            fields.push(("marks", marks_value(&marks)));
+        }
+        Value::record(fields)
     }
 }
 
@@ -5582,9 +5594,16 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             // Always its time under it, as the shipping app's prompts carry
             // it (the strip shows on hover), and its words to copy.
             let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
-            // A mark's message is drawn as its card of its own (role "mark"):
-            // the passage quoted and the comment, never a user bubble.
-            if !marks.is_empty() && words.trim().is_empty() && paths.is_empty() {
+            // Marks with nothing else said or carried are drawn as their
+            // cards of their own (role "mark"), never a user bubble.
+            if !marks.is_empty()
+                && words.trim().is_empty()
+                && paths.is_empty()
+                && quotes.is_empty()
+                && picks.is_empty()
+                && comments.is_empty()
+                && chats.is_empty()
+            {
                 return Some(Value::record([
                     ("id", Value::from(id)),
                     ("role", Value::from("mark")),
@@ -5594,7 +5613,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                     ("copy", Value::Nil),
                 ]));
             }
-            Some(Value::record([
+            let mut fields = vec![
                 ("id", Value::from(id)),
                 ("role", Value::from("user")),
                 ("text", Value::from(words.as_str())),
@@ -5602,7 +5621,12 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
-            ]))
+            ];
+            // (Its marks, shown as cards under the message.)
+            if !marks.is_empty() {
+                fields.push(("marks", marks_value(&marks)));
+            }
+            Some(Value::record(fields))
         }
         "assistant" => {
             let streaming = entry["status"].as_str() == Some("streaming");
