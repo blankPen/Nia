@@ -6769,8 +6769,42 @@ impl RpcService for EngineRpc {
                     ));
                 }
                 if current.completion_policy == nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest {
+                    if current.status == status {
+                        return RpcReply::value(&serde_json::json!(current));
+                    }
+                    if status == nia_proto::bot::TicketStatus::Done {
+                        // 人工收口：本机（或经 relay 转发来的另一台设备上的）用户
+                        // 手动确认完成，保留现有 PR 证据并标记 manualConfirmation，
+                        // 不当作 CI 通过或已合并；worker 仍在执行时拒绝。
+                        if crate::bot::binder::worker_is_active(&deps, &current) {
+                            return Err(RpcError::Failed(
+                                "worker 仍在执行，不能直接把工单标为 done；等本轮结算或先停止 worker。"
+                                    .into(),
+                            ));
+                        }
+                        let delivery_pr = store
+                            .delivery_record(&ticket_id)
+                            .ok()
+                            .flatten()
+                            .and_then(|record| record.pull_request);
+                        let manual = nia_bot::completion::manual_verified_result(
+                            current.result.as_ref(),
+                            delivery_pr.as_deref(),
+                            current.worktree.as_ref(),
+                            None,
+                            nia_bot::completion::MANUAL_CONFIRMATION_FALLBACK,
+                        )
+                        .map_err(RpcError::Failed)?;
+                        let completed = store
+                            .complete_manual_verified(&current, &manual)
+                            .map_err(|error| RpcError::Failed(error.to_string()))?;
+                        deps.bot.notify();
+                        return RpcReply::value(&serde_json::json!(completed));
+                    }
                     if status != nia_proto::bot::TicketStatus::Cancelled {
-                        return Err(RpcError::Failed("Use Retry or Cancel; only verified delivery can close this ticket as done".into()));
+                        return Err(RpcError::Failed(
+                            "核验型工单只能由用户手动确认完成或取消，不能改回 todo".into(),
+                        ));
                     }
                     let ticket = crate::bot::service::cancel_current_ticket(&deps, &current, "owner")
                         .map_err(|error| RpcError::Failed(error.to_string()))?;

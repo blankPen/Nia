@@ -743,3 +743,167 @@ async fn a_verified_ticket_closes_by_hand_only_with_the_complete_user_words() {
     assert_eq!(closed.status, nia_proto::bot::TicketStatus::Done);
     assert!(closed.closed_at.is_some());
 }
+
+#[tokio::test]
+async fn a_verified_ticket_closes_by_hand_when_the_person_marks_it_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["add", "."][..],
+        &["commit", "-m", "first"][..],
+    ] {
+        if args[0] == "add" {
+            std::fs::write(repo.path().join("README.md"), "the repo\n").unwrap();
+        }
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .env("GIT_AUTHOR_NAME", "Nia")
+            .env("GIT_AUTHOR_EMAIL", "nia@example.com")
+            .env("GIT_COMMITTER_NAME", "Nia")
+            .env("GIT_COMMITTER_EMAIL", "nia@example.com")
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+    let core = open(dir.path());
+    core.workspace
+        .create_space(
+            "space-1",
+            &core.device_id,
+            repo.path().to_string_lossy().as_ref(),
+            Some("repo".into()),
+            true,
+        )
+        .unwrap();
+    let person = memory_client(core.rpc_service());
+    let bot: Value = person
+        .call(
+            "CreateBot",
+            json!({
+                "name": "Verifier",
+                "soul": "Delivers verified pull requests.",
+                "harness": "mock",
+                "policy": { "maxConcurrentTickets": 3 },
+                "projects": [{
+                    "spaceId": "space-1",
+                    "alias": "nia",
+                    "baseBranch": "main",
+                    "checkout": "worktree",
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    let id = bot["id"].as_str().unwrap().to_owned();
+    let home = bot["homeChatId"].as_str().expect("a main chat").to_owned();
+    let agent = memory_client(agent_service(core.rpc_service(), home));
+    let store = core.bot.store();
+    let mut bot = store.bot(&id).unwrap().unwrap();
+    bot.paused = true;
+    store.upsert_bot(&bot).unwrap();
+
+    // 没有 PR 证据的核验型工单不能被人工确认完成。
+    let bare: Value = person
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "没有 PR",
+                "request": "交付核验 PR",
+                "brief": "还没有交付。",
+                "doneMeans": "PR 已通过 CI。",
+                "project": "nia",
+                "completionPolicy": "verified-pull-request",
+            }),
+        )
+        .await
+        .unwrap();
+    let bare_id = bare["id"].as_str().expect("a ticket").to_owned();
+    let refused = person
+        .call(
+            "SetTicketStatus",
+            json!({ "ticketId": bare_id, "status": "done" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("PR"), "{refused}");
+
+    let ticket: Value = person
+        .call(
+            "CreateTicket",
+            json!({
+                "botId": id,
+                "title": "交付核验 PR",
+                "request": "交付一个已核验的 PR。",
+                "brief": "交付一个已核验的 PR。",
+                "doneMeans": "PR 已通过 CI。",
+                "project": "nia",
+                "completionPolicy": "verified-pull-request",
+            }),
+        )
+        .await
+        .unwrap();
+    let ticket_id = ticket["id"].as_str().expect("a ticket").to_owned();
+
+    // 旧引擎证据链丢了可核验 PR，工单卡在 waiting，但有 worker 留下的 PR。
+    let duration = std::time::Duration::from_secs(90);
+    bot.paused = false;
+    store.upsert_bot(&bot).unwrap();
+    let lease = store.claim_ticket(&ticket_id, "fixture", "engine", duration).unwrap().unwrap();
+    assert!(store.bind_dispatch_worker(&lease, "settled-worker", Some(&nia_proto::bot::WorktreeRef {
+        path: dir.path().join("settled").to_string_lossy().into_owned(),
+        branch: "nia/settled".into(),
+    }), duration).unwrap());
+    store.end_dispatch(&lease.attempt_key, nia_bot::DISPATCH_FINISHED).unwrap();
+    bot.paused = true;
+    store.upsert_bot(&bot).unwrap();
+    let running = store.ticket(&ticket_id).unwrap().unwrap();
+    let reported = store
+        .record_resident_worker_result(
+            &running,
+            &nia_proto::bot::TicketResult {
+                summary: "worker 交付了 PR".into(),
+                pull_request: Some("https://github.com/acme/nia/pull/12".into()),
+                ci_passed: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(store.record_verified_wait(&reported, "引擎未记录可核验 PR，等人确认", true).unwrap());
+
+    // 改回 todo 和 Bot 自己改状态都不允许。
+    let error = person
+        .call("SetTicketStatus", json!({ "ticketId": ticket_id, "status": "todo" }))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("手动确认完成或取消"), "{error}");
+    let error = agent
+        .call("SetTicketStatus", json!({ "ticketId": ticket_id, "status": "done" }))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("only a person"), "{error}");
+
+    // 用户手动切到 done：沿用现有 PR 证据，标记人工确认，不当作 CI 通过或已合并。
+    let done: Value = person
+        .call("SetTicketStatus", json!({ "ticketId": ticket_id, "status": "done" }))
+        .await
+        .unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["result"]["manualConfirmation"], true, "{done}");
+    assert_eq!(done["result"]["ciPassed"], false, "{done}");
+    assert_eq!(done["result"]["merged"], false, "{done}");
+    assert_eq!(done["result"]["userInstruction"], "用户手动确认完成", "{done}");
+    assert_eq!(done["result"]["pullRequest"], "https://github.com/acme/nia/pull/12", "{done}");
+    let closed = store.ticket(&ticket_id).unwrap().unwrap();
+    assert_eq!(closed.status, nia_proto::bot::TicketStatus::Done);
+    assert!(closed.closed_at.is_some());
+
+    // 已经 done 再点一次是幂等的，不会报错。
+    let again: Value = person
+        .call("SetTicketStatus", json!({ "ticketId": ticket_id, "status": "done" }))
+        .await
+        .unwrap();
+    assert_eq!(again["status"], "done", "{again}");
+}
