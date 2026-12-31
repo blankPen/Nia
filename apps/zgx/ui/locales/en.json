@@ -1257,6 +1257,22 @@
         "label": "Delegate in the background",
         "description": "Agents hand work to subagents on any provider or device, end their turn, and are woken with the results. Off, they wait for each one. Applies to each chat's next turn.",
         "terms": "subagents, orchestration, waiting, async"
+      },
+      "logs": {
+        "title": "Logs & Diagnostics",
+        "view": {
+          "label": "View logs",
+          "description": "Open the local log page in your browser to inspect activity, chats, Bot turns and errors with their full trace.",
+          "terms": "logs debug diagnose activity viewer trace",
+          "failed": "Couldn't open the log page"
+        },
+        "feedback": {
+          "label": "Automatically report error logs",
+          "on": "When something fails, Nia creates a feedback chat where the feedback skill submits a scrubbed report with your local gh CLI.",
+          "off": "When off, errors stay in the local log only.",
+          "not_configured": "Local gh CLI not found: errors are saved to the pending list. Install gh and run gh auth login, then retry.",
+          "terms": "feedback report error github issue bug report"
+        }
       }
     },
     "engine": {

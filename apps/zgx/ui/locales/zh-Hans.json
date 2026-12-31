@@ -1257,6 +1257,22 @@
         "label": "在后台委派",
         "description": "代理将工作交给任意提供方或设备上的子代理，结束自己的回合，并在有结果时被唤醒。关闭后，代理会逐个等待。对每个对话的下一回合生效。",
         "terms": "子代理, 编排, 等待, 异步"
+      },
+      "logs": {
+        "title": "日志与诊断",
+        "view": {
+          "label": "查看日志",
+          "description": "在浏览器中打开本地日志页面，查看操作、会话、BOT 与错误的完整链路。",
+          "terms": "日志 排查 诊断 调试 活动 记录 logs debug diagnose activity viewer",
+          "failed": "无法打开日志页面"
+        },
+        "feedback": {
+          "label": "自动反馈错误日志",
+          "on": "出错时自动创建一个反馈会话，由 feedback skill 调用本机 gh CLI 提交 GitHub Issue。",
+          "off": "关闭时错误只保留在本机日志中。",
+          "not_configured": "未找到本机 gh CLI：错误会保存在待上报列表，安装并运行 gh auth login 后可重试。",
+          "terms": "反馈 上报 错误 报告 github issue bug report feedback error"
+        }
       }
     },
     "engine": {
