@@ -499,172 +499,6 @@ ui.command {
 		route.open_session(id)
 	end,
 }
--- A Bot main chat whose engine appended an interactive question notice
--- (`bot_ask_question`): the `[提问]` status message carries the structured
--- AskQuestion JSON in a hidden marker, which the presentation layer turns
--- into a clickable card.
-local function open_bot_question(id: string, transcript: { any })
-	META[id] = { title = "Bot project", project = "atlas", model = "opus", effort = "high", access = "full", plan = false }
-	TRANSCRIPTS[id] = transcript
-	bots.now:set({
-		state = "ready",
-		bots = {
-			{ id = "bot-main", name = "Repo keeper", folder = "repo-keeper", harness = "claude-code", soulSummary = "Keeps the relay's tests green.", homeChatId = id, projectCount = 1, runningTickets = 0, todoTickets = 0, paused = false, avatar = "preset:orbit" },
-		},
-	})
-	bots.tickets_now:set({ state = "ready", tickets = {} })
-	local now = table.clone(sessions.now:peek() :: any)
-	local chats = table.clone(now.chats or {})
-	local found = false
-	for _, existing in chats do
-		if existing.id == id then
-			found = true
-		end
-	end
-	if not found then
-		table.insert(chats, { id = id, title = "Bot project", project = "atlas", device = "mac", updated = 0, created = 0, bot_id = "bot-main" })
-	end
-	now.chats = chats
-	sessions.now:set(now)
-	route.open_session(id)
-end
-
--- The exact notice the engine's AskQuestion::render_notice writes:
--- `[提问] {question}` / numbered options with effect / hints / marker.
-local function question_notice(id: string, header: string, question: string, options: { any }, multi: boolean, allow_custom: boolean): string
-	local payload = {
-		id = id,
-		header = header,
-		question = question,
-		options = options,
-		multiSelect = multi,
-		allowCustom = allow_custom,
-	}
-	local lines = { `[提问] {question}` }
-	for i, o in options do
-		local detail = if o.effect then ` — {o.effect}` elseif o.description then ` — {o.description}` else ""
-		table.insert(lines, `{i}. {o.label}{detail}`)
-	end
-	if multi then
-		table.insert(lines, "可多选")
-	end
-	if allow_custom then
-		table.insert(lines, "可选「其他」自定义回答")
-	end
-	table.insert(lines, `<!--nia-question:{ui.json.encode(payload)}-->`)
-	return table.concat(lines, "\n")
-end
-
-local MERGE_OPTIONS = {
-	{ id = "opt-1", label = "合并 PR", effect = "合并 PR #231 到 main" },
-	{ id = "opt-2", label = "先不合并", effect = "保持分支与 PR 不动" },
-}
-
-local MERGE_QUESTION = { header = "合并确认", question = "PR #231 检查全过，要合并吗？", options = MERGE_OPTIONS, multi = false, custom = true }
-
-ui.command {
-	id = "bot_question",
-	title = "Open a Bot main chat with a pending question card",
-	run = function()
-		local id = "bot-question-home"
-		open_bot_question(id, {
-			{ id = "bq-u1", role = "user", text = "看下 PR #231，没问题就合并。" },
-			{ id = "bq-a1", role = "assistant", text = "PR #231 检查全过，改动只碰了 relay 的测试。", model = "Opus" },
-			{
-				id = "bot-question-q-merge",
-				role = "assistant",
-				text = question_notice("q-merge", MERGE_QUESTION.header, MERGE_QUESTION.question, MERGE_QUESTION.options, false, true),
-				model = "Opus",
-			},
-		})
-	end,
-}
-
-ui.command {
-	id = "bot_question_multi",
-	title = "Open a Bot main chat with a multi-select question card",
-	run = function()
-		local id = "bot-question-multi-home"
-		open_bot_question(id, {
-			{ id = "bqm-u1", role = "user", text = "relay 这边顺手做点什么？" },
-			{
-				id = "bot-question-q-relay",
-				role = "assistant",
-				text = question_notice("q-relay", "收尾事项", "这次收尾要顺带做哪些？", {
-					{ id = "opt-1", label = "补单测", effect = "给 relay 补单测" },
-					{ id = "opt-2", label = "补文档", effect = "更新 relay/README.md" },
-					{ id = "opt-3", label = "修 lint", effect = "跑 lint 并修复" },
-				}, true, false),
-				model = "Opus",
-			},
-		})
-	end,
-}
-
-ui.command {
-	id = "bot_question_selected",
-	title = "Open a Bot main chat with an answered question card",
-	run = function()
-		local id = "bot-question-selected-home"
-		open_bot_question(id, {
-			{ id = "bqs-u1", role = "user", text = "看下 PR #231，没问题就合并。" },
-			{
-				id = "bot-question-s-merge",
-				role = "assistant",
-				text = question_notice("q-merge", MERGE_QUESTION.header, MERGE_QUESTION.question, MERGE_OPTIONS, false, true),
-				model = "Opus",
-			},
-			{ id = "bqs-answer", role = "user", text = "合并 PR" },
-			{ id = "bqs-a2", role = "assistant", text = "好的，已合并 PR #231。", model = "Opus" },
-		})
-	end,
-}
-
-ui.command {
-	id = "bot_question_typed",
-	title = "Open a Bot main chat where the person typed instead of picking",
-	run = function()
-		local id = "bot-question-typed-home"
-		open_bot_question(id, {
-			{ id = "bqt-u1", role = "user", text = "看下 PR #231，没问题就合并。" },
-			{
-				id = "bot-question-t-merge",
-				role = "assistant",
-				text = question_notice("q-merge", MERGE_QUESTION.header, MERGE_QUESTION.question, MERGE_OPTIONS, false, true),
-				model = "Opus",
-			},
-			{ id = "bqt-answer", role = "user", text = "先别动，我自己看看" },
-			{ id = "bqt-a2", role = "assistant", text = "好的，先不动。", model = "Opus" },
-		})
-	end,
-}
-
-ui.command {
-	id = "bot_question_superseded",
-	title = "Open a Bot main chat where a newer question replaced the old one",
-	run = function()
-		local id = "bot-question-superseded-home"
-		open_bot_question(id, {
-			{ id = "bqp-u1", role = "user", text = "收尾 PR #231。" },
-			{
-				id = "bot-question-p-old",
-				role = "assistant",
-				text = question_notice("q-old", "合并确认", "PR #231 检查全过，要合并吗？", MERGE_OPTIONS, false, true),
-				model = "Opus",
-			},
-			{
-				id = "bot-question-p-new",
-				role = "assistant",
-				text = question_notice("q-new", "发布确认", "合并之后要发布吗？", {
-					{ id = "opt-1", label = "发布补丁版", effect = "把版本号升一级并打 tag 发布" },
-					{ id = "opt-2", label = "暂不发布", effect = "只合并，不动发布流程" },
-				}, false, false),
-				model = "Opus",
-			},
-		})
-	end,
-}
-
 -- A failed frontdesk tool call (the quote check rejected it): the engine
 -- appended a visible error marker naming the action, the real reason and the
 -- next step, next to the Bot's own vague reply.
@@ -945,6 +779,8 @@ stub.deny = function(id: string, request: string)
 end
 stub.answer = function(id: string, request: string, answer: any)
 	note(`answer:{id}:{request}:{table.concat(answer.values or {}, "+")}`)
+	-- (The host resolves the input part, so the overlay closes.)
+	publish(id, { ask = ui.null })
 end
 -- A queued message sent on (steered in): noted; `steer_fails` makes the
 -- next one not go.
@@ -1627,6 +1463,57 @@ ui.command {
 						options = {
 							{ value = "unit", label = "Unit tests", detail = "The fast ones." },
 							{ value = "lint", label = "Lint", detail = "Formatting and warnings." },
+						},
+					},
+				},
+			})
+		end
+	end,
+}
+-- A question from the Bot in its own main chat: the Bot's `bot_ask_question`
+-- travels as the session's existing MessagePart::Input, so the same
+-- composer overlay renders it (no Bot-specific card).
+ui.command {
+	id = "bot_ask_question",
+	title = "The Bot asks a question in its main chat",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "bot-q1",
+					kind = "question",
+					question = {
+						header = "合并确认",
+						text = "PR #231 检查全过，要合并吗？",
+						options = {
+							{ value = "合并 PR", label = "合并 PR" },
+							{ value = "先不合并", label = "先不合并" },
+						},
+					},
+				},
+			})
+		end
+	end,
+}
+
+-- A Bot question where several options may be chosen (multiSelect = true).
+ui.command {
+	id = "bot_ask_question_multi",
+	title = "The Bot asks a multiple-choice question in its main chat",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "bot-q2",
+					kind = "question",
+					question = {
+						header = "发布范围",
+						text = "这次发布要带哪些改动？",
+						multi = true,
+						options = {
+							{ value = "合并 PR", label = "合并 PR" },
+							{ value = "更新文档", label = "更新文档" },
+							{ value = "先不合并", label = "先不合并" },
 						},
 					},
 				},

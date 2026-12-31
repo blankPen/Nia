@@ -3031,20 +3031,6 @@
         "done_detail": "已完成",
         "cancelled_detail": "已取消",
         "limited": "共 {total} 个 Issue，显示 {shown} 个"
-      },
-      "bot_question": {
-        "pending": "提问",
-        "selected": "已选",
-        "expired": "已失效",
-        "choose_one": "点选选项即作为回答发送",
-        "choose_many": "可多选",
-        "custom_placeholder": "其他…",
-        "send": "发送",
-        "submit": "提交",
-        "selected_summary": "已选：{answer}",
-        "custom_answer": "其他：{text}",
-        "expired_typed": "你已直接回复，此提问已失效。",
-        "expired_superseded": "已被新的提问取代。"
       }
     },
     "home": {

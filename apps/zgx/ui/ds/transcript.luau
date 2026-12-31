@@ -81,14 +81,11 @@ export type Message = {
 	-- strip; `props.tickets` draws it, so it scrolls with the conversation.)
 	-- ("ticket": a hidden issue receipt/status reminder from the engine,
 	-- drawn as its own marker, never as the person's bubble.)
-	-- ("question": a Bot's interactive question to the person, drawn as an
-	-- option card by `props.question_row`; `question` is its payload and
-	-- `answer` its derived terminal state, from chat/bot_messages.)
 	-- ("mark": a person's mark on a passage of the conversation: the
 	-- passage quoted and the comment they wrote about it, drawn as a card
 	-- of its own, never as their bubble. Sent to the agent at once; the
 	-- host splits it from the prompt it went as, src/chat.rs `split_marks`.)
-	role: "user" | "assistant" | "switch" | "wake" | "tickets" | "ticket" | "question" | "mark",
+	role: "user" | "assistant" | "switch" | "wake" | "tickets" | "ticket" | "mark",
 	text: string,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
@@ -137,11 +134,6 @@ export type Message = {
 	-- A ticket notice marker's ticket: which ticket and what happened
 	-- (`at`: when a heartbeat was triggered, for its quiet tip).
 	ticket: { kind: string, id: string, title: string, detail: string?, hint: string?, at: string? }?,
-	-- A Bot question's payload (AskQuestion, from the engine's `[提问]` notice).
-	question: { [string]: any }?,
-	-- Its derived state: `active`, `selected` (with `option_ids` / `custom`)
-	-- or `expired` (with `reason`), projected from the person's next message.
-	answer: { status: string, [string]: any }?,
 }
 
 export type Props = {
@@ -253,9 +245,6 @@ export type Props = {
 	-- What a synthetic `tickets` row draws (the Bot main chat's ticket strip,
 	-- the last row of its message list).
 	tickets: (() -> Node)?,
-	-- What a Bot main chat's `question` row draws (an interactive question
-	-- card, screens/chat/bot_question).
-	question_row: ((Message) -> Node)?,
 }
 export type Anchor = { id: string, dy: number }
 export type TranscriptFind = {
@@ -319,7 +308,6 @@ local ROW_ESTIMATE: any = {
 		wake = { height = 0 },
 		tickets = { height = 116 },
 		ticket = { height = 40 },
-		question = { height = 170 },
 		assistant = {
 			height = 40,
 			has = {
@@ -3101,14 +3089,6 @@ local function Transcript(props: Props): Node
 			end
 			return ui.column { w_full = true }
 		end
-		-- A Bot main chat's interactive question row: drawn by its card.
-		local function question_row(): Node
-			local draw = props.question_row
-			if draw then
-				return draw(m)
-			end
-			return ui.column { w_full = true }
-		end
 		-- The runway: the room under the newest prompt (and any provider-switch
 		-- seam directly above it) that lets the turn start at the view's top
 		-- while its reply is written under it. A prompt sent alone holds the
@@ -3284,7 +3264,6 @@ local function Transcript(props: Props): Node
 						waiting_line(state, nil, props.turn_state),
 					}
 					elseif m.role == "tickets" then tickets_row()
-					elseif m.role == "question" then question_row()
 					elseif m.role == "mark" then ui.column {
 						hook = "chat.message.mark",
 						class = "message message-mark",

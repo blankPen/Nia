@@ -3031,20 +3031,6 @@
         "done_detail": "Completed",
         "cancelled_detail": "Cancelled",
         "limited": "Showing {shown} of {total} issues"
-      },
-      "bot_question": {
-        "pending": "Question",
-        "selected": "Selected",
-        "expired": "Expired",
-        "choose_one": "Click an option to answer",
-        "choose_many": "Choose one or more",
-        "custom_placeholder": "Other…",
-        "send": "Send",
-        "submit": "Submit",
-        "selected_summary": "Answered: {answer}",
-        "custom_answer": "Other: {text}",
-        "expired_typed": "You replied directly — this question is closed.",
-        "expired_superseded": "Replaced by a newer question."
       }
     },
     "home": {
