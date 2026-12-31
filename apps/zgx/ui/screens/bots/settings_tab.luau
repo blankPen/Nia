@@ -1240,11 +1240,9 @@ local function channel_dialog(): Node
 	return ds.Dialog {
 		open = channel_editor,
 		title = ui.t("bots.settings.channel_dialog_title"):get(),
+		body = ui.t("bots.settings.channel_dialog_hint"):get(),
 		size = "md",
-		ui.column {
-			w_full = true,
-			gap = "$space.3",
-			ds.Text { ui.t("bots.settings.channel_dialog_hint"):get(), style = "caption", tone = "secondary" },
+		ds.Form {
 			ui.row {
 				w_full = true,
 				items = "center",
@@ -1276,9 +1274,8 @@ local function channel_dialog(): Node
 				end, style = "caption", tone = "secondary" },
 			},
 			-- (The connection first: what it is and whether it answers.)
-			ui.column {
-				w_full = true,
-				gap = "$space.2",
+			ds.FormSection {
+				gap = "$nia.space.snug",
 				ds.TextField { value = channel_conversation, label = ui.t("bots.settings.channel_conversation"):get(), placeholder = ui.t("bots.settings.channel_conversation_placeholder"):get(), w_full = true },
 				ds.TextField { value = channel_app_id, label = ui.t("bots.settings.channel_app_id"):get(), placeholder = "cli_xxx", w_full = true },
 				ds.TextField { value = channel_app_secret, label = ui.t("bots.settings.channel_app_secret"):get(), placeholder = function(): string
@@ -1313,9 +1310,8 @@ local function channel_dialog(): Node
 			},
 			ds.Divider {},
 			-- (Then where its messages go and what it sends back.)
-			ui.column {
-				w_full = true,
-				gap = "$space.2",
+			ds.FormSection {
+				gap = "$nia.space.snug",
 				ds.Select {
 					value = channel_mode,
 					options = {
@@ -1326,11 +1322,9 @@ local function channel_dialog(): Node
 					label = ui.t("bots.settings.channel_mode"):get(),
 					w_full = true,
 				},
-				ui.row {
-					w_full = true,
-					gap = "$space.2",
-					ds.TextField { value = channel_project, label = ui.t("bots.settings.channel_project"):get(), placeholder = ui.t("bots.settings.channel_project_placeholder"):get(), grow = 1, min_w = 0 },
-					ds.TextField { value = channel_branch, label = ui.t("bots.settings.channel_branch"):get(), placeholder = ui.t("bots.settings.channel_branch_placeholder"):get(), grow = 1, min_w = 0 },
+				ds.FormRow {
+					ds.TextField { value = channel_project, label = ui.t("bots.settings.channel_project"):get(), placeholder = ui.t("bots.settings.channel_project_placeholder"):get(), w_full = true },
+					ds.TextField { value = channel_branch, label = ui.t("bots.settings.channel_branch"):get(), placeholder = ui.t("bots.settings.channel_branch_placeholder"):get(), w_full = true },
 				},
 				ds.TextField { value = channel_users, label = ui.t("bots.settings.channel_users"):get(), placeholder = ui.t("bots.settings.channel_users_placeholder"):get(), w_full = true },
 				ds.TextField { value = channel_admins, label = ui.t("bots.settings.channel_admins"):get(), placeholder = ui.t("bots.settings.channel_admins_placeholder"):get(), w_full = true },
@@ -1753,11 +1747,9 @@ local function frontdesk_dialog_view(): Node
 	return ds.Dialog {
 		open = frontdesk_dialog,
 		title = ui.t("bots.settings.frontdesk_dialog_title"):get(),
+		body = ui.t("bots.settings.frontdesk_dialog_hint"):get(),
 		size = "lg",
-		ui.column {
-			w_full = true,
-			gap = "$space.3",
-			ds.Text { ui.t("bots.settings.frontdesk_dialog_hint"):get(), style = "caption", tone = "secondary" },
+		ds.Form {
 			ui.text {
 				function(): string
 					if frontdesk_mode:get() == "native" then
@@ -2153,11 +2145,10 @@ local function report_dialog_view(): Node
 	return ds.Dialog {
 		open = report_dialog,
 		title = ui.t("bots.settings.report_dialog_title"):get(),
+		body = ui.t("bots.settings.report_dialog_hint"):get(),
 		size = "md",
-		ui.column {
-			w_full = true,
+		ds.Form {
 			gap = "$space.2",
-			ds.Text { ui.t("bots.settings.report_dialog_hint"):get(), style = "caption", tone = "secondary" },
 			report_row(
 				"eye",
 				"bots.settings.report_silent_progress",
@@ -2668,11 +2659,9 @@ local function memory_dialog_view(): Node
 	return ds.Dialog {
 		open = memory_dialog,
 		title = ui.t("bots.settings.memory_dialog_title"):get(),
+		body = ui.t("bots.settings.memory_dialog_hint"):get(),
 		size = "lg",
-		ui.column {
-			w_full = true,
-			gap = "$space.3",
-			ds.Text { ui.t("bots.settings.memory_dialog_hint"):get(), style = "caption", tone = "secondary" },
+		ds.Form {
 			ui.row {
 				w_full = true,
 				items = "center",
@@ -2919,10 +2908,9 @@ local function runtime_dialog(): Node
 	return ds.Dialog {
 		open = runtime_editor,
 		title = ui.t("bots.settings.worker_runtime"):get(),
+		body = ui.t("bots.settings.worker_hint"):get(),
 		size = "md",
-		ui.column {
-			w_full = true,
-			gap = "$space.3",
+		ds.Form {
 			ds.Select {
 				value = worker_agent,
 				options = agents,
@@ -2943,7 +2931,6 @@ local function runtime_dialog(): Node
 				end,
 				model_fields(worker_model, worker_effort, ui.t("bots.settings.worker_model"):get()),
 			},
-			ds.Text { ui.t("bots.settings.worker_hint"):get(), style = "caption", tone = "secondary" },
 		},
 		confirm = {
 			label = ui.t("bots.settings.save"):get(),

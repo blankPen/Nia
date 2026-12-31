@@ -393,7 +393,9 @@ local function dialogs(): { Node }
 					end
 				end,
 			},
-			ds.TextField { value = new_name, label = ui.t("themes.page.name"), w_full = true, select_on_focus = true },
+			ds.Form {
+				ds.TextField { value = new_name, label = ui.t("themes.page.name"), w_full = true, autofocus = true, select_on_focus = true },
+			},
 		},
 		ds.Dialog {
 			open = removing_open,

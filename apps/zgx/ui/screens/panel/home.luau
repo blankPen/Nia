@@ -709,42 +709,38 @@ local function actions(props: Props, sid: string): Node
 			keep_open = true,
 			on_click = save,
 		},
-		ds.TextField { value = name, label = locale.t("panel.home.editor.name"), w_full = true, autofocus = true },
-		ds.TextArea { value = command, label = locale.t("panel.home.editor.command"), rows = 3, max_rows = 8, w_full = true, font = "$font.mono" },
-		ui.column {
-			w_full = true,
-			gap = "$space.2",
-			ui.text { locale.t("panel.home.editor.icon"), text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.secondary" },
-			ui.row { id = "panel-home-icons", role = "radiogroup", label = locale.t("panel.home.editor.icon"), gap = "$space.1", table.unpack(icons) },
-		},
-		ds.Checkbox { value = setup, label = locale.t("panel.home.editor.setup") },
-		ui.show(function(): boolean
-			return problem:get() ~= nil
-		end, ui.text {
-			function(): string
-				return problem:get() or ""
-			end,
-			id = "panel-home-editor-problem",
-			literal = true,
-			wrap = true,
-			text_size = "$font.size.sm",
-			color = "$danger",
-		}),
-		ui.show(function(): boolean
-			return edit_id:get() ~= nil
-		end, ui.row {
-			w_full = true,
-			ds.Button {
-				locale.t("panel.home.editor.delete"),
-				disabled = saving,
-				tone = "ghost",
-				size = "sm",
-				color = "$danger",
-				on_click = function()
-					deleting:set(true)
+		ds.Form {
+			ds.TextField { value = name, label = locale.t("panel.home.editor.name"), w_full = true, autofocus = true },
+			ds.TextArea { value = command, label = locale.t("panel.home.editor.command"), rows = 3, max_rows = 8, w_full = true, font = "$font.mono" },
+			ds.FormSection {
+				gap = "$nia.space.snug",
+				ui.text { locale.t("panel.home.editor.icon"), text_size = "$font.size.sm", line_height = "$font.line.sm", weight = "$font.weight.medium", color = "$text.secondary" },
+				ui.row { id = "panel-home-icons", role = "radiogroup", label = locale.t("panel.home.editor.icon"), gap = "$space.1", table.unpack(icons) },
+			},
+			ds.Checkbox { value = setup, label = locale.t("panel.home.editor.setup") },
+			-- (The refused word, as the form's own alert at its foot.)
+			ds.FormError {
+				id = "panel-home-editor-problem",
+				message = function(): string
+					return problem:get() or ""
 				end,
 			},
-		}),
+			ui.show(function(): boolean
+				return edit_id:get() ~= nil
+			end, ui.row {
+				w_full = true,
+				ds.Button {
+					locale.t("panel.home.editor.delete"),
+					disabled = saving,
+					tone = "ghost",
+					size = "sm",
+					color = "$danger",
+					on_click = function()
+						deleting:set(true)
+					end,
+				},
+			}),
+		},
 	}
 	local confirm_delete = ds.Dialog {
 		open = deleting,

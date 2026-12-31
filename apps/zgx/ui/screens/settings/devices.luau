@@ -1105,12 +1105,7 @@ function M.view(): Node
 				end,
 				on_click = relay_save,
 			},
-			-- (One field with its label over it: the refused word sits under
-			-- it where a field's error does, on a line already held for it,
-			-- so the dialog keeps its height as the answer arrives.)
-			ui.column {
-				w_full = true,
-				gap = "$space.3",
+			ds.Form {
 				ds.TextField {
 					value = relay_edit,
 					label = ui.t("settings.relay.address"),
@@ -1119,6 +1114,9 @@ function M.view(): Node
 					disabled = function(): boolean
 						return relay_busy:get()
 					end,
+					-- (The page's own word under the field: it says the
+					-- address was refused, on the line the field's error
+					-- holds, so the field doesn't move as it arrives.)
 					error = function(): string?
 						local word = relay_error:get()
 						if word == "" then
@@ -1130,29 +1128,15 @@ function M.view(): Node
 						relay_edit:set(text)
 					end,
 				},
-				-- (The host's own word under the page's, on a line held for
-				-- it whether or not there is one: the refused answer does not
-				-- move the dialog's buttons.)
-				ui.row {
-					w_full = true,
-					min_h = "$font.line.sm",
-					ui.text {
-						function(): string
-							local word = relay_error:get()
-							local title = ui.t("settings.relay.failed"):get()
-							return if word == "" or word == title then "" else word
-						end,
-						w_full = true,
-						text_size = "$font.size.sm",
-						line_height = "$font.line.sm",
-						color = "$nia.tone.danger.ink",
-						wrap = true,
-						opacity = function(): number
-							local word = relay_error:get()
-							local title = ui.t("settings.relay.failed"):get()
-							return if word == "" or word == title then 0 else 1
-						end,
-					},
+				-- (The host's own word, when it has more to say than the
+				-- page's, as the form's error summary under the field.)
+				ds.FormError {
+					id = "relay-form-error",
+					message = function(): string
+						local word = relay_error:get()
+						local title = ui.t("settings.relay.failed"):get()
+						return if word == "" or word == title then "" else word
+					end,
 				},
 			},
 		},

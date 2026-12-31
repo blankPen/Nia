@@ -6,6 +6,7 @@ local TextField = require("@ds/text_field")
 local TextArea = require("@ds/text_area")
 local Select = require("@ds/select")
 local Checkbox = require("@ds/checkbox")
+local ds = require("@ds")
 local kit = require("@demos/kit")
 
 local ask = ui.state("ov_ask", false)
@@ -18,6 +19,21 @@ local title = ui.state("ov_title", "Design system primitives")
 local body = ui.state("ov_body", "")
 local base = ui.state("ov_base", "main")
 local draft = ui.state("ov_draft", false)
+-- A form dialog with sections, a two-column row, a field error and the
+-- form's own refusal, opened clean or already refused.
+local target = ui.state("ov_target", false)
+local target_bad = ui.state("ov_target_bad", false)
+local refused = ui.state("ov_refused", "")
+local target_name = ui.state("ov_target_name", "Production")
+local target_region = ui.state("ov_target_region", "eu")
+local target_host = ui.state("ov_target_host", "releases.example.com")
+local target_token = ui.state("ov_target_token", "")
+local target_signed = ui.state("ov_target_signed", true)
+local function open_target(bad: boolean)
+	target_bad:set(bad)
+	refused:set(if bad then "The host isn't reachable from this Mac. Check the address, then try again." else "")
+	target:set(true)
+end
 
 return {
 	id = "overlays",
@@ -34,6 +50,13 @@ return {
 				)
 			),
 			kit.block(
+				"FORM DIALOGS",
+				kit.row(
+					Button { "Add a deployment target", tone = "secondary", on_click = function() open_target(false) end },
+					Button { "Deployment target, refused", tone = "secondary", on_click = function() open_target(true) end }
+				)
+			),
+			kit.block(
 				"SHEETS",
 				kit.row(
 					Button { "New pull request", tone = "secondary", on_click = ui.set(sheet, true) },
@@ -44,7 +67,70 @@ return {
 				open = ask,
 				title = "Rename the chat",
 				confirm = { label = "Rename" },
-				TextField { value = name, placeholder = "Design system primitives", w_full = true, autofocus = true, name = "Name" },
+				ds.Form {
+					TextField { value = name, placeholder = "Design system primitives", w_full = true, autofocus = true, name = "Name" },
+				},
+			},
+			dialog.Dialog {
+				open = target,
+				title = "Add a deployment target",
+				body = "Releases built here are uploaded to this host and published from it.",
+				size = "md",
+				confirm = {
+					label = "Add target",
+					keep_open = true,
+					on_click = function()
+						if target_bad:peek() then
+							refused:set("The host isn't reachable from this Mac. Check the address, then try again.")
+						else
+							target:set(false)
+						end
+					end,
+				},
+				ds.Form {
+					ds.FormSection {
+						title = "Target",
+						description = "What it is called and where it lives.",
+						TextField { value = target_name, label = "Name", placeholder = "Production", w_full = true, autofocus = true },
+						ds.FormRow {
+							Select {
+								value = target_region,
+								label = "Region",
+								w_full = true,
+								options = { { value = "eu", label = "Frankfurt (eu)" }, { value = "us", label = "Virginia (us)" } },
+							},
+							TextField {
+								value = target_host,
+								label = "Host",
+								placeholder = "releases.example.com",
+								w_full = true,
+								error = function(): string?
+									return if refused:get() ~= "" then "This host didn't answer." else nil
+								end,
+							},
+						},
+					},
+					ds.FormSection {
+						title = "Access",
+						description = "How Nia proves it is allowed to publish.",
+						TextField {
+							value = target_token,
+							label = "Deploy token",
+							placeholder = "deploy_…",
+							password = true,
+							hint = "Kept in the system keychain; never synced.",
+							w_full = true,
+						},
+						Checkbox { value = target_signed, label = "Require signed releases", description = "Unsigned builds are refused by the host." },
+					},
+					ds.FormError {
+						id = "ov-target-error",
+						title = "Couldn't add the target",
+						message = function(): string
+							return refused:get()
+						end,
+					},
+				},
 			},
 			dialog.Dialog {
 				open = discard,

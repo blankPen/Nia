@@ -35,6 +35,7 @@ local skeleton = require("@self/skeleton")
 local TextField = require("@self/text_field")
 local Links = require("@self/links")
 local Dialog = require("@self/dialog").Dialog
+local Form = require("@self/form")
 local Select = require("@self/select")
 local RadioGroup = require("@self/radio")
 local PrivateText = require("@self/private_text")
@@ -1156,10 +1157,8 @@ local function key_dialog(c: CardProps, open: State<boolean>, choice: State<stri
 				on_click = save,
 			},
 			build = function(): Node
-				return ui.column {
-					w_full = true,
+				return Form.Form {
 					id = `key-dialog-{c.provider.id}`,
-					gap = "$space.4",
 					Select {
 						value = choice,
 						label = locale.t("ds.provider_card.key_provider"),
@@ -1286,8 +1285,7 @@ local function rename_dialog(c: CardProps, open: State<boolean>, target: State<A
 				on_click = save,
 			},
 			build = function(): Node
-				return ui.column {
-					w_full = true,
+				return Form.Form {
 					id = `rename-dialog-{c.provider.id}`,
 					TextField {
 						value = name,

@@ -563,12 +563,15 @@ local function dialogs(): { Node }
 					end
 				end,
 			},
-			ds.TextField {
-				value = new_name,
-				label = ui.t("plugins.page.name"),
-				placeholder = ui.t("plugins.page.name_placeholder"),
-				select_on_focus = true,
-				w_full = true,
+			ds.Form {
+				ds.TextField {
+					value = new_name,
+					label = ui.t("plugins.page.name"),
+					placeholder = ui.t("plugins.page.name_placeholder"),
+					autofocus = true,
+					select_on_focus = true,
+					w_full = true,
+				},
 			},
 		},
 		-- Install…: a link, or a file on this computer, on any device.
@@ -596,22 +599,28 @@ local function dialogs(): { Node }
 					end
 				end,
 			},
-			ds.TextField {
-				value = install_link,
-				label = ui.t("plugins.page.link"),
-				placeholder = "github.com/owner/plugin",
-				select_on_focus = true,
-				w_full = true,
-			},
-			ds.Button {
-				id = "plugins-choose-file",
-				tone = "secondary",
-				size = "sm",
-				disabled = function(): boolean
-					return install_busy:get()
-				end,
-				on_click = choose_file,
-				ui.t("plugins.page.choose_file"),
+			ds.Form {
+				gap = "$space.3",
+				ds.TextField {
+					value = install_link,
+					label = ui.t("plugins.page.link"),
+					placeholder = "github.com/owner/plugin",
+					autofocus = true,
+					select_on_focus = true,
+					w_full = true,
+				},
+				ui.row {
+					ds.Button {
+						id = "plugins-choose-file",
+						tone = "secondary",
+						size = "sm",
+						disabled = function(): boolean
+							return install_busy:get()
+						end,
+						on_click = choose_file,
+						ui.t("plugins.page.choose_file"),
+					},
+				},
 			},
 		},
 	}
