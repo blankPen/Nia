@@ -1,12 +1,14 @@
 -- Selecting text in a file (ds/code_editor inside ds/file_viewer, on the
--- panel's files tab) and in a terminal's output (screens/panel/terminal):
--- the same floating bar ("Quote" / "Mark", ds/selection_mark) opens on a
+-- panel's files tab), in a Markdown file's preview (ds/file_viewer's
+-- MarkdownPreview) and in a terminal's output (screens/panel/terminal):
+-- the same floating bar ("Quote" / "Mark", ds/mark_card) opens on a
 -- selection, quote puts the passage in the composer, mark opens the bubble
--- for a comment and sends it as a message whose card (ds/user_message) names
--- its source (`path:line` or `terminal:<id> · <title>`), quotes the passage
--- and shows the comment. On ui/panel_fixture.luau (its stub terminal and
--- commands for the offscreen pictures) and ui/selection_mark_fixture.luau
--- (the cards as the conversation draws them).
+-- for a comment and sends it as a mark -- the same message format the
+-- conversation's own marks use (ds/marks) -- whose card (ds/mark_card)
+-- names its source (`path:line` or `terminal:<id> · <title>`), quotes the
+-- passage and shows the comment. On ui/panel_fixture.luau (its stub
+-- terminal and commands for the offscreen pictures) and
+-- ui/selection_mark_fixture.luau (the cards as the conversation draws them).
 
 local CODE = table.concat({
 	"function(x: number): number return x * 2 end -- line 2",
@@ -50,6 +52,26 @@ local function select_code(app: any, range: string)
 	app:frames(3)
 end
 
+local function open_markdown(): any
+	local app = open_panel()
+	app:set_state("test_open_path", "notes.md")
+	app:command("test.open_file")
+	expect(app:wait('"Notes"', { timeout_ms = 15000 })).to_be(true)
+	app:frames(10)
+	return app
+end
+
+local function select_markdown(app: any, mode: string?, draft: string?)
+	app:set_state("test_md_text", "relay retry loop")
+	app:set_state("test_md_y", 120)
+	app:set_state("test_md_h", 22)
+	app:set_state("test_md_right", 80)
+	app:set_state("test_md_mode", mode or "bar")
+	app:set_state("test_md_draft", draft or "")
+	app:command("test.select_markdown")
+	app:frames(5)
+end
+
 local function open_terminal(): any
 	local app = open_panel()
 	app:set_state("test_term_output", "error: failed to connect to relay at 127.0.0.1:28654\nretrying in 2s (attempt 3 of 5)\n")
@@ -70,7 +92,7 @@ local function select_terminal(app: any, mode: string?, draft: string?, title: s
 	app:frames(5)
 end
 
-test("selection mark: a mark is written, read back, and labeled by its source", function()
+test("selection mark: a mark is labeled by its source and written in the conversation's block", function()
 	local app = mount("selection_mark_fixture.luau")
 	app:resize(900, 700)
 	app:frames(10)
@@ -81,20 +103,31 @@ test("selection mark: a mark is written, read back, and labeled by its source", 
 	expect(c.file_only).to_be("src/app.rs:12")
 	expect(c.term_label).to_be("terminal:term-1 · dev server")
 	expect(c.term_only).to_be("terminal:term-1")
-	expect(string.sub(c.file_message, 1, 17)).to_be("Marked passages:\n")
-	expect(c.file_back ~= nil).to_be(true)
-	expect(c.file_back.kind).to_be("file")
-	expect(c.file_back.label).to_be("src/app.rs:12-14")
-	expect(c.file_back.text).to_be("let x = 1;\nlet y = 2;")
-	expect(c.file_back.comment).to_be("why this?")
-	expect(c.term_back ~= nil).to_be(true)
-	expect(c.term_back.kind).to_be("terminal")
-	expect(c.term_back.label).to_be("terminal:term-1 · dev server")
-	expect(c.term_back.text).to_be("error\nagain")
-	expect(c.term_back.comment).to_be("cache first?")
-	-- Anything else in the transcript is not a mark.
-	expect(c.plain).to_be(true)
-	expect(c.broken).to_be(true)
+	expect(c.file_kind).to_be("file")
+	expect(c.term_kind).to_be("terminal")
+	-- The agent reads the same block the conversation's marks are sent in,
+	-- with the file or terminal's kind.
+	expect(c.file_message).to_be(table.concat({
+		"Comments on passages of this conversation:",
+		"- who: src/app.rs:12-14",
+		"  kind: file",
+		"  quoted:",
+		"    let x = 1;",
+		"    let y = 2;",
+		"  comment:",
+		"    why this?",
+	}, "\n"))
+	expect(c.term_message).to_be(table.concat({
+		"Comments on passages of this conversation:",
+		"- who: terminal:term-1 · dev server",
+		"  kind: terminal",
+		"  quoted:",
+		"    error",
+		"    again",
+		"  comment:",
+		"    cache first?",
+	}, "\n"))
+	expect(c.empty).to_be("hi")
 	-- The quote carries the source as who said it.
 	expect(c.quote.who).to_be("src/app.rs:3")
 	expect(c.quote.text).to_be("let z = 0;")
@@ -138,7 +171,7 @@ test("selection mark: Mark in a file opens the comment bubble and sends the card
 	-- Mark again, write a comment, send.
 	app:click("#selection-mark-mark")
 	expect(app:wait("#code-selection-mark-bubble", { timeout_ms = 5000 })).to_be(true)
-	app:set_state("ds.selection_mark.draft", "为什么这里要包一个函数？")
+	app:set_state("ds.mark.draft", "为什么这里要包一个函数？")
 	app:frames(3)
 	app:click('#code-selection-mark-bubble >> role:button "Send"')
 	expect(eventually(app, function(): boolean
@@ -148,20 +181,79 @@ test("selection mark: Mark in a file opens the comment bubble and sends the card
 	-- The mark went to the composer (the last-resort draft in a panel
 	-- without a chat page): the message the agent reads, and the card reads.
 	local text = app:state("chat.composer.text") or ""
-	expect(text).to_contain("Marked passages:")
-	expect(text).to_contain("- from: code.luau:2-3")
+	expect(text).to_contain("Comments on passages of this conversation:")
+	expect(text).to_contain("- who: code.luau:2-3")
 	expect(text).to_contain("  kind: file")
 	expect(text).to_contain("function(x: number): number return x * 2 end -- line 2")
 	expect(text).to_contain("local value3 = function(x: number): number return x * 3 end -- line 3")
 	expect(text).to_contain("    为什么这里要包一个函数？")
 	expect(text).to_be(table.concat({
-		"Marked passages:",
-		"- from: code.luau:2-3",
+		"Comments on passages of this conversation:",
+		"- who: code.luau:2-3",
 		"  kind: file",
 		"  quoted:",
 		"    " .. string.gsub(CODE, "\n", "\n    "),
 		"  comment:",
 		"    为什么这里要包一个函数？",
+	}, "\n"))
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: a Markdown preview's selection shows Quote and Mark, and Quote puts the passage in the composer", function()
+	local app = open_markdown()
+	select_markdown(app, "bar")
+	app:frames(20)
+	expect(app:error()).to_be(nil)
+	expect(app:wait("#preview-mark-bar", { timeout_ms = 5000 })).to_be(true)
+	expect(app:tree("#preview-mark-bar")).to_contain('button "Quote the selection in your message"')
+	expect(app:tree("#preview-mark-bar")).to_contain('button "Comment on the selected text"')
+	app:click("#selection-mark-quote")
+	expect(eventually(app, function(): boolean
+		return #(app:state("chat.composer.cargo") or {}) == 1
+	end)).to_be(true)
+	local cargo = app:state("chat.composer.cargo") or {}
+	expect(cargo[1].kind).to_be("annotation")
+	-- A preview has no lines: the source is the file's path.
+	expect(cargo[1].who).to_be("notes.md")
+	expect(cargo[1].quote).to_be("relay retry loop")
+	expect(app:has("#preview-mark-bar")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: Mark in a Markdown preview opens the comment bubble and sends the card's message naming the file", function()
+	local app = open_markdown()
+	select_markdown(app, "bubble", "")
+	expect(app:wait("#preview-mark-bubble", { timeout_ms = 5000 })).to_be(true)
+	app:frames(3)
+	local bubble = app:tree("#preview-mark-bubble")
+	expect(bubble).to_contain("Marked comment")
+	expect(bubble).to_contain("notes.md")
+	expect(bubble).to_contain("relay retry loop")
+	expect(app:error()).to_be(nil)
+	-- Cancel closes it and brings the bar back.
+	app:click('#preview-mark-bubble >> role:button "Cancel"')
+	expect(app:wait("#preview-mark-bar", { timeout_ms = 5000 })).to_be(true)
+	expect(app:has("#preview-mark-bubble")).to_be(false)
+	expect(app:state("ds.mark.draft")).to_be("")
+	-- Mark again, write a comment, send.
+	app:click("#selection-mark-mark")
+	expect(app:wait("#preview-mark-bubble", { timeout_ms = 5000 })).to_be(true)
+	app:set_state("ds.mark.draft", "为什么退避不直接读配置？")
+	app:frames(3)
+	app:click('#preview-mark-bubble >> role:button "Send"')
+	expect(eventually(app, function(): boolean
+		return not app:has("#preview-mark-bubble")
+	end)).to_be(true)
+	expect(app:has("#preview-mark-bar")).to_be(false)
+	local text = app:state("chat.composer.text") or ""
+	expect(text).to_be(table.concat({
+		"Comments on passages of this conversation:",
+		"- who: notes.md",
+		"  kind: file",
+		"  quoted:",
+		"    relay retry loop",
+		"  comment:",
+		"    为什么退避不直接读配置？",
 	}, "\n"))
 	expect(app:error()).to_be(nil)
 end)
@@ -193,7 +285,7 @@ test("selection mark: streaming output keeps the terminal bubble where it is, an
 	expect(bubble).to_contain("Marked comment")
 	expect(bubble).to_contain("terminal:term-1 · dev server")
 	expect(bubble).to_contain("failed to connect to relay")
-	local before = app:state("ds.selection_mark.terminal")
+	local before = app:state("ds.marks.terminal")
 	local tab = before.tab1
 	expect(tab ~= nil).to_be(true)
 	expect(tab.mode).to_be("bubble")
@@ -207,36 +299,36 @@ test("selection mark: streaming output keeps the terminal bubble where it is, an
 	expect(app:state("test_term_output")).to_contain("line 5 of build output")
 	expect(app:has("#terminal-selection-mark-bubble")).to_be(true)
 	expect(app:has("#terminal-selection-mark-bar")).to_be(false)
-	local after = app:state("ds.selection_mark.terminal").tab1
+	local after = app:state("ds.marks.terminal").tab1
 	expect(after.mode).to_be("bubble")
 	expect(after.text).to_be("failed to connect to relay")
 	expect(after.x).to_be(tab.x)
 	expect(after.y).to_be(tab.y)
 	-- The comment is still what was typed; Cancel returns to the bar.
-	expect(app:state("ds.selection_mark.draft")).to_be("为什么重连不先走本地缓存？")
+	expect(app:state("ds.mark.draft")).to_be("为什么重连不先走本地缓存？")
 	-- Send: the mark goes out as its own message naming the terminal.
-	app:set_state("ds.selection_mark.draft", "重连为什么先打日志再回退？")
+	app:set_state("ds.mark.draft", "重连为什么先打日志再回退？")
 	app:frames(3)
 	app:click('#terminal-selection-mark-bubble >> role:button "Send"')
 	expect(eventually(app, function(): boolean
 		return not app:has("#terminal-selection-mark-bubble")
 	end)).to_be(true)
 	local text = app:state("chat.composer.text") or ""
-	expect(text).to_contain("Marked passages:")
-	expect(text).to_contain("- from: terminal:term-1 · dev server")
+	expect(text).to_contain("Comments on passages of this conversation:")
+	expect(text).to_contain("- who: terminal:term-1 · dev server")
 	expect(text).to_contain("  kind: terminal")
 	expect(text).to_contain("    failed to connect to relay")
 	expect(text).to_contain("    重连为什么先打日志再回退？")
 	expect(text).to_be(table.concat({
-		"Marked passages:",
-		"- from: terminal:term-1 · dev server",
+		"Comments on passages of this conversation:",
+		"- who: terminal:term-1 · dev server",
 		"  kind: terminal",
 		"  quoted:",
 		"    failed to connect to relay",
 		"  comment:",
 		"    重连为什么先打日志再回退？",
 	}, "\n"))
-	expect(app:state("ds.selection_mark.terminal").tab1).to_be_nil()
+	expect(app:state("ds.marks.terminal").tab1).to_be_nil()
 	expect(app:error()).to_be(nil)
 end)
 
@@ -247,7 +339,7 @@ test("selection mark: a terminal bubble cancelled returns to the bar", function(
 	app:click('#terminal-selection-mark-bubble >> role:button "Cancel"')
 	expect(app:wait("#terminal-selection-mark-bar", { timeout_ms = 5000 })).to_be(true)
 	expect(app:has("#terminal-selection-mark-bubble")).to_be(false)
-	expect(app:state("ds.selection_mark.draft")).to_be("")
+	expect(app:state("ds.mark.draft")).to_be("")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -263,8 +355,8 @@ test("selection mark: sent marks draw as cards with their source, quote and comm
 	expect(tree).to_contain("退避上限为什么放在这里？放到配置文件里是不是更好调？")
 	expect(tree).to_contain("error: failed to connect to relay at 127.0.0.1:28654")
 	expect(tree).to_contain("重连失败时是不是应该先回退到本地缓存？")
-	-- Two marks, two cards; the raw "Marked passages:" text is not shown.
-	expect(app:count(".selection-mark-card")).to_be(2)
-	expect(string.find(tree, "Marked passages:", 1, true)).to_be_nil()
-	expect(string.find(tree, "- from:", 1, true)).to_be_nil()
+	-- Two marks, two cards; the raw block text is not shown.
+	expect(app:count(".mark-card")).to_be(2)
+	expect(string.find(tree, "Comments on passages of this conversation:", 1, true)).to_be_nil()
+	expect(string.find(tree, "- who:", 1, true)).to_be_nil()
 end)

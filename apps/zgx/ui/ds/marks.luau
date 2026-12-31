@@ -1,26 +1,83 @@
--- Marks sent to the agent: a passage the person selected in the
--- conversation and the comment they wrote on it, appended to a prompt as
--- its own trailing block.
+-- Marks sent to the agent: a passage the person selected (in the
+-- conversation, a file, or a terminal's output) and the comment they wrote
+-- on it, appended to a prompt as its own trailing block.
 --
 --   M.with_marks("also answer this", { { text = "…", comment = "…", who = "Opus", from = "Sep 8, 1:43 PM", msg = "a1" } })
+--   M.with_marks("", { M.make({ kind = "file", path = "src/app.rs", line = 12 }, "…", "…") })
 --
--- The block's header, one bullet per mark: who said the passage (and when),
--- the message it was selected in, then the passage and the comment, each
--- under its own key, a further line of either of them set in two. The host
--- splits the block back out (apps/zgx/src/chat.rs `split_marks`) and shows
--- the message as a card row (role "mark") rather than as the person's words.
+-- The block's header, one bullet per mark: who said the passage (or the
+-- file/terminal it came from) and when, a file/terminal mark's kind, the
+-- message a conversation mark was selected in, then the passage and the
+-- comment, each under its own key, a further line of either of them set in
+-- two. The host splits the block back out (apps/zgx/src/chat.rs
+-- `split_marks`) and shows the message as a card row (role "mark") rather
+-- than as the person's words.
 
 local M = {}
+
+export type Source = {
+	kind: "file" | "terminal",
+	path: string?,
+	line: number?,
+	to: number?,
+	terminal: string?,
+	title: string?,
+}
 
 export type Mark = {
 	text: string,
 	comment: string,
+	-- Who said the passage (a conversation mark), or the source's label (a
+	-- file/terminal mark: `path:lines`, `terminal:<id> · <title>`).
 	who: string?,
 	from: string?,
 	msg: string?,
+	kind: "file" | "terminal"?,
 }
 
 M.HEADER = "Comments on passages of this conversation:"
+
+-- The comment being written for a mark (the bubble's field): shared, so a
+-- fixture can type into it as a person would.
+M.draft = ui.shared("ds.mark.draft", "")
+
+function M.reset_draft()
+	M.draft:set("")
+end
+
+-- Where a selection is from, in words: `path:line` (or `path:line-to`)
+-- for a file, `terminal:<id> · <title>` for a terminal.
+function M.label(source: Source): string
+	if source.kind == "terminal" then
+		local id = source.terminal or ""
+		local base = if id ~= "" then `terminal:{id}` else "terminal"
+		if source.title and source.title ~= "" then
+			return `{base} · {source.title}`
+		end
+		return base
+	end
+	local path = source.path or ""
+	if source.line then
+		if source.to and source.to ~= source.line then
+			return `{path}:{source.line}-{source.to}`
+		end
+		return `{path}:{source.line}`
+	end
+	return path
+end
+
+-- A mark on a selection in a file or a terminal.
+function M.make(source: Source, text: string, comment: string): Mark
+	return { kind = source.kind, who = M.label(source), text = text, comment = comment }
+end
+
+-- A quote of such a selection (ds/quote): the same shape the transcript's
+-- selection makes, so the composer's strip, the sent message's chips and
+-- the prompt's `Selected from this conversation:` block carry it as they
+-- are.
+function M.quote(source: Source, text: string): { text: string, who: string }
+	return { text = text, who = M.label(source) }
+end
 
 local function lines_of(s: string): { string }
 	local out = {}
@@ -43,6 +100,9 @@ end
 -- One mark's bullet, without the leading "- ".
 local function bullet(mk: Mark): { string }
 	local out = { "who: " .. (if mk.who and mk.who ~= "" then mk.who else "OPUS") }
+	if mk.kind and mk.kind ~= "" then
+		out[#out + 1] = "kind: " .. mk.kind
+	end
 	if mk.from and mk.from ~= "" then
 		out[#out + 1] = "at: " .. mk.from
 	end

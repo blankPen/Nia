@@ -62,6 +62,7 @@ local control = require("@self/control")
 local Quote = require("@self/quote")
 local SelectionMenu = require("@self/selection_menu")
 local Mark = require("@self/mark")
+local Marks = require("@self/marks")
 local MarkCard = require("@self/mark_card")
 local Rail = require("@self/rail")
 local Ruler = require("@self/ruler")
@@ -374,11 +375,11 @@ local LANE_TOP = 8
 -- holding only those, not a state per message.
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
--- The comment being written for a mark (the bubble's field), and a
+-- The comment being written for a mark (ds/marks' shared draft), and a
 -- fixture's stand-in for the host's text selection (the offscreen audit
 -- has no pointer to drag): `{ mode = "bar" | "bubble", row = "a1", … }`.
 -- Production leaves it nil; the host reads the real selection.
-local MARK_DRAFT = ui.shared("transcript.mark.draft", "")
+local MARK_DRAFT = Marks.draft
 local SELECTION_DEMO = ui.shared("transcript.selection_demo", nil :: any)
 
 local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
@@ -2808,41 +2809,20 @@ local function Transcript(props: Props): Node
 			end
 			return true
 		end)
-		local function word(id: string, text: Label, label: Label, act: ((q: Quote.Quote) -> ())?, press: (() -> ())?): Node
-			return ui.button {
-				id = id,
-				label = label,
-				h = WORD,
-				px = "$nia.space.snug",
-				-- A pill in a pill, its curve parallel to the bar's.
-				rounded = "$radius.full",
-				bg = "#00000000",
-				color = "$text.primary",
-				text_size = "$font.size.sm",
-				weight = "$font.weight.medium",
-				cursor = "pointer",
-				hover = { bg = "$hover" },
-				active = { bg = "$pressed" },
-				on_click = function()
-					if press then
-						press()
-						return
-					end
-					local at = spot:peek()
-					take(act, if at then { text = at.text, who = at.who, from = at.from } else nil)
-				end,
-				text,
-			}
-		end
 		-- Where it stands: the last place it was given, so it fades out there.
 		local stood: any = nil
 		local function standing(): any
 			stood = spot:get() or stood
 			return stood
 		end
-		local bar: ContainerProps = {
+		return MarkCard.Bar {
 			ref = pill,
-			absolute = true,
+			quote_id = "transcript-quote",
+			mark_id = "transcript-mark",
+			quote_label = locale.t("ds.transcript.attach"),
+			quote_hint = locale.t("ds.transcript.attach_hint"),
+			mark_label = locale.t("ds.transcript.mark"),
+			mark_hint = locale.t("ds.transcript.mark_hint"),
 			top = function(): number
 				local at = standing()
 				return if at then at.y else 0
@@ -2857,22 +2837,21 @@ local function Transcript(props: Props): Node
 				local x = if at.left then at.left else at.right - w
 				return math.clamp(x, MARGIN, math.max(MARGIN, (list.width or 0) - w - MARGIN))
 			end,
-			gap = "$nia.space.hair",
-			items = "center",
-			shadow = "$shadow.md",
-			selectable = false,
-			word("transcript-quote", locale.t("ds.transcript.attach"), locale.t("ds.transcript.attach_hint"), props.on_attach),
-			if props.on_mark
-				then word("transcript-mark", locale.t("ds.transcript.mark"), locale.t("ds.transcript.mark_hint"), nil, function()
+			on_quote = function()
+				if props.on_attach then
+					local at = spot:peek()
+					take(props.on_attach, if at then { text = at.text, who = at.who, from = at.from } else nil)
+				end
+			end,
+			on_mark = if props.on_mark
+				then function()
 					local at = spot:peek()
 					if at then
 						open_mark(at, { text = at.text, who = at.who, from = at.from, msg = at.msg })
 					end
-				end)
+				end
 				else nil,
 		}
-		control.contain(glass.style(bar, "menu"), { radius = "$radius.full", inset = "$nia.space.hair", border = 1 })
-		return ui.row(bar)
 	end)
 	-- The bubble a mark's comment is written in, beside the selection it was
 	-- opened from (under it, or over it when the view's foot is near).
@@ -2887,6 +2866,8 @@ local function Transcript(props: Props): Node
 		local w = math.min(BUBBLE_W, math.max(240, lw - 2 * MARGIN))
 		return MarkCard.Bubble {
 			ref = mark_box,
+			send_id = "mark-send",
+			cancel_id = "mark-cancel",
 			w = w,
 			top = function(): number
 				local cur = mark_standing()

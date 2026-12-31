@@ -523,6 +523,37 @@ ui.command {
 		end
 	end,
 }
+-- A selection in the open Markdown preview, for the offscreen pictures: its
+-- text (`test_md_text`), where it stands in the preview's points
+-- (`test_md_y`, `test_md_h`, `test_md_right` from the preview's right
+-- edge), and "bar" or "bubble" (`test_md_mode`, with `test_md_draft` in the
+-- bubble's field).
+local md_text = ui.state("test_md_text", "")
+local md_y = ui.state("test_md_y", 120)
+local md_h = ui.state("test_md_h", 22)
+local md_right = ui.state("test_md_right", 80)
+local md_mode = ui.state("test_md_mode", "bar")
+local md_draft = ui.state("test_md_draft", "")
+ui.command {
+	id = "test.select_markdown",
+	title = "Select text in the Markdown preview",
+	run = function()
+		local text = md_text:peek()
+		local demo = ui.shared("ds.file_viewer.demo_selection", nil)
+		if type(text) ~= "string" or text == "" then
+			demo:set({ clear = true })
+			return
+		end
+		demo:set {
+			text = text,
+			y = md_y:peek(),
+			h = md_h:peek(),
+			right = md_right:peek(),
+			mode = md_mode:peek(),
+			draft = if md_mode:peek() == "bubble" then md_draft:peek() else nil,
+		}
+	end,
+}
 -- A selection in the terminal, for the offscreen pictures: its text
 -- (`test_term_text`), where the drag ended in the pane's points
 -- (`test_term_x`, `test_term_y`), and "bar" or "bubble" (`test_term_mode`,
@@ -545,7 +576,7 @@ ui.command {
 				s.title = title
 			end
 		end
-		ui.shared("ds.selection_mark.terminal_demo", nil):set {
+		ui.shared("ds.marks.terminal_demo", nil):set {
 			text = term_text:peek(),
 			x = term_x:peek(),
 			y = term_y:peek(),

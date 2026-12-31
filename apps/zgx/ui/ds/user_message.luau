@@ -21,7 +21,6 @@ local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
-local SelectionMark = require("@self/selection_mark")
 local Markdown = require("@self/markdown")
 local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
@@ -253,23 +252,6 @@ return ui.component(function(props: Props): Node
 		return (body.height or 0) <= 0 or long:get()
 	end
 	local attachments: { Node } = {}
-	-- A mark (a selection in a file or terminal, with its comment): the
-	-- card (ds/selection_mark) in the person's column, not a bubble of
-	-- words. (A mark sent by NIA-92's transcript has a row of its own.)
-	local mark = SelectionMark.parse(props.text)
-	if mark then
-		return ui.column {
-			w_full = true,
-			items = "end",
-			role = "article",
-			label = locale.s("ds.selection_mark.card_label", { source = mark.label, comment = mark.comment }),
-			ui.column {
-				w_full = true,
-				max_w = "80%",
-				SelectionMark.Card { mark = mark },
-			},
-		}
-	end
 	-- The pictures it carries, a set in the lightbox (named by its id).
 	-- (Where each shows from as it opens: a picture read from another
 	-- device is its file here.)
