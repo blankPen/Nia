@@ -76,6 +76,7 @@ local branches_loading = ui.state("scheduled_form_branches_loading", false)
 local last_mode = ui.state("scheduled_form_last_mode", "")
 local saving = ui.state("scheduled_form_saving", false)
 local form_error = ui.state("scheduled_form_error", "")
+local form_scroll = ui.state("scheduled_form_scroll", 0)
 
 -- The task waiting for a delete confirmation.
 local deleting_id = ui.state("scheduled_deleting", "" :: string)
@@ -413,6 +414,7 @@ local function open_create()
 		branches_loading:set(false)
 		last_mode:set("")
 		form_error:set("")
+		form_scroll:set(0)
 		saving:set(false)
 		form_open:set(true)
 	end)
@@ -560,6 +562,7 @@ local function open_edit(task: scheduled.Task)
 		branches_loading:set(false)
 		last_mode:set("")
 		form_error:set("")
+		form_scroll:set(0)
 		saving:set(false)
 		form_open:set(true)
 	end)
@@ -1924,6 +1927,10 @@ local function form_dialog(): Node
 		end,
 		body = ui.t("scheduled.form.description"),
 		size = "lg",
+		-- The form scrolls inside the dialog once it passes this height, so
+		-- the title and the buttons stay in view on tall windows too.
+		max_h = 600,
+		scroll_offset = form_scroll,
 		on_dismiss = close_form,
 		hold = function()
 			return saving:get()
