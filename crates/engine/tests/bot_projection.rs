@@ -415,12 +415,12 @@ async fn heartbeat_submit_caps_dedupes_and_logs_without_sending_silent_runs() {
     let bot_deps = deps(&core);
     let suggestion = |key: &str| nia_proto::bot::HeartbeatSuggestion {
         dedupe_key: key.into(),
-        ticket_id: Some("NIA-1".into()),
+        ticket_id: None,
         title: format!("建议 {key}"),
         reason: "原因".into(),
         action: nia_proto::bot::SuggestionAction {
-            kind: "view_pr".into(),
-            ticket_id: Some("NIA-1".into()),
+            kind: "custom".into(),
+            ticket_id: None,
             label: "查看".into(),
             payload: None,
         },
@@ -483,7 +483,7 @@ async fn heartbeat_submit_caps_dedupes_and_logs_without_sending_silent_runs() {
     .unwrap();
     assert_eq!(reply["suggestions"], 0);
 
-    // A visible run sends a notice and records summary/tokens on the run.
+    // A report is retained without notifying or waking the Bot's main chat.
     let reply = nia_engine::bot::heartbeat::submit(
         &bot_deps,
         &bot_id,
@@ -496,7 +496,7 @@ async fn heartbeat_submit_caps_dedupes_and_logs_without_sending_silent_runs() {
     )
     .unwrap();
     assert_eq!(reply["silent"], false);
-    assert_eq!(reply["sent"], true);
+    assert_eq!(reply["sent"], false);
     let runs = core.bot.store().heartbeat_runs_since(
         &bot_id,
         chrono::Utc::now() - chrono::Duration::hours(1),
@@ -504,20 +504,11 @@ async fn heartbeat_submit_caps_dedupes_and_logs_without_sending_silent_runs() {
     assert_eq!(runs.len(), 3, "{runs:?}");
     assert_eq!(runs.last().unwrap().tokens, 321);
     assert_eq!(runs.last().unwrap().summary, "NIA-1 在等审核");
-    // The visible run leaves a lightweight tip in the main chat with when it
-    // was triggered — never a raw heartbeat prompt or a person's bubble.
     let tips: Vec<(String, String)> = home_queue()
         .into_iter()
         .filter(|(_, text)| text.starts_with("[心跳]"))
         .collect();
-    assert_eq!(tips.len(), 1, "{tips:?}");
-    assert!(tips[0].0.starts_with("bot-notice-"), "{tips:?}");
-    assert!(
-        tips[0].1.starts_with("[心跳] Heartbeat keeper\n触发时间："),
-        "{}",
-        tips[0].1
-    );
-    assert!(tips[0].1.contains("NIA-1 在等审核"), "{}", tips[0].1);
+    assert!(tips.is_empty(), "{tips:?}");
     // Heartbeat log is append-only under the Bot home folder.
     let stored_bot = core.bot.store().bot(&bot_id).unwrap().unwrap();
     let files = nia_bot::BotFiles::new(core.bot.folder(&stored_bot.folder));
@@ -575,6 +566,9 @@ async fn manual_heartbeat_queues_its_prompt_in_a_separate_session() {
         .unwrap()
         .expect("heartbeat session created");
     assert_ne!(heartbeat, home);
+    assert!(core.workspace.chat(&heartbeat).unwrap().unwrap().bot_heartbeat);
+    let details: Value = person.call("GetBot", json!({ "botId": bot_id })).await.unwrap();
+    assert_eq!(details["heartbeatChatId"], heartbeat);
     let home_rows = core.doc_host.open(&home).unwrap().watch_queue().borrow().clone();
     assert!(
         home_rows
@@ -583,16 +577,32 @@ async fn manual_heartbeat_queues_its_prompt_in_a_separate_session() {
         "{:?}",
         home_rows.iter().map(|r| &r.text).collect::<Vec<_>>()
     );
-    let hb_rows = core
-        .doc_host
-        .open(&heartbeat)
-        .unwrap()
-        .watch_queue()
-        .borrow()
-        .clone();
-    assert_eq!(hb_rows.len(), 1);
-    assert!(hb_rows[0].id.starts_with("bot-heartbeat-"), "{}", hb_rows[0].id);
-    assert!(hb_rows[0].text.contains("定时巡检"), "{}", hb_rows[0].text);
+    let hb_handle = core.doc_host.open(&heartbeat).unwrap();
+    let hb_rows = hb_handle.watch_queue().borrow().clone();
+    // The host drains queued prompts immediately when its runtime is wired.
+    // So this row may already have become the dedicated session's turn:
+    // accept either the still-queued form or the executed transcript form,
+    // but never a turn in the Bot's main chat.
+    let hb_transcript = hb_handle.watch_messages().borrow().entries.clone();
+    let queued = hb_rows.iter().any(|row| {
+        row.id.starts_with("bot-heartbeat-") && row.text.contains("定时巡检")
+    });
+    let executed = hb_transcript.iter().any(|entry| {
+        entry.id.starts_with("bot-heartbeat-")
+            && entry.parts.iter().any(|part| matches!(
+                part,
+                nia_doc::MessagePart::Text { text, .. } if text.contains("定时巡检")
+            ))
+    });
+    assert!(
+        queued || executed,
+        "heartbeat prompt was neither queued nor executed in its own session; queue={hb_rows:?}, transcript={hb_transcript:?}"
+    );
+    assert!(
+        hb_transcript.iter().all(|entry| !entry.id.starts_with("bot-heartbeat-"))
+            || executed,
+        "heartbeat prompt exists only as a non-executed transcript entry"
+    );
 
     // The session is a Bot chat (hidden from the sidebar) and is reused.
     assert_eq!(

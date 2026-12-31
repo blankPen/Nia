@@ -1040,15 +1040,9 @@ local function Composer(): Node
 								list:push(sw)
 							end
 						end
-						list:push {
-							id = mid,
-							role = "user",
-							text = words,
-							attachments = Carried.shown(pack),
-							-- On its way from this moment: the line under it
-							-- says so at once.
-							waiting = "sending",
-						}
+						-- (On its way from this moment: the line under it
+						-- says so at once; its marks show as cards under it.)
+						list:push(Carried.optimistic(mid, words, pack))
 					end
 				end
 				deliver(mid)
@@ -1266,7 +1260,11 @@ local function Composer(): Node
 			on_pill_width = shared.pill_teller("waiting", "window"),
 			value = shared.text,
 			atoms = shared.atoms,
-			placeholder = ui.t("chat.composer.placeholder"),
+			placeholder = ui.computed(function(): string
+				local session = store.session:get()
+				return ui.t(if session and session.id == session_id:get() and session.bot_heartbeat
+					then "chat.composer.heartbeat_read_only" else "chat.composer.placeholder"):get()
+			end),
 			-- Every chat's composer opens out two lines tall, a new chat's
 			-- and a session's alike (the same height as it starts in).
 			expanded = true,
@@ -1492,7 +1490,8 @@ local function Composer(): Node
 			disabled = function(): boolean
 				local s = store.session:get()
 				local id = session_id:get()
-				return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline")
+				return id ~= nil and s ~= nil and s.id == id
+					and (s.state == "missing" or s.state == "offline" or s.bot_heartbeat == true)
 			end,
 			focus = shared.focus,
 			mentions = completions.lists,

@@ -212,6 +212,7 @@ fn push_assistant(core: &EngineCore, chat_id: &str, id: &str, text: &str) {
 #[tokio::test]
 async fn channel_messages_use_a_separate_session_and_topics_reach_the_worker() {
     let dir = tempfile::tempdir().unwrap();
+    nia_engine::activity::init(dir.path());
     let repo = tempfile::tempdir().unwrap();
     git(repo.path(), &["init", "-b", "main"]);
     std::fs::write(repo.path().join("README.md"), "the repo\n").unwrap();
@@ -464,4 +465,37 @@ async fn channel_messages_use_a_separate_session_and_topics_reach_the_worker() {
     assert_eq!(updates[0].target.conversation_id, "oc_1");
     assert_eq!(updates[0].target.thread_id.as_deref(), Some("om_1"));
     assert!(updates[0].text.contains("[Issue 回报]"), "{}", updates[0].text);
+
+    let inbound = nia_engine::activity::query(dir.path(), &nia_engine::activity::LogQuery {
+        action: Some("channel.inbound".into()),
+        ..Default::default()
+    });
+    let trace_of = |id: &str| {
+        inbound.events.iter()
+            .find(|event| event.data.as_ref().is_some_and(|data| data["eventId"] == id))
+            .and_then(|event| event.trace.as_deref())
+            .expect("inbound event has a trace")
+    };
+    let original = nia_engine::activity::trace_events(dir.path(), trace_of("evt-1"), 100);
+    let followup = nia_engine::activity::trace_events(dir.path(), trace_of("evt-2"), 100);
+    assert_ne!(trace_of("evt-1"), trace_of("evt-2"));
+    for chain in [&original.events, &followup.events] {
+        for action in ["channel.routed", "queue.accepted", "queue.processed", "channel.reply", "outbox.delivered"] {
+            assert!(chain.iter().any(|event| event.action == action), "missing {action}: {chain:?}");
+        }
+    }
+    assert!(original.events.iter().any(|event| event.action == "ticket.created"));
+    assert!(followup.events.iter().any(|event| {
+        event.action == "outbox.delivered" && event.ticket.as_deref() == Some(ticket_id.as_str())
+    }));
+
+    let scoped: Value = agent
+        .call("QueryActivityLogs", json!({"chat": worker_chat, "action": "queue.accepted"}))
+        .await
+        .unwrap();
+    let events = scoped["events"].as_array().unwrap();
+    assert!(!events.is_empty());
+    assert!(events.iter().all(|event| event["chat"] == session.chat_id));
+    let viewer: Result<Value, _> = agent.call("GetLogViewerUrl", json!({})).await;
+    assert!(viewer.is_err());
 }

@@ -108,10 +108,51 @@ pub async fn flush(store: &nia_bot::BotStore, channels: &ChannelHost, doc_host: 
                 continue;
             }
         }
+        let preview = crate::activity::truncate_chars(&message.text.split_whitespace().collect::<Vec<_>>().join(" "), 120);
+        let channel_bot = store.channel_binding(&binding_id).ok().flatten().map(|binding| binding.bot_id);
+        let outbox_trace = item.activity_trace.unwrap_or_else(|| match (message_kind.as_str(), message.target.message_id.as_deref()) {
+            ("channel-reply" | "bot-reply", Some(message_id)) => {
+                crate::activity::channel_trace(&binding_id, message_id)
+            }
+            _ => format!("outbox-{}", item.id),
+        });
+        let attach = |mut event: crate::activity::Event| {
+            event = event.trace(&outbox_trace);
+            if let Some(bot) = channel_bot.as_deref() {
+                event = event.bot(bot);
+            }
+            if let Some(ticket) = item.activity_ticket.as_deref() {
+                event = event.ticket(ticket);
+            }
+            event
+        };
+        let started = std::time::Instant::now();
+        attach(crate::activity::info("bot", "outbox.sending", "开始向渠道投递消息"))
+            .data(serde_json::json!({
+                "outboxId": item.id,
+                "bindingId": binding_id,
+                "kind": message_kind,
+                "attempt": item.attempts.saturating_add(1),
+            }))
+            .emit();
         match channels.deliver(message).await {
             Ok(()) => {
                 let _ = store.mark_outbox_delivered(item.id, Utc::now());
                 let _ = store.clear_channel_delivery_health(&binding_id);
+                attach(crate::activity::info(
+                    "bot",
+                    "outbox.delivered",
+                    format!("消息已送达 {}：{}", binding_id, preview),
+                ))
+                .duration(started.elapsed())
+                .ok(true)
+                .data(serde_json::json!({
+                    "outboxId": item.id,
+                    "bindingId": binding_id,
+                    "kind": message_kind,
+                    "attempts": item.attempts,
+                }))
+                .emit();
             }
             Err(error) => {
                 let attempts = item.attempts.saturating_add(1);
@@ -121,12 +162,15 @@ pub async fn flush(store: &nia_bot::BotStore, channels: &ChannelHost, doc_host: 
                     // Stop pointless retries. Updating the binding bumps its
                     // version, which makes this health row stale and due again.
                     let _ = store.park_channel_delivery(item.id, &claim, binding, state, attempts);
+                    attach(outbox_failure_log(item.id, &binding_id, &message_kind, "outbox.parked", format!("消息投递被暂停（{}）：{}", state, error), &error.to_string(), attempts, true)).duration(started.elapsed()).emit();
                 } else if state == "outcome-unknown" && let Some(binding) = binding.as_ref() {
                     // The provider may have accepted it. Do not resend.
                     let _ = store.park_channel_delivery(item.id, &claim, binding, state, attempts);
+                    attach(outbox_failure_log(item.id, &binding_id, &message_kind, "outbox.parked", format!("消息投递结果未知，已停止重发：{}", error), &error.to_string(), attempts, true)).duration(started.elapsed()).emit();
                 } else if attempts >= MAX_ATTEMPTS {
                     tracing::error!(target: "nia::bot", item = item.id, %error, "outbox: delivery exhausted");
                     let _ = store.mark_outbox_failed(item.id, attempts, Utc::now() + Duration::from_secs(3600), &error.to_string(), true);
+                    attach(outbox_failure_log(item.id, &binding_id, &message_kind, "outbox.failed", format!("消息投递失败（已重试 {} 次）：{}", attempts, error), &error.to_string(), attempts, false)).duration(started.elapsed()).emit();
                     // A failure warning only goes to the local Bot main chat.
                     // Never warn about a failure notice itself (that would be
                     // an endless notice loop), and collapse repeated failures
@@ -143,10 +187,39 @@ pub async fn flush(store: &nia_bot::BotStore, channels: &ChannelHost, doc_host: 
                 } else {
                     let delay = 30_u64.saturating_mul(2_u64.saturating_pow(attempts.min(5)));
                     let _ = store.mark_outbox_failed(item.id, attempts, Utc::now() + Duration::from_secs(delay), &error.to_string(), false);
+                    attach(outbox_failure_log(item.id, &binding_id, &message_kind, "outbox.retry", format!("消息投递失败，{} 秒后重试（第 {} 次）：{}", delay, attempts, error), &error.to_string(), attempts, true)).duration(started.elapsed()).emit();
                 }
             }
         }
     }
+}
+
+/// One activity-log line per failed/queued outbox delivery attempt.
+#[allow(clippy::too_many_arguments)]
+fn outbox_failure_log(
+    id: i64,
+    binding_id: &str,
+    kind: &str,
+    action: &str,
+    summary: String,
+    error: &str,
+    attempts: u32,
+    warn_level: bool,
+) -> crate::activity::Event {
+    let event = if warn_level {
+        crate::activity::warn("bot", action, summary)
+    } else {
+        crate::activity::error("bot", action, summary)
+    };
+    event
+        .ok(false)
+        .error(error)
+        .data(serde_json::json!({
+            "outboxId": id,
+            "bindingId": binding_id,
+            "kind": kind,
+            "attempts": attempts,
+        }))
 }
 
 #[cfg(test)]

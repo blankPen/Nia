@@ -175,6 +175,12 @@ pub fn recover_stale_while(
                 attempt = %lease.attempt_key,
                 "lease: renewed for a worker session that is still running"
             );
+            crate::activity::info("bot", "lease.renewed", format!("执行租约 {} 对应的会话仍在运行，已续期", lease.ticket_id))
+                .trace(super::dispatch::ticket_trace(store, &lease.ticket_id))
+                .ticket(lease.ticket_id.clone())
+                .chat(lease.worker_chat_id.clone().unwrap_or_default())
+                .data(serde_json::json!({"attemptKey": lease.attempt_key, "owner": lease.owner}))
+                .emit();
             continue;
         }
         to_recover.push(lease);
@@ -183,9 +189,36 @@ pub fn recover_stale_while(
         return Vec::new();
     }
     match store.recover_leases(&to_recover) {
-        Ok(recovered) => recovered,
+        Ok(recovered) => {
+            for recovery in &recovered {
+                match recovery {
+                    Recovery::Requeued { ticket_id, attempt } => {
+                        crate::activity::warn("bot", "lease.recovered", format!("工单 {ticket_id} 的执行器未启动，已放回队列（第 {attempt} 次尝试）"))
+                            .trace(super::dispatch::ticket_trace(store, ticket_id))
+                            .ticket(ticket_id.clone())
+                            .data(serde_json::json!({"outcome": "requeued", "attempt": attempt}))
+                            .emit();
+                    }
+                    Recovery::Waiting { ticket_id, attempt, chat_id } => {
+                        let mut waiting = crate::activity::warn("bot", "lease.recovered", format!("工单 {ticket_id} 的执行会话可能仍在运行，标记为等待人工（第 {attempt} 次尝试）"))
+                            .trace(super::dispatch::ticket_trace(store, ticket_id))
+                            .ticket(ticket_id.clone())
+                            .data(serde_json::json!({"outcome": "waiting", "attempt": attempt}));
+                        if let Some(chat) = chat_id {
+                            waiting = waiting.chat(chat.clone());
+                        }
+                        waiting.emit();
+                    }
+                }
+            }
+            recovered
+        }
         Err(error) => {
             tracing::warn!(target: "nia::bot", %error, "lease: recovery failed");
+            crate::activity::error("bot", "lease.recover_failed", "执行租约恢复失败")
+                .ok(false)
+                .error(error.to_string())
+                .emit();
             Vec::new()
         }
     }

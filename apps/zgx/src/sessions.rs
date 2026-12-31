@@ -438,6 +438,9 @@ enum Place {
 
 /// Where `chat` shows.
 fn place_of(chat: &Json) -> Place {
+    if chat["botHeartbeat"] == true {
+        return Place::Hidden;
+    }
     let id = chat["id"].as_str().unwrap_or_default();
     let hidden = id.starts_with(ORCHESTRATOR) || !chat["parentChatId"].is_null();
     if chat["archived"].as_bool().unwrap_or(false) {
@@ -2238,6 +2241,18 @@ pub(crate) fn unix_seconds(stamp: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn heartbeat_chats_never_appear_in_sidebar_or_archive() {
+        for archived in [false, true] {
+            let chat = serde_json::json!({
+                "id": "heart", "botId": "bot", "botHeartbeat": true, "archived": archived,
+            });
+            assert_eq!(super::place_of(&chat), super::Place::Hidden);
+        }
+        let main = serde_json::json!({ "id": "main", "botId": "bot" });
+        assert_eq!(super::place_of(&main), super::Place::Top);
+    }
+
     /// "Delete session?" counts what the engine's `deleteChat` takes: its
     /// children and theirs, archived ones too, and never anyone else's
     /// chats.

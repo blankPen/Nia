@@ -272,6 +272,11 @@ impl RpcService for AgentGuard {
                 "{method} isn't open to agents: only the person can do that, in Nia"
             )));
         }
+        if method == crate::methods::QUERY_ACTIVITY_LOGS && !self.pinned {
+            return Err(RpcError::Failed(
+                "Activity logs require Nia's chat-scoped tools or a trusted local client".into(),
+            ));
+        }
         if self.pinned
             && CALLING_CHAT_METHODS.contains(&method)
             && params.get("chatId").and_then(serde_json::Value::as_str) != self.chat.as_deref()
@@ -420,6 +425,23 @@ mod tests {
     fn seen(recorder: &Recorder, terminal: &str) -> Vec<u64> {
         let calls = recorder.0.lock().unwrap();
         calls.iter().filter(|(t, _)| t == terminal).map(|(_, n)| *n).collect()
+    }
+
+    #[tokio::test]
+    async fn activity_logs_require_a_pinned_agent() {
+        let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let legacy = AgentGuard {
+            inner: recorder.clone(),
+            chat: Some("chat".into()),
+            pinned: false,
+        };
+        let method = crate::methods::QUERY_ACTIVITY_LOGS;
+        assert!(legacy.handle(method, serde_json::json!({})).await.is_err());
+        assert!(seen(&recorder, "").is_empty());
+
+        let scoped = agent_service(recorder.clone(), "chat".into());
+        assert!(scoped.handle(method, serde_json::json!({})).await.is_ok());
+        assert_eq!(seen(&recorder, ""), vec![0]);
     }
 
     /// A terminal's input and size reach the service in the order sent,

@@ -122,7 +122,7 @@ fn current_request(
         .filter(|request| {
             request.authorizes(&bot.id, chat_id, message_id) && request.handed_off && request.error.is_none()
         })
-        .ok_or_else(|| "本轮用户消息没有可靠的接收记录".to_string())
+        .ok_or_else(|| "本轮用户消息没有可靠的接收记录，不能据此新建工单。不要重复调用工具；请用户重新发送明确的任务原话。".to_string())
 }
 
 fn original(deps: &BotDeps, request: &Request) -> Result<(String, String), String> {
@@ -194,6 +194,14 @@ pub(crate) fn materialize(
     let (document_text, _) = original(deps, &request)?;
     let (ticket, reused) = deps.bot.store().materialize_request_item(&request.id, item_id, &document_text)
         .map_err(failed)?;
+    crate::activity::info("bot", "ticket.materialized", "BOT 已将请求落实为工单")
+        .trace(deps.doc_host.activity_turn_trace(chat_id, message_id))
+        .bot(&bot.id)
+        .chat(chat_id)
+        .ticket(&ticket.id)
+        .ok(true)
+        .data(serde_json::json!({"requestId": request.id, "itemId": item_id, "reused": reused}))
+        .emit();
     if !reused {
         deps.bot.notify();
         if !bot.paused {

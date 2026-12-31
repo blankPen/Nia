@@ -181,8 +181,9 @@ pub fn reconcile(deps: &BotDeps) {
         }
     };
     let mut changed = false;
-    for ticket in tickets {
-        if super::verified::enabled(&ticket) {
+    let mut changed_tickets: Vec<String> = Vec::new();
+    for ticket in &tickets {
+        if super::verified::enabled(ticket) {
             continue;
         }
         let local_merged = !ticket.status.is_closed()
@@ -190,14 +191,18 @@ pub fn reconcile(deps: &BotDeps) {
                 .result
                 .as_ref()
                 .and_then(|result| result.pull_request.as_deref())
-                .is_some_and(|url| pr_merged_evidence(deps, &ticket, url));
-        let worker_active = crate::bot::binder::worker_is_active(deps, &ticket);
-        if reconcile_ticket(deps.bot.store(), &ticket, local_merged, worker_active) {
+                .is_some_and(|url| pr_merged_evidence(deps, ticket, url));
+        let worker_active = crate::bot::binder::worker_is_active(deps, ticket);
+        if reconcile_ticket(deps.bot.store(), ticket, local_merged, worker_active) {
             changed = true;
+            changed_tickets.push(ticket.id.clone());
         }
     }
     if changed {
         deps.bot.notify();
+        crate::activity::info("bot", "reconcile.done", format!("状态核对更新了 {} 个工单", changed_tickets.len()))
+            .data(serde_json::json!({"changed": changed_tickets}))
+            .emit();
     }
 }
 

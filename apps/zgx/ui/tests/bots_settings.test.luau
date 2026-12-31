@@ -300,6 +300,16 @@ test("bots: saving sends SOUL.md as GetBot gave it", function()
 	expect(app:error()).to_be_nil()
 end)
 
+test("bots: heartbeat history opens the dedicated chat from settings", function()
+	local app = mount("bots_tab_fixture.luau")
+	app:resize(1200, 1500)
+	app:frames(30)
+	app:click('#bots-heartbeat-history')
+	app:frames(10)
+	expect(app:state("fixture_opened_heartbeat")).to_be("heartbeat-chat")
+	expect(app:error()).to_be_nil()
+end)
+
 -- The line under a row's name has the room the control beside it leaves: it
 -- is laid out in that room rather than at its own length, where it ran on
 -- under the control and was cut through the middle of a line.

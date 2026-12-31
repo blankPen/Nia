@@ -362,11 +362,31 @@ fn decorate_ticket_details(answer: &mut Json) {
         "needs-decision" => "bots.issues.group_waiting",
         _ => "bots.outcome.evidence_unknown",
     };
+    let manual_confirmation = answer.get("manualConfirmation").is_none().then(|| {
+        let closed = matches!(ticket["status"].as_str(), Some("done" | "cancelled"));
+        let archived = ticket["archived"].as_bool().unwrap_or(false);
+        let blocked = answer
+            .get("unresolvedAction")
+            .is_some_and(|value| !value.is_null());
+        let turn_active = answer
+            .pointer("/view/worker/turnInFlight")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        ticket["completionPolicy"].as_str() == Some("verified-pull-request")
+            && !closed
+            && !archived
+            && !blocked
+            && !turn_active
+            && matches!(state, "waiting-external" | "needs-decision" | "unknown" | "paused")
+    });
     answer["outcomeDisplay"] = json!({
         "statusKey": status_key,
         "evidenceKey": evidence_key,
         "actions": actions,
     });
+    if let Some(manual_confirmation) = manual_confirmation {
+        answer["manualConfirmation"] = json!(manual_confirmation);
+    }
 }
 
 fn to_value(rows: &[Json]) -> Value {

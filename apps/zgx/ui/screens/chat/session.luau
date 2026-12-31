@@ -11,6 +11,7 @@
 local ds = require("@ds")
 local T = require("@ds/transcript")
 local store = require("@app/screens/chat/store")
+local ChatMarks = require("@app/screens/chat/marks")
 local route = require("@app/screens/shell/route")
 -- Its side chats and subagents, in a card at the top right (the title
 -- bar's "Show session details").
@@ -470,6 +471,12 @@ local function Session(id: Id?): Node
 							end
 						end,
 						on_attach = shared.attach_quote,
+						-- A mark: its passage and comment go on the composer's
+						-- strip as a chip, to send with the next message (the
+						-- host splits it back into a card under it).
+						on_mark = function(mk: any)
+							ChatMarks.attach_mark(mk, which())
+						end,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
 						-- A subagent's spawn opens its lane, a panel tab
