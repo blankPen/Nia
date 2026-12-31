@@ -385,20 +385,19 @@ test("selection mark: a terminal bubble cancelled returns to the bar", function(
 	expect(app:error()).to_be(nil)
 end)
 
-test("selection mark: sent marks draw as cards with their source, quote and comment", function()
+test("selection mark: sent marks draw as chips with their excerpt and comment", function()
 	local app = mount("selection_mark_fixture.luau")
 	app:resize(900, 700)
 	app:frames(20)
 	expect(app:error()).to_be(nil)
 	local tree = app:tree("#selection-mark-column")
-	expect(tree).to_contain("src/app.rs:12-14")
-	expect(tree).to_contain("terminal:term-1 · dev server")
 	expect(tree).to_contain("let mut backoff = Duration::from_secs(1);")
 	expect(tree).to_contain("退避上限为什么放在这里？放到配置文件里是不是更好调？")
 	expect(tree).to_contain("error: failed to connect to relay at 127.0.0.1:28654")
 	expect(tree).to_contain("重连失败时是不是应该先回退到本地缓存？")
-	-- Two marks, two cards; the raw block text is not shown.
-	expect(app:count(".mark-card")).to_be(2)
+	-- Two marks, two chips (as the composer showed them); the raw block
+	-- text and where it came from stay in the hover card, not on the chip.
+	expect(app:count(".mark-chip")).to_be(2)
 	expect(string.find(tree, "Comments on passages of this conversation:", 1, true)).to_be_nil()
 	expect(string.find(tree, "- who:", 1, true)).to_be_nil()
 end)

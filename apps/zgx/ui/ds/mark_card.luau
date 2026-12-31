@@ -6,25 +6,26 @@
 --   MarkCard.Bar { top, left, on_quote, on_mark }
 --   MarkCard.Bubble { id, top, left, w, text, who, from, value, on_submit, on_cancel }
 --   MarkCard.Bubble { id, kind = "file", label = "src/app.rs:12-14", text, value }
---   MarkCard.Card { mark = { text = "…", comment = "…", who = "Opus", from = "…", msg = "a1" } }
---   MarkCard.Card { mark = { kind = "file", who = "src/app.rs:12-14", text = "…", comment = "…" } }
+--   MarkCard.Hover { mark = { text = "…", comment = "…", who = "Opus", from = "…", msg = "a1" } }
+--   MarkCard.Hover { mark = { kind = "file", who = "src/app.rs:12-14", text = "…", comment = "…" } }
 --
--- The card is deliberately none of the transcript's other shapes: not the
--- person's bubble at the right (ds/user_message), not the reply's prose on
--- the page, not the quiet ticket marker. It wears the accent's wash and
--- edge, a tag, the quoted passage set behind a rule, and the comment in the
--- page's own ink. A conversation mark's head says whose words it is on (and
--- when); a file or terminal mark's head says where it came from.
+-- A sent mark is a chip on its message, as a quote is (ds/user_message): the
+-- passage's excerpt over its comment, its tag on the tile. Under the
+-- pointer its hover card says what it is, where the passage is from (or
+-- whose words it is on), the passage behind its rule, and the comment, all
+-- of both so nothing reaches the agent unseen.
 
 local Icon = require("@self/icon")
 local Button = require("@self/button")
 local TextArea = require("@self/text_area")
+local HoverCard = require("@self/hover_card")
 local glass = require("@self/glass")
-local material = require("@self/material")
 local locale = require("@self/locale")
 local Quote = require("@self/quote")
 
 local M = {}
+
+local CARD_W = 360
 
 export type Mark = {
 	text: string,
@@ -44,40 +45,32 @@ function M.on(mk: Mark): string
 	return locale.s("ds.mark.on_who", { who = who })
 end
 
--- The card a sent mark shows as. (`waiting`: "sending", "failed", or
--- nothing once it is in the conversation; a function of its row's state.)
-M.Card = ui.component(function(props: { mark: Mark, waiting: (string | (() -> string?))?, on_locate: ((Mark) -> ())? }): Node
-	local mk = props.mark
-	local locate = props.on_locate
-	local given = props.waiting
-	local waiting: string? = if type(given) == "function" then given() else given
+-- A mark's card under the pointer (its chip on the composer's strip or on a
+-- sent message): what it is, where the passage is from (or whose words it
+-- is on), the passage behind its rule, and the comment, all of both so
+-- nothing reaches the agent unseen.
+function M.Hover(mk: any): Node?
+	if type(mk) ~= "table" then
+		return nil
+	end
 	local source = mk.kind ~= nil and mk.kind ~= ""
-	return ui.column {
-		role = "article",
-		label = locale.s("ds.mark.card_label", { who = mk.who or "", comment = mk.comment }),
-		class = "mark-card",
-		w_full = true,
+	return HoverCard.Card {
+		w = CARD_W,
+		p = "$space.3",
 		gap = "$space.2",
-		p = "$space.4",
-		rounded = "$radius.xl",
-		bg = material.pick("$nia.tone.accent.wash", "$nia.secondary.bg"),
-		border = 1,
-		border_color = "$nia.tone.accent.edge",
-		-- Its head: what it is, whose words (or which file/terminal) it is
-		-- on, and the way back to them.
 		ui.row {
 			w_full = true,
 			items = "center",
 			gap = "$space.2",
 			ui.div {
-				w = 22,
-				h = 22,
+				w = 20,
+				h = 20,
 				shrink = 0,
 				items = "center",
 				justify = "center",
 				rounded = "$radius.full",
 				bg = "$accent",
-				Icon { name = "tag", size = 13, color = "$accent.text" },
+				Icon { name = "tag", size = 12, color = "$accent.text" },
 			},
 			ui.text {
 				locale.t("ds.mark.title"),
@@ -86,55 +79,38 @@ M.Card = ui.component(function(props: { mark: Mark, waiting: (string | (() -> st
 				weight = "$font.weight.semibold",
 				color = "$accent",
 			},
-			ui.row {
-				grow = 1,
-				min_w = 0,
-				items = "center",
-				justify = "end",
-				gap = "$space.2",
-				if source
-					then ui.row {
+			if source
+				then ui.row {
+					grow = 1,
+					min_w = 0,
+					items = "center",
+					justify = "end",
+					gap = "$space.1",
+					Icon { name = if mk.kind == "terminal" then "terminal" else "document", size = 12, color = "$text.tertiary" },
+					ui.text {
+						mk.who or "",
+						literal = true,
+						truncate = true,
 						min_w = 0,
-						items = "center",
-						gap = "$space.1",
-						Icon {
-							name = if mk.kind == "terminal" then "terminal" else "document",
-							size = 12,
-							color = "$text.tertiary",
-						},
-						ui.text {
-							mk.who or "",
-							literal = true,
-							truncate = true,
-							min_w = 0,
-							font = "$font.mono",
-							text_size = "$font.size.xs",
-							color = "$text.tertiary",
-						},
-					}
-					else ui.text {
+						font = "$font.mono",
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
+				}
+				else ui.row {
+					grow = 1,
+					min_w = 0,
+					items = "center",
+					justify = "end",
+					ui.text {
 						M.on(mk),
 						truncate = true,
 						min_w = 0,
 						text_size = "$font.size.xs",
 						color = "$text.tertiary",
 					},
-				if locate
-					then Button {
-						id = "mark-locate",
-						locale.t("ds.mark.locate"),
-						tone = "ghost",
-						size = "xs",
-						tooltip = locale.s("ds.mark.locate_hint"),
-						on_click = function()
-							locate(mk)
-						end,
-						Icon { name = "map-arrow-right", size = 13 },
-					}
-					else nil,
-			},
+				},
 		},
-		-- The passage it is about.
 		ui.row {
 			w_full = true,
 			gap = "$space.2",
@@ -147,31 +123,26 @@ M.Card = ui.component(function(props: { mark: Mark, waiting: (string | (() -> st
 				opacity = ui.raw(0.55, "Nia's mark rule: the accent at 55%"),
 			},
 			ui.text {
-				mk.text,
-				class = "mark-card-quote",
+				mk.text or "",
+				literal = true,
 				wrap = true,
 				grow = 1,
 				min_w = 0,
-				text_size = "$font.size.md",
-				line_height = 20,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
 				color = "$text.secondary",
 			},
 		},
-		-- What the person said about it.
 		ui.text {
-			mk.comment,
-			class = "mark-card-comment",
+			mk.comment or "",
+			literal = true,
 			wrap = true,
-			text_size = "$font.size.md",
-			line_height = 20,
+			text_size = "$font.size.sm",
+			line_height = "$font.line.sm",
 			color = "$text.primary",
 		},
-		if waiting == "sending"
-			then ui.text { locale.t("ds.mark.sending"), text_size = "$font.size.xs", color = "$text.tertiary" }
-			elseif waiting == "failed" then ui.text { locale.t("ds.mark.failed"), text_size = "$font.size.xs", color = "$danger" }
-			else nil,
 	}
-end)
+end
 
 -- The bubble that takes a mark's comment, floating by the selection.
 -- `value` is the draft (a state); ⌘↵ or Send submits, Esc or Cancel folds

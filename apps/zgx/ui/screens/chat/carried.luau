@@ -31,7 +31,7 @@ export type Pack = {
 	comments: { Comments.Comment },
 	-- Marks (a passage from the conversation, a file or a terminal and the
 	-- comment written on it): a block after the words (ds/marks
-	-- `with_marks`), each shown as a card under the sent message
+	-- `with_marks`), each shown as a chip above the sent message's words
 	-- (src/chat.rs `split_marks`).
 	marks: { Marks.Mark },
 	-- Other chats attached (a session dropped from the sidebar): a block
@@ -219,8 +219,8 @@ end
 
 -- The row a message shows as from the moment it is sent, until the host's
 -- copy arrives with the same id: the person's prompt with its chips, and
--- the marks it carries as their cards under it (ds/transcript). With only
--- marks (no words, nothing else attached) it is a row of marks, as the
+-- the marks it carries as their chips above it (ds/transcript). With only
+-- marks (no words, nothing else attached) it is a row of mark chips, as the
 -- host makes it (src/chat.rs).
 function M.optimistic(id: string, words: string, p: Pack): any
 	local shown = M.shown(p)

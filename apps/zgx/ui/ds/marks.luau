@@ -12,8 +12,9 @@
 -- two. Marks go with the person's message: attached to the composer's strip
 -- as chips (like a quote), any number of them, and sent together when they
 -- send the message. The host splits the block back out (apps/zgx/src/chat.rs
--- `split_marks`) and shows each as a card (ds/mark_card) under the message,
--- or as a row of their own (role "mark") when there were no words with them.
+-- `split_marks`); the sent message shows each as the chip the composer
+-- showed (ds/user_message), above its words, or as a row of chips of their
+-- own (role "mark") when there were no words with them.
 
 local Quote = require("@self/quote")
 
@@ -86,7 +87,7 @@ end
 -- A mark carried on the composer's strip before it is sent: the passage's
 -- excerpt over the comment (one line), the mark itself kept for its hover
 -- card. Sending adds it to the prompt (M.with_marks), and the sent message
--- shows it again as its card (ds/transcript, ds/mark_card).
+-- shows it again as a chip above the words (ds/user_message, ds/transcript).
 function M.chip(mk: Mark, id: string): { [string]: any }
 	return {
 		id = id,

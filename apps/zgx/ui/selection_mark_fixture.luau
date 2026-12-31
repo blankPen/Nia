@@ -1,8 +1,8 @@
 -- What a mark looks like in the conversation: a selection in a file and one
--- in a terminal, each sent as its own message and drawn as a mark card by
--- ds/mark_card -- the source it came from (the file and lines, or the
--- terminal's id and title), the passage quoted, and the comment. For
--- tests/selection_mark.test.luau and the offscreen pictures.
+-- in a terminal, each sent on its own and drawn as the chip the composer
+-- showed (ds/user_message) -- the passage's excerpt over its comment, its
+-- tag on the tile; the full card (ds/mark_card `Hover`) is under the
+-- pointer. For tests/selection_mark.test.luau and the offscreen pictures.
 
 require("@app/test_english")
 
@@ -10,7 +10,7 @@ ui.theme.strict("warn")
 local ds = require("@ds")
 ds.setup()
 local Marks = require("@ds/marks")
-local MarkCard = require("@ds/mark_card")
+local UserMessage = require("@ds/user_message")
 local Carried = require("@app/screens/chat/carried")
 
 ui.command { id = "theme_light", title = "Light theme", run = function()
@@ -100,7 +100,7 @@ return ui.column {
 		p = "$space.6",
 		gap = "$space.5",
 		ui.each(marks, function(m: any): Node
-			return MarkCard.Card { mark = m.mark }
+			return UserMessage { id = m.id, text = "", marks = { m.mark } }
 		end, {
 			w_full = true,
 			key = function(m: any): string

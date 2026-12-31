@@ -1,8 +1,8 @@
 -- A selection's Mark (NIA-92): the bar offers Quote and Mark, Mark opens a
 -- comment bubble by the selection, Send puts the mark on the composer's
 -- strip as a chip (any number of them), and sending the message carries
--- them all to the Bot in one block, their cards under the message. On
--- ui/chat_fixture.luau.
+-- them all to the Bot in one block; the sent message shows them as chips
+-- above its bubble, as a quote shows on a message. On ui/chat_fixture.luau.
 
 local function open(): any
 	local app = mount("chat_fixture.luau")
@@ -67,22 +67,26 @@ test("Mark opens the comment bubble by the selection, and Send puts it on the co
 	expect(string.find(calls, "同意，但默认值要和 relay 的当前配置对齐", 1, true) ~= nil).to_be(true)
 	expect(string.find(calls, "这个默认值从哪来？", 1, true) ~= nil).to_be(true)
 	expect(#(app:state("chat.composer.cargo") or {})).to_be(0)
-	-- Under the person's message, the marks as cards (not a bubble of their own).
+	-- Above the person's message, the marks as chips (as quotes show on a
+	-- sent message), the bubble after them.
 	local tree = app:tree("#transcript")
-	expect(app:count(".mark-card")).to_be(2)
+	expect(app:count(".mark-chip")).to_be(2)
+	expect(app:count(".mark-card")).to_be(0)
 	expect(app:count(".message-mark")).to_be(0)
 	expect(tree).to_contain("先把退避的初始间隔和最大间隔写成配置项")
 	expect(tree).to_contain("别一边 1 秒一边 2 秒")
+	local mark_at = string.find(tree, "先把退避的初始间隔", 1, true)
+	local bubble_at = string.find(tree, "看下这两个问题", 1, true)
+	expect(mark_at ~= nil and bubble_at ~= nil and mark_at < bubble_at).to_be(true)
 end)
 
-test("several marks stay in the conversation, each its own card", function()
+test("several marks stay in the conversation, each its own chip", function()
 	local app = open()
 	app:command("mark_rows")
 	app:frames(30)
-	expect(app:count(".mark-card")).to_be(2)
+	expect(app:count(".mark-chip")).to_be(2)
+	expect(app:count(".mark-card")).to_be(0)
 	local tree = app:tree("#transcript")
 	expect(tree).to_contain("断线期间用户还在输入怎么办")
 	expect(tree).to_contain("别一边 1 秒一边 2 秒")
-	-- Each says which passage it is about, and can go back to it.
-	expect(tree).to_contain("Locate")
 end)

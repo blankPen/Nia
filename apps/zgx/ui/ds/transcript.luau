@@ -3205,21 +3205,18 @@ local function Transcript(props: Props): Node
 						class = "message message-mark",
 						provide = { message = m.id },
 						w_full = true,
-						gap = "$space.2",
-						ui.each(ui.computed(function(): { MarkCard.Mark }
-							local now = state:get()
-							return now.marks or m.marks or {}
-						end), function(mk: MarkCard.Mark, i: number): Node
-							return MarkCard.Card {
-								mark = mk,
-								waiting = function(): string?
-									return state:get().waiting
-								end,
-								on_locate = locate,
-							}
-						end, { key = function(_mk: any, i: number): string
-							return tostring(i)
-						end, w_full = true, gap = "$space.2" }),
+						-- (Only marks: their chips, as a message carries them, no
+						-- bubble.)
+						UserMessage {
+							id = m.id,
+							text = "",
+							marks = m.marks,
+							on_locate = locate,
+							now = function(): any
+								return state:get()
+							end,
+						},
+						waiting_line(state, props.on_retry, props.turn_state),
 					}
 					elseif mine then ui.column {
 						hook = "chat.message.prompt",
@@ -3232,6 +3229,10 @@ local function Transcript(props: Props): Node
 						UserMessage {
 							id = m.id,
 							text = m.text,
+							-- (Its marks, as the chips the composer showed,
+							-- above the words.)
+							marks = m.marks,
+							on_locate = locate,
 							attachments = m.attachments,
 							-- (Its pictures follow the message: sent from here,
 							-- this Mac's files, then the chat's copies.)
@@ -3243,30 +3244,6 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						-- (The marks it carried, as cards under it.)
-						ui.show(function(): boolean
-							local now = state:get()
-							return #(now.marks or m.marks or {}) > 0
-						end, ui.column {
-							hook = "chat.message.marks",
-							class = "message-marks",
-							w_full = true,
-							gap = "$space.2",
-							ui.each(ui.computed(function(): { MarkCard.Mark }
-								local now = state:get()
-								return now.marks or m.marks or {}
-							end), function(mk: MarkCard.Mark, i: number): Node
-								return MarkCard.Card {
-									mark = mk,
-									waiting = function(): string?
-										return state:get().waiting
-									end,
-									on_locate = locate,
-								}
-							end, { key = function(_mk: any, i: number): string
-								return tostring(i)
-							end, w_full = true, gap = "$space.2" }),
-						}),
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
