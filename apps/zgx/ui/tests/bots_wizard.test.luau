@@ -33,7 +33,7 @@ test("bots: new bots use the native frontdesk without choosing a harness", funct
 	expect(saved.name).to_be("Desk")
 	expect(saved.harness).to_be_nil()
 	expect(saved.policy.runtime).to_be_nil()
-	expect(saved.policy.maxConcurrentTickets).to_be(5)
+	expect(saved.policy.maxConcurrentTickets).to_be(10)
 	expect(app:error()).to_be_nil()
 end)
 

@@ -4497,7 +4497,7 @@ fn prepare_legacy_schema(conn: &Connection) -> Result<()> {
             harness TEXT NOT NULL,
             model TEXT,
             home_chat_id TEXT,
-            max_concurrent_tickets INTEGER NOT NULL DEFAULT 5,
+            max_concurrent_tickets INTEGER NOT NULL DEFAULT 10,
             access TEXT NOT NULL DEFAULT 'full-access',
             sandbox TEXT NOT NULL DEFAULT 'workspace-write',
             paused INTEGER NOT NULL DEFAULT 0,
@@ -6436,7 +6436,7 @@ mod tests {
         let read = store.bot("bot_1").unwrap().unwrap();
         assert_eq!(read.name, "Code Steward");
         assert_eq!(read.harness, HarnessId::ClaudeCode);
-        assert_eq!(read.policy.max_concurrent_tickets, 5);
+        assert_eq!(read.policy.max_concurrent_tickets, 10);
         assert_eq!(read.projects.len(), 1);
         assert_eq!(read.projects[0].alias, "nia");
         assert_eq!(read.projects[0].instructions, "用 scripts/dev.sh");

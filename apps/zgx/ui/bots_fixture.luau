@@ -24,7 +24,7 @@ bots.call = function(method: string, params: any?): any
 					memoryFiles = 2,
 					memoryLines = 12,
 					policy = {
-						maxConcurrentTickets = 5,
+						maxConcurrentTickets = 10,
 						access = "full-access",
 						sandbox = "workspace-write",
 					},

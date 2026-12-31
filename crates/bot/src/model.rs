@@ -10,7 +10,6 @@ pub use nia_proto::bot::{
     NeedSource, ProjectBinding, ReportPolicy, SuggestionAction, Ticket, TicketCompletionPolicy,
     TicketEvent, TicketResult, TicketStatus, TicketSummary, TicketView, WorkerView, WorktreeRef,
     DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_PROGRESS_QUIET_MS,
-    MAX_CONCURRENT_TICKETS_LIMIT,
 };
 
 use chrono::{DateTime, Utc};
