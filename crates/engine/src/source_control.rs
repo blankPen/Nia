@@ -32,7 +32,7 @@ const GITHUB_REPOSITORY_QUERY: &str =
     "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }";
 const GITHUB_OUTPUT_LIMIT: usize = 1024 * 1024;
 const GITHUB_RESULT_LIMIT: &str = "20";
-const GITHUB_DELIVERY_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { id nameWithOwner pullRequest(number: $number) { id url state isDraft headRefName baseRefName headRefOid baseRefOid headRepository { id } mergeable changedFiles reviewDecision statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
+const GITHUB_DELIVERY_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { id nameWithOwner pullRequest(number: $number) { id url state isDraft headRefName baseRefName headRefOid baseRefOid headRepository { id } mergeable changedFiles reviewDecision statusCheckRollup { commit { oid } state contexts(first: 12) { nodes { ... on CheckRun { name conclusion } ... on StatusContext { context state } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
 
@@ -391,6 +391,15 @@ pub enum DeliveryObservation {
     Blocked(&'static str),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CheckCounts {
+    pub total: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub timed_out: u64,
+    pub startup_failed: u64,
+}
+
 /// How a CI result relates to the exact commit it is supposed to attest.
 /// Only `Passing` with the current head is delivery evidence. A green rollup
 /// for an older commit is not (GitHub reuses the previous rollup while a new
@@ -414,9 +423,17 @@ pub struct DeliveryReading {
     pub repository_id: String,
     pub pull_request_id: String,
     pub observation: DeliveryObservation,
-    pub ci: CiClassification,
+    pub ci: Option<CiClassification>,
     pub head: Option<String>,
     pub base: Option<String>,
+    pub check_counts: CheckCounts,
+    pub check_signals: Vec<CheckSignal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckSignal {
+    pub name: String,
+    pub state: &'static str,
 }
 
 #[cfg(test)]
@@ -452,7 +469,7 @@ fn decode_delivery_reading(
         .ok_or(ChangeRequestError::Decode)?;
     let pr_id = pr["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 256)
         .ok_or(ChangeRequestError::Decode)?;
-    let reading = |observation: DeliveryObservation, ci: CiClassification,
+    let reading = |observation: DeliveryObservation, ci: Option<CiClassification>,
                    head: Option<&str>, base: Option<&str>| DeliveryReading {
         repository_id: repo_id.to_owned(),
         pull_request_id: pr_id.to_owned(),
@@ -460,6 +477,12 @@ fn decode_delivery_reading(
         ci,
         head: head.map(str::to_owned),
         base: base.map(str::to_owned),
+        check_counts: head
+            .map(|oid| known_check_counts(&pr["statusCheckRollup"], oid))
+            .unwrap_or_default(),
+        check_signals: head.filter(|_| ci == Some(CiClassification::Unknown))
+            .map(|oid| known_check_signals(&pr["statusCheckRollup"], oid))
+            .unwrap_or_default(),
     };
     let head_oid = pr["headRefOid"].as_str().filter(|oid| valid_head_oid(oid));
     let base_oid = pr["baseRefOid"].as_str().filter(|oid| valid_head_oid(oid));
@@ -469,22 +492,22 @@ fn decode_delivery_reading(
         || base_branch.is_empty()
     {
         return Ok(reading(Blocked("PR 的来源仓库、分支或目标分支与任务不符"),
-            CiClassification::Unknown, None, None));
+            None, None, None));
     }
     match pr["state"].as_str() {
         Some("OPEN") => {}
         Some("CLOSED") => return Ok(reading(Blocked("PR 已关闭，未达到验收条件"),
-            CiClassification::Unknown, head_oid, base_oid)),
+            None, head_oid, base_oid)),
         Some("MERGED") => return Ok(reading(Blocked("PR 已在外部合入，本试点未核验合入结果"),
-            CiClassification::Unknown, head_oid, base_oid)),
+            None, head_oid, base_oid)),
         _ => return Err(ChangeRequestError::Decode),
     }
     if pr["isDraft"].as_bool().ok_or(ChangeRequestError::Decode)? {
-        return Ok(reading(Waiting("等待 PR 退出草稿状态"), CiClassification::Unknown, head_oid, base_oid));
+        return Ok(reading(Waiting("等待 PR 退出草稿状态"), None, head_oid, base_oid));
     }
     if pr["reviewDecision"].as_str() == Some("CHANGES_REQUESTED") {
         return Ok(reading(Blocked("PR 审核要求修改，需要确认如何处理"),
-            CiClassification::Unknown, head_oid, base_oid));
+            None, head_oid, base_oid));
     }
     let oid = |key: &str| {
         pr[key].as_str().filter(|oid| valid_head_oid(oid)).map(str::to_owned)
@@ -494,13 +517,13 @@ fn decode_delivery_reading(
     let checks = &pr["statusCheckRollup"];
     let ci = classify_ci(checks, &head);
     match pr["mergeable"].as_str() {
-        Some("CONFLICTING") => return Ok(reading(Conflict { head, base }, CiClassification::Unknown, head_oid, base_oid)),
+        Some("CONFLICTING") => return Ok(reading(Conflict { head, base }, None, head_oid, base_oid)),
         Some("MERGEABLE") => {}
         _ => return Ok(reading(Waiting("等待 GitHub 确认当前提交是否有冲突"),
-            CiClassification::Unknown, head_oid, base_oid)),
+            None, head_oid, base_oid)),
     }
     if !pr["changedFiles"].as_u64().is_some_and(|count| count > 0) {
-        return Ok(reading(Blocked("PR 没有可确认的改动"), CiClassification::Unknown, head_oid, base_oid));
+        return Ok(reading(Blocked("PR 没有可确认的改动"), None, head_oid, base_oid));
     }
     let observation = match ci {
         CiClassification::Passing => Ready { head, base },
@@ -513,7 +536,51 @@ fn decode_delivery_reading(
             Blocked("当前 PR 提交的 CI 未通过，但原因无法确认"),
         CiClassification::Unknown => Waiting("当前提交没有实际通过的 CI 检查"),
     };
-    Ok(reading(observation, ci, head_oid, base_oid))
+    Ok(reading(observation, Some(ci), head_oid, base_oid))
+}
+
+fn known_check_signals(checks: &serde_json::Value, head: &str) -> Vec<CheckSignal> {
+    if checks["commit"]["oid"].as_str() != Some(head) {
+        return Vec::new();
+    }
+    checks["contexts"]["nodes"].as_array().into_iter().flatten().take(12).filter_map(|node| {
+        let state = match node["conclusion"].as_str().or_else(|| node["state"].as_str())? {
+            "FAILURE" | "ERROR" => "未通过",
+            "CANCELLED" => "已取消",
+            "TIMED_OUT" => "超时",
+            "STARTUP_FAILURE" => "启动失败",
+            "ACTION_REQUIRED" => "需要处理",
+            "STALE" => "已过期",
+            _ => return None,
+        };
+        let name = node["name"].as_str().or_else(|| node["context"].as_str())?
+            .chars().filter(|ch| !ch.is_control() && !matches!(ch, '<' | '>' | '`' | '[' | ']'))
+            .take(60).collect::<String>();
+        (!name.trim().is_empty()).then_some(CheckSignal { name, state })
+    }).take(4).collect()
+}
+
+fn known_check_counts(checks: &serde_json::Value, head: &str) -> CheckCounts {
+    if checks["commit"]["oid"].as_str() != Some(head) {
+        return CheckCounts::default();
+    }
+    let contexts = &checks["contexts"];
+    let total = contexts["totalCount"].as_u64().unwrap_or(0);
+    let count = |state: &str| {
+        contexts["checkRunCountsByState"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["state"].as_str() == Some(state)))
+            .and_then(|item| item["count"].as_u64())
+            .filter(|count| *count <= total)
+            .unwrap_or(0)
+    };
+    CheckCounts {
+        total,
+        failed: count("FAILURE"),
+        cancelled: count("CANCELLED"),
+        timed_out: count("TIMED_OUT"),
+        startup_failed: count("STARTUP_FAILURE"),
+    }
 }
 
 /// Classify a GitHub `statusCheckRollup` against the exact `head` it names.
@@ -2718,6 +2785,33 @@ mod tests {
             }
         }
         assert!(decode_delivery(&input, "https://github.com/acme/nia/pull/12", "acme/nia", "nia/fix", "main").is_err());
+    }
+
+    #[test]
+    fn only_ambiguous_checks_for_the_bound_head_yield_named_diagnostics() {
+        let head = "a".repeat(40);
+        let mut input = verified_delivery_fixture(&head, &"b".repeat(40));
+        let pr = &mut input["data"]["repository"]["pullRequest"];
+        pr["statusCheckRollup"]["state"] = "FAILURE".into();
+        pr["statusCheckRollup"]["contexts"]["totalCount"] = 2.into();
+        pr["statusCheckRollup"]["contexts"]["nodes"] = serde_json::json!([
+            {"name": "integration", "conclusion": "TIMED_OUT"},
+            {"name": "format", "conclusion": "SUCCESS"}
+        ]);
+        let read = |input: &serde_json::Value| {
+            decode_delivery_reading(input, PR, "acme/nia", "nia/fix", "main").unwrap()
+        };
+        let uncertain = read(&input);
+        assert_eq!(uncertain.ci, Some(CiClassification::Unknown));
+        assert_eq!(uncertain.check_signals, vec![CheckSignal { name: "integration".into(), state: "超时" }]);
+        let mut draft = input.clone();
+        draft["data"]["repository"]["pullRequest"]["isDraft"] = true.into();
+        assert!(read(&draft).ci.is_none());
+        assert!(read(&draft).check_signals.is_empty());
+        let mut stale = input;
+        stale["data"]["repository"]["pullRequest"]["headRefOid"] = "c".repeat(40).into();
+        assert_eq!(read(&stale).ci, Some(CiClassification::StaleRevision));
+        assert!(read(&stale).check_signals.is_empty());
     }
 
     #[test]

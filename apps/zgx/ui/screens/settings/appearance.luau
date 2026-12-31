@@ -37,6 +37,7 @@ search.index(M.ID, ui.t("settings.appearance.title"), ui.t("settings.appearance.
 	{ key = "code_font", title = ui.t("settings.appearance.code_font.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.code_font.terms") },
 	{ key = "code_font_size", title = ui.t("settings.appearance.code_font_size.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.code_font_size.terms") },
 	{ key = "conversation_width", title = ui.t("settings.appearance.conversation_width.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.conversation_width.terms") },
+	{ key = "conversation_width_custom", title = ui.t("settings.appearance.conversation_width.custom"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.conversation_width.terms") },
 	{ key = "render_math", title = ui.t("settings.appearance.render_math.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.render_math.terms") },
 	{ key = "math_font", title = ui.t("settings.appearance.math_font.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.math_font.terms") },
 	{ key = "math_size", title = ui.t("settings.appearance.math_size.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.math_size.terms") },
@@ -50,6 +51,21 @@ local function row(key: string, props: any): Node
 end
 
 local later = ds.Settings.Later
+
+-- The width presets' segmented control reads prefs.chat_width; picking one
+-- puts the setting back on the presets (the custom switch turns off too), so
+-- a pick takes effect even while a custom width was showing.
+local preset_state: any = {
+	get = function(_: any): string
+		return prefs.chat_width:get()
+	end,
+	peek = function(_: any): string
+		return prefs.chat_width:peek()
+	end,
+	set = function(_: any, mode: string)
+		prefs.choose_chat_width(mode)
+	end,
+}
 
 -- The fonts installed on this computer (src/fonts.rs: `{ { family, mono }
 -- }`, by name), asked for once a font picker opens; nil until they come.
@@ -453,20 +469,55 @@ function M.view(): Node
 				}),
 				row("conversation_width", {
 					label = ui.t("settings.appearance.conversation_width.label"),
-					description = ui.t("settings.appearance.conversation_width.description"),
-					control = ds.Slider {
-						value = prefs.conversation_width,
-						min = prefs.CONVERSATION_WIDTH.min,
-						max = prefs.CONVERSATION_WIDTH.max,
-						step = prefs.CONVERSATION_WIDTH.step,
-						-- (The slider's name joins its value as a string: read as
-						-- the page is built.)
-						label = ui.t("settings.appearance.conversation_width.label"):get(),
-						format = function(v: number): string
-							return ui.t("settings.appearance.pt", { n = math.floor(v) }):get()
+					description = function(): string
+						if prefs.chat_width_custom:get() then
+							return ui.t("settings.appearance.conversation_width.custom_active"):get()
+						end
+						return ui.t("settings.appearance.conversation_width.description"):get()
+					end,
+					-- (A pick leaves the custom width: the switch below turns off.)
+					control = ui.div {
+						opacity = function(): number
+							return if prefs.chat_width_custom:get() then 0.5 else 1
 						end,
+						ds.Segmented {
+							value = preset_state,
+							label = ui.t("settings.appearance.conversation_width.label"),
+							options = {
+								{ value = "default", label = ui.t("settings.appearance.conversation_width.preset_default") },
+								{ value = "wide", label = ui.t("settings.appearance.conversation_width.preset_wide") },
+								{ value = "full", label = ui.t("settings.appearance.conversation_width.preset_full") },
+							} :: any,
+						},
 					},
 				}),
+				-- (The switch and the slider it opens, the slider bringing its
+				-- own rule as a later row.)
+				ui.column {
+					w_full = true,
+					row("conversation_width_custom", {
+						label = ui.t("settings.appearance.conversation_width.custom"),
+						description = ui.t("settings.appearance.conversation_width.custom_description"),
+						control = ds.Switch { value = prefs.chat_width_custom, label = ui.t("settings.appearance.conversation_width.custom") },
+					}),
+					later(function(): boolean
+						return prefs.chat_width_custom:get()
+					end, row("conversation_width_value", {
+						label = ui.t("settings.appearance.conversation_width.value_label"),
+						control = ds.Slider {
+							value = prefs.conversation_width,
+							min = prefs.CONVERSATION_WIDTH.min,
+							max = prefs.CONVERSATION_WIDTH.max,
+							step = prefs.CONVERSATION_WIDTH.step,
+							-- (The slider's name joins its value as a string:
+							-- read as the page is built.)
+							label = ui.t("settings.appearance.conversation_width.value_label"):get(),
+							format = function(v: number): string
+								return ui.t("settings.appearance.pt", { n = math.floor(v) }):get()
+							end,
+						},
+					})),
+				},
 				-- LaTeX in replies (ds/math), as the shipping app's "Render
 				-- math", "Math font" and "Math size" (appearance.rs).
 				row("render_math", {

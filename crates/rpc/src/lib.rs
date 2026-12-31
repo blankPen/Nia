@@ -278,6 +278,19 @@ pub mod methods {
     /// `{botId, candidateId, review: "accepted"|"rejected"|"archived"}`：
     /// 人工审核一条待确认记忆候选（accepted 会写入长期记忆）。
     pub const REVIEW_BOT_MEMORY: &str = "ReviewBotMemory";
+    /// `{botId}` → `{candidates: [...], revisions: [...]}`. Skill candidates
+    /// are proposals only; accepting creates a new revision for new attempts.
+    pub const LIST_BOT_SKILLS: &str = "ListBotSkills";
+    /// `{botId, name, text, evidence, sourceTicket?, id?}` → `{candidate}`.
+    pub const PROPOSE_BOT_SKILL: &str = "ProposeBotSkill";
+    /// `{botId, candidateId, review: "accepted"|"rejected"}` → `{changed, revision?}`.
+    pub const REVIEW_BOT_SKILL: &str = "ReviewBotSkill";
+    /// `{botId, name, toRevision}` → `{changed, revision?}`. Puts an older
+    /// revision's text back as a new immutable revision; history stays.
+    pub const ROLLBACK_BOT_SKILL: &str = "RollbackBotSkill";
+    /// `{botId, name, retired}` → `{changed}`. Stops a skill reaching new
+    /// attempts without deleting its revisions.
+    pub const RETIRE_BOT_SKILL: &str = "RetireBotSkill";
     pub const UPSERT_BOT_CHANNEL: &str = "UpsertBotChannel";
     pub const LIST_BOT_CHANNELS: &str = "ListBotChannels";
     pub const DELETE_BOT_CHANNEL: &str = "DeleteBotChannel";
@@ -913,6 +926,11 @@ pub fn local_only(method: &str) -> bool {
             | methods::DELETE_BOT_MEMORY
             | methods::CONSOLIDATE_BOT_MEMORY
             | methods::REVIEW_BOT_MEMORY
+            | methods::LIST_BOT_SKILLS
+            | methods::PROPOSE_BOT_SKILL
+            | methods::REVIEW_BOT_SKILL
+            | methods::ROLLBACK_BOT_SKILL
+            | methods::RETIRE_BOT_SKILL
     )
 }
 
@@ -1064,6 +1082,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::CANCEL_BOT_TASK
             | methods::BOT_MEMORY_REMEMBER
             | methods::BOT_RULE_REMEMBER
+            | methods::LIST_BOT_SKILLS
+            | methods::PROPOSE_BOT_SKILL
             | methods::HEARTBEAT_SUBMIT
     )
 }

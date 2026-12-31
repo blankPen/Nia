@@ -10,6 +10,7 @@ function M.new(scope: string): any
 	local detail = ui.state(`bot_ticket_details_reply_{scope}`, nil :: any)
 	local error_key = ui.state(`bot_ticket_details_error_{scope}`, "")
 	local busy = ui.state(`bot_ticket_details_busy_{scope}`, false)
+	local checked_note = ui.state(`bot_ticket_details_checked_note_{scope}`, "")
 	local generation = 0
 
 	local function load(ticket: any)
@@ -30,18 +31,19 @@ function M.new(scope: string): any
 		end)
 	end
 
-	local function control(action: string, ticket: any)
+	local function control(command: any, ticket: any)
 		local request = generation
 		busy:set(true)
 		bots.call("ControlOutcome", {
 			ticketId = ticket.id,
 			goalRevision = ticket.goalRevision,
 			controlRevision = ticket.controlRevision,
-			command = { kind = action },
+			command = command,
 		}):after(function()
 			busy:set(false)
 			bots.refresh()
 			if request == generation then
+				checked_note:set("")
 				load(ticket)
 			end
 		end, function()
@@ -68,15 +70,25 @@ function M.new(scope: string): any
 				local outcome = reply and reply.view and reply.view.outcome
 				local display = reply and reply.outcomeDisplay
 				local evidence = outcome and outcome.evidence
+				local unresolved = reply and reply.unresolvedAction
+				local local_ticket = summary and not bots.is_remote_ticket(summary)
+				local actions: { string } = {}
+				if display and local_ticket and not ticket.archived then
+					for _, action in display.actions or {} do
+						if not unresolved or (action ~= "resume" and action ~= "reopen") then
+							table.insert(actions, action)
+						end
+					end
+				end
 				local error = value.error
 				return ui.column {
 					gap = "$space.2",
 					ds.Text { if ticket then `{ticket.id} · {ticket.title}` else "", style = "body" },
 					if display and display.statusKey then ds.Text { ui.t(display.statusKey):get(), tone = "secondary" } else nil,
-					if ticket and ticket.doneMeans and ticket.doneMeans ~= "" then ds.Text { ticket.doneMeans, style = "body" } else nil,
-					if outcome and outcome.nextStep then ds.Text { outcome.nextStep, tone = "secondary" } else nil,
+					if ticket and ticket.doneMeans and ticket.doneMeans ~= "" then ds.Text { ticket.doneMeans, style = "body", wrap = true } else nil,
+					if outcome and outcome.nextStep then ds.Text { outcome.nextStep, tone = "secondary", wrap = true } else nil,
 					if (reply and reply.view and reply.view.need and reply.view.need.note) or (summary and summary.needNote)
-						then ds.Text { (reply and reply.view and reply.view.need and reply.view.need.note) or summary.needNote, style = "body" }
+						then ds.Text { (reply and reply.view and reply.view.need and reply.view.need.note) or summary.needNote, style = "body", wrap = true }
 						else nil,
 					if display and display.evidenceKey then ds.Text {
 						ui.t(display.evidenceKey):get(),
@@ -88,6 +100,33 @@ function M.new(scope: string): any
 						style = "caption", tone = "secondary",
 					} else nil,
 					if evidence and evidence.summary then ds.Text { evidence.summary, style = "caption", tone = "secondary" } else nil,
+					if unresolved then ui.column {
+						gap = "$space.2",
+						ds.Text { ui.t("bots.outcome.check_action"):get(), style = "label" },
+						ds.Text {
+							ui.t(if unresolved.delivered then "bots.outcome.action_delivered" else "bots.outcome.action_unknown"):get(),
+							style = "body",
+							wrap = true,
+						},
+						if local_ticket and unresolved.canResolve then ui.column {
+							gap = "$space.2",
+							ds.TextArea {
+								value = checked_note,
+								placeholder = ui.t("bots.outcome.check_note"):get(),
+								w_full = true,
+								rows = 2,
+							},
+							ds.Button {
+								ui.t("bots.outcome.save_check"):get(), size = "sm",
+								disabled = ui.computed(function(): boolean
+									return busy:get() or checked_note:get():match("%S") == nil
+								end),
+								on_click = function()
+									control({ kind = "resolve-action", attemptKey = unresolved.attemptKey, note = checked_note:get() }, ticket)
+								end,
+							},
+						} elseif local_ticket then ds.Text { ui.t("bots.outcome.wait_to_check"):get(), tone = "secondary", wrap = true } else nil,
+					} else nil,
 					if error ~= "" then ds.Text { ui.t(error):get(), tone = "danger" } else nil,
 					ui.row {
 						gap = "$space.2",
@@ -97,13 +136,13 @@ function M.new(scope: string): any
 								if open_worker.open(ticket) then opened:set(false) end
 							end,
 						} else nil,
-						if display and not bots.is_remote_ticket(summary) then ui.each(display.actions or {}, function(action: string): Node
+						ui.each(actions, function(action: string): Node
 							return ds.Button {
 								ui.t(`bots.outcome.action_{action}`):get(), tone = "ghost", size = "sm",
 								disabled = busy,
-								on_click = function() control(action, ticket) end,
+								on_click = function() control({ kind = action }, ticket) end,
 							}
-						end) else nil,
+						end),
 					},
 				}
 			end),
@@ -111,7 +150,13 @@ function M.new(scope: string): any
 		}
 	end
 
-	return { open = load, dialog = dialog }
+	return {
+		open = function(ticket: any)
+			checked_note:set("")
+			load(ticket)
+		end,
+		dialog = dialog,
+	}
 end
 
 return M

@@ -138,6 +138,9 @@ return {
 	ToolbarSpacer = toolbar.Spacer,
 	CommentCard = comment.CommentCard,
 	CommentThread = comment.Thread,
+	-- The selection bar, mark bubble and mark card shared by the file
+	-- viewer/editor and the terminal (ds/selection_mark).
+	SelectionMark = require("@self/selection_mark"),
 	-- What stands between two lines of code.
 	InlineBlock = inline_block.InlineBlock,
 	InlineComposer = inline_block.Composer,

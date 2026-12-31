@@ -812,6 +812,15 @@ pub struct TicketResult {
     /// Whether the associated pull request was merged.
     #[serde(default)]
     pub merged: bool,
+    /// True when a person instructed the Bot to close a verified ticket by
+    /// hand instead of waiting for the engine's independent acceptance. A
+    /// manual confirmation is auditable evidence of who said so, never proof
+    /// that CI passed or that the PR was merged.
+    #[serde(default)]
+    pub manual_confirmation: bool,
+    /// The user's instruction that authorized closing the ticket by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_instruction: Option<String>,
 }
 
 /// The trimmed pull request URL when it is a real pull-request link: an
@@ -913,7 +922,9 @@ pub fn real_pull_request_url(raw: &str) -> Option<String> {
 
 impl TicketResult {
     /// Drop placeholder pull request links and never let one carry `merged`
-    /// or `ciPassed` as evidence.
+    /// or `ciPassed` as evidence. A manual confirmation likewise never claims
+    /// CI passed or the PR was merged, and only a manual confirmation may
+    /// carry the user's instruction.
     pub fn sanitized(&self) -> Self {
         let mut out = self.clone();
         if let Some(raw) = out.pull_request.as_deref() {
@@ -925,6 +936,16 @@ impl TicketResult {
                     out.ci_passed = false;
                 }
             }
+        }
+        if out.manual_confirmation {
+            out.merged = false;
+            out.ci_passed = false;
+            out.user_instruction = out
+                .user_instruction
+                .map(|words| words.trim().to_string())
+                .filter(|words| !words.is_empty());
+        } else {
+            out.user_instruction = None;
         }
         out
     }
@@ -950,6 +971,8 @@ impl TicketResult {
             && self.pull_request.is_none()
             && !self.ci_passed
             && !self.merged
+            && !self.manual_confirmation
+            && self.user_instruction.is_none()
     }
 }
 
@@ -1058,6 +1081,7 @@ pub enum OutcomeControl {
     Cancel,
     Reopen,
     AmendGoal { brief: String, done_means: String },
+    ResolveAction { attempt_key: String, note: String },
 }
 
 /// Live worker-session facts shown alongside a ticket.

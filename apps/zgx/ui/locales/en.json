@@ -823,6 +823,19 @@
       "select_all": "Select All",
       "selection": "Selection"
     },
+    "selection_mark": {
+      "title": "Marked comment",
+      "card_label": "Comment on {source}: {comment}",
+      "bubble_title": "Mark selection",
+      "mark": "Mark",
+      "mark_hint": "Comment on the selected text",
+      "placeholder": "Write a comment on this selection…",
+      "input_name": "Comment on selection",
+      "send_hint": "{key} to send",
+      "submit": "Send",
+      "send_failed": "Mark not sent",
+      "draft_only": "Added to the composer"
+    },
     "composer_ask": {
       "question": "Question",
       "approval": "Approval",
@@ -1346,8 +1359,15 @@
       },
       "conversation_width": {
         "label": "Conversation width",
-        "terms": "transcript messages composer column maximum wide narrow",
-        "description": "Maximum width for messages and the composer."
+        "terms": "transcript messages composer column maximum wide narrow preset custom",
+        "description": "Maximum width for messages and the composer.",
+        "preset_default": "Default",
+        "preset_wide": "Wide",
+        "preset_full": "Full",
+        "custom": "Custom",
+        "custom_description": "When on, the slider below sets the width; when off, the preset above applies.",
+        "custom_active": "Using the custom width.",
+        "value_label": "Custom width"
       },
       "render_math": {
         "label": "Render math",
@@ -4111,6 +4131,13 @@
       "close": "Close",
       "waiting_external": "Waiting on external checks",
       "verified": "Verified",
+      "manually_accepted": "Accepted by you · CI not verified",
+      "check_action": "Check what the worker actually did",
+      "action_delivered": "The worker received the instruction, but we don't know what it did. Check the worker chat and the PR. Until then, Nia won't send it again or mark the issue done.",
+      "action_unknown": "We couldn't confirm that the worker received the instruction. Check the worker chat and the PR. Until then, Nia won't send it again or mark the issue done.",
+      "check_note": "What did you check, and what did you find?",
+      "save_check": "Record what I checked",
+      "wait_to_check": "Wait for the worker to stop before recording your check. Reopen these details to refresh.",
       "paused": "Paused",
       "evidence_fresh": "Evidence: fresh",
       "evidence_stale": "Evidence: from an earlier version",

@@ -49,7 +49,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// A repo with one commit, a space on it, and a Bot that works in it.
-async fn setup(dir: &Path, repo: &Path) -> (EngineCore, String, String) {
+async fn setup(dir: &Path, repo: &Path) -> (EngineCore, String) {
     git(repo, &["init", "-b", "main"]);
     std::fs::write(repo.join("README.md"), "the repo\n").unwrap();
     git(repo, &["add", "."]);
@@ -95,18 +95,17 @@ async fn setup(dir: &Path, repo: &Path) -> (EngineCore, String, String) {
         .await
         .unwrap();
     let bot_id = bot["id"].as_str().expect("a bot").to_owned();
-    let home = bot["homeChatId"].as_str().expect("a main chat").to_owned();
-    (core, bot_id, home)
+    (core, bot_id)
 }
 
-/// The chats that are not the Bot's main chat: the workers.
-fn workers(core: &EngineCore, home: &str) -> Vec<String> {
+/// Include orphan worker chats as well as the worker currently bound to the ticket.
+fn workers(core: &EngineCore) -> Vec<String> {
     core.workspace
         .read_chats()
-        .unwrap_or_default()
+        .unwrap()
         .into_iter()
         .map(|chat| chat.id)
-        .filter(|id| id != home)
+        .filter(|id| core.bot.store().bot_for_chat(id).unwrap().is_none())
         .collect()
 }
 
@@ -158,7 +157,7 @@ async fn wait_status(
 async fn a_repeated_trigger_makes_one_worker() {
     let dir = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let (core, bot_id, home) = setup(dir.path(), repo.path()).await;
+    let (core, bot_id) = setup(dir.path(), repo.path()).await;
     let ticket_id = open_ticket(&core, &bot_id, "Keep the tests green");
     let deps = deps(&core);
 
@@ -191,7 +190,7 @@ async fn a_repeated_trigger_makes_one_worker() {
         "the ticket has one dispatch"
     );
     // One worker, not two.
-    let workers = workers(&core, &home);
+    let workers = workers(&core);
     assert_eq!(workers.len(), 1, "one worker: {workers:?}");
 }
 
@@ -199,7 +198,7 @@ async fn a_repeated_trigger_makes_one_worker() {
 async fn a_nudged_worker_is_not_dispatched_again() {
     let dir = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let (core, bot_id, home) = setup(dir.path(), repo.path()).await;
+    let (core, bot_id) = setup(dir.path(), repo.path()).await;
     let ticket_id = open_ticket(&core, &bot_id, "Keep the tests green");
     let deps = deps(&core);
     let store = core.bot.store();
@@ -228,7 +227,7 @@ async fn a_nudged_worker_is_not_dispatched_again() {
         1,
         "the ticket has one attempt"
     );
-    assert!(workers(&core, &home).is_empty(), "no worker chat was made");
+    assert!(workers(&core).is_empty(), "no worker chat was made");
     // A is still there: its lease still answers a heartbeat.
     assert!(
         store.heartbeat(&lease.attempt_key, Duration::from_secs(90)).unwrap(),
@@ -240,7 +239,7 @@ async fn a_nudged_worker_is_not_dispatched_again() {
 async fn the_same_trigger_opens_one_ticket_and_one_worker() {
     let dir = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let (core, bot_id, home) = setup(dir.path(), repo.path()).await;
+    let (core, bot_id) = setup(dir.path(), repo.path()).await;
     let person = memory_client(core.rpc_service());
 
     // The same external event arrives twice: two CreateTicket calls carrying
@@ -278,7 +277,7 @@ async fn the_same_trigger_opens_one_ticket_and_one_worker() {
 
     // One worker for it.
     wait_status(&person, store, &ids[0], &["done"]).await;
-    let workers = workers(&core, &home);
+    let workers = workers(&core);
     assert_eq!(workers.len(), 1, "one worker: {workers:?}");
 }
 
@@ -286,7 +285,7 @@ async fn the_same_trigger_opens_one_ticket_and_one_worker() {
 async fn two_schedulers_at_once_make_one_worker() {
     let dir = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let (core, bot_id, home) = setup(dir.path(), repo.path()).await;
+    let (core, bot_id) = setup(dir.path(), repo.path()).await;
     let ticket_id = open_ticket(&core, &bot_id, "Keep the tests green");
     let deps = deps(&core);
 
@@ -302,7 +301,7 @@ async fn two_schedulers_at_once_make_one_worker() {
         1,
         "the ticket has one attempt"
     );
-    let workers = workers(&core, &home);
+    let workers = workers(&core);
     assert_eq!(workers.len(), 1, "one worker: {workers:?}");
 }
 
@@ -310,7 +309,7 @@ async fn two_schedulers_at_once_make_one_worker() {
 async fn a_restart_requeues_a_ticket_whose_worker_never_ran() {
     let dir = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let (core, bot_id, _home) = setup(dir.path(), repo.path()).await;
+    let (core, bot_id) = setup(dir.path(), repo.path()).await;
     let ticket_id = open_ticket(&core, &bot_id, "Keep the tests green");
 
     // The engine takes the ticket and is killed before the worker exists.
@@ -350,7 +349,7 @@ async fn a_restart_requeues_a_ticket_whose_worker_never_ran() {
 async fn a_restart_waits_when_the_worker_may_still_be_running() {
     let dir = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let (core, bot_id, _home) = setup(dir.path(), repo.path()).await;
+    let (core, bot_id) = setup(dir.path(), repo.path()).await;
     let ticket_id = open_ticket(&core, &bot_id, "Keep the tests green");
 
     // The worker exists; the engine is killed while it runs.
@@ -397,7 +396,7 @@ async fn a_restart_waits_when_the_worker_may_still_be_running() {
 async fn an_orphan_worktree_is_listed_and_cleaned() {
     let dir = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let (core, bot_id, _home) = setup(dir.path(), repo.path()).await;
+    let (core, bot_id) = setup(dir.path(), repo.path()).await;
     let ticket_id = open_ticket(&core, &bot_id, "Keep the tests green");
     let deps = deps(&core);
     let rpc = memory_client(core.rpc_service());
@@ -433,7 +432,7 @@ async fn an_orphan_worktree_is_listed_and_cleaned() {
 async fn a_worktree_with_work_in_it_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let (core, bot_id, _home) = setup(dir.path(), repo.path()).await;
+    let (core, bot_id) = setup(dir.path(), repo.path()).await;
     let ticket_id = open_ticket(&core, &bot_id, "Keep the tests green");
     let deps = deps(&core);
     let rpc = memory_client(core.rpc_service());

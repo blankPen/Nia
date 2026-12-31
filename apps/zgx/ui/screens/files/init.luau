@@ -546,6 +546,16 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 					comments.move(key, line)
 				end
 			end,
+			-- A selection in the file: "引用" puts it on the chat's
+			-- composer; "标记" sends it, with its comment, to the chat (its
+			-- source: the file's path and lines).
+			on_quote = function(path: string, sel: any)
+				ds.SelectionMark.attach_quote({ kind = "file", path = path, line = sel.line, to = sel.to }, sel.text)
+			end,
+			on_mark = function(path: string, sel: any, comment: string)
+				local mark = ds.SelectionMark.make({ kind = "file", path = path, line = sel.line, to = sel.to }, sel.text, comment)
+				ds.SelectionMark.send(mark, w.target.chat)
+			end,
 			-- A Markdown preview's pictures (the folder's files) and links to
 			-- its files: one opens here, a folder shows in the tree.
 			picture = if outside then nil else function(path: string, src: string): string?

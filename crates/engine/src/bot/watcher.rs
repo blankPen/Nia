@@ -460,10 +460,9 @@ fn spawn_inner(
             Err(error) => {
                 tracing::warn!(target: "nia::bot", %chat_id, %error, "watch: cannot subscribe");
                 if let Some(attempt_key) = active.as_deref() {
-                    let _ = deps
-                        .bot
-                        .store()
-                        .end_dispatch(attempt_key, nia_bot::DISPATCH_LOST);
+                    let _ = crate::bot::dispatch::note_worker_failure(
+                        &deps, &ticket_id, Some(&chat_id), Some(attempt_key), "无法订阅 worker 会话",
+                    );
                 }
                 return;
             }
@@ -585,7 +584,7 @@ fn spawn_inner(
                     let ticket = deps.bot.store().ticket(&ticket_id).ok().flatten();
                     match ticket {
                         Some(ticket) if ticket.status.is_closed() => {
-                            let _ = deps.bot.store().set_ticket_seq(&ticket_id, state.last_seq);
+                            let _ = deps.bot.store().advance_worker_cursor(&ticket_id, &chat_id, state.last_seq);
                             break;
                         }
                         Some(ticket) if ticket.worker_chat_id.as_deref() != Some(chat_id.as_str()) => {
@@ -594,11 +593,8 @@ fn spawn_inner(
                         None => break,
                         _ => {}
                     }
-                    if state.user_stopped(&deps, &chat_id)
-                        && !deps.sessions.turn_in_flight(&chat_id)
-                        && release_if_stopped(&deps, &ticket_id, &mut state)
-                    {
-                        sync_state(&deps, &ticket_id, &chat_id, &mut state, "status");
+                    if state.user_stopped(&deps, &chat_id) && !deps.sessions.turn_in_flight(&chat_id) {
+                        settle_user_stop(&deps, &ticket_id, &chat_id, &mut state);
                     } else {
                         sync_state(&deps, &ticket_id, &chat_id, &mut state, "status");
                     }
@@ -630,7 +626,9 @@ fn spawn_inner(
                         fail_attempt(&deps, &ticket_id, &chat_id, &mut state, "worker 被中断后没有回来");
                         break;
                     }
-                    if let Some(attempt_key) = state.active.clone() {
+                    if state.user_stopped(&deps, &chat_id) && !deps.sessions.turn_in_flight(&chat_id) {
+                        settle_user_stop(&deps, &ticket_id, &chat_id, &mut state);
+                    } else if let Some(attempt_key) = state.active.clone() {
                         match deps.bot.store().heartbeat(&attempt_key, lease::LEASE) {
                             Ok(true) => {}
                             Ok(false) => {
@@ -654,11 +652,6 @@ fn spawn_inner(
                                 tracing::warn!(target: "nia::bot", %ticket_id, %error, "watch: heartbeat");
                             }
                         }
-                    } else if state.user_stopped(&deps, &chat_id)
-                        && !deps.sessions.turn_in_flight(&chat_id)
-                        && release_if_stopped(&deps, &ticket_id, &mut state)
-                    {
-                        sync_state(&deps, &ticket_id, &chat_id, &mut state, "tick");
                     }
                     if state.stop { break; }
                 }
@@ -684,20 +677,18 @@ impl WatchState {
     }
 }
 
-/// If the person stopped the worker, drop the dispatch lease and end the
-/// active attempt (the binding keeps watching, paused, until they resume).
-fn release_if_stopped(deps: &BotDeps, ticket_id: &str, state: &mut WatchState) -> bool {
-    if let Some(attempt_key) = state.active.take() {
-        let _ = deps
-            .bot
-            .store()
-            .end_dispatch(&attempt_key, nia_bot::DISPATCH_FAILED);
-        state.interrupted_at = None;
-        state.held_done = None;
+fn settle_user_stop(deps: &BotDeps, ticket_id: &str, chat_id: &str, state: &mut WatchState) {
+    state.pending_need = None;
+    state.held_done = None;
+    state.interrupted_at = None;
+    sync_state(deps, ticket_id, chat_id, state, "user-stop");
+    let store = deps.bot.store();
+    let stopped = store.ticket(ticket_id).ok().flatten().is_some_and(|ticket| {
+        ticket.status.is_closed() || (ticket.worker_chat_id.as_deref() == Some(chat_id) && ticket.paused)
+    });
+    if stopped && let Some(attempt_key) = state.active.take() {
+        let _ = store.end_dispatch(&attempt_key, nia_bot::DISPATCH_FAILED);
         tracing::info!(target: "nia::bot", %ticket_id, "watch: user stopped the worker; waiting for a person");
-        true
-    } else {
-        false
     }
 }
 
@@ -723,7 +714,7 @@ fn sync_state_as(
     let store = deps.bot.store();
     let ticket = store.ticket(ticket_id).ok().flatten()?;
     if ticket.status.is_closed() || ticket.control_stage == ControlStage::Closed {
-        let _ = store.set_ticket_seq(ticket_id, state.last_seq);
+        let _ = store.advance_worker_cursor(ticket_id, chat_id, state.last_seq);
         state.stop = true;
         return None;
     }
@@ -890,22 +881,12 @@ fn sync_activity(
 /// decide between a same-worker continuation and a waiting Unblock.
 fn fail_attempt(deps: &BotDeps, ticket_id: &str, chat_id: &str, state: &mut WatchState, reason: &str) {
     let store = deps.bot.store();
-    if let Ok(Some(ticket)) = store.ticket(ticket_id) && super::verified::enabled(&ticket) {
-        if let Some(attempt_key) = state.active.take() {
-            let _ = store.end_dispatch(&attempt_key, nia_bot::DISPATCH_FAILED);
-        }
-        let _ = store.record_verified_wait(&ticket, &format!("worker 未正常结束：{reason}"), true);
-        deps.bot.notify();
-        state.stop = true;
-        return;
-    }
-    let _ = crate::bot::dispatch::note_worker_failure(deps, ticket_id, reason);
-    crate::bot::reporter::report_failure(deps, ticket_id, chat_id, reason);
-    if let Some(attempt_key) = state.active.take() {
-        let _ = deps
-            .bot
-            .store()
-            .end_dispatch(&attempt_key, nia_bot::DISPATCH_FAILED);
+    let attempt_key = state.active.take();
+    let _ = crate::bot::dispatch::note_worker_failure(
+        deps, ticket_id, Some(chat_id), attempt_key.as_deref(), reason,
+    );
+    if !store.ticket(ticket_id).ok().flatten().is_some_and(|ticket| super::verified::enabled(&ticket)) {
+        crate::bot::reporter::report_failure(deps, ticket_id, chat_id, reason);
     }
     state.stop = true;
     let deps_for_tick = deps.clone();
@@ -966,7 +947,7 @@ fn apply_event(
         return Watched::Stop;
     };
     if ticket.status.is_closed() || ticket.control_stage == ControlStage::Closed {
-        let _ = store.set_ticket_seq(ticket_id, state.last_seq);
+        let _ = store.advance_worker_cursor(ticket_id, chat_id, state.last_seq);
         return Watched::Stop;
     }
     if ticket.worker_chat_id.as_deref() != Some(chat_id) {
@@ -1119,11 +1100,11 @@ fn apply_event(
                                     tracing::info!(target: "nia::bot", %ticket_id, reason, "watch: before-delivery blocked completion");
                                 }
                                 let failure = format!("before-delivery 检查失败：{reason}");
-                                let _ = crate::bot::dispatch::note_worker_failure(deps, ticket_id, &failure);
+                                let attempt_key = state.active.take();
+                                let _ = crate::bot::dispatch::note_worker_failure(
+                                    deps, ticket_id, Some(chat_id), attempt_key.as_deref(), &failure,
+                                );
                                 crate::bot::reporter::report_failure(deps, ticket_id, chat_id, &failure);
-                                if let Some(attempt_key) = state.active.take() {
-                                    let _ = store.end_dispatch(&attempt_key, nia_bot::DISPATCH_FINISHED);
-                                }
                                 state.stop = true;
                                 let deps = deps.clone();
                                 tokio::spawn(async move {
@@ -1165,8 +1146,7 @@ fn apply_event(
                 }
                 DoneStatus::Errored => {
                     if state.user_stopped(deps, chat_id) && !deps.sessions.turn_in_flight(chat_id) {
-                        release_if_stopped(deps, ticket_id, state);
-                        sync_state(deps, ticket_id, chat_id, state, "user-stop");
+                        settle_user_stop(deps, ticket_id, chat_id, state);
                         return Watched::Continue;
                     }
                     let reason = error.clone().unwrap_or_else(|| "worker 报错结束".into());
@@ -1176,9 +1156,7 @@ fn apply_event(
                 }
                 DoneStatus::Interrupted => {
                     if state.user_stopped(deps, chat_id) && !deps.sessions.turn_in_flight(chat_id) {
-                        state.pending_need = None;
-                        release_if_stopped(deps, ticket_id, state);
-                        sync_state(deps, ticket_id, chat_id, state, "user-stop");
+                        settle_user_stop(deps, ticket_id, chat_id, state);
                         return Watched::Continue;
                     }
                     // An interrupted turn is not proof the worker stopped: the
@@ -1792,20 +1770,17 @@ mod tests {
             .claim_ticket(&created.id, "evt", host.owner(), std::time::Duration::from_secs(90))
             .unwrap()
             .expect("claim");
-        store
-            .attach_worker(&lease.attempt_key, "chat-verified", std::time::Duration::from_secs(90))
-            .unwrap();
-        store
-            .set_ticket_dispatch(
-                &created.id,
+        assert!(store
+            .bind_dispatch_worker(
+                &lease,
                 "chat-verified",
                 Some(&WorktreeRef {
                     path: "/worktrees/verified".into(),
                     branch: "nia/verified".into(),
                 }),
-                0,
+                std::time::Duration::from_secs(90),
             )
-            .unwrap();
+            .unwrap());
         let ticket = store.ticket(&created.id).unwrap().unwrap();
         let pr = "https://github.com/blankPen/Nia/pull/220";
         let outcome = TicketResult {

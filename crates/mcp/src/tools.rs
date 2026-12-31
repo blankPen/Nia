@@ -188,19 +188,19 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_UPDATE,
-            description: "Update an existing ticket only on the current user's instruction. Include their words in request. Supplement queued work in brief, use bot_ticket_steer for an active worker. Leave dispatch and running/waiting state to the engine's projection of the worker session and delivery evidence: running/waiting cannot be set by hand. Cancellation requires the entire current request and an unambiguous target. Closing as done needs evidence meeting completionPolicy and is refused while the worker is still active. Closed tickets stay closed.",
+            description: "Update an existing ticket only on the current user's instruction. Include their words in request. Supplement queued work in brief, use bot_ticket_steer for an active worker. Leave dispatch and running/waiting state to the engine's projection of the worker session and delivery evidence: running/waiting cannot be set by hand. Cancellation requires the entire current request and an unambiguous target. Closing as done needs evidence meeting completionPolicy and is refused while the worker is still active. A verified-pull-request ticket may be closed as done by hand only when the current user explicitly asks for that in this turn: pass the complete user message in request, and the engine records the existing PR evidence in result with manualConfirmation=true and userInstruction, never as CI passed or merged. Closed tickets stay closed.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string", "description": "`NIA-12`." },
-                    "request": { "type": "string", "description": "Verbatim current user authorization. Cancellation requires the full message." },
+                    "request": { "type": "string", "description": "Verbatim current user authorization. Cancellation requires the full message, and closing a verified-pull-request ticket as done by hand requires the complete current user message that explicitly gives that instruction." },
                     "status": { "type": "string", "enum": ["todo", "done", "cancelled"], "description": "Only these manual transitions are allowed; running/waiting are derived by the engine and rejected if written." },
                     "title": { "type": "string" },
                     "brief": { "type": "string" },
                     "doneMeans": { "type": "string" },
                     "result": {
                         "type": "object",
-                        "description": "The auditable result, required to close as `done`. At least `summary` (what was done and whether it worked).",
+                        "description": "The auditable result, required to close as `done`. At least `summary` (what was done and whether it worked). For a verified-pull-request ticket closed by hand, the engine merges existing PR evidence and stamps manualConfirmation/userInstruction itself; it never treats the close as CI passed or merged.",
                         "properties": {
                             "summary": { "type": "string", "description": "One paragraph: what was done and whether it worked." },
                             "changedFiles": { "type": "array", "items": { "type": "string" } },

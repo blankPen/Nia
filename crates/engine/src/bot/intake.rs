@@ -219,3 +219,63 @@ pub fn resume_pending_channel(deps: &BotDeps) {
         }
     });
 }
+
+pub(crate) async fn resume_desktop_request(
+    deps: &BotDeps,
+    request: &Request,
+) -> Result<(), String> {
+    deps.doc_host
+        .recover_desktop_handoff(deps.bot.store(), request)
+        .await
+        .map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nia_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn desktop_handoff_recovers_only_messages_present_in_the_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(crate::default_registry()),
+            crate::HarnessId::Mock,
+            None,
+        ).unwrap();
+        let rpc = nia_rpc::memory_client(core.rpc_service());
+        let created: Value = rpc.call("CreateBot", json!({"name":"Desk","soul":"Help.","harness":"mock"}))
+            .await.unwrap();
+        let store = core.bot.store();
+        let bot = store.bot(created["id"].as_str().unwrap()).unwrap().unwrap();
+        let chat = bot.home_chat_id.as_deref().unwrap();
+        let pending = |message_id, words| {
+            let incoming = desktop_incoming(&bot, store, &core.workspace, chat, message_id, words, &[]);
+            store.accept_request(&incoming).unwrap()
+        };
+        let delivered = pending("recovery-documented", "原来那条");
+        let missing = pending("recovery-not-persisted", "还没发送");
+        let handle = core.doc_host.open(chat).unwrap();
+        handle.doc().push_message(&SessionMessageEntry {
+            id: delivered.incoming.message_id.clone(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text { id: "text".into(), text: delivered.incoming.text.clone() }],
+            created_at: chrono::Utc::now().timestamp_millis(),
+            device_id: core.workspace.device_id().to_owned(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        }).unwrap();
+
+        core.doc_host.recover_desktop_handoff(store, &delivered).await.unwrap();
+        core.doc_host.recover_desktop_handoff(store, &delivered).await.unwrap();
+        core.doc_host.recover_desktop_handoff(store, &missing).await.unwrap();
+        assert_eq!(store.pending_desktop_requests().unwrap(), vec![missing.clone()]);
+        assert_eq!(handle.doc().read_entries_shared().unwrap().iter()
+            .filter(|entry| entry.id == delivered.incoming.message_id).count(), 1);
+        assert!(!handle.doc().read_queue().unwrap().iter().any(|row| row.id == missing.incoming.message_id));
+        core.shutdown().await;
+    }
+}

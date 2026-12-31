@@ -8,17 +8,12 @@ use crate::source_control::{
 };
 use crate::EngineError;
 
-use super::{BotDeps, binder, follow_up, lease, watcher};
+use super::{BotDeps, binder, follow_up, lease};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(15);
-const OBSERVATION_LIFETIME: Duration = Duration::from_secs(10);
 
 pub(super) fn enabled(ticket: &Ticket) -> bool {
     ticket.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
-}
-
-fn conflict_authorized(deps: &BotDeps, ticket: &Ticket) -> bool {
-    deps.bot.store().conflict_authorized(ticket).unwrap_or(false)
 }
 
 fn eligible(deps: &BotDeps, ticket: &Ticket) -> bool {
@@ -27,6 +22,9 @@ fn eligible(deps: &BotDeps, ticket: &Ticket) -> bool {
         && !ticket.status.is_closed()
         && !ticket.paused
         && !ticket.archived
+        && !ticket.need.as_ref().is_some_and(|need| {
+            need.kind == nia_proto::bot::NeedKind::Unblock && need.source == nia_proto::bot::NeedSource::Policy
+        })
         && !binder::worker_is_active(deps, ticket)
         && matches!(deps.bot.store().live_dispatch(&ticket.id), Ok(None))
         && ticket.worker_chat_id.as_deref().is_some_and(|chat| {
@@ -71,6 +69,18 @@ pub(super) async fn watch(deps: BotDeps, ticket_id: String, slots: Arc<Semaphore
             if !ready { break; }
             continue;
         }
+        if let Ok(Some((attempt_key, delivered))) = store.unresolved_outcome_action(&ticket.id) {
+            let detail = if delivered {
+                "命令已出现在 worker 会话中，但执行结果不明"
+            } else {
+                "无法确认命令是否送达 worker"
+            };
+            let note = format!("{detail}（{attempt_key}）。请核对会话和远端结果；确认前不重发，也不结单。");
+            let _ = wait(&deps, &ticket, &note, true);
+            flush_notices(&deps).await;
+            if !wait_for_change(&mut changes, &ticket_id, CHECK_INTERVAL).await { break; }
+            continue;
+        }
         let (Some(worktree), Some(url)) = (worktree, url) else { unreachable!() };
         let Ok(slot) = slots.acquire().await else { break; };
         if !eligible(&deps, &ticket) {
@@ -97,7 +107,7 @@ pub(super) async fn watch(deps: BotDeps, ticket_id: String, slots: Arc<Semaphore
             last_reading = Some(reading.clone());
         }
         let result = match reading {
-            Ok(reading) => apply_reading(&deps, &ticket, reading, conflict_authorized(&deps, &ticket)).await,
+            Ok(reading) => apply_reading(&deps, &ticket, reading).await,
             Err(error) => {
                 tracing::debug!(target: "nia::bot", %ticket_id, %error, "verified delivery unavailable");
                 wait(&deps, &ticket, "暂时无法核验 PR，等待重新查询；未确认交付", false)
@@ -170,62 +180,49 @@ async fn apply_reading(
     deps: &BotDeps,
     ticket: &Ticket,
     reading: DeliveryReading,
-    authorized: bool,
 ) -> Result<(), EngineError> {
     use crate::bot::follow_up::{
         EvidenceSource, FollowUpAction, FollowUpDecision, Freshness, Observation,
     };
-    match reading.ci {
-        CiClassification::StaleRevision => {
-            // A green check for an old commit never proves this commit is green.
-            return wait(deps, ticket, "CI 结果属于旧提交，等待当前提交的检查；未确认交付", false);
+    let store = deps.bot.store();
+    let repository = repository_from_ticket(ticket);
+    let grant = store.outcome_grant(&ticket.bot_id, &ticket.project.space_id)?;
+    let prior = store.outcome_attempt_count(&ticket.id, ticket.goal_revision)?;
+    let now = chrono::Utc::now();
+    let observation = Observation {
+        ticket_id: ticket.id.clone(),
+        goal_revision: ticket.goal_revision,
+        control_revision: ticket.control_revision,
+        result_revision: ticket.result_revision,
+        source: if reading.ci.is_some() { EvidenceSource::Checks } else { EvidenceSource::PullRequest },
+        freshness: Freshness::Fresh,
+        observed_at: now,
+        delivery: Some(reading.observation.clone()),
+        ci: reading.ci.unwrap_or(CiClassification::Unknown),
+    };
+    match follow_up::decide(ticket, &observation, prior, grant.as_ref(), repository.as_deref(), now) {
+        FollowUpDecision::Propose(FollowUpAction::RepairChecks) =>
+            apply_check_repair(deps, ticket, &reading).await,
+        FollowUpDecision::Propose(FollowUpAction::RepairConflicts) =>
+            apply(deps, ticket, reading.observation, true).await,
+        FollowUpDecision::NeedDecision(note) => {
+            let note = super::triage::with_signals(note, &reading.check_signals);
+            wait(deps, ticket, &note, true)
         }
-        CiClassification::InfrastructureFailure
-        | CiClassification::Missing
-        | CiClassification::CodeFailure => {
-            let store = deps.bot.store();
-            let repository = repository_from_ticket(ticket);
-            let grant = store.outcome_grant(&ticket.bot_id, &ticket.project.space_id)?;
-            let prior = store.outcome_attempt_count(&ticket.id, ticket.goal_revision, "checks")?;
-            let observation = Observation {
-                ticket_id: ticket.id.clone(),
-                goal_revision: ticket.goal_revision,
-                result_revision: ticket.result_revision,
-                source: EvidenceSource::Checks,
-                freshness: Freshness::Fresh,
-                observed_at: chrono::Utc::now(),
-                delivery: Some(reading.observation.clone()),
-                ci: reading.ci,
+        FollowUpDecision::Triage(note) => {
+            let (Some(head), Some(base)) = (reading.head.as_deref(), reading.base.as_deref()) else {
+                return wait(deps, ticket, note, true);
             };
-            let decision = follow_up::decide(
-                ticket,
-                &observation,
-                prior,
-                grant.as_ref(),
-                repository.as_deref(),
-                chrono::Utc::now(),
-            );
-            match decision {
-                FollowUpDecision::Propose(FollowUpAction::RepairChecks) => {
-                    return apply_check_repair(deps, ticket, &reading).await;
-                }
-                FollowUpDecision::Propose(FollowUpAction::RerunChecks) => {
-                    return wait(
-                        deps,
-                        ticket,
-                        "CI 被取消或超时，属于环境/偶发失败；没有 provider 条件重跑能力，未自动重跑",
-                        true,
-                    );
-                }
-                FollowUpDecision::NeedDecision(note) | FollowUpDecision::Triage(note) => {
-                    return wait(deps, ticket, note, true);
-                }
-                _ => {}
-            }
+            super::triage::run(deps, ticket, head, base, reading.check_counts, &reading.check_signals).await
         }
-        _ => {}
+        FollowUpDecision::Verify => match reading.observation {
+            DeliveryObservation::Waiting(note) => wait(deps, ticket, note, false),
+            _ => Ok(()),
+        },
+        FollowUpDecision::Complete { head, base } =>
+            apply(deps, ticket, DeliveryObservation::Ready { head, base }, false).await,
+        FollowUpDecision::Wait => Ok(()),
     }
-    apply(deps, ticket, reading.observation, authorized).await
 }
 
 fn repository_from_ticket(ticket: &Ticket) -> Option<String> {
@@ -244,18 +241,13 @@ async fn apply_check_repair(
     ticket: &Ticket,
     reading: &DeliveryReading,
 ) -> Result<(), EngineError> {
-    if !eligible(deps, ticket) {
+    if !eligible(deps, ticket) || super::scheduler::foreground_busy(deps, 2) {
         return Ok(());
     }
     let store = deps.bot.store();
     let (Some(head), Some(base)) = (reading.head.as_deref(), reading.base.as_deref()) else {
         return Ok(());
     };
-    let previous: Vec<_> = store.dispatches_for_ticket(&ticket.id)?
-        .into_iter().filter(|action| action.event_id.starts_with("delivery-checks:")).collect();
-    if previous.iter().any(|action| action.state != nia_bot::DISPATCH_FINISHED) {
-        return wait(deps, ticket, "上次 CI 修复的结果尚未确认；未自动重发", true);
-    }
     let Some(chat_id) = ticket.worker_chat_id.as_ref() else { return Ok(()); };
     if deps.sessions.session_status(chat_id).is_some_and(|session| {
         session.status == nia_proto::SessionStatus::Errored
@@ -266,13 +258,19 @@ async fn apply_check_repair(
     let Some(url) = ticket.result.as_ref().and_then(|result| result.pull_request.as_ref())
         else { return Ok(()); };
     let observed = tokio::time::Instant::now();
-    let Some(action) = store.claim_check_continuation(
+    if !super::outcome_action::checkout_allows_automatic_edit(deps, ticket, head).await? {
+        return Ok(());
+    }
+    let action = match store.claim_check_continuation(
         ticket, head, base, deps.bot.owner(), lease::LEASE,
-    )? else {
+    ) {
+        Ok(action) => action,
+        Err(nia_bot::store::StoreError::DispatchAtCapacity) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(action) = action else {
         return wait(deps, ticket, "CI 仍失败，自动修复预算已用完或当前不允许", true);
     };
-    let baseline = deps.sessions.journal_seq(chat_id);
-    let message_id = format!("bot-delivery-action-{}", action.attempt_key);
     let prompt = format!(
         "当前 PR {url} 的提交 {head}（目标 `{target}` 的 base={base}）已有用户授权的 CI 失败修复。\
          继续使用当前工作树和分支 `{branch}`。先确认远端仍指向该提交且本地没有未归属改动，\
@@ -281,28 +279,7 @@ async fn apply_check_repair(
          语义不清或权限不足就停下说明。最后记录 PR 地址和验证结果。",
         branch = worktree.branch, target = ticket.project.base_branch,
     );
-    let sent = deps.doc_host.deliver_wake_if(chat_id, &message_id, &prompt, || {
-        observed.elapsed() <= OBSERVATION_LIFETIME
-            && !binder::worker_is_active(deps, ticket)
-            && store.begin_outcome_action(ticket, &action.attempt_key).unwrap_or(false)
-    }).await;
-    if matches!(sent, Ok(true)) {
-        store.mark_outcome_action_sent(&action.attempt_key)?;
-        watcher::spawn(deps.clone(), ticket.id.clone(), chat_id.clone(),
-            action.attempt_key, None, Some(baseline));
-        if store.ticket(&ticket.id)?.is_some_and(|current| {
-            current.worker_chat_id.as_ref() == Some(chat_id)
-                && (current.paused || current.status == nia_proto::bot::TicketStatus::Cancelled)
-        }) {
-            let _ = deps.sessions.interrupt(chat_id).await;
-        }
-        deps.bot.notify();
-    } else {
-        store.end_dispatch(&action.attempt_key, nia_bot::DISPATCH_LOST)?;
-        wait(deps, ticket, "上次 CI 修复的结果尚未确认；未自动重发", true)?;
-        sent?;
-    }
-    Ok(())
+    super::outcome_action::deliver(deps, ticket, chat_id, action, observed, &prompt).await
 }
 
 async fn apply(
@@ -327,15 +304,8 @@ async fn apply(
             deps.bot.notify();
         }
         DeliveryObservation::Conflict { head, base } if authorized => {
-            let event_id = format!("delivery-conflict:{head}:{base}");
-            let actions = store.dispatches_for_ticket(&ticket.id)?;
-            let previous: Vec<_> = actions.iter()
-                .filter(|action| action.event_id.starts_with("delivery-conflict:")).collect();
-            if previous.iter().any(|action| action.state != nia_bot::DISPATCH_FINISHED) {
-                return wait(deps, ticket, "上次冲突续作的结果尚未确认；未自动重发", true);
-            }
-            if previous.len() >= 2 || previous.iter().any(|action| action.event_id == event_id) {
-                return wait(deps, ticket, "PR 仍有冲突，已达到自动处理上限", true);
+            if super::scheduler::foreground_busy(deps, 2) {
+                return Ok(());
             }
             let Some(chat_id) = ticket.worker_chat_id.as_ref() else { return Ok(()); };
             if deps.sessions.session_status(chat_id).is_some_and(|session| {
@@ -347,11 +317,19 @@ async fn apply(
             let Some(url) = ticket.result.as_ref().and_then(|result| result.pull_request.as_ref())
                 else { return Ok(()); };
             let observed = tokio::time::Instant::now();
-            let Some(action) = store.claim_delivery_continuation(
+            if !super::outcome_action::checkout_allows_automatic_edit(deps, ticket, &head).await? {
+                return Ok(());
+            }
+            let action = match store.claim_delivery_continuation(
                 ticket, &head, &base, deps.bot.owner(), lease::LEASE,
-            )? else { return Ok(()); };
-            let baseline = deps.sessions.journal_seq(chat_id);
-            let message_id = format!("bot-delivery-action-{}", action.attempt_key);
+            ) {
+                Ok(action) => action,
+                Err(nia_bot::store::StoreError::DispatchAtCapacity) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            let Some(action) = action else {
+                return wait(deps, ticket, "PR 仍有冲突；已达到自动修复上限，或当前条件不允许续作", true);
+            };
             let prompt = format!(
                 "只处理现有 PR {url} 的普通合并冲突。继续使用当前工作树和分支 `{branch}`。\
                  预期 PR head={head}，目标 `{target}` 的 base={base}。动手前确认远端版本仍一致、\
@@ -360,28 +338,7 @@ async fn apply(
                  最后记录现有 PR 地址和验证结果。",
                 branch = worktree.branch, target = ticket.project.base_branch,
             );
-            let sent = deps.doc_host.deliver_wake_if(chat_id, &message_id, &prompt, || {
-                observed.elapsed() <= OBSERVATION_LIFETIME
-                    && !binder::worker_is_active(deps, ticket)
-                    && store.begin_outcome_action(ticket, &action.attempt_key)
-                        .unwrap_or(false)
-            }).await;
-            if matches!(sent, Ok(true)) {
-                store.mark_outcome_action_sent(&action.attempt_key)?;
-                watcher::spawn(deps.clone(), ticket.id.clone(), chat_id.clone(),
-                    action.attempt_key, None, Some(baseline));
-                if store.ticket(&ticket.id)?.is_some_and(|current| {
-                    current.worker_chat_id.as_ref() == Some(chat_id)
-                        && (current.paused || current.status == nia_proto::bot::TicketStatus::Cancelled)
-                }) {
-                    let _ = deps.sessions.interrupt(chat_id).await;
-                }
-                deps.bot.notify();
-            } else {
-                store.end_dispatch(&action.attempt_key, nia_bot::DISPATCH_LOST)?;
-                wait(deps, ticket, "上次冲突续作的结果尚未确认；未自动重发", true)?;
-                sent?;
-            }
+            super::outcome_action::deliver(deps, ticket, chat_id, action, observed, &prompt).await?;
         }
         DeliveryObservation::Conflict { .. } => {
             wait(deps, ticket, "PR 有冲突；该项目未授权自动续作和推送", true)?;
@@ -392,7 +349,7 @@ async fn apply(
     Ok(())
 }
 
-fn wait(deps: &BotDeps, ticket: &Ticket, note: &str, decision: bool) -> Result<(), EngineError> {
+pub(super) fn wait(deps: &BotDeps, ticket: &Ticket, note: &str, decision: bool) -> Result<(), EngineError> {
     if eligible(deps, ticket) && deps.bot.store().record_verified_wait(ticket, note, decision)? {
         deps.bot.notify();
     }
@@ -496,7 +453,8 @@ mod tests {
         assert_eq!(first.status, TicketStatus::Waiting);
         assert_eq!(first.result.as_ref().unwrap().pull_request.as_deref(), Some("https://github.com/acme/nia/pull/7"));
         let chat = first.worker_chat_id.as_deref().unwrap();
-        let head = "a".repeat(40);
+        let path = Path::new(&first.worktree.as_ref().unwrap().path);
+        let head = deps.repos.git(&["rev-parse", "HEAD"], Some(path)).await.unwrap().trim().to_owned();
         let base = "b".repeat(40);
         let conflict = || DeliveryObservation::Conflict { head: head.clone(), base: base.clone() };
         apply(&deps, &first, DeliveryObservation::Waiting("等 CI"), true).await.unwrap();
@@ -516,6 +474,9 @@ mod tests {
         let done = deps.bot.store().ticket(&ticket.id).unwrap().unwrap();
         assert_eq!(done.status, TicketStatus::Done);
         assert!(!done.result.as_ref().unwrap().merged);
+        let view = binder::ticket_view(&deps, &done).outcome.unwrap();
+        assert_eq!(view.kind, "verified");
+        assert_eq!(view.evidence.unwrap().freshness, "fresh");
         flush_notices(&deps).await;
         flush_notices(&deps).await;
         let entries = deps.doc_host.open(home).unwrap().doc().read_entries_shared().unwrap();
@@ -530,6 +491,23 @@ mod tests {
         })).await.unwrap();
         let stale_id = stale_reply["id"].as_str().unwrap();
         let stale = settled(&deps, stale_id, 1).await;
+        let stale_path = Path::new(&stale.worktree.as_ref().unwrap().path);
+        let stale_head = deps.repos.git(&["rev-parse", "HEAD"], Some(stale_path)).await.unwrap().trim().to_owned();
+        std::fs::write(stale_path.join("human-edit.txt"), "手工改动").unwrap();
+        apply(&deps, &stale, DeliveryObservation::Conflict { head: stale_head, base: base.clone() }, true).await.unwrap();
+        let paused = deps.bot.store().ticket(stale_id).unwrap().unwrap();
+        assert!(paused.paused);
+        assert_eq!(paused.control_revision, stale.control_revision + 1);
+        assert!(paused.need.unwrap().note.contains("工作树有改动"));
+        assert_eq!(std::fs::read_to_string(stale_path.join("human-edit.txt")).unwrap(), "手工改动");
+        assert_eq!(deps.bot.store().dispatches_for_ticket(stale_id).unwrap().len(), 1);
+
+        std::fs::remove_file(stale_path.join("human-edit.txt")).unwrap();
+        let resumed = rpc.call("ControlOutcome", json!({
+            "ticketId": stale_id, "goalRevision": paused.goal_revision, "controlRevision": paused.control_revision,
+            "command": { "kind": "resume" },
+        })).await.unwrap();
+        assert_eq!(resumed["paused"], false);
         deps.sessions.stop_turn(stale.worker_chat_id.as_deref().unwrap()).await.unwrap();
         apply(&deps, &stale, conflict(), true).await.unwrap();
         assert!(deps.bot.store().ticket(stale_id).unwrap().unwrap().paused);
@@ -538,6 +516,72 @@ mod tests {
         assert_eq!(reply["status"], Value::String("cancelled".into()));
         apply(&deps, &stale, DeliveryObservation::Ready { head: "c".repeat(40), base: "b".repeat(40) }, true).await.unwrap();
         assert_eq!(deps.bot.store().ticket(stale_id).unwrap().unwrap().status, TicketStatus::Cancelled);
+
+        let recovery_reply = rpc.call("CreateTicket", json!({
+            "botId": bot.id, "spaceId": "repo", "title": "重启前已经写入会话",
+            "request": "开 PR", "doneMeans": "当前 CI 通过", "completionPolicy": "verified-pull-request",
+        })).await.unwrap();
+        let recovery_id = recovery_reply["id"].as_str().unwrap();
+        let recovery = settled(&deps, recovery_id, 1).await;
+        let recovery_chat = recovery.worker_chat_id.as_deref().unwrap();
+        let store = deps.bot.store();
+        let action = store.claim_delivery_continuation(&recovery, &head, &base, deps.bot.owner(), lease::LEASE)
+            .unwrap().unwrap();
+        assert!(store.begin_outcome_action(&recovery, &action.attempt_key).unwrap());
+        let message_id = format!("{}{}", super::super::frontdesk::OUTCOME_WAKE, action.attempt_key);
+        let worker_doc = deps.doc_host.open(recovery_chat).unwrap();
+        worker_doc.doc().push_message(&nia_doc::SessionMessageEntry {
+            id: message_id.clone(),
+            role: nia_doc::MessageRole::User,
+            parts: vec![nia_doc::MessagePart::Text { id: "repair".into(), text: "自动修复 PR".into() }],
+            created_at: chrono::Utc::now().timestamp_millis(),
+            device_id: core.device_id.clone(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        }).unwrap();
+        deps.doc_host.flush_all();
+        store.recover_leases(std::slice::from_ref(&action)).unwrap();
+        assert_eq!(store.unresolved_outcome_action(recovery_id).unwrap(), Some((action.attempt_key.clone(), false)));
+
         core.shutdown().await;
+        drop(worker_doc);
+        drop(worker);
+        drop(rpc);
+        drop(deps);
+        drop(core);
+        let restarted = EngineCore::assemble(
+            &runtime, Arc::new(crate::default_registry()), HarnessId::Mock, None,
+        ).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if restarted.bot.store().unresolved_outcome_action(recovery_id).unwrap()
+                    == Some((action.attempt_key.clone(), true))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("restart reconciles the persisted worker message");
+        let restarted_rpc = nia_rpc::memory_client(restarted.rpc_service());
+        let details = restarted_rpc.call("GetTicket", json!({"ticketId": recovery_id})).await.unwrap();
+        assert_eq!(details["unresolvedAction"]["delivered"], true);
+        assert_eq!(details["unresolvedAction"]["canResolve"], true);
+        let current = restarted.bot.store().ticket(recovery_id).unwrap().unwrap();
+        assert_eq!(current.status, TicketStatus::Waiting);
+        assert!(restarted.bot.store().complete_verified_pull_request(
+            &current, current.result.as_ref().unwrap(), (&head, &base),
+        ).is_err());
+        assert!(restarted.bot.store().claim_delivery_continuation(&current, &base, &head, restarted.bot.owner(), lease::LEASE).unwrap().is_none());
+        assert_eq!(restarted.doc_host.open(recovery_chat).unwrap().doc().read_entries_shared().unwrap()
+            .iter().filter(|row| row.id == message_id).count(), 1);
+        let resolved = restarted_rpc.call("ControlOutcome", json!({
+            "ticketId": recovery_id, "goalRevision": current.goal_revision, "controlRevision": current.control_revision,
+            "command": { "kind": "resolve-action", "attemptKey": action.attempt_key, "note": "核对 PR，没有新的提交" },
+        })).await.unwrap();
+        assert_eq!(resolved["status"], "waiting");
+        assert_eq!(resolved["paused"], true);
+        assert_eq!(resolved["controlRevision"], current.control_revision + 1);
+        restarted.shutdown().await;
     }
 }

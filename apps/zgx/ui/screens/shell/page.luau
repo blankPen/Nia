@@ -2196,12 +2196,13 @@ return function(props: Props): Node
 				build = function(): Node
 					local function chosen(value: string): () -> boolean
 						return function(): boolean
-							return prefs.chat_width:get() == value
+							-- (While a custom width is on, none of the presets is.)
+							return prefs.chat_width:get() == value and not prefs.chat_width_custom:get()
 						end
 					end
 					local function choose(value: string): () -> ()
 						return function()
-							prefs.chat_width:set(value)
+							prefs.choose_chat_width(value)
 							settings_open:set(false)
 						end
 					end

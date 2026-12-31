@@ -389,6 +389,9 @@ impl EngineCore {
             sessions.set_cli_shim_ready(false);
         }
         sessions.set_doc_host(doc_host.clone());
+        let bot = bot::BotHost::open(profile.store_root())?;
+        sessions.set_bot_host(bot.clone());
+        doc_host.set_bot_host(bot.clone());
         // Recovering clears the journals' marks of what to resume, which a
         // rollback doesn't restore: it waits with all other new work.
         if !holds_work {
@@ -427,7 +430,6 @@ impl EngineCore {
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
-        let bot = bot::BotHost::open(profile.store_root())?;
         // Bot rows travel through the synced registry so every device's Bots
         // module shows them side by side.
         bot.attach_workspace(workspace.clone());
@@ -491,14 +493,21 @@ impl EngineCore {
         ));
         let channel_turn_deps = bot_deps.clone();
         bot::intake::resume_pending_channel(&bot_deps);
+        {
+            let deps = bot_deps.clone();
+            tokio::spawn(async move {
+                let Ok(pending) = deps.bot.store().pending_desktop_requests() else { return; };
+                for request in pending {
+                    if let Err(error) = bot::intake::resume_desktop_request(&deps, &request).await {
+                        tracing::warn!(target: "nia::bot", %error, "pending desktop intake resume failed");
+                    }
+                }
+            });
+        }
         let bot_supervisor = bot::supervisor::Supervisor::spawn(bot_deps.clone());
         // The optional Feishu webhook listener shares the supervisor's cancel
         // token, so shutdown ends both loops together.
         let bot_feishu_webhook = Some(bot::feishu_webhook::spawn_from_lark_cli(bot_deps, bot_supervisor.cancel_token()));
-        // Sessions read a Bot's soul through this handle when they build a
-        // chat's instructions.
-        sessions.set_bot_host(bot.clone());
-        doc_host.set_bot_host(bot.clone());
         // Channel messages answer through the Outbox when their turn settles:
         // Channel-session and topic-bound worker chats send replies back to
         // their original Feishu conversation/topic.
